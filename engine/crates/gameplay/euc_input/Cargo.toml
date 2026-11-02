@@ -12,7 +12,7 @@ ships = true
 
 [features]
 default = ["devices"]
-# Real keyboards, mice and pads: a window (winit) and the native gamepad backend (gilrs).
+# Real keyboards, mice and pads: a window (winit) and the SDL3 gamepad backend (PLAT-10).
 # Sim and server crates leave it off; mapping, frames and recordings work without it.
 devices = ["euc_platform/window", "euc_platform/gamepads"]
 # The `input_*` agent surface (INPUT-14): tools builds only. `euc_engine_mcp` registers it.

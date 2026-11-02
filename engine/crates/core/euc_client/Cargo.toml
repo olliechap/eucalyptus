@@ -50,7 +50,8 @@ euc_math = { workspace = true }
 # The installed game's first-launch PSO warm-up (`euc_package::prewarm`, with `world`: it warms
 # the materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true, optional = true }
-euc_platform = { workspace = true, features = ["window", "gamepads"] }
+# SDL3 gamepads, and gilrs as the fallback until PLAT-11 (PLAT-10).
+euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }

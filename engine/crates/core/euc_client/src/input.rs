@@ -30,11 +30,15 @@ pub struct Input {
     pub bridge: UiInputBridge,
     /// The game's own actions, in [`InputDesc`] order: the rows of the Controls page.
     actions: Vec<ActionId>,
+    /// Why SDL gamepads did not start, kept across the gilrs fallback.
+    pad_error: Option<String>,
 }
 
 impl Input {
     /// Input for `desc`, with native gamepads or, with `native_pads` false, a headless backend
-    /// (screenshot runs and tests).
+    /// (screenshot runs and tests). Native gamepads are SDL3 (PLAT-10); when SDL cannot start, or
+    /// is not built for this OS (macOS, PLAT-13), the client falls back to gilrs until PLAT-11, and
+    /// [`Self::pad_error`] keeps SDL's reason.
     ///
     /// `setting` reads the player's resolved settings: `plat.mouse_raw` (on unless set off)
     /// starts the raw input thread when `native_pads` is true too, so headless runs start none.
@@ -59,22 +63,40 @@ impl Input {
             && setting(MOUSE_RAW_KEY)
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true);
-        let raw = RawInput::new(RawInputDesc {
-            gamepads,
-            raw_mouse,
-            ..RawInputDesc::default()
-        });
+        let open = |gamepads| {
+            RawInput::new(RawInputDesc {
+                gamepads,
+                raw_mouse,
+                ..RawInputDesc::default()
+            })
+        };
+        let mut raw = open(gamepads);
+        let mut pad_error = raw.backend_error().map(str::to_string);
+        if gamepads == GamepadBackend::Native && raw.gamepad_backend() == GamepadBackend::Headless {
+            drop(raw);
+            raw = open(GamepadBackend::Gilrs);
+            if let Some(gilrs) = raw.backend_error() {
+                pad_error = Some(format!("{}; gilrs: {gilrs}", pad_error.unwrap_or_default()));
+            }
+        }
         Self {
             raw,
+            pad_error,
             runtime: InputRuntime::new(map),
             bridge: UiInputBridge::new(PLAYER),
             actions: ids,
         }
     }
 
-    /// Why gamepads are not available, when they are not.
+    /// Why SDL gamepads are not running, when they are not (gilrs may be running instead:
+    /// [`Self::pad_backend`]).
     pub fn pad_error(&self) -> Option<&str> {
-        self.raw.backend_error()
+        self.pad_error.as_deref()
+    }
+
+    /// The gamepad backend that runs.
+    pub fn pad_backend(&self) -> GamepadBackend {
+        self.raw.gamepad_backend()
     }
 
     /// Why the raw input thread is not reading the mouse, when it was asked to.

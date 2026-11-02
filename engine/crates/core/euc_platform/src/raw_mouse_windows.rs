@@ -56,8 +56,33 @@ pub(crate) struct WindowsRawInput {
     hwnd: HWND,
     /// 8-byte aligned, as `RAWINPUT` blocks are on 64-bit Windows.
     buffer: Vec<u64>,
-    /// The MMCSS task, when the service took the thread.
-    mmcss: HANDLE,
+    /// The thread's MMCSS "Games" task.
+    _mmcss: MmcssGames,
+}
+
+/// The calling thread's membership of MMCSS's "Games" task, left when dropped. Optional:
+/// without the MMCSS service the thread runs at its normal priority. The raw input thread and
+/// the pad thread (PLAT-10) both join.
+pub(crate) struct MmcssGames(HANDLE);
+
+impl MmcssGames {
+    /// Joins "Games" from the calling thread.
+    pub(crate) fn join() -> Self {
+        let games = wide("Games");
+        let mut task = 0u32;
+        // SAFETY: a NUL-terminated task name and a valid out pointer; the handle is the calling
+        // thread's and is reverted on the same thread when dropped.
+        Self(unsafe { AvSetMmThreadCharacteristicsW(games.as_ptr(), &mut task) })
+    }
+}
+
+impl Drop for MmcssGames {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the handle `join` got on this thread.
+            unsafe { AvRevertMmThreadCharacteristics(self.0) };
+        }
+    }
 }
 
 impl WindowsRawInput {
@@ -108,14 +133,10 @@ impl WindowsRawInput {
                 DestroyWindow(hwnd);
                 return Err(format!("could not register for raw mouse input: {err}"));
             }
-            let games = wide("Games");
-            let mut task = 0u32;
-            // Optional: without the MMCSS service the thread runs at its normal priority.
-            let mmcss = AvSetMmThreadCharacteristicsW(games.as_ptr(), &mut task);
             Ok(Self {
                 hwnd,
                 buffer: vec![0; BUFFER_BYTES / 8],
-                mmcss,
+                _mmcss: MmcssGames::join(),
             })
         }
     }
@@ -230,9 +251,6 @@ impl Drop for WindowsRawInput {
         unsafe {
             RegisterRawInputDevices(&device, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
             DestroyWindow(self.hwnd);
-            if !self.mmcss.is_null() {
-                AvRevertMmThreadCharacteristics(self.mmcss);
-            }
         }
     }
 }

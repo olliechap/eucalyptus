@@ -1,27 +1,16 @@
-//! The native gamepad backend when `euc_platform` is built without the `gamepads` feature:
-//! it never starts, so [`RawInput`] runs headless and says why.
+//! The SDL gamepad backend where it is not built: without the `gamepads` feature, and on macOS
+//! (PLAT-13). It never starts, so [`crate::RawInput`] runs headless, or the client falls back to
+//! gilrs, and [`crate::RawInput::backend_error`] says why.
 
-use crate::{DeviceId, HapticsCommand, PlatformError, RawInput};
+use crate::pad_map::PadLink;
 
-/// Never constructed: [`NativePads::new`] always fails.
-pub(crate) enum NativePads {}
-
-impl NativePads {
-    pub(crate) fn new() -> Result<Self, PlatformError> {
-        Err(PlatformError::Unsupported(
-            "native gamepads: euc_platform was built without the `gamepads` feature",
-        ))
-    }
-
-    pub(crate) fn poll(&mut self, _input: &mut RawInput) {
-        match *self {}
-    }
-
-    pub(crate) fn send_haptics(
-        &mut self,
-        _device: DeviceId,
-        _cmd: &HapticsCommand,
-    ) -> Result<(), PlatformError> {
-        match *self {}
+/// Never starts.
+pub(crate) fn start(_capacity: usize) -> Result<PadLink, String> {
+    if cfg!(all(feature = "gamepads", target_os = "macos")) {
+        Err("the SDL backend is not built on macOS (PLAT-13)".into())
+    } else if cfg!(feature = "gamepads") {
+        Err("the SDL backend is not built for this OS".into())
+    } else {
+        Err("native gamepads: euc_platform was built without the `gamepads` feature".into())
     }
 }

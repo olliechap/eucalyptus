@@ -516,6 +516,8 @@ mod tests {
             serial: "pad-1".into(),
             virtual_device: false,
             rumble: true,
+            motion: false,
+            handheld: false,
         });
         let mut devices = DeviceManager::new();
         let mut events = Vec::new();
@@ -638,7 +640,7 @@ mod tests {
             lows.push(haptics.strength(player, ms * MS).0);
         }
         assert_eq!(lows, [0.0, 0.15, 0.3, 0.3, 0.15, 0.0]);
-        let sent: Vec<_> = raw.sent_haptics().iter().map(|(_, c)| c.clone()).collect();
+        let sent: Vec<_> = raw.sent_haptics().iter().map(|(_, c)| *c).collect();
         assert_eq!(sent.len(), 4, "{sent:?}");
         assert_eq!(sent[3], HapticsCommand::Stop);
         assert!(raw.sent_haptics().iter().all(|(d, _)| *d == pad));

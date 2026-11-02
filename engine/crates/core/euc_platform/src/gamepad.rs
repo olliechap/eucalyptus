@@ -1,4 +1,6 @@
-//! The native gamepad backend: gilrs, wrapped here and nowhere else.
+//! The fallback gamepad backend (`gamepads-gilrs`, [`crate::GamepadBackend::Gilrs`]): gilrs,
+//! wrapped here and nowhere else, buttons and sticks only. SDL3 is the main backend (PLAT-10);
+//! PLAT-11 removes this one from Windows and Linux once the manual pad check passes.
 //!
 //! gilrs reads evdev through udev on Linux, Windows.Gaming.Input on Windows and IOKit on
 //! macOS, and carries the SDL controller mapping database for generic pads. Its dead-zone and
@@ -17,7 +19,7 @@ use crate::input::{
 };
 use crate::PlatformError;
 
-pub(crate) struct NativePads {
+pub(crate) struct GilrsPads {
     gilrs: Gilrs,
     ids: HashMap<GamepadId, DeviceId>,
     effects: HashMap<DeviceId, Effect>,
@@ -25,7 +27,7 @@ pub(crate) struct NativePads {
     dpad: HashMap<(DeviceId, bool), f32>,
 }
 
-impl NativePads {
+impl GilrsPads {
     pub(crate) fn new() -> Result<Self, PlatformError> {
         let gilrs = GilrsBuilder::new()
             .with_default_filters(false)
@@ -84,6 +86,9 @@ impl NativePads {
             // gilrs reports what the OS presents; Steam Input's virtual pad is that device.
             virtual_device: pad.os_name().contains("Steam"),
             rumble: pad.is_ff_supported(),
+            // gilrs has no motion sensors.
+            motion: false,
+            handheld: false,
         });
         self.ids.insert(id, device);
         device
@@ -292,9 +297,9 @@ mod tests {
     }
 
     #[test]
-    fn native_pads_are_send() {
+    fn gilrs_pads_are_send() {
         fn assert_send<T: Send>() {}
-        assert_send::<NativePads>();
+        assert_send::<GilrsPads>();
         assert_send::<RawInput>();
     }
 }

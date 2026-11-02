@@ -334,6 +334,8 @@ fn haptics_intensity_and_dead_zones_reach_input() {
         serial: "pad".into(),
         virtual_device: false,
         rumble: true,
+        motion: false,
+        handheld: false,
     });
     let mut input = InputRuntime::new(ActionMap::new(&[]));
     let now = input.now_ns();

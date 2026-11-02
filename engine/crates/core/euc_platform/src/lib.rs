@@ -13,22 +13,33 @@
 //! display rows.
 //!
 //! Raw input goes through [`RawInput`]: apps push keyboard and mouse events from their window
-//! (see [`raw_from_window_event`]), gamepads arrive from the native backend (gilrs, wrapped here
-//! and nowhere else) or from injected events in headless runs, and every event carries a
-//! timestamp on the [`now_ns`] timeline.
+//! (see [`raw_from_window_event`]), gamepads arrive from SDL3 on the pad thread (PLAT-10), from
+//! the gilrs fallback, or from injected events in headless runs, and every event carries a
+//! timestamp on the [`now_ns`] timeline. SDL and gilrs are wrapped here and nowhere else.
 
 mod crash;
 mod display;
 pub mod env;
-#[cfg(feature = "gamepads")]
-mod gamepad;
-// Without the `gamepads` feature the native backend never starts, so servers link no gilrs.
-#[cfg(not(feature = "gamepads"))]
-#[path = "gamepad_off.rs"]
+// gilrs, the fallback backend until PLAT-11. Without its feature, servers link no gilrs.
+#[cfg(feature = "gamepads-gilrs")]
 mod gamepad;
 mod input;
+// The SDL backend's pure-Rust half. Where SDL is not built only the ring types are used, by
+// `RawInput` and its tests.
+#[cfg_attr(
+    not(all(feature = "gamepads", any(target_os = "linux", windows))),
+    allow(dead_code)
+)]
+mod pad_map;
+// SDL3 on the pad thread (PLAT-10): Linux and Windows. Without the `gamepads` feature, and on
+// macOS (PLAT-13), it never starts, so servers link no SDL.
 mod keys;
 mod net;
+#[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
+mod pad_sdl;
+#[cfg(not(all(feature = "gamepads", any(target_os = "linux", windows))))]
+#[path = "gamepad_off.rs"]
+mod pad_sdl;
 mod raw_mouse;
 #[cfg(target_os = "linux")]
 mod raw_mouse_evdev;

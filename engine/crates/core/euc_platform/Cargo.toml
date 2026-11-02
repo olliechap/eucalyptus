@@ -14,8 +14,11 @@ ships = true
 default = ["window", "gamepads"]
 # winit: windows, monitors and window input events. Clients and the studio turn it on.
 window = ["dep:winit"]
-# gilrs: the native gamepad backend. Without it `RawInput` runs headless.
-gamepads = ["dep:gilrs"]
+# SDL3: the gamepad backend, on the pad thread (PLAT-10). Linux and Windows; on macOS it is
+# not built (PLAT-13). Without it `RawInput` runs headless.
+gamepads = ["dep:sdl3-sys"]
+# gilrs: the fallback backend, buttons and sticks only, until PLAT-11 removes it.
+gamepads-gilrs = ["dep:gilrs"]
 
 [dependencies]
 gilrs = { workspace = true, optional = true }
@@ -27,6 +30,10 @@ winit = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+# SDL3 gamepads (PLAT-10), Linux and Windows only; macOS is PLAT-13.
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+sdl3-sys = { workspace = true, optional = true }
 
 # Raw Input on the raw input thread (PLAT-05).
 [target.'cfg(windows)'.dependencies]

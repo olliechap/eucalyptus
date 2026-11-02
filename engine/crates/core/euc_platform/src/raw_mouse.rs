@@ -120,8 +120,8 @@ pub fn decode_raw_mouse(
 
 // ---- The single-producer single-consumer ring ----
 
-struct Slots {
-    slots: Box<[UnsafeCell<MaybeUninit<RawInputEvent>>]>,
+struct Slots<T> {
+    slots: Box<[UnsafeCell<MaybeUninit<T>>]>,
     mask: usize,
     /// The next slot the consumer reads. Only the consumer stores it.
     head: AtomicUsize,
@@ -131,21 +131,22 @@ struct Slots {
 
 // SAFETY: a slot is written only by the one producer while it is outside `head..tail`, and
 // read only by the one consumer while it is inside; the release stores of `tail` and `head`
-// and the acquire loads of them order those accesses. `RawInputEvent` is `Copy`, so a slot
-// never needs dropping.
-unsafe impl Sync for Slots {}
-// SAFETY: as above; the slots hold plain `Copy` data.
-unsafe impl Send for Slots {}
+// and the acquire loads of them order those accesses. `T` is `Copy`, so a slot never needs
+// dropping, and `Send`, so its values may cross to the consumer's thread.
+unsafe impl<T: Copy + Send> Sync for Slots<T> {}
+// SAFETY: as above; the slots hold plain `Copy + Send` data.
+unsafe impl<T: Copy + Send> Send for Slots<T> {}
 
 /// The writing end of an [`event_ring`]. Not `Clone`: there is one producer.
-pub struct EventProducer(Arc<Slots>);
+pub struct EventProducer<T: Copy = RawInputEvent>(Arc<Slots<T>>);
 
 /// The reading end of an [`event_ring`]. Not `Clone`: there is one consumer.
-pub struct EventConsumer(Arc<Slots>);
+pub struct EventConsumer<T: Copy = RawInputEvent>(Arc<Slots<T>>);
 
-/// A lock-free ring of at least `capacity` events (rounded up to a power of two) with one
-/// producer and one consumer.
-pub fn event_ring(capacity: usize) -> (EventProducer, EventConsumer) {
+/// A lock-free ring of at least `capacity` values (rounded up to a power of two) with one
+/// producer and one consumer. The raw input thread's mouse events, the pad thread's messages and
+/// the haptics commands to the pad thread each use one (PLAT-10).
+pub fn event_ring<T: Copy + Send>(capacity: usize) -> (EventProducer<T>, EventConsumer<T>) {
     let size = capacity.max(2).next_power_of_two();
     let slots = (0..size)
         .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
@@ -159,9 +160,9 @@ pub fn event_ring(capacity: usize) -> (EventProducer, EventConsumer) {
     (EventProducer(ring.clone()), EventConsumer(ring))
 }
 
-impl EventProducer {
+impl<T: Copy> EventProducer<T> {
     /// Adds `event`, or gives it back when the ring is full.
-    pub fn push(&mut self, event: RawInputEvent) -> Result<(), RawInputEvent> {
+    pub fn push(&mut self, event: T) -> Result<(), T> {
         let ring = &*self.0;
         let tail = ring.tail.load(Ordering::Relaxed);
         let head = ring.head.load(Ordering::Acquire);
@@ -180,9 +181,9 @@ impl EventProducer {
     }
 }
 
-impl EventConsumer {
+impl<T: Copy> EventConsumer<T> {
     /// The oldest event, if any.
-    pub fn pop(&mut self) -> Option<RawInputEvent> {
+    pub fn pop(&mut self) -> Option<T> {
         let ring = &*self.0;
         let head = ring.head.load(Ordering::Relaxed);
         let tail = ring.tail.load(Ordering::Acquire);

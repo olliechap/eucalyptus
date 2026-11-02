@@ -25,9 +25,11 @@
 //!   at every rate: there is no acceleration curve. Turning the pad right turns the view
 //!   right and tipping its far edge up looks up; `input.look.invert_y` is for sticks and the
 //!   mouse and does not change the gyro.
-//! - **Mode** (`input.gyro.mode`): on, off, or automatic, which is on only for a handheld
-//!   ([`GyroLook::handheld`]). No backend tells handhelds apart yet, so automatic is off and
-//!   gyro is off by default. With `input.gyro.aim_only` the gyro turns only while the game
+//! - **Mode** (`input.gyro.mode`): on, off, or automatic, which turns the view only with
+//!   samples from a handheld's built-in controls: each pad's `DeviceInfo::handheld`, which
+//!   platform's SDL backend reports for the Steam Deck (PLAT-10), or [`GyroLook::handheld`],
+//!   which the game may set for every pad. A docked handheld's controls do not turn gyro on for
+//!   an external pad, and a desk pad's gyro stays off by default. With `input.gyro.aim_only` the gyro turns only while the game
 //!   aims ([`crate::InputRuntime::set_aim`]).
 //!
 //! [`FlickStick`] (`input.gyro.flick_stick`, off by default): pushing the right stick to its
@@ -38,16 +40,17 @@
 //! look unbound.
 //!
 //! The five motion rows (mode, sensitivity, aim only, space, auto-calibration) are read but not
-//! live: no platform backend reports `PadMotion` yet, so they go live with the first one. The two
-//! flick-stick rows are live, since every pad has a right stick.
+//! live: platform's SDL backend reports `PadMotion` (PLAT-10), but none is verified on a real pad
+//! until the person check passes, so PLAT-11 turns them live. The two flick-stick rows are live,
+//! since every pad has a right stick.
 //!
 //! The turn goes to [`crate::LookLatch::add_turn`] at each sample, so it reaches the tick's
 //! `InputFrame` and the camera's latched view.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{PI, TAU};
 
-use euc_platform::{DeviceId, PadAxis, RawInputEvent, RawInputKind};
+use euc_platform::{DeviceEvent, DeviceId, PadAxis, RawInputEvent, RawInputKind};
 use euc_reflect::settings::SettingValue;
 
 /// `input.gyro.mode`: `auto`, `off` or `on`.
@@ -526,10 +529,12 @@ impl FlickStick {
 #[derive(Clone, Debug, Default)]
 pub struct GyroLook {
     pub settings: GyroSettings,
-    /// Whether the player's pad is a handheld, for `input.gyro.mode` automatic. The game or a
-    /// platform backend sets it; nothing detects it yet.
+    /// Treats every pad as a handheld for `input.gyro.mode` automatic. The game may set it;
+    /// platform's per-pad `DeviceInfo::handheld` (from [`Self::device_event`]) applies without it.
     pub handheld: bool,
     pads: BTreeMap<DeviceId, PadGyro>,
+    /// Pads that are a handheld's built-in controls, from device events.
+    handhelds: BTreeSet<DeviceId>,
     flick: FlickStick,
 }
 
@@ -554,6 +559,25 @@ impl GyroLook {
     /// Forgets a pad that went away.
     pub fn remove(&mut self, device: DeviceId) {
         self.pads.remove(&device);
+        self.handhelds.remove(&device);
+    }
+
+    /// Keeps each pad's handheld flag from hot-plug events, and forgets a pad that went away.
+    pub fn device_event(&mut self, event: &DeviceEvent) {
+        match event {
+            DeviceEvent::Added(info) if info.handheld => {
+                self.handhelds.insert(info.id);
+            }
+            DeviceEvent::Added(info) => {
+                self.handhelds.remove(&info.id);
+            }
+            DeviceEvent::Removed(id) => self.remove(*id),
+        }
+    }
+
+    /// Whether `device` is a handheld's built-in controls, by its device events.
+    pub fn is_handheld(&self, device: DeviceId) -> bool {
+        self.handhelds.contains(&device)
     }
 
     /// Takes the player's events from one sample at `now_ns` and returns the turn they give,
@@ -561,7 +585,7 @@ impl GyroLook {
     /// `input.gyro.aim_only`. Calibration keeps learning while the gyro is off.
     pub fn observe(&mut self, events: &[RawInputEvent], now_ns: u64, aiming: bool) -> (f32, f32) {
         let settings = self.settings;
-        let gyro_on = settings.gyro_on(self.handheld) && (aiming || !settings.aim_only);
+        let aim_ok = aiming || !settings.aim_only;
         let scale = settings.sensitivity;
         let flick_ns = u64::from(settings.flick_time_ms) * 1_000_000;
         let (mut yaw, mut pitch) = (0.0, 0.0);
@@ -571,6 +595,8 @@ impl GyroLook {
                     if !gyro.iter().chain(&accel).all(|v| v.is_finite()) {
                         continue;
                     }
+                    let handheld = self.handheld || self.handhelds.contains(&event.device);
+                    let gyro_on = settings.gyro_on(handheld) && aim_ok;
                     let pad = self.pads.entry(event.device).or_default();
                     let gap = pad.last_ns.map_or(0, |last| {
                         event.t_ns.saturating_sub(last).min(MAX_SAMPLE_GAP_NS)
@@ -765,6 +791,58 @@ mod tests {
                 "{space:?}"
             );
         }
+    }
+
+    #[test]
+    fn automatic_gyro_follows_the_pad_that_moves() {
+        use euc_platform::{DeviceInfo, DeviceKind};
+        let deck = DeviceId(3);
+        let desk = DeviceId(4);
+        let info = |id, handheld| {
+            DeviceEvent::Added(DeviceInfo {
+                id,
+                name: "Pad".into(),
+                kind: DeviceKind::Gamepad,
+                virtual_device: false,
+                rumble: true,
+                motion: true,
+                handheld,
+            })
+        };
+        let mut look = GyroLook::new(GyroSettings::default());
+        assert_eq!(look.settings.mode, GyroMode::Auto);
+        look.device_event(&info(deck, true));
+        look.device_event(&info(desk, false));
+        assert!(look.is_handheld(deck) && !look.is_handheld(desk));
+        let turn = |device, t| RawInputEvent {
+            device,
+            t_ns: t,
+            kind: RawInputKind::PadMotion {
+                gyro: [0.0, -1.0, 0.0],
+                accel: FLAT,
+            },
+        };
+        look.observe(&[turn(deck, 0), turn(desk, 0)], 0, false);
+        // The Deck's motion turns the view; the desk pad's does not.
+        let (yaw, _) = look.observe(&[turn(deck, STEP_NS)], STEP_NS, false);
+        assert!((yaw - 1e-3).abs() < 1e-6, "{yaw}");
+        assert_eq!(
+            look.observe(&[turn(desk, STEP_NS)], STEP_NS, false),
+            (0.0, 0.0)
+        );
+        // The Deck's removal clears its flag.
+        look.device_event(&DeviceEvent::Removed(deck));
+        assert!(!look.is_handheld(deck));
+        look.device_event(&info(deck, false));
+        look.observe(&[turn(deck, 2 * STEP_NS)], 2 * STEP_NS, false);
+        assert_eq!(
+            look.observe(&[turn(deck, 3 * STEP_NS)], 3 * STEP_NS, false),
+            (0.0, 0.0)
+        );
+        // The game's override still turns every pad on.
+        look.handheld = true;
+        let (yaw, _) = look.observe(&[turn(desk, 2 * STEP_NS)], 2 * STEP_NS, false);
+        assert!(yaw.abs() > 0.0);
     }
 
     #[test]

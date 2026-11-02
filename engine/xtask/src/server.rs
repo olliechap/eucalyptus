@@ -5,7 +5,7 @@
 //!
 //! It reads `cargo metadata` once and resolves features itself. A `shared` crate is checked as a
 //! server links it: with no features of its own, so a default feature that exists for clients
-//! (`euc_platform`'s `window` and `gamepads`, `euc_input`'s `devices`) is not counted, while every
+//! (`euc_platform`'s `window`, `gamepads` and `gamepads-gilrs`, `euc_input`'s `devices`) is not counted, while every
 //! feature a dependency edge asks for is. A `server` crate is a server build, so it starts from
 //! its default features. An optional dependency is followed only when a feature turns it on. Dev and
 //! build dependencies never reach a server binary, so they are skipped. Target-specific
@@ -19,7 +19,7 @@ use serde_json::Value;
 
 /// Packages a dedicated server must never link (README §7.1 rule 5: servers carry no window,
 /// GPU, audio device, gamepad or editor UI code).
-pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui"];
+pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui", "sdl3-sys"];
 
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
 /// so no `shared`, `server` or `client` crate may link one: a second thread pool would compete
@@ -858,6 +858,52 @@ mod tests {
             err,
             "euc_transport (shared) links winit, a forbidden package: euc_transport -> euc_platform -> winit"
         );
+    }
+
+    #[test]
+    fn a_shared_crate_with_sdl3_is_refused() {
+        // SDL3 is the desktop gamepad backend (PLAT-10): a client feature of platform's. A shared
+        // crate that asks for it would put SDL into a server.
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &["gamepads"])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["gamepads"], "gamepads": ["dep:sdl3-sys"]}),
+                &[("sdl3-sys", true, true, &[])],
+                &[],
+            )
+            .add("sdl3-sys", None, json!({"default": []}), &[], &[]);
+        assert_eq!(
+            check_metadata(&fixture.json()).unwrap_err(),
+            "euc_sim (shared) links sdl3-sys, a forbidden package: euc_sim -> euc_platform -> sdl3-sys"
+        );
+        // Without the feature, platform links no SDL.
+        let mut clean = Fixture::new();
+        clean
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_platform", false, false, &[])],
+                &[],
+            )
+            .add(
+                "euc_platform",
+                Some("shared"),
+                json!({"default": ["gamepads"], "gamepads": ["dep:sdl3-sys"]}),
+                &[("sdl3-sys", true, true, &[])],
+                &[],
+            )
+            .add("sdl3-sys", None, json!({"default": []}), &[], &[]);
+        assert!(check_metadata(&clean.json()).is_ok());
     }
 
     #[test]

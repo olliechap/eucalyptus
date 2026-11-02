@@ -1,9 +1,12 @@
 //! Raw input: devices, timestamped events, and haptics output.
 //!
 //! [`RawInput`] keeps a bounded event ring. Apps push keyboard and mouse events from their
-//! window, the gamepad backend pushes pad events when [`RawInput::pump`] runs, and tests or
+//! window, the gamepad backend's events move in when [`RawInput::pump`] runs, and tests or
 //! agents [`inject`](RawInput::inject) events and simulate hot-plug. On overflow, motion
-//! coalesces and button events are kept (PLAT-D9).
+//! coalesces, then pad motion samples go, and button events are kept (PLAT-D9).
+//!
+//! Gamepads come from SDL3 on their own thread, `euc-pad-input` (PLAT-10), or from gilrs, the
+//! fallback, polled in `pump`. Only one backend runs at a time.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
@@ -11,7 +14,9 @@ use std::time::Instant;
 
 use euc_reflect::settings::SettingValue;
 
-use crate::gamepad::NativePads;
+#[cfg(feature = "gamepads-gilrs")]
+use crate::gamepad::GilrsPads;
+use crate::pad_map::{PadLink, PadMsg};
 use crate::raw_mouse::{MouseBackend, RawMouseThread};
 use crate::{KeyCode, MouseButton, PlatformError};
 
@@ -59,6 +64,10 @@ pub struct DeviceDesc {
     /// sample this device only, not the hardware underneath it.
     pub virtual_device: bool,
     pub rumble: bool,
+    /// The pad reports [`RawInputKind::PadMotion`].
+    pub motion: bool,
+    /// A handheld's built-in controls (Steam Deck), for `input.gyro.mode` automatic.
+    pub handheld: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +77,10 @@ pub struct DeviceInfo {
     pub kind: DeviceKind,
     pub virtual_device: bool,
     pub rumble: bool,
+    /// The pad reports [`RawInputKind::PadMotion`].
+    pub motion: bool,
+    /// A handheld's built-in controls (Steam Deck), for `input.gyro.mode` automatic.
+    pub handheld: bool,
 }
 
 /// Hot-plug notifications, drained with [`RawInput::drain_device_events`].
@@ -230,8 +243,9 @@ pub enum RawInputKind {
     /// convention). Rotation is right-handed: positive is counter-clockwise looking down the
     /// axis from its positive end. `t_ns` is the sample's own time, strictly increasing per
     /// device, so a report carrying several samples stamps each one. Uncalibrated:
-    /// `euc_input`'s gyro removes the bias. Never coalesced, since rates do not add. No backend
-    /// reports it yet (gilrs has no motion sensors); tools and tests inject it.
+    /// `euc_input`'s gyro removes the bias. Never coalesced, since rates do not add; on
+    /// overflow the oldest sample goes before any press (PLAT-D9). The SDL backend reports it
+    /// for pads with motion sensors (PLAT-10); gilrs has none.
     PadMotion {
         gyro: [f32; 3],
         accel: [f32; 3],
@@ -284,7 +298,7 @@ pub struct RawInputEvent {
 }
 
 /// A haptics request for one device.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HapticsCommand {
     /// Dual-motor rumble. Strengths are 0 to 1; the low motor is the heavy one.
     Rumble {
@@ -327,8 +341,12 @@ pub enum PadTriggerEffect {
 pub enum GamepadBackend {
     /// No OS gamepads: only injected and simulated devices. Servers, CI and agents use it.
     Headless,
-    /// The desktop backend (gilrs: evdev and udev on Linux, Windows.Gaming.Input, IOKit).
+    /// SDL3: joystick, HIDAPI and sensor subsystems (the `gamepads` feature), on the pad
+    /// thread. Linux and Windows; macOS is PLAT-13.
     Native,
+    /// gilrs, buttons and sticks only, no motion (the `gamepads-gilrs` feature). Removed by
+    /// PLAT-11.
+    Gilrs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,8 +397,11 @@ impl RawInputDesc {
 pub struct RingStats {
     /// Motion events merged into a later one because the ring was full.
     pub coalesced: u64,
-    /// Events lost because the ring was full of presses.
+    /// Events lost because the ring was full of presses, and pad messages for a pad the main
+    /// thread no longer knows.
     pub dropped: u64,
+    /// `PadMotion` samples dropped to make room for presses (PLAT-D9).
+    pub motion_dropped: u64,
 }
 
 /// Raw input devices, the event ring, and haptics output.
@@ -393,7 +414,14 @@ pub struct RawInput {
     device_events: Vec<DeviceEvent>,
     next_device: u32,
     sent: Vec<(DeviceId, HapticsCommand)>,
-    native: Option<NativePads>,
+    backend: GamepadBackend,
+    /// The SDL pad thread's end: its message ring, device descriptions and haptics commands.
+    pads: Option<PadLink>,
+    /// SDL instance ids of the pads the pad thread reported, and back.
+    pad_devices: BTreeMap<u32, DeviceId>,
+    pad_instances: BTreeMap<DeviceId, u32>,
+    #[cfg(feature = "gamepads-gilrs")]
+    gilrs: Option<GilrsPads>,
     native_error: Option<String>,
     ime: VecDeque<ImeText>,
     next_ime: u32,
@@ -406,15 +434,23 @@ pub struct RawInput {
 }
 
 impl RawInput {
-    /// Opens the backend `desc` names. If the native backend cannot start (no udev, no
-    /// permission), input runs headless and [`RawInput::backend_error`] says why.
+    /// Opens the backend `desc` names, and only that one. If it cannot start (not built, no
+    /// permission, SDL already open in this process), input runs headless and
+    /// [`RawInput::backend_error`] says why.
     pub fn new(desc: RawInputDesc) -> Self {
         let mut input = Self::empty(desc.ring);
-        if desc.gamepads == GamepadBackend::Native {
-            match NativePads::new() {
-                Ok(native) => input.native = Some(native),
-                Err(err) => input.native_error = Some(err.to_string()),
-            }
+        match desc.gamepads {
+            GamepadBackend::Headless => {}
+            GamepadBackend::Native => match crate::pad_sdl::start(desc.ring) {
+                Ok(link) => {
+                    input.pads = Some(link);
+                    input.backend = GamepadBackend::Native;
+                }
+                Err(err) => input.native_error = Some(err),
+            },
+            GamepadBackend::Gilrs => input.start_gilrs(),
+        }
+        if input.backend != GamepadBackend::Headless {
             input.pump();
         }
         if desc.raw_mouse {
@@ -424,6 +460,32 @@ impl RawInput {
             }
         }
         input
+    }
+
+    #[cfg(feature = "gamepads-gilrs")]
+    fn start_gilrs(&mut self) {
+        match GilrsPads::new() {
+            Ok(gilrs) => {
+                self.gilrs = Some(gilrs);
+                self.backend = GamepadBackend::Gilrs;
+            }
+            Err(err) => self.native_error = Some(err.to_string()),
+        }
+    }
+
+    #[cfg(not(feature = "gamepads-gilrs"))]
+    fn start_gilrs(&mut self) {
+        self.native_error = Some(
+            "gilrs gamepads: euc_platform was built without the `gamepads-gilrs` feature".into(),
+        );
+    }
+
+    /// Runs `link` as the pad thread's end (tests drive it with scripted messages).
+    #[cfg(test)]
+    pub(crate) fn set_pads(&mut self, link: PadLink) {
+        self.pads = Some(link);
+        self.backend = GamepadBackend::Native;
+        self.native_error = None;
     }
 
     /// Keyboard and mouse only, plus whatever a test injects.
@@ -445,6 +507,8 @@ impl RawInput {
                     kind,
                     virtual_device: false,
                     rumble: false,
+                    motion: false,
+                    handheld: false,
                 },
             );
         }
@@ -457,7 +521,12 @@ impl RawInput {
             device_events: Vec::new(),
             next_device: DeviceId::FIRST_PAD.0,
             sent: Vec::new(),
-            native: None,
+            backend: GamepadBackend::Headless,
+            pads: None,
+            pad_devices: BTreeMap::new(),
+            pad_instances: BTreeMap::new(),
+            #[cfg(feature = "gamepads-gilrs")]
+            gilrs: None,
             native_error: None,
             ime: VecDeque::new(),
             next_ime: 0,
@@ -469,12 +538,17 @@ impl RawInput {
         }
     }
 
-    /// True when OS gamepads are being read.
+    /// True when OS gamepads are being read, by either backend.
     pub fn native(&self) -> bool {
-        self.native.is_some()
+        self.backend != GamepadBackend::Headless
     }
 
-    /// Why the native backend did not start, if it was asked for and failed.
+    /// The gamepad backend that is running, `Headless` when none started.
+    pub fn gamepad_backend(&self) -> GamepadBackend {
+        self.backend
+    }
+
+    /// Why the gamepad backend did not start, if one was asked for and failed.
     pub fn backend_error(&self) -> Option<&str> {
         self.native_error.as_deref()
     }
@@ -581,15 +655,51 @@ impl RawInput {
         self.owns_mouse() && self.raw_mouse.is_some()
     }
 
-    /// Moves what the raw input thread read and the native gamepad backend into the ring. Call
-    /// once per frame, before draining.
+    /// Moves what the raw input thread and the pad thread read, or what gilrs has, into the
+    /// ring. Call once per frame, before draining.
     pub fn pump(&mut self) {
         self.pump_raw_mouse();
-        let Some(mut native) = self.native.take() else {
+        self.pump_pads();
+        #[cfg(feature = "gamepads-gilrs")]
+        if let Some(mut gilrs) = self.gilrs.take() {
+            gilrs.poll(self);
+            self.gilrs = Some(gilrs);
+        }
+    }
+
+    /// Applies the pad thread's messages in order: a `Connected` registers its device (so ids,
+    /// and the old id for a reconnecting serial, are allocated here only), events go into the
+    /// ring under their device, and a `Disconnected` removes the device after its last events,
+    /// so the releases SDL sends on unplug reach the game before `Removed`.
+    fn pump_pads(&mut self) {
+        let Some(mut link) = self.pads.take() else {
             return;
         };
-        native.poll(self);
-        self.native = Some(native);
+        while let Some(msg) = link.pop() {
+            match msg {
+                PadMsg::Connected { pad } => {
+                    let Some(desc) = link.desc_for(pad) else {
+                        self.stats.dropped += 1;
+                        continue;
+                    };
+                    let id = self.connect(desc);
+                    self.pad_devices.insert(pad, id);
+                    self.pad_instances.insert(id, pad);
+                }
+                PadMsg::Event { pad, t_ns, kind } => match self.pad_devices.get(&pad) {
+                    Some(&device) => self.push(RawInputEvent { device, t_ns, kind }),
+                    None => self.stats.dropped += 1,
+                },
+                PadMsg::Disconnected { pad } => match self.pad_devices.remove(&pad) {
+                    Some(id) => {
+                        self.pad_instances.remove(&id);
+                        self.disconnect(id);
+                    }
+                    None => self.stats.dropped += 1,
+                },
+            }
+        }
+        self.pads = Some(link);
     }
 
     /// Adds one event (keyboard and mouse from the app's window, or a backend's).
@@ -598,7 +708,8 @@ impl RawInput {
             self.make_room(&event);
         }
         if self.ring.len() >= self.capacity {
-            // Nothing could coalesce: the new event is motion that merged into the ring.
+            // Nothing was removed: the new event merged into the ring, or was a `PadMotion`
+            // sample with none queued to give way.
             return;
         }
         self.ring.push_back(event);
@@ -679,39 +790,11 @@ impl RawInput {
     }
 
     fn make_room(&mut self, incoming: &RawInputEvent) {
-        // 1. Merge the oldest motion event into a later one of the same control.
-        for i in 0..self.ring.len() {
-            let older = self.ring[i];
-            if !older.kind.is_motion() {
-                continue;
-            }
-            let later = (i + 1..self.ring.len())
-                .find(|&j| same_motion(&older, &self.ring[j]))
-                .map(|j| (j, &mut self.ring[j]));
-            if let Some((_, later)) = later {
-                merge_motion(&older, later);
-                self.ring.remove(i);
-                self.stats.coalesced += 1;
-                return;
-            }
+        match make_room_in(&mut self.ring, incoming) {
+            Room::Coalesced | Room::IncomingMerged => self.stats.coalesced += 1,
+            Room::MotionDropped | Room::IncomingMotionDropped => self.stats.motion_dropped += 1,
+            Room::Dropped => self.stats.dropped += 1,
         }
-        // 2. Merge the incoming motion into the newest queued event of the same control.
-        if incoming.kind.is_motion()
-            && let Some(latest) = self
-                .ring
-                .iter_mut()
-                .rev()
-                .find(|queued| same_motion(queued, incoming))
-        {
-            let mut merged = *incoming;
-            merge_motion(latest, &mut merged);
-            *latest = merged;
-            self.stats.coalesced += 1;
-            return;
-        }
-        // 3. The ring is all presses: the oldest is lost.
-        self.ring.pop_front();
-        self.stats.dropped += 1;
     }
 
     /// Moves every event with `t_ns <= deadline_ns` into `out`, in timestamp order. Later
@@ -744,13 +827,20 @@ impl RawInput {
         self.ring.len()
     }
 
-    /// The ring's counters, with the raw input thread's backlog counters added.
+    /// The ring's counters, with the raw input thread's and the pad thread's backlog counters
+    /// added.
     pub fn stats(&self) -> RingStats {
         let mut stats = self.stats;
         if let Some(thread) = &self.raw_mouse {
             let (coalesced, dropped) = thread.backlog_stats();
             stats.coalesced += coalesced;
             stats.dropped += dropped;
+        }
+        if let Some(link) = &self.pads {
+            let (coalesced, dropped, motion_dropped) = link.backlog_stats();
+            stats.coalesced += coalesced;
+            stats.dropped += dropped;
+            stats.motion_dropped += motion_dropped;
         }
         stats
     }
@@ -788,6 +878,8 @@ impl RawInput {
             kind: desc.kind,
             virtual_device: desc.virtual_device,
             rumble: desc.rumble,
+            motion: desc.motion,
+            handheld: desc.handheld,
         };
         self.devices.insert(id, info.clone());
         self.device_events.push(DeviceEvent::Added(info));
@@ -813,7 +905,9 @@ impl RawInput {
     }
 
     /// Sends haptics to a pad. Unknown devices fail; a device without rumble ignores the
-    /// command. Every accepted command is also kept in [`RawInput::sent_haptics`].
+    /// command. An SDL pad's command goes to the pad thread through a ring of
+    /// [`HAPTICS_RING`](crate::pad_map::HAPTICS_RING) commands; when it is full the command is
+    /// refused. Every accepted command is also kept in [`RawInput::sent_haptics`].
     pub fn send_haptics(
         &mut self,
         device: DeviceId,
@@ -826,8 +920,13 @@ impl RawInput {
         if info.kind != DeviceKind::Gamepad {
             return Err(PlatformError::Unsupported("haptics on a keyboard or mouse"));
         }
-        if let Some(native) = &mut self.native {
-            native.send_haptics(device, &cmd)?;
+        if let (Some(link), Some(&pad)) = (&mut self.pads, self.pad_instances.get(&device)) {
+            link.send_haptics(pad, cmd)
+                .map_err(|_| PlatformError::Gamepad("haptics queue full".into()))?;
+        }
+        #[cfg(feature = "gamepads-gilrs")]
+        if let Some(gilrs) = &mut self.gilrs {
+            gilrs.send_haptics(device, &cmd)?;
         }
         self.sent.push((device, cmd));
         Ok(())
@@ -842,6 +941,111 @@ impl RawInput {
     pub fn clear_sent_haptics(&mut self) {
         self.sent.clear();
     }
+}
+
+/// An entry of a queue that [`make_room_in`] can make room in: the main ring's events, or the
+/// pad thread's backlog, whose device messages are never chosen.
+pub(crate) trait QueuedEvent {
+    /// The event this entry carries, if it is one.
+    fn event(&self) -> Option<RawInputEvent>;
+    /// Replaces the event this entry carries.
+    fn set_event(&mut self, event: RawInputEvent);
+}
+
+impl QueuedEvent for RawInputEvent {
+    fn event(&self) -> Option<RawInputEvent> {
+        Some(*self)
+    }
+
+    fn set_event(&mut self, event: RawInputEvent) {
+        *self = event;
+    }
+}
+
+/// What [`make_room_in`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// Two queued motion events merged; push the incoming one.
+    Coalesced,
+    /// The incoming motion merged into a queued one; do not push it.
+    IncomingMerged,
+    /// A queued `PadMotion` sample went; push the incoming event.
+    MotionDropped,
+    /// The incoming `PadMotion` sample went, since no queued one could; do not push it.
+    IncomingMotionDropped,
+    /// The oldest queued press went; push the incoming event.
+    Dropped,
+}
+
+/// Makes room for `incoming` in a full queue (PLAT-D9), the one order the main ring and the
+/// pad thread's backlog share:
+/// 1. merge the oldest motion event into a later one of the same control;
+/// 2. merge incoming motion into the newest queued event of the same control;
+/// 3. drop the oldest `PadMotion` of the incoming event's device, else the oldest in the queue;
+///    with none queued, an incoming `PadMotion` is itself dropped, so a press is never lost for
+///    a motion sample;
+/// 4. the queue is all presses: the oldest is lost.
+pub(crate) fn make_room_in<T: QueuedEvent>(
+    queue: &mut VecDeque<T>,
+    incoming: &RawInputEvent,
+) -> Room {
+    // 1.
+    for i in 0..queue.len() {
+        let Some(older) = queue[i].event() else {
+            continue;
+        };
+        if !older.kind.is_motion() {
+            continue;
+        }
+        let later = (i + 1..queue.len())
+            .find(|&j| queue[j].event().is_some_and(|e| same_motion(&older, &e)));
+        if let Some(j) = later
+            && let Some(mut merged) = queue[j].event()
+        {
+            merge_motion(&older, &mut merged);
+            queue[j].set_event(merged);
+            queue.remove(i);
+            return Room::Coalesced;
+        }
+    }
+    // 2.
+    if incoming.kind.is_motion()
+        && let Some(latest) = queue
+            .iter_mut()
+            .rev()
+            .find(|queued| queued.event().is_some_and(|e| same_motion(&e, incoming)))
+        && let Some(queued) = latest.event()
+    {
+        let mut merged = *incoming;
+        merge_motion(&queued, &mut merged);
+        latest.set_event(merged);
+        return Room::IncomingMerged;
+    }
+    // 3.
+    let is_pad_motion = |e: &RawInputEvent| matches!(e.kind, RawInputKind::PadMotion { .. });
+    let oldest_motion = queue
+        .iter()
+        .position(|q| {
+            q.event()
+                .is_some_and(|e| is_pad_motion(&e) && e.device == incoming.device)
+        })
+        .or_else(|| {
+            queue
+                .iter()
+                .position(|q| q.event().is_some_and(|e| is_pad_motion(&e)))
+        });
+    if let Some(i) = oldest_motion {
+        queue.remove(i);
+        return Room::MotionDropped;
+    }
+    if is_pad_motion(incoming) {
+        return Room::IncomingMotionDropped;
+    }
+    // 4.
+    if let Some(i) = queue.iter().position(|q| q.event().is_some()) {
+        queue.remove(i);
+    }
+    Room::Dropped
 }
 
 pub(crate) fn same_motion(a: &RawInputEvent, b: &RawInputEvent) -> bool {
@@ -870,17 +1074,335 @@ pub(crate) fn merge_motion(older: &RawInputEvent, later: &mut RawInputEvent) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod tests {
+    use std::sync::{Mutex, MutexGuard};
 
-    fn pad(input: &mut RawInput, serial: &str) -> DeviceId {
-        input.connect(DeviceDesc {
+    use super::*;
+    use crate::pad_map::pad_channel;
+
+    /// Tests that start SDL hold this, so they never race for the process's one SDL backend.
+    pub(crate) fn sdl_lock() -> MutexGuard<'static, ()> {
+        static SDL_TESTS: Mutex<()> = Mutex::new(());
+        SDL_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn desc(serial: &str) -> DeviceDesc {
+        DeviceDesc {
             name: "Test pad".into(),
             kind: DeviceKind::Gamepad,
             serial: serial.into(),
             virtual_device: false,
             rumble: true,
+            motion: true,
+            handheld: false,
+        }
+    }
+
+    fn pad(input: &mut RawInput, serial: &str) -> DeviceId {
+        input.connect(desc(serial))
+    }
+
+    fn motion(device: DeviceId, t: u64) -> RawInputEvent {
+        ev(
+            device,
+            t,
+            RawInputKind::PadMotion {
+                gyro: [t as f32; 3],
+                accel: [0.0; 3],
+            },
+        )
+    }
+
+    fn press(device: DeviceId, t: u64, pressed: bool) -> RawInputEvent {
+        ev(
+            device,
+            t,
+            RawInputKind::PadButton {
+                button: PadButton::South,
+                pressed,
+            },
+        )
+    }
+
+    fn small(ring: usize) -> RawInput {
+        RawInput::new(RawInputDesc {
+            ring,
+            gamepads: GamepadBackend::Headless,
+            raw_mouse: false,
         })
+    }
+
+    fn drained(input: &mut RawInput) -> Vec<RawInputEvent> {
+        let mut out = Vec::new();
+        input.drain_until(u64::MAX, &mut out);
+        out
+    }
+
+    #[test]
+    fn oldest_pad_motion_goes_before_any_press() {
+        let mut input = small(4);
+        let a = pad(&mut input, "a");
+        let b = pad(&mut input, "b");
+        input.inject(&[motion(b, 1), motion(a, 2), press(a, 3, true), motion(a, 4)]);
+        // A new press of pad a: a's oldest sample goes, not b's, never a press.
+        input.push(press(a, 5, false));
+        assert_eq!(
+            drained(&mut input),
+            [
+                motion(b, 1),
+                press(a, 3, true),
+                motion(a, 4),
+                press(a, 5, false)
+            ]
+        );
+        assert_eq!(input.stats().motion_dropped, 1);
+        // With none of the device's own, the oldest sample of any device goes.
+        input.inject(&[
+            motion(b, 6),
+            press(a, 7, true),
+            press(a, 8, false),
+            press(a, 9, true),
+        ]);
+        input.push(press(a, 10, false));
+        assert_eq!(
+            drained(&mut input),
+            [
+                press(a, 7, true),
+                press(a, 8, false),
+                press(a, 9, true),
+                press(a, 10, false)
+            ]
+        );
+        assert_eq!(input.stats().motion_dropped, 2);
+        // With no sample left, a press is lost as before.
+        input.inject(&[
+            press(a, 11, true),
+            press(a, 12, false),
+            press(a, 13, true),
+            press(a, 14, false),
+        ]);
+        input.push(press(a, 15, true));
+        assert_eq!(input.stats().dropped, 1);
+        assert_eq!(input.stats().motion_dropped, 2);
+    }
+
+    #[test]
+    fn pad_motion_never_coalesces() {
+        let mut input = small(4);
+        let a = pad(&mut input, "a");
+        input.inject(&[motion(a, 1), motion(a, 2), motion(a, 3), motion(a, 4)]);
+        input.push(motion(a, 5));
+        // The oldest sample goes; every kept sample's rate is its own.
+        assert_eq!(
+            drained(&mut input),
+            [motion(a, 2), motion(a, 3), motion(a, 4), motion(a, 5)]
+        );
+        assert_eq!(input.stats().coalesced, 0);
+        assert_eq!(input.stats().motion_dropped, 1);
+    }
+
+    #[test]
+    fn an_incoming_pad_motion_never_costs_a_press() {
+        let mut input = small(4);
+        let a = pad(&mut input, "a");
+        let presses = [
+            press(a, 1, true),
+            press(a, 2, false),
+            press(a, 3, true),
+            press(a, 4, false),
+        ];
+        input.inject(&presses);
+        input.push(motion(a, 5));
+        assert_eq!(drained(&mut input), presses);
+        assert_eq!(input.stats().motion_dropped, 1);
+        assert_eq!(input.stats().dropped, 0);
+    }
+
+    #[test]
+    fn unplug_releases_reach_the_game_before_removed() {
+        let mut input = RawInput::headless();
+        let (mut sink, link) = pad_channel(64);
+        input.set_pads(link);
+        let held = |pressed| RawInputKind::PadButton {
+            button: PadButton::South,
+            pressed,
+        };
+        sink.connect(11, desc("serial-11"));
+        sink.offer(PadMsg::Event {
+            pad: 11,
+            t_ns: 1,
+            kind: held(true),
+        });
+        input.pump();
+        let mut devices = Vec::new();
+        input.drain_device_events(&mut devices);
+        let id = match &devices[..] {
+            [DeviceEvent::Added(info)] => info.id,
+            other => panic!("{other:?}"),
+        };
+        assert!(input.device(id).unwrap().motion);
+        // Unplugged with the button held: SDL sends the release, then the removal.
+        sink.offer(PadMsg::Event {
+            pad: 11,
+            t_ns: 2,
+            kind: held(false),
+        });
+        sink.offer(PadMsg::Disconnected { pad: 11 });
+        // A late event for the gone instance is dropped and counted.
+        sink.offer(PadMsg::Event {
+            pad: 11,
+            t_ns: 3,
+            kind: held(true),
+        });
+        input.pump();
+        let events = drained(&mut input);
+        assert_eq!(events, [press(id, 1, true), press(id, 2, false)]);
+        devices.clear();
+        input.drain_device_events(&mut devices);
+        assert_eq!(devices, [DeviceEvent::Removed(id)]);
+        assert!(input.device(id).is_none());
+        assert_eq!(input.stats().dropped, 1);
+        // Replugged: the same serial gets the same id back.
+        sink.connect(12, desc("serial-11"));
+        input.pump();
+        devices.clear();
+        input.drain_device_events(&mut devices);
+        assert!(matches!(&devices[..], [DeviceEvent::Added(info)] if info.id == id));
+    }
+
+    #[test]
+    fn a_full_haptics_ring_refuses_and_does_not_log() {
+        let mut input = RawInput::headless();
+        let (mut sink, link) = pad_channel(64);
+        input.set_pads(link);
+        sink.connect(5, desc("five"));
+        input.pump();
+        let id = input.devices().last().unwrap().id;
+        let rumble = |i| HapticsCommand::Rumble {
+            low: 0.5,
+            high: 0.0,
+            duration_ms: i,
+        };
+        for i in 0..crate::pad_map::HAPTICS_RING as u32 {
+            input.send_haptics(id, rumble(i)).unwrap();
+        }
+        let refused = input.send_haptics(id, rumble(99));
+        assert!(
+            matches!(&refused, Err(PlatformError::Gamepad(msg)) if msg == "haptics queue full"),
+            "{refused:?}"
+        );
+        assert_eq!(input.sent_haptics().len(), crate::pad_map::HAPTICS_RING);
+        assert!(!input.sent_haptics().iter().any(|(_, c)| *c == rumble(99)));
+        // Once the pad thread drains it, commands go through again.
+        while sink.haptics.pop().is_some() {}
+        input.send_haptics(id, rumble(99)).unwrap();
+    }
+
+    #[test]
+    fn haptics_reach_the_pad_thread() {
+        let mut input = RawInput::headless();
+        let (mut sink, link) = pad_channel(64);
+        input.set_pads(link);
+        sink.connect(21, desc("x"));
+        sink.connect(22, desc("y"));
+        input.pump();
+        let ids: Vec<_> = input.devices().iter().skip(2).map(|d| d.id).collect();
+        let simulated = pad(&mut input, "simulated");
+        let a = HapticsCommand::Rumble {
+            low: 1.0,
+            high: 0.25,
+            duration_ms: 100,
+        };
+        let b = HapticsCommand::TriggerRumble {
+            left: 0.5,
+            right: 0.0,
+            duration_ms: 20,
+        };
+        input.send_haptics(ids[1], a).unwrap();
+        input.send_haptics(ids[0], b).unwrap();
+        // A simulated device sends nothing to the thread and is still logged.
+        input.send_haptics(simulated, HapticsCommand::Stop).unwrap();
+        assert_eq!(sink.haptics.pop(), Some((22, a)));
+        assert_eq!(sink.haptics.pop(), Some((21, b)));
+        assert_eq!(sink.haptics.pop(), None);
+        assert_eq!(
+            input.sent_haptics(),
+            &[(ids[1], a), (ids[0], b), (simulated, HapticsCommand::Stop)]
+        );
+        assert_eq!(
+            crate::pad_map::haptics_call(a)[0],
+            Some(crate::pad_map::HapticsCall::Rumble {
+                low: 0xFFFF,
+                high: 0x4000,
+                ms: 100
+            })
+        );
+    }
+
+    #[test]
+    fn one_backend_runs() {
+        let _sdl = sdl_lock();
+        let native = RawInput::new(RawInputDesc {
+            ring: 64,
+            gamepads: GamepadBackend::Native,
+            raw_mouse: false,
+        });
+        // SDL runs, or nothing does: `Native` never starts gilrs.
+        assert!(matches!(
+            native.gamepad_backend(),
+            GamepadBackend::Native | GamepadBackend::Headless
+        ));
+        #[cfg(feature = "gamepads-gilrs")]
+        assert!(native.gilrs.is_none());
+        drop(native);
+        let gilrs = RawInput::new(RawInputDesc {
+            ring: 64,
+            gamepads: GamepadBackend::Gilrs,
+            raw_mouse: false,
+        });
+        // gilrs runs, or nothing does: `Gilrs` never starts SDL.
+        assert!(matches!(
+            gilrs.gamepad_backend(),
+            GamepadBackend::Gilrs | GamepadBackend::Headless
+        ));
+        assert!(gilrs.pads.is_none());
+        if !cfg!(feature = "gamepads-gilrs") {
+            assert!(gilrs.backend_error().unwrap().contains("gamepads-gilrs"));
+        }
+    }
+
+    #[test]
+    fn a_second_native_backend_is_refused() {
+        let _sdl = sdl_lock();
+        let native = || {
+            RawInput::new(RawInputDesc {
+                ring: 64,
+                gamepads: GamepadBackend::Native,
+                raw_mouse: false,
+            })
+        };
+        let first = native();
+        if first.gamepad_backend() != GamepadBackend::Native {
+            // SDL is not built here (no `gamepads` feature, or macOS) or could not start.
+            assert!(first.backend_error().is_some());
+            return;
+        }
+        let second = native();
+        assert_eq!(second.gamepad_backend(), GamepadBackend::Headless);
+        assert_eq!(
+            second.backend_error(),
+            Some("SDL gamepads are already open in this process")
+        );
+        drop(second);
+        drop(first);
+        // Released with the first: SDL opens again.
+        assert_eq!(native().gamepad_backend(), GamepadBackend::Native);
+    }
+
+    #[test]
+    fn raw_input_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<RawInput>();
     }
 
     fn ev(device: DeviceId, t_ns: u64, kind: RawInputKind) -> RawInputEvent {
@@ -990,12 +1512,10 @@ mod tests {
             high: 0.25,
             duration_ms: 100,
         };
-        input.send_haptics(id, rumble.clone()).unwrap();
-        assert!(input
-            .send_haptics(DeviceId::KEYBOARD, rumble.clone())
-            .is_err());
+        input.send_haptics(id, rumble).unwrap();
+        assert!(input.send_haptics(DeviceId::KEYBOARD, rumble).is_err());
         assert!(matches!(
-            input.send_haptics(DeviceId(99), rumble.clone()),
+            input.send_haptics(DeviceId(99), rumble),
             Err(PlatformError::DeviceGone(_))
         ));
         assert_eq!(input.sent_haptics(), &[(id, rumble)]);
@@ -1014,6 +1534,7 @@ mod tests {
 
     #[test]
     fn native_backend_starts_or_reports_why_not() {
+        let _sdl = sdl_lock();
         let mut input = RawInput::new(RawInputDesc {
             ring: 64,
             gamepads: GamepadBackend::Native,
