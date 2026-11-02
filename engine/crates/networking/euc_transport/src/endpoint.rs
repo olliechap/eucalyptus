@@ -18,15 +18,16 @@ use std::sync::Arc;
 use euc_diagnostics::{MetricRegistry, Metrics};
 
 use crate::channel::ChannelLayout;
-use crate::config::TransportConfig;
+use crate::config::{IoBackend, TransportConfig};
 use crate::connection::{
     Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason, Keys, MessageId,
     ReceivedMessage,
 };
 use crate::crypto::{keyed_hash64, xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
-use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, UdpIo};
+use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo, UdpIo};
 use crate::metrics::{self, TRANSPORT_METRICS};
 use crate::packet_log::{PacketLogDump, CLOSED_LOGS_KEPT, PACKET_LOG_WINDOW_US};
+use crate::server_io::ServerUdpIo;
 use crate::sim::NetConditioner;
 use crate::token::{
     open_private, token_id, ClientId, ConnectToken, Cursor, PrivateToken, PRIVATE_TOKEN_BYTES,
@@ -203,7 +204,7 @@ pub struct Endpoint {
     recv_buf: Vec<u8>,
     out_buf: Vec<u8>,
     datagrams: Vec<Vec<u8>>,
-    published: [u64; 9],
+    published: [u64; 10],
     closed_logs: VecDeque<PacketLogDump>,
 }
 
@@ -221,7 +222,7 @@ impl Endpoint {
     /// An endpoint over `io`. A conditioner from the description or from `net.conditioner`
     /// wraps the IO.
     pub fn new(desc: EndpointDesc, io: Box<dyn DatagramIo>) -> Result<Self, TransportError> {
-        desc.config.io_backend.resolve()?;
+        desc.config.io_backend.resolve(desc.role)?;
         let conditioner = match (&desc.conditioner, &desc.config.conditioner) {
             (Some(c), _) => Some(c.clone()),
             (None, Some(name)) => Some(NetConditioner::profile(name).ok_or_else(|| {
@@ -287,15 +288,33 @@ impl Endpoint {
             recv_buf: vec![0u8; MAX_DATAGRAM],
             out_buf: Vec::with_capacity(MAX_DATAGRAM),
             datagrams: Vec::new(),
-            published: [0; 9],
+            published: [0; 10],
             closed_logs: VecDeque::new(),
         })
     }
 
-    /// An endpoint on a UDP socket bound to `addr` (port 0 picks one).
+    /// An endpoint on UDP bound to `addr` (port 0 picks one). A server's `net.io_backend` picks
+    /// its IO: [`ServerUdpIo`] for batched (the default), with `net.io_threads`,
+    /// `net.socket_buffer_kb` and `net.dscp`, or one [`UdpIo`] for portable. A client always
+    /// binds one [`UdpIo`] with the OS's defaults.
     pub fn bind_udp(desc: EndpointDesc, addr: SocketAddr) -> Result<Self, TransportError> {
-        desc.config.io_backend.resolve()?;
-        Self::new(desc, Box::new(UdpIo::bind(addr)?))
+        let io: Box<dyn DatagramIo> = match desc.config.io_backend.resolve(desc.role)? {
+            IoBackend::Batched => Box::new(ServerUdpIo::bind(addr, &desc.config)?),
+            _ => Box::new(UdpIo::bind(addr)?),
+        };
+        Self::new(desc, io)
+    }
+
+    /// The sockets under this endpoint: backend, IO threads, the buffer sizes the OS kept, whether
+    /// DSCP is on, and datagrams dropped in the IO layer. `None` on loopback.
+    pub fn socket_info(&self) -> Option<SocketInfo> {
+        self.io.socket_info()
+    }
+
+    /// Datagrams the IO threads have received that `poll` has not read yet. For load benches.
+    #[doc(hidden)]
+    pub fn queued_datagrams(&self) -> usize {
+        self.io.queued_datagrams()
     }
 
     /// An endpoint on an in-memory loopback network.
@@ -1342,6 +1361,7 @@ impl Endpoint {
             connected += 1;
         }
         let c = self.counters;
+        let sockets = self.io.socket_info();
         let totals = [
             c.datagrams_sent,
             c.datagrams_received,
@@ -1352,6 +1372,7 @@ impl Endpoint {
             c.malformed_packets,
             c.rate_limited_drops,
             c.handshakes_denied + c.tokens_refused,
+            sockets.map_or(0, |s| s.io_dropped),
         ];
         let names = [
             metrics::PACKETS_SENT,
@@ -1363,6 +1384,7 @@ impl Endpoint {
             metrics::MALFORMED,
             metrics::RATE_LIMITED,
             metrics::HANDSHAKES_REFUSED,
+            metrics::IO_DROPPED,
         ];
         for (i, (total, name)) in totals.iter().zip(names).enumerate() {
             // Lost packets and resends are per connection and vanish with it; never go back.
@@ -1379,6 +1401,9 @@ impl Endpoint {
         m.set_gauge(metrics::LOSS_PERMILLE, (loss / n * 1000.0) as i64);
         m.set_gauge(metrics::SEND_RATE, send_rate as i64);
         m.set_gauge(metrics::RECV_RATE, recv_rate as i64);
+        if let Some(s) = sockets {
+            m.set_gauge(metrics::IO_THREADS_ALIVE, s.threads_alive as i64);
+        }
     }
 }
 

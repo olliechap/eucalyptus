@@ -3,7 +3,7 @@
 use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
 
-use crate::{PacketLogMode, TransportError};
+use crate::{EndpointRole, PacketLogMode, TransportError};
 
 pub const MTU_FLOOR_KEY: &str = "net.mtu_floor";
 pub const MTU_MAX_KEY: &str = "net.mtu_max";
@@ -21,16 +21,29 @@ pub const CC_ENABLED_KEY: &str = "net.cc.enabled";
 pub const CC_QUEUE_DELAY_KEY: &str = "net.cc.queue_delay_ms";
 pub const MAX_CONNECTIONS_KEY: &str = "net.max_connections";
 pub const IO_BACKEND_KEY: &str = "net.io_backend";
+pub const IO_THREADS_KEY: &str = "net.io_threads";
+pub const SOCKET_BUFFER_KEY: &str = "net.socket_buffer_kb";
+pub const DSCP_KEY: &str = "net.dscp";
+/// The DSCP code point game traffic is marked with: Expedited Forwarding.
+pub const DSCP_EF: u8 = 46;
+/// The most network IO threads a server runs.
+pub const MAX_IO_THREADS: usize = 4;
+/// Connections per IO thread when `net.io_threads` is 0.
+const CONNECTIONS_PER_IO_THREAD: u32 = 64;
 pub const CONDITIONER_KEY: &str = "net.conditioner";
 pub const PACKET_LOG_KEY: &str = "net.packet_log";
 
 /// How datagrams reach the OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IoBackend {
-    /// The best backend the platform has; the portable one today.
+    /// [`IoBackend::Batched`] on a server. Clients always use [`IoBackend::Portable`].
     Auto,
-    /// Non-blocking `std` sockets through `euc_platform`, one datagram per call.
+    /// Non-blocking `std` sockets through `euc_platform`, one datagram per call, on the
+    /// endpoint's thread.
     Portable,
+    /// Servers: network IO threads that receive through `euc_platform`'s batched calls, and
+    /// sends batched at each pump ([`crate::ServerUdpIo`]). `sendmmsg`/`recvmmsg` on Linux.
+    Batched,
     /// Linux `io_uring` batching (phase 6).
     IoUring,
     /// Windows Registered IO (phase 6).
@@ -38,13 +51,50 @@ pub enum IoBackend {
 }
 
 impl IoBackend {
-    /// The backend this build uses for `self`, or an error for one not built yet.
-    pub fn resolve(self) -> Result<IoBackend, TransportError> {
-        match self {
-            IoBackend::Auto | IoBackend::Portable => Ok(IoBackend::Portable),
-            other => Err(TransportError::BackendUnavailable(other)),
+    /// The backend this build uses for `self` on an endpoint of `role`, or an error for one not
+    /// built yet. The setting is a server's: a client always gets [`IoBackend::Portable`].
+    pub fn resolve(self, role: EndpointRole) -> Result<IoBackend, TransportError> {
+        match (self, role) {
+            (IoBackend::IoUring | IoBackend::Rio, _) => {
+                Err(TransportError::BackendUnavailable(self))
+            }
+            (_, EndpointRole::Client) => Ok(IoBackend::Portable),
+            (IoBackend::Auto | IoBackend::Batched, EndpointRole::Server) => Ok(IoBackend::Batched),
+            (IoBackend::Portable, EndpointRole::Server) => Ok(IoBackend::Portable),
         }
     }
+
+    /// The setting's value for this backend.
+    pub fn name(self) -> &'static str {
+        match self {
+            IoBackend::Auto => "auto",
+            IoBackend::Portable => "portable",
+            IoBackend::Batched => "batched",
+            IoBackend::IoUring => "io_uring",
+            IoBackend::Rio => "rio",
+        }
+    }
+}
+
+/// How many network IO threads a batched server starts. Without a reuse-port group the kernel
+/// load-balances (`balances`, Linux and Android), one. Otherwise a non-zero `setting`
+/// (`net.io_threads`) as given, up to [`MAX_IO_THREADS`]; 0 means one per 64 of `max_connections`,
+/// from 1 to [`MAX_IO_THREADS`] and below `cores`. Read once at bind: changing a group's size
+/// remaps most peers.
+pub fn resolve_io_threads(
+    setting: u32,
+    max_connections: u32,
+    cores: usize,
+    balances: bool,
+) -> usize {
+    if !balances {
+        return 1;
+    }
+    if setting > 0 {
+        return (setting as usize).min(MAX_IO_THREADS);
+    }
+    let cap = MAX_IO_THREADS.min(cores.saturating_sub(1).max(1));
+    (max_connections.div_ceil(CONNECTIONS_PER_IO_THREAD) as usize).clamp(1, cap)
 }
 
 /// Every tunable the transport reads. Defaults are the settings file's defaults.
@@ -74,6 +124,13 @@ pub struct TransportConfig {
     pub max_connections: u32,
     /// `net.io_backend`.
     pub io_backend: IoBackend,
+    /// `net.io_threads`: a batched server's network IO threads, or 0 to size them from
+    /// `max_connections` ([`resolve_io_threads`]).
+    pub io_threads: u32,
+    /// `net.socket_buffer_kb` in bytes: each server UDP socket's send and receive buffer request.
+    pub socket_buffer: usize,
+    /// `net.dscp`: mark a server's game packets EF ([`DSCP_EF`]) where the OS allows it.
+    pub dscp: bool,
     /// `net.conditioner`: a profile name, or `None` for off.
     pub conditioner: Option<String>,
     /// `net.packet_log`: which endpoints keep the 2 s packet log ring.
@@ -100,6 +157,9 @@ impl Default for TransportConfig {
             cc_queue_delay_ms: 25,
             max_connections: 150,
             io_backend: IoBackend::Auto,
+            io_threads: 0,
+            socket_buffer: 2048 * 1024,
+            dscp: true,
             conditioner: None,
             packet_log: PacketLogMode::Server,
             default_send_budget: 128 * 1024,
@@ -153,9 +213,19 @@ impl TransportConfig {
         match get(IO_BACKEND_KEY).as_ref().and_then(|v| v.as_str()) {
             Some("auto") => c.io_backend = IoBackend::Auto,
             Some("portable") => c.io_backend = IoBackend::Portable,
+            Some("batched") => c.io_backend = IoBackend::Batched,
             Some("io_uring") => c.io_backend = IoBackend::IoUring,
             Some("rio") => c.io_backend = IoBackend::Rio,
             _ => {}
+        }
+        if let Some(v) = int(IO_THREADS_KEY, 0.0, MAX_IO_THREADS as f64) {
+            c.io_threads = v as u32;
+        }
+        if let Some(v) = int(SOCKET_BUFFER_KEY, 64.0, 65_536.0) {
+            c.socket_buffer = v as usize * 1024;
+        }
+        if let Some(v) = flag(DSCP_KEY) {
+            c.dscp = v;
         }
         match get(CONDITIONER_KEY).as_ref().and_then(|v| v.as_str()) {
             Some("none") => c.conditioner = None,
@@ -198,6 +268,9 @@ mod tests {
             "net.io_backend" => Some(SettingValue::Text("rio".into())),
             "net.conditioner" => Some(SettingValue::Text("terrible".into())),
             "net.packet_log" => Some(SettingValue::Text("all".into())),
+            "net.io_threads" => Some(SettingValue::Int(9)),
+            "net.socket_buffer_kb" => Some(SettingValue::Int(512)),
+            "net.dscp" => Some(SettingValue::Bool(false)),
             _ => None,
         });
         assert_eq!(c.mtu, 1300);
@@ -207,7 +280,56 @@ mod tests {
         assert_eq!(c.reliable_unacked_cap, 32 * 1024);
         assert_eq!(c.conditioner.as_deref(), Some("terrible"));
         assert_eq!(c.packet_log, PacketLogMode::All);
-        assert!(c.io_backend.resolve().is_err());
-        assert_eq!(IoBackend::Auto.resolve().unwrap(), IoBackend::Portable);
+        assert!(c.io_backend.resolve(EndpointRole::Server).is_err());
+        assert_eq!(c.io_threads, 0, "out of range keeps the default");
+        assert_eq!(c.socket_buffer, 512 * 1024);
+        assert!(!c.dscp);
+        let auto = IoBackend::Auto;
+        assert_eq!(
+            auto.resolve(EndpointRole::Client).unwrap(),
+            IoBackend::Portable
+        );
+        assert_eq!(
+            auto.resolve(EndpointRole::Server).unwrap(),
+            IoBackend::Batched
+        );
+        assert_eq!(
+            IoBackend::Batched.resolve(EndpointRole::Client).unwrap(),
+            IoBackend::Portable,
+            "clients always use portable sockets"
+        );
+        assert_eq!(
+            IoBackend::Portable.resolve(EndpointRole::Server).unwrap(),
+            IoBackend::Portable
+        );
+        let batched = TransportConfig::from_settings(|key| {
+            (key == "net.io_backend").then(|| SettingValue::Text("batched".into()))
+        });
+        assert_eq!(batched.io_backend, IoBackend::Batched);
+    }
+
+    #[test]
+    fn auto_threads_follow_max_connections() {
+        assert_eq!(resolve_io_threads(0, 150, 16, true), 3);
+        assert_eq!(resolve_io_threads(0, 1, 16, true), 1);
+        assert_eq!(resolve_io_threads(0, 10_000, 16, true), 4);
+        assert_eq!(resolve_io_threads(0, 65, 16, true), 2);
+        assert_eq!(resolve_io_threads(0, 64, 16, true), 1);
+        assert_eq!(
+            resolve_io_threads(0, 150, 2, true),
+            1,
+            "below the CPU count"
+        );
+        assert_eq!(resolve_io_threads(0, 150, 1, true), 1);
+        assert_eq!(
+            resolve_io_threads(3, 150, 16, false),
+            1,
+            "no balancing, one thread"
+        );
+        assert_eq!(
+            resolve_io_threads(2, 1, 16, true),
+            2,
+            "a set value is used as given"
+        );
     }
 }

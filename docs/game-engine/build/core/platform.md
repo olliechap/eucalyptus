@@ -27,8 +27,12 @@
   `socket2`.
 - PLAT-10 (review): SDL3 gamepads with motion on their own thread, `euc-pad-input` (`pad_sdl.rs`,
   with the pure-Rust half in `pad_map.rs`); gilrs (`gamepad.rs`) is the `gamepads-gilrs` fallback.
+- For TRAN-02 (review): `PlatformUdp::wait_readable` (`poll(2)`, `WSAPoll`; errors and hang-ups
+  count as readable), `UdpOptions::reuse_port` (a `SO_REUSEPORT` load-balancing group on Linux and
+  Android, `Unsupported` elsewhere; `reuse_port_balances()`), `PlatformUdp::buffer_sizes` and
+  `DatagramBuf::fill`.
 - **Missing:** clipboard, file dialogs, macOS raw mouse, raw keyboard, GSO/GRO, `io_uring`, RIO,
-  `SO_REUSEPORT`, power and thermal events, VFS mounts, consoles.
+  power and thermal events, VFS mounts, consoles.
   Settings: 13 keys, 6 live.
 
 ## Work packages

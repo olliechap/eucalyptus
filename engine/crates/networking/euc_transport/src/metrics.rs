@@ -17,6 +17,8 @@ pub const JITTER_US: &str = "euc.net.transport.jitter_us";
 pub const LOSS_PERMILLE: &str = "euc.net.transport.loss_permille";
 pub const SEND_RATE: &str = "euc.net.transport.send_bytes_per_sec";
 pub const RECV_RATE: &str = "euc.net.transport.recv_bytes_per_sec";
+pub const IO_DROPPED: &str = "euc.net.transport.io_dropped";
+pub const IO_THREADS_ALIVE: &str = "euc.net.transport.io_threads_alive";
 
 /// Every metric an endpoint publishes. Gauges average over connected connections, except the
 /// rates and the connection count, which sum.
@@ -56,4 +58,14 @@ pub const TRANSPORT_METRICS: &[MetricDesc] = &[
     MetricDesc::gauge(LOSS_PERMILLE, "permille", "Mean packet loss over 5 s."),
     MetricDesc::gauge(SEND_RATE, "bytes/s", "Total send rate."),
     MetricDesc::gauge(RECV_RATE, "bytes/s", "Total receive rate."),
+    MetricDesc::counter(
+        IO_DROPPED,
+        "count",
+        "Datagrams a server's network IO threads dropped because an inbox was full.",
+    ),
+    MetricDesc::gauge(
+        IO_THREADS_ALIVE,
+        "count",
+        "A server's network IO threads still running.",
+    ),
 ];

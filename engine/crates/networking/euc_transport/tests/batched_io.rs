@@ -1,0 +1,307 @@
+//! The batched server backend (TRAN-02) over real UDP on loopback. No assertion reads a clock:
+//! waits are bounded loops.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use euc_platform::{open_udp, reuse_port_balances, UdpOptions};
+use euc_transport::*;
+
+const INPUT: ChannelId = ChannelId(0);
+const EVENTS: ChannelId = ChannelId(2);
+
+fn server_desc(config: TransportConfig) -> EndpointDesc {
+    EndpointDesc {
+        config,
+        ..EndpointDesc::server(PROTOCOL, layout(), server_key())
+    }
+}
+
+fn config(io_threads: u32) -> TransportConfig {
+    TransportConfig {
+        io_threads,
+        ..TransportConfig::default()
+    }
+}
+
+/// Runs `step` until it returns true: a bounded number of paced steps, not a clock.
+fn until(what: &str, mut step: impl FnMut() -> bool) {
+    for _ in 0..20_000 {
+        if step() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("never happened: {what}");
+}
+
+/// The thread count a group of `want` gets on this platform.
+fn group(want: usize) -> usize {
+    if reuse_port_balances() {
+        want
+    } else {
+        1
+    }
+}
+
+#[test]
+fn server_batched_round_trip() {
+    let mut server = Endpoint::bind_udp(server_desc(config(2)), addr(0)).unwrap();
+    let info = server.socket_info().unwrap();
+    assert_eq!(info.backend, IoBackend::Batched);
+    assert_eq!((info.threads, info.threads_alive), (group(2), group(2)));
+    let saddr = server.local_addr();
+    let start = NetInstant::now();
+    let mut clients: Vec<Endpoint> = (0..8)
+        .map(|_| Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), addr(0)).unwrap())
+        .collect();
+    assert_eq!(
+        clients[0].socket_info().unwrap().backend,
+        IoBackend::Portable
+    );
+    let ids: Vec<ConnectionId> = clients
+        .iter_mut()
+        .enumerate()
+        .map(|(i, c)| {
+            c.connect(start, token_for(i as u64 + 1, saddr, start.as_secs(), 30))
+                .unwrap()
+        })
+        .collect();
+    const TICKS: u32 = 200;
+    let mut ev = TransportEvents::default();
+    let mut server_got: Vec<Vec<u32>> = vec![Vec::new(); 8];
+    let mut client_got: Vec<Vec<u32>> = vec![Vec::new(); 8];
+    let (mut unreliable_sent, mut unreliable_got) = (0u32, 0u32);
+    let mut by_conn = std::collections::BTreeMap::new();
+    let mut tick = [0u32; 8];
+    until("200 reliable messages each way for 8 clients", || {
+        let now = NetInstant::now();
+        for (i, c) in clients.iter_mut().enumerate() {
+            if c.connection(ids[i]).is_some_and(|c| c.is_connected()) && tick[i] < TICKS {
+                let conn = c.connection_mut(ids[i]).unwrap();
+                conn.send(EVENTS, &tick[i].to_le_bytes()).unwrap();
+                conn.send(INPUT, &[i as u8; 32]).unwrap();
+                unreliable_sent += 1;
+                tick[i] += 1;
+            }
+            c.flush(now).unwrap();
+        }
+        server.poll(now, &mut ev).unwrap();
+        for m in &ev.messages {
+            let client = server.connection(m.connection).unwrap().client_id().0 as usize - 1;
+            by_conn.insert(m.connection, client);
+            match m.channel {
+                EVENTS => {
+                    let n = u32::from_le_bytes(m.payload[..4].try_into().unwrap());
+                    server_got[client].push(n);
+                    // Echo it back on the reliable channel, and once unreliably.
+                    let conn = server.connection_mut(m.connection).unwrap();
+                    conn.send(EVENTS, &m.payload).unwrap();
+                    conn.send(INPUT, &m.payload).unwrap();
+                }
+                INPUT => unreliable_got += 1,
+                _ => {}
+            }
+        }
+        server.flush(now).unwrap();
+        for (i, c) in clients.iter_mut().enumerate() {
+            c.poll(now, &mut ev).unwrap();
+            for m in ev.messages.iter().filter(|m| m.channel == EVENTS) {
+                client_got[i].push(u32::from_le_bytes(m.payload[..4].try_into().unwrap()));
+            }
+        }
+        client_got.iter().all(|g| g.len() == TICKS as usize)
+    });
+    let want: Vec<u32> = (0..TICKS).collect();
+    for i in 0..8 {
+        assert_eq!(server_got[i], want, "client {i} to server");
+        assert_eq!(client_got[i], want, "server to client {i}");
+    }
+    assert_eq!(by_conn.len(), 8);
+    // Loopback does not lose datagrams; allow a little for a busy machine.
+    assert!(
+        unreliable_got * 100 >= unreliable_sent * 95,
+        "{unreliable_got} of {unreliable_sent} unreliable messages arrived"
+    );
+    let info = server.socket_info().unwrap();
+    assert_eq!(
+        (info.io_dropped, info.io_truncated, info.send_dropped),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn sends_from_a_group_reach_every_peer_in_order() {
+    let mut io = ServerUdpIo::bind(addr(0), &config(3)).unwrap();
+    assert_eq!(io.threads(), group(3));
+    let peers: Vec<_> = (0..6)
+        .map(|_| open_udp(addr(0), UdpOptions::default()).unwrap())
+        .collect();
+    let now = NetInstant::now();
+    // 150 per peer: full 64-datagram batches, and a final partial one at the pump.
+    for n in 0u32..150 {
+        for p in &peers {
+            io.send(now, p.local_addr().unwrap(), &n.to_le_bytes())
+                .unwrap();
+        }
+    }
+    io.pump(now).unwrap();
+    let mut buf = [0u8; 64];
+    for p in &peers {
+        let mut got = Vec::new();
+        until("150 datagrams at one peer", || {
+            while let Some((n, from)) = p.recv_from(&mut buf).unwrap() {
+                assert_eq!((n, from), (4, io.local_addr()));
+                got.push(u32::from_le_bytes(buf[..4].try_into().unwrap()));
+            }
+            got.len() == 150
+        });
+        assert_eq!(got, (0..150).collect::<Vec<_>>());
+    }
+    assert_eq!(io.socket_info().unwrap().send_dropped, 0);
+}
+
+#[test]
+fn handshake_replies_leave_in_the_same_poll() {
+    let mut server = Endpoint::bind_udp(server_desc(TransportConfig::default()), addr(0)).unwrap();
+    let mut client = Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), addr(0)).unwrap();
+    let start = NetInstant::now();
+    client
+        .connect(
+            start,
+            token_for(1, server.local_addr(), start.as_secs(), 30),
+        )
+        .unwrap();
+    client.flush(start).unwrap();
+    let mut ev = TransportEvents::default();
+    // The server polls, and never flushes: its challenge must leave inside poll.
+    until("the server answers the request", || {
+        server.poll(NetInstant::now(), &mut ev).unwrap();
+        server.counters().challenges_sent > 0
+    });
+    until("the challenge reaches the client", || {
+        client.poll(NetInstant::now(), &mut ev).unwrap();
+        client.counters().datagrams_received > 0
+    });
+}
+
+#[test]
+fn portable_stays_selectable_on_a_server() {
+    let config = TransportConfig {
+        io_backend: IoBackend::Portable,
+        ..TransportConfig::default()
+    };
+    let server = Endpoint::bind_udp(server_desc(config), addr(0)).unwrap();
+    let info = server.socket_info().unwrap();
+    assert_eq!((info.backend, info.threads), (IoBackend::Portable, 0));
+}
+
+#[test]
+fn foreign_datagrams_reach_the_classifier() {
+    let mut server = Endpoint::bind_udp(server_desc(TransportConfig::default()), addr(0)).unwrap();
+    let peer = open_udp(addr(0), UdpOptions::default()).unwrap();
+    // A STUN binding request's header: first byte 0x00, outside MNP's 0x80 to 0xBF.
+    let mut stun = [0u8; 20];
+    stun[1] = 0x01;
+    stun[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+    assert!(peer.send_to(&stun, server.local_addr()).unwrap());
+    let mut ev = TransportEvents::default();
+    until("the server classifies the datagram", || {
+        server.poll(NetInstant::now(), &mut ev).unwrap();
+        server.counters().foreign_datagrams == 1
+    });
+    assert_eq!(server.counters().malformed_packets, 0);
+}
+
+#[test]
+fn exclusive_bind_refuses_a_taken_port() {
+    let in_use = |r: Result<ServerUdpIo, TransportError>| match r {
+        Err(TransportError::Io(e)) => e.kind() == std::io::ErrorKind::AddrInUse,
+        _ => false,
+    };
+    let plain = UdpIo::bind(addr(0)).unwrap();
+    // One socket binds as today, without reuse-port.
+    assert!(in_use(ServerUdpIo::bind(plain.local_addr(), &config(1))));
+    if !reuse_port_balances() {
+        return;
+    }
+    assert!(in_use(ServerUdpIo::bind(plain.local_addr(), &config(2))));
+    let held = ServerUdpIo::bind(addr(0), &config(2)).unwrap();
+    assert_eq!(held.threads(), 2);
+    assert!(
+        in_use(ServerUdpIo::bind(held.local_addr(), &config(2))),
+        "a second group must not join a live one"
+    );
+}
+
+#[test]
+fn socket_info_reports_buffers_and_dscp() {
+    let asked = 256 * 1024;
+    let marked = TransportConfig {
+        socket_buffer: asked,
+        dscp: true,
+        ..config(1)
+    };
+    let server = Endpoint::bind_udp(server_desc(marked), addr(0)).unwrap();
+    let info = server.socket_info().unwrap();
+    // A platform socket with the same request reports what the server's sockets kept.
+    let same = open_udp(
+        addr(0),
+        UdpOptions {
+            send_buffer: Some(asked),
+            recv_buffer: Some(asked),
+            ..UdpOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (info.send_buffer, info.recv_buffer),
+        same.buffer_sizes().unwrap()
+    );
+    assert_eq!(
+        (info.backend, info.threads, info.threads_alive),
+        (IoBackend::Batched, 1, 1)
+    );
+    #[cfg(target_os = "linux")]
+    assert!(info.dscp, "Linux allows the mark on loopback");
+    let unmarked = TransportConfig {
+        dscp: false,
+        ..config(1)
+    };
+    let server = Endpoint::bind_udp(server_desc(unmarked), addr(0)).unwrap();
+    assert!(!server.socket_info().unwrap().dscp);
+    let net = LoopbackNet::new();
+    let looped =
+        Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(9)).unwrap();
+    assert_eq!(looped.socket_info(), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn client_sockets_keep_os_defaults() {
+    let client = Endpoint::bind_udp(
+        EndpointDesc {
+            config: TransportConfig {
+                socket_buffer: 4 * 1024 * 1024,
+                dscp: true,
+                io_backend: IoBackend::Batched,
+                ..TransportConfig::default()
+            },
+            ..EndpointDesc::client(PROTOCOL, layout())
+        },
+        addr(0),
+    )
+    .unwrap();
+    let info = client.socket_info().unwrap();
+    assert_eq!(
+        (info.backend, info.threads, info.dscp),
+        (IoBackend::Portable, 0, false)
+    );
+    let os_default = open_udp(addr(0), UdpOptions::default()).unwrap();
+    assert_eq!(
+        (info.send_buffer, info.recv_buffer),
+        os_default.buffer_sizes().unwrap()
+    );
+}

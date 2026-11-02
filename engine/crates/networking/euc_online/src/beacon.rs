@@ -135,6 +135,11 @@ impl<I: DatagramIo> BeaconResponder<I> {
                 }
             }
         }
+        // A batched IO may queue the pongs; send them now, or they wait a poll and inflate the
+        // round trip the pinger measures.
+        if self.io.pump(now).is_err() {
+            stats.dropped += 1;
+        }
         stats
     }
 }
