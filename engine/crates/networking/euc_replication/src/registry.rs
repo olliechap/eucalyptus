@@ -284,7 +284,8 @@ impl ReplicationRegistryBuilder {
 
 /// Which replicated components and classes a world has, their ids, and the hashes both ends
 /// compare. Immutable. One per world; the same registrations give the same ids and hashes in
-/// every world and on every peer, while `ComponentId`s may differ.
+/// every world and on every peer, while `ComponentId`s may differ. To serve another world,
+/// clone the builder and `finish` it there; a registry's `ComponentId`s belong to its own world.
 ///
 /// Build it in two steps. [`ReplicationRegistryBuilder::register`] and
 /// [`ReplicationRegistryBuilder::register_class`] check and record;
@@ -338,7 +339,7 @@ impl ReplicationRegistryBuilder {
 /// nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's
 /// spelled type name. A nested type's range change of the same width is not detected until the
 /// encoding recurses under version 2. Any encoding change bumps [`SCHEMA_ENCODING`].
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ReplicationRegistry {
     /// In net id order.
     components: Vec<RegisteredComponent>,

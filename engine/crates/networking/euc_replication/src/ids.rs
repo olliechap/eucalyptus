@@ -5,7 +5,9 @@ use euc_ecs::Component;
 use euc_reflect::Reflect;
 use euc_transport::{ConnectionId, NetCodec};
 
-/// A replicated component's id on the wire. The registry (REPL-02) hands these out.
+/// A replicated component's id on the wire, from `ReplicationRegistryBuilder::finish`. Valid
+/// only within one session, under the `schema_hash` it came from; tools and saved data name a
+/// component by `Replicated::NAME`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ComponentNetId(u16);
 
@@ -19,7 +21,10 @@ impl ComponentNetId {
     }
 }
 
-/// An entity class's id. The registry (REPL-02) hands these out.
+/// An entity class's id, from `ReplicationRegistryBuilder::finish`. Valid only within one
+/// session, under the `class_table_hash` it came from. It reflects as its index for inspection
+/// and in-session snapshots; authored data names a class by `NetClassDesc::name`, resolved with
+/// `ReplicationRegistry::class`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Reflect)]
 pub struct NetClass(u16);
 
