@@ -8,7 +8,7 @@ publish.workspace = true
 
 # TLS for every module (TELE-03; delegated review 2026-11-01): rustls with the ring provider,
 # passed explicitly. Telemetry's HTTPS upload, the QUIC control plane (TRAN-05) and the online
-# client (ONLN-02) use it; no other crate names a rustls type.
+# client (ONLN-11) use it; no other crate names a rustls type.
 [package.metadata.euc]
 side = "shared"
 ships = true

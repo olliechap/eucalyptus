@@ -18,6 +18,17 @@ euc_transport = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }
 
+# The gRPC-Web transport's sockets: TLS through euc_tls, not built for WebAssembly, so a web build
+# links no rustls or ring (ONLN-11).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+euc_tls = { workspace = true, default-features = false, features = ["client"] }
+
+[dev-dependencies]
+# The rcgen test server, and the owner pattern on kernel jobs (ONLN-11).
+euc_tls = { workspace = true, features = ["client", "server"] }
+euc_kernel = { workspace = true }
+euc_memory = { workspace = true }
+
 [features]
 # The fuzz targets' entry points (`euc_online::fuzzing`); only `engine/fuzz` turns it on.
 fuzzing = []

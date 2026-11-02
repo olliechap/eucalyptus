@@ -10,7 +10,14 @@
 //!   runtime (KERNEL-D8). Each call returns a [`Call`] handle at once; whoever owns the client
 //!   (an IO job or a kernel phase, never the sim tick) polls it until it is ready or its
 //!   deadline passes. The bytes travel through an [`OnlineTransport`]: gRPC-Web over HTTPS on
-//!   `euc_tls` from ONLN-02, or [`FakeOnline`] in tests.
+//!   `euc_tls` ([`grpc_web`](mod@grpc_web), ONLN-11), or [`FakeOnline`] in tests.
+//! - **Driving a transport.** [`grpc_web()`](fn@grpc_web) returns three handles over one call table: the
+//!   front [`GrpcWebTransport`], which the owner's `OnlineClient` holds and which never blocks;
+//!   [`GrpcWebDriver`], whose `drive(now)` does only non-blocking socket IO; and
+//!   [`GrpcWebConnector`], whose `connect(now)` does the only blocking steps (name lookup, TCP
+//!   connect, TLS handshake). The owner runs the driver while the front's `wants_drive()`
+//!   holds and the connector while `wants_connect()` holds, each as its own `Background`
+//!   kernel job, at most one of each at a time. `euc_online` spawns no thread.
 //! - **Ping beacons.** [`BeaconResponder`] is a region's UDP echo and [`RegionPinger`] measures
 //!   each region's round trip into a [`PingVector`] that picks the region to queue in
 //!   ([`beacon`], ONLN-06).
@@ -21,6 +28,7 @@ pub mod beacon;
 mod client;
 mod fake;
 pub mod grpc_web;
+mod grpc_web_transport;
 mod http1;
 mod types;
 
@@ -52,6 +60,17 @@ pub use client::{
     REPLY_LINGER,
 };
 pub use fake::{FakeConfig, FakeOnline};
+#[cfg(not(target_family = "wasm"))]
+pub use grpc_web_transport::{
+    grpc_web, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, Security,
+};
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub use grpc_web_transport::{grpc_web_with_resolver, Resolver};
+pub use grpc_web_transport::{
+    GrpcWebTransport, DNS_REFRESH, IDLE_CLOSE, LOOKUP_RETRY, MAX_ADDRESSES, MAX_CONNECTIONS,
+    MAX_QUEUED_CALLS,
+};
 pub use types::{
     AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest, MatchResult,
     MatchTicket, ModeId, PartyId, Placement, PlatformLink, PlatformToken, PlayerProfile, RegionId,

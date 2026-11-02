@@ -1,6 +1,10 @@
 // Accounts: login and the player profile (online services spec, Public API sketch).
 // Field numbers are never reused: a removed field is listed under `reserved`, and
 // `xtask proto --check` fails on one that is not (proto/online/fields.lock).
+//
+// Every RPC but `Login` carries the auth token from `LoginResponse` in the header
+// `authorization: Bearer <the token's bytes in lowercase hex>`. The account service issues
+// 32-byte tokens (64 hex digits). The client treats the bytes as opaque.
 syntax = "proto3";
 
 package euc.online.v1;

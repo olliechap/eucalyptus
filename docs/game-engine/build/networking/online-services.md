@@ -18,10 +18,10 @@ anywhere public is an outward-facing step a person approves. Settings: 14 keys, 
   their wire conversions, `OnlineClient` with polled calls and deadlines over `OnlineTransport`,
   and `FakeOnline` in process. `xtask check-server` refuses an async runtime in any shared,
   server or client crate (ONLN-01, done).
-- `euc_online`'s sans-IO gRPC-Web layers: the HTTP/1.1 reader (`http1`) and the gRPC-Web framing
-  (`grpc_web`), fuzzed (ONLN-11, in progress).
-- **Missing:** the services (`euc_online_svc`), the gRPC-Web transport on `euc_tls` (ONLN-11), and
-  everything from ONLN-02 on.
+- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, review): a front that never blocks,
+  a non-blocking driver and a connector for the blocking steps, run as `Background` kernel jobs,
+  over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
+- **Missing:** the services (`euc_online_svc`) and everything from ONLN-02 on.
 
 ## Work packages
 
@@ -242,7 +242,7 @@ across a server mesh.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-01, TELE-03 | doing |
+| P3b | L | ONLN-01, TELE-03 | review |
 
 **Goal.** The real `OnlineTransport`: unary gRPC-Web calls (`application/grpc-web+proto`) over
 HTTP/1.1 on `std::net::TcpStream`, plain only to a loopback address and through `euc_tls` otherwise
@@ -283,15 +283,31 @@ nothing; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
 tree; nothing blocks in `start`, `poll`, `cancel` or `drive`; the auth token never appears in a
 log, an error or a `Debug`.
 
-**Progress.** First part (sans IO, every target): `http1`, the HTTP/1.1 reader and request head
-writer (std and core only, its own error type with fixed texts; incremental, with events in byte
-order so the outcome never depends on the split), and `grpc_web` on top of it: the request
-encoder, `grpc-timeout`, the `host` header and its syntax check, the frame reader that checks each
-declared length on its 5-byte prefix, the status and error mapping, and `grpc-message` decoding.
-The constants the ruling lists for these layers are in `grpc_web` (the HTTP ones in `http1`). The
-fuzz target `grpc_web_reply` is in `engine/fuzz` with seeds in `fuzz/seeds/grpc_web_reply/`
-(`fuzz_seeds_are_current`, `the_fuzz_entry_survives_its_seeds_mutated`). Still to do in this WP:
-the three handles, the DNS cache, TLS, the scripted-server tests and the 10-minute fuzz run.
+**Built.** Two PRs. The first (#294): `http1`, the HTTP/1.1 reader and request head writer (std
+and core only, its own error type with fixed texts; incremental, with events in byte order so the
+outcome never depends on the split; a read cursor and a scan cursor keep it linear), and
+`grpc_web` on top of it: the request encoder, `grpc-timeout`, the `host` header and its syntax
+check, the frame reader that checks each declared length on its 5-byte prefix, the status and
+error mapping, and `grpc-message` decoding; the fuzz target `grpc_web_reply` with seeds in
+`fuzz/seeds/grpc_web_reply/`. The second: `grpc_web(endpoint)` returns the front
+`GrpcWebTransport`, `GrpcWebDriver` and `GrpcWebConnector` over one call table, with the ruling's
+constants (`MAX_CONNECTIONS`, `MAX_QUEUED_CALLS`, `IDLE_CLOSE`, `DNS_REFRESH`, `LOOKUP_RETRY`,
+`MAX_ADDRESSES`), plain HTTP to loopback literals and `localhost` only, the refreshing address
+cache with an injectable resolver, and the owner pattern on `Background` kernel jobs. An open
+is bounded by the latest deadline of the calls waiting when it begins and fails only those;
+the platform trust store is read by the connector on its first TLS open, never in
+`grpc_web()` (the ruling's N6). Tests:
+`tests/grpc_web.rs` (scripted servers on loopback, plain and TLS) and unit tests over a scripted
+in-memory stream; the module spec's Implementation status names them. Part 1's named tests
+are rows of `http1::tests::refusals` (`content_length_with_chunked_is_refused`,
+`conflicting_content_lengths_are_refused`, `other_transfer_encodings_are_refused`,
+`bare_lf_is_refused`, `switching_protocols_is_refused`, `chunk_size_overflow_is_refused`,
+`chunk_line_over_the_cap_is_refused`) and of `every_split_reads_the_same`
+(`informational_heads_are_skipped`). A 10-minute local `cargo fuzz run grpc_web_reply` found
+nothing (5,427,195 runs in 601 s, nightly-2026-10-01, cargo-fuzz 0.13.2). Review lines: `cargo tree -p euc_online
+-e normal,dev --target all` holds none of tokio, async-std, smol, hyper, h2, tower, tonic, http,
+reqwest or ureq; `cargo tree -p euc_client -e normal --target all -i rcgen` finds nothing; no
+`thread::spawn` in `euc_online/src`; `xtask check-server` passes.
 
 ## Module rules for implementers
 

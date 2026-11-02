@@ -109,9 +109,9 @@ pub enum CallPoll {
 }
 
 /// Carries encoded request messages to the services and their replies back. It never blocks:
-/// `start` queues the call, and `poll` says whether its reply has arrived. gRPC-Web over HTTPS
-/// on `euc_tls` implements it from ONLN-02, driven by an IO job; [`crate::FakeOnline`]
-/// implements it in process.
+/// `start` queues the call, and `poll` says whether its reply has arrived.
+/// [`crate::GrpcWebTransport`] implements it over gRPC-Web on `euc_tls` (ONLN-11), with its IO
+/// driven from `Background` kernel jobs; [`crate::FakeOnline`] implements it in process.
 pub trait OnlineTransport {
     /// Queues a call to `method` with an encoded request and, after a login, the auth token.
     /// A call with no reply by `deadline` is forgotten then, whether or not anyone polls it. A
