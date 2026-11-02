@@ -97,7 +97,7 @@ counter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-08, GAME-13 | todo |
+| P3b | L | PHYS-08, GAME-13, PHYS-19 | todo |
 
 **Goal.** `LagCompensator` checks `HitClaim`s against rewound hitboxes (≤ 250 ms) and returns
 `HitVerdict`s, with sub-tick fire times.

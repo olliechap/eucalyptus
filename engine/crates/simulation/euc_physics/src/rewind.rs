@@ -108,6 +108,9 @@ struct TableEntry {
 }
 
 struct Cover {
+    /// The first tick whose state has this pose: the removal tick of the collider's previous
+    /// record, or 0. A collider's records cover disjoint ranges `[since, removed_at)`.
+    since: u64,
     /// The first tick whose state lacks it.
     removed_at: u64,
     entry: Arc<QueryEntry>,
@@ -177,28 +180,33 @@ impl RewindBuffer {
     }
 
     pub fn stats(&self) -> RewindStats {
+        use std::mem::size_of;
+        // An `Arc`'s allocation adds two reference counts to what it holds.
+        const ARC: usize = 16;
         let slots: usize = self
             .slots
             .iter()
             .chain(&self.spare)
             .map(|s| {
                 let tree = s.interval.get().map_or(0, |i| {
-                    i.members.capacity() * std::mem::size_of::<Member>()
+                    size_of::<Interval>()
+                        + size_of::<LeafGroups>()
+                        + 3 * ARC
+                        + i.members.capacity() * size_of::<Member>()
                         + i.bvh.as_ref().map_or(0, |b| b.total_memory_size())
                         + i.groups.memory_bytes()
                 });
-                s.entries.capacity() * std::mem::size_of::<SlotEntry>() + tree
+                s.entries.capacity() * size_of::<SlotEntry>() + tree
             })
-            .sum();
-        // A B-tree node holds up to 11 entries; count each entry with its share of a node.
+            .sum::<usize>()
+            + (self.slots.capacity() + self.spare.capacity()) * size_of::<Slot>();
+        // B-tree nodes fill about half when handles arrive in order: two entry slots each,
+        // plus the shared record.
         let table = self.table.len()
-            * (std::mem::size_of::<ColliderHandle>()
-                + std::mem::size_of::<TableEntry>()
-                + 8
-                // The shared record and its two reference counts.
-                + std::mem::size_of::<ColliderRecord>()
-                + 16);
-        let cover = self.cover.capacity() * std::mem::size_of::<Cover>();
+            * (size_of::<(ColliderHandle, TableEntry)>() * 2 + size_of::<ColliderRecord>() + ARC);
+        // Each removed cover keeps its query entry behind an `Arc`.
+        let cover = self.cover.capacity() * size_of::<Cover>()
+            + self.cover.len() * (size_of::<QueryEntry>() + ARC);
         RewindStats {
             slots: self.slots.len() as u32,
             colliders: self.slots.back().map_or(0, |s| s.entries.len() as u32),
@@ -276,11 +284,23 @@ impl RewindBuffer {
     /// Keeps a removed hit-relevant static, at its last pose, until `removed_at` leaves the
     /// window.
     pub(crate) fn remove_cover(&mut self, entry: QueryEntry, removed_at: u64) {
+        let since = self
+            .cover
+            .iter()
+            .filter(|c| c.entry.collider == entry.collider)
+            .map(|c| c.removed_at)
+            .max()
+            .unwrap_or(0);
+        // Removed twice in one tick: the first record already holds the pose before it.
+        if since >= removed_at {
+            return;
+        }
         if self.cover.len() >= self.max_colliders {
             self.dropped += 1;
             return;
         }
         self.cover.push(Cover {
+            since,
             removed_at,
             entry: Arc::new(entry),
         });
@@ -290,8 +310,11 @@ impl RewindBuffer {
 
     /// After a restore to `tick`: drops newer slots, clears the window unless it holds `tick - 1`
     /// or `tick`, drops the slot at `tick` (the caller records it again from the restored
-    /// world), and drops cover whose collider `exists` again.
-    pub(crate) fn restore(&mut self, tick: u64, exists: impl Fn(ColliderHandle) -> bool) {
+    /// world), and drops cover whose removal the restore undid: a removal after `tick` whose
+    /// collider the restore brought back (`undone`). Side-table records of colliders that are
+    /// not in the newest remaining slot and were seen at or after `tick` are forgotten, so a
+    /// handle reused after the restore gets its own record.
+    pub(crate) fn restore(&mut self, tick: u64, undone: impl Fn(&QueryEntry) -> bool) {
         while self.slots.back().is_some_and(|s| s.tick >= tick) {
             if let Some(slot) = self.slots.pop_back() {
                 self.spare.push(slot);
@@ -303,7 +326,21 @@ impl RewindBuffer {
         if self.slots.is_empty() {
             self.empty_at = tick;
         }
-        self.cover.retain(|c| !exists(c.entry.collider));
+        self.cover
+            .retain(|c| c.removed_at <= tick || !undone(&c.entry));
+        let newest = self.slots.back();
+        self.table.retain(|handle, e| {
+            if e.last_tick < tick {
+                return true;
+            }
+            let kept = newest.is_some_and(|s| {
+                s.entries
+                    .binary_search_by(|x| x.collider.cmp(handle))
+                    .is_ok()
+            });
+            e.last_tick = tick.saturating_sub(1);
+            kept
+        });
         self.drop_trees();
     }
 
@@ -448,7 +485,7 @@ impl RewindBuffer {
         let b = self.slots.get(i + 1);
         let mut members: Vec<(ColliderHandle, Member)> = Vec::with_capacity(a.entries.len());
         // Per member: its group key (a body, or a cover's own collider) and bounds.
-        let mut keyed: Vec<(u64, Aabb)> = Vec::with_capacity(a.entries.len());
+        let mut keyed: Vec<((u64, bool), Aabb)> = Vec::with_capacity(a.entries.len());
         let mut j = 0usize;
         for (ai, ea) in a.entries.iter().enumerate() {
             let mut bi = None;
@@ -471,7 +508,10 @@ impl RewindBuffer {
                 .and_then(|k| b.map(|s| &s.entries[k as usize]))
                 .map_or(ca, |eb| Vector::new(eb.t[0], eb.t[1], eb.t[2]));
             let grow = Vector::splat(radius);
-            keyed.push((body << 1, Aabb::new(ca.min(cb) - grow, ca.max(cb) + grow)));
+            keyed.push((
+                (body, false),
+                Aabb::new(ca.min(cb) - grow, ca.max(cb) + grow),
+            ));
             members.push((
                 ea.collider,
                 Member::Hit {
@@ -481,8 +521,12 @@ impl RewindBuffer {
                 },
             ));
         }
-        for c in self.cover.iter().filter(|c| c.removed_at > a.tick) {
-            keyed.push(((c.entry.collider.to_bits() << 1) | 1, c.entry.aabb));
+        for c in self
+            .cover
+            .iter()
+            .filter(|c| c.since <= a.tick && c.removed_at > a.tick)
+        {
+            keyed.push(((c.entry.collider.to_bits(), true), c.entry.aabb));
             members.push((c.entry.collider, Member::Cover(Arc::clone(&c.entry))));
         }
         // Members in handle order: the order of a view's entries.
@@ -495,7 +539,7 @@ impl RewindBuffer {
             .filter_map(|&k| taken[k].take().map(|(_, m)| m))
             .collect();
         // Leaves: one per group key, in key order, holding entry indices in handle order.
-        let mut leaves: BTreeMap<u64, (Aabb, Vec<u32>)> = BTreeMap::new();
+        let mut leaves: BTreeMap<(u64, bool), (Aabb, Vec<u32>)> = BTreeMap::new();
         for (entry, &k) in order.iter().enumerate() {
             let (key, bounds) = keyed[k];
             leaves
@@ -600,7 +644,8 @@ fn slerp(a: [f32; 4], b: [f32; 4], f: f32) -> [f32; 4] {
 /// rewound hit-relevant colliders and removed cover. Owned, so it can go to a job or be kept
 /// past the tick (keep it briefly: it holds the static tree alive). It derefs to [`SceneQuery`],
 /// so every query works on it; its `tick()` is the view time's tick and its `body_move()` is
-/// always `None`.
+/// always `None`. A static teleported after the view time is in it twice under one handle: its
+/// live pose in the static tree and its old pose as cover. `collider_info` gives the static one.
 #[derive(Clone)]
 pub struct RewoundView {
     query: SceneQuery,

@@ -361,6 +361,9 @@ impl QueryTree {
             .iter()
             .flat_map(move |bvh| bvh.intersect_aabb(aabb))
             .flat_map(move |i| self.leaf(i))
+            // A grouped leaf bounds several entries over a whole interval: test each entry's
+            // own bounds, so the narrow phase runs only on entries the box can touch.
+            .filter(move |e| self.groups.is_none() || e.aabb.intersects(aabb))
     }
 
     fn by_ray<'a>(&'a self, ray: &'a PRay, max: f32) -> impl Iterator<Item = &'a QueryEntry> + 'a {
@@ -368,6 +371,10 @@ impl QueryTree {
             .iter()
             .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
             .flat_map(move |i| self.leaf(i))
+            // As in `by_aabb`: a ray reaching a body's leaf tests only the hitboxes it can hit.
+            .filter(move |e| {
+                self.groups.is_none() || pq::RayCast::intersects_local_ray(&e.aabb, ray, max)
+            })
     }
 
     pub(crate) fn len(&self) -> usize {

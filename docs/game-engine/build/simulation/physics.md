@@ -27,8 +27,8 @@
   for 2,000 bodies on a cloud VM, over the 0.1 ms row (PHYS-07, done).
 - A `RewindBuffer` of hit-relevant collider poses for `physics.rewind_ticks` ticks, with removed
   hit-relevant cover, and owned `RewoundView`s at a past view time over an interval tree built when
-  first viewed; never touches the live world. About 0.96 MB at 16 clients; the rewind ray rows are
-  missed on a cloud VM (PHYS-08, review).
+  first viewed; never touches the live world. About 0.98 MB at 16 clients; the rewind ray rows are
+  missed on a cloud VM, and PHYS-19 owns them (PHYS-08, review).
 - **Missing:** regions and seams, moving a live world's origin, `step_subset` (PHYS-18),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
@@ -208,27 +208,105 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 **Goal.** A `RewindBuffer` keeps the poses of hit-relevant colliders for up to 250 ms, and removed hit-relevant cover with its removal tick, so the server checks hit claims against where targets and cover were (lag compensation), without touching the live world.
 
 **Read first.** Prediction and lag compensation spec's server rewind section.
-`reviews/phys08-expansion-review.md`.
+`reviews/phys08-expansion-review.md`; `reviews/phys08-pr298-review.md`.
 
-**Tests.** `rewind_query_hits_past_position`; memory and time budget rows at 16 clients.
+**API.** `MAX_REWIND_TICKS: u16 = 64` is the bound `validate` and the tests share.
+
+```rust
+pub struct PhysicsWorldDesc {
+    // existing fields ...
+    /// Ticks of history kept; 0 turns rewind off. `physics.rewind_ticks`.
+    pub rewind_ticks: u16,
+    /// Most hit-relevant colliders per slot, and most removed-cover records. `physics.rewind_max_colliders`.
+    pub rewind_max_colliders: u32,
+}
+
+impl PhysicsWorld {
+    pub fn rewind(&self) -> Option<&RewindBuffer>;
+}
+
+pub struct RewindBuffer { /* ring, side table, removed cover, interval trees */ }
+impl RewindBuffer {
+    pub fn oldest_tick(&self) -> u64;
+    pub fn newest_tick(&self) -> u64;
+    pub fn stats(&self) -> RewindStats;
+    pub fn pose_at(&self, collider: ColliderHandle, view_time: TickTime) -> Option<(WorldPos, Quat)>;
+    pub fn view_at(&self, statics: &SceneQuery, view_time: TickTime) -> Result<RewoundView, PhysicsError>;
+    pub fn rewound_batch_raycast(&self, jobs: &JobSystem, statics: &SceneQuery, view_time: TickTime,
+                                 rays: &[Ray], filter: &QueryFilter, out: &mut [Option<RayHit>])
+        -> Result<(), PhysicsError>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RewindStats {
+    pub slots: u32,
+    pub colliders: u32,       // in the newest slot
+    pub removed_cover: u32,
+    pub dropped: u64,         // since creation
+    pub memory_bytes: usize,  // slot buffers, side table, removed cover, cached trees (capacity, not length)
+}
+
+#[derive(Clone)]
+pub struct RewoundView { /* SceneQuery (live static Arc + rewound tree), view time */ }
+impl RewoundView { pub fn view_time(&self) -> TickTime; }
+impl std::ops::Deref for RewoundView { type Target = SceneQuery; }
+
+// PhysicsError gains:
+// #[error("rewind time {requested:?} outside window [{oldest}, {newest}]")]
+// RewindOutOfRange { requested: TickTime, oldest: u64, newest: u64 },
+```
+
+**Steps.**
+- The buffer keeps one tree per interval `[t, t+1]` between consecutive slots. Each leaf's bounds are the box around the segment from the collider's centre at `t` to its centre at `t+1`, grown by the radius of the shape's bounding sphere about its local origin. That holds the collider at every fraction, whatever it rotates by. A collider in only one of the two slots uses that slot's bounds. The tree is built the first time a view needs that interval and is then shared by every view in it (`OnceLock` in the slot, safe under concurrent `view_at`). It is dropped when either slot is overwritten or trimmed. Each interval is built at most once, so the amortised cost is at most one tree build per tick, off the step. A view only interpolates poses: it never builds a tree over the hitboxes. Removed cover either joins the interval trees, which are then dropped whenever cover is removed, or forms its own small tree. Either way, a removal never makes a view rebuild the hitbox tree. Each leaf bounds one body's recorded colliders (or one removed cover), and a query tests each collider's own bounds inside a leaf it reaches.
+- A view time is valid iff its fraction is finite and in `[0, 1)`, `oldest_tick() <= tick`, and either
+  `tick < newest_tick()` or `tick == newest_tick()` with fraction 0; anything else is
+  `RewindOutOfRange`. Translation interpolates linearly in the local `f32` frame; rotation by a
+  shortest-arc slerp on `euc_math::det`, with normalised lerp below a small angle. A collider only in
+  the earlier slot keeps that pose; one only in the later slot is absent until its tick. Slots are
+  keyed by the full handle. A teleport or restore marks a jump, never interpolated across.
+- The buffer lives outside `State`. Slot t holds the poses after step t, and the window is always
+  contiguous. A restore to T drops newer slots, clears the ring without a slot at T − 1, records T
+  from the restored world, and drops cover whose removal the restore undid: a removal after T whose
+  collider the restore brought back (every one for a full restore; for a body-state restore, those of
+  restored bodies whose collider exists). Side-table records of colliders not in the newest remaining
+  slot and seen at or after T are forgotten, so a handle reused after a restore gets its own record.
+  Each removed-cover record holds `[since, removed_at)`, so a static moved twice has one pose per
+  view time. `step_subset` and `teleport_body` never record.
+- Recording reads a `hit_index` kept in `State` on attach, detach and destroy, publishes no query and
+  allocates nothing per tick in steady state. Over budget, a slot keeps the lowest handles and counts
+  the rest in `RewindStats::dropped`; removed cover has the same cap. No gauge.
+
+**Tests.** The draft's list with R9's changes: each R3 rule (teleport discontinuity, handle reuse,
+NaN and out-of-range fractions); window contiguity and the empty buffer; restore dropping newer
+slots, recording T again and dropping cover whose removal it undid; removed cover at R − 1 + 0.5 and
+R, a teleported hit-relevant static, a static teleported twice, a detach to dynamic with no gap; a
+handle reused after a restore; views at slot times matching the query published then; concurrent
+views and 0, 1, 2 and 4 workers; the `Send + Sync + 'static` assertion; memory under 1 MiB
+(1,048,576 B) at 16 × 20 × 33 with every tree built, unchanged over 100 steady ticks, and removed
+cover counted. Benches `bench_rewind_record_16` (with `_off`), `bench_rewind_rays_16` and
+`bench_rewind_rays` (with `_serial`), reported, not baselined.
+
+**Settings.** `physics.rewind_ticks` and `physics.rewind_max_colliders`, live, clamped to 0–64 and
+256–16384.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
 **Review.** Rewind never mutates the live world.
 
-**Built.** `PhysicsWorldDesc::rewind_ticks` and `rewind_max_colliders` read the two settings, now
-live. The world records a slot after each step and restore from a `hit_index` of hit-relevant
-colliders on moving bodies, into a ring that reuses its slots, with shapes and query data once per
-collider in a side table; a teleport or restore marks a jump that is never interpolated across.
-Removed or moved hit-relevant statics, destroyed bodies and detached colliders stay as cover until
-their removal tick leaves the window. `view_at` returns an owned `RewoundView` over the live static
-tree and one coarse tree per slot interval (a leaf per body, bounds over the whole interval), built
-lazily and shared; `pose_at` and `rewound_batch_raycast` use it. Tests: 20 in `tests/rewind.rs`,
-including memory (about 0.96 MB at 16 × 20 × 33 with every tree built) and rewind on or off giving
-the same `state_hash`. Benches, cloud VM, release: `bench_rewind_record_16` about 0.06 ms,
-`bench_rewind_rays_16` about 0.35 ms with the step (row 0.1 ms), `bench_rewind_rays` about 0.41 ms
-(row 0.15 ms). **Still open:** both ray rows; a view builds every collider's entry, and building
-only the entries a query touches is the likely fix. The reference-machine run is a person check.
+**Built.** `PhysicsWorldDesc::rewind_ticks` and `rewind_max_colliders` read the two settings. The
+world records a slot after each step and restore from the `hit_index` into a ring that reuses its
+slots, with shapes and query data once per collider in a side table. `view_at` returns an owned
+`RewoundView` over the live static tree and the interval's shared tree; `pose_at` and
+`rewound_batch_raycast` use it. Tests: 25 in `tests/rewind.rs`; memory is about 0.98 MB at 16 × 20 ×
+33 with every tree built, and rewind on or off gives the same `state_hash`. Benches on a 4-vCPU cloud
+VM, release, turning hitboxes, two runs of 51 samples: `bench_rewind_record_16` 0.06–0.11 ms (rewind
+off 0.05–0.07 ms); `bench_rewind_rays_16` (lag compensation alone: the new interval tree, 16 views
+and 40 rays) 0.27–0.48 ms against the 0.1 ms row, mostly the 16 views; `bench_rewind_rays` on 4
+workers 0.32–0.50 ms and serial 0.35–0.38 ms against 0.15 ms, mostly the rays at 150 players.
+
+Still open:
+- `bench_rewind_rays_16` and `bench_rewind_rays` miss their rows on the cloud VM; PHYS-19 owns both
+  rows and the reference-machine run, so PHYS-08 carries no person check of its own.
 
 ### PHYS-18 Subset step for prediction
 
@@ -254,6 +332,52 @@ slot, events only for pairs with a listed body. The in-house backend (PHYS-09/10
 
 **Review.** Unlisted bodies come back byte-identical in MPSN; no false contact or trigger events;
 full-snapshot rollback stays bit-exact; `bench_step_subset` reported against `bench_resim_window`.
+
+### PHYS-19 Rewind view cost
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-08 | todo |
+
+**Goal.** Rewound hit checks meet the 16-client lag-compensation row: one server tick of 16 views
+and 40 rays in ≤ 0.1 ms, with no change to results, the API or the 1 MiB memory pin.
+
+**Read first.** Physics spec: Rewind for lag compensation. `reviews/phys08-pr298-review.md`, Bench
+ruling. Prediction and lag compensation spec: Lag compensation on the server, budget table.
+
+**Change.**
+- A view no longer materialises every entry. It interpolates a member only when a query reaches it:
+  test the member's interval bounds first, then compute its pose and AABB into a per-view slot that
+  is filled once (for example `OnceLock<QueryEntry>`, or a pose array with a filled bitset). Whole-view
+  reads (`collider_info`, `triangles`, `collider_count`) fill what they touch.
+- `build_interval` does no map lookup per member: keep each recorded collider's radius and record
+  index beside the slot entries, and group by body with a sort of indices into a reused buffer, not
+  a `BTreeMap` of `Vec`s.
+- `record_rewind` does no map lookup per collider: `hit_index` holds what recording needs (backend
+  handle, body, kind), and a collider already in the previous slot does not touch the side table.
+- Removed cover goes in its own small tree with each record's `[since, removed_at)`, so removing
+  cover never drops the interval trees.
+
+**Tests.** Every `tests/rewind.rs` test stays green unchanged. A view built lazily and an eager
+reference give identical `RayHit`s for 1,000 random rays at 20 view times, with rotating bodies.
+`stats().memory_bytes` at 16 × 20 × 33 with every tree built stays under 1 MiB, and stays unchanged
+over 100 steady ticks.
+
+**Benches** (cloud VM, release, reported in the PR and the spec):
+- `bench_rewind_rays_16` (lag compensation only, rotating hitboxes) ≤ 0.1 ms;
+- `view_at` at 320 colliders ≤ 2 µs warm;
+- one interval build at 320 members ≤ 10 µs;
+- recording 320 colliders ≤ 10 µs;
+- `bench_rewind_rays` on 4 workers, reported against 0.15 ms. A miss goes in `Still open:` and names
+  what is left: the live `SceneQuery` ray cost, Morton-ordered batches, worker count.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
+
+**Review.** Results identical to PHYS-08's; no allocation per member on the view path; no map
+lookup per collider on the record or build path.
+
+Still open:
+- Person check: the rewind benches on the reference machine (14 workers).
 
 ### PHYS-17 Snapshot and restore cost
 

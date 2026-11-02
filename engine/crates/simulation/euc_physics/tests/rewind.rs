@@ -4,7 +4,7 @@
 use euc_kernel::{JobSystem, TickTime};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::*;
-use euc_verify_harness::bench::measure;
+use euc_verify_harness::bench::{measure, record, sample_count};
 
 fn wp(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
@@ -428,7 +428,9 @@ fn spawns_despawns_and_reused_handles_follow_the_slot_rules() {
     // After tick 5: the old box goes, a new one appears far away (it may reuse the index).
     w.destroy_body(old_body).unwrap();
     let (_, new) = hitbox(&mut w, BodyKind::Kinematic, wp(10.0, 0.0, 0.0), 0.25);
-    assert_ne!(old, new);
+    // The index is reused with a new generation: a despawn plus a spawn, never one collider.
+    assert_eq!(new.index(), old.index());
+    assert_ne!(new.generation(), old.generation());
     for _ in 0..3 {
         step(&mut w, &jobs);
     }
@@ -562,7 +564,7 @@ fn a_restore_outside_the_window_starts_it_again() {
 }
 
 #[test]
-fn a_full_restore_drops_cover_that_exists_again() {
+fn a_restore_before_a_removal_drops_its_cover() {
     let jobs = JobSystem::new(0);
     let mut w = world();
     let (wall_body, _) = hitbox(&mut w, BodyKind::Static, wp(0.0, 0.0, 0.0), 0.5);
@@ -580,6 +582,158 @@ fn a_full_restore_drops_cover_that_exists_again() {
     assert!(view
         .raycast(&from_left(), &QueryFilter::default())
         .is_some());
+}
+
+#[test]
+fn a_static_teleported_twice_has_one_pose_per_view_time() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let (gate_body, gate) = hitbox(&mut w, BodyKind::Static, wp(0.0, 0.0, 0.0), 0.5);
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    // z = 0 until tick 3, z = 4 at tick 4, z = 8 from tick 5.
+    w.teleport_body(gate_body, wp(0.0, 0.0, 4.0), Quat::IDENTITY)
+        .unwrap();
+    step(&mut w, &jobs);
+    w.teleport_body(gate_body, wp(0.0, 0.0, 8.0), Quat::IDENTITY)
+        .unwrap();
+    // A second move in the same tick adds no record: the pose before the tick is kept.
+    w.teleport_body(gate_body, wp(0.0, 0.0, 8.0), Quat::IDENTITY)
+        .unwrap();
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    assert_eq!(w.rewind().unwrap().stats().removed_cover, 2);
+    let live = w.query();
+    let rewind = w.rewind().unwrap();
+    let at = |t: TickTime| {
+        let view = rewind.view_at(&live, t).unwrap();
+        [0.0, 4.0]
+            .map(|z| {
+                let ray = Ray::new(wp(-50.0, 0.0, z), Vec3::new(1.0, 0.0, 0.0), 200.0);
+                view.raycast(&ray, &QueryFilter::default())
+                    .map(|h| h.collider)
+            })
+            .to_vec()
+    };
+    assert_eq!(at(tt(2, 0.5)), [Some(gate), None]);
+    assert_eq!(at(tt(3, 0.5)), [Some(gate), None]);
+    assert_eq!(at(tt(4, 0.5)), [None, Some(gate)]);
+    assert_eq!(at(tt(5, 0.0)), [None, None]);
+}
+
+#[test]
+fn a_restore_after_a_teleport_keeps_the_old_pose() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let (gate_body, gate) = hitbox(&mut w, BodyKind::Static, wp(0.0, 0.0, 0.0), 0.5);
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    w.teleport_body(gate_body, wp(0.0, 0.0, 8.0), Quat::IDENTITY)
+        .unwrap();
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    let at_six = w.snapshot();
+    let body_states = w
+        .snapshot_filtered(&PhysicsSnapshotFilter {
+            bodies: BodySelection::Only(vec![gate_body]),
+        })
+        .unwrap();
+    step(&mut w, &jobs);
+    let old_pose = |w: &PhysicsWorld| {
+        w.rewind()
+            .unwrap()
+            .view_at(&w.query(), tt(2, 0.5))
+            .unwrap()
+            .raycast(&from_left(), &QueryFilter::default())
+            .map(|h| h.collider)
+    };
+    assert_eq!(old_pose(&w), Some(gate));
+    // The teleport at tick 3 was not undone by a restore to 6, full or of the gate's body.
+    w.restore(&at_six).unwrap();
+    assert_eq!(old_pose(&w), Some(gate));
+    step(&mut w, &jobs);
+    w.restore(&body_states).unwrap();
+    assert_eq!(old_pose(&w), Some(gate));
+}
+
+#[test]
+fn a_handle_reused_after_a_restore_gets_its_own_record() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let anchor = w
+        .create_body(&BodyDesc::kinematic(wp(0.0, 0.0, 0.0)))
+        .unwrap();
+    let tagged = |shape: ShapeRef, tag: u32| ColliderDesc {
+        hit_relevant: true,
+        user_tag: tag,
+        ..ColliderDesc::new(shape)
+    };
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    let before = w.snapshot();
+    let sphere = w
+        .attach_collider(anchor, &tagged(ShapeRef::sphere(0.2), 1))
+        .unwrap();
+    step(&mut w, &jobs);
+    step(&mut w, &jobs);
+    w.restore(&before).unwrap();
+    let cuboid = w
+        .attach_collider(
+            anchor,
+            &tagged(ShapeRef::cuboid(Vec3::new(1.0, 1.0, 1.0)), 2),
+        )
+        .unwrap();
+    // The restore gave the old handle back.
+    assert_eq!(cuboid, sphere);
+    step(&mut w, &jobs);
+    let live = w.query();
+    let rewind = w.rewind().unwrap();
+    let view = rewind
+        .view_at(&live, tt(rewind.newest_tick(), 0.0))
+        .unwrap();
+    assert_eq!(view.collider_info(cuboid).map(|i| i.user_tag), Some(2));
+    let hit = view.raycast(&from_left(), &QueryFilter::default()).unwrap();
+    assert_eq!(hit.collider, cuboid);
+    // The cuboid's face at x = -1, 49 m from the ray's start, not the sphere's at 49.8 m.
+    assert!((hit.distance - 49.0).abs() < 1e-4, "{}", hit.distance);
+}
+
+#[test]
+fn views_at_slot_times_match_the_query_published_then() {
+    let jobs = JobSystem::new(0);
+    let (mut w, bodies) = crowd(16, 20);
+    let mut published = Vec::new();
+    for _ in 0..40 {
+        drive(&mut w, &bodies, &jobs);
+        published.push((w.tick(), w.query()));
+    }
+    let rewind = w.rewind().unwrap();
+    let live = w.query();
+    let f = QueryFilter::default();
+    let mut hits = 0;
+    for (tick, then) in published.iter().filter(|(t, _)| *t >= rewind.oldest_tick()) {
+        let view = rewind.view_at(&live, tt(*tick, 0.0)).unwrap();
+        for i in 0..200 {
+            let a = i as f32 * 0.0314;
+            let ray = Ray::new(
+                wp(0.0, 0.05 * (i % 40) as f64, 0.0),
+                Vec3::new(a.cos(), 0.0, a.sin()),
+                50.0,
+            );
+            let (got, want) = (view.raycast(&ray, &f), then.raycast(&ray, &f));
+            assert_eq!(got.map(|h| h.collider), want.map(|h| h.collider));
+            if let (Some(g), Some(w)) = (got, want) {
+                assert!((g.distance - w.distance).abs() < 1e-3);
+                hits += 1;
+            }
+        }
+    }
+    assert!(hits > 50, "{hits} hits");
 }
 
 /// Hitboxes for `players` kinematic bodies, `boxes` colliders each, on a ring.
@@ -622,10 +776,11 @@ fn drive(w: &mut PhysicsWorld, bodies: &[BodyHandle], jobs: &JobSystem) {
     let t = w.tick() as f64 + 1.0;
     for (i, body) in bodies.iter().enumerate() {
         let a = i as f64 * std::f64::consts::TAU / bodies.len() as f64 + 0.01 * t;
+        // Turning players: 0.1 rad a tick, so views take the slerp path.
         w.set_kinematic_target(
             *body,
             wp(20.0 * a.cos(), 0.0, 20.0 * a.sin()),
-            Quat::IDENTITY,
+            Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), (0.1 * t) as f32),
         )
         .unwrap();
     }
@@ -775,7 +930,7 @@ fn views_are_owned_and_agree_across_threads_and_workers() {
 }
 
 #[test]
-fn memory_at_sixteen_clients_stays_under_one_megabyte_and_does_not_grow() {
+fn memory_at_sixteen_clients_stays_under_one_mebibyte_and_does_not_grow() {
     let jobs = JobSystem::new(0);
     let (mut w, bodies) = crowd(16, 20);
     for _ in 0..40 {
@@ -807,25 +962,66 @@ fn memory_at_sixteen_clients_stays_under_one_megabyte_and_does_not_grow() {
     );
 }
 
+#[test]
+fn removed_cover_counts_in_memory() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let walls: Vec<BodyHandle> = (0..256)
+        .map(|i| {
+            hitbox(
+                &mut w,
+                BodyKind::Static,
+                wp(f64::from(i) * 2.0, 0.0, 0.0),
+                0.5,
+            )
+            .0
+        })
+        .collect();
+    step(&mut w, &jobs);
+    let before = w.rewind().unwrap().stats().memory_bytes;
+    for wall in walls {
+        w.destroy_body(wall).unwrap();
+    }
+    step(&mut w, &jobs);
+    let stats = w.rewind().unwrap().stats();
+    assert_eq!(stats.removed_cover, 256);
+    // Each record keeps a whole query entry (well over 100 bytes) behind its `Arc`.
+    let grown = stats.memory_bytes - before;
+    eprintln!("256 removed cover: {grown} bytes");
+    assert!(grown >= 256 * 128, "{grown} bytes");
+}
+
 // ------------------------------------------------------------------ benches
 
-/// Recording one slot for 16 clients of 20 hitboxes: the step with rewind against without.
+/// The step with recording at 16 clients; `bench_rewind_record_16_off` is the same step with
+/// rewind off, so the difference is recording.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_record_16() {
+    record_bench("euc_physics::bench_rewind_record_16", 32);
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rewind_record_16_off() {
+    record_bench("euc_physics::bench_rewind_record_16_off", 0);
+}
+
+fn record_bench(name: &str, rewind_ticks: u16) {
     let jobs = JobSystem::new(0);
-    let (mut w, bodies) = crowd(16, 20);
+    let (mut w, bodies) = crowd_with(16, 20, rewind_ticks);
     for _ in 0..40 {
         drive(&mut w, &bodies, &jobs);
     }
-    measure("euc_physics::bench_rewind_record_16", || {
+    measure(name, || {
         drive(&mut w, &bodies, &jobs);
         w.tick()
     });
 }
 
-/// One server tick of lag compensation at 16 clients: 40 rays at the view times of 16 clients
-/// whose lags span the window, warm, with the one interval that is new each tick.
+/// Lag compensation alone for one server tick at 16 turning clients: the interval tree that is
+/// new this tick, 16 views at view times spanning the window, and 40 rays. The step and the
+/// live query's publish, which the server does anyway, are outside the timing.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays_16() {
@@ -841,14 +1037,16 @@ fn bench_rewind_rays_16() {
         })
         .collect();
     let mut views: Vec<RewoundView> = Vec::with_capacity(16);
-    // Each sample is one server tick: the step (bench_rewind_record_16 alone), then the
-    // rewinds, which build the one interval tree that is new this tick.
-    measure("euc_physics::bench_rewind_rays_16", || {
+    let mut samples = Vec::new();
+    for sample in 0..=sample_count() {
         drive(&mut w, &bodies, &jobs);
-        let rewind = w.rewind().unwrap();
         let live = w.query();
+        let rewind = w.rewind().unwrap();
         let newest = rewind.newest_tick();
         views.clear();
+        // Wall time measures the rewind work; it never steers the simulation.
+        #[allow(clippy::disallowed_methods)]
+        let started = std::time::Instant::now();
         let mut hits = 0u32;
         for client in 0..16u64 {
             let lag = 1 + client; // 1 to 16 ticks back
@@ -860,19 +1058,37 @@ fn bench_rewind_rays_16() {
             }
             views.push(view);
         }
-        hits
-    });
+        std::hint::black_box(hits);
+        // The first run warms up.
+        if sample > 0 {
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    record("euc_physics::bench_rewind_rays_16", "ms", &samples);
 }
 
-/// The spec row: 500 rays against 150 players of 20 hitboxes at one view time.
+/// The spec row: `rewound_batch_raycast`, 500 rays against 150 turning players of 20 hitboxes
+/// at one view time, on 4 workers. The view is built in each sample; its tree is warm.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays() {
+    rays_bench("euc_physics::bench_rewind_rays", 4);
+}
+
+/// `bench_rewind_rays` on the calling thread alone.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rewind_rays_serial() {
+    rays_bench("euc_physics::bench_rewind_rays_serial", 0);
+}
+
+fn rays_bench(name: &str, workers: usize) {
     let jobs = JobSystem::new(0);
     let (mut w, bodies) = crowd(150, 20);
     for _ in 0..40 {
         drive(&mut w, &bodies, &jobs);
     }
+    let workers = JobSystem::new(workers);
     let rewind = w.rewind().unwrap();
     let live = w.query();
     let rays: Vec<Ray> = (0..500)
@@ -882,13 +1098,12 @@ fn bench_rewind_rays() {
         })
         .collect();
     let t = tt(rewind.newest_tick() - 8, 0.5);
-    rewind.view_at(&live, t).unwrap();
+    let f = QueryFilter::default();
     let mut out = vec![None; rays.len()];
-    measure("euc_physics::bench_rewind_rays", || {
-        let view = rewind.view_at(&live, t).unwrap();
-        for (slot, r) in out.iter_mut().zip(&rays) {
-            *slot = view.raycast(r, &QueryFilter::default());
-        }
+    measure(name, || {
+        rewind
+            .rewound_batch_raycast(&workers, &live, t, &rays, &f, &mut out)
+            .unwrap();
         out.iter().filter(|h| h.is_some()).count()
     });
 }

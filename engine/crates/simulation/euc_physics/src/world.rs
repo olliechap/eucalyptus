@@ -1943,7 +1943,16 @@ impl PhysicsWorld {
         self.events.clear();
         if let Some(buf) = self.rewind.as_mut() {
             let metas = &self.state.collider_meta;
-            buf.restore(snapshot.tick, |h| metas.contains_key(&h));
+            // A removal the restore undid: every one for a full restore; for a body-state
+            // restore, those of restored bodies whose collider exists again.
+            let restored: Option<BTreeSet<BodyHandle>> = match &snapshot.content {
+                Content::Full(_) => None,
+                Content::Bodies(states) => Some(states.bodies.iter().map(|b| b.handle).collect()),
+            };
+            buf.restore(snapshot.tick, |e| match &restored {
+                None => true,
+                Some(bodies) => bodies.contains(&e.body) && metas.contains_key(&e.collider),
+            });
             match &snapshot.content {
                 Content::Full(_) => self.rewind_jump_all = true,
                 Content::Bodies(states) => self
