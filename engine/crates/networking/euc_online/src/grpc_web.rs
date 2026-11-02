@@ -481,13 +481,14 @@ pub fn decode_grpc_message(value: &str) -> String {
     text
 }
 
-/// `grpc-message`'s percent-encoding: everything outside printable ASCII, and `%`.
+/// `grpc-message`'s percent-encoding: everything outside printable ASCII, `%`, and the space
+/// (a trailer value is trimmed, so a space at either end would not survive).
 #[cfg(any(test, feature = "fuzzing"))]
 fn encode_grpc_message(text: &str) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     for b in text.bytes() {
-        if (0x20..0x7f).contains(&b) && b != b'%' {
+        if (0x21..0x7f).contains(&b) && b != b'%' {
             out.push(b as char);
         } else {
             let _ = write!(out, "%{b:02X}");
@@ -859,6 +860,12 @@ mod tests {
         assert!(cut.len() <= GRPC_MESSAGE_MAX && cut.len() >= GRPC_MESSAGE_MAX - 1);
         assert!(cut.chars().all(|c| c == 'é'));
         assert_eq!(decode_grpc_message(&encode_grpc_message("a%b ✓")), "a%b ✓");
+        // Found by the fuzz target: a decoded space at the end must survive re-encoding.
+        let status = Err(OnlineError::Status {
+            code: StatusCode::NotFound,
+            message: " no such account ".into(),
+        });
+        assert_eq!(read_whole(&encode_reply(&status)).unwrap().result, status);
     }
 
     #[test]
