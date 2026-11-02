@@ -44,6 +44,9 @@ members = [
     "crates/networking/euc_transport",
     "crates/networking/euc_transport_macros",
     "crates/networking/euc_transport_attrs",
+    "crates/networking/euc_replication",
+    "crates/networking/euc_replication_macros",
+    "crates/networking/euc_replication_attrs",
     "crates/networking/euc_online",
     "crates/networking/euc_tls",
     "crates/networking/euc_anticheat",
@@ -127,6 +130,9 @@ euc_input = { path = "crates/gameplay/euc_input", default-features = false }
 euc_transport = { path = "crates/networking/euc_transport" }
 euc_transport_macros = { path = "crates/networking/euc_transport_macros" }
 euc_transport_attrs = { path = "crates/networking/euc_transport_attrs" }
+euc_replication = { path = "crates/networking/euc_replication" }
+euc_replication_macros = { path = "crates/networking/euc_replication_macros" }
+euc_replication_attrs = { path = "crates/networking/euc_replication_attrs" }
 euc_online = { path = "crates/networking/euc_online" }
 euc_tls = { path = "crates/networking/euc_tls", default-features = false }
 euc_anticheat = { path = "crates/networking/euc_anticheat" }

@@ -1,0 +1,30 @@
+[package]
+name = "euc_replication_macros"
+description = "#[derive(Replicated)] and #[rpc] for euc_replication."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+euc_replication_attrs = { workspace = true }
+syn = { workspace = true }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# The derive runs in the compiler, never on a server's fixed tick, so the determinism lints in
+# clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

@@ -84,6 +84,29 @@ impl fmt::Display for AssetId {
     }
 }
 
+/// Reflected as its UUID text, the form `.meta` files and scenes write, so components that
+/// name an asset (replication's `NetReplicate::template`) can be reflected.
+impl euc_reflect::Reflect for AssetId {
+    fn type_name(&self) -> &'static str {
+        "AssetId"
+    }
+
+    fn to_value(&self) -> euc_reflect::Value {
+        euc_reflect::Value::Str(self.to_string())
+    }
+
+    fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
+        match value {
+            euc_reflect::Value::Str(text) => AssetId::parse(text).ok_or_else(|| {
+                euc_reflect::ReflectError::Binary(format!("`{text}` is not an asset id"))
+            }),
+            _ => Err(euc_reflect::ReflectError::Binary(
+                "expected an asset id as text".into(),
+            )),
+        }
+    }
+}
+
 impl Serialize for AssetId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.to_string())
@@ -219,6 +242,24 @@ mod tests {
         assert!(AssetId::parse("not-an-id").is_none());
         let later = AssetId::new_v7();
         assert!(later >= id, "v7 ids are time ordered");
+    }
+
+    #[test]
+    fn ids_reflect_as_their_uuid_text() {
+        use euc_reflect::{Reflect, Value};
+        let id = AssetId::from_path("meshes/box.gltf");
+        let value = id.to_value();
+        assert_eq!(value, Value::Str(id.to_string()));
+        assert_eq!(AssetId::from_value(&value).unwrap(), id);
+        assert!(AssetId::from_value(&Value::Str("box".into())).is_err());
+        assert!(AssetId::from_value(&Value::I64(1)).is_err());
+        assert_eq!(
+            Some(id).to_value(),
+            Value::Enum {
+                variant: "Some".into(),
+                payload: Box::new(value),
+            }
+        );
     }
 
     #[test]
