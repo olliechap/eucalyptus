@@ -130,12 +130,12 @@ fn upload_over_tls() {
         HttpsTransport::to_addr(front.addr, "localhost", &roots).unwrap(),
         HttpsTransport::new("localhost", front.addr.port(), &roots).unwrap(),
     ] {
-        let before = server.store().events.len();
+        let before = server.store().events().len();
         let mut c = client(transport, Consent::Full, None);
         emit(&c);
         let report = c.tick(100.0, ok);
         assert_eq!(report.upload.unwrap().events_sent, 1);
-        assert_eq!(server.store().events.len(), before + 1);
+        assert_eq!(server.store().events().len(), before + 1);
     }
     assert_eq!(front.forwarded.load(Ordering::SeqCst), 2);
     assert_eq!(server.store().rejected, 0);

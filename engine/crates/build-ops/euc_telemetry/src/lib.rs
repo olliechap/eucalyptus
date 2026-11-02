@@ -15,7 +15,10 @@
 //!   figure ([`CrashFree`]).
 //! - Signed remote config ([`ConfigCache`], [`SignedConfig`]) with locked cvars, rollouts and a
 //!   disk cache.
-//! - [`IngestServer`], a local ingest service for tests and local runs.
+//! - [`IngestServer`], a local ingest service for tests and local runs. It drops events beyond
+//!   the consent a request declares, keeps each residency region's data apart, refuses regions it
+//!   does not serve and expires data by each region's [`RegionPolicy`] from the game's signed
+//!   [`RegionPolicies`] (TELE-10).
 //!
 //! [`TelemetryClient`] puts them together for a game client:
 //!
@@ -39,6 +42,7 @@ mod consent;
 mod crash;
 mod event;
 mod ingest;
+mod policy;
 mod sink;
 mod upload;
 
@@ -64,14 +68,19 @@ pub use event::{
     EventRegistry, EventSchema, Prop, PropKind, SessionId, TelemetryEvent, ENGINE_EVENTS,
     EVENTS_ASSET, MAX_PROPS, MAX_STR,
 };
-pub use ingest::{IngestServer, IngestStore};
+pub use ingest::{
+    IngestClock, IngestConfig, IngestServer, IngestStore, RegionStore, StoredCrash, StoredEvent,
+    LOCAL_REGION,
+};
+pub use policy::{valid_region, RegionPolicies, RegionPolicy, MAX_REGION_LEN};
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};
 #[cfg(feature = "https")]
 pub use upload::HttpsTransport;
 pub use upload::{
     encode_batch, HttpTransport, Method, Request, Response, Spool, SpoolKind, Transport,
     UploadReport, Uploader, BATCH_BYTES, BATCH_CONTENT_TYPE, BATCH_ZSTD_CONTENT_TYPE,
-    BATCH_ZSTD_LEVEL, CONFIG_PATH, CRASH_PATH, EVENTS_PATH, JSON_FALLBACK_RETRY_S, MAX_BATCH_BYTES,
+    BATCH_ZSTD_LEVEL, CONFIG_PATH, CONSENT_HEADER, CRASH_PATH, EVENTS_PATH, JSON_FALLBACK_RETRY_S,
+    MAX_BATCH_BYTES, REGION_HEADER,
 };
 
 /// Errors at the crate boundary.
@@ -103,6 +112,10 @@ pub enum TelemetryError {
     NoConsent,
     #[error("no transport is set")]
     NoTransport,
+    #[error("region policy: {0}")]
+    Policy(String),
+    #[error("{0:?} is not a residency region id; uploads are paused until one is set")]
+    BadRegion(String),
 }
 
 /// The props of `settings.applied`, and no others: player settings publishes them when a
@@ -166,7 +179,12 @@ pub struct TelemetryClient {
     build: BuildId,
     session: SessionId,
     account: Option<AccountId>,
+    /// The account's residency region, empty for none. Never a match's fleet region.
     region: String,
+    /// An invalid region was set: nothing is sent until a valid or empty one is.
+    region_paused: Option<String>,
+    /// Events from an earlier region, held while there is no uploader.
+    held: Vec<(Option<String>, Vec<TelemetryEvent>)>,
     uploader: Option<Uploader>,
     config: Option<ConfigCache>,
     last_poll_s: Option<f64>,
@@ -195,6 +213,8 @@ impl TelemetryClient {
             session,
             account: None,
             region: String::new(),
+            region_paused: None,
+            held: Vec::new(),
             uploader: None,
             config: None,
             last_poll_s: None,
@@ -203,13 +223,61 @@ impl TelemetryClient {
         }
     }
 
-    /// The account and region online services gave the session.
-    pub fn set_account(&mut self, account: Option<AccountId>, region: &str) {
+    /// The telemetry account and its residency region (online services' account record, never a
+    /// match's fleet region). An empty region means none: uploads go to the endpoint's home
+    /// region. Every upload names the region (TELE-10), and remote config targets it.
+    ///
+    /// A region that is not a region id ([`valid_region`]) is refused with
+    /// [`TelemetryError::BadRegion`] and pauses uploads: [`TelemetryClient::tick`] sends
+    /// nothing, and the ring and spool keep what they hold, until a valid or empty region is set.
+    /// A bad region never falls back to the home region.
+    ///
+    /// When the region changes, the events still in the ring were emitted under the old one:
+    /// they are held in memory and sent under it first at the next flush, never under the new
+    /// one ([`Uploader::set_region`]). Events from before any region go with the first. Events
+    /// emitted while uploads are paused belong to an account with no valid region; they are held
+    /// under the region from before the pause when a valid one is set, since no label is right
+    /// for them.
+    pub fn set_account(
+        &mut self,
+        account: Option<AccountId>,
+        region: &str,
+    ) -> Result<(), TelemetryError> {
         self.account = account;
+        if !region.is_empty() && !valid_region(region) {
+            self.region_paused = Some(region.to_string());
+            return Err(TelemetryError::BadRegion(region.to_string()));
+        }
+        self.region_paused = None;
+        let new = (!region.is_empty()).then_some(region);
+        match self.uploader.as_mut() {
+            Some(uploader) => uploader.set_region(new, &self.sink),
+            None => {
+                if !self.region.is_empty() && new != Some(self.region.as_str()) {
+                    let events = self.sink.drain(usize::MAX);
+                    if !events.is_empty() {
+                        self.held.push((Some(self.region.clone()), events));
+                    }
+                }
+            }
+        }
         self.region = region.to_string();
+        Ok(())
     }
 
-    pub fn set_uploader(&mut self, uploader: Uploader) {
+    /// Whether uploads are paused because an invalid region was set.
+    pub fn region_paused(&self) -> bool {
+        self.region_paused.is_some()
+    }
+
+    /// Sets the uploader; it sends under the account's region, and takes over any events held
+    /// from an earlier region.
+    pub fn set_uploader(&mut self, mut uploader: Uploader) {
+        for (region, events) in self.held.drain(..) {
+            uploader.hold(region, events, &self.registry);
+        }
+        let region = (!self.region.is_empty()).then_some(self.region.as_str());
+        uploader.set_region(region, &self.sink);
         self.uploader = Some(uploader);
     }
 
@@ -242,7 +310,24 @@ impl TelemetryClient {
     /// Applies new settings (the player changed consent, or the game read its config again).
     pub fn apply_settings(&mut self, settings: TelemetrySettings) {
         self.settings = settings;
-        self.sink.set_consent(self.consent());
+        self.set_consent(self.consent());
+    }
+
+    /// Applies a consent level to the ring and to events held across a region change.
+    fn set_consent(&mut self, consent: Consent) {
+        self.sink.set_consent(consent);
+        if let Some(u) = self.uploader.as_mut() {
+            u.set_consent(consent, &self.registry);
+        }
+        let registry = &self.registry;
+        for (_, events) in &mut self.held {
+            events.retain(|e| {
+                registry
+                    .schema(e.name)
+                    .is_some_and(|s| consent.allows(s.class))
+            });
+        }
+        self.held.retain(|(_, e)| !e.is_empty());
     }
 
     /// Builds and emits an event. `Ok(false)` when it was not kept (consent, sampling, full).
@@ -324,7 +409,7 @@ impl TelemetryClient {
         validate: impl Fn(&str, &SettingValue) -> Result<(), String>,
     ) -> TickReport {
         let mut report = TickReport::default();
-        if self.settings.effective_consent() == Consent::None {
+        if self.settings.effective_consent() == Consent::None || self.region_paused.is_some() {
             return report;
         }
         let Some(uploader) = self.uploader.as_mut() else {
@@ -378,6 +463,9 @@ impl TelemetryClient {
         let consent = self.consent();
         if !consent.allows_crashes() {
             return Err(TelemetryError::NoConsent);
+        }
+        if let Some(bad) = &self.region_paused {
+            return Err(TelemetryError::BadRegion(bad.clone()));
         }
         let uploader = self.uploader.as_mut().ok_or(TelemetryError::NoTransport)?;
         let mut out = Vec::new();

@@ -9,6 +9,7 @@
 //! the main thread or the sim tick. A batch that cannot be sent is written to the spool and sent
 //! first next time, so a crash or a lost connection does not lose it.
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::consent::Consent;
 use crate::crash::{CrashUpload, SymbolicatedCrash};
-use crate::event::EventRegistry;
+use crate::event::{EventRegistry, TelemetryEvent};
+use crate::policy::valid_region;
 use crate::sink::BatchingSink;
 use crate::TelemetryError;
 
@@ -32,6 +34,12 @@ pub const EVENTS_PATH: &str = "/v1/events";
 pub const CRASH_PATH: &str = "/v1/crash";
 /// Where the signed remote config document is fetched.
 pub const CONFIG_PATH: &str = "/v1/config";
+/// The request header that declares the consent the client was under (`none`, `crashes`,
+/// `full`). Ingest drops events beyond it; a missing or unknown value is `none` (TELE-10).
+pub const CONSENT_HEADER: &str = "Euc-Telemetry-Consent";
+/// The request header that names the session's residency region. Ingest refuses a region it does
+/// not serve with 421; without the header a request belongs to the endpoint's home region.
+pub const REGION_HEADER: &str = "Euc-Telemetry-Region";
 /// The target batch size in bytes.
 pub const BATCH_BYTES: usize = 32 * 1024;
 /// The largest batch body ingest accepts.
@@ -64,6 +72,8 @@ pub struct Request {
     pub method: Method,
     pub path: String,
     pub content_type: String,
+    /// Further headers, written after `Content-Type`.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -73,6 +83,7 @@ impl Request {
             method: Method::Get,
             path: path.to_string(),
             content_type: String::new(),
+            headers: Vec::new(),
             body: Vec::new(),
         }
     }
@@ -82,7 +93,23 @@ impl Request {
             method: Method::Post,
             path: path.to_string(),
             content_type: content_type.to_string(),
+            headers: Vec::new(),
             body,
+        }
+    }
+
+    /// Adds a header.
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    /// The consent and region headers ingest checks (TELE-10).
+    fn declared(self, consent: Consent, region: Option<&str>) -> Self {
+        let r = self.with_header(CONSENT_HEADER, consent.as_str());
+        match region {
+            Some(region) => r.with_header(REGION_HEADER, region),
+            None => r,
         }
     }
 }
@@ -171,6 +198,25 @@ fn exchange(
     request: &Request,
     deadline: Instant,
 ) -> Result<Response, TelemetryError> {
+    // A header that cannot be written as it is fails the request; it is never dropped, since
+    // a lost region header would file the data in another region (TELE-10).
+    let printable = |t: &str| t.bytes().all(|b| (0x20..=0x7e).contains(&b));
+    let headers = (!request.content_type.is_empty())
+        .then_some(("Content-Type", request.content_type.as_str()))
+        .into_iter()
+        .chain(
+            request
+                .headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        );
+    for (name, value) in headers.clone() {
+        if name.is_empty() || name.contains(':') || !printable(name) || !printable(value) {
+            return Err(TelemetryError::Transport(format!(
+                "the {name:?} header cannot be sent as it is"
+            )));
+        }
+    }
     let mut head = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
         request.method.as_str(),
@@ -178,8 +224,8 @@ fn exchange(
         host,
         request.body.len()
     );
-    if !request.content_type.is_empty() {
-        head.push_str(&format!("Content-Type: {}\r\n", request.content_type));
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).map_err(io_fail)?;
@@ -409,19 +455,28 @@ pub struct Spool {
 
 impl Spool {
     /// A spool in `dir` (created when missing) that keeps at most `max_batches` event batches;
-    /// the oldest go first. Crash uploads are kept until they expire.
+    /// the oldest go first. Crash uploads are kept until they expire. A `.tmp` file left by a
+    /// write that was interrupted is removed.
     pub fn open(dir: &Path, max_batches: usize) -> Result<Self, TelemetryError> {
         std::fs::create_dir_all(dir).map_err(|e| TelemetryError::Io {
             path: dir.display().to_string(),
             message: e.to_string(),
         })?;
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for p in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+                if p.extension().is_some_and(|x| x == "tmp") {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             max_batches: max_batches.max(1),
         })
     }
 
-    /// The files waiting, oldest first, with their kind.
+    /// The files waiting, oldest first, with their kind. [`Spool::region_of`] reads a file's
+    /// region.
     pub fn pending(&self) -> Vec<(PathBuf, SpoolKind)> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -430,14 +485,12 @@ impl Spool {
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter_map(|p| {
-                let name = p.file_name()?.to_str()?.to_string();
-                let kind = if name.ends_with("-events.json") {
-                    SpoolKind::Events
-                } else if name.ends_with("-crash.json") {
-                    SpoolKind::Crash
-                } else {
+                let (kind, region) = parse_spool_name(p.file_name()?.to_str()?)?;
+                if region.is_none() {
+                    // A spool name whose region is not a region id is never sent anywhere.
+                    let _ = std::fs::remove_file(&p);
                     return None;
-                };
+                }
                 Some((p, kind))
             })
             .collect();
@@ -445,8 +498,26 @@ impl Spool {
         out
     }
 
-    /// Writes a body to the spool and returns its path.
+    /// The region a spooled file was written under, from its name (`{seq}-{region}-{kind}.json`).
+    /// `None` for a file written with no region (`{seq}-{kind}.json`, as builds before TELE-10
+    /// wrote every file), and for a name [`Spool::pending`] does not list.
+    pub fn region_of(path: &Path) -> Option<String> {
+        parse_spool_name(path.file_name()?.to_str()?)?.1.flatten()
+    }
+
+    /// Writes a body to the spool with no region and returns its path.
     pub fn push(&self, kind: SpoolKind, body: &[u8]) -> Result<PathBuf, TelemetryError> {
+        self.push_in(kind, None, body)
+    }
+
+    /// Writes a body to the spool under `region`, which is sent with it, and returns its path.
+    /// A region that is not a region id is written as none.
+    pub fn push_in(
+        &self,
+        kind: SpoolKind,
+        region: Option<&str>,
+        body: &[u8],
+    ) -> Result<PathBuf, TelemetryError> {
         let next = self
             .pending()
             .iter()
@@ -460,7 +531,11 @@ impl Spool {
             })
             .max()
             .map_or(0, |n| n + 1);
-        let path = self.dir.join(format!("{next:020}-{}.json", kind.suffix()));
+        let name = match region.filter(|r| valid_region(r)) {
+            Some(r) => format!("{next:020}-{r}-{}.json", kind.suffix()),
+            None => format!("{next:020}-{}.json", kind.suffix()),
+        };
+        let path = self.dir.join(name);
         let tmp = path.with_extension("tmp");
         let io = |e: std::io::Error| TelemetryError::Io {
             path: path.display().to_string(),
@@ -520,6 +595,30 @@ impl Spool {
     }
 }
 
+/// A spool file name: `{seq:020}-{kind}.json` or `{seq:020}-{region}-{kind}.json`. Returns the
+/// kind and `Some(region)`, where the region is `None` for a name without one; `Some((kind,
+/// None))` for a name whose region part is not a region id; `None` for anything else.
+fn parse_spool_name(name: &str) -> Option<(SpoolKind, Option<Option<String>>)> {
+    let seq = name.get(..20)?;
+    if !seq.bytes().all(|b| b.is_ascii_digit()) || name.as_bytes().get(20) != Some(&b'-') {
+        return None;
+    }
+    let rest = &name[21..];
+    let (kind, mid) = if let Some(mid) = rest.strip_suffix("events.json") {
+        (SpoolKind::Events, mid)
+    } else {
+        (SpoolKind::Crash, rest.strip_suffix("crash.json")?)
+    };
+    let region = match mid {
+        "" => Some(None),
+        _ => mid
+            .strip_suffix('-')
+            .filter(|r| valid_region(r))
+            .map(|r| Some(r.to_string())),
+    };
+    Some((kind, region))
+}
+
 /// What one flush did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadReport {
@@ -534,6 +633,22 @@ pub struct UploadReport {
     /// Ingest answered 415 to a compressed batch in this flush, so this uploader sends JSON for
     /// the next [`JSON_FALLBACK_RETRY_S`].
     pub json_fallback: bool,
+    /// Events ingest took the batch but refused for consent (its 200 reply's `refused`). Always 0
+    /// from a correct client: anything else is a bug in what the client kept (TELE-10).
+    pub refused: usize,
+    /// Events held across a region change that were dropped because the held events passed
+    /// their byte cap ([`HELD_BYTES`]), since the last flush.
+    pub held_dropped: usize,
+}
+
+/// The most bytes of events [`Uploader::hold`] keeps in memory, the ring's byte bound.
+pub const HELD_BYTES: usize = 1024 * 1024;
+
+/// Events from an earlier region, waiting to be sent under it.
+#[derive(Clone, Debug)]
+struct Held {
+    region: Option<String>,
+    events: VecDeque<TelemetryEvent>,
 }
 
 /// Drains a sink in batches and posts them, with the spool behind it.
@@ -545,6 +660,12 @@ pub struct Uploader {
     /// Set to the flush time of a 415 to a compressed batch; batches go as JSON until
     /// [`JSON_FALLBACK_RETRY_S`] after it.
     json_since_s: Option<f64>,
+    /// The account's residency region, sent with every request (TELE-10).
+    region: Option<String>,
+    /// Events from earlier regions, oldest first, sent first at the next flush.
+    held: VecDeque<Held>,
+    held_bytes: usize,
+    held_dropped: usize,
 }
 
 impl Uploader {
@@ -555,6 +676,10 @@ impl Uploader {
             batch_bytes: BATCH_BYTES,
             last_flush_s: None,
             json_since_s: None,
+            region: None,
+            held: VecDeque::new(),
+            held_bytes: 0,
+            held_dropped: 0,
         }
     }
 
@@ -578,13 +703,100 @@ impl Uploader {
         self.transport.as_mut()
     }
 
+    /// The region requests are sent under.
+    pub fn region(&self) -> Option<&str> {
+        self.region.as_deref()
+    }
+
+    /// Sets the account's residency region, already checked with [`crate::valid_region`]
+    /// ([`crate::TelemetryClient::set_account`] does that). `None` sends no region header.
+    /// Events still in `sink` were emitted under the old region: when there was one and it
+    /// changes, they are taken from the ring and held in memory under it, and the next flush
+    /// sends them first, under that region. Nothing is written to disk here and nothing is
+    /// dropped below the byte cap. Events emitted before any region was set go with the new one.
+    pub fn set_region(&mut self, region: Option<&str>, sink: &BatchingSink) {
+        let region = region.map(str::to_string);
+        if region == self.region {
+            return;
+        }
+        if self.region.is_some() {
+            let events = sink.drain(usize::MAX);
+            let old = self.region.clone();
+            self.hold(old, events, sink.registry());
+        }
+        self.region = region;
+    }
+
+    /// Holds `events` in memory under `region` until the next flush. The held events together
+    /// stay under [`HELD_BYTES`] of JSON; past it the oldest are dropped and counted in
+    /// [`UploadReport::held_dropped`].
+    pub fn hold(
+        &mut self,
+        region: Option<String>,
+        events: Vec<TelemetryEvent>,
+        registry: &EventRegistry,
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        self.held_bytes += events
+            .iter()
+            .map(|e| event_bytes(registry, e))
+            .sum::<usize>();
+        self.held.push_back(Held {
+            region,
+            events: events.into(),
+        });
+        while self.held_bytes > HELD_BYTES {
+            let Some(front) = self.held.front_mut() else {
+                break;
+            };
+            match front.events.pop_front() {
+                Some(e) => {
+                    self.held_bytes = self.held_bytes.saturating_sub(event_bytes(registry, &e));
+                    self.held_dropped += 1;
+                }
+                None => {
+                    self.held.pop_front();
+                }
+            }
+        }
+        self.held.retain(|h| !h.events.is_empty());
+    }
+
+    /// Events held across a region change, not yet sent.
+    pub fn held_events(&self) -> usize {
+        self.held.iter().map(|h| h.events.len()).sum()
+    }
+
+    /// Drops held events the consent no longer covers, as [`BatchingSink::set_consent`] does
+    /// for the ring.
+    pub fn set_consent(&mut self, consent: Consent, registry: &EventRegistry) {
+        for h in &mut self.held {
+            h.events.retain(|e| {
+                registry
+                    .schema(e.name)
+                    .is_some_and(|s| consent.allows(s.class))
+            });
+        }
+        self.held.retain(|h| !h.events.is_empty());
+        self.held_bytes = self
+            .held
+            .iter()
+            .flat_map(|h| &h.events)
+            .map(|e| event_bytes(registry, e))
+            .sum();
+    }
+
     /// Whether a flush is due: `interval_s` since the last one, or the ring is half full.
     pub fn due(&self, sink: &BatchingSink, now_s: f64, interval_s: f64) -> bool {
         sink.half_full() || self.last_flush_s.is_none_or(|t| now_s - t >= interval_s)
     }
 
-    /// Sends what the spool holds, then everything in the sink, in batches. Nothing is sent
-    /// without consent; files the consent no longer covers are removed from the spool.
+    /// Sends what is held from earlier regions, then what the spool holds, then everything in
+    /// the sink, in batches. Nothing is sent without consent; held events and spool files the
+    /// consent no longer covers are removed. Every request declares the consent in force and its
+    /// region.
     pub fn flush(&mut self, sink: &BatchingSink, now_s: f64) -> UploadReport {
         self.last_flush_s = Some(now_s);
         if self
@@ -594,29 +806,40 @@ impl Uploader {
             self.json_since_s = None;
         }
         let consent = sink.consent();
-        let mut report = UploadReport::default();
+        let registry = sink.registry();
+        let mut report = UploadReport {
+            held_dropped: std::mem::take(&mut self.held_dropped),
+            ..UploadReport::default()
+        };
+        self.set_consent(consent, registry);
         if let Some(spool) = &self.spool {
-            spool.forget(consent);
+            forget(spool, consent, registry);
             spool.expire(CRASH_RETRY);
         }
         if consent == Consent::None {
             return report;
         }
-        if !self.send_spool(&mut report) {
-            // Still offline: spool what the sink holds rather than send it.
+        if !self.send_held(consent, registry, &mut report) || !self.send_spool(consent, &mut report)
+        {
+            // Still offline: spool what is held and what the sink holds rather than send it.
+            // Without a spool, held events stay in memory for the next flush, as the ring does.
+            if self.spool.is_some() {
+                self.spool_held(registry, &mut report);
+            }
             self.spool_sink(sink, &mut report);
             return report;
         }
+        let region = self.region.clone();
         loop {
             let (body, events) = encode_batch(sink, self.batch_bytes);
             if events == 0 {
                 break;
             }
-            if self.post_batch(&body, &mut report) {
+            if self.post_batch(&body, consent, region.as_deref(), &mut report) {
                 report.batches_sent += 1;
                 report.events_sent += events;
             } else {
-                if self.spool_body(SpoolKind::Events, &body) {
+                if self.spool_body(SpoolKind::Events, region.as_deref(), &body) {
                     report.spooled += 1;
                 }
                 self.spool_sink(sink, &mut report);
@@ -627,7 +850,9 @@ impl Uploader {
     }
 
     /// Posts a crash upload and returns the symbolicated crash. Crash uploads need at least
-    /// crash consent; one that cannot be sent is spooled and retried for 24 hours.
+    /// crash consent; one that cannot be sent is spooled and retried for 24 hours. Ingest
+    /// refusing it for consent (403) is final: it is not spooled and the error is
+    /// [`TelemetryError::NoConsent`].
     pub fn upload_crash(
         &mut self,
         consent: Consent,
@@ -637,45 +862,95 @@ impl Uploader {
             return Err(TelemetryError::NoConsent);
         }
         let body = serde_json::to_vec(upload).map_err(|e| TelemetryError::Batch(e.to_string()))?;
-        let request = Request::post(CRASH_PATH, "application/json", body);
+        let region = self.region.clone();
+        let request = Request::post(CRASH_PATH, "application/json", body)
+            .declared(consent, region.as_deref());
         match self.transport.send(&request) {
             Ok(r) if r.ok() => serde_json::from_slice(&r.body)
                 .map_err(|e| TelemetryError::Batch(format!("crash reply: {e}"))),
+            Ok(r) if r.status == 403 => Err(TelemetryError::NoConsent),
             Ok(r) => {
-                self.spool_body(SpoolKind::Crash, &request.body);
+                self.spool_body(SpoolKind::Crash, region.as_deref(), &request.body);
                 Err(TelemetryError::Transport(format!(
                     "ingest answered {}",
                     r.status
                 )))
             }
             Err(e) => {
-                self.spool_body(SpoolKind::Crash, &request.body);
+                self.spool_body(SpoolKind::Crash, region.as_deref(), &request.body);
                 Err(e)
             }
         }
     }
 
-    fn spool_body(&self, kind: SpoolKind, body: &[u8]) -> bool {
+    /// Spools a body under `region`.
+    fn spool_body(&self, kind: SpoolKind, region: Option<&str>, body: &[u8]) -> bool {
         self.spool
             .as_ref()
-            .is_some_and(|s| s.push(kind, body).is_ok())
+            .is_some_and(|s| s.push_in(kind, region, body).is_ok())
     }
 
+    /// Spools what the sink holds under the current region.
     fn spool_sink(&self, sink: &BatchingSink, report: &mut UploadReport) {
         if self.spool.is_none() {
             return;
         }
         loop {
             let (body, events) = encode_batch(sink, self.batch_bytes);
-            if events == 0 || !self.spool_body(SpoolKind::Events, &body) {
+            if events == 0 || !self.spool_body(SpoolKind::Events, self.region.as_deref(), &body) {
                 break;
             }
             report.spooled += 1;
         }
     }
 
-    /// Sends spooled files oldest first. False when one fails (the rest wait).
-    fn send_spool(&mut self, report: &mut UploadReport) -> bool {
+    /// Spools what is held, each under its own region. Without a spool it is lost, as any batch
+    /// that cannot be sent is.
+    fn spool_held(&mut self, registry: &EventRegistry, report: &mut UploadReport) {
+        while let Some(mut h) = self.held.pop_front() {
+            while !h.events.is_empty() {
+                let (body, _) = encode_events(registry, &mut h.events, self.batch_bytes);
+                if self.spool_body(SpoolKind::Events, h.region.as_deref(), &body) {
+                    report.spooled += 1;
+                }
+            }
+        }
+        self.held_bytes = 0;
+    }
+
+    /// Sends held events oldest first, each group under its own region. False when a batch fails:
+    /// that batch goes back to the front of its group.
+    fn send_held(
+        &mut self,
+        consent: Consent,
+        registry: &EventRegistry,
+        report: &mut UploadReport,
+    ) -> bool {
+        while let Some(mut h) = self.held.pop_front() {
+            while !h.events.is_empty() {
+                let mut batch = VecDeque::new();
+                let (body, n) = encode_events(registry, &mut h.events, self.batch_bytes);
+                if self.post_batch(&body, consent, h.region.as_deref(), report) {
+                    report.batches_sent += 1;
+                    report.events_sent += n;
+                    continue;
+                }
+                // Put the batch back: it is spooled with the rest of its group.
+                batch.extend(decode_events(registry, &body));
+                batch.append(&mut h.events);
+                h.events = batch;
+                self.held.push_front(h);
+                return false;
+            }
+        }
+        self.held_bytes = 0;
+        true
+    }
+
+    /// Sends spooled files oldest first, each under the region it was spooled in and the consent
+    /// in force now (which `forget` has already applied). False when one fails (the rest
+    /// wait). A crash ingest refuses for consent is removed and the next file goes.
+    fn send_spool(&mut self, consent: Consent, report: &mut UploadReport) -> bool {
         let Some(spool) = &self.spool else {
             return true;
         };
@@ -683,16 +958,21 @@ impl Uploader {
             let Ok(body) = std::fs::read(&path) else {
                 continue;
             };
+            let region = Spool::region_of(&path);
             let sent = match kind {
                 // The spool keeps JSON; a batch is compressed as it is sent.
-                SpoolKind::Events => self.post_batch(&body, report),
+                SpoolKind::Events => self.post_batch(&body, consent, region.as_deref(), report),
                 SpoolKind::Crash => {
-                    let request = Request::post(kind.path(), "application/json", body);
-                    let ok = matches!(self.transport.send(&request), Ok(r) if r.ok());
-                    if ok {
-                        report.bytes_sent += request.body.len();
+                    let request = Request::post(kind.path(), "application/json", body)
+                        .declared(consent, region.as_deref());
+                    match self.transport.send(&request) {
+                        Ok(r) if r.ok() => {
+                            report.bytes_sent += request.body.len();
+                            true
+                        }
+                        Ok(r) if r.status == 403 => true,
+                        _ => false,
                     }
-                    ok
                 }
             };
             if !sent {
@@ -708,16 +988,24 @@ impl Uploader {
 impl Uploader {
     /// Posts one JSON batch, compressed while this uploader compresses. A 415 to a compressed
     /// batch sends the same batch again as JSON and keeps to JSON for
-    /// [`JSON_FALLBACK_RETRY_S`]. True when ingest
-    /// took it.
-    fn post_batch(&mut self, json: &[u8], report: &mut UploadReport) -> bool {
+    /// [`JSON_FALLBACK_RETRY_S`]. True when ingest took it; its reply's `refused` count is added
+    /// to the report.
+    fn post_batch(
+        &mut self,
+        json: &[u8],
+        consent: Consent,
+        region: Option<&str>,
+        report: &mut UploadReport,
+    ) -> bool {
         if self.json_since_s.is_none()
             && let Some(frame) = compress_batch(json)
         {
-            let request = Request::post(EVENTS_PATH, BATCH_ZSTD_CONTENT_TYPE, frame);
+            let request = Request::post(EVENTS_PATH, BATCH_ZSTD_CONTENT_TYPE, frame)
+                .declared(consent, region);
             match self.transport.send(&request) {
                 Ok(r) if r.ok() => {
                     report.bytes_sent += request.body.len();
+                    report.refused += refused_in(&r);
                     return true;
                 }
                 Ok(r) if r.status == 415 => {
@@ -727,12 +1015,107 @@ impl Uploader {
                 _ => return false,
             }
         }
-        let request = Request::post(EVENTS_PATH, BATCH_CONTENT_TYPE, json.to_vec());
-        let ok = matches!(self.transport.send(&request), Ok(r) if r.ok());
-        if ok {
-            report.bytes_sent += request.body.len();
+        let request =
+            Request::post(EVENTS_PATH, BATCH_CONTENT_TYPE, json.to_vec()).declared(consent, region);
+        match self.transport.send(&request) {
+            Ok(r) if r.ok() => {
+                report.bytes_sent += request.body.len();
+                report.refused += refused_in(&r);
+                true
+            }
+            _ => false,
         }
-        ok
+    }
+}
+
+/// The `refused` count in a batch reply; 0 when it has none.
+fn refused_in(response: &Response) -> usize {
+    serde_json::from_slice::<serde_json::Value>(&response.body)
+        .ok()
+        .and_then(|v| v.get("refused")?.as_u64())
+        .map_or(0, |n| n as usize)
+}
+
+/// One event's size as batch JSON, the measure the held cap uses.
+fn event_bytes(registry: &EventRegistry, event: &TelemetryEvent) -> usize {
+    registry
+        .to_json(event)
+        .map_or(0, |j| j.to_string().len() + 1)
+}
+
+/// Takes up to `target` bytes of `events` from the front into one batch body.
+fn encode_events(
+    registry: &EventRegistry,
+    events: &mut VecDeque<TelemetryEvent>,
+    target: usize,
+) -> (Vec<u8>, usize) {
+    let mut items = Vec::new();
+    let mut size = 16;
+    while let Some(event) = events.pop_front() {
+        let Some(json) = registry.to_json(&event) else {
+            continue;
+        };
+        let len = json.to_string().len() + 1;
+        if !items.is_empty() && size + len > target {
+            events.push_front(event);
+            break;
+        }
+        size += len;
+        items.push(json);
+    }
+    let n = items.len();
+    let body = serde_json::to_vec(&serde_json::json!({ "events": items })).unwrap_or_default();
+    (body, n)
+}
+
+/// The events of a batch body this client wrote.
+fn decode_events(registry: &EventRegistry, body: &[u8]) -> Vec<TelemetryEvent> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("events")?.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| registry.from_json(e).ok())
+        .collect()
+}
+
+/// Removes what `consent` no longer covers from the spool. Crash files need crash consent. Event
+/// files are kept whole at `full`; at `crashes` each keeps only its crash events, rewritten in
+/// place, so crash events spooled as a batch are not lost; at `none` they go.
+fn forget(spool: &Spool, consent: Consent, registry: &EventRegistry) {
+    if consent != Consent::Crashes {
+        spool.forget(consent);
+        return;
+    }
+    for (path, kind) in spool.pending() {
+        if kind != SpoolKind::Events {
+            continue;
+        }
+        let Ok(body) = std::fs::read(&path) else {
+            continue;
+        };
+        let all = decode_events(registry, &body);
+        let mut kept: VecDeque<TelemetryEvent> = all
+            .iter()
+            .filter(|e| {
+                registry
+                    .schema(e.name)
+                    .is_some_and(|s| consent.allows(s.class))
+            })
+            .cloned()
+            .collect();
+        if kept.len() == all.len() && !all.is_empty() {
+            continue;
+        }
+        if kept.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let (body, _) = encode_events(registry, &mut kept, usize::MAX);
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, &body).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
     }
 }
 
@@ -760,11 +1143,14 @@ pub(crate) fn decompress_batch(body: &[u8]) -> Result<Vec<u8>, u16> {
 }
 
 pub(crate) fn content_type(head: &str) -> Option<&str> {
-    head.lines().find_map(|l| {
+    header(head, "content-type")
+}
+
+/// The value of the first header called `name` (any case) in a request or response head.
+pub(crate) fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().skip(1).find_map(|l| {
         let (k, v) = l.split_once(':')?;
-        k.trim()
-            .eq_ignore_ascii_case("content-type")
-            .then(|| v.trim())
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
     })
 }
 
@@ -833,6 +1219,7 @@ mod http_tests {
             method: Method::Post,
             path: EVENTS_PATH.into(),
             content_type: String::new(),
+            headers: Vec::new(),
             body: b"{}".to_vec(),
         };
         exchange(&mut peer, "ingest", &request, request_deadline())
@@ -904,6 +1291,7 @@ mod http_tests {
             method: Method::Post,
             path: EVENTS_PATH.into(),
             content_type: String::new(),
+            headers: Vec::new(),
             body: Vec::new(),
         };
         refused(
