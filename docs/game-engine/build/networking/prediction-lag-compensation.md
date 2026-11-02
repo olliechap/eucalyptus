@@ -55,7 +55,7 @@ out-of-window frames and synthesises missing ones with the flag set.
 
 **Goal.** `PredictedComponent`, a history ring, `Reconciler` and `PredictionSet`: the client
 predicts its pawn, compares with the server state, and re-simulates from the correction tick with
-physics' `step_subset`.
+physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bodies few (local cosmetic dynamics in their own `PhysicsWorld`, or on layers predicted bodies do not collide with); `bench_resim_window`'s scene states their count, and `bench_step_subset_quiet` is the physics figure it is read against.
 
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 

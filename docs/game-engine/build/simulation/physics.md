@@ -29,7 +29,11 @@
   hit-relevant cover, and owned `RewoundView`s at a past view time over an interval tree built when
   first viewed; never touches the live world. About 0.98 MB at 16 clients; the rewind ray rows are
   missed on a cloud VM, and PHYS-19 owns them (PHYS-08, review).
-- **Missing:** regions and seams, moving a live world's origin, `step_subset` (PHYS-18),
+- `step_subset` steps only listed dynamic bodies, holding reachable and awake unlisted ones (closed
+  over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
+  asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
+  sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, review).
+- **Missing:** regions and seams, moving a live world's origin,
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
@@ -312,7 +316,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-07 | todo |
+| P3b | M | PHYS-07 | review |
 
 **Goal.** `PhysicsWorld::step_subset` steps one tick in which only the listed dynamic bodies move,
 against statics and kinematic proxies, so client prediction re-simulates its predicted bodies.
@@ -332,6 +336,22 @@ slot, events only for pairs with a listed body. The in-house backend (PHYS-09/10
 
 **Review.** Unlisted bodies come back byte-identical in MPSN; no false contact or trigger events;
 full-snapshot rollback stays bit-exact; `bench_step_subset` reported against `bench_resim_window`.
+
+**Built.** `step_subset` checks the list, then chooses proxies from current body poses: every
+unlisted dynamic body in rapier's awake set, every sleeping one a listed or moving kinematic body can reach this
+tick, and every one sharing a contact pair or joint with those, closed over contacts and joints; a
+debug assertion checks that the bodies left alone stay asleep. Each proxy is held as a kinematic
+body with its pairs kept active, then its type, CCD, active types and MPSN state are written back;
+a proxy that was asleep wakes on the next step, with its resting contacts in the impact memory.
+Kinematic bodies follow their targets; events are only those of listed pairs, sleep and wake only
+for listed bodies; no joint breaks, no rewind slot. Tests: 19 in `tests/step_subset.rs`. On a
+4-vCPU cloud VM in release, `bench_step_subset_quiet` about 0.72–0.78 ms (the physics figure read
+against `bench_resim_window`'s 0.8 ms) and the stress `bench_step_subset` about 6.5–6.8 ms.
+
+Still open:
+- The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10
+  owns solving only listed islands.
+- Person check: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 
 ### PHYS-19 Rewind view cost
 
@@ -450,7 +470,7 @@ version 2 reader still reads version 1.
 | P4 | XL | PHYS-09 | todo |
 
 **Scope.** Scalar TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
-stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode.
+stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
 
 **Spec.** Task slicing step 12.
 
