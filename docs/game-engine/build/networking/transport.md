@@ -18,19 +18,19 @@
 - `euc_transport` depends on `euc_platform` with default features, so it builds winit and gilrs
   (RFC-002; PLAT-01 fixes it).
 - Path MTU discovery from `net.mtu_floor` to `net.mtu_max` per connection, with fallback to the
-  floor when larger packets are lost (TRAN-03, review).
+  floor when larger packets are lost (TRAN-03, done).
 - A 2 s packet log ring per connection behind `net.packet_log`, the `MNPL` dump, a dissector
   checked by a golden, and the `net_*` agent surface for connections, stats, the channel layout,
-  profiles and packet logs (TRAN-06, review).
+  profiles and packet logs (TRAN-06, done).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
   control plane, relays and NAT traversal. Settings: 19 keys, 12 live.
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
-  data (TRAN-10, review).
+  data (TRAN-10, done).
 - Insecure dev tokens are a `tools`-only parameter of the server endpoint
   (`CryptoConfig::insecure_dev`), never read from settings; `net.allow_insecure` stays a `Session`
   setting with `restart` and without `live` until session values exist (REFL-10, MCP-22)
-  (TRAN-04, review).
+  (TRAN-04, done).
 - **Deferred from TRAN-06, no WP owns them yet** (a person or a plan change files them):
   - `xtask net-dump` (the packet log as pcapng) and the Wireshark Lua dissector.
   - Dumping the packet log out of the process on a desync or disconnect (replication's call);
@@ -107,7 +107,7 @@ protocol can share the socket later (TRAN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** Probe for a larger MTU above `net.mtu_floor` and fall back on loss.
 
@@ -117,11 +117,14 @@ protocol can share the socket later (TRAN-05).
 
 **Review.** Probes use spare budget only.
 
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
+
 ### TRAN-04 Insecure dev tokens as a tools-only endpoint parameter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** Accepting insecure dev tokens becomes a parameter that the code building a server
 endpoint passes (`CryptoConfig::insecure_dev`, which exists only with the `tools` feature), and
@@ -142,6 +145,9 @@ built with it), `settings_cannot_enable_insecure_tokens` (resolved values holdin
 **Review.** Shipping builds cannot enable insecure tokens: the field and the dev key do not exist
 without `tools`, and no settings path reaches them. `net.allow_insecure` is in telemetry's
 `LOCKED_CVARS`.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ### TRAN-05 QUIC control plane
 
@@ -175,7 +181,7 @@ endpoint's handshake rate limiter does not cover it (TRAN-10 review R3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** An optional packet log, a dissector that prints packets by channel and message, and
 `net.*` tools for stats and the log.
@@ -185,6 +191,9 @@ endpoint's handshake rate limiter does not cover it (TRAN-10 review R3).
 **Done when.** `cargo test -p euc_transport -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Logs never contain keys or token contents.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ### TRAN-07 Relays and NAT traversal
 
@@ -226,7 +235,7 @@ handshake.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** Every MNP datagram starts with a byte in `0x80`–`0xBF`, a range that QUIC (fixed bit set)
 and STUN never use (RFC 9443). The receive path classifies the first byte before any MNP parsing, so
@@ -284,6 +293,9 @@ datagram counts as foreign too. The counter is `EndpointCounters::foreign_datagr
 one. `WIRE_REVISION: u16 = 1` follows the protocol id (`wire::binding`) in the token, cookie,
 handshake and packet associated data. The packet-log golden did not change: the log records the
 type and flags as fields, not the header byte, and its payload bytes start after the header.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ## Module rules for implementers
 

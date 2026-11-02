@@ -18,7 +18,7 @@
   `LOCKED_CVARS`, rollout buckets). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
   the game client opens telemetry and forwards each settings commit as `settings.applied`.
 - HTTPS upload: `HttpsTransport` over `euc_tls` behind the `https` feature, checking certificates
-  against the OS trust store or PEM roots (TELE-03, review).
+  against the OS trust store or PEM roots (TELE-03, done).
 - **Missing:** zstd batches
   (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, consent and
   region checks at ingest, network and session events,
@@ -70,7 +70,7 @@ client's current mapping.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** `HttpsTransport` uploads to a real ingest endpoint over TLS with certificate checks, so a
 playtest build can report from outside the studio.
@@ -94,6 +94,9 @@ creates: `TlsRoots::{Platform, Pem}`, a blocking `TlsClient::connect` that finis
 and under `server` `TlsServer::from_pem` and `self_signed`. `HttpsTransport` (feature `https`, on
 by default) is the existing HTTP/1.1 code over `euc_tls::TlsStream`. The two tests are in
 `tests/tls.rs`, with a third: consent off opens no TLS connection.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ### TELE-04 Network and session events
 

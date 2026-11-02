@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [networking/anti-cheat.md](../../modules/networking/anti-cheat.md) |
 | Crates | `euc_anticheat` (event and case types); `euc_anticheat_integrity` not built |
-| Level now | started (ACHT-01, review) |
+| Level now | started (ACHT-01, done) |
 | Next level | v1 server validation (P3b), v2 models and review (P6), v3 (P7) |
 | Checked against | `main` at `cf740420` |
 
@@ -12,7 +12,7 @@
 
 - `euc_anticheat`: violation events, review cases and their state machine in a `CaseBook`,
   enforcement requests, RON case files, the settings read by key and `anticheat.*` gauges
-  (ACHT-01, review).
+  (ACHT-01, done).
 - **Missing:** validators, the visibility policy, line of sight, integrity, detection, the agent
   surface. Settings: 7 keys, none live.
 
@@ -22,7 +22,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** `euc_anticheat` (L4) with violation events, the case state machine, metrics and settings.
 
@@ -31,6 +31,9 @@
 **Done when.** `cargo test -p euc_anticheat`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Server-only code builds without client features.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ### ACHT-02 Movement and fire-rate validators
 
