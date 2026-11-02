@@ -12,6 +12,12 @@
 //! Every call blocks. Use it only on an IO thread or a background job (telemetry's upload job),
 //! never on the main thread or the sim tick, and set timeouts on the `TcpStream` first. TLS 1.3
 //! and 1.2 are offered. No rustls type appears in this crate's API.
+//!
+//! After [`TlsClient::connect`] returns, the caller may set the `TcpStream` non-blocking
+//! ([`TlsStream::tcp`]). `Read` and `Write` then return `WouldBlock` instead of waiting. A `write`
+//! that returns `Ok(n)` has taken `n` bytes, which may still be buffered; `Ok(0)` means the buffer
+//! is full; `flush` returns `Ok` only once everything has reached the socket. Bytes `write` has
+//! taken are never offered again (the online transport, ONLN-11).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
