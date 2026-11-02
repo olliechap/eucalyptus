@@ -13,6 +13,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::settings::{Resolved, SettingValue};
 use euc_reflect::CVarRegistry;
 use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::prelude as rp;
 
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
@@ -573,6 +574,23 @@ pub struct PhysicsWorld {
     /// interpolate from the previous slot.
     rewind_jumps: BTreeSet<BodyHandle>,
     rewind_jump_all: bool,
+    /// Buffers `step_subset` reuses, so a run allocates only while they grow.
+    subset: SubsetScratch,
+}
+
+/// What one `step_subset` call swaps and puts back.
+#[derive(Default)]
+struct SubsetScratch {
+    /// The listed bodies, sorted, without duplicates.
+    listed: Vec<BodyHandle>,
+    /// Boxes the listed and kinematic bodies can reach this tick.
+    reach: Vec<Aabb>,
+    /// Unlisted dynamic bodies held as kinematic proxies, sorted, with their states.
+    proxies: BodyStates,
+    /// Each proxy's CCD flag, in proxy order.
+    ccd: Vec<bool>,
+    /// Each proxy collider's own active collision types.
+    types: Vec<(rp::ColliderHandle, rp::ActiveCollisionTypes)>,
 }
 
 fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
@@ -784,6 +802,7 @@ impl PhysicsWorld {
             }),
             rewind_jumps: BTreeSet::new(),
             rewind_jump_all: false,
+            subset: SubsetScratch::default(),
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
@@ -1570,13 +1589,74 @@ impl PhysicsWorld {
     /// batched queries. Results never depend on the worker count.
     pub fn step(&mut self, jobs: &JobSystem, dt: f64) {
         let _ = jobs;
-        let dt = if self.desc.deterministic || !dt.is_finite() || dt <= 0.0 {
+        let dt = self.tick_dt(dt);
+        self.update_swept_ccd(None);
+        let collector = self.advance(dt);
+        self.events.clear();
+        self.collect_events(collector, None);
+        self.break_joints(dt);
+        self.finish_step();
+        self.record_rewind();
+    }
+
+    /// One tick in which only the listed dynamic `bodies` move, for client prediction to
+    /// re-simulate its predicted bodies. Statics stay; kinematic bodies go to their targets as in
+    /// [`PhysicsWorld::step`], with their [`BodyMove`]s; every other dynamic body is held where it
+    /// is as a kinematic proxy for the tick and then put back exactly as it was (pose,
+    /// velocities, sleep state and timer, CCD). A sleeping unlisted body that nothing moving can
+    /// reach this tick is left alone. Drive proxies of remote entities and a kinematic pawn with
+    /// [`PhysicsWorld::set_kinematic_target`] before each call. The tick advances.
+    ///
+    /// Events: contacts, triggers and impacts only for pairs with a listed body, and sleep and
+    /// wake only for listed bodies. Joints never break here: breaking is the server's decision,
+    /// made by `step`. No rewind slot is recorded, so the next `step` starts the rewind window
+    /// again.
+    ///
+    /// Limits: with every dynamic body listed it matches `step` bit for bit, except that joints
+    /// cannot break. Unlisted bodies come back as they were, but awake ones in contact keep the
+    /// contact and joint warm-start impulses of the subset tick, so later `step`s can differ
+    /// from a world that never ran it, as after a body-state restore. A full
+    /// [`PhysicsWorld::snapshot`] restored afterwards stays bit-exact; rollback re-simulates with
+    /// `step` from those.
+    ///
+    /// An unknown handle is [`PhysicsError::StaleHandle`], a static or kinematic body
+    /// [`PhysicsError::InvalidValue`]; a refusal changes nothing. Order and duplicates in the list
+    /// do not matter.
+    pub fn step_subset(
+        &mut self,
+        jobs: &JobSystem,
+        dt: f64,
+        bodies: &[BodyHandle],
+    ) -> Result<(), PhysicsError> {
+        let _ = jobs;
+        let mut scratch = std::mem::take(&mut self.subset);
+        let checked = self.check_subset(bodies, &mut scratch.listed);
+        if checked.is_ok() {
+            let dt = self.tick_dt(dt);
+            self.choose_proxies(dt, &mut scratch);
+            self.swap_in(&mut scratch);
+            self.update_swept_ccd(Some(&scratch.listed));
+            let collector = self.advance(dt);
+            self.swap_out(&scratch);
+            self.events.clear();
+            self.collect_events(collector, Some(&scratch.listed));
+            self.finish_step();
+        }
+        self.subset = scratch;
+        checked
+    }
+
+    fn tick_dt(&self, dt: f64) -> f32 {
+        if self.desc.deterministic || !dt.is_finite() || dt <= 0.0 {
             self.desc.tick_dt()
         } else {
             dt.min(0.25) as f32
-        };
+        }
+    }
+
+    /// Runs the backend for one tick, advances the tick and records kinematic moves.
+    fn advance(&mut self, dt: f32) -> Collector {
         self.state.params.dt = dt;
-        self.update_swept_ccd();
         let kinematic: Vec<(BodyHandle, Vector, Quat)> = self
             .state
             .body_meta
@@ -1627,21 +1707,190 @@ impl PhysicsWorld {
                 ),
             );
         }
-        self.events.clear();
-        self.collect_events(collector);
-        self.break_joints(dt);
+        collector
+    }
+
+    fn finish_step(&mut self) {
         self.update_sleep_events();
         self.events.sort_by_key(CollisionEvent::sort_key);
         self.state.removed_colliders.clear();
         self.invalidate(false);
-        self.record_rewind();
     }
 
-    fn update_swept_ccd(&mut self) {
+    /// Sorts and checks a subset list into `out`: every body known and dynamic.
+    fn check_subset(
+        &self,
+        bodies: &[BodyHandle],
+        out: &mut Vec<BodyHandle>,
+    ) -> Result<(), PhysicsError> {
+        out.clear();
+        out.extend_from_slice(bodies);
+        out.sort_unstable();
+        out.dedup();
+        for h in out.iter() {
+            let meta = self
+                .state
+                .body_meta
+                .get(h)
+                .ok_or(PhysicsError::StaleHandle(h.to_bits()))?;
+            if meta.kind != BodyKind::Dynamic {
+                return Err(PhysicsError::InvalidValue(format!(
+                    "body {:#x} is {:?}; step_subset steps dynamic bodies",
+                    h.to_bits(),
+                    meta.kind
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The unlisted dynamic bodies to hold as proxies: every awake one, and every sleeping one
+    /// a listed or kinematic body can reach this tick. A sleeping body out of reach is one `step`
+    /// would not touch either.
+    fn choose_proxies(&self, dt: f32, s: &mut SubsetScratch) {
+        let st = &self.state;
+        let margin = st.params.prediction_distance();
+        let gravity = self.desc.gravity.length() * dt;
+        s.reach.clear();
+        let mut reach = |rb: &rp::RigidBody, moved: &dyn Fn(&rp::Collider) -> (Vector, f32)| {
+            for c in rb.colliders() {
+                let Some(c) = st.colliders.get(*c) else {
+                    continue;
+                };
+                let now = c.compute_aabb();
+                let (shift, grow) = moved(c);
+                let swept = now.merged(&Aabb::new(now.mins + shift, now.maxs + shift));
+                s.reach
+                    .push(swept.loosened(grow + c.contact_skin() + margin));
+            }
+        };
+        for h in &s.listed {
+            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+                continue;
+            };
+            let (v, w) = (
+                (rb.linvel().length() + gravity) * dt,
+                rb.angvel().length() * dt,
+            );
+            reach(rb, &|c| {
+                (
+                    Vector::ZERO,
+                    v + w * c.compute_aabb().half_extents().length(),
+                )
+            });
+        }
+        for (h, meta) in &st.body_meta {
+            if meta.kind != BodyKind::Kinematic {
+                continue;
+            }
+            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+                continue;
+            };
+            let (now, next) = (rb.position(), rb.next_position());
+            let shift = next.translation - now.translation;
+            let dot = now.rotation.dot(next.rotation).abs().min(1.0);
+            // A point at radius r turns at most r * pi * sin(half the angle) away.
+            let turn = std::f32::consts::PI * (1.0 - dot * dot).max(0.0).sqrt();
+            reach(rb, &|c| {
+                (shift, turn * c.compute_aabb().half_extents().length() * 2.0)
+            });
+        }
+        let states = &mut s.proxies;
+        states.bodies.clear();
+        states.joints.clear();
+        for (h, meta) in &st.body_meta {
+            if meta.kind != BodyKind::Dynamic || s.listed.binary_search(h).is_ok() {
+                continue;
+            }
+            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+                continue;
+            };
+            if rb.is_sleeping() {
+                let reached = rb.colliders().iter().any(|c| {
+                    st.colliders.get(*c).is_some_and(|c| {
+                        let aabb = c.compute_aabb();
+                        s.reach.iter().any(|r| r.intersects(&aabb))
+                    })
+                });
+                if !reached {
+                    continue;
+                }
+            }
+            let next = rb.next_position();
+            states.bodies.push(BodyState {
+                handle: *h,
+                kind: BodyKind::Dynamic,
+                translation: m3(rb.translation()),
+                rotation: mquat(*rb.rotation()),
+                linvel: m3(rb.linvel()),
+                angvel: m3(rb.angvel()),
+                sleeping: rb.is_sleeping(),
+                time_since_can_sleep: rb.activation().time_since_can_sleep,
+                next_translation: m3(next.translation),
+                next_rotation: mquat(next.rotation),
+                moved: None,
+            });
+        }
+    }
+
+    /// Turns each proxy kinematic, held where it is, with its colliders' pairs kept active so
+    /// their contacts survive.
+    fn swap_in(&mut self, s: &mut SubsetScratch) {
+        let st = &mut self.state;
+        s.ccd.clear();
+        s.types.clear();
+        for p in &s.proxies.bodies {
+            let Some(rb) = st.bodies.get_mut(raw_body(p.handle)) else {
+                s.ccd.push(false);
+                continue;
+            };
+            s.ccd.push(rb.is_ccd_enabled());
+            let at = *rb.position();
+            rb.set_body_type(rp::RigidBodyType::KinematicPositionBased, false);
+            rb.set_next_kinematic_position(at);
+            for c in rb.colliders() {
+                if let Some(collider) = st.colliders.get_mut(*c) {
+                    let own = collider.active_collision_types();
+                    s.types.push((*c, own));
+                    collider.set_active_collision_types(
+                        own | rp::ActiveCollisionTypes::KINEMATIC_FIXED
+                            | rp::ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Puts every proxy back as it was before the tick.
+    fn swap_out(&mut self, s: &SubsetScratch) {
+        let st = &mut self.state;
+        for (p, ccd) in s.proxies.bodies.iter().zip(&s.ccd) {
+            if let Some(rb) = st.bodies.get_mut(raw_body(p.handle)) {
+                rb.set_body_type(rp::RigidBodyType::Dynamic, false);
+                if rb.is_ccd_enabled() != *ccd {
+                    rb.enable_ccd(*ccd);
+                }
+            }
+        }
+        for (c, own) in &s.types {
+            if let Some(collider) = st.colliders.get_mut(*c) {
+                collider.set_active_collision_types(*own);
+            }
+        }
+        // Same bodies, same kinds: this cannot be refused.
+        let restored = self.restore_bodies(&s.proxies);
+        debug_assert!(restored.is_ok(), "{restored:?}");
+    }
+
+    /// Turns swept CCD on for fast dynamic bodies, or only for the `only` bodies.
+    fn update_swept_ccd(&mut self, only: Option<&[BodyHandle]>) {
         let threshold = self.desc.ccd_swept_speed_mps;
         let st = &mut self.state;
         for (h, meta) in &st.body_meta {
             if meta.kind != BodyKind::Dynamic || meta.ccd != Ccd::Swept {
+                continue;
+            }
+            if only.is_some_and(|l| l.binary_search(h).is_err()) {
                 continue;
             }
             if let Some(rb) = st.bodies.get_mut(raw_body(*h)) {
@@ -1662,7 +1911,10 @@ impl PhysicsWorld {
             .cloned()
     }
 
-    fn collect_events(&mut self, collector: Collector) {
+    /// Turns the backend's events into ours. With `only`, keeps those of pairs with a listed
+    /// body and leaves the impact memory of every other pair as it was.
+    fn collect_events(&mut self, collector: Collector, only: Option<&[BodyHandle]>) {
+        let listed = |body: BodyHandle| only.is_none_or(|l| l.binary_search(&body).is_ok());
         let collisions = collector
             .collisions
             .into_inner()
@@ -1675,6 +1927,9 @@ impl PhysicsWorld {
             let (Some(m1), Some(m2)) = (self.collider_info(c1), self.collider_info(c2)) else {
                 continue;
             };
+            if !listed(m1.body) && !listed(m2.body) {
+                continue;
+            }
             let (Some(e1), Some(e2)) = (m1.entity, m2.entity) else {
                 continue;
             };
@@ -1712,6 +1967,9 @@ impl PhysicsWorld {
             }
             let (h1, h2) = (collider_handle(f.c1), collider_handle(f.c2));
             let key = (h1.min(h2), h1.max(h2));
+            if only.is_some() && !self.pair_listed(key, &listed) {
+                continue;
+            }
             now.insert(key);
             if self.state.impact_pairs.contains(&key) {
                 continue;
@@ -1732,7 +1990,32 @@ impl PhysicsWorld {
                 material_b: m2.material,
             });
         }
+        if only.is_some() {
+            let kept: Vec<_> = self
+                .state
+                .impact_pairs
+                .iter()
+                .filter(|key| !self.pair_listed(**key, &listed))
+                .copied()
+                .collect();
+            now.extend(kept);
+        }
         self.state.impact_pairs = now;
+    }
+
+    /// Whether either collider of a pair is on a body `listed` accepts.
+    fn pair_listed(
+        &self,
+        (a, b): (ColliderHandle, ColliderHandle),
+        listed: &impl Fn(BodyHandle) -> bool,
+    ) -> bool {
+        [a, b].iter().any(|h| {
+            self.state
+                .collider_meta
+                .get(h)
+                .or_else(|| self.state.removed_colliders.get(h))
+                .is_some_and(|m| listed(m.body))
+        })
     }
 
     fn break_joints(&mut self, dt: f32) {

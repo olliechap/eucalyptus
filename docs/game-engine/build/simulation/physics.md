@@ -29,7 +29,10 @@
   hit-relevant cover, and owned `RewoundView`s at a past view time over an interval tree built when
   first viewed; never touches the live world. About 0.98 MB at 16 clients; the rewind ray rows are
   missed on a cloud VM, and PHYS-19 owns them (PHYS-08, review).
-- **Missing:** regions and seams, moving a live world's origin, `step_subset` (PHYS-18),
+- `step_subset` steps only listed dynamic bodies, holding the rest as kinematic proxies that come
+  back byte-identical, with events only for listed pairs and no joint breaks; the backend still
+  steps the whole world, so `bench_step_subset` is about 7 ms for 32 calls (PHYS-18, review).
+- **Missing:** regions and seams, moving a live world's origin,
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
@@ -312,7 +315,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-07 | todo |
+| P3b | M | PHYS-07 | review |
 
 **Goal.** `PhysicsWorld::step_subset` steps one tick in which only the listed dynamic bodies move,
 against statics and kinematic proxies, so client prediction re-simulates its predicted bodies.
@@ -332,6 +335,20 @@ slot, events only for pairs with a listed body. The in-house backend (PHYS-09/10
 
 **Review.** Unlisted bodies come back byte-identical in MPSN; no false contact or trigger events;
 full-snapshot rollback stays bit-exact; `bench_step_subset` reported against `bench_resim_window`.
+
+**Built.** `step_subset` checks the list, then holds every awake unlisted dynamic body, and every
+sleeping one a listed or kinematic body can reach this tick, as a kinematic proxy with its pairs
+kept active; after the backend step it puts back each proxy's type, CCD, active types and MPSN
+state. Kinematic bodies follow their targets; events are only those of listed pairs, sleep and
+wake only for listed bodies; no joint breaks, no rewind slot. Tests: 12 in `tests/step_subset.rs`,
+named for S1 to S8, with determinism across 0, 1, 2 and 4 workers. `bench_step_subset` about
+6.4–8.4 ms on a 4-vCPU cloud VM in release, against `bench_resim_window`'s 0.8 ms; 32 plain `step`s
+of the same world take about 6 ms, so the cost is the backend stepping the whole world.
+
+Still open:
+- `bench_step_subset` is about ten times `bench_resim_window` on the cloud VM; the in-house backend
+  (PHYS-09/10) solving only listed islands is the fix.
+- Person check: `bench_step_subset` on the reference machine.
 
 ### PHYS-19 Rewind view cost
 
