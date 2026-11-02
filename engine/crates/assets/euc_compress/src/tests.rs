@@ -214,3 +214,51 @@ fn compression_is_reproducible() {
     });
     assert_eq!(parallel, one);
 }
+
+#[test]
+fn frame_content_size_reads_the_header() {
+    for len in [0, 1, 1000, 300_000] {
+        let src = sample(len, 9);
+        let frame = compress(&src, 3);
+        assert_eq!(zstd_frame_content_size(&frame), Ok(len as u64));
+        // The size read, a decode into exactly that many bytes works; 300 KB is a single
+        // segment, so it needs no window beyond the output.
+        assert_eq!(decompress(&frame, len).unwrap(), src);
+    }
+    let frame = compress(&sample(5000, 1), 3);
+    assert_eq!(
+        zstd_frame_content_size(&frame[..3]),
+        Err(CompressError::NotAFrame)
+    );
+    assert_eq!(
+        zstd_frame_content_size(b"nope"),
+        Err(CompressError::NotAFrame)
+    );
+    assert!(zstd_frame_content_size(&frame[..frame.len() - 1]).is_err());
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    assert!(matches!(
+        zstd_frame_content_size(&trailing),
+        Err(CompressError::FrameSize { .. })
+    ));
+    // A skippable frame is not a zstd frame.
+    let mut skippable = 0x184D_2A50u32.to_le_bytes().to_vec();
+    skippable.extend_from_slice(&4u32.to_le_bytes());
+    skippable.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(
+        zstd_frame_content_size(&skippable),
+        Err(CompressError::NotAFrame)
+    );
+    // A frame that does not state its size.
+    let mut cctx = CCtx::create();
+    cctx.set_parameter(CParameter::ContentSizeFlag(false))
+        .unwrap();
+    let src = sample(1000, 7);
+    let mut unsized_frame = vec![0u8; zstd_safe::compress_bound(src.len())];
+    let n = cctx.compress2(&mut unsized_frame[..], &src).unwrap();
+    unsized_frame.truncate(n);
+    assert!(matches!(
+        zstd_frame_content_size(&unsized_frame),
+        Err(CompressError::ContentSize { content: None, .. })
+    ));
+}

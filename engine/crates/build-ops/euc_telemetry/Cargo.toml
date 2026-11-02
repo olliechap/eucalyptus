@@ -17,6 +17,8 @@ default = ["https"]
 https = ["dep:euc_tls"]
 
 [dependencies]
+# zstd batch bodies (TELE-09); libzstd only through euc_compress (IO-05).
+euc_compress = { workspace = true }
 euc_tls = { workspace = true, features = ["client"], optional = true }
 ed25519-dalek = { workspace = true }
 # Diagnostics owns the crash report format and its reader (TELE-01).

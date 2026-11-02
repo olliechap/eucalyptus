@@ -1640,6 +1640,7 @@ name = "euc_telemetry"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "euc_compress",
  "euc_diagnostics",
  "euc_reflect",
  "euc_tls",

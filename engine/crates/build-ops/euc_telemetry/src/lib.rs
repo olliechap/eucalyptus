@@ -70,8 +70,8 @@ pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RIN
 pub use upload::HttpsTransport;
 pub use upload::{
     encode_batch, HttpTransport, Method, Request, Response, Spool, SpoolKind, Transport,
-    UploadReport, Uploader, BATCH_BYTES, BATCH_CONTENT_TYPE, CONFIG_PATH, CRASH_PATH, EVENTS_PATH,
-    MAX_BATCH_BYTES,
+    UploadReport, Uploader, BATCH_BYTES, BATCH_CONTENT_TYPE, BATCH_ZSTD_CONTENT_TYPE,
+    BATCH_ZSTD_LEVEL, CONFIG_PATH, CRASH_PATH, EVENTS_PATH, JSON_FALLBACK_RETRY_S, MAX_BATCH_BYTES,
 };
 
 /// Errors at the crate boundary.
