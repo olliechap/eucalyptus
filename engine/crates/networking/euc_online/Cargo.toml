@@ -18,6 +18,10 @@ euc_transport = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }
 
+[features]
+# The fuzz targets' entry points (`euc_online::fuzzing`); only `engine/fuzz` turns it on.
+fuzzing = []
+
 [lints.rust]
 unsafe_code = "forbid"
 

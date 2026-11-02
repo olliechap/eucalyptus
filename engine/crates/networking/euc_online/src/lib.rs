@@ -20,10 +20,29 @@
 pub mod beacon;
 mod client;
 mod fake;
+pub mod grpc_web;
+mod http1;
 mod types;
 
 #[doc(hidden)]
 pub mod wire;
+
+/// The fuzz targets' entry points (`engine/fuzz`, ONLN-11). Not part of the API.
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing {
+    /// Reads `bytes` as a gRPC-Web reply: the first two bytes choose split points, the rest is
+    /// the reply. Panics only on a bug: an outcome that depends on the split, or a reply that
+    /// does not survive its own encoder.
+    pub fn read_reply(bytes: &[u8]) {
+        crate::grpc_web::fuzz_read(bytes);
+    }
+
+    /// The seed files, by name.
+    pub fn grpc_web_reply_seeds() -> Vec<(&'static str, Vec<u8>)> {
+        crate::grpc_web::fuzz_seeds()
+    }
+}
 
 pub use beacon::{
     beacon_reply, BeaconResponder, BeaconStats, PingVector, RegionPing, RegionPinger,
