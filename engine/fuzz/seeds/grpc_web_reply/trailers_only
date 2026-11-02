@@ -1,0 +1,6 @@
+(HTTP/1.1 200 OK
+content-type: application/grpc-web+proto
+grpc-status: 5
+grpc-message: no%20such%20account
+content-length: 0
+

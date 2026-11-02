@@ -15,10 +15,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 euc_rhi = { path = "../crates/rendering/euc_rhi", features = ["fuzzing"] }
+euc_online = { path = "../crates/networking/euc_online", features = ["fuzzing"] }
 
 [[bin]]
 name = "pso_decode"
 path = "fuzz_targets/pso_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grpc_web_reply"
+path = "fuzz_targets/grpc_web_reply.rs"
 test = false
 doc = false
 bench = false

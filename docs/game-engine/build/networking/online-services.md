@@ -18,7 +18,9 @@ anywhere public is an outward-facing step a person approves. Settings: 14 keys, 
   their wire conversions, `OnlineClient` with polled calls and deadlines over `OnlineTransport`,
   and `FakeOnline` in process. `xtask check-server` refuses an async runtime in any shared,
   server or client crate (ONLN-01, done).
-- **Missing:** the services (`euc_online_svc`), the gRPC-Web transport on `euc_tls`, and
+- `euc_online`'s sans-IO gRPC-Web layers: the HTTP/1.1 reader (`http1`) and the gRPC-Web framing
+  (`grpc_web`), fuzzed (ONLN-11, in progress).
+- **Missing:** the services (`euc_online_svc`), the gRPC-Web transport on `euc_tls` (ONLN-11), and
   everything from ONLN-02 on.
 
 ## Work packages
@@ -51,15 +53,42 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-01 | todo |
+| P3b | M | ONLN-01, ONLN-11 | todo |
 
 **Goal.** Accounts with dev platform auth, profile bytes, data export and deletion. `LoginResponse` gains the per-account telemetry id that TELE-13 reads: random, issued at login, destroyed with the account (`reviews/onln01-pr282-review.md`, F1).
 
-**Tests.** Login integration; export and delete round trip.
+**Scope.** reviews/onln02-expansion.md as amended by reviews/onln02-expansion-review.md:
+1. `euc_online_svc` (L5, `side = "service"`, `ships = false`) with tonic, tonic-web, axum and tokio
+   at the features the P3b decision approves; server stubs from `xtask proto` that reuse
+   `euc_online::wire`; a `bin` `online-accounts`.
+2. Protos: `LoginResponse.telemetry_id` (`fixed64`, 3); `GetProfile`, `GetProfileBytes`,
+   `PutProfileBytes`, `ExportAccount` and `DeleteAccount`, each on the caller's own account.
+3. An in-memory `AccountStore`: random 128-bit account ids, platform identities through
+   `PlatformAuth`, auth tokens stored as hashes for 1 h and revoked on deletion, one interceptor
+   that authenticates and strips the token.
+4. Dev sign-in only with the `tools` feature, `--dev-auth` and loopback; token v1 with an expiry,
+   keyed BLAKE3, minted by `euc_online::dev` (`tools`); the key generated locally per user.
+5. Profile bytes: one opaque blob of at most `PROFILE_BYTES_MAX` (64 KiB) with a revision and a
+   server stamp; a stale revision is `Aborted`.
+6. Export and deletion with audit lines; the ledger's `Deleted` entry waits for ONLN-09.
+7. Redacting `Debug` for every wire message holding a token, key, name, platform account,
+   profile bytes or telemetry id.
+8. `OnlineClient` calls and `telemetry_id()`, the same calls in `FakeOnline`, and one contract
+   suite run against both.
 
-**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
+Not here: the gRPC-Web transport (ONLN-11), platform bridges, parties, the admin surface,
+metrics, a database, TLS in the service, the ledger.
 
-**Review.** No secrets in the repository; dev keys generated locally.
+**Tests.** Login integration through the SDK and ONLN-11's transport; the contract suite against
+`FakeOnline` and the service; profile bytes round trip; export and delete round trip; dev sign-in
+refusals and refusal without `tools`; Debug redaction; the service side's xtask fixtures.
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo test -p euc_online -p euc_online_svc --features euc_online/tools,euc_online_svc/tools`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- proto --check`; `cargo run -p xtask -- ci`.
+
+**Review.** No secrets in the repository; dev keys generated locally. A build without `tools`
+refuses dev sign-in. No token, key, platform token or telemetry id in a log, a status message or a
+`Debug`. tokio, tonic, axum and hyper reach no shared, server, client or tool crate. Export and
+deletion are a person's review (module spec, "Human review required").
 
 ### ONLN-03 Parties and presence
 
@@ -101,7 +130,11 @@ server container image, in two regions for the closed playtest. Each region runs
 (`euc_online::BeaconResponder`) and the services publish its endpoint per region to clients. The
 beacon process caps replies per source, keyed by IPv4 address and IPv6 /64, with a token bucket in a
 fixed table indexed by a per-process keyed hash (transport's keyed hash), plus a global cap. The
-cap's rate and burst are a new setting in `online-services.settings.ron`, live in this WP.
+cap's rate and burst are a new setting in `online-services.settings.ron`, live in this WP. The
+dedicated server reaches the Agones sidecar's REST port with `euc_online`'s HTTP/1.1 reader
+(ONLN-11), never a third one. If the sidecar client cannot live in `euc_online`, this WP moves that
+reader into a new shared crate `euc_http` (L0, its own `layers.ron` row and review) and files the
+telemetry WP that moves `HttpsTransport` onto it (reviews/onln11-expansion-review.md, Q1).
 
 **Tests.** Allocation integration on a local cluster; a beacon caps replies to one source and keeps
 answering others.
@@ -189,7 +222,8 @@ period, so the owner polls every few milliseconds while a measurement runs. No n
 | P6 | L | ONLN-08, ACHT-08, AUD-09 | todo |
 
 **Scope.** Voice SFU and PCM handoff, ledger and match results (idempotent), enforcement consumer,
-load tests, agent surface.
+load tests, agent surface. On account deletion, append the ledger's `Deleted` entry; account export
+gains ledger entries, inventory snapshots and voice metadata.
 
 **Spec.** Task slicing steps 7 to 10.
 
@@ -203,6 +237,61 @@ load tests, agent surface.
 across a server mesh.
 
 **Spec.** Evolution path v3.
+
+### ONLN-11 gRPC-Web client transport
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | ONLN-01, TELE-03 | doing |
+
+**Goal.** The real `OnlineTransport`: unary gRPC-Web calls (`application/grpc-web+proto`) over
+HTTP/1.1 on `std::net::TcpStream`, plain only to a loopback address and through `euc_tls` otherwise
+(reviews/p3b-crates-tran04-decision.md, ONLN-01). No async runtime, no hyper, and no thread of its
+own (README §8.2). `grpc_web(endpoint)` returns three handles over one call table: the front
+`GrpcWebTransport`, which `OnlineClient` owns and whose `start`, `poll` and `cancel` never block;
+`GrpcWebDriver`, whose `drive(now)` does only non-blocking IO; and `GrpcWebConnector`, whose
+`connect(now)` does the only blocking steps (name lookup, TCP connect, TLS handshake). The owner
+runs the driver and the connector each on its own `Background` kernel job, at most one of each at a
+time. Connect and handshake are bounded by the call's deadline; std cannot bound a name lookup, so
+a lookup holds only the connector's worker, and the front still reports `Timeout` at the deadline.
+After the handshake the socket is non-blocking for the request and the reply, so a later server
+stream never holds a worker. The HTTP/1.1 reader (`http1`: `Content-Length`, chunked and
+close-delimited bodies, 1xx heads, keep-alive) and the gRPC-Web framing (data and trailer frames,
+`grpc-status`, percent-encoded `grpc-message`, `grpc-timeout`) are sans-IO and build for every
+target; the driver and connector are not built for WebAssembly. It keeps the `OnlineTransport`
+contract, including `REPLY_LINGER`; sends the auth token as `account.proto` says; maps HTTP statuses
+without a gRPC status as gRPC's HTTP-to-gRPC mapping does; refuses compressed frames; and bounds
+every length with the constants the ruling lists. Server streaming lands with the first WP that
+needs it (ONLN-03 on). Rulings: reviews/onln02-expansion-review.md (Q1),
+reviews/onln11-expansion-review.md.
+
+**Tests.** Against a scripted HTTP/1.1 server on `std::net::TcpListener` in `euc_online`'s tests
+(no tokio), and over a scripted in-memory stream for the driver's state machine: a reply in one
+frame, split across reads and across chunks; an empty message; a trailers-only error; the HTTP
+status mapping; truncated, oversized, compressed and flipped replies are errors, never panics,
+with the same outcome at any split; a deadline passing during the handshake, the write and the
+read; a reply that arrived in time survives a late poll; keep-alive reuse, a stale idle connection
+replaced, `connection: close`; cancel; the DNS cache rules; TLS to a local `euc_tls` server with a
+certificate the test makes; plain HTTP refused to anything but a loopback literal or `localhost`;
+the front never waits for a blocked connector; the driver and connector on `euc_kernel` jobs. A
+`cargo fuzz` target, `grpc_web_reply`, in `engine/fuzz`, with seeds the tests write.
+
+**Done when.** `cargo test -p euc_online`; the fuzz target builds and a 10-minute local run finds
+nothing; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No thread spawned; no async runtime, hyper, h2, tower or tonic in `euc_online`'s
+tree; nothing blocks in `start`, `poll`, `cancel` or `drive`; the auth token never appears in a
+log, an error or a `Debug`.
+
+**Progress.** First part (sans IO, every target): `http1`, the HTTP/1.1 reader and request head
+writer (std and core only, its own error type with fixed texts; incremental, with events in byte
+order so the outcome never depends on the split), and `grpc_web` on top of it: the request
+encoder, `grpc-timeout`, the `host` header and its syntax check, the frame reader that checks each
+declared length on its 5-byte prefix, the status and error mapping, and `grpc-message` decoding.
+The constants the ruling lists for these layers are in `grpc_web` (the HTTP ones in `http1`). The
+fuzz target `grpc_web_reply` is in `engine/fuzz` with seeds in `fuzz/seeds/grpc_web_reply/`
+(`fuzz_seeds_are_current`, `the_fuzz_entry_survives_its_seeds_mutated`). Still to do in this WP:
+the three handles, the DNS cache, TLS, the scripted-server tests and the 10-minute fuzz run.
 
 ## Module rules for implementers
 
