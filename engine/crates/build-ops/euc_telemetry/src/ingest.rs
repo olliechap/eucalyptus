@@ -14,7 +14,8 @@ use std::time::Duration;
 use crate::crash::{CrashFree, CrashUpload, SymbolIndex, SymbolicatedCrash};
 use crate::event::{EventRegistry, Prop, SessionId, TelemetryEvent};
 use crate::upload::{
-    content_length, split_head, CONFIG_PATH, CRASH_PATH, EVENTS_PATH, MAX_BATCH_BYTES,
+    content_length, content_type, decompress_batch, split_head, BATCH_CONTENT_TYPE,
+    BATCH_ZSTD_CONTENT_TYPE, CONFIG_PATH, CRASH_PATH, EVENTS_PATH, MAX_BATCH_BYTES,
 };
 use crate::TelemetryError;
 
@@ -194,7 +195,25 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                 respond(&mut stream, 413, b"batch too large");
                 return;
             }
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            // JSON, or one zstd frame of it (TELE-09); anything else is 415, which tells a
+            // client to fall back to JSON.
+            let json = match content_type(&head) {
+                Some(t) if t.eq_ignore_ascii_case(BATCH_CONTENT_TYPE) => body,
+                Some(t) if t.eq_ignore_ascii_case(BATCH_ZSTD_CONTENT_TYPE) => {
+                    match decompress_batch(&body) {
+                        Ok(json) => json,
+                        Err(status) => {
+                            respond(&mut stream, status, b"bad compressed batch");
+                            return;
+                        }
+                    }
+                }
+                _ => {
+                    respond(&mut stream, 415, b"unsupported batch type");
+                    return;
+                }
+            };
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&json) else {
                 respond(&mut stream, 400, b"not a batch");
                 return;
             };
@@ -249,6 +268,7 @@ fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
         400 => "Bad Request",
         404 => "Not Found",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         _ => "Service Unavailable",
     };
     let head = format!(

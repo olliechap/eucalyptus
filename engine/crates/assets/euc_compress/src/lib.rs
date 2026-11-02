@@ -148,6 +148,32 @@ pub fn compress_zstd(
     written.map(|_| ())
 }
 
+/// The content size `src`'s frame header states, so a caller can refuse a frame too large for it
+/// before allocating the output. `src` must be exactly one zstd frame, as
+/// [`BlockDecoder::decompress_zstd`] requires; a frame that does not state its size is
+/// [`CompressError::ContentSize`]. This reads only the header: decoding can still fail.
+pub fn zstd_frame_content_size(src: &[u8]) -> Result<u64, CompressError> {
+    if src.len() < 4 || src[..4] != ZSTD_MAGIC {
+        return Err(CompressError::NotAFrame);
+    }
+    let frame = zstd_safe::find_frame_compressed_size(src)
+        .map_err(|code| CompressError::Decompress(zstd_safe::get_error_name(code)))?;
+    if frame != src.len() {
+        return Err(CompressError::FrameSize {
+            frame: frame as u64,
+            given: src.len() as u64,
+        });
+    }
+    match zstd_safe::get_frame_content_size(src) {
+        Ok(Some(size)) => Ok(size),
+        Ok(None) => Err(CompressError::ContentSize {
+            content: None,
+            output: 0,
+        }),
+        Err(_) => Err(CompressError::Decompress("bad frame header")),
+    }
+}
+
 /// Decompresses zstd blocks, reusing one context. Keep one per worker.
 pub struct BlockDecoder {
     dctx: DCtx<'static>,

@@ -214,3 +214,25 @@ fn compression_is_reproducible() {
     });
     assert_eq!(parallel, one);
 }
+
+#[test]
+fn frame_content_size_reads_the_header() {
+    for len in [0, 1, 1000, 300_000] {
+        let src = sample(len, 9);
+        let frame = compress(&src, 3);
+        assert_eq!(zstd_frame_content_size(&frame), Ok(len as u64));
+        // The size read, a decode into exactly that many bytes works; 300 KB is a single
+        // segment, so it needs no window beyond the output.
+        assert_eq!(decompress(&frame, len).unwrap(), src);
+    }
+    let frame = compress(&sample(5000, 1), 3);
+    assert_eq!(zstd_frame_content_size(&frame[..3]), Err(CompressError::NotAFrame));
+    assert_eq!(zstd_frame_content_size(b"nope"), Err(CompressError::NotAFrame));
+    assert!(zstd_frame_content_size(&frame[..frame.len() - 1]).is_err());
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    assert!(matches!(
+        zstd_frame_content_size(&trailing),
+        Err(CompressError::FrameSize { .. })
+    ));
+}

@@ -160,12 +160,49 @@ with raw positions deleted after the window.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TELE-03, IO-05 | todo |
+| P3b | S | TELE-03, IO-05 | review |
 
-**Scope.** zstd batch compression through `euc_compress` (licence decided in IO-05: BSD-3-Clause);
-JSON stays the fallback.
+**Goal.** Event batches reach ingest as zstd-compressed JSON through `euc_compress`, as the
+module spec's upload format says ("Batch body: zstd-compressed"); plain JSON stays the fallback.
+Crash uploads are unchanged.
 
-**Spec.** Module spec upload format; AGENTS.md "Licences".
+**Scope.**
+1. Wire: a compressed batch is one zstd frame of exactly the JSON body `encode_batch` makes, posted
+   to `EVENTS_PATH` as `application/eucalyptus-telemetry+zstd`; a plain batch stays
+   `application/eucalyptus-telemetry+json`. The frame states its content size; no checksum, no
+   dictionary. The level is the protocol constant `BATCH_ZSTD_LEVEL = 3`, not a setting.
+2. `euc_compress::zstd_frame_content_size(src)`: the size one frame's header states, so ingest
+   refuses an oversize body before allocating. No zstd type crosses the API.
+3. `Uploader` compresses each batch as it sends it; the spool keeps JSON and a spooled batch is
+   compressed on send. A 415 to a compressed batch resends that batch as JSON at once and keeps
+   that uploader on JSON (`UploadReport::json_fallback`). `bytes_sent` counts the bytes on the
+   wire.
+4. `IngestServer` accepts both types on `EVENTS_PATH`: a zstd body stating more than
+   `MAX_BATCH_BYTES` is 413 from its header, a malformed frame, trailing bytes or a wrong stated
+   size is 400, and any other content type is 415.
+5. A default `zstd` feature, like `https`: without it batches are JSON and ingest answers 415 to a
+   compressed one, so a lean client links no libzstd. New edge `euc_telemetry` (L5) to
+   `euc_compress` (L0), downward; no new third-party crate.
+
+Not here: trained dictionaries (they need a dictionary id in the protocol), compressing crash
+uploads (with minidumps), `Content-Encoding` negotiation (the content type carries the encoding).
+
+**Tests.** `compressed_batch_round_trip`, `the_largest_batch_round_trips` (a 256 KB batch),
+`uploader_falls_back_to_json_on_415`, `spooled_batches_stay_json_and_are_compressed_on_send`,
+`ingest_refuses_bad_frames` (oversize stated size 413; truncated, trailing, flipped bytes and JSON
+labelled zstd 400; an unknown type 415), `without_zstd_batches_are_json_and_compressed_bodies_are_415`
+(`--no-default-features`), and `frame_content_size_reads_the_header` in `euc_compress`.
+
+**Done when.** `cargo test -p euc_telemetry` (with and without default features);
+`cargo test -p euc_compress`; `cargo run -p xtask -- ci`.
+
+**Review.** Ingest never allocates more than `MAX_BATCH_BYTES` for a compressed body; JSON is
+still accepted.
+
+**Built.** As scoped. A batch at the 256 KB cap compresses to a single-segment frame, which needs
+no window beyond its output, so `euc_compress`'s 128 KiB window limit never splits batches: the
+draft's 128 KiB JSON cut-off was dropped. 300 session starts (about 33 KB of JSON) go as roughly a
+tenth of that.
 
 ### TELE-10 Consent and region checks at ingest
 

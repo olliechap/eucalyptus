@@ -20,8 +20,12 @@ use crate::event::EventRegistry;
 use crate::sink::BatchingSink;
 use crate::TelemetryError;
 
-/// The batch content type.
+/// The batch content type: a JSON batch.
 pub const BATCH_CONTENT_TYPE: &str = "application/eucalyptus-telemetry+json";
+/// A batch as one zstd frame of the same JSON, its content size stated (TELE-09).
+pub const BATCH_ZSTD_CONTENT_TYPE: &str = "application/eucalyptus-telemetry+zstd";
+/// The zstd level batches are compressed at: a protocol constant, not a setting.
+pub const BATCH_ZSTD_LEVEL: u8 = 3;
 /// Where batches are posted.
 pub const EVENTS_PATH: &str = "/v1/events";
 /// Where crash uploads are posted.
@@ -522,7 +526,10 @@ pub struct UploadReport {
     pub spool_sent: usize,
     /// Batches written to the spool because they could not be sent.
     pub spooled: usize,
+    /// Bytes on the wire: compressed bodies count at their compressed size.
     pub bytes_sent: usize,
+    /// Ingest answered 415 to a compressed batch, so this uploader now sends JSON.
+    pub json_fallback: bool,
 }
 
 /// Drains a sink in batches and posts them, with the spool behind it.
@@ -531,6 +538,8 @@ pub struct Uploader {
     spool: Option<Spool>,
     batch_bytes: usize,
     last_flush_s: Option<f64>,
+    /// Batches go as zstd until ingest answers 415 (with the `zstd` feature).
+    compress: bool,
 }
 
 impl Uploader {
@@ -540,7 +549,13 @@ impl Uploader {
             spool,
             batch_bytes: BATCH_BYTES,
             last_flush_s: None,
+            compress: cfg!(feature = "zstd"),
         }
+    }
+
+    /// Whether batches are compressed: with the `zstd` feature, until ingest answers 415.
+    pub fn compresses(&self) -> bool {
+        self.compress
     }
 
     /// The target batch size (default [`BATCH_BYTES`]), at most [`MAX_BATCH_BYTES`].
@@ -585,20 +600,15 @@ impl Uploader {
             if events == 0 {
                 break;
             }
-            let request = Request::post(EVENTS_PATH, BATCH_CONTENT_TYPE, body);
-            match self.transport.send(&request) {
-                Ok(r) if r.ok() => {
-                    report.batches_sent += 1;
-                    report.events_sent += events;
-                    report.bytes_sent += request.body.len();
+            if self.post_batch(&body, &mut report) {
+                report.batches_sent += 1;
+                report.events_sent += events;
+            } else {
+                if self.spool_body(SpoolKind::Events, &body) {
+                    report.spooled += 1;
                 }
-                _ => {
-                    if self.spool_body(SpoolKind::Events, &request.body) {
-                        report.spooled += 1;
-                    }
-                    self.spool_sink(sink, &mut report);
-                    break;
-                }
+                self.spool_sink(sink, &mut report);
+                break;
             }
         }
         report
@@ -661,22 +671,105 @@ impl Uploader {
             let Ok(body) = std::fs::read(&path) else {
                 continue;
             };
-            let content_type = match kind {
-                SpoolKind::Events => BATCH_CONTENT_TYPE,
-                SpoolKind::Crash => "application/json",
+            let sent = match kind {
+                // The spool keeps JSON; a batch is compressed as it is sent.
+                SpoolKind::Events => self.post_batch(&body, report),
+                SpoolKind::Crash => {
+                    let request = Request::post(kind.path(), "application/json", body);
+                    let ok = matches!(self.transport.send(&request), Ok(r) if r.ok());
+                    if ok {
+                        report.bytes_sent += request.body.len();
+                    }
+                    ok
+                }
             };
-            let request = Request::post(kind.path(), content_type, body);
+            if !sent {
+                return false;
+            }
+            let _ = std::fs::remove_file(&path);
+            report.spool_sent += 1;
+        }
+        true
+    }
+}
+
+impl Uploader {
+    /// Posts one JSON batch, compressed while this uploader compresses. A 415 to a compressed
+    /// batch turns compression off and sends the same batch again as JSON. True when ingest
+    /// took it.
+    fn post_batch(&mut self, json: &[u8], report: &mut UploadReport) -> bool {
+        if self.compress
+            && let Some(frame) = compress_batch(json)
+        {
+            let request = Request::post(EVENTS_PATH, BATCH_ZSTD_CONTENT_TYPE, frame);
             match self.transport.send(&request) {
                 Ok(r) if r.ok() => {
-                    let _ = std::fs::remove_file(&path);
-                    report.spool_sent += 1;
                     report.bytes_sent += request.body.len();
+                    return true;
+                }
+                Ok(r) if r.status == 415 => {
+                    self.compress = false;
+                    report.json_fallback = true;
                 }
                 _ => return false,
             }
         }
-        true
+        let request = Request::post(EVENTS_PATH, BATCH_CONTENT_TYPE, json.to_vec());
+        let ok = matches!(self.transport.send(&request), Ok(r) if r.ok());
+        if ok {
+            report.bytes_sent += request.body.len();
+        }
+        ok
     }
+}
+
+/// One zstd frame of `json` at [`BATCH_ZSTD_LEVEL`], or `None` without the `zstd` feature or
+/// when compressing fails (the batch then goes as JSON).
+fn compress_batch(json: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(feature = "zstd")]
+    {
+        let mut out = Vec::new();
+        euc_compress::compress_zstd(json, BATCH_ZSTD_LEVEL, None, &mut out).ok()?;
+        Some(out)
+    }
+    #[cfg(not(feature = "zstd"))]
+    {
+        let _ = json;
+        None
+    }
+}
+
+/// Reads a compressed batch body back to its JSON. `Err(413)` when the frame states more than
+/// [`MAX_BATCH_BYTES`], before anything is allocated for it; `Err(400)` for anything malformed;
+/// `Err(415)` without the `zstd` feature.
+pub(crate) fn decompress_batch(body: &[u8]) -> Result<Vec<u8>, u16> {
+    #[cfg(feature = "zstd")]
+    {
+        let size = euc_compress::zstd_frame_content_size(body).map_err(|_| 400u16)?;
+        if size > MAX_BATCH_BYTES as u64 {
+            return Err(413);
+        }
+        let mut out = vec![0u8; size as usize];
+        let mut decoder = euc_compress::BlockDecoder::new().map_err(|_| 400u16)?;
+        decoder
+            .decompress_zstd(body, &mut out, None)
+            .map_err(|_| 400u16)?;
+        Ok(out)
+    }
+    #[cfg(not(feature = "zstd"))]
+    {
+        let _ = body;
+        Err(415)
+    }
+}
+
+pub(crate) fn content_type(head: &str) -> Option<&str> {
+    head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("content-type")
+            .then(|| v.trim())
+    })
 }
 
 /// Drains up to `target` bytes of events into one batch body. Returns the body and how many
