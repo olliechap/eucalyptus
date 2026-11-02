@@ -2,15 +2,16 @@
 //! machine. It listens on a loopback port with std's `TcpListener`, speaks plain HTTP/1.1, checks
 //! every event against the registry (unknown names and bad props are dropped and counted),
 //! symbolicates crash uploads with a [`SymbolIndex`] and serves the signed remote config
-//! document. The column store is a `Vec` per residency region.
+//! document. What it stores is kept per residency region, in memory.
 //!
-//! Consent and region (TELE-10): every request declares the consent the client was under
-//! ([`CONSENT_HEADER`]) and its region ([`REGION_HEADER`]). Events the declared consent does not
-//! cover are dropped and counted, never stored; a missing or unknown consent is `none`. A region
-//! this ingest does not serve is refused with 421 before the body is read, and a request with no
-//! region belongs to the home region. A crash upload needs crash consent unless the region's
-//! [`RegionPolicy`] keeps crashes without it (403 otherwise). Each region's data is kept apart and
-//! [`IngestServer::expire`] removes what is past that region's retention.
+//! Consent and region (TELE-10): every upload declares the consent the client was under
+//! ([`CONSENT_HEADER`]) and the account's residency region ([`REGION_HEADER`]). The declared
+//! consent is a ceiling: events whose class (from this registry, not the client) it does not cover
+//! are dropped and counted, never stored, and a missing or unknown value is `none`. A crash upload
+//! needs crash consent (403). A region this ingest does not serve is refused with 421; nothing is
+//! decoded, parsed or stored. An invalid region, or either header given twice, is 400. A request
+//! with no region is stored in the home region and counted as defaulted. Each region's data is kept
+//! apart and [`IngestServer::expire`] removes what is past that region's retention.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -23,9 +24,9 @@ use std::time::Duration;
 use crate::consent::Consent;
 use crate::crash::{CrashFree, CrashUpload, SymbolIndex, SymbolicatedCrash};
 use crate::event::{EventRegistry, Prop, SessionId, TelemetryEvent};
-use crate::policy::{valid_region, RegionPolicies, RegionPolicy};
+use crate::policy::{valid_region, RegionPolicies};
 use crate::upload::{
-    content_length, content_type, decompress_batch, header, split_head, BATCH_CONTENT_TYPE,
+    content_length, content_type, decompress_batch, split_head, BATCH_CONTENT_TYPE,
     BATCH_ZSTD_CONTENT_TYPE, CONFIG_PATH, CONSENT_HEADER, CRASH_PATH, EVENTS_PATH, MAX_BATCH_BYTES,
     REGION_HEADER,
 };
@@ -53,25 +54,33 @@ fn wall_unix_s() -> u64 {
 pub struct IngestConfig {
     pub registry: Arc<EventRegistry>,
     pub symbols: SymbolIndex,
-    /// The regions served, each with its policy.
+    /// The game's signed policy document.
     pub policies: RegionPolicies,
-    /// The region a request with no region header belongs to. It must be in `policies`.
+    /// The game this ingest stores for; it must be the document's.
+    pub game: String,
+    /// The residency regions this ingest serves, each named in `policies`.
+    pub serves: Vec<String>,
+    /// The region a request with no region header is stored in. It must be served.
     pub home: String,
     pub clock: IngestClock,
 }
 
 impl IngestConfig {
-    /// Serves every region in `policies`, `home` among them, on the wall clock.
+    /// Serves `serves` for `game`, filing requests with no region under `home`, on the wall clock.
     pub fn new(
         registry: Arc<EventRegistry>,
         symbols: SymbolIndex,
         policies: RegionPolicies,
+        game: &str,
+        serves: &[&str],
         home: &str,
     ) -> Self {
         Self {
             registry,
             symbols,
             policies,
+            game: game.to_string(),
+            serves: serves.iter().map(|r| r.to_string()).collect(),
             home: home.to_string(),
             clock: Arc::new(wall_unix_s),
         }
@@ -89,6 +98,8 @@ impl IngestConfig {
 pub struct StoredEvent {
     pub event: TelemetryEvent,
     pub received_unix_s: u64,
+    /// The request named no region, so this is the home region by default.
+    pub defaulted: bool,
 }
 
 /// A crash as stored, with when it arrived.
@@ -96,6 +107,8 @@ pub struct StoredEvent {
 pub struct StoredCrash {
     pub crash: SymbolicatedCrash,
     pub received_unix_s: u64,
+    /// The request named no region, so this is the home region by default.
+    pub defaulted: bool,
 }
 
 /// One region's data. Nothing moves between regions.
@@ -103,6 +116,8 @@ pub struct StoredCrash {
 pub struct RegionStore {
     pub events: Vec<StoredEvent>,
     pub crashes: Vec<StoredCrash>,
+    /// Requests stored here because they named no region (the home region only).
+    pub defaulted: u64,
 }
 
 /// What the server has stored.
@@ -116,9 +131,10 @@ pub struct IngestStore {
     pub refused_consent: u64,
     /// Requests refused with 421: a region this ingest does not serve.
     pub misdirected: u64,
-    /// Crash uploads refused with 403: no crash consent and the region's policy does not keep
-    /// crashes without it.
+    /// Crash uploads refused with 403: the declared consent does not cover crashes.
     pub refused_crashes: u64,
+    /// Requests refused with 400 for their headers: an invalid region, or either header twice.
+    pub bad_headers: u64,
     /// Requests received of any kind.
     pub requests: u64,
     /// Request bytes received (heads and bodies).
@@ -151,9 +167,10 @@ impl IngestStore {
 struct Shared {
     registry: Arc<EventRegistry>,
     symbols: SymbolIndex,
-    policies: RegionPolicies,
+    serves: Vec<String>,
     home: String,
     clock: IngestClock,
+    policies: RegionPolicies,
     store: Mutex<IngestStore>,
     config: Mutex<Option<Vec<u8>>>,
     fail_next: AtomicU32,
@@ -168,32 +185,50 @@ pub struct IngestServer {
 }
 
 impl IngestServer {
-    /// Starts a server on a free loopback port that serves one region, [`LOCAL_REGION`], under a
-    /// local-run policy (no crashes without consent; a day's retention). This is not a policy
-    /// for any real region: a deployment names its own with [`IngestServer::start_with`].
+    /// Starts a server on a free loopback port that serves one region, [`LOCAL_REGION`], under
+    /// [`RegionPolicies::loopback_test`], which is for the loopback ingest and tests only. A
+    /// deployment names its own game, regions and signed document with
+    /// [`IngestServer::start_with`].
     pub fn start(
         registry: Arc<EventRegistry>,
         symbols: SymbolIndex,
     ) -> Result<Self, TelemetryError> {
-        let policies = RegionPolicies::new(vec![RegionPolicy {
-            region: LOCAL_REGION.into(),
-            crashes_without_consent: false,
-            crash_retention_days: 1,
-            event_retention_days: 1,
-            approved_by: String::new(),
-            approved_on: String::new(),
-        }])?;
-        Self::start_with(IngestConfig::new(registry, symbols, policies, LOCAL_REGION))
+        Self::start_with(IngestConfig::new(
+            registry,
+            symbols,
+            RegionPolicies::loopback_test(),
+            LOCAL_REGION,
+            &[LOCAL_REGION],
+            LOCAL_REGION,
+        ))
     }
 
-    /// Starts a server on a free loopback port for the regions `config` names. Refuses a home
-    /// region that is not a region id or has no policy, and a policy document with no regions.
+    /// Starts a server on a free loopback port for the regions `config` serves. Refuses a game
+    /// that is not the document's, a served region the document does not name, and a home region
+    /// that is not served.
     pub fn start_with(config: IngestConfig) -> Result<Self, TelemetryError> {
-        if !valid_region(&config.home) || config.policies.get(&config.home).is_none() {
-            return Err(TelemetryError::Policy(format!(
-                "the home region {:?} has no entry in the policy document",
-                config.home
-            )));
+        let refuse = |m: String| Err(TelemetryError::Policy(m));
+        if config.game != config.policies.game() {
+            return refuse(format!(
+                "this ingest is for {:?} but the policy document is for {:?}",
+                config.game,
+                config.policies.game()
+            ));
+        }
+        if config.serves.is_empty() {
+            return refuse("the ingest serves no region".into());
+        }
+        if let Some(r) = config
+            .serves
+            .iter()
+            .find(|r| config.policies.get(r).is_none())
+        {
+            return refuse(format!(
+                "the served region {r:?} has no entry in the policy document"
+            ));
+        }
+        if !config.serves.contains(&config.home) {
+            return refuse(format!("the home region {:?} is not served", config.home));
         }
         let fail = |e: std::io::Error| TelemetryError::Transport(e.to_string());
         let listener = TcpListener::bind("127.0.0.1:0").map_err(fail)?;
@@ -201,9 +236,10 @@ impl IngestServer {
         let shared = Arc::new(Shared {
             registry: config.registry,
             symbols: config.symbols,
-            policies: config.policies,
+            serves: config.serves,
             home: config.home,
             clock: config.clock,
+            policies: config.policies,
             store: Mutex::new(IngestStore::default()),
             config: Mutex::new(None),
             fail_next: AtomicU32::new(0),
@@ -316,6 +352,56 @@ impl Drop for IngestServer {
     }
 }
 
+/// Where a request is filed, from its head (TELE-10).
+enum Route {
+    /// A region this ingest serves; `defaulted` when the request named none.
+    Region { region: String, defaulted: bool },
+    /// Refused: 400 for an invalid region or a repeated header, 421 for a region not served.
+    Refused(u16),
+}
+
+/// The region and consent of an upload. Header names are matched without regard to case and
+/// values exactly; either header given twice, or a region that is not a region id, is 400.
+fn route(shared: &Shared, head: &str) -> (Route, Consent) {
+    let regions = header_values(head, REGION_HEADER);
+    let consents = header_values(head, CONSENT_HEADER);
+    if regions.len() > 1 || consents.len() > 1 {
+        return (Route::Refused(400), Consent::None);
+    }
+    let consent = consents
+        .first()
+        .map_or(Consent::None, |v| Consent::parse(v));
+    let route = match regions.first() {
+        None => Route::Region {
+            region: shared.home.clone(),
+            defaulted: true,
+        },
+        Some(r) if !valid_region(r) => Route::Refused(400),
+        Some(r) if shared.serves.iter().any(|s| s == r) => Route::Region {
+            region: (*r).to_string(),
+            defaulted: false,
+        },
+        Some(_) => Route::Refused(421),
+    };
+    (route, consent)
+}
+
+/// Every value of the header `name` (any case) in a request head.
+fn header_values<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+        .collect()
+}
+
+/// Reads one request and answers it. The order of checks: method and path (404); region and the
+/// two headers (400, 421); `Content-Length` over the path's cap (413, before the body); then the
+/// body is read, within that cap, before any other refusal is sent, so the client receives it
+/// rather than a reset; content type (415); decoding (400, 413); consent (drop and count for
+/// batches, 403 for crashes). A refused request is never decoded, parsed or stored.
 fn serve(shared: &Shared, mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut raw = Vec::new();
@@ -326,16 +412,6 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             Ok(n) => raw.extend_from_slice(&buf[..n]),
         }
         if let Some((head, body)) = split_head(&raw) {
-            // Residency first: a region this ingest does not serve is refused before its body is
-            // read, so none of it is held here (TELE-10).
-            if route(shared, head).is_none() {
-                if let Ok(mut s) = shared.store.lock() {
-                    s.requests += 1;
-                    s.misdirected += 1;
-                }
-                respond(&mut stream, 421, b"region not served here");
-                return;
-            }
             let want = content_length(head).unwrap_or(0);
             // A batch's cap holds before its body is read (TELE-09); only crash uploads are larger.
             let batch = head
@@ -348,7 +424,21 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                 MAX_CRASH_BYTES
             };
             if want > cap {
-                respond(&mut stream, 413, b"too large");
+                // Its region is still judged first: an unserved or invalid region answers as
+                // such, an oversize body to a served one is 413.
+                let upload = head.starts_with("POST ")
+                    && (batch
+                        || head
+                            .lines()
+                            .next()
+                            .is_some_and(|l| l.split_whitespace().nth(1) == Some(CRASH_PATH)));
+                // The body is not read: it is past the cap. A correct client never sends one.
+                let (status, why): (u16, &[u8]) = match upload.then(|| route(shared, head).0) {
+                    Some(Route::Refused(421)) => (421, b"region not served here"),
+                    Some(Route::Refused(status)) => (status, b"bad region or consent header"),
+                    _ => (413, b"too large"),
+                };
+                respond(&mut stream, status, why);
                 return;
             }
             if body.len() >= want {
@@ -371,11 +461,32 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
         respond(&mut stream, 503, b"unavailable");
         return;
     }
-    let region = route(shared, &head).unwrap_or_else(|| shared.home.clone());
-    let consent = header(&head, CONSENT_HEADER).map_or(Consent::None, Consent::parse);
-    let now = (shared.clock)();
     let mut parts = head.lines().next().unwrap_or("").split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let upload = matches!((method, path), ("POST", EVENTS_PATH) | ("POST", CRASH_PATH));
+    let (region, defaulted, consent) = if upload {
+        match route(shared, &head) {
+            (Route::Region { region, defaulted }, consent) => (region, defaulted, consent),
+            (Route::Refused(status), _) => {
+                if let Ok(mut s) = shared.store.lock() {
+                    match status {
+                        421 => s.misdirected += 1,
+                        _ => s.bad_headers += 1,
+                    }
+                }
+                let why: &[u8] = if status == 421 {
+                    b"region not served here"
+                } else {
+                    b"bad region or consent header"
+                };
+                respond(&mut stream, status, why);
+                return;
+            }
+        }
+    } else {
+        (String::new(), false, Consent::None)
+    };
+    let now = (shared.clock)();
     match (method, path) {
         ("POST", EVENTS_PATH) => {
             if body.len() > MAX_BATCH_BYTES {
@@ -413,11 +524,13 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             for item in &items {
                 match shared.registry.from_json(item) {
                     Ok(e) => {
+                        // The class comes from this registry, never from the client.
                         let class = shared.registry.schema(e.name).map(|s| s.class);
                         if class.is_some_and(|c| consent.allows(c)) {
                             ok.push(StoredEvent {
                                 event: e,
                                 received_unix_s: now,
+                                defaulted,
                             });
                         } else {
                             refused += 1;
@@ -428,7 +541,9 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             }
             let accepted = ok.len();
             if let Ok(mut s) = shared.store.lock() {
-                s.regions.entry(region).or_default().events.extend(ok);
+                let r = s.regions.entry(region).or_default();
+                r.events.extend(ok);
+                r.defaulted += u64::from(defaulted);
                 s.rejected += bad;
                 s.refused_consent += refused;
             }
@@ -441,11 +556,7 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             );
         }
         ("POST", CRASH_PATH) => {
-            let without_consent = shared
-                .policies
-                .get(&region)
-                .is_some_and(|p| p.crashes_without_consent);
-            if !consent.allows_crashes() && !without_consent {
+            if !consent.allows_crashes() {
                 if let Ok(mut s) = shared.store.lock() {
                     s.refused_crashes += 1;
                 }
@@ -457,14 +568,13 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                     let crash = shared.symbols.symbolicate(&upload);
                     let reply = serde_json::to_vec(&crash).unwrap_or_default();
                     if let Ok(mut s) = shared.store.lock() {
-                        s.regions
-                            .entry(region)
-                            .or_default()
-                            .crashes
-                            .push(StoredCrash {
-                                crash,
-                                received_unix_s: now,
-                            });
+                        let r = s.regions.entry(region).or_default();
+                        r.crashes.push(StoredCrash {
+                            crash,
+                            received_unix_s: now,
+                            defaulted,
+                        });
+                        r.defaulted += u64::from(defaulted);
                     }
                     respond(&mut stream, 200, &reply);
                 }
@@ -500,13 +610,4 @@ fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
-}
-
-/// The region a request belongs to: its region header, or the home region without one. `None`
-/// when the header names a region this ingest does not serve (or is not a region id).
-fn route(shared: &Shared, head: &str) -> Option<String> {
-    match header(head, REGION_HEADER) {
-        None => Some(shared.home.clone()),
-        Some(r) => shared.policies.get(r).map(|p| p.region.clone()),
-    }
 }

@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-- 4,008 lines, 48 tests. `event.rs` (`EventRegistry`, `ENGINE_EVENTS`, schema lint against personal
+- 4,529 lines, 57 tests and a doctest. `event.rs` (`EventRegistry`, `ENGINE_EVENTS`, schema lint against personal
   data), `sink.rs` (`BatchingSink` ring of 4,096, crash and economy events never dropped),
   `consent.rs`, `upload.rs` (`Uploader`, disk `Spool`, `HttpTransport` loopback only), `ingest.rs`
   (`IngestServer` on `TcpListener`), `crash.rs` (`find_reports` parsing diagnostics' text crash
@@ -18,10 +18,10 @@
   `LOCKED_CVARS`, rollout buckets), `policy.rs` (`RegionPolicies`, TELE-10). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
   the game client opens telemetry and forwards each settings commit as `settings.applied`.
 - HTTPS upload: `HttpsTransport` over `euc_tls` behind the `https` feature, checking certificates
-- Consent and region checks at ingest: declared in request headers, events beyond the consent
-  dropped, a region not served refused with 421, data kept per region and expired by each region's
-  policy (TELE-10, review).
   against the OS trust store or PEM roots (TELE-03, done).
+- Consent and region checks at ingest: declared in request headers, events beyond the consent
+  dropped, a region not served refused with 421, data kept per residency region and expired by
+  each region's signed policy (TELE-10, review).
 - **Missing:** zstd batches
   (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, network and session events,
   `telemetry.trace_export`, experiments, heatmaps, alerts, regression
@@ -217,24 +217,62 @@ tenth of that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TELE-03 | review |
+| P3b | M | TELE-03, TELE-09 | review |
 
-**Scope.** Ingest refuses events beyond the consent level a batch declares and routes by region; a
-per-region crash policy document, written by a person, says what is kept and for how long.
+**Goal.** Ingest stores nothing above the consent a request declares and keeps each residency
+region's data in that region, under a per-region policy document a person writes and signs.
 
-**Spec.** Module spec privacy sections.
+**Read first.** The module spec's "Ingest and privacy", "Region policy" and batch body bullet;
+`reviews/tele10-expansion.md` with `reviews/tele10-expansion-review.md` (R1 to R13), which amends
+it; `ingest.rs`, `upload.rs`, `sink.rs`.
 
-**Built.** Requests declare consent and region in two headers (`Euc-Telemetry-Consent`,
-`Euc-Telemetry-Region`); ingest drops events the declared consent does not cover (200, counted),
-answers 421 for a region it does not serve, keeps each region's data apart, refuses a crash
-upload without crash consent (403) unless the region's policy keeps crashes without it, and
-expires each region's data by its retention. `RegionPolicies` is the policy document's format and
-checks; the client keeps each spooled file's region and spools the ring under the old region when
-the region changes. Expansion and calls: `reviews/tele10-expansion.md`.
+**Scope.**
+1. Wire: `Euc-Telemetry-Consent` (the level in force) and `Euc-Telemetry-Region` (the account's
+   residency region, never a match's fleet region, absent before login) on batches and crash
+   uploads. A missing or unknown consent is `none`; a missing region is the home region; an
+   invalid region or a repeated header is 400; an unserved region is 421. A header that cannot be
+   written as it is fails the request.
+2. Ingest: path, region and headers, batch cap, then the body is read before any other refusal;
+   events above the declared consent dropped and counted (200); a crash without crash consent
+   403; data kept per region, defaulted requests counted; `expire` by each region's retention.
+3. `RegionPolicies`: game, and per region the two retentions, `approved_by`, `approved_on` and
+   `document`, all required; `IngestConfig` names the game, the regions served and the home
+   region. No policy values ship; `RegionPolicies::loopback_test()` is for the loopback ingest.
+4. Client: `set_account` refuses an invalid region and pauses uploads; spool files of both kinds
+   keep their region; on a region change the ring is held in memory under the old region and sent
+   first; `UploadReport::refused` from ingest's reply.
 
-**Still open (person).** Each game's policy document itself, and its sign-off. The client does not
-yet read the policy, so it still sends nothing at consent `none` even where a region keeps
-crashes; the account's consent bit on the service side is TELE-11 and TELE-13.
+Not here: crash reports without consent (TELE-14); the account's consent and region checked by
+the service (TELE-11, TELE-13); the residency region from online services.
+
+**Tests.** `tests/ingest_policy.rs`: `ingest_drops_events_beyond_the_declared_consent`,
+`ingest_routes_by_region_and_refuses_unserved_regions`,
+`a_large_upload_to_an_unserved_region_receives_the_421`,
+`unserved_region_does_not_trigger_the_json_fallback`, `bad_headers_are_refused`,
+`crash_needs_crash_consent`, `requests_declare_consent_and_region`,
+`invalid_region_pauses_uploads`, `a_spooled_batch_keeps_its_region`,
+`a_spooled_crash_keeps_its_region`, `legacy_spool_names_still_send`,
+`region_change_without_a_spool_loses_nothing`, `a_correct_client_is_never_refused`,
+`expire_keeps_each_region_to_its_retention`, `crash_free_counts_every_region`,
+`policy_document_refusals`; the end-to-end tests assert nothing is refused.
+
+**Done when.** `cargo test -p euc_telemetry`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing above the declared consent is stored; no event crosses regions; no shipped
+default holds policy values.
+
+**Built.** As scoped. Provisional on: TELE-09 (review). Ingest reads a body within its cap before
+answering 421 or 403, so a large upload to an unserved region gets the 421 rather than a reset;
+past the cap the region is still answered first. At crash consent, spooled event batches keep
+their crash events (rewritten in place) instead of being deleted, so a region change or an outage
+at that level loses no crash event. Expansion and reviews: `reviews/tele10-expansion.md`,
+`reviews/tele10-expansion-review.md`, `reviews/tele10-pr300-review.md`.
+
+Still open:
+- Person check: the Region policy section and the `RegionPolicies` fields are enough for the
+  policies the person will sign (module spec, Human review required: "region crash policy").
+- The account's residency region from online services (an interface request in the module spec),
+  for the coordinator to file.
 
 ### TELE-11 Ingest service
 
@@ -243,7 +281,9 @@ crashes; the account's consent bit on the service side is TELE-11 and TELE-13.
 | P6 | XL | TELE-10 | todo |
 
 **Scope.** `euc_telemetry_svc`: the ingest service with regional residency, monitoring 60 Hz at 150
-players and 128 Hz for small modes.
+players and 128 Hz for small modes. It applies the ceiling rule in Ingest and privacy; partitions
+the store by game and then region; runs `expire` on a schedule; gives clients an endpoint per
+residency region; moves the local ingest out of shipping builds.
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
 
@@ -274,6 +314,16 @@ id is the join key to online services" to match.
 
 **Spec.** `reviews/onln01-pr282-review.md` (ruling 2, follow-up F1) on the project mount; the
 online services spec's Resolution note on `AccountId`.
+
+### TELE-14 Crash reports without consent where a region allows it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TELE-10 | todo |
+
+**Scope.** A per-region switch in the region policy, `crashes_without_consent`, off unless an entry signed by a person turns it on, under which ingest accepts a crash upload declared `none`, and the client half that uses it. The client gets the policy signed (through remote config or the same signing key), tells "not asked" from "chose Nothing", never sends anything after the player chose Nothing (an objection), and shows the consent copy the person writes. Batches stay under declared consent; the switch covers crash uploads only. The person decides the legal basis, the regions and the copy; the engine names no legal basis in code.
+
+**Spec.** What to build 3; invariant 2; Region policy; reviews/tele10-expansion-review.md (R6).
 
 ## Module rules for implementers
 

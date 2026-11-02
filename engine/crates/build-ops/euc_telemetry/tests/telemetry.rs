@@ -74,9 +74,11 @@ fn consented_events_reach_ingest_in_batches() {
     let report = c.tick(2.0, ok);
     let upload = report.upload.unwrap();
     assert_eq!(upload.events_sent, 5, "start, 2 frames, 1 hitch, settings");
+    assert_eq!(upload.refused, 0, "a correct client is never refused");
     let store = server.store();
     assert_eq!(store.events().len(), 5);
-    assert_eq!(store.rejected, 0);
+    assert_eq!((store.rejected, store.refused_consent), (0, 0));
+    assert_eq!(store.region(LOCAL_REGION).defaulted, 1, "no region: home");
     let names: Vec<&str> = store
         .events()
         .iter()
@@ -147,7 +149,7 @@ fn an_outage_spools_batches_and_sends_them_first_later() {
     )
     .unwrap();
     let r = c.tick(60.0, ok).upload.unwrap();
-    assert_eq!((r.spool_sent, r.events_sent), (1, 1));
+    assert_eq!((r.spool_sent, r.events_sent, r.refused), (1, 1, 0));
     assert!(spool.pending().is_empty());
     let store = server.store();
     assert_eq!(store.events().len(), 2);

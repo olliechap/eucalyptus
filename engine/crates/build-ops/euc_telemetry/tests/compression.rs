@@ -102,6 +102,7 @@ fn compressed_batch_round_trip() {
     assert_eq!(r.bytes_sent, log.iter().map(|(_, n)| n).sum::<usize>());
     let store = server.store();
     assert_eq!((store.events().len(), store.rejected), (300, 0));
+    assert_eq!((r.refused, store.refused_consent), (0, 0));
 }
 
 #[test]
