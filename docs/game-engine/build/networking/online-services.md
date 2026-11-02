@@ -347,6 +347,44 @@ A person's review (module spec, "Human review required").
 **Spec.** Risks and open questions ("deletion and ban evasion" and its Resolution); Human review
 required; Everything needed to be fully operational (Sanctions, Keys).
 
+### ONLN-13 Telemetry residency region at login
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ONLN-02, TELE-10 | todo |
+
+**Goal.** Telemetry stores each account's data in that account's residency region, which online
+services owns. `LoginResponse` returns the account's data residency region beside the telemetry
+id, and the game client passes it to `euc_telemetry::TelemetryClient::set_account`.
+
+**Scope.** `LoginResponse` gains the account's residency region, `string residency_region = 4;`:
+the account's data residency region, which online services sets on the account record. It is a
+telemetry region id, 1 to 16 characters from `[a-z0-9-]` starting with a letter or digit
+(`euc_telemetry::valid_region`). It is never the fleet region of a match (`RegionId`, picked by
+ping and `online.region`), is not derived from one, and does not change from match to match. It is
+returned at login beside the telemetry id, and the client passes it unchanged to
+`TelemetryClient::set_account`; `OnlineClient` and `FakeOnline` expose it. An account without one
+returns an empty string, and telemetry then uploads to the endpoint's home region. Before login,
+and in builds without online services, there is none. The service refuses to store an invalid
+region. The client does not repair one: telemetry's own check pauses uploads on an invalid region
+(TELE-10). Account export includes the region, and deletion removes it. Telemetry stores no second
+profile. How an account's region is first chosen, and whether it can ever move (which needs its
+data migrated), is the game's region policy, a person's decision. The dev service sets it from
+configuration. Ruling: `reviews/tele10-expansion-review.md`, R1.
+
+**Tests.** The contract suite: login returns the region, and an empty string for an account
+without one; it does not change with the match's fleet region; export includes it and deletion
+removes it; a region that is not a telemetry region id is refused when it is stored.
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- proto
+--check`; `cargo run -p xtask -- ci`.
+
+**Review.** The value is the account's residency region, never a fleet region.
+
+**Spec.** Online services spec, accounts and `LoginResponse`; the telemetry module spec's
+Integration points and Interface requests ("online-services", the request R1 wrote); TELE-10's
+review `reviews/tele10-expansion-review.md` (R1).
+
 ## Module rules for implementers
 
 1. No secrets, tokens or keys in the repository.
