@@ -455,12 +455,20 @@ pub struct Spool {
 
 impl Spool {
     /// A spool in `dir` (created when missing) that keeps at most `max_batches` event batches;
-    /// the oldest go first. Crash uploads are kept until they expire.
+    /// the oldest go first. Crash uploads are kept until they expire. A `.tmp` file left by a
+    /// write that was interrupted is removed.
     pub fn open(dir: &Path, max_batches: usize) -> Result<Self, TelemetryError> {
         std::fs::create_dir_all(dir).map_err(|e| TelemetryError::Io {
             path: dir.display().to_string(),
             message: e.to_string(),
         })?;
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for p in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+                if p.extension().is_some_and(|x| x == "tmp") {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             max_batches: max_batches.max(1),
@@ -814,7 +822,10 @@ impl Uploader {
         if !self.send_held(consent, registry, &mut report) || !self.send_spool(consent, &mut report)
         {
             // Still offline: spool what is held and what the sink holds rather than send it.
-            self.spool_held(registry, &mut report);
+            // Without a spool, held events stay in memory for the next flush, as the ring does.
+            if self.spool.is_some() {
+                self.spool_held(registry, &mut report);
+            }
             self.spool_sink(sink, &mut report);
             return report;
         }

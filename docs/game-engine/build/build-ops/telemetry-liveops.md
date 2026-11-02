@@ -10,7 +10,7 @@
 
 ## Where the code stands
 
-- 4,529 lines, 57 tests and a doctest. `event.rs` (`EventRegistry`, `ENGINE_EVENTS`, schema lint against personal
+- 4,543 lines, 59 tests and a doctest. `event.rs` (`EventRegistry`, `ENGINE_EVENTS`, schema lint against personal
   data), `sink.rs` (`BatchingSink` ring of 4,096, crash and economy events never dropped),
   `consent.rs`, `upload.rs` (`Uploader`, disk `Spool`, `HttpTransport` loopback only), `ingest.rs`
   (`IngestServer` on `TcpListener`), `crash.rs` (`find_reports` parsing diagnostics' text crash
@@ -252,7 +252,9 @@ the service (TELE-11, TELE-13); the residency region from online services.
 `crash_needs_crash_consent`, `requests_declare_consent_and_region`,
 `invalid_region_pauses_uploads`, `a_spooled_batch_keeps_its_region`,
 `a_spooled_crash_keeps_its_region`, `legacy_spool_names_still_send`,
-`region_change_without_a_spool_loses_nothing`, `a_correct_client_is_never_refused`,
+`region_change_without_a_spool_loses_nothing`,
+`held_events_survive_a_failed_flush_without_a_spool`, `an_interrupted_spool_write_is_cleaned_up`,
+`a_correct_client_is_never_refused`,
 `expire_keeps_each_region_to_its_retention`, `crash_free_counts_every_region`,
 `policy_document_refusals`; the end-to-end tests assert nothing is refused.
 
@@ -324,6 +326,32 @@ online services spec's Resolution note on `AccountId`.
 **Scope.** A per-region switch in the region policy, `crashes_without_consent`, off unless an entry signed by a person turns it on, under which ingest accepts a crash upload declared `none`, and the client half that uses it. The client gets the policy signed (through remote config or the same signing key), tells "not asked" from "chose Nothing", never sends anything after the player chose Nothing (an objection), and shows the consent copy the person writes. Batches stay under declared consent; the switch covers crash uploads only. The person decides the legal basis, the regions and the copy; the engine names no legal basis in code.
 
 **Spec.** What to build 3; invariant 2; Region policy; reviews/tele10-expansion-review.md (R6).
+
+### TELE-15 Purge the spool on consent withdrawal
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | TELE-10 | todo |
+
+**Goal.** Lowering consent removes at once what the spool holds that the new level does not cover,
+so nothing spooled before a withdrawal is sent after the player consents again.
+
+**Scope.** Today `Spool::forget` runs only inside `Uploader::flush`, and `TelemetryClient::tick`
+skips the flush at consent `none`, so a file spooled before the withdrawal survives it and is sent
+after re-consent. `TelemetryClient::set_consent` (and the remote kill switch) also applies the
+uploader's spool rule at once: crash files need crash consent, event files are kept whole at
+`full`, filtered to their crash events at `crashes`, removed at `none`. The module spec's "lowering
+consent deletes what the new level does not cover" then holds for the spool too. Pre-existing,
+found in the TELE-10 review (`reviews/tele10-pr300-review.md`, note 3).
+
+**Tests.** `withdrawing_consent_purges_the_spool_at_once`: spool an events file and a crash file at
+`full`, lower consent to `none` with no flush, check the spool is empty, consent to `full` again
+and flush, and check ingest stored nothing from before the withdrawal; the same at `crashes` keeps
+only crash events.
+
+**Done when.** `cargo test -p euc_telemetry`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing older than a withdrawal is sent after re-consent.
 
 ## Module rules for implementers
 

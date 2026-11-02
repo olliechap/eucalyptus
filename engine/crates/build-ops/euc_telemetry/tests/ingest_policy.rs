@@ -681,6 +681,33 @@ fn region_change_without_a_spool_loses_nothing() {
 }
 
 #[test]
+fn held_events_survive_a_failed_flush_without_a_spool() {
+    let (server, _) = ingest();
+    let mut c = client(&server, Consent::Full, None);
+    c.set_account(None, "test-b").unwrap();
+    crash(&c, 0.0);
+    crash(&c, 1.0);
+    c.set_account(None, "test-a").unwrap();
+    server.fail_next(1);
+    let report = c.tick(100.0, ok).upload.unwrap();
+    assert_eq!((report.events_sent, report.spooled), (0, 0));
+    c.tick(200.0, ok);
+    assert_eq!(server.store().region("test-b").events.len(), 2);
+    assert!(server.store().region("test-a").events.is_empty());
+}
+
+#[test]
+fn an_interrupted_spool_write_is_cleaned_up() {
+    let dir = temp("tmp-files");
+    std::fs::write(dir.join("00000000000000000003-events.tmp"), b"{").unwrap();
+    std::fs::write(dir.join("00000000000000000004-events.json"), b"{}").unwrap();
+    let spool = Spool::open(&dir, 8).unwrap();
+    assert!(!dir.join("00000000000000000003-events.tmp").exists());
+    assert_eq!(spool.pending().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_correct_client_is_never_refused() {
     let (server, _) = ingest();
     let mut c = client(&server, Consent::Full, None);

@@ -234,7 +234,10 @@ impl TelemetryClient {
     ///
     /// When the region changes, the events still in the ring were emitted under the old one:
     /// they are held in memory and sent under it first at the next flush, never under the new
-    /// one ([`Uploader::set_region`]). Events from before any region go with the first.
+    /// one ([`Uploader::set_region`]). Events from before any region go with the first. Events
+    /// emitted while uploads are paused belong to an account with no valid region; they are held
+    /// under the region from before the pause when a valid one is set, since no label is right
+    /// for them.
     pub fn set_account(
         &mut self,
         account: Option<AccountId>,
