@@ -1,0 +1,601 @@
+//! The full-state oracle end to end over loopback: convergence, conditions, the per-client
+//! view, ids and determinism (REPL-03).
+
+mod common;
+
+use common::*;
+use euc_ecs::Entity;
+use euc_replication::{NetEntity, NetId, NetReplicate, Owner};
+use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
+
+/// Seeded churn on the server: spawns, writes, removals, owner moves and despawns, over every
+/// stream and condition.
+struct Churn {
+    rng: Rng,
+    live: Vec<Entity>,
+}
+
+impl Churn {
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng(seed),
+            live: Vec::new(),
+        }
+    }
+
+    fn tick(&mut self, s: &mut Session) {
+        let clients = s.clients.len();
+        if self.live.len() < 24 && self.rng.chance(40) {
+            let e = s.spawn();
+            let x = self.rng.unit() * 500.0;
+            s.server.world.insert(e, Position { x, y: -x }).unwrap();
+            if self.rng.chance(50) {
+                s.server
+                    .world
+                    .insert(e, Label(self.rng.next() as u32))
+                    .unwrap();
+            }
+            self.live.push(e);
+        }
+        let n = self.live.len();
+        for _ in 0..3 {
+            if n == 0 {
+                break;
+            }
+            let e = self.live[self.rng.below(n as u64) as usize];
+            let owner = self.rng.below(clients as u64 + 1) as usize;
+            let conn = if owner < clients {
+                s.server_conn(owner)
+            } else {
+                None
+            };
+            let w = &mut s.server.world;
+            match self.rng.below(12) {
+                0 => w
+                    .insert(
+                        e,
+                        Position {
+                            x: self.rng.unit() * 500.0,
+                            y: self.rng.unit(),
+                        },
+                    )
+                    .unwrap(),
+                1 => w
+                    .insert(
+                        e,
+                        Ammo {
+                            rounds: self.rng.below(1000) as u16,
+                        },
+                    )
+                    .unwrap(),
+                2 => w.remove::<Ammo>(e).unwrap(),
+                3 => w
+                    .insert(
+                        e,
+                        Pose {
+                            lean: self.rng.unit(),
+                        },
+                    )
+                    .unwrap(),
+                4 => w.remove::<Pose>(e).unwrap(),
+                5 => w.insert(e, Label(self.rng.next() as u32)).unwrap(),
+                6 => w.remove::<Label>(e).unwrap(),
+                7 => w
+                    .insert(
+                        e,
+                        Secret {
+                            code: self.rng.next() as u32,
+                        },
+                    )
+                    .unwrap(),
+                8 => w
+                    .insert(
+                        e,
+                        Emote {
+                            id: self.rng.below(16) as u8,
+                        },
+                    )
+                    .unwrap(),
+                9 => w.remove::<Emote>(e).unwrap(),
+                10 => match conn {
+                    Some(conn) => w.insert(e, Owner(conn)).unwrap(),
+                    None => w.remove::<Owner>(e).unwrap(),
+                },
+                _ => w.insert(e, Plan(self.rng.below(200) as u8)).unwrap(),
+            }
+        }
+        if n > 4 && self.rng.chance(8) {
+            let at = self.rng.below(n as u64) as usize;
+            let e = self.live.swap_remove(at);
+            s.server.world.despawn(e).unwrap();
+        }
+    }
+}
+
+fn lossy(seed: u64) -> NetConditioner {
+    NetConditioner::symmetric(
+        LinkModel {
+            latency_ms: 30.0,
+            jitter: JitterModel::Normal { sigma_ms: 8.0 },
+            loss: LossModel::Random { p: 0.1 },
+            duplicate_p: 0.02,
+            reorder_p: 0.05,
+            ..LinkModel::default()
+        },
+        seed,
+    )
+}
+
+fn clean(seed: u64) -> NetConditioner {
+    NetConditioner::symmetric(LinkModel::default(), seed)
+}
+
+#[test]
+fn four_clients_converge_on_loopback() {
+    let mut s = Session::new(4);
+    let mut churn = Churn::new(7);
+    let mut owner_moves = 0;
+    for _ in 0..300 {
+        let before: Vec<Option<Owner>> = churn
+            .live
+            .iter()
+            .map(|e| s.server.world.get::<Owner>(*e).copied())
+            .collect();
+        churn.tick(&mut s);
+        owner_moves += churn
+            .live
+            .iter()
+            .zip(&before)
+            .filter(|(e, b)| s.server.world.get::<Owner>(**e).copied() != **b)
+            .count();
+        s.step();
+        for c in &s.clients {
+            c.last.as_ref().unwrap();
+        }
+        if s.clients.iter().all(|c| c.core.server_tick().is_some()) {
+            s.check_all().unwrap();
+        }
+    }
+    assert!(s.clients.iter().all(|c| c.core.server_tick().is_some()));
+    assert!(owner_moves > 10, "{owner_moves}");
+    let views: Vec<_> = (0..4)
+        .map(|i| {
+            s.server
+                .core
+                .view(&s.server.world, s.server_conn(i).unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert!(views[0].len() > 5);
+    // Conditions make the views differ between clients.
+    assert!(views.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
+fn converges_under_loss() {
+    let mut s = Session::with(3, |i| Some(lossy(100 + i as u64)), |_| {});
+    let mut churn = Churn::new(11);
+    for _ in 0..400 {
+        churn.tick(&mut s);
+        s.step();
+        for c in &s.clients {
+            c.last.as_ref().unwrap();
+        }
+    }
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        assert!(c.endpoint.set_conditioner(&clean(200 + i as u64)));
+    }
+    s.run(60);
+    s.check_all().unwrap();
+    assert!(
+        s.server
+            .core
+            .view(&s.server.world, s.server_conn(0).unwrap())
+            .unwrap()
+            .len()
+            > 5
+    );
+}
+
+#[test]
+fn late_joiner_gets_everything() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    for i in 0..700 {
+        let e = s.spawn();
+        insert_bulk(&mut s.server.world, e, 2, i64::MIN + i as i64);
+        s.server.world.insert(e, Label(i as u32)).unwrap();
+    }
+    let joiner = s.add_client();
+    let mut blocked = 0;
+    for _ in 0..600 {
+        s.step();
+        blocked += s.last_send.blocked;
+        s.clients[joiner].last.as_ref().unwrap();
+        if s.check_all().is_ok() && s.clients[joiner].core.map().len() == 700 {
+            break;
+        }
+    }
+    assert!(blocked > 0, "the spawn burst should pass the unacked cap");
+    assert_eq!(s.clients[joiner].core.map().len(), 700);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn oversize_entity_goes_on_events() {
+    let mut s = Session::new(2);
+    s.connect_all();
+    s.record = true;
+    let e = s.spawn();
+    let small = s.spawn();
+    s.server
+        .world
+        .insert(small, Position { x: 1.0, y: 2.0 })
+        .unwrap();
+    s.step();
+    let events = s.channels.events.0;
+    // Snapshot-stream `EventState`s (kind 4) received by client 0 since the last call.
+    let snapshot_event_states = |s: &mut Session| {
+        let n = s.clients[0]
+            .received
+            .iter()
+            .flatten()
+            .filter(|(ch, p)| *ch == events && p[0] == 4)
+            .count();
+        s.clients[0].received.clear();
+        n
+    };
+    // Ten full `Bulk`s pass one chunk; two fit.
+    for (round, n, oversize) in [
+        (1i64, 10usize, true),
+        (2, 2, false),
+        (3, 10, true),
+        (4, 9, true),
+        (5, 1, false),
+    ] {
+        insert_bulk(&mut s.server.world, e, n, i64::MIN + round);
+        s.step();
+        s.check_all().unwrap();
+        let sent = snapshot_event_states(&mut s);
+        assert_eq!(sent > 0, oversize, "round {round}: {sent} `EventState`s");
+        s.server
+            .world
+            .insert(
+                small,
+                Position {
+                    x: round as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.run(2);
+        s.check_all().unwrap();
+        assert_eq!(s.last_send.too_big, 0);
+        snapshot_event_states(&mut s);
+    }
+}
+
+#[test]
+fn tail_entities_are_not_starved() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let entities: Vec<Entity> = (0..80).map(|_| s.spawn()).collect();
+    for (round, _) in (0..30).enumerate() {
+        for e in &entities {
+            insert_bulk(&mut s.server.world, *e, 1, i64::MIN + round as i64);
+        }
+        s.step();
+    }
+    // About ten chunks a tick, against transport's four packets per flush.
+    assert!(s.last_send.messages > 8, "{:?}", s.last_send);
+    for _ in 0..40 {
+        s.step();
+        if s.check_all().is_ok() {
+            return;
+        }
+    }
+    s.check_all().unwrap();
+}
+
+#[test]
+fn owner_change_moves_owner_only_state() {
+    let mut s = Session::new(2);
+    s.connect_all();
+    let e = s.spawn();
+    s.server.world.insert(e, Ammo { rounds: 30 }).unwrap();
+    s.server.world.insert(e, Secret { code: 77 }).unwrap();
+    s.server.world.insert(e, Pose { lean: 0.5 }).unwrap();
+    s.server.world.insert(e, Emote { id: 3 }).unwrap();
+    s.own(e, 0);
+    s.step();
+    s.check_all().unwrap();
+    let holds = |s: &Session, i: usize| {
+        let p = s.proxy(i, e).unwrap();
+        let w = &s.clients[i].world;
+        (
+            w.get::<Ammo>(p).is_some(),
+            w.get::<Secret>(p).is_some(),
+            w.get::<Pose>(p).is_some(),
+            w.get::<Emote>(p).is_some(),
+        )
+    };
+    assert_eq!(holds(&s, 0), (true, true, false, false));
+    assert_eq!(holds(&s, 1), (false, false, true, true));
+    s.own(e, 1);
+    s.step();
+    s.check_all().unwrap();
+    assert_eq!(holds(&s, 0), (false, false, true, true));
+    assert_eq!(holds(&s, 1), (true, true, false, false));
+    s.server.world.remove::<Owner>(e).unwrap();
+    s.step();
+    s.check_all().unwrap();
+    assert_eq!(holds(&s, 0), (false, false, true, true));
+    assert_eq!(holds(&s, 1), (false, false, true, true));
+}
+
+#[test]
+fn event_stream_removal_and_condition_change_arrive() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.server.world.insert(e, Label(5)).unwrap();
+    s.server.world.insert(e, Secret { code: 1 }).unwrap();
+    s.step();
+    s.check_all().unwrap();
+    let p = s.proxy(0, e).unwrap();
+    assert_eq!(s.clients[0].world.get::<Label>(p), Some(&Label(5)));
+    assert!(s.clients[0].world.get::<Secret>(p).is_none());
+    s.own(e, 0);
+    s.step();
+    assert_eq!(
+        s.clients[0].world.get::<Secret>(p),
+        Some(&Secret { code: 1 })
+    );
+    s.server.world.remove::<Label>(e).unwrap();
+    s.step();
+    s.check_all().unwrap();
+    assert!(s.clients[0].world.get::<Label>(p).is_none());
+    // An equal write is not a change; a new value is.
+    s.server.world.insert(e, Secret { code: 1 }).unwrap();
+    s.step();
+    assert_eq!(s.clients[0].last.as_ref().unwrap().updated, 0);
+    s.server.world.insert(e, Secret { code: 2 }).unwrap();
+    s.step();
+    assert_eq!(s.clients[0].last.as_ref().unwrap().updated, 1);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn index_reuse_orders_despawn_before_spawn() {
+    // A tiny unacked cap and a lossy link make `WouldBlock` common.
+    let mut s = Session::with(
+        2,
+        |i| Some(lossy(300 + i as u64)),
+        |d| d.config.reliable_unacked_cap = 2 * 1024,
+    );
+    s.connect_all();
+    let mut rng = Rng(5);
+    let mut live: Vec<Entity> = Vec::new();
+    let mut blocked = 0;
+    let mut reused = false;
+    for _ in 0..400 {
+        if live.len() > 10 || (!live.is_empty() && rng.chance(30)) {
+            let e = live.swap_remove(rng.below(live.len() as u64) as usize);
+            s.server.world.despawn(e).unwrap();
+        }
+        for _ in 0..rng.below(4) {
+            let e = s.spawn();
+            s.server.world.insert(e, Label(rng.next() as u32)).unwrap();
+            insert_bulk(&mut s.server.world, e, 1, i64::MIN);
+            live.push(e);
+        }
+        s.step();
+        blocked += s.last_send.blocked;
+        for e in &live {
+            if s.server
+                .core
+                .net_entity(*e)
+                .is_some_and(|n| n.generation() > 0)
+            {
+                reused = true;
+            }
+        }
+        for c in &s.clients {
+            // A `Spawn` over a held index would be refused as a protocol error.
+            c.last.as_ref().unwrap();
+            let mut indices: Vec<u32> = c.core.map().iter().map(|(n, _)| n.index()).collect();
+            let all = indices.len();
+            indices.dedup();
+            assert_eq!(indices.len(), all, "two live proxies share an index");
+        }
+    }
+    assert!(blocked > 0);
+    assert!(reused);
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        c.endpoint.set_conditioner(&clean(400 + i as u64));
+    }
+    s.run(120);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn net_id_is_restored() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.step();
+    let net = s.server.core.net_entity(e).unwrap();
+    assert_eq!(s.server.world.get::<NetId>(e), Some(&NetId(net)));
+    s.server.world.remove::<NetId>(e).unwrap();
+    s.step();
+    assert_eq!(s.server.world.get::<NetId>(e), Some(&NetId(net)));
+    s.server
+        .world
+        .insert(e, NetId(NetEntity::new(99, 9).unwrap()))
+        .unwrap();
+    s.step();
+    assert_eq!(s.server.world.get::<NetId>(e), Some(&NetId(net)));
+    let p = s.proxy(0, e).unwrap();
+    assert_eq!(s.clients[0].world.get::<NetId>(p), Some(&NetId(net)));
+    s.server.world.remove::<NetReplicate>(e).unwrap();
+    s.step();
+    assert!(s.server.world.get::<NetId>(e).is_none());
+    assert!(s.server.core.net_entity(e).is_none());
+    assert!(!s.clients[0].world.is_alive(p));
+    s.check_all().unwrap();
+}
+
+#[test]
+fn net_id_follows_an_unknown_class() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.step();
+    let p = s.proxy(0, e).unwrap();
+    assert!(s.server.world.get::<NetId>(e).is_some());
+    // A class from a registry with one more class: unknown to this one.
+    let mut more = builder();
+    more.register_class(euc_replication::NetClassDesc::new("vehicle", 300.0))
+        .unwrap();
+    let (_other, other) = world_with(&more);
+    let unknown = other.class("vehicle").unwrap();
+    assert!(s.server.registry.class_desc(unknown).is_none());
+    s.server
+        .world
+        .insert(
+            e,
+            NetReplicate {
+                class: unknown,
+                template: None,
+            },
+        )
+        .unwrap();
+    s.step();
+    assert!(s.server.core.net_entity(e).is_none());
+    assert!(s.server.world.get::<NetId>(e).is_none());
+    assert!(!s.clients[0].world.is_alive(p));
+    assert!(s.last_send.encode_errors > 0);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn class_change_respawns() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 3.0, y: 4.0 })
+        .unwrap();
+    s.step();
+    let first = s.server.core.net_entity(e).unwrap();
+    let old = s.proxy(0, e).unwrap();
+    let prop = s.class("prop");
+    s.server
+        .world
+        .insert(
+            e,
+            NetReplicate {
+                class: prop,
+                template: Session::template(42),
+            },
+        )
+        .unwrap();
+    s.step();
+    let second = s.server.core.net_entity(e).unwrap();
+    assert_ne!(first, second);
+    assert!(!s.clients[0].world.is_alive(old));
+    let new = s.proxy(0, e).unwrap();
+    assert_eq!(
+        s.clients[0].world.get::<NetReplicate>(new),
+        Some(&NetReplicate {
+            class: prop,
+            template: Session::template(42)
+        })
+    );
+    s.check_all().unwrap();
+}
+
+#[test]
+fn net_entity_ids() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let a: Vec<Entity> = (0..3).map(|_| s.spawn()).collect();
+    s.step();
+    let ids: Vec<NetEntity> = a
+        .iter()
+        .map(|e| s.server.core.net_entity(*e).unwrap())
+        .collect();
+    assert_eq!(
+        ids.iter()
+            .map(|n| (n.index(), n.generation()))
+            .collect::<Vec<_>>(),
+        [(0, 0), (1, 0), (2, 0)]
+    );
+    s.server.world.despawn(a[1]).unwrap();
+    s.step();
+    // The index is freed once the client's view accepted its `Despawn`, then reused lowest
+    // first with the next generation.
+    s.step();
+    let b = s.spawn();
+    s.step();
+    let n = s.server.core.net_entity(b).unwrap();
+    assert_eq!((n.index(), n.generation()), (1, 1));
+    s.check_all().unwrap();
+}
+
+#[test]
+fn send_runs_once_per_tick() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 1.0 })
+        .unwrap();
+    s.step();
+    let srv = &mut s.server;
+    let again = srv
+        .core
+        .send(&mut srv.world, &mut srv.endpoint, s.tick)
+        .unwrap();
+    assert_eq!(again.messages, 0);
+    assert_eq!(again.bytes, 0);
+    let next = srv
+        .core
+        .send(&mut srv.world, &mut srv.endpoint, s.tick + 1)
+        .unwrap();
+    assert!(next.messages > 0);
+}
+
+#[test]
+fn same_seed_same_bytes() {
+    let run = || {
+        let mut s = Session::new(2);
+        s.record = true;
+        let mut churn = Churn::new(99);
+        for _ in 0..150 {
+            churn.tick(&mut s);
+            s.step();
+        }
+        s.clients
+            .into_iter()
+            .map(|c| c.received)
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (run(), run());
+    assert!(a[0].iter().map(Vec::len).sum::<usize>() > 100);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn team_only_never_arrives() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.server.world.insert(e, Plan(4)).unwrap();
+    s.step();
+    let p = s.proxy(0, e).unwrap();
+    assert!(s.clients[0].world.get::<Plan>(p).is_none());
+    s.check_all().unwrap();
+}

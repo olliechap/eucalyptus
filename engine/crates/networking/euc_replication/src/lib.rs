@@ -2,8 +2,9 @@
 //! server (replication spec).
 //!
 //! REPL-01 lands the public skeleton: the declaration traits and their macros, network
-//! identity, authority and ownership, and a plugin that does nothing yet. REPL-02 adds the
-//! registry and its schema hashes.
+//! identity, authority and ownership. REPL-02 adds the registry and its schema hashes. REPL-03
+//! adds the full-state oracle: the server sends every replicated entity's whole,
+//! condition-filtered state every tick, and clients spawn, update and despawn proxies from it.
 //!
 //! - **Declaring replicated state.** [`Replicated`] carries a [`ReplicatedDesc`], written by
 //!   `#[derive(Replicated)]` from the type's one `#[replicated(..)]`:
@@ -81,23 +82,53 @@
 //!   registry.check_remote(registry.schema_hash(), registry.class_table_hash())?;
 //!   # Ok::<(), Box<dyn std::error::Error>>(())
 //!   ```
-//! - **Plugin.** [`ReplicationPlugin`] needs [`euc_transport::TransportPlugin`] first. It
-//!   registers nothing yet; [`ReplicationConfig`] reads the `repl.*` settings, and nothing reads
-//!   the config yet.
+//! - **Hosting.** The game's shared setup registers every replicated type through functions
+//!   the owning modules expose (for example `register_replication(&mut
+//!   ReplicationRegistryBuilder)`); no plugin registers replicated types in `build`. Each world
+//!   finishes its own registry from a clone of the builder, and the registry remembers that
+//!   world ([`ReplicationRegistry::world_id`]). Both ends add [`replication_channels`] to their
+//!   channel layout at the same point, then build a [`ReplicationHost`] from the world, the
+//!   endpoint, the `TransportEvents` that [`euc_transport::TransportPlugin`] polls into, and the
+//!   registry.
+//! - **Plugin.** [`ReplicationPlugin`] needs [`euc_transport::TransportPlugin`] first.
+//!   `DedicatedServer` and `ListenServer` run [`ReplicationServer`], `Client` runs
+//!   [`ReplicationClient`]; other roles are refused until their WPs. Tests and tools can drive
+//!   the two cores directly. [`ReplicationConfig`] reads the `repl.*` settings, and nothing
+//!   reads the config yet.
+//! - **The oracle (REPL-03).** Both ends send a `Hello` first, carrying [`WIRE_VERSION`] and the
+//!   registry's hashes, and refuse a mismatch. The server then keeps, for each client, the
+//!   entities it has spawned there and the event-stream values it has sent, and diffs that view
+//!   against the world every tick: `Despawn`s, `Spawn`s and `EventState`s go on the reliable
+//!   `events` channel, and each spawned entity's snapshot-stream state goes in snapshot chunks.
+//!   An entity too large for one chunk sends its snapshot state as `EventState`s. Conditions
+//!   (`All`, `OwnerOnly`, `SkipOwner`) are checked per client on every path; `TeamOnly` reaches
+//!   no client until REPL-06. [`ReplicatedState`] is the comparable form both ends produce
+//!   ([`ReplicationServer::view`], [`ReplicationClient::state`]); REPL-04 and the desync
+//!   detector compare against it.
+//! - **Proxies.** A client's proxies belong to replication. Client code must not despawn or
+//!   change them: one it despawns is unmapped and reported with [`NetDespawned`], and the next
+//!   chunk overwrites its replicated components. Until REPL-18 gives level-placed entities
+//!   stable ids, a game that loads a level on the client must not instantiate that level's
+//!   replicated entities there, or the client holds both its copy and the server's proxy.
 //!
-//! Not built yet: the server send path, client apply
-//! and spawn (REPL-03), baselines (REPL-04), sending and validating RPCs (REPL-05), interest
-//! management (REPL-06), sinks and ownership commands (REPL-08), replays (REPL-09), the shard
-//! map (REPL-15), shard handoff (REPL-16) and custom conditions (REPL-17).
+//! Not built yet: baselines and deltas (REPL-04), sending and validating RPCs (REPL-05),
+//! interest management and teams (REPL-06), sinks and ownership commands (REPL-08), replays
+//! (REPL-09), the shard map (REPL-15), shard handoff (REPL-16), custom conditions (REPL-17) and
+//! stable ids for level-placed entities (REPL-18).
 
 #![forbid(unsafe_code)]
 
+mod client;
 mod config;
 mod desc;
+mod host;
 mod ids;
 mod plugin;
 mod registry;
 mod rpc;
+mod server;
+mod state;
+mod wire;
 
 // `derive(Replicated)` writes `::euc_replication::` paths; this lets the crate's own tests use it.
 #[cfg(test)]
@@ -106,9 +137,11 @@ extern crate self as euc_replication;
 #[cfg(doctest)]
 pub mod compile_checks;
 
+pub use client::ReplicationClient;
 pub use config::ReplicationConfig;
 pub use desc::{ConditionId, ReplicatedDesc, ReplicationCondition, StreamKind};
 pub use euc_replication_macros::{rpc, Replicated};
+pub use host::{replication_channels, ReplicationChannels, ReplicationHost};
 pub use ids::{
     Authority, ByteCount, ClientReplicationStats, ComponentNetId, NetClass, NetClassDesc,
     NetEntity, NetId, NetReplicate, Owner, ShardId,
@@ -119,6 +152,9 @@ pub use registry::{
     SCHEMA_ENCODING,
 };
 pub use rpc::{Rpc, RpcDirection};
+pub use server::ReplicationServer;
+pub use state::{ApplyReport, NetDespawned, NetEntityMap, NetSpawned, ReplicatedState, SendReport};
+pub use wire::WIRE_VERSION;
 
 use euc_ecs::Component;
 use euc_reflect::Reflect;
@@ -152,4 +188,20 @@ pub enum ReplicationError {
     /// The world refused a decoded component, such as an insert on a dead entity.
     #[error("world: {0}")]
     World(#[from] euc_ecs::EcsError),
+    /// The endpoint's channel layout lacks replication's channels, or declares one differently
+    /// from [`replication_channels`].
+    #[error("replication channel layout: {detail}")]
+    Layout { detail: String },
+    /// A peer sent a message replication refuses.
+    #[error("replication protocol error: {detail}")]
+    Protocol { detail: &'static str },
+    /// The peer's `Hello` carries another [`WIRE_VERSION`].
+    #[error("replication wire version mismatch (local {local}, remote {remote})")]
+    ProtocolVersion { local: u16, remote: u16 },
+    /// The registry's component ids belong to another world.
+    #[error("the replication registry was finished in another world")]
+    WrongWorld,
+    /// A [`NetRole`] whose replication is not built yet.
+    #[error("replication does not run as {0:?} yet")]
+    UnsupportedRole(NetRole),
 }

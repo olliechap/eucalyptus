@@ -1,0 +1,808 @@
+//! The `Hello`, hand-made server messages against a real client, the host's checks and the
+//! plugin in kernel apps (REPL-03).
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use euc_ecs::{World, WorldDesc};
+use euc_kernel::{App, AppDesc};
+use euc_replication::{
+    replication_channels, ApplyReport, NetEntity, NetRole, ReplicationChannels, ReplicationError,
+    ReplicationHost, ReplicationPlugin, REPLICATION_PLUGIN, WIRE_VERSION,
+};
+use euc_transport::{
+    BitWriter, Channel, ChannelDesc, ChannelId, ChannelLayout, ConnectionId, Endpoint,
+    EndpointDesc, Key, LoopbackNet, NetClock, NetCodec, NetInstant, TransportEvents,
+    TransportPlugin, MAX_MESSAGE_BYTES, TRANSPORT_PLUGIN,
+};
+
+/// What a refused `Hello` must return.
+type Expect = fn(&ReplicationError) -> bool;
+
+/// What a host is built from.
+type Parts = (
+    Arc<Mutex<World>>,
+    Arc<Mutex<Endpoint>>,
+    Arc<Mutex<TransportEvents>>,
+);
+
+/// A real client against a server endpoint that sends hand-made messages.
+struct RawServer {
+    _net: LoopbackNet,
+    server: Endpoint,
+    events: TransportEvents,
+    client: Client,
+    channels: ReplicationChannels,
+    now: NetInstant,
+}
+
+impl RawServer {
+    fn new() -> Self {
+        let net = LoopbackNet::new();
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+        let server = Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap();
+        let mut endpoint =
+            Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(41_000))
+                .unwrap();
+        endpoint.connect(START, token_for(1)).unwrap();
+        let (world, registry) = world_with(&builder());
+        let channels = ReplicationChannels::from_layout(endpoint.layout()).unwrap();
+        let core = euc_replication::ReplicationClient::new(Arc::clone(&registry), channels);
+        let mut raw = Self {
+            _net: net,
+            server,
+            events: TransportEvents::default(),
+            client: Client {
+                id: 1,
+                world,
+                endpoint,
+                events: TransportEvents::default(),
+                core,
+                registry,
+                last: Ok(ApplyReport::default()),
+                received: Vec::new(),
+            },
+            channels,
+            now: START,
+        };
+        for _ in 0..50 {
+            raw.step(&[]);
+            if raw.conn().is_some() && raw.client_hello().is_some() {
+                return raw;
+            }
+        }
+        panic!("no connection");
+    }
+
+    fn conn(&self) -> Option<ConnectionId> {
+        self.server
+            .connections()
+            .find(|c| c.is_connected())
+            .map(|c| c.id())
+    }
+
+    /// The client's `Hello`, once the server has it.
+    fn client_hello(&self) -> Option<Vec<u8>> {
+        self.events
+            .messages
+            .iter()
+            .find(|m| m.channel == self.channels.events)
+            .map(|m| m.payload.clone())
+    }
+
+    /// One tick: the client flushes, the server polls and sends `msgs`, the client receives.
+    fn step(&mut self, msgs: &[(ChannelId, Vec<u8>)]) -> &Result<ApplyReport, ReplicationError> {
+        self.now = self.now.add_micros(TICK_US);
+        self.client.endpoint.flush(self.now).unwrap();
+        self.server.poll(self.now, &mut self.events).unwrap();
+        if let Some(id) = self.conn() {
+            let conn = self.server.connection_mut(id).unwrap();
+            for (ch, m) in msgs {
+                conn.send(*ch, m).unwrap();
+            }
+        }
+        self.server.flush(self.now).unwrap();
+        let c = &mut self.client;
+        c.endpoint.poll(self.now, &mut c.events).unwrap();
+        c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
+        &c.last
+    }
+
+    fn good_hello(&self) -> Vec<u8> {
+        let r = &self.client.registry;
+        hello(WIRE_VERSION, r.schema_hash(), r.class_table_hash(), 60, 10)
+    }
+
+    fn events(&self, m: Vec<u8>) -> (ChannelId, Vec<u8>) {
+        (self.channels.events, m)
+    }
+
+    fn snapshot(&self, m: Vec<u8>) -> (ChannelId, Vec<u8>) {
+        (self.channels.snapshot, m)
+    }
+
+    /// A ready client: the server's `Hello` has passed.
+    fn ready() -> Self {
+        let mut raw = Self::new();
+        let h = raw.events(raw.good_hello());
+        raw.step(&[h]).as_ref().unwrap();
+        assert!(raw.client.core.server_tick().is_some());
+        raw
+    }
+
+    fn cid<T: euc_replication::Replicated>(&self) -> u64 {
+        u64::from(self.client.registry.net_id::<T>().unwrap().index())
+    }
+
+    fn proxy(&self, net: NetEntity) -> Option<euc_ecs::Entity> {
+        self.client.core.map().entity(net)
+    }
+}
+
+fn net(index: u32, generation: u16) -> NetEntity {
+    NetEntity::new(index, generation).unwrap()
+}
+
+fn spawn(tick: u64, n: NetEntity, components: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(2, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_bits(u64::from(n.to_bits()), 32).unwrap();
+        w.write_bits(0, 16).unwrap();
+        w.write_bool(false).unwrap();
+        components(w);
+    })
+}
+
+fn despawn(tick: u64, n: NetEntity) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(3, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_bits(u64::from(n.to_bits()), 32).unwrap();
+    })
+}
+
+fn event_state<T: NetCodec>(tick: u64, n: NetEntity, cid: u64, value: Option<&T>) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(4, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_bits(u64::from(n.to_bits()), 32).unwrap();
+        w.write_varuint(cid).unwrap();
+        w.write_bool(value.is_some()).unwrap();
+        if let Some(v) = value {
+            encode(w, v);
+        }
+    })
+}
+
+/// A chunk of entities, each written by its closure (count and components).
+type Entry<'a> = (NetEntity, Box<dyn FnOnce(&mut BitWriter<'_>) + 'a>);
+
+fn chunk(tick: u64, entries: Vec<Entry<'_>>) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(1, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_varuint(entries.len() as u64).unwrap();
+        for (n, write) in entries {
+            w.write_bits(u64::from(n.to_bits()), 32).unwrap();
+            write(w);
+        }
+    })
+}
+
+fn position(cid: u64, x: f32) -> impl FnOnce(&mut BitWriter<'_>) {
+    move |w: &mut BitWriter<'_>| {
+        w.write_varuint(1).unwrap();
+        w.write_varuint(cid).unwrap();
+        encode(w, &Position { x, y: 0.0 });
+    }
+}
+
+fn none(w: &mut BitWriter<'_>) {
+    w.write_varuint(0).unwrap();
+}
+
+#[test]
+fn hello_rules_on_the_client() {
+    // Chunks before the `Hello` are dropped, not errors.
+    let mut raw = RawServer::new();
+    let early = raw.snapshot(chunk(3, vec![]));
+    raw.step(&[early]).as_ref().unwrap();
+    assert!(!raw.client.core.server_tick().is_some());
+    let h = raw.events(raw.good_hello());
+    raw.step(&[h]).as_ref().unwrap();
+    assert!(raw.client.core.server_tick().is_some());
+    assert_eq!(raw.client.core.server_tick(), Some(10));
+    assert_eq!(raw.client.core.server_tick_rate(), Some(60));
+
+    // A second `Hello`.
+    let again = raw.events(raw.good_hello());
+    assert!(matches!(
+        raw.step(&[again]),
+        Err(ReplicationError::Protocol { .. })
+    ));
+
+    let r = RawServer::new();
+    let (schema, classes) = (
+        r.client.registry.schema_hash(),
+        r.client.registry.class_table_hash(),
+    );
+    let cases: Vec<(Vec<u8>, Expect)> = vec![
+        // A non-`Hello` first message.
+        (despawn(1, net(0, 0)), |e| {
+            matches!(e, ReplicationError::Protocol { .. })
+        }),
+        // A short `Hello`.
+        (
+            hello(WIRE_VERSION, schema, classes, 60, 0)[..20].to_vec(),
+            |e| matches!(e, ReplicationError::Protocol { .. }),
+        ),
+        (hello(WIRE_VERSION, schema, classes, 5, 0), |e| {
+            matches!(e, ReplicationError::Protocol { .. })
+        }),
+        (hello(WIRE_VERSION, schema, classes, 241, 0), |e| {
+            matches!(e, ReplicationError::Protocol { .. })
+        }),
+        (hello(WIRE_VERSION + 1, schema, classes, 60, 0), |e| {
+            matches!(
+                e,
+                ReplicationError::ProtocolVersion {
+                    local: 1,
+                    remote: 2
+                }
+            )
+        }),
+        (hello(WIRE_VERSION, schema ^ 1, classes, 60, 0), |e| {
+            matches!(e, ReplicationError::SchemaMismatch { .. })
+        }),
+        (hello(WIRE_VERSION, schema, classes ^ 1, 60, 0), |e| {
+            matches!(e, ReplicationError::ClassTableMismatch { .. })
+        }),
+    ];
+    for (i, (bytes, expect)) in cases.into_iter().enumerate() {
+        let mut raw = RawServer::new();
+        let m = raw.events(bytes);
+        match raw.step(&[m]) {
+            Err(e) => assert!(expect(e), "case {i}: {e}"),
+            Ok(r) => panic!("case {i} accepted: {r:?}"),
+        }
+        // The client disconnected itself.
+        raw.step(&[]);
+        assert!(
+            raw.client.endpoint.connections().all(|c| !c.is_connected()),
+            "case {i}"
+        );
+    }
+}
+
+#[test]
+fn hello_rules_on_the_server() {
+    let good = |s: &Session| {
+        let r = &s.server.registry;
+        hello(WIRE_VERSION, r.schema_hash(), r.class_table_hash(), 0, 0)
+    };
+    let s = Session::new(0);
+    let (schema, classes) = (
+        s.server.registry.schema_hash(),
+        s.server.registry.class_table_hash(),
+    );
+    let refused: Vec<Vec<Vec<u8>>> = vec![
+        vec![despawn(1, net(0, 0))],
+        vec![good(&s)[..28].to_vec()],
+        vec![hello(WIRE_VERSION + 1, schema, classes, 0, 0)],
+        vec![hello(WIRE_VERSION, schema ^ 1, classes, 0, 0)],
+        vec![hello(WIRE_VERSION, schema, classes ^ 1, 0, 0)],
+        vec![good(&s), good(&s)],
+    ];
+    for (i, msgs) in refused.into_iter().enumerate() {
+        let mut s = Session::new(0);
+        let mut raw = RawClient::new(&mut s);
+        raw.until_connected(&mut s);
+        for m in msgs {
+            raw.send(s.channels.events, &m);
+        }
+        raw.run(&mut s, 5);
+        assert!(!raw.connected(), "case {i}: the server kept the connection");
+        assert_eq!(s.server.core.clients().count(), 0);
+    }
+
+    // Anything before the `Hello` on another channel is dropped; after it, every message is
+    // dropped undecoded and the connection stays.
+    let mut s = Session::new(0);
+    let mut raw = RawClient::new(&mut s);
+    raw.until_connected(&mut s);
+    let mut x = 77u64;
+    let mut noise = move || {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (0..(x % 40) as usize + 1)
+            .map(|i| (x >> (i % 56)) as u8)
+            .collect::<Vec<u8>>()
+    };
+    for _ in 0..20 {
+        raw.send(s.channels.snapshot, &noise());
+        raw.send(s.channels.rpc_unreliable, &noise());
+    }
+    raw.run(&mut s, 2);
+    assert!(s.server.core.dropped_client_messages() >= 20);
+    let h = good(&s);
+    raw.send(s.channels.events, &h);
+    raw.run(&mut s, 2);
+    assert_eq!(s.server.core.clients().count(), 1);
+    let before = s.server.core.dropped_client_messages();
+    for _ in 0..50 {
+        let mut m = noise();
+        m[0] |= 1; // never kind 0, a second `Hello`
+        raw.send(s.channels.events, &m);
+        raw.send(s.channels.blob, &noise());
+    }
+    raw.run(&mut s, 3);
+    assert!(raw.connected());
+    assert_eq!(s.server.core.dropped_client_messages(), before + 100);
+}
+
+/// A client endpoint with no replication core, next to a `Session`'s server.
+struct RawClient {
+    endpoint: Endpoint,
+    events: TransportEvents,
+}
+
+impl RawClient {
+    fn new(s: &mut Session) -> Self {
+        let mut endpoint = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &s.net,
+            addr(42_000),
+        )
+        .unwrap();
+        endpoint.connect(s.now, token_for(50)).unwrap();
+        Self {
+            endpoint,
+            events: TransportEvents::default(),
+        }
+    }
+
+    fn run(&mut self, s: &mut Session, ticks: u32) {
+        for _ in 0..ticks {
+            self.endpoint.flush(s.now).unwrap();
+            s.step();
+            self.endpoint.poll(s.now, &mut self.events).unwrap();
+        }
+    }
+
+    fn connected(&self) -> bool {
+        self.endpoint.connections().any(|c| c.is_connected())
+    }
+
+    fn until_connected(&mut self, s: &mut Session) {
+        for _ in 0..50 {
+            if self.connected() {
+                return;
+            }
+            self.run(s, 1);
+        }
+        panic!("no connection");
+    }
+
+    fn send(&mut self, channel: ChannelId, bytes: &[u8]) {
+        let conn = self.endpoint.connections_mut().next().unwrap();
+        conn.send(channel, bytes).unwrap();
+    }
+}
+
+#[test]
+fn mismatched_schema_is_refused() {
+    let mut s = Session::new(0);
+    let mut fewer = euc_replication::ReplicationRegistry::builder();
+    fewer.register::<Position>().unwrap();
+    fewer
+        .register_class(euc_replication::NetClassDesc::new("pawn", 150.0))
+        .unwrap();
+    fewer
+        .register_class(euc_replication::NetClassDesc::new("prop", 50.0))
+        .unwrap();
+    s.add_client_with(None, &fewer);
+    let mut seen = None;
+    for _ in 0..30 {
+        s.step();
+        if let Err(e) = &s.clients[0].last {
+            seen = Some(e.to_string());
+            break;
+        }
+    }
+    assert!(seen.unwrap().contains("schema mismatch"));
+    s.run(3);
+    assert_eq!(s.server.core.clients().count(), 0);
+    assert!(s.server_conn(0).is_none());
+}
+
+#[test]
+fn mismatched_class_table_is_refused() {
+    let mut s = Session::new(0);
+    let mut more = builder();
+    more.register_class(euc_replication::NetClassDesc::new("vehicle", 300.0))
+        .unwrap();
+    s.add_client_with(None, &more);
+    let mut seen = None;
+    for _ in 0..30 {
+        s.step();
+        if let Err(e) = &s.clients[0].last {
+            seen = Some(e.to_string());
+            break;
+        }
+    }
+    assert!(seen.unwrap().contains("class table mismatch"));
+    s.run(3);
+    assert!(s.server_conn(0).is_none());
+}
+
+#[test]
+fn mismatched_wire_version_is_refused() {
+    // Both directions: the client refuses a server's, and the server a client's.
+    let mut raw = RawServer::new();
+    let r = &raw.client.registry;
+    let m = raw.events(hello(2, r.schema_hash(), r.class_table_hash(), 60, 0));
+    assert!(matches!(
+        raw.step(&[m]),
+        Err(ReplicationError::ProtocolVersion {
+            local: 1,
+            remote: 2
+        })
+    ));
+    let mut s = Session::new(0);
+    let mut c = RawClient::new(&mut s);
+    c.until_connected(&mut s);
+    let r = &s.server.registry;
+    // A version 2 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v2 = hello(2, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v2.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v2);
+    c.run(&mut s, 4);
+    assert!(!c.connected());
+}
+
+#[test]
+fn stale_state_is_not_applied() {
+    let mut raw = RawServer::ready();
+    let pos = raw.cid::<Position>();
+    let a = net(3, 0);
+    let s = raw.events(spawn(10, a, position(pos, 1.0)));
+    raw.step(&[s]).as_ref().unwrap();
+    let p = raw.proxy(a).unwrap();
+    // The value held, rounded to the codec's 0.01.
+    let x =
+        |raw: &RawServer| (raw.client.world.get::<Position>(p).unwrap().x * 100.0).round() / 100.0;
+    // A chunk older than the `Spawn`.
+    let late = raw.snapshot(chunk(5, vec![(a, Box::new(position(pos, 2.0)))]));
+    assert_eq!(raw.step(&[late]).as_ref().unwrap().dropped_stale, 1);
+    assert_eq!(x(&raw), 1.0);
+    // A snapshot `EventState` moves the state tick; a chunk it overtook is stale.
+    let es = raw.events(event_state(12, a, pos, Some(&Position { x: 3.0, y: 0.0 })));
+    let overtaken = raw.snapshot(chunk(11, vec![(a, Box::new(position(pos, 4.0)))]));
+    assert_eq!(
+        raw.step(&[es, overtaken]).as_ref().unwrap().dropped_stale,
+        1
+    );
+    assert_eq!(x(&raw), 3.0);
+    // The same tick applies.
+    let same = raw.snapshot(chunk(12, vec![(a, Box::new(position(pos, 5.0)))]));
+    assert_eq!(raw.step(&[same]).as_ref().unwrap().updated, 1);
+    assert_eq!(x(&raw), 5.0);
+    // An index reused after its generation wrapped: a late chunk for the old incarnation is
+    // stale for the new one.
+    let old = net(4, 1023);
+    let new = net(4, 0);
+    let msgs = [
+        raw.events(spawn(20, old, none)),
+        raw.events(despawn(21, old)),
+        raw.events(spawn(30, new, position(pos, 6.0))),
+    ];
+    raw.step(&msgs).as_ref().unwrap();
+    let late = raw.snapshot(chunk(6, vec![(new, Box::new(position(pos, 7.0)))]));
+    assert_eq!(raw.step(&[late]).as_ref().unwrap().dropped_stale, 1);
+    let q = raw.proxy(new).unwrap();
+    assert!((raw.client.world.get::<Position>(q).unwrap().x - 6.0).abs() < 0.01);
+}
+
+#[test]
+fn absence_is_judged_per_listed_entity() {
+    let mut raw = RawServer::ready();
+    let (pos, pose, label) = (raw.cid::<Position>(), raw.cid::<Pose>(), raw.cid::<Label>());
+    let (a, b) = (net(0, 0), net(1, 0));
+    let both = |w: &mut BitWriter<'_>| {
+        // Ids are in name order: `Pose` before `Position`.
+        assert!(pose < pos);
+        w.write_varuint(2).unwrap();
+        w.write_varuint(pose).unwrap();
+        encode(w, &Pose { lean: 0.5 });
+        w.write_varuint(pos).unwrap();
+        encode(w, &Position { x: 1.0, y: 1.0 });
+    };
+    let msgs = [
+        raw.events(spawn(1, a, both)),
+        raw.events(spawn(1, b, both)),
+        raw.events(event_state(1, a, label, Some(&Label(9)))),
+    ];
+    raw.step(&msgs).as_ref().unwrap();
+    let (pa, pb) = (raw.proxy(a).unwrap(), raw.proxy(b).unwrap());
+    // A malformed chunk (a set padding bit) is dropped whole and removes nothing.
+    let mut bad = chunk(2, vec![(b, Box::new(none))]);
+    *bad.last_mut().unwrap() |= 1;
+    let bad = raw.snapshot(bad);
+    assert_eq!(raw.step(&[bad]).as_ref().unwrap().malformed, 1);
+    assert!(raw.client.world.get::<Position>(pb).is_some());
+    // A chunk listing `a` with no components removes its snapshot components, not its event
+    // ones; `b`, unlisted, keeps everything.
+    let listed = raw.snapshot(chunk(3, vec![(a, Box::new(none))]));
+    assert_eq!(raw.step(&[listed]).as_ref().unwrap().removed, 2);
+    let w = &raw.client.world;
+    assert!(w.get::<Position>(pa).is_none() && w.get::<Pose>(pa).is_none());
+    assert_eq!(w.get::<Label>(pa), Some(&Label(9)));
+    assert!(w.get::<Position>(pb).is_some() && w.get::<Pose>(pb).is_some());
+    // A chunk for an unknown entity is counted and skipped.
+    let unknown = raw.snapshot(chunk(4, vec![(net(7, 0), Box::new(position(pos, 1.0)))]));
+    assert_eq!(raw.step(&[unknown]).as_ref().unwrap().dropped_unknown, 1);
+}
+
+#[test]
+fn proxies_despawned_by_client_code_are_unmapped() {
+    let mut raw = RawServer::ready();
+    let a = net(0, 0);
+    let m = raw.events(spawn(1, a, none));
+    raw.step(&[m]).as_ref().unwrap();
+    let p = raw.proxy(a).unwrap();
+    raw.client.world.despawn(p).unwrap();
+    assert_eq!(raw.step(&[]).as_ref().unwrap().despawned, 1);
+    assert!(raw.proxy(a).is_none());
+    // The server's later messages for it are ignored, not protocol errors.
+    let label = raw.cid::<Label>();
+    let msgs = [
+        raw.events(event_state(2, a, label, Some(&Label(1)))),
+        raw.events(despawn(3, a)),
+    ];
+    raw.step(&msgs).as_ref().unwrap();
+    let again = raw.events(spawn(4, net(0, 1), none));
+    raw.step(&[again]).as_ref().unwrap();
+    assert!(raw.proxy(net(0, 1)).is_some());
+}
+
+#[test]
+fn a_malformed_events_message_disconnects() {
+    let mut raw = RawServer::ready();
+    let m = raw.events(vec![2, 0, 0]);
+    assert!(matches!(
+        raw.step(&[m]),
+        Err(ReplicationError::Protocol { .. })
+    ));
+    raw.step(&[]);
+    assert!(raw.client.endpoint.connections().all(|c| !c.is_connected()));
+}
+
+fn host_parts(role_server: bool, net: &LoopbackNet, port: u16) -> Parts {
+    let desc = if role_server {
+        let mut d = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        d.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+        d.server_info = 60;
+        d
+    } else {
+        EndpointDesc::client(PROTOCOL, layout())
+    };
+    let endpoint = Endpoint::loopback(desc, net, addr(port)).unwrap();
+    (
+        Arc::new(Mutex::new(World::new(WorldDesc::default()))),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::new(Mutex::new(TransportEvents::default())),
+    )
+}
+
+#[test]
+fn layout_is_checked() {
+    let build = |b: euc_transport::ChannelLayoutBuilder| b.build().unwrap();
+    assert!(ReplicationChannels::from_layout(&layout()).is_ok());
+    let missing = build(ChannelLayout::builder().channel("snapshot", Channel::Sequenced, 2));
+    assert!(matches!(
+        ReplicationChannels::from_layout(&missing),
+        Err(ReplicationError::Layout { .. })
+    ));
+    let desc = |name: &str, kind, max| ChannelDesc {
+        name: name.into(),
+        kind,
+        priority: 9,
+        weight: 4,
+        max_message_bytes: max,
+    };
+    let full = |events: ChannelDesc| {
+        build(
+            ChannelLayout::builder()
+                .desc(desc("snapshot", Channel::Sequenced, MAX_MESSAGE_BYTES))
+                .desc(events)
+                .desc(desc(
+                    "rpc_unreliable",
+                    Channel::Unreliable,
+                    MAX_MESSAGE_BYTES,
+                ))
+                .desc(desc(
+                    "blob",
+                    Channel::Reliable { ordered: false },
+                    MAX_MESSAGE_BYTES,
+                )),
+        )
+    };
+    // Priority and weight are the game's.
+    let ok = full(desc(
+        "events",
+        Channel::Reliable { ordered: true },
+        MAX_MESSAGE_BYTES,
+    ));
+    let channels = ReplicationChannels::from_layout(&ok).unwrap();
+    assert_eq!(channels.events, ChannelId(1));
+    let wrong_kind = full(desc(
+        "events",
+        Channel::Reliable { ordered: false },
+        MAX_MESSAGE_BYTES,
+    ));
+    assert!(ReplicationChannels::from_layout(&wrong_kind).is_err());
+    let shrunk = full(desc("events", Channel::Reliable { ordered: true }, 1024));
+    assert!(ReplicationChannels::from_layout(&shrunk).is_err());
+    // A game channel with a replication name is refused by transport.
+    assert!(replication_channels(ChannelLayout::builder().channel(
+        "events",
+        Channel::Unreliable,
+        1
+    ))
+    .build()
+    .is_err());
+    // The host checks the endpoint's layout.
+    let net = LoopbackNet::new();
+    let endpoint =
+        Endpoint::loopback(EndpointDesc::client(PROTOCOL, missing), &net, addr(43_000)).unwrap();
+    let mut world = World::new(WorldDesc::default());
+    let registry = Arc::new(builder().finish(&mut world).unwrap());
+    let host = ReplicationHost::new(
+        Arc::new(Mutex::new(world)),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::new(Mutex::new(TransportEvents::default())),
+        registry,
+    );
+    assert!(matches!(host, Err(ReplicationError::Layout { .. })));
+}
+
+#[test]
+fn registry_from_another_world_is_refused() {
+    let net = LoopbackNet::new();
+    let (world, endpoint, events) = host_parts(true, &net, SERVER_PORT);
+    let (_other, registry) = world_with(&builder());
+    let refused = ReplicationHost::new(world, Arc::clone(&endpoint), events, Arc::clone(&registry));
+    assert!(matches!(refused, Err(ReplicationError::WrongWorld)));
+    // The cores check on every call.
+    let channels = ReplicationChannels::from_layout(&layout()).unwrap();
+    let mut server = euc_replication::ReplicationServer::new(Arc::clone(&registry), channels);
+    let mut client = euc_replication::ReplicationClient::new(registry, channels);
+    let mut wrong = World::new(WorldDesc::default());
+    let mut ep = endpoint.lock().unwrap();
+    let ev = TransportEvents::default();
+    assert!(matches!(
+        server.send(&mut wrong, &mut ep, 1),
+        Err(ReplicationError::WrongWorld)
+    ));
+    assert!(matches!(
+        server.receive(&mut wrong, &mut ep, &ev, 1),
+        Err(ReplicationError::WrongWorld)
+    ));
+    assert!(matches!(
+        client.receive(&mut wrong, &mut ep, &ev),
+        Err(ReplicationError::WrongWorld)
+    ));
+}
+
+fn host(role_server: bool, net: &LoopbackNet, port: u16) -> ReplicationHost {
+    let (world, endpoint, events) = host_parts(role_server, net, port);
+    let registry = Arc::new(builder().finish(&mut world.lock().unwrap()).unwrap());
+    ReplicationHost::new(world, endpoint, events, registry).unwrap()
+}
+
+#[test]
+fn unsupported_roles_are_refused() {
+    let net = LoopbackNet::new();
+    for role in [NetRole::Gateway, NetRole::Shard, NetRole::ReplayPlayback] {
+        let refused = ReplicationPlugin::new(role, host(true, &net, SERVER_PORT));
+        assert!(
+            matches!(refused, Err(ReplicationError::UnsupportedRole(r)) if r == role),
+            "{role:?}"
+        );
+    }
+    let server =
+        ReplicationPlugin::new(NetRole::ListenServer, host(true, &net, SERVER_PORT)).unwrap();
+    assert!(server.server().is_some() && server.client().is_none());
+    let client = ReplicationPlugin::new(NetRole::Client, host(false, &net, 41_000)).unwrap();
+    assert!(client.client().is_some() && client.server().is_none());
+}
+
+#[test]
+fn plugins_run_in_apps() {
+    let net = LoopbackNet::new();
+    let start = NetClock::Simulated { start: START };
+    let (server_world, server_endpoint, server_events) = host_parts(true, &net, SERVER_PORT);
+    let server_registry = Arc::new(builder().finish(&mut server_world.lock().unwrap()).unwrap());
+    let class = server_registry.class("pawn").unwrap();
+    let server_host = ReplicationHost::new(
+        Arc::clone(&server_world),
+        Arc::clone(&server_endpoint),
+        Arc::clone(&server_events),
+        server_registry,
+    )
+    .unwrap();
+    let (client_world, client_endpoint, client_events) = host_parts(false, &net, 41_000);
+    client_endpoint
+        .lock()
+        .unwrap()
+        .connect(START, token_for(1))
+        .unwrap();
+    let client_registry = Arc::new(builder().finish(&mut client_world.lock().unwrap()).unwrap());
+    let client_host = ReplicationHost::new(
+        Arc::clone(&client_world),
+        Arc::clone(&client_endpoint),
+        Arc::clone(&client_events),
+        client_registry,
+    )
+    .unwrap();
+
+    let mut server_app = App::new(AppDesc::default()).unwrap();
+    server_app
+        .add_plugin(&TransportPlugin::new(server_endpoint, server_events, start))
+        .unwrap();
+    let server_plugin = ReplicationPlugin::new(NetRole::DedicatedServer, server_host).unwrap();
+    server_app.add_plugin(&server_plugin).unwrap();
+    assert_eq!(
+        server_app.plugins(),
+        &[TRANSPORT_PLUGIN, REPLICATION_PLUGIN]
+    );
+
+    let mut client_app = App::new(AppDesc::default()).unwrap();
+    client_app
+        .add_plugin(&TransportPlugin::new(client_endpoint, client_events, start))
+        .unwrap();
+    let client_plugin = ReplicationPlugin::new(NetRole::Client, client_host).unwrap();
+    client_app.add_plugin(&client_plugin).unwrap();
+
+    let entity = {
+        let mut w = server_world.lock().unwrap();
+        let e = w.spawn();
+        w.insert(
+            e,
+            euc_replication::NetReplicate {
+                class,
+                template: None,
+            },
+        )
+        .unwrap();
+        w.insert(e, Position { x: 4.0, y: -4.0 }).unwrap();
+        e
+    };
+    for _ in 0..120 {
+        client_app.step_frames(1, 1.0 / 60.0);
+        server_app.step_frames(1, 1.0 / 60.0);
+    }
+    let server = server_plugin.server().unwrap();
+    let net_id = server.lock().unwrap().net_entity(entity).unwrap();
+    let client = client_plugin.client().unwrap();
+    let client = client.lock().unwrap();
+    assert!(client.server_tick().is_some());
+    // The server's kernel tick rate.
+    assert!(client
+        .server_tick_rate()
+        .is_some_and(|r| (10..=240).contains(&r)));
+    let proxy = client.map().entity(net_id).unwrap();
+    let held = client_world
+        .lock()
+        .unwrap()
+        .get::<Position>(proxy)
+        .cloned()
+        .unwrap();
+    assert!(
+        (held.x - 4.0).abs() < 0.01 && (held.y + 4.0).abs() < 0.01,
+        "{held:?}"
+    );
+}

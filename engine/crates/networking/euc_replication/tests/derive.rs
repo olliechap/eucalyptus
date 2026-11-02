@@ -2,17 +2,18 @@
 
 use std::sync::{Arc, Mutex};
 
-use euc_ecs::Component;
+use euc_ecs::{Component, World, WorldDesc};
 use euc_kernel::{App, AppDesc, KernelError};
 use euc_reflect::Reflect;
 use euc_replication::{
-    rpc, NetEntity, NetRole, Replicated, ReplicatedDesc, ReplicationCondition, ReplicationPlugin,
-    Rpc, RpcDirection, StreamKind, REPLICATION_PLUGIN,
+    replication_channels, rpc, NetEntity, NetRole, Replicated, ReplicatedDesc,
+    ReplicationCondition, ReplicationError, ReplicationHost, ReplicationPlugin,
+    ReplicationRegistry, Rpc, RpcDirection, StreamKind, REPLICATION_PLUGIN,
 };
 use euc_replication_attrs::parse_replicated;
 use euc_transport::{
-    Channel, ChannelLayout, EndpointDesc, Key, LoopbackNet, NetClock, NetCodec, NetInstant,
-    TransportEvents, TransportPlugin, TRANSPORT_PLUGIN,
+    ChannelLayout, EndpointDesc, Key, LoopbackNet, NetClock, NetCodec, NetInstant, TransportEvents,
+    TransportPlugin, TRANSPORT_PLUGIN,
 };
 
 // The spec's examples, with `Component` written by hand: ECS has no derive yet.
@@ -264,26 +265,41 @@ fn net_entity_bits_round_trip() {
     }
 }
 
-fn transport_plugin() -> TransportPlugin {
+/// A transport plugin and a replication host over one endpoint with replication's channels.
+fn parts() -> (TransportPlugin, ReplicationHost) {
     let net = LoopbackNet::new();
-    let layout = ChannelLayout::builder()
-        .channel("snapshot", Channel::Sequenced, 8)
+    let layout = replication_channels(ChannelLayout::builder())
         .build()
         .unwrap();
     let desc = EndpointDesc::server(7, layout, Key::derive("replication tests", b"server"));
-    let endpoint = euc_transport::Endpoint::loopback(
-        desc,
-        &net,
-        std::net::SocketAddr::from(([127, 0, 0, 1], 40_000)),
+    let endpoint = Arc::new(Mutex::new(
+        euc_transport::Endpoint::loopback(
+            desc,
+            &net,
+            std::net::SocketAddr::from(([127, 0, 0, 1], 40_000)),
+        )
+        .unwrap(),
+    ));
+    let events = Arc::new(Mutex::new(TransportEvents::default()));
+    let mut world = World::new(WorldDesc::default());
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<Health>().unwrap();
+    let registry = Arc::new(builder.finish(&mut world).unwrap());
+    let host = ReplicationHost::new(
+        Arc::new(Mutex::new(world)),
+        Arc::clone(&endpoint),
+        Arc::clone(&events),
+        registry,
     )
     .unwrap();
-    TransportPlugin::new(
-        Arc::new(Mutex::new(endpoint)),
-        Arc::new(Mutex::new(TransportEvents::default())),
+    let transport = TransportPlugin::new(
+        endpoint,
+        events,
         NetClock::Simulated {
             start: NetInstant::from_secs(1_000),
         },
-    )
+    );
+    (transport, host)
 }
 
 #[test]
@@ -292,21 +308,26 @@ fn plugin_builds_headless() {
         NetRole::DedicatedServer,
         NetRole::ListenServer,
         NetRole::Client,
-        NetRole::Gateway,
-        NetRole::Shard,
-        NetRole::ReplayPlayback,
     ] {
         let mut app = App::new(AppDesc::default()).unwrap();
-        app.add_plugin(&transport_plugin()).unwrap();
-        let plugin = ReplicationPlugin::new(role);
+        let (transport, host) = parts();
+        app.add_plugin(&transport).unwrap();
+        let plugin = ReplicationPlugin::new(role, host).unwrap();
         assert_eq!(plugin.config, euc_replication::ReplicationConfig::default());
         app.add_plugin(&plugin).unwrap();
         app.step_frames(1, 1.0 / 60.0);
         assert_eq!(app.plugins(), &[TRANSPORT_PLUGIN, REPLICATION_PLUGIN]);
     }
+    for role in [NetRole::Gateway, NetRole::Shard, NetRole::ReplayPlayback] {
+        assert!(matches!(
+            ReplicationPlugin::new(role, parts().1),
+            Err(ReplicationError::UnsupportedRole(r)) if r == role
+        ));
+    }
 
     let mut app = App::new(AppDesc::default()).unwrap();
-    let refused = app.add_plugin(&ReplicationPlugin::new(NetRole::Client));
+    let plugin = ReplicationPlugin::new(NetRole::Client, parts().1).unwrap();
+    let refused = app.add_plugin(&plugin);
     assert!(
         matches!(
             refused,

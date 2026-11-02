@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The API skeleton and macros (REPL-01, review), and the registry and schema hashes (REPL-02, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationPlugin { role, config }` needs `TransportPlugin` and registers nothing yet; `ReplicationConfig` reads the 14 `repl.*` settings, none live. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples. The registry (REPL-02): `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes, and `finish(&mut World)` consumes it and returns an immutable `ReplicationRegistry`. `derive(Replicated)` also writes `Replicated::NAME` as `concat!(module_path!(), "::", "<Type>")`. `register` checks, in order, the `replicated` marker, that `NAME` ends in `TypeInfo::name`, a built-in condition, the runtime parse of the stored keys, `DESC` against that parse (an exhaustive destructure, `priority` by bits), the derived `NetCodec` plan against reflection (a hand-written codec is refused), and that no other type has `NAME`; registering a type twice does nothing. `register_class` refuses a bad or duplicate name and any radius, priority or rate that is not finite and above 0, `max_hz` above 128, `min_hz` above `max_hz`, and a negative or non-finite dormancy. `finish` sorts components by `NAME` and classes by name in byte order, binds each component with `World::register_component(TypeInfo::name, false)`, keeping storage its owner chose, and computes `schema_hash` and `class_table_hash`: the first 8 bytes of blake3 (`ContentHash`) over a versioned (`SCHEMA_ENCODING` 1), domain-separated, fixed-width encoding that covers every `DESC` value, `MAX_BITS`, `MAX_DELTA_BITS` and the reflected codec plan, but not field or variant names. **Gap:** a nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's spelled type name, so a nested range change of the same width is not detected until the encoding recurses (version 2). `check_remote` gives `SchemaMismatch` or the new `ClassTableMismatch`. `export_schema` writes the JSON `net.repl.registry` will return, hashes as `{:#018x}` strings, pinned by a golden file. Each `RegisteredComponent` carries crate-private `encode` and `decode_insert` functions for REPL-03, which use `World::get` and `World::insert` only and return errors (`Decode`, or the new `ReplicationError::World`) on bad input. `NetClassDesc` and `AttrError` are `#[non_exhaustive]`; `NetClassDesc::new` and `with_*` build a class. Nothing is wired into `ReplicationPlugin` yet; REPL-03 decides where `finish` runs.
+**Done.** The API skeleton and macros (REPL-01, review), the registry and schema hashes (REPL-02, review), and full-state replication, the oracle (REPL-03, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationConfig` reads the 14 `repl.*` settings, none live. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples. The registry (REPL-02): `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes, and `finish(&mut World)` consumes it and returns an immutable `ReplicationRegistry`. `derive(Replicated)` also writes `Replicated::NAME` as `concat!(module_path!(), "::", "<Type>")`. `register` checks, in order, the `replicated` marker, that `NAME` ends in `TypeInfo::name`, a built-in condition, the runtime parse of the stored keys, `DESC` against that parse (an exhaustive destructure, `priority` by bits), the derived `NetCodec` plan against reflection (a hand-written codec is refused), and that no other type has `NAME`; registering a type twice does nothing. `register_class` refuses a bad or duplicate name and any radius, priority or rate that is not finite and above 0, `max_hz` above 128, `min_hz` above `max_hz`, and a negative or non-finite dormancy. `finish` sorts components by `NAME` and classes by name in byte order, binds each component with `World::register_component(TypeInfo::name, false)`, keeping storage its owner chose, and computes `schema_hash` and `class_table_hash`: the first 8 bytes of blake3 (`ContentHash`) over a versioned (`SCHEMA_ENCODING` 1), domain-separated, fixed-width encoding that covers every `DESC` value, `MAX_BITS`, `MAX_DELTA_BITS` and the reflected codec plan, but not field or variant names. **Gap:** a nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's spelled type name, so a nested range change of the same width is not detected until the encoding recurses (version 2). `check_remote` gives `SchemaMismatch` or the new `ClassTableMismatch`. `export_schema` writes the JSON `net.repl.registry` will return, hashes as `{:#018x}` strings, pinned by a golden file. Each `RegisteredComponent` carries crate-private `encode` and `decode_insert` functions for REPL-03, which use `World::get` and `World::insert` only and return errors (`Decode`, or the new `ReplicationError::World`) on bad input. `NetClassDesc` and `AttrError` are `#[non_exhaustive]`; `NetClassDesc::new` and `with_*` build a class. `finish` checks both counts before binding anything, and records its world's `WorldId` (`ReplicationRegistry::world_id`). The oracle (REPL-03): the game's setup finishes each world's registry, adds `replication_channels` (`snapshot`, `events`, `rpc_unreliable`, `blob`, each at `MAX_MESSAGE_BYTES`) to both ends' layouts, and builds a `ReplicationHost` from the world, endpoint, transport events and registry; the host refuses a registry from another world (`WrongWorld`) or a layout without replication's channels (`Layout`). `ReplicationPlugin::new(role, host)` is `#[non_exhaustive]`: `DedicatedServer` and `ListenServer` run `ReplicationServer`, `Client` runs `ReplicationClient`, and the other roles are `UnsupportedRole`; the cores run in `NetReceive` (order 10) and the server's send in `NetSend` (order −10), at most once per tick, and tests drive them directly. Both ends send a 29-byte `Hello` first (`WIRE_VERSION` 1, both hashes, the server's tick rate and tick) and refuse a mismatch (`ProtocolVersion`, `SchemaMismatch`, `ClassTableMismatch`, `Protocol`), the server by disconnecting with `ProtocolError`. The server gives every entity with `NetReplicate` a `NetEntity` (lowest free index below 2^21, generation bumped on reuse, index freed once every client's view has accepted its `Despawn`), mirrors it in `NetId`, and keeps per client the entities it has spawned there and the encoded event-stream values it has sent. Each tick it diffs that view against the condition-filtered world and sends `Despawn`s, `Spawn`s (full state) and `EventState`s on `events`, recording each only when transport accepts it, then each spawned entity's whole snapshot-stream state in chunks on `snapshot`, packed in NetEntity order and queued from chunk `tick % n`; an entity too large for a chunk sends its snapshot components as `EventState`s. `All`, `OwnerOnly` and `SkipOwner` are checked per client on every path; `TeamOnly` reaches no client until REPL-06 (the host warns). The client validates each message whole before applying it, keeps a state tick per entity so it never applies older state, spawns proxies with `NetId` and `NetReplicate` and sends `NetSpawned` and `NetDespawned`, removes snapshot components a listed entity no longer has, and inserts a component only when its encoding changed. A malformed chunk is dropped; a malformed `events` message disconnects. `ReplicatedState` (encoded bytes per NetEntity and component) is what `ReplicationServer::view` and `ReplicationClient::state` give, and the tests compare them every tick on loopback, under loss and for late joiners. `ApplyReport` and `SendReport` count what each call did.
 
-**Still to do.** Everything else in this module: full-state replication and client apply (REPL-03), baselines and deltas (REPL-04), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, and custom conditions (REPL-17).
+**Still to do.** Everything else in this module: baselines and deltas (REPL-04), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -82,6 +82,11 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 2. **`NetEntity` identity**: 32-bit network id (22-bit index + 10-bit generation) assigned by the server; stable precomputed ids for level-placed entities (an index range per `LevelInstance` reserved at cook time, plus the local id; a hash would collide in 22 bits) so they need no spawn message; per-client `NetEntity ↔ Entity` maps.
 
    > **Resolution (delegated review, 2026-10-29).** `EntityGuid` is not sent per tick. For level-placed entities, `local` in `NetEntity::stable(level, local)` is the entity's index in the level's cooked, sorted guid table. Server and client compute the same `NetEntity`, and the client finds its entity with `World::guid_entity`. This is what REPL-03 needs from ECS-09.
+
+   > **Resolution (delegated review, 2026-11-02).** `NetEntity::stable` and `LevelInstanceId` are
+   > built by REPL-18, after level instances (WPART-11); the 2026-10-29 note's guid-table rule is
+   > REPL-18's. Until then every replicated entity is spawned by message, and dynamic indices stay
+   > below 2^21 so stable ranges can sit above them without moving a dynamic id or a recorded one.
 3. **Replication templates**: spawn messages reference a template (`AssetId` of an entity template/prefab) plus a delta of component values against the template defaults; clients spawn from local templates.
 4. **Change gathering**: per tick, a parallel system collects changed replicated components using ECS `Changed<T>` ticks into a compact per-tick change list; no full-world scan.
 5. **Snapshot ring and state cache**: ring of per-entity encoded component states for the last 128 ticks (1 s at 128 Hz), stored once per change and shared by all clients (not per client).
@@ -156,6 +161,14 @@ Each step is a set of ECS systems in the `PostTick` schedule, scheduled as kerne
 On the client the mirror runs in `PreTick`: decode events in order, then the newest snapshot,
 apply into the client world (spawn/despawn, write components or push to netcode sinks), and ack
 implicitly through transport acks.
+
+> **Resolution (delegated review, 2026-11-02).** REPL-03 runs client apply in the kernel's
+> `NetReceive` phase (order 10, after `transport.poll`) and the server send in `NetSend`
+> (order −10, before `transport.flush`), from sans-plugin cores a host can also drive directly.
+> The game's setup finishes the registry, then builds a `ReplicationHost` and adds the
+> plugins. REPL-04 may move gather and encode into `PostTick` systems. The oracle is exempt
+> from invariant 7 (zero allocation per tick); invariant 6 holds. `Replicated<T>` change events
+> (item 14) are REPL-08's.
 
 ### Data model on the server
 
@@ -420,6 +433,8 @@ impl ReplicationRegistry {
     pub fn check_remote(&self, schema_hash: u64, class_table_hash: u64)
         -> Result<(), ReplicationError>;
     pub fn export_schema(&self) -> serde_json::Value;
+    /// The world `finish` bound the components in; replication refuses any other (REPL-03).
+    pub fn world_id(&self) -> WorldId;
 }
 
 #[derive(Clone, Debug)] #[non_exhaustive]
@@ -630,9 +645,95 @@ impl ReplayReader {
     pub fn step_into(&mut self, world: &mut World, ticks: u32) -> Result<u64, ReplicationError>;
 }
 
+// ---------- Hosting, the oracle and the plugin (REPL-03) ----------
+/// What replication runs on. Checked when built.
+pub struct ReplicationHost { /* private: world, endpoint, events, registry, channels */ }
+impl ReplicationHost {
+    /// `WrongWorld` if `registry` was finished in another world; `Layout` if the endpoint's
+    /// layout fails `ReplicationChannels::from_layout`. `events` is the Arc `TransportPlugin`
+    /// polls into. Logs a warning naming each `TeamOnly` component (withheld until REPL-06).
+    pub fn new(world: Arc<Mutex<World>>, endpoint: Arc<Mutex<Endpoint>>,
+               events: Arc<Mutex<TransportEvents>>, registry: Arc<ReplicationRegistry>)
+        -> Result<Self, ReplicationError>;
+}
+
+/// Adds `snapshot` (Sequenced, 2), `events` (Reliable ordered, 3), `rpc_unreliable`
+/// (Unreliable, 1) and `blob` (Reliable unordered, 0), in that order, each with
+/// `MAX_MESSAGE_BYTES`. Both ends call it at the same point in their layout.
+pub fn replication_channels(b: ChannelLayoutBuilder) -> ChannelLayoutBuilder;
+
+/// Replication's channel ids, found by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplicationChannels { pub snapshot: ChannelId, pub events: ChannelId,
+                                 pub rpc_unreliable: ChannelId, pub blob: ChannelId }
+impl ReplicationChannels {
+    pub fn from_layout(layout: &ChannelLayout) -> Result<Self, ReplicationError>;
+}
+
+/// Replication's wire version, sent first in `Hello` and compared for equality.
+pub const WIRE_VERSION: u16 = 1;
+
+/// The sans-plugin cores. Tests and MCP-10 drive them directly.
+pub struct ReplicationServer { /* NetEntity table, free list, per-client views */ }
+impl ReplicationServer {
+    pub fn new(registry: Arc<ReplicationRegistry>, channels: ReplicationChannels) -> Self;
+    pub fn receive(&mut self, world: &mut World, endpoint: &mut Endpoint,
+                   events: &TransportEvents, tick: u64) -> Result<(), ReplicationError>;
+    pub fn send(&mut self, world: &mut World, endpoint: &mut Endpoint, tick: u64)
+        -> Result<SendReport, ReplicationError>;
+    pub fn net_entity(&self, entity: Entity) -> Option<NetEntity>;
+    /// What `connection` should hold now: its spawned entities and their filtered components.
+    pub fn view(&self, world: &World, connection: ConnectionId) -> Option<ReplicatedState>;
+}
+
+pub struct ReplicationClient { /* NetEntityMap with per-entity state ticks, handshake state */ }
+impl ReplicationClient {
+    pub fn new(registry: Arc<ReplicationRegistry>, channels: ReplicationChannels) -> Self;
+    pub fn receive(&mut self, world: &mut World, endpoint: &mut Endpoint,
+                   events: &TransportEvents) -> Result<ApplyReport, ReplicationError>;
+    pub fn map(&self) -> &NetEntityMap;
+    pub fn server_tick(&self) -> Option<u64>;
+    pub fn state(&self, world: &World) -> ReplicatedState;
+}
+
+/// A replicated view as encoded bytes per NetEntity and ComponentNetId. Equal states mean equal
+/// quantised values: the oracle comparison.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplicatedState { /* BTreeMap<NetEntity, Vec<(ComponentNetId, Vec<u8>)>> */ }
+impl ReplicatedState {
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn first_difference(&self, other: &Self) -> Option<(NetEntity, Option<ComponentNetId>)>;
+}
+
+/// Client side: NetEntity <-> Entity. Read-only outside the crate.
+pub struct NetEntityMap { /* BTreeMap<NetEntity, (Entity, state tick)> and the reverse */ }
+impl NetEntityMap {
+    pub fn entity(&self, net: NetEntity) -> Option<Entity>;
+    pub fn net(&self, entity: Entity) -> Option<NetEntity>;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+}
+
+#[derive(Clone, Debug, Default, PartialEq)] #[non_exhaustive]
+pub struct ApplyReport { pub spawned: u32, pub despawned: u32, pub updated: u32, pub removed: u32,
+                         pub dropped_stale: u32, pub dropped_unknown: u32, pub malformed: u32 }
+#[derive(Clone, Debug, Default, PartialEq)] #[non_exhaustive]
+pub struct SendReport { pub clients: u32, pub entities: u32, pub bytes: u64, pub messages: u32,
+                        pub blocked: u32, pub too_big: u32, pub encode_errors: u32 }
+
 // ---------- Plugin, configuration and stats ----------
-pub struct ReplicationPlugin { pub role: NetRole, pub config: ReplicationConfig }
-impl EnginePlugin for ReplicationPlugin { /* registers schedules, systems, registry */ }
+#[non_exhaustive]
+pub struct ReplicationPlugin { pub role: NetRole, pub config: ReplicationConfig, /* host, core */ }
+impl ReplicationPlugin {
+    /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core;
+    /// other roles are `UnsupportedRole` until their WPs. Add it to one `App`.
+    pub fn new(role: NetRole, host: ReplicationHost) -> Result<Self, ReplicationError>;
+    pub fn with_config(self, config: ReplicationConfig) -> Self;
+    pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>>;
+    pub fn client(&self) -> Option<Arc<Mutex<ReplicationClient>>>;
+}
+impl EnginePlugin for ReplicationPlugin { /* NetReceive and NetSend callbacks */ }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetRole { DedicatedServer, ListenServer, Client, Gateway, Shard, ReplayPlayback }
@@ -670,6 +771,17 @@ pub enum ReplicationError {
     /// The world refused a decoded component, such as an insert on a dead entity (REPL-02).
     #[error("world: {0}")]
     World(#[from] EcsError),
+    // REPL-03:
+    #[error("replication channel layout: {detail}")]
+    Layout { detail: String },
+    #[error("replication protocol error: {detail}")]
+    Protocol { detail: &'static str },
+    #[error("replication wire version mismatch (local {local}, remote {remote})")]
+    ProtocolVersion { local: u16, remote: u16 },
+    #[error("the replication registry was finished in another world")]
+    WrongWorld,
+    #[error("replication does not run as {0:?} yet")]
+    UnsupportedRole(NetRole),
 }
 ```
 
@@ -735,6 +847,17 @@ SnapshotMsg {
 - **Event message**: `{tick u64, kind u8 (Spawn, Despawn, OwnerChange, Rpc, GameplayEvent,
   ShardHandoffNotice), payload}`. Spawn = `{NetEntity, NetClass, template AssetId, initial state
   as delta vs template}`.
+
+> **Resolution (delegated review, 2026-11-02).** REPL-03 (the oracle) sends wire version 1, a
+> full-state subset of the formats above. The first `events` message both ways is `Hello
+> {kind 0, version u16, schema_hash u64, class_table_hash u64, tick_rate u16, server_tick u64}`,
+> compared for equality with no negotiation, as in MNP; the other handshake fields join with a
+> version bump when their owners exist. Every message starts with its kind, then the tick.
+> Snapshot chunks on `snapshot` carry each listed entity's whole condition-filtered snapshot
+> state; `Spawn` carries full state, not a delta against the template; `Despawn` and
+> `EventState` (with a presence bit) travel on `events`. `SnapshotMsg` with groups, baselines,
+> the owner slot and despawn hints arrives with REPL-04 under a new kind. A snapshot that
+> arrives before its spawn is dropped in REPL-03; the 1 s buffer is REPL-04's.
 - **ReplayLog file** (`.mreplay`): header `{magic "MRPL", version u16, registry_schema_hash u64,
   tick_rate u16, map AssetId, start_tick u64, build_id}`, then chunks of 10 s: `{keyframe: full
   Snapshot, ticks: [delta Snapshot + events], index}` each zstd-compressed (level 3 live, level 19

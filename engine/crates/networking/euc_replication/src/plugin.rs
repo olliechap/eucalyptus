@@ -1,12 +1,21 @@
-//! The kernel plugin. It registers nothing yet: the registry, schedules and systems arrive
-//! with REPL-02 and REPL-03.
+//! The kernel plugin: runs the client core in `NetReceive`, and the server core in
+//! `NetReceive` and `NetSend`.
 
-use euc_kernel::{App, EnginePlugin};
+use std::sync::{Arc, Mutex};
 
-use crate::ReplicationConfig;
+use euc_kernel::{App, EnginePlugin, FramePhase};
+
+use crate::{
+    ReplicationClient, ReplicationConfig, ReplicationError, ReplicationHost, ReplicationServer,
+};
 
 /// The plugin's name in the kernel.
 pub const REPLICATION_PLUGIN: &str = "euc.replication";
+
+/// After `transport.poll` (order 0) in `NetReceive`.
+const RECEIVE_ORDER: i32 = 10;
+/// Before `transport.flush` (order 0) in `NetSend`.
+const SEND_ORDER: i32 = -10;
 
 /// What this process is in a networked session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,20 +29,84 @@ pub enum NetRole {
     ReplayPlayback,
 }
 
-/// Replication's kernel plugin. Add [`euc_transport::TransportPlugin`] first.
+#[derive(Clone)]
+enum Core {
+    Server(Arc<Mutex<ReplicationServer>>),
+    Client(Arc<Mutex<ReplicationClient>>),
+}
+
+/// Replication's kernel plugin. Add [`euc_transport::TransportPlugin`] first, and add this to
+/// one `App` only: the kernel allows one plugin per name, so in-process runs with several
+/// worlds use one `App` per world, or drive [`ReplicationServer`] and [`ReplicationClient`]
+/// directly.
+///
+/// The client applies in `NetReceive` after `transport.poll`; the server reads `Hello`s there
+/// and sends in `NetSend` before `transport.flush`, at most once per tick. Each callback locks
+/// the core, then the world, then the endpoint, then the events; a poisoned lock skips the
+/// frame with a warning.
+#[non_exhaustive]
 pub struct ReplicationPlugin {
     pub role: NetRole,
+    /// Held for REPL-04 onwards; REPL-03 reads none of it.
     pub config: ReplicationConfig,
+    host: ReplicationHost,
+    core: Core,
+}
+
+impl std::fmt::Debug for ReplicationPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplicationPlugin")
+            .field("role", &self.role)
+            .field("config", &self.config)
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ReplicationPlugin {
-    /// A plugin for `role` with the settings file's defaults.
-    pub fn new(role: NetRole) -> Self {
-        Self {
+    /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core;
+    /// other roles are `UnsupportedRole` until their WPs.
+    pub fn new(role: NetRole, host: ReplicationHost) -> Result<Self, ReplicationError> {
+        let core = match role {
+            NetRole::DedicatedServer | NetRole::ListenServer => Core::Server(Arc::new(Mutex::new(
+                ReplicationServer::new(Arc::clone(&host.registry), host.channels),
+            ))),
+            NetRole::Client => Core::Client(Arc::new(Mutex::new(ReplicationClient::new(
+                Arc::clone(&host.registry),
+                host.channels,
+            )))),
+            other => return Err(ReplicationError::UnsupportedRole(other)),
+        };
+        Ok(Self {
             role,
             config: ReplicationConfig::default(),
+            host,
+            core,
+        })
+    }
+
+    pub fn with_config(mut self, config: ReplicationConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>> {
+        match &self.core {
+            Core::Server(s) => Some(Arc::clone(s)),
+            Core::Client(_) => None,
         }
     }
+
+    pub fn client(&self) -> Option<Arc<Mutex<ReplicationClient>>> {
+        match &self.core {
+            Core::Client(c) => Some(Arc::clone(c)),
+            Core::Server(_) => None,
+        }
+    }
+}
+
+fn poisoned(what: &str) {
+    tracing::warn!("replication skipped a frame: the {what} lock is poisoned");
 }
 
 impl EnginePlugin for ReplicationPlugin {
@@ -45,7 +118,81 @@ impl EnginePlugin for ReplicationPlugin {
         &[euc_transport::TRANSPORT_PLUGIN]
     }
 
-    fn build(&self, _app: &mut App) {
-        tracing::info!(role = ?self.role, "replication plugin added; it registers nothing yet");
+    fn build(&self, app: &mut App) {
+        let host = self.host.clone();
+        match self.core.clone() {
+            Core::Server(core) => {
+                let (receive_host, receive_core) = (host.clone(), Arc::clone(&core));
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::NetReceive,
+                    RECEIVE_ORDER,
+                    "replication.server.receive",
+                    move |ctx| {
+                        let Ok(mut core) = receive_core.lock() else {
+                            return poisoned("server");
+                        };
+                        let Ok(mut world) = receive_host.world.lock() else {
+                            return poisoned("world");
+                        };
+                        let Ok(mut endpoint) = receive_host.endpoint.lock() else {
+                            return poisoned("endpoint");
+                        };
+                        let Ok(events) = receive_host.events.lock() else {
+                            return poisoned("events");
+                        };
+                        core.set_tick_rate(
+                            u16::try_from(ctx.clock.tick_rate()).unwrap_or(u16::MAX),
+                        );
+                        if let Err(e) = core.receive(&mut world, &mut endpoint, &events, ctx.tick.0)
+                        {
+                            tracing::warn!("replication receive failed: {e}");
+                        }
+                    },
+                );
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::NetSend,
+                    SEND_ORDER,
+                    "replication.server.send",
+                    move |ctx| {
+                        let Ok(mut core) = core.lock() else {
+                            return poisoned("server");
+                        };
+                        let Ok(mut world) = host.world.lock() else {
+                            return poisoned("world");
+                        };
+                        let Ok(mut endpoint) = host.endpoint.lock() else {
+                            return poisoned("endpoint");
+                        };
+                        if let Err(e) = core.send(&mut world, &mut endpoint, ctx.tick.0) {
+                            tracing::warn!("replication send failed: {e}");
+                        }
+                    },
+                );
+            }
+            Core::Client(core) => {
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::NetReceive,
+                    RECEIVE_ORDER,
+                    "replication.client.receive",
+                    move |_| {
+                        let Ok(mut core) = core.lock() else {
+                            return poisoned("client");
+                        };
+                        let Ok(mut world) = host.world.lock() else {
+                            return poisoned("world");
+                        };
+                        let Ok(mut endpoint) = host.endpoint.lock() else {
+                            return poisoned("endpoint");
+                        };
+                        let Ok(events) = host.events.lock() else {
+                            return poisoned("events");
+                        };
+                        if let Err(e) = core.receive(&mut world, &mut endpoint, &events) {
+                            tracing::warn!("replication receive failed: {e}");
+                        }
+                    },
+                );
+            }
+        }
     }
 }

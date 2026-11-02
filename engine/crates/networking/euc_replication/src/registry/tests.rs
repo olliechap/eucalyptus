@@ -604,3 +604,74 @@ fn the_encoding_is_the_documented_bytes() {
         .unwrap();
     assert_eq!(empty.schema_hash(), hash(&e));
 }
+
+/// The empty registry's hashes, as recomputed in the REPL-02 review (N3).
+#[test]
+fn the_empty_registry_hashes_are_pinned() {
+    const EMPTY_SCHEMA_HASH: u64 = 0xd724_64b3_0ec0_dbf2;
+    const EMPTY_CLASS_TABLE_HASH: u64 = 0xe9cd_4e0b_7e83_f489;
+    let empty = ReplicationRegistry::builder()
+        .finish(&mut World::new(WorldDesc::default()))
+        .unwrap();
+    assert_eq!(empty.schema_hash(), EMPTY_SCHEMA_HASH);
+    assert_eq!(empty.class_table_hash(), EMPTY_CLASS_TABLE_HASH);
+}
+
+/// `finish` checks both counts before any `bind`, so a refused finish binds nothing (N1).
+#[test]
+fn finish_is_all_or_nothing() {
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<Badge>().unwrap();
+    let class = NetClassDesc::new("pawn", 10.0);
+    builder.classes = vec![class; MAX_ENTRIES + 1];
+    let mut refused = World::new(WorldDesc::default());
+    assert!(matches!(
+        builder.finish(&mut refused),
+        Err(RegistryError::TooMany)
+    ));
+    let mut fresh = World::new(WorldDesc::default());
+    assert_eq!(
+        refused.register_component::<Badge>("Badge", false),
+        fresh.register_component::<Badge>("Badge", false),
+        "the refused finish bound a component"
+    );
+}
+
+#[test]
+fn erased_remove_skip_and_apply() {
+    let mut world = World::new(WorldDesc::default());
+    let registry = registry(&mut world);
+    let badge = registry
+        .component(registry.net_id::<Badge>().unwrap())
+        .unwrap();
+    let e = world.spawn();
+    let mut buf = [0u8; 16];
+    let mut w = BitWriter::new(&mut buf);
+    Badge { rank: 7, team: 2 }.encode(&mut w).unwrap();
+    let n = w.finish();
+    let mut scratch = Vec::new();
+    assert!((badge.apply)(&mut world, e, &mut BitReader::new(&buf[..n]), &mut scratch).unwrap());
+    assert_eq!(world.get::<Badge>(e), Some(&Badge { rank: 7, team: 2 }));
+    // An equal value is not inserted again.
+    assert!(!(badge.apply)(&mut world, e, &mut BitReader::new(&buf[..n]), &mut scratch).unwrap());
+    let mut r = BitReader::new(&buf[..n]);
+    (badge.skip)(&mut r).unwrap();
+    assert!(r.bits_remaining() < 8);
+    assert!((badge.remove)(&mut world, e).unwrap());
+    assert!(!(badge.remove)(&mut world, e).unwrap());
+    assert!(world.get::<Badge>(e).is_none());
+    assert!((badge.skip)(&mut BitReader::new(&[])).is_err());
+}
+
+#[test]
+fn the_registry_knows_its_world() {
+    let mut world = World::new(WorldDesc::default());
+    let registry = registry(&mut world);
+    assert_eq!(registry.world_id(), world.id());
+    registry.check_world(&world).unwrap();
+    let other = World::new(WorldDesc::default());
+    assert!(matches!(
+        registry.check_world(&other),
+        Err(ReplicationError::WrongWorld)
+    ));
+}

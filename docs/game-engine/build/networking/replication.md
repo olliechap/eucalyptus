@@ -4,9 +4,9 @@
 |---|---|
 | Module spec | [networking/replication.md](../../modules/networking/replication.md) |
 | Crates | `euc_replication`, `euc_replication_macros`, `euc_replication_attrs` (the `replicated` key table and the `rpc` argument rules; no dependencies), `euc_replication_mesh` (P7); the first three built by REPL-01 |
-| Level now | started: the API skeleton and macros (REPL-01, review), and the registry and schema hashes (REPL-02, review) |
+| Level now | started: the API skeleton and macros (REPL-01, review), the registry and schema hashes (REPL-02, review), and full-state replication, the oracle (REPL-03, review) |
 | Next level | v1 for the multiplayer slice (P3b), v2 at 150 players (P6), server meshing (P7) |
-| Checked against | `main` at `88ee5d59` |
+| Checked against | `main` at `e971ceee` |
 
 ## Where the code stands
 
@@ -23,8 +23,17 @@ network. Settings: 14 keys, none live.
   `ComponentId`s and returns an immutable `ReplicationRegistry` with `schema_hash`,
   `class_table_hash`, `check_remote`, `export_schema` (pinned by a golden) and erased
   `encode`/`decode_insert` functions. Classes register with `NetClassDesc::new`. A nested type's
-  own codec is not in the hash yet (the nested-codec gap). Nothing is wired into the plugin, and
-  nothing sends or applies yet.
+  own codec is not in the hash yet (the nested-codec gap).
+- REPL-03 (review): the full-state oracle. `replication_channels` declares the four channels and
+  `ReplicationHost` checks the layout and the registry's world. Both ends exchange a versioned
+  `Hello` (`WIRE_VERSION` 1, both hashes) before anything else. `ReplicationServer` assigns
+  `NetEntity`s below 2^21, keeps each client's view of spawned entities and event-stream values,
+  and every tick sends `Despawn`s, `Spawn`s and `EventState`s on `events` and condition-filtered
+  snapshot chunks on `snapshot`; an entity too big for a chunk goes as `EventState`s.
+  `ReplicationClient` validates each message before applying it, keeps a state tick per entity,
+  and spawns, updates and despawns proxies. `ReplicatedState` is the comparison both ends give.
+  `ReplicationPlugin` runs the cores in `NetReceive` and `NetSend` for the server and client
+  roles. No setting is read.
 
 ## Work packages
 
@@ -187,8 +196,8 @@ pub enum ReplicationError { SchemaMismatch{..}, UnknownEntity(NetEntity), Decode
    it is an error that names REPL-05, which owns the function form (What-to-build item 12). On a
    union, or on an item with generic parameters, it is an error.
 4. `NetEntity` is 22 index bits and 10 generation bits. `new` refuses out-of-range values.
-   `NetEntity::stable(level, local)` lands with REPL-03, which owns `LevelInstanceId` and the guid
-   table (the ECS-09 resolution).
+   `NetEntity::stable(level, local)` and `LevelInstanceId` land with REPL-18 (REPL-03 delegated
+   review).
 5. `ReplicationPlugin` registers nothing and logs its role once at build. Its `dependencies()` are
    `[euc_transport::TRANSPORT_PLUGIN]` from REPL-01 on, so adding the dependency later breaks
    nobody. `ReplicationConfig::from_settings` reads the 14 keys by name with the settings file's
@@ -198,8 +207,8 @@ pub enum ReplicationError { SchemaMismatch{..}, UnknownEntity(NetEntity), Decode
 **Deferred, each to the WP that gives it behaviour.**
 - `ReplicationRegistry`, `register`, `register_class`, `net_id_of`, `schema_hash` and
   `export_schema` go to REPL-02.
-- `Snapshot`, `ApplyReport`, `NetEntityMap`, `NetSpawned` and `NetDespawned` go to REPL-03, with
-  `NetEntity::stable` and `LevelInstanceId`.
+- `ApplyReport`, `NetEntityMap`, `NetSpawned` and `NetDespawned` go to REPL-03; `Snapshot` goes to
+  REPL-04; `NetEntity::stable` and `LevelInstanceId` go to REPL-18.
 - `Baseline` goes to REPL-04.
 - `RpcValidator`, `RpcSender`, `RpcReceived`, `RpcRejected` and `RpcRejectReason` go to REPL-05.
 - `RelevancyPolicy`, `ClientView`, `RelevancyCandidate` and `RelevancyVerdicts` go to REPL-06.
@@ -434,8 +443,7 @@ read `replicated` keys through `euc_replication`'s registry. `NetClassDesc` beco
 `TypeInfo` through `euc_replication_attrs::parse_replicated`. `register::<T>()` refuses a type whose
 `TypeInfo` disagrees with `T::DESC`. The schema hash hashes explicit codes for enum variants,
 `priority.to_bits()` and the profile's bytes, never `Debug` text or declaration order. Its
-compile-error tests already exist after REPL-01. Name `export_schema` here when this WP is
-expanded; REPL-11's `net.repl.registry` uses it.
+compile-error tests already exist after REPL-01.
 
 **Done when.** `cargo test -p euc_replication -p euc_replication_macros -p euc_replication_attrs`;
 `cargo run -p xtask -- ci`.
@@ -473,33 +481,403 @@ Provisional on: REPL-01, REFL-04, REFL-02, TRAN-01 and ECS-09 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-02, ECS-09 | todo |
+| P3b | L | REPL-02, ECS-09 | review |
 
-**Goal.** Every relevant entity's full state every tick, client apply, `NetEntity` maps, spawn and
-despawn. Slow on purpose: later steps test against it.
+**Goal.** The server sends every replicated entity's full, condition-filtered state to every
+connected client every tick, and keeps each client's reliable view (spawned entities and
+event-stream values) equal to the server's by diffing it every tick. Clients spawn, update and
+despawn proxies from it. Both ends check `WIRE_VERSION` and the registry's hashes in a `Hello`
+first. Per-client conditions (`All`, `OwnerOnly`, `SkipOwner`) hold from the first byte. This is
+the oracle that REPL-04's deltas and REPL-06's relevancy are tested against, through
+`ReplicatedState`, so it stays simple and stays in the tree.
 
-**Tests.** Integration test with 4 clients on loopback.
+**API.**
 
-**From REPL-01.** REPL-03 encodes per client and honours `All`, `OwnerOnly` and `SkipOwner` from
-the start (invariant 8), using `Owner`. It declares replication's `ChannelLayout` (`snapshot`,
-`events`, `rpc_unreliable`, `blob`, in that order), so `layout_hash` is fixed once. It writes
-decoded components directly; the `ReplicationSink` trait is REPL-08's. It adds `NetEntity::stable`,
-`LevelInstanceId`, `Snapshot`, `ApplyReport`, `NetEntityMap`, `NetSpawned` and `NetDespawned`.
+```rust
+/// What replication runs on. Checked when built.
+pub struct ReplicationHost { /* private: world, endpoint, events, registry, channels */ }
+impl ReplicationHost {
+    /// `WrongWorld` if `registry` was finished in another world; `Layout` if the endpoint's
+    /// layout fails `ReplicationChannels::from_layout`. `events` is the Arc `TransportPlugin`
+    /// polls into. Logs a warning naming each `TeamOnly` component (withheld until REPL-06).
+    pub fn new(world: Arc<Mutex<World>>, endpoint: Arc<Mutex<Endpoint>>,
+               events: Arc<Mutex<TransportEvents>>, registry: Arc<ReplicationRegistry>)
+        -> Result<Self, ReplicationError>;
+}
 
-**From REPL-02.** REPL-03 builds the registry in the app. Every plugin registers its
-replicated types and classes in shared code, so client and server register the same set.
-`finish` runs once per world, after every component owner has registered its storage and
-before the first tick. The kernel has no step after every plugin's `build` today, so REPL-03
-says where `finish` runs and adds what it needs. `ReplicationPlugin` becomes
-`#[non_exhaustive]` with a constructor when it gains a field. The first `events` message
-carries `schema_hash` and `class_table_hash`, and `check_remote` refuses a mismatch with both
-values. REPL-03 sends with `RegisteredComponent`'s erased `encode` and applies with
-`decode_insert`. Authored data names a class by `NetClassDesc::name`, and REPL-03 decides how
-a template or scene spells it.
+/// Adds `snapshot` (Sequenced, 2), `events` (Reliable ordered, 3), `rpc_unreliable`
+/// (Unreliable, 1) and `blob` (Reliable unordered, 0), in that order, each with
+/// `MAX_MESSAGE_BYTES`. Both ends call it at the same point in their layout.
+pub fn replication_channels(b: ChannelLayoutBuilder) -> ChannelLayoutBuilder;
 
-**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+/// Replication's channel ids, found by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplicationChannels { pub snapshot: ChannelId, pub events: ChannelId,
+                                 pub rpc_unreliable: ChannelId, pub blob: ChannelId }
+impl ReplicationChannels {
+    /// `Layout` when a channel is missing, or its kind or `max_message_bytes` differs from what
+    /// `replication_channels` writes. Priority and weight are the game's.
+    pub fn from_layout(layout: &ChannelLayout) -> Result<Self, ReplicationError>;
+}
 
-**Review.** Kept as a test oracle after deltas land.
+/// Replication's wire version, sent first in `Hello` and compared for equality.
+pub const WIRE_VERSION: u16 = 1;
+
+#[non_exhaustive]
+pub struct ReplicationPlugin { pub role: NetRole, pub config: ReplicationConfig, /* host, core */ }
+impl ReplicationPlugin {
+    /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core;
+    /// other roles are `UnsupportedRole` until their WPs. Add it to one `App`.
+    pub fn new(role: NetRole, host: ReplicationHost) -> Result<Self, ReplicationError>;
+    pub fn with_config(self, config: ReplicationConfig) -> Self;
+    pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>>;
+    pub fn client(&self) -> Option<Arc<Mutex<ReplicationClient>>>;
+}
+
+/// The sans-plugin cores. Tests and MCP-10 drive them directly.
+pub struct ReplicationServer { /* NetEntity table, free list, per-client views */ }
+impl ReplicationServer {
+    pub fn new(registry: Arc<ReplicationRegistry>, channels: ReplicationChannels) -> Self;
+    /// Applies disconnects, reconciles with `Endpoint::connections()`, reads `Hello`s, drops
+    /// every other client message. `Err` only for `WrongWorld`.
+    pub fn receive(&mut self, world: &mut World, endpoint: &mut Endpoint,
+                   events: &TransportEvents, tick: u64) -> Result<(), ReplicationError>;
+    /// Assigns ids, diffs each live client's view and sends; does nothing for a tick already
+    /// sent. `Err` only for `WrongWorld`.
+    pub fn send(&mut self, world: &mut World, endpoint: &mut Endpoint, tick: u64)
+        -> Result<SendReport, ReplicationError>;
+    pub fn net_entity(&self, entity: Entity) -> Option<NetEntity>;
+    /// What `connection` should hold now: its spawned entities and their filtered components.
+    pub fn view(&self, world: &World, connection: ConnectionId) -> Option<ReplicatedState>;
+}
+
+pub struct ReplicationClient { /* NetEntityMap with per-entity state ticks, handshake state */ }
+impl ReplicationClient {
+    pub fn new(registry: Arc<ReplicationRegistry>, channels: ReplicationChannels) -> Self;
+    /// Sends the `Hello` once connected; applies `events` in order, then snapshot chunks.
+    pub fn receive(&mut self, world: &mut World, endpoint: &mut Endpoint,
+                   events: &TransportEvents) -> Result<ApplyReport, ReplicationError>;
+    pub fn map(&self) -> &NetEntityMap;
+    pub fn server_tick(&self) -> Option<u64>;
+    /// What this client holds now, in the form `ReplicationServer::view` gives.
+    pub fn state(&self, world: &World) -> ReplicatedState;
+}
+
+/// A replicated view as encoded bytes per NetEntity and ComponentNetId. Equal states mean equal
+/// quantised values. The oracle comparison: REPL-03's tests, REPL-04, the desync detector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplicatedState { /* BTreeMap<NetEntity, Vec<(ComponentNetId, Vec<u8>)>> */ }
+impl ReplicatedState {
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    /// The first entity, and component if any, where the two differ, for test messages.
+    pub fn first_difference(&self, other: &Self) -> Option<(NetEntity, Option<ComponentNetId>)>;
+}
+
+/// Client side: NetEntity <-> Entity. Read-only outside the crate.
+pub struct NetEntityMap { /* BTreeMap<NetEntity, (Entity, state tick)> and the reverse */ }
+impl NetEntityMap {
+    pub fn entity(&self, net: NetEntity) -> Option<Entity>;
+    pub fn net(&self, entity: Entity) -> Option<NetEntity>;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+}
+
+#[derive(Clone, Debug, Default, PartialEq)] #[non_exhaustive]
+pub struct ApplyReport { pub spawned: u32, pub despawned: u32, pub updated: u32, pub removed: u32,
+                         pub dropped_stale: u32, pub dropped_unknown: u32, pub malformed: u32 }
+#[derive(Clone, Debug, Default, PartialEq)] #[non_exhaustive]
+pub struct SendReport { pub clients: u32, pub entities: u32, pub bytes: u64, pub messages: u32,
+                        pub blocked: u32, pub too_big: u32, pub encode_errors: u32 }
+
+/// ECS events on the client (`Event + Clone`).
+pub struct NetSpawned { pub entity: Entity, pub net: NetEntity }
+pub struct NetDespawned { pub net: NetEntity }
+
+// ReplicationError gains (non_exhaustive, additive):
+//   Layout { detail: String }               "replication channel layout: {detail}"
+//   Protocol { detail: &'static str }       "replication protocol error: {detail}"
+//   ProtocolVersion { local: u16, remote: u16 }
+//                                           "replication wire version mismatch (local {local}, remote {remote})"
+//   WrongWorld                              "the replication registry was finished in another world"
+//   UnsupportedRole(NetRole)                "replication does not run as {0:?} yet"
+```
+
+`ReplicationRegistry` gains `pub fn world_id(&self) -> WorldId`, recorded by `finish`.
+`RegisteredComponent` gains three crate-private erased functions, under the
+`World::get`/`insert`/`remove`-only rule:
+- `remove(&mut World, Entity)`;
+- `skip(&mut BitReader)`, which decodes and drops, to validate a message before applying it;
+- `apply(&mut World, Entity, &mut BitReader, &mut Vec<u8>) -> bool`, which decodes, and inserts
+  only when the entity holds no value or one that encodes differently. It returns `true` when it
+  inserted.
+
+**Steps.**
+
+1. **Hosting (D1).** The plugin is given its world, endpoint, events and a finished registry in
+   a `ReplicationHost`. The game's setup code builds the world, registers its components and
+   replicated types, calls `ReplicationRegistryBuilder::finish(&mut world)`, then adds the
+   plugins. This answers REPL-02's "where `finish` runs": in the app's setup, after the world
+   exists and before any plugin is added, where a `Result` can be handled. It needs no kernel
+   change, because the kernel has no post-build step, and `build` cannot return an error.
+   - Rejected: finishing lazily in the first `NetReceive` callback. That hides a registration
+     error until the first frame, and only as a log line.
+   - Rejected: a new kernel phase. It is a kernel change for one caller.
+
+   The game's shared setup registers every replicated type through functions the owning modules
+   expose (for example `register_replication(&mut ReplicationRegistryBuilder)`); no plugin
+   registers replicated types in `build`. Each world finishes its own registry from a clone of
+   the builder, and `finish` records the world's `WorldId`, which `ReplicationHost::new` and both
+   cores check (`WrongWorld`). `App::add_plugin` allows one plugin per name, so in-process runs
+   with several worlds use one `App` per world, or drive the cores directly (MCP-10). Lock order:
+   the core, then `world`, then `endpoint`, then `events`; a poisoned lock skips the frame with a
+   warning.
+2. **Sans-plugin cores (D2).** `ReplicationServer` and `ReplicationClient` take
+   `(&mut World, &mut Endpoint, &TransportEvents, tick)` and hold no locks. The plugin adds two
+   phase callbacks: `NetReceive` order 10, after `transport.poll` (`receive`), and `NetSend`
+   order −10, before `transport.flush` (`send` on the server). The spec's `PreTick`/`PostTick`
+   ECS schedules map onto these kernel phases; REPL-04 can move the gather and encode steps into
+   ECS `PostTick` systems when it parallelises them. The tests drive the cores without an `App`,
+   so four clients run deterministically in one process; one test adds both plugins to real
+   `App`s.
+
+   `send` runs at most once per kernel tick: a `NetSend` whose tick equals the last sent tick
+   does nothing. Each call first applies `disconnected` events, then reconciles its
+   per-connection state with `Endpoint::connections()`, so a frame that missed a `connected` event
+   loses nothing. `send` never aborts a tick for one entity or one client; failures are counted in
+   `SendReport` and logged once per entity.
+3. **The channel layout (D3).** `replication_channels(builder)` appends the four channels in the
+   spec's order with `MAX_MESSAGE_BYTES`; both ends call it at the same point, and `layout_hash`
+   covers the result. `ReplicationChannels::from_layout` finds them by name and refuses
+   (`Layout`) a missing channel, a wrong kind, or a different `max_message_bytes`; priority and
+   weight are the game's. A game's channel with one of these names is refused by
+   `ChannelLayoutBuilder::build`. Netcode's `input` channel is netcode's to add.
+   `rpc_unreliable` and `blob` are declared now so the layout hash does not move when REPL-05 and
+   REPL-10 use them; REPL-03 sends on neither.
+4. **Handshake.** When a connection is up, each end sends `Hello` as its first `events` message
+   (format in step 7). `kind` and `version` keep their position in every future version. The
+   receiver checks, in order: `kind` 0 and at least 3 bytes; `version == WIRE_VERSION`
+   (`ProtocolVersion`); exactly the v1 length; `check_remote` (`SchemaMismatch`,
+   `ClassTableMismatch`). The server ignores a client's `tick_rate` and `server_tick`; the client
+   refuses a server `tick_rate` outside 10..=240 (`Protocol`). On any failure the server logs both
+   values and disconnects with `DisconnectReason::ProtocolError`; the client disconnects itself
+   and returns the error from `receive`. A non-`Hello` first message, or a second `Hello`, is a
+   protocol error and disconnects. Until a connection's `Hello` passes, the server sends it
+   nothing but its own `Hello`; until the server's `Hello` passes, the client drops every
+   snapshot chunk. There is no version negotiation, as in MNP: any change to replication's wire
+   format bumps `WIRE_VERSION`. The spec's other handshake fields (`map`, `shard_map_version`,
+   `input_schema_hash`, `module_hashes`) join with a bump when their owners exist.
+5. **Server identity.**
+   - Each `send` first gives every entity with `NetReplicate` and no NetEntity a `NetEntity`,
+     then inserts `NetId` (immutable, so by insert). It walks entities in `Entity` order, so ids
+     are deterministic for a deterministic world.
+   - Indices come from a free list, lowest first, below 2^21. A reused index gets the next
+     generation, wrapping at 10 bits.
+   - An entity that despawned, or lost `NetReplicate`, gets a `Despawn` to every client that
+     holds it.
+   - **Stable ids for level-placed entities move to REPL-18 (D5).** `NetEntity::stable(level,
+     local)` needs a cooked per-level-instance index range, and level instances are WPART-11 at
+     P4. REPL-03 reserves the space now: dynamic indices are below 2^21, so stable ids can be
+     added without moving dynamic ones.
+   - The server's NetEntity table is the authority; `NetId` mirrors it. Each `send` restores a
+     `NetId` that game code removed or changed on a replicated entity, and removes `NetId` from an
+     entity that lost `NetReplicate`.
+   - A changed `NetReplicate` (class or template) on a live entity is a `Despawn` and a `Spawn`
+     under a new NetEntity.
+   - An index is freed once every live client's view has accepted its `Despawn`.
+   - When no dynamic index is free, the entity waits, counted in `SendReport` and logged once;
+     nothing panics.
+   - A REPL-03 client refuses (`Protocol`) a `Spawn` whose index is at or above 2^21.
+6. **Conditions (invariant 8).** For each live client and entity, a component goes out only if
+   its condition passes: `All` always passes; `OwnerOnly` passes when the entity's `Owner` is that
+   connection; `SkipOwner` passes when it is not. With no `Owner`, `OwnerOnly` never passes and
+   `SkipOwner` always does. `TeamOnly` never passes until REPL-06 brings teams; withholding is the
+   safe direction. `Custom` cannot be registered (REPL-17). A condition-filtered component is
+   absent from that client's state. The same check gates chunks, `Spawn` payloads and
+   `EventState`s.
+7. **The oracle's wire format, version 1** (`WIRE_VERSION` 1). Every message starts with a
+   `u8` kind; fields use `BitWriter`; the writer pads to a byte with zeros, and a reader
+   refuses more than 7 trailing bits or any set padding bit. `NetEntity` is 32 bits,
+   `ComponentNetId` a varuint below the registry's count, ticks `u64`. Lists are strictly
+   increasing by NetEntity, and within an entity by ComponentNetId. Kinds 5 to 255 are
+   reserved; REPL-04's delta snapshot takes a new kind.
+
+   ```text
+   snapshot (Sequenced):
+     SnapshotChunk { kind = 1, tick u64,
+                     entities: count varuint, [ NetEntity, components: count varuint,
+                                                [ ComponentNetId, encode(T) ] ] }
+   events (Reliable ordered):
+     Hello      { kind = 0, version u16, schema_hash u64, class_table_hash u64,
+                  tick_rate u16, server_tick u64 (0 from a client) }          // 29 bytes
+     Spawn      { kind = 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
+                  components: count varuint, [ ComponentNetId, encode(T) ] }  // full, filtered
+     Despawn    { kind = 3, tick u64, NetEntity }
+     EventState { kind = 4, tick u64, NetEntity, ComponentNetId, present: bool [+ encode(T)] }
+   ```
+
+   - Chunks carry only `stream = snapshot` components. An entity's snapshot state is never
+     split: a chunk that lists an entity lists every snapshot component that passes for that
+     client, possibly none.
+   - The server packs chunks greedily in NetEntity order, up to the smaller of the
+     connection's `max_unreliable_bytes()` and the channel's limit, and queues them starting
+     at chunk `tick % n`, wrapping, so transport's per-flush packet cap never starves the same
+     entities.
+   - An entity whose snapshot state does not fit one chunk sends its snapshot components as
+     `EventState`s through the view (step 8) instead. A `Spawn` or single component larger
+     than the `events` limit is counted in `SendReport::too_big` and logged once per entity.
+   - Losing a chunk costs one tick for its entities; the next tick resends them.
+   - The spec's `SnapshotMsg` (groups, baselines, owner slot, despawn hints) is the delta format
+     REPL-04 introduces under a new kind. This is the full-state subset, recorded with a
+     Resolution note.
+8. **The per-client view.** For each live client the server keeps the entities whose `Spawn`
+   transport accepted, and for each, the bytes last accepted for each event-stream component
+   and, while the entity is oversize, each snapshot component. Each `send` diffs it against
+   the current filtered state and writes, per client: `Despawn`s; then `Spawn`s in NetEntity
+   order (a reused index waits for its `Despawn`); then `EventState`s in (NetEntity,
+   ComponentNetId) order, each when the filtered bytes differ from the last accepted ones
+   (`present = false` when the component is gone or its condition now fails); then the
+   snapshot chunks, for spawned entities only. The view changes only when `Connection::send`
+   returns `Ok`; on `WouldBlock` that client's reliable writes stop for the tick and the next
+   diff retries them, so nothing is lost or reordered. A `Spawn` records the bytes of every
+   component it carries; the next chunk that lists the entity clears its snapshot entries.
+   The view is bounded by the world, so it needs no queue or cap. A write of an equal value is
+   not a change: the event stream carries every change of value, coalesced per tick and, under
+   backpressure, until the client can take it. ECS change ticks are not used, because a write
+   made after a send and before the next schedule run carries the tick that send recorded.
+9. **Client apply**, in `receive`:
+   - **Order.** `events` messages in order, then snapshot chunks in arrival order.
+   - **Validate first.** Each message is decoded to the end (erased `skip`) before anything
+     in it is applied. Counts never reserve memory and are bounded by the bits left and the
+     registry's size. A wrong kind for the channel, an unknown or out-of-order id, a component
+     of the wrong stream, an unknown `NetClass`, a `Spawn` of a mapped NetEntity or of an index
+     at or above 2^21, an `EventState` or `Despawn` for an unmapped entity, or bad padding is
+     `Protocol`.
+   - **State ticks.** Each mapped entity has a state tick, set by its `Spawn`. A chunk entry,
+     or an `EventState` for a snapshot component, applies only at or after it, and moves it
+     (`dropped_stale` otherwise). Event-stream `EventState`s always apply.
+   - **`Spawn`.** Spawn an entity; insert `NetId`, `NetReplicate { class, template }` and
+     each component; map it; send `NetSpawned`. Template instantiation is REPL-04's; REPL-03
+     records the template id and spawns empty, because the full state follows.
+   - **`Despawn`.** Despawn the entity, unmap it, send `NetDespawned`.
+   - **Chunk entry.** Unknown NetEntity: `dropped_unknown` (the spec's 1 s state buffer is
+     REPL-04's). Known: apply each listed component (erased `apply`: insert only when the
+     encoding differs), and remove the entity's other replicated `stream = snapshot`
+     components. A full state is authoritative about absence for the entities it lists, which
+     keeps `OwnerOnly` correct when ownership moves; a lost chunk lists nothing and removes
+     nothing.
+   - **`EventState`.** `present`: apply; absent: remove.
+   - **Hostile input.** Nothing panics. A malformed chunk is dropped (`malformed`) and the
+     connection stays. A malformed `events` message makes the client disconnect with
+     `ProtocolError` and return `Protocol`, because a lost reliable message cannot heal. A
+     mapped entity that the client's own code despawned is unmapped and sends `NetDespawned`.
+     The server drops and counts every client message after its `Hello`, never decoding it.
+10. **What REPL-03 does not do**, each named for its WP: baselines, deltas, the state ring,
+    `Snapshot` and template deltas (REPL-04); RPCs (REPL-05); relevancy and `TeamOnly`
+    (REPL-06); budgets and send rate (REPL-07); `ReplicationSink`, ownership commands and
+    `Replicated<T>` change events (REPL-08); the replay log (REPL-09); `blob` (REPL-10); stable
+    ids (REPL-18).
+    - **No setting goes live (D7).** The oracle sends every tick by definition, and REPL-07
+      owns the rate. `repl.ring_ticks` and the budgets stay unread.
+
+**Tests.**
+- `four_clients_converge_on_loopback`: on clean, zero-latency loopback, after the server's send
+  for tick T and each client's next `receive`, `client.state(world) == server.view(world,
+  connection)` exactly, every tick of the 300. The spawns, mutations, despawns and `Owner`
+  changes include `OwnerOnly` and `SkipOwner` components on both streams.
+- `converges_under_loss`: the conditioner with loss, reordering and duplication, then 1 s clean
+  with no mutation; then equality for every client.
+- `late_joiner_gets_everything`: the joiner's spawns exceed `net.reliable_unacked_cap_kb`, so
+  `WouldBlock` occurs and is retried (`SendReport::blocked > 0`).
+- `mismatched_schema_is_refused`, and the same for the class table and for `WIRE_VERSION`
+  (`ProtocolVersion`).
+- `oversize_entity_goes_on_events`: an entity larger than one chunk converges, shrinks back
+  into chunks, grows again, and converges each time.
+- `absence_is_judged_per_listed_entity`: a dropped chunk removes nothing, and an entity listed
+  with none of its components loses them all.
+- `same_seed_same_bytes`: two seeded runs send identical bytes per client per tick.
+- `owner_change_moves_owner_only_state`: on both streams, the old owner loses the value and the
+  new owner gains it.
+- `event_stream_removal_and_condition_change_arrive`.
+- `tail_entities_are_not_starved`: a world whose full state needs more than
+  `MAX_PACKETS_PER_FLUSH` packets converges once mutation stops.
+- `stale_state_is_not_applied`: a late chunk, a chunk that overtakes an `EventState`, and an
+  index reused after a generation wrap.
+- `index_reuse_orders_despawn_before_spawn`, under `WouldBlock`.
+- `hello_rules`: a non-`Hello` first message, a second `Hello`, a short `Hello`, a bad
+  `tick_rate`, and snapshot chunks before the `Hello`, which are dropped.
+- `net_id_is_restored`, and `class_change_respawns`.
+- `registry_from_another_world_is_refused` (`WrongWorld`), and
+  `unsupported_roles_are_refused`.
+- `send_runs_once_per_tick`: two `NetSend`s on one tick send once.
+- `quantised_codecs_reencode_identically`: for every fixture, encode∘decode∘encode equals encode
+  over 10,000 seeded values.
+- `client_decoders_never_panic`, also covering `EventState` with and without `present`, counts
+  far beyond the bits left (no large allocation), and the server's handling of random client
+  messages before and after a `Hello`.
+- `net_entity_ids`: lowest-first allocation, generation bump on reuse, dynamic ids below 2^21.
+- `layout_is_checked`, and `plugins_run_in_apps`: a server `App` and a client `App`, each with
+  `TransportPlugin` and `ReplicationPlugin` over loopback, step frames until a spawned entity
+  appears on the client.
+- REPL-01's `plugin_builds_headless` builds each role with a host, and refuses the others.
+- In the `registry` tests: the empty registry's two hashes pinned, and
+  `finish_is_all_or_nothing`.
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`. The plan check
+accepts REPL-18.
+
+**Review.**
+- Every client's `ReplicatedState` equals the server's view after convergence, under loss, and
+  exactly every tick on clean loopback.
+- A component whose condition fails for a client never reaches that client on any path:
+  chunk, `Spawn` or `EventState`.
+- The view records a reliable message as sent only when transport accepted it; nothing is
+  lost or reordered by `WouldBlock`.
+- The client never applies state older than what it holds for that entity.
+- Hostile bytes from either side never panic or allocate from a decoded count, and a client
+  cannot change server state.
+- The same seed sends the same bytes.
+- REPL-03 stays in the tree as the oracle, with its tests.
+
+Resolution (delegated review, 2026-11-02): D1 to D7, the deviation and R1 to R16 as in
+`reviews/repl03-expansion-review.md`.
+
+**Carried items.**
+- **From REPL-01:** REPL-03 honours `All`, `OwnerOnly` and `SkipOwner` (step 6), declares the
+  layout (step 3), writes components directly (step 9), and adds `ApplyReport`, `NetEntityMap`,
+  `NetSpawned` and `NetDespawned`. `NetEntity::stable` and `LevelInstanceId` go to REPL-18 (D5).
+  `Snapshot` (the spec's canonical type for an encoded state set) is REPL-04's, with the state
+  ring; REPL-03's chunks are wire messages, and `ReplicatedState` is its comparable state.
+- **From REPL-02:** step 1 says where `finish` runs; `ReplicationPlugin` is `#[non_exhaustive]`
+  with a constructor; the `Hello` carries both hashes (step 4); the erased functions send and
+  apply. Authored data naming a class by name moves to REPL-04 with templates.
+- **REPL-02 PR review notes, folded in:** N1 (`finish` checks both counts, components and
+  classes, each at most 65,536, before any `bind`, so it is all-or-nothing); N3 (the empty
+  registry's two hashes pinned); N4 (REPL-02's stale "Name `export_schema` here" sentence
+  trimmed); N6 (rustdoc on four `RegistryError` variants).
+
+**Built.** As above, in `euc_replication`'s `host`, `wire`, `server`, `client` and `state`
+modules and the plugin, with `tests/oracle.rs` (convergence, loss, joins, conditions, ids,
+determinism), `tests/handshake.rs` (the `Hello`, hand-made server messages against a real
+client, the host and the plugin in apps), `tests/codecs.rs`, and unit tests for the wire format,
+the erased functions and the client decoders. Additions the steps do not list:
+
+- `SendReport::waiting` counts entities waiting for a free dynamic index (step 5's "counted").
+- `ReplicationServer::set_tick_rate` sets the tick rate its `Hello` announces (the plugin sets it
+  from the kernel clock; 60 until then), and `ReplicationServer::dropped_client_messages` and
+  `clients` (the connections whose `Hello` passed) report the handshake and step 9's "counts".
+- `ReplicationClient::server_tick_rate` reads the server's `Hello`; `server_tick` is `Some` once it
+  has passed.
+- `ReplicatedState::iter` and `NetEntityMap::iter` list their entries in NetEntity order.
+- The erased `remove` returns whether it removed, so `ApplyReport::removed` counts real removals.
+- The client keeps the NetEntities of proxies its own code despawned until the server's
+  `Despawn`, so the server's later messages for them are ignored rather than refused as
+  `Protocol`, and logs a warning for each; when its connection goes, it despawns every proxy and sends `NetDespawned`.
+- A `NetReplicate` naming a class the registry does not hold is not replicated, counted in
+  `encode_errors` every tick and logged once; an entity that moves to such a class is despawned
+  on clients and loses its `NetId`.
+
+Provisional on: REPL-02, REPL-01, ECS-09, REFL-04, REFL-02 and TRAN-01 (review).
 
 ### REPL-04 Baselines and deltas
 
@@ -510,6 +888,15 @@ a template or scene spells it.
 **Goal.** Delta encoding against acked baselines with a state cache ring.
 
 **Tests.** Delta round-trip property test; convergence against REPL-03 under loss.
+
+**From REPL-03.** REPL-04 owns `Snapshot` (the spec's canonical type, with the state ring),
+template instantiation and deltas against templates, how authored data spells a class (by
+`NetClassDesc::name`), and the spec's 1 s buffer for state that arrives before its spawn.
+Its convergence test compares `ReplicationClient::state` under REPL-04 with
+`ReplicationServer::view` under REPL-03 for the same seeded world. Change gathering with
+ECS-11 must catch a write made after a send and before the next schedule run, which carries
+the tick the send recorded. The delta snapshot takes a new message kind and bumps
+`WIRE_VERSION`.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -550,6 +937,9 @@ impls included.
 
 **From REPL-01.** REPL-06 adds `TeamOnly`, a team id at replication's layer or below (gameplay's
 `TeamId` is at L4), and `force_relevant` and `wake` on the sealed `ReplicationCommandsExt`.
+Relevancy filters REPL-03's per-client view: an entity entering the relevant set gets a `Spawn`,
+one leaving gets a `Despawn`, and the oracle comparison filters `ReplicationServer::view` by the
+same verdicts.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -581,7 +971,8 @@ netcode.
 **Tests.** The vehicle-entry style ownership transfer test (on a generic prop).
 
 **From REPL-01.** REPL-08 owns `ReplicationSink` and `set_owner` on the sealed
-`ReplicationCommandsExt`.
+`ReplicationCommandsExt`. It tells a client which entities it owns, and fires the spec's
+`Replicated<T>` change events (item 14), which REPL-03 does not.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -612,6 +1003,8 @@ channel (`Reliable { ordered: false }`), in messages within the channel's limit 
 under the joining client's send budget. QUIC is not used (reviews/tran05-phase-decision.md).
 
 **Tests.** The JIP budget test at 16 clients.
+
+**From REPL-03.** `blob`'s first user: REPL-03 declares it and sends nothing on it.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -710,6 +1103,24 @@ written (invariant 8). An unknown name refuses to register. A game that needs th
 it in its `docs/engine-improvements.md`, and the WP moves to that milestone.
 
 **Spec.** What to build items 1 and 8; Interest management; Invariants 8.
+
+### REPL-18 Stable ids for level-placed entities
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REPL-03, WPART-11 | todo |
+
+**Scope.** `NetEntity::stable(level, local)` and `LevelInstanceId`. Each level instance gets an
+index range at or above 2^21 (REPL-03 keeps dynamic indices below it), and `local` is the
+entity's index in the level's cooked, sorted guid table (the ECS-09 resolution under
+What-to-build item 2), so server and client compute the same `NetEntity` and the client finds
+its entity with `World::guid_entity`. Such entities need no `Spawn`. Decide how instance ranges
+are assigned when a level is instanced several times or nested, how a client learns that a
+stable entity was destroyed, and how replays name them. Bumps `WIRE_VERSION`. Until this lands,
+a game spawns its replicated level entities on the server only, and clients receive them by
+`Spawn`.
+
+**Spec.** What to build item 2 and its resolutions; world-partition Level instances.
 
 ## Module rules for implementers
 
