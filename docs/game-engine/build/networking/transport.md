@@ -194,8 +194,9 @@ to endpoint buffer, and the slots returned to the thread once the endpoint has r
 `Endpoint::queued_datagrams` (hidden) let the bench wait for a tick's datagrams.
 
 Still open:
-- `bench_load_16x60` on a 4-vCPU cloud VM over loopback: a median of about 0.24 ms per tick, over
-  the 0.05 ms target and the 0.1 ms hard limit. The row does not change here.
+- `bench_load_16x60` on a 4-vCPU cloud VM over loopback: about 0.24 ms per tick, over the 0.05 ms
+  target and the 0.1 ms hard limit. The IO layer is not the cost: batched IO beats portable on
+  the same machine. TRAN-11 owns the row, which does not change here.
 - Person check: run cargo test -p euc_platform -p euc_transport on Windows (one IO thread, WSAPoll, the ICMP reset path) and on macOS (one IO thread, poll(2)).
 - Person check: run bench_load_16x60 on the dedicated-server reference VM and record it against the budget row.
 
@@ -397,6 +398,26 @@ type and flags as fields, not the header byte, and its payload bytes start after
 
 **Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
 the P3b work packages waiting at `review`. Every dependency is `done`.
+
+### TRAN-11 Transport CPU per datagram and the P3 load row
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-02 | todo |
+
+**Scope.** `bench_load_16x60` holds the P3 row (0.05 ms, hard limit 0.1 ms) on the reference VM,
+or a person changes the row. Add `bench_seal_send` and `bench_recv_open`: their rows and
+baselines exist, but no bench does. Each measures one 1,200-byte datagram through the real code
+path without sockets. Profile a `bench_load_16x60` tick. TRAN-02's review measured about 0.10 ms
+in `poll` and 0.17 ms in `flush` for 32 datagrams each way (4 vCPU, loopback). Portable sockets
+were slower, so the cost is the per-datagram core and the kernel, not the IO layer. Remove what
+the profile shows, starting with per-message allocations on the send and receive path (the
+spec's zero-allocation row). If the row is still out of reach, the PR proposes a row change with
+the measured per-datagram costs, for a person to approve. The budget table and
+`verify/baselines` change only with that approval. Ruling: reviews/tran02-pr301-review.md.
+
+**Spec.** Performance budgets; Definition of done (zero allocations on the hot path; the P3
+load row).
 
 ## Module rules for implementers
 

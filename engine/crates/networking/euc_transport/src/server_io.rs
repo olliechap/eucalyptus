@@ -160,6 +160,8 @@ pub struct ServerUdpIo {
     out_meta: [(SocketAddr, usize); IO_BATCH],
     out_len: usize,
     dscp: bool,
+    /// The send and receive buffers the OS kept, read once at bind.
+    buffers: (usize, usize),
     send_dropped: u64,
 }
 
@@ -218,8 +220,9 @@ impl ServerUdpIo {
         };
         let (first, dscp) = open_marked(addr, base, dscp)?;
         let addr = first.local_addr()?;
+        let buffers = first.buffer_sizes()?;
         if let Some(asked) = buffer {
-            let (send, recv) = first.buffer_sizes()?;
+            let (send, recv) = buffers;
             if send < asked || recv < asked {
                 tracing::warn!(
                     target: "euc.transport",
@@ -257,6 +260,7 @@ impl ServerUdpIo {
             out_meta: [(addr, 0); IO_BATCH],
             out_len: 0,
             dscp,
+            buffers,
             send_dropped: 0,
         };
         for (i, socket) in sockets.into_iter().enumerate() {
@@ -503,13 +507,7 @@ impl DatagramIo for ServerUdpIo {
     }
 
     fn socket_info(&self) -> Option<SocketInfo> {
-        let (send_buffer, recv_buffer) = self
-            .sockets
-            .iter()
-            .flatten()
-            .next()
-            .and_then(|s| s.buffer_sizes().ok())
-            .unwrap_or((0, 0));
+        let (send_buffer, recv_buffer) = self.buffers;
         let sum = |f: fn(&Inbox) -> &AtomicU64| -> u64 {
             self.inboxes
                 .iter()

@@ -113,6 +113,8 @@ pub struct UdpIo {
     socket: PlatformUdp,
     addr: SocketAddr,
     dscp: bool,
+    /// The send and receive buffers the OS kept, read once at bind.
+    buffers: (usize, usize),
 }
 
 impl UdpIo {
@@ -125,10 +127,12 @@ impl UdpIo {
     pub fn bind_with(addr: SocketAddr, options: UdpOptions) -> Result<Self, TransportError> {
         let socket = open_udp(addr, options)?;
         let addr = socket.local_addr()?;
+        let buffers = socket.buffer_sizes()?;
         Ok(Self {
             socket,
             addr,
             dscp: options.dscp.is_some(),
+            buffers,
         })
     }
 }
@@ -157,7 +161,7 @@ impl DatagramIo for UdpIo {
     }
 
     fn socket_info(&self) -> Option<SocketInfo> {
-        let (send_buffer, recv_buffer) = self.socket.buffer_sizes().unwrap_or((0, 0));
+        let (send_buffer, recv_buffer) = self.buffers;
         Some(SocketInfo {
             backend: IoBackend::Portable,
             threads: 0,
