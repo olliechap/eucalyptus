@@ -75,10 +75,10 @@ fn consented_events_reach_ingest_in_batches() {
     let upload = report.upload.unwrap();
     assert_eq!(upload.events_sent, 5, "start, 2 frames, 1 hitch, settings");
     let store = server.store();
-    assert_eq!(store.events.len(), 5);
+    assert_eq!(store.events().len(), 5);
     assert_eq!(store.rejected, 0);
     let names: Vec<&str> = store
-        .events
+        .events()
         .iter()
         .map(|e| c.registry().schema(e.name).unwrap().name.as_str())
         .collect();
@@ -150,9 +150,9 @@ fn an_outage_spools_batches_and_sends_them_first_later() {
     assert_eq!((r.spool_sent, r.events_sent), (1, 1));
     assert!(spool.pending().is_empty());
     let store = server.store();
-    assert_eq!(store.events.len(), 2);
+    assert_eq!(store.events().len(), 2);
     assert!(
-        store.events[0].time_s < store.events[1].time_s,
+        store.events()[0].time_s < store.events()[1].time_s,
         "oldest first"
     );
     // Lowering consent forgets spooled events.
@@ -178,15 +178,14 @@ fn ingest_drops_unknown_and_personal_events() {
         {"name":"session.start","time_s":0,"session":2,"build":"1","props":{"mode":"mission"}}
     ]}"#;
     let r = t
-        .send(&Request::post(
-            EVENTS_PATH,
-            BATCH_CONTENT_TYPE,
-            body.to_vec(),
-        ))
+        .send(
+            &Request::post(EVENTS_PATH, BATCH_CONTENT_TYPE, body.to_vec())
+                .with_header(CONSENT_HEADER, "full"),
+        )
         .unwrap();
     assert!(r.ok());
     let store = server.store();
-    assert_eq!((store.events.len(), store.rejected), (1, 3));
+    assert_eq!((store.events().len(), store.rejected), (1, 3));
     let bad = t.send(&Request::post(
         EVENTS_PATH,
         BATCH_CONTENT_TYPE,
@@ -365,12 +364,12 @@ fn remote_config_is_fetched_cached_and_its_kill_switch_stops_upload() {
             .to_bytes()
             .unwrap(),
     );
-    let before = server.store().events.len();
+    let before = server.store().events().len();
     let _ = c.tick(122.0, ok);
     assert_eq!(c.consent(), Consent::None);
     start(&c, 123.0);
     assert!(c.sink().is_empty());
     let _ = c.tick(300.0, ok);
-    assert_eq!(server.store().events.len(), before);
+    assert_eq!(server.store().events().len(), before);
     let _ = std::fs::remove_dir_all(dir);
 }

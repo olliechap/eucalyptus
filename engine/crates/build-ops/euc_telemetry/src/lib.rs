@@ -15,7 +15,9 @@
 //!   figure ([`CrashFree`]).
 //! - Signed remote config ([`ConfigCache`], [`SignedConfig`]) with locked cvars, rollouts and a
 //!   disk cache.
-//! - [`IngestServer`], a local ingest service for tests and local runs.
+//! - [`IngestServer`], a local ingest service for tests and local runs. It drops events beyond
+//!   the consent a request declares, keeps each residency region's data apart, refuses regions it
+//!   does not serve and expires data by each region's [`RegionPolicy`] (TELE-10).
 //!
 //! [`TelemetryClient`] puts them together for a game client:
 //!
@@ -39,6 +41,7 @@ mod consent;
 mod crash;
 mod event;
 mod ingest;
+mod policy;
 mod sink;
 mod upload;
 
@@ -64,14 +67,19 @@ pub use event::{
     EventRegistry, EventSchema, Prop, PropKind, SessionId, TelemetryEvent, ENGINE_EVENTS,
     EVENTS_ASSET, MAX_PROPS, MAX_STR,
 };
-pub use ingest::{IngestServer, IngestStore};
+pub use ingest::{
+    IngestClock, IngestConfig, IngestServer, IngestStore, RegionStore, StoredCrash, StoredEvent,
+    LOCAL_REGION,
+};
+pub use policy::{valid_region, RegionPolicies, RegionPolicy, MAX_REGION_LEN};
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};
 #[cfg(feature = "https")]
 pub use upload::HttpsTransport;
 pub use upload::{
     encode_batch, HttpTransport, Method, Request, Response, Spool, SpoolKind, Transport,
     UploadReport, Uploader, BATCH_BYTES, BATCH_CONTENT_TYPE, BATCH_ZSTD_CONTENT_TYPE,
-    BATCH_ZSTD_LEVEL, CONFIG_PATH, CRASH_PATH, EVENTS_PATH, JSON_FALLBACK_RETRY_S, MAX_BATCH_BYTES,
+    BATCH_ZSTD_LEVEL, CONFIG_PATH, CONSENT_HEADER, CRASH_PATH, EVENTS_PATH, JSON_FALLBACK_RETRY_S,
+    MAX_BATCH_BYTES, REGION_HEADER,
 };
 
 /// Errors at the crate boundary.
@@ -103,6 +111,8 @@ pub enum TelemetryError {
     NoConsent,
     #[error("no transport is set")]
     NoTransport,
+    #[error("region policy: {0}")]
+    Policy(String),
 }
 
 /// The props of `settings.applied`, and no others: player settings publishes them when a
@@ -203,13 +213,29 @@ impl TelemetryClient {
         }
     }
 
-    /// The account and region online services gave the session.
+    /// The account and region online services gave the session. The region goes with every
+    /// upload (TELE-10); one that is not a region id ([`valid_region`]) sends none. Events still
+    /// in the ring from an earlier region are spooled under it, or dropped, never sent under the
+    /// new one ([`Uploader::set_region`]).
     pub fn set_account(&mut self, account: Option<AccountId>, region: &str) {
         self.account = account;
+        let new = valid_region(region).then_some(region);
+        match self.uploader.as_mut() {
+            Some(uploader) => uploader.set_region(new, &self.sink),
+            None => {
+                let old = valid_region(&self.region).then_some(self.region.as_str());
+                if old.is_some() && old != new {
+                    while !self.sink.drain(RING_EVENTS).is_empty() {}
+                }
+            }
+        }
         self.region = region.to_string();
     }
 
-    pub fn set_uploader(&mut self, uploader: Uploader) {
+    /// Sets the uploader; it sends under the session's region.
+    pub fn set_uploader(&mut self, mut uploader: Uploader) {
+        let region = valid_region(&self.region).then_some(self.region.as_str());
+        uploader.set_region(region, &self.sink);
         self.uploader = Some(uploader);
     }
 

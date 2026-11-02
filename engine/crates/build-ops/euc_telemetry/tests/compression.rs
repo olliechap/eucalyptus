@@ -101,7 +101,7 @@ fn compressed_batch_round_trip() {
     );
     assert_eq!(r.bytes_sent, log.iter().map(|(_, n)| n).sum::<usize>());
     let store = server.store();
-    assert_eq!((store.events.len(), store.rejected), (300, 0));
+    assert_eq!((store.events().len(), store.rejected), (300, 0));
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn the_largest_batch_round_trips() {
     assert_eq!(r.events_sent, 4_000);
     let log = log.lock().unwrap().clone();
     assert!(log.iter().all(|(t, _)| t == BATCH_ZSTD_CONTENT_TYPE));
-    assert_eq!(server.store().events.len(), 4_000);
+    assert_eq!(server.store().events().len(), 4_000);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn uploader_falls_back_to_json_on_415() {
             BATCH_CONTENT_TYPE
         ]
     );
-    assert_eq!(server.store().events.len(), 18);
+    assert_eq!(server.store().events().len(), 18);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn spooled_batches_stay_json_and_are_compressed_on_send() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].0, BATCH_ZSTD_CONTENT_TYPE);
     assert!(log[0].1 < on_disk.len());
-    assert_eq!(server.store().events.len(), 20);
+    assert_eq!(server.store().events().len(), 20);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -179,7 +179,7 @@ fn ingest_refuses_bad_frames() {
     let server = ingest();
     let mut t = HttpTransport::loopback(server.addr()).unwrap();
     let post = |t: &mut HttpTransport, content_type: &str, body: Vec<u8>| {
-        t.send(&Request::post(EVENTS_PATH, content_type, body))
+        t.send(&Request::post(EVENTS_PATH, content_type, body).with_header(CONSENT_HEADER, "full"))
             .unwrap()
             .status
     };
@@ -187,7 +187,7 @@ fn ingest_refuses_bad_frames() {
     let mut frame = Vec::new();
     euc_compress::compress_zstd(&json, BATCH_ZSTD_LEVEL, None, &mut frame).unwrap();
     assert_eq!(post(&mut t, BATCH_ZSTD_CONTENT_TYPE, frame.clone()), 200);
-    assert_eq!(server.store().events.len(), 50);
+    assert_eq!(server.store().events().len(), 50);
     // Truncated, with a byte after it, and every byte of the frame flipped in turn: never
     // accepted as something else, never a panic.
     assert_eq!(
@@ -217,7 +217,7 @@ fn ingest_refuses_bad_frames() {
     assert_eq!(post(&mut t, BATCH_ZSTD_CONTENT_TYPE, json.clone()), 400);
     assert_eq!(post(&mut t, "application/octet-stream", frame), 415);
     assert_eq!(post(&mut t, BATCH_CONTENT_TYPE, json), 200);
-    assert_eq!(server.store().events.len(), 100);
+    assert_eq!(server.store().events().len(), 100);
 }
 
 #[test]

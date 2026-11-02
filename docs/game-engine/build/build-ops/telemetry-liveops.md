@@ -10,18 +10,20 @@
 
 ## Where the code stands
 
-- 3,433 lines, 21 tests. `event.rs` (`EventRegistry`, `ENGINE_EVENTS`, schema lint against personal
+- 4,008 lines, 48 tests. `event.rs` (`EventRegistry`, `ENGINE_EVENTS`, schema lint against personal
   data), `sink.rs` (`BatchingSink` ring of 4,096, crash and economy events never dropped),
   `consent.rs`, `upload.rs` (`Uploader`, disk `Spool`, `HttpTransport` loopback only), `ingest.rs`
   (`IngestServer` on `TcpListener`), `crash.rs` (`find_reports` parsing diagnostics' text crash
   files, `CrashUpload`, `SymbolIndex` stub, `CrashFree`), `config.rs` (`SignedConfig`, `ConfigCache`,
-  `LOCKED_CVARS`, rollout buckets). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
+  `LOCKED_CVARS`, rollout buckets), `policy.rs` (`RegionPolicies`, TELE-10). `EventRegistry::from_cooked` reads a game's `telemetry/events.ron`;
   the game client opens telemetry and forwards each settings commit as `settings.applied`.
 - HTTPS upload: `HttpsTransport` over `euc_tls` behind the `https` feature, checking certificates
+- Consent and region checks at ingest: declared in request headers, events beyond the consent
+  dropped, a region not served refused with 421, data kept per region and expired by each region's
+  policy (TELE-10, review).
   against the OS trust store or PEM roots (TELE-03, done).
 - **Missing:** zstd batches
-  (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, consent and
-  region checks at ingest, network and session events,
+  (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, network and session events,
   `telemetry.trace_export`, experiments, heatmaps, alerts, regression
   tasks, the agent surface, `euc_telemetry_svc`. Settings: 8 keys, 5 live.
 
@@ -215,12 +217,24 @@ tenth of that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TELE-03 | todo |
+| P3b | M | TELE-03 | review |
 
 **Scope.** Ingest refuses events beyond the consent level a batch declares and routes by region; a
 per-region crash policy document, written by a person, says what is kept and for how long.
 
 **Spec.** Module spec privacy sections.
+
+**Built.** Requests declare consent and region in two headers (`Euc-Telemetry-Consent`,
+`Euc-Telemetry-Region`); ingest drops events the declared consent does not cover (200, counted),
+answers 421 for a region it does not serve, keeps each region's data apart, refuses a crash
+upload without crash consent (403) unless the region's policy keeps crashes without it, and
+expires each region's data by its retention. `RegionPolicies` is the policy document's format and
+checks; the client keeps each spooled file's region and spools the ring under the old region when
+the region changes. Expansion and calls: `reviews/tele10-expansion.md`.
+
+**Still open (person).** Each game's policy document itself, and its sign-off. The client does not
+yet read the policy, so it still sends nothing at consent `none` even where a region keeps
+crashes; the account's consent bit on the service side is TELE-11 and TELE-13.
 
 ### TELE-11 Ingest service
 
