@@ -30,6 +30,8 @@
 
 **Done (path MTU discovery, TRAN-03, review).** Each connection probes for a larger datagram in each direction, DPLPMTUD-style (RFC 8899): a probe is a keep-alive padded to the size under test and flagged `FLAG_PROBE`, so the receiver skips the padding. Each search probes `net.mtu_max` first, so a clean path takes one probe; if that is ruled out, it binary-searches between the largest size acked and the smallest not yet ruled out, from `net.mtu_floor` up. One probe is in flight at a time, and a probe goes out only when the whole probe fits in the send budget's spare bytes, so a saturated connection's search waits. A size is ruled out after three lost probes, but a probe loss counts only when a packet sent after the probe was acked first; a probe lost while nothing got through (an outage) is inconclusive and the size is probed again. The search stops within 8 bytes and starts again after 600 s in case the path grew. A probe is not a keep-alive for idle timing, since the path may drop it. Lost probes are not packet loss: they do not count in `packets_lost` or the loss ratio and do not cut congestion control. Three lost packets above the floor, with none as large acked in between, drop the connection back to the floor at once; the floor is then confirmed, and the search restarts a second after a packet sent after the fallback is acked. Fragments and unreliable messages stay sized for the floor, so a path that shrinks never strands a queued message; only how much fits in one datagram grows. A large reliable message gains nothing from a larger path yet: its floor-sized fragments still go one per datagram, and only small messages coalescing beside a fragment benefit (see the note under Risks and open questions). `mtu` is this endpoint's send direction; the peer searches its own path and may differ. Probes count in `bytes_sent` but not `packets_sent`. `Connection::mtu` and `TransportStats::mtu` give the size in use, with `pmtu_probes_sent`, `pmtu_probes_lost` and `pmtu_fallbacks`. `LinkModel::max_datagram` drops datagrams above a path size (counted as `LinkStats::too_big`), and `Endpoint::set_conditioner` switches a conditioner at run time. `net.mtu_max` is live. Tests: `path_mtu_discovery_reaches_the_ceiling_on_a_clean_path` (1452 with one probe), `path_mtu_never_exceeds_a_capped_path` (1,300-byte path with 2% loss: no data datagram is ever cut), `path_mtu_falls_back_when_the_path_shrinks` (both ends), `an_outage_does_not_pin_the_path_mtu_low` (3 s and 5 s outages, both ends back at 1452), `a_saturated_sender_never_probes_and_an_idle_one_does`, `a_path_probe_is_a_flagged_keep_alive_padded_to_its_size` (pins the wire encoding), and the search's unit tests.
 
+**Done (MNP first byte and wire revision, TRAN-10, review).** The header's first byte is `0b10`, a 4-bit packet type and two flags (`FLAG_ACK_VALID`, `FLAG_PROBE`), so every MNP datagram starts with a byte in `0x80`–`0xBF`; the header stays 8 bytes and types 8 to 15 are free for Noise IK and relay packets. `wire::is_mnp_first_byte` classifies every received datagram before bans, rate limits or parsing: anything else, an empty datagram included, raises `EndpointCounters::foreign_datagrams` and is dropped, never counted as malformed and never given a connection slot. There is no hook for a foreign protocol yet (TRAN-05). `wire::WIRE_REVISION` (1) joins the protocol id in the associated data of connect tokens, challenge cookies, handshake packets and every connection packet, so builds on different wire revisions fail at the token open or the first packet. Tests: every type and flag combination encodes into the range, QUIC long and short headers, a STUN binding request and an empty datagram are counted as foreign without touching the malformed counter, rate limits, bans or slots, and a client, server or token minter on another revision never connects.
+
 **Still to do.** Batched server IO through platform `NetSubmit` and the transport IO threads (`net.io_threads`), socket buffer sizes and DSCP (`net.socket_buffer_kb`, `net.dscp`; platform's `UdpOptions` sets them since PLAT-06, and TRAN-02 makes the settings live), the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, `xtask net-dump` (packet log to pcapng) and the Wireshark Lua dissector, dumping the packet log on a desync (replication's call), the stats overlay, conditioner profiles as RON assets, zero allocation on the hot path (messages are owned `Vec`s today) and the counting-allocator test, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the rest of the agent surface. `set_conditioner` and `disconnect` need a `net.simulate` grant, which `euc_agent_surface` does not have yet; `load_test` needs that grant and `session.manage`, and the load-test harness (TRAN-08). `encode_preview` and `invariants` are reads under `world.read`: `encode_preview` waits on a way to look up a `NetCodec` type by name, and `invariants` on checks that report the eight invariants at run time. Endpoints are attached to `NetSurface` by the host; `eucalyptus-mcp` attaches none yet, so its headless sessions answer only `net_list_profiles`. Weighted round-robin among equal priorities is a plain rotation for now.
 
 ## Purpose and scope
@@ -82,6 +84,11 @@ for tests. It knows nothing about entities, ticks or gameplay; replication and n
 
     **Resolution (delegated review, 2026-10-29):** `#[derive(NetCodec)]` lives in `euc_transport_macros` and is re-exported by `euc_transport`. The `net` keys are `bits`, `range` and `precision`. Their table, the parser for the reflection spec's canonical value text and the codec plan types live in `euc_transport_attrs`. That crate depends on nothing and is used both by the derive (compile time, errors spanned on the key or value) and by `euc_transport::net_field_codec` (runtime, over `FieldInfo::attrs`), so the two cannot disagree. A field that carries keys must have its type written as a primitive (`u8`..`u64`, `i8`..`i64`, `f32`), because `FieldInfo::type_name` records the type as written. Keys on an alias, a path, `bool` or a nested type are an error. `delta` is reserved and refused (see Bit packing). Collections (`max_len`) are not supported yet, and no `NetCodec` impl exists for `Vec`, `String` or maps.
 14. **QUIC control plane** (`euc_transport_quic`): QUIC connection to the same server for reliable bulk streams (blobs, replay chunks, admin); never used for per-tick gameplay traffic. Backend control is online-services' gRPC.
+
+    **Resolution (delegated review, 2026-11-01):** item 14 is built in P4 with its first consumer
+    (TRAN-05), not in v1/P3. MNP keeps its first byte in `0x80`–`0xBF` (TRAN-10), so QUIC can share
+    the MNP socket. Ruling: reviews/tran05-phase-decision.md.
+
 15. **Loopback transport**: in-process `Endpoint` pair with the same API and the conditioner in the path; used by PIE, listen servers and tests.
 16. **Network conditioner** (`NetConditioner`, crate `euc_net_sim`): configurable latency, jitter (normal or Pareto), random and Gilbert-Elliott burst loss, duplication, reordering, bandwidth cap, link outages, scripted timelines; named profiles (`lan`, `good_wifi`, `cross_continent`, `mobile_hotspot`, `terrible`).
 17. **NAT traversal and relays**: ICE-lite candidate exchange via online-services signalling, UDP hole punching for listen-server/co-op sessions, Eucalyptus relay server (stateless forwarding by connection id), and a `RelayProvider` plugin interface for platform relays (Steam Datagram Relay-class, console relays).
@@ -120,7 +127,7 @@ protocol without sockets.
  0                   1                   2                   3
  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-| type(4)|flags(4)|          connection id (24 bits)             |   plaintext, AEAD associated data
+|1 0|type(4)|f(2)|          connection id (24 bits)             |   plaintext, AEAD associated data
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 |            packet sequence (u64, sent as low 32 bits)           |   nonce = (seq, direction)
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -135,6 +142,13 @@ protocol without sockets.
 +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 ```
 
+- The first byte is `0b10`, a 4-bit type and two flags (`ACK_VALID`, `PROBE`), so every MNP
+  datagram starts with a byte in `0x80`–`0xBF`, which QUIC (fixed bit set) and STUN (two zero
+  bits) never use (RFC 9443). The endpoint classifies the first byte before anything else and
+  drops a foreign datagram uncounted by bans and rate limits (TRAN-10). Types 8 to 15 are free.
+- The associated data of tokens, challenge cookies and packets carries the game's protocol id and
+  the engine's MNP wire revision (`WIRE_REVISION`, 1), so builds on different revisions fail
+  authentication instead of misparsing each other (TRAN-10).
 - Fixed overhead: 8 bytes plaintext header + 10 bytes encrypted header + 16-byte tag = 34 bytes,
   plus 2–4 bytes per message block. Datagram sizes are UDP payload; IP and UDP headers (28 B on
   IPv4, 48 B on IPv6) are extra. A 1,200-byte datagram carries ≥ 1,160 bytes in one message block.
@@ -535,10 +549,17 @@ fn send_snapshot(conn: &mut Connection, ch: ChannelId, delta: &SnapshotDelta) ->
 
 ## Data formats and schemas
 
-- **MNP datagram**: as in "Packet format". Protocol id (u64 constant + version) is in the
-  connect token and the AEAD associated data, so mismatched builds fail authentication rather
-  than misparse. Versioning: the protocol id changes on any wire-incompatible change; servers may
-  accept two protocol ids during a rolling deploy.
+- **MNP datagram**: as in "Packet format". The associated data of tokens, cookies and packets
+  binds the game's protocol id and the engine's `WIRE_REVISION` (`wire::binding`), so mismatched
+  builds fail authentication rather than misparse. The engine bumps `WIRE_REVISION` on any change
+  to the MNP wire; the game changes its protocol id for incompatibilities of its own (channel
+  layout mismatches are already caught by `layout_hash`). An endpoint speaks one revision, so a
+  rolling deploy runs a server pool per revision, and online services mint each token for the
+  revision of the server it allocates. A client on an unsupported revision learns that from online
+  services ("update required"), never from MNP: MNP has no version negotiation and no
+  unauthenticated reject. Every MNP first byte is in `0x80`–`0xBF`, which RFC 7983 and RFC 9443
+  give to RTP/RTCP; MNP carries voice as Opus in its own channels, so RTP/SRTP never shares the
+  MNP socket (TRAN-10).
 - **Control packet types** (4-bit `type`): `ConnectionRequest`, `Challenge`, `ChallengeResponse`,
   `Connected`, `Denied`, `Payload`, `KeepAlive`, `Disconnect`, `RelayWrap`. A path MTU probe
   is not a type of its own: it is a `KeepAlive` with header flag `FLAG_PROBE` (2), its body
@@ -546,7 +567,8 @@ fn send_snapshot(conn: &mut Connection, ch: ChannelId, delta: &SnapshotDelta) ->
   ignore the padding; `FLAG_PROBE` on any other type makes the packet malformed. Flag 1 is
   `FLAG_ACK_VALID` (the ack header carries an ack). (TRAN-03 review R3: this replaces the
   `PathProbe` type; types 8 to 15 stay free.)
-- **ConnectToken** (sealed part, 1,024 bytes, XChaCha20-Poly1305 with the server-shared key):
+- **ConnectToken** (sealed part, 1,024 bytes, XChaCha20-Poly1305 with the server-shared key,
+  bound in its associated data to the protocol id, `WIRE_REVISION` and expiry):
   `{protocol_id u64, created u64, expires u64, client_id u64, timeout_s u16, server_addrs [≤ 32],
   c2s_key [32], s2c_key [32], user_data [256]}`. Public part: `{protocol_id, created, expires,
   server_addrs, nonce}`. Format owned here; minted by [online-services](online-services.md).
@@ -700,7 +722,7 @@ write ourselves.
 
 ### Definition of done (v1, P3)
 
-- [ ] All "What to build" items 1–9, 11–16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 17, NAT traversal, may be relay-only in v1).
+- [ ] All "What to build" items 1–9, 11–13, 15, 16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 14, the QUIC control plane, is built in P4 with its first consumer (TRAN-05); 17, NAT traversal, may be relay-only in v1).
 - [ ] 16 clients at 60 Hz in the P3b mission over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
 - [ ] Loopback PIE behaves identically to sockets for replication tests (same message order under the same conditioner seed).
 - [ ] Zero allocations on the hot path (counting allocator test).
@@ -806,8 +828,8 @@ Invariants exposed via `net.transport.invariants`: the eight invariants above.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P3 | Sans-IO core (or wrapped bootstrap behind our API), portable sockets, tokens, channels, conditioner, loopback, QUIC control plane, relay-only NAT story | P6 load tests: 150 × 60 Hz exceeds 1.0 ms per tick or 48 × 128 Hz exceeds 0.4 ms; allocation on the hot path; congestion behaviour poor in telemetry |
-| v2 | P4–P6 | In-house everything except crypto/QUIC; batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
+| v1 | P3 | Sans-IO core (or wrapped bootstrap behind our API), portable sockets, tokens, channels, conditioner, loopback, relay-only NAT story | P6 load tests: 150 × 60 Hz exceeds 1.0 ms per tick or 48 × 128 Hz exceeds 0.4 ms; allocation on the hot path; congestion behaviour poor in telemetry |
+| v2 | P4–P6 | In-house everything except crypto/QUIC; QUIC control plane (P4, TRAN-05); batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
 | v3 | P7 | Shard-to-shard links (low-latency reliable lanes between servers in one region), multi-path failover (Wi-Fi + 5G), kernel-bypass option (AF_XDP) for relay hosts, post-quantum hybrid handshake, hardware crypto offload where NICs support it | — (10-year target) |
 
 10-year notes: expect ubiquitous low-latency 5G/6G and edge compute; the transport should allow
@@ -828,7 +850,7 @@ exceptional.
 - **Bootstrap crate drift.** If we adopt a Tier 1 bootstrap in P3 its semantics may leak.
   Mitigation: property tests are written against our API, not the crate.
 - **Note (delegated review, 2026-10-29):** two follow-ups the `NetCodec` derive leaves open. (1) If reflection records each field's resolved scalar kind, the rule that keyed fields are spelled as primitives can be lifted in the derive and the runtime parser together. (2) An editor range (`#[reflect(hint(range(..)))]`) wider than a field's `net.range` lets the inspector set a value the wire refuses (integers) or clamps (floats). A lint could compare the two. `net.delta` is reserved for replication's integer delta coding and is refused until it has a meaning.
-- **Note (TRAN-03 review, 2026-11-01), before any external build:** the engine has no MNP wire revision of its own; the protocol id comes from the game. A wire change such as the TRAN-03 path probe would make builds with different engines misparse each other instead of failing authentication. A follow-up should fold an engine-owned MNP wire revision into the associated data next to the game's protocol id. A second follow-up: back off the fallback restart (1, 2, 4 … 60 s) so a flapping path or a peer withholding acks cannot keep a connection re-searching, which would also trim the roughly 25 probes sent from spare budget during a 5 s outage in mid-search.
+- **Note (TRAN-03 review, 2026-11-01), before any external build:** the engine has no MNP wire revision of its own; the protocol id comes from the game. A wire change such as the TRAN-03 path probe would make builds with different engines misparse each other instead of failing authentication. A follow-up should fold an engine-owned MNP wire revision into the associated data next to the game's protocol id. A second follow-up: back off the fallback restart (1, 2, 4 … 60 s) so a flapping path or a peer withholding acks cannot keep a connection re-searching, which would also trim the roughly 25 probes sent from spare budget during a 5 s outage in mid-search. Filed as TRAN-10, together with the first-byte reservation.
 - **Note (TRAN-03 review, 2026-11-01):** a larger path MTU does not speed up large reliable messages yet. Fragments are sized for `net.mtu_floor` (1,158 bytes of payload), so a 1,452-byte datagram still carries one fragment; only small messages coalescing beside it benefit. A follow-up could size fragments so that k fit a floor datagram and k + 1 a 1,452-byte one, or size them at send time and re-split on a fallback.
 - **Open question**: do we need browser clients (WebTransport) for spectating or cloud streaming
   front-ends? Current lean: no for runtime; spectators get server-side encoded video.

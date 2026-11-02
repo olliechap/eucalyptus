@@ -203,6 +203,7 @@ pub struct Connection {
     pub(crate) token_id: u64,
     pub(crate) keys: Keys,
     protocol_id: u64,
+    wire_revision: u16,
     layout: Arc<ChannelLayout>,
     config: Arc<TransportConfig>,
     pub(crate) next_seq: u64,
@@ -263,6 +264,8 @@ pub(crate) struct ConnectionInit {
     pub token_id: u64,
     pub keys: Keys,
     pub protocol_id: u64,
+    /// The endpoint's [`wire::WIRE_REVISION`].
+    pub wire_revision: u16,
     pub layout: Arc<ChannelLayout>,
     pub config: Arc<TransportConfig>,
     pub timeout_s: u16,
@@ -323,6 +326,7 @@ impl Connection {
             token_id: init.token_id,
             keys: init.keys,
             protocol_id: init.protocol_id,
+            wire_revision: init.wire_revision,
             layout: init.layout,
             cc: Congestion::new(config.cc_enabled, config.cc_queue_delay_ms, budget),
             config,
@@ -586,10 +590,10 @@ impl Connection {
         }
     }
 
-    pub(crate) fn aad(&self, header: &[u8]) -> [u8; HEADER_BYTES + 8] {
-        let mut a = [0u8; HEADER_BYTES + 8];
+    pub(crate) fn aad(&self, header: &[u8]) -> [u8; HEADER_BYTES + wire::BINDING_BYTES] {
+        let mut a = [0u8; HEADER_BYTES + wire::BINDING_BYTES];
         a[..HEADER_BYTES].copy_from_slice(&header[..HEADER_BYTES]);
-        a[HEADER_BYTES..].copy_from_slice(&self.protocol_id.to_le_bytes());
+        a[HEADER_BYTES..].copy_from_slice(&wire::binding(self.protocol_id, self.wire_revision));
         a
     }
 

@@ -5,7 +5,7 @@
 | Module spec | [networking/transport.md](../../modules/networking/transport.md) |
 | Crates | `euc_transport` (L2); `euc_transport_quic` and `euc_net_sim` are specified, not built |
 | Level now | v1: sans-IO core, tokens, encryption, channels, conditioner, loopback, portable UDP |
-| Next level | server build fix (M0), derive, batched IO, PMTU, QUIC and tooling for multiplayer (P3b), relays (P4), load gates (P6), v3 (P7) |
+| Next level | server build fix (M0), derive, batched IO, PMTU, wire revision and tooling for multiplayer (P3b), QUIC control plane and relays (P4), load gates (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -24,6 +24,9 @@
   profiles and packet logs (TRAN-06, review).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
   control plane, relays and NAT traversal. Settings: 19 keys, 12 live.
+- Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
+  dropped before parsing. An engine wire revision sits next to the protocol id in all associated
+  data (TRAN-10, review).
 - Insecure dev tokens are a `tools`-only parameter of the server endpoint
   (`CryptoConfig::insecure_dev`), never read from settings; `net.allow_insecure` stays a `Session`
   setting with `restart` and without `live` until session values exist (REFL-10, MCP-22)
@@ -96,7 +99,9 @@ with socket buffer sizes and DSCP where the platform allows.
 
 **Done when.** `cargo test -p euc_transport -p euc_platform`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
 
-**Review.** The sans-IO core is unchanged; only the IO layer moves.
+**Review.** The sans-IO core is unchanged; only the IO layer moves. Nothing below the endpoint
+parses MNP: datagrams reach the endpoint's first-byte classifier (TRAN-10) unchanged, so a second
+protocol can share the socket later (TRAN-05).
 
 ### TRAN-03 Path MTU discovery
 
@@ -142,16 +147,29 @@ without `tools`, and no settings path reaches them. `net.allow_insecure` is in t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | — | todo |
+| P4 | L | — | todo |
 
-**Goal.** `euc_transport_quic` (feature-gated) carries control RPCs and blob transfers between client,
-server and online services, beside the game datagrams.
+**Goal.** `euc_transport_quic` (feature-gated) carries control RPCs and blob transfers between client
+and server, beside the game datagrams; online services are reached over HTTPS (ONLN).
 
 **Tests.** Blob transfer and control RPC integration tests.
 
 **Done when.** `cargo test -p euc_transport_quic`; `cargo run -p xtask -- check-deps`; `cargo deny check licenses` if installed; `cargo run -p xtask -- ci`.
 
 **Review.** Licence of the QUIC crate checked and recorded.
+
+Resolution (delegated review, 2026-11-01): moved from P3b to P4, because nothing in P3b sends
+anything over QUIC that MNP's reliable channels cannot carry (REPL-10 uses the `blob` channel). The
+`quinn-proto` approval and its conditions in `reviews/p3b-crates-tran04-decision.md` stand. The
+crate, its `deny.toml` rules, the `layers.ron` row, the `euc_tls` `quic` feature and the AGENTS.md
+QUIC sentence land with this WP, not earlier. Condition 3's choice of socket is now made: share the
+MNP socket, demultiplexed by first byte (TRAN-10), and use a second platform socket only with a
+reason in the PR. Disable QUIC-bit greasing on both endpoint configs (`grease_quic_bit(false)`), so
+that QUIC packets always keep the fixed bit. A QUIC Version Negotiation packet can land in MNP's
+range; both ends run the same `quinn-proto` line, so treat that case as a lost packet and say so in
+the PR. Ruling: reviews/tran05-phase-decision.md. The QUIC branch of the first-byte classifier drops
+banned addresses too, and relies on quinn's own address validation (Retry) for cost, because the
+endpoint's handshake rate limiter does not cover it (TRAN-10 review R3).
 
 ### TRAN-06 Packet log, dissector and agent surface
 
@@ -179,6 +197,10 @@ namespaces.
 
 **Spec.** Task slicing step 11.
 
+**Note (delegated review, 2026-11-01).** The expansion says what TRAN-07 sends over QUIC. If the
+answer is nothing, drop TRAN-05 from Depends on and move TRAN-05 to the milestone of its first real
+consumer (reviews/tran05-phase-decision.md).
+
 ### TRAN-08 Load gates for 150 and 128 Hz
 
 | Milestone | Size | Depends on | Status |
@@ -199,6 +221,69 @@ namespaces.
 handshake.
 
 **Spec.** Evolution path v3.
+
+### TRAN-10 MNP wire revision and a first byte QUIC and STUN never use
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | review |
+
+**Goal.** Every MNP datagram starts with a byte in `0x80`–`0xBF`, a range that QUIC (fixed bit set)
+and STUN never use (RFC 9443). The receive path classifies the first byte before any MNP parsing, so
+a later protocol can share the socket. An engine-owned MNP wire revision joins the game's protocol
+id in the associated data, so builds on different wire revisions fail authentication instead of
+misparsing each other. This lands before any build leaves the team (the M4 closed playtest).
+Ruling: reviews/tran05-phase-decision.md.
+
+**Read first.** Transport spec "Packet format", "Connection handshake" and What-to-build items 3, 14,
+17 and 18; the TRAN-03 review note on a wire revision; `wire.rs`, `crypto.rs`, `endpoint.rs`,
+`packet_log.rs`.
+
+**Change.** `wire.rs` (the header layout and the classifier), `crypto.rs` (the associated data),
+`endpoint.rs` (classify on receive), `stats.rs`, the wire goldens, and the spec's packet diagram and
+**Implementation status**.
+
+**Steps.**
+1. Lay out the first byte as `0b10` followed by six bits. The layout is the implementer's choice,
+   under these constraints:
+   - at least 16 packet types fit, leaving room for Noise IK (TRANSPORT-D4) and relay packets;
+   - `FLAG_ACK_VALID` and `FLAG_PROBE` keep their meaning, and any flag that no longer fits moves
+     into the encrypted ack header;
+   - the plaintext header stays 8 bytes, or the PR says why not.
+2. Add `pub fn is_mnp_first_byte(b: u8) -> bool` and classify every received datagram with it before
+   anything else.
+3. Datagrams outside the range are counted in a new `TransportStats` counter, `foreign_datagrams`,
+   and dropped. They are not malformed. They never count toward rate limits, bans or anti-cheat's
+   malformed counter.
+4. Add no hook for a foreign protocol. TRAN-05 adds it.
+5. Add an engine wire revision constant, starting at 1, to the AEAD associated data next to the
+   protocol id, for tokens, the challenge and packets.
+
+**Tests.**
+- `mnp_first_byte_in_reserved_range`: every packet type with every flag combination encodes to
+  `0x80`–`0xBF`.
+- `quic_and_stun_shaped_datagrams_are_foreign`: inputs `0xC3…`, `0x41…` and `0x00 0x01…` raise
+  `foreign_datagrams`, leave the malformed counter and bans unchanged, and allocate no connection.
+- `wire_revision_mismatch_fails_authentication`: two endpoints whose wire revisions differ fail at
+  the token open or the first packet, without panicking.
+- The wire and packet-log goldens are regenerated, and the PR says why.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_transport`; `cargo test -p euc_transport --features tools`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A wire and handshake change (module rule 3): a person reviews the layout, or delegates
+the review. No byte outside `0x80`–`0xBF` is ever sent. Foreign datagrams never reach parsing,
+counters that lead to a ban, or a connection slot.
+
+**Built.** First byte `0b10 | type(4) | flags(2)`: 16 types, the two flags in place, header still
+8 bytes. `is_mnp_first_byte` runs first in `Endpoint::handle`, before the ban check; an empty
+datagram counts as foreign too. The counter is `EndpointCounters::foreign_datagrams`, not a
+`TransportStats` field: `TransportStats` is per connection, and a foreign datagram never reaches
+one. `WIRE_REVISION: u16 = 1` follows the protocol id (`wire::binding`) in the token, cookie,
+handshake and packet associated data. The packet-log golden did not change: the log records the
+type and flags as fields, not the header byte, and its payload bytes start after the header.
 
 ## Module rules for implementers
 

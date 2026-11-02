@@ -32,7 +32,10 @@ use crate::token::{
     open_private, token_id, ClientId, ConnectToken, Cursor, PrivateToken, PRIVATE_TOKEN_BYTES,
     USER_DATA_BYTES,
 };
-use crate::wire::{Header, PacketType, FLAG_PROBE, HEADER_BYTES, MAX_DATAGRAM, REQUEST_BYTES};
+use crate::wire::{
+    binding, is_mnp_first_byte, Header, PacketType, BINDING_BYTES, FLAG_PROBE, HEADER_BYTES,
+    MAX_DATAGRAM, REQUEST_BYTES, WIRE_REVISION,
+};
 use crate::{NetInstant, TransportError};
 
 /// Which side of connections an endpoint is.
@@ -135,6 +138,9 @@ pub struct EndpointCounters {
     pub bytes_sent: u64,
     /// Datagrams that failed to parse or authenticate.
     pub malformed_packets: u64,
+    /// Datagrams whose first byte is outside MNP's `0x80`–`0xBF` (QUIC, STUN, or noise), dropped
+    /// before any parsing. They are not malformed, and never count toward rate limits or bans.
+    pub foreign_datagrams: u64,
     pub rate_limited_drops: u64,
     pub banned_drops: u64,
     /// Tokens refused: expired, unopenable, for another server, or replayed.
@@ -167,6 +173,8 @@ struct ClientHandshake {
 pub struct Endpoint {
     role: EndpointRole,
     protocol_id: u64,
+    /// [`WIRE_REVISION`]; tests set another to check that builds which disagree are refused.
+    wire_revision: u16,
     layout: Arc<ChannelLayout>,
     config: Arc<TransportConfig>,
     token_key: Option<Key>,
@@ -251,6 +259,7 @@ impl Endpoint {
         Ok(Self {
             role: desc.role,
             protocol_id: desc.protocol_id,
+            wire_revision: WIRE_REVISION,
             layout: Arc::new(desc.channels),
             config: Arc::new(desc.config),
             token_key: desc.crypto.token_key,
@@ -300,6 +309,12 @@ impl Endpoint {
 
     pub fn role(&self) -> EndpointRole {
         self.role
+    }
+
+    /// Makes this endpoint speak another wire revision, as a build that disagrees would.
+    #[cfg(test)]
+    pub(crate) fn set_wire_revision(&mut self, wire_revision: u16) {
+        self.wire_revision = wire_revision;
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -461,6 +476,7 @@ impl Endpoint {
                 recv_dir: Direction::ServerToClient,
             },
             protocol_id: self.protocol_id,
+            wire_revision: self.wire_revision,
             layout: Arc::clone(&self.layout),
             config: Arc::clone(&self.config),
             timeout_s: p.timeout_s,
@@ -613,6 +629,13 @@ impl Endpoint {
         data: &mut [u8],
         out: &mut TransportEvents,
     ) {
+        // First, before bans, rate limits or parsing: is it MNP at all? Foreign datagrams are
+        // dropped, so skipping the ban check costs nothing. TRAN-05 hooks QUIC in here, and that
+        // branch must still drop banned addresses itself.
+        if !data.first().is_some_and(|b| is_mnp_first_byte(*b)) {
+            self.counters.foreign_datagrams += 1;
+            return;
+        }
         if self.banned(from.ip(), now) {
             self.counters.banned_drops += 1;
             return;
@@ -652,19 +675,20 @@ impl Endpoint {
     }
 
     fn handshake_aad(&self, header: &[u8], extra: &[u8]) -> Vec<u8> {
-        let mut aad = Vec::with_capacity(HEADER_BYTES + 8 + extra.len());
-        aad.extend_from_slice(&header[..HEADER_BYTES]);
-        aad.extend_from_slice(&self.protocol_id.to_le_bytes());
-        aad.extend_from_slice(extra);
-        aad
+        handshake_aad(header, self.protocol_id, self.wire_revision, extra)
     }
 
     fn open_token(&self, expires: u64, nonce: &[u8; 24], sealed: &[u8]) -> Option<PrivateToken> {
-        if let Some(t) = self
-            .token_key
-            .as_ref()
-            .and_then(|k| open_private(k, self.protocol_id, expires, nonce, sealed))
-        {
+        if let Some(t) = self.token_key.as_ref().and_then(|k| {
+            open_private(
+                k,
+                self.protocol_id,
+                self.wire_revision,
+                expires,
+                nonce,
+                sealed,
+            )
+        }) {
             return Some(t);
         }
         #[cfg(feature = "tools")]
@@ -672,6 +696,7 @@ impl Endpoint {
             return open_private(
                 &crate::token::insecure_dev_key(),
                 self.protocol_id,
+                self.wire_revision,
                 expires,
                 nonce,
                 sealed,
@@ -755,7 +780,7 @@ impl Endpoint {
         nonce[..16].copy_from_slice(&self.cookie_prefix);
         nonce[16..].copy_from_slice(&self.cookie_counter.to_le_bytes());
         self.cookie_counter += 1;
-        let aad = addr_aad(to, self.protocol_id);
+        let aad = addr_aad(to, self.protocol_id, self.wire_revision);
         let Some(tag) = xseal(&self.cookie_key, &nonce, &aad, &mut plain) else {
             return;
         };
@@ -844,7 +869,7 @@ impl Endpoint {
         if !xopen(
             &self.cookie_key,
             &nonce,
-            &addr_aad(from, self.protocol_id),
+            &addr_aad(from, self.protocol_id, self.wire_revision),
             &mut plain,
             &tag,
         ) {
@@ -963,6 +988,7 @@ impl Endpoint {
                 recv_dir: Direction::ClientToServer,
             },
             protocol_id: self.protocol_id,
+            wire_revision: self.wire_revision,
             layout: Arc::clone(&self.layout),
             config: Arc::clone(&self.config),
             timeout_s,
@@ -1224,6 +1250,7 @@ impl Endpoint {
         let resend = u64::from(self.config.handshake_resend_ms) * 1000;
         let layout_hash = self.layout.layout_hash();
         let protocol = self.protocol_id;
+        let revision = self.wire_revision;
         let (Some(hs), Some(conn)) = (self.client.as_mut(), self.slots[0].as_mut()) else {
             return;
         };
@@ -1266,10 +1293,7 @@ impl Endpoint {
                 if header.write(&mut out).is_none() {
                     return;
                 }
-                let mut aad = Vec::with_capacity(HEADER_BYTES + 8 + cookie.len());
-                aad.extend_from_slice(&out[..HEADER_BYTES]);
-                aad.extend_from_slice(&protocol.to_le_bytes());
-                aad.extend_from_slice(cookie);
+                let aad = handshake_aad(&out, protocol, revision, cookie);
                 out.extend_from_slice(cookie);
                 let mut body = layout_hash.to_le_bytes();
                 let Some(tag) = conn.keys.send.seal(
@@ -1358,8 +1382,18 @@ impl Endpoint {
     }
 }
 
-fn addr_aad(addr: SocketAddr, protocol_id: u64) -> Vec<u8> {
-    let mut a = Vec::with_capacity(27);
+/// The associated data of a handshake packet: its header, the protocol binding and `extra` (the
+/// cookie, in a challenge response).
+fn handshake_aad(header: &[u8], protocol_id: u64, wire_revision: u16, extra: &[u8]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(HEADER_BYTES + BINDING_BYTES + extra.len());
+    aad.extend_from_slice(&header[..HEADER_BYTES]);
+    aad.extend_from_slice(&binding(protocol_id, wire_revision));
+    aad.extend_from_slice(extra);
+    aad
+}
+
+fn addr_aad(addr: SocketAddr, protocol_id: u64, wire_revision: u16) -> Vec<u8> {
+    let mut a = Vec::with_capacity(29);
     match addr.ip() {
         IpAddr::V4(ip) => {
             a.push(4);
@@ -1371,7 +1405,7 @@ fn addr_aad(addr: SocketAddr, protocol_id: u64) -> Vec<u8> {
         }
     }
     a.extend_from_slice(&addr.port().to_le_bytes());
-    a.extend_from_slice(&protocol_id.to_le_bytes());
+    a.extend_from_slice(&binding(protocol_id, wire_revision));
     a
 }
 
@@ -1385,4 +1419,96 @@ pub fn loopback_pair(
     let server = Endpoint::loopback(server, &net, SocketAddr::from(([127, 0, 0, 1], 40000)))?;
     let client = Endpoint::loopback(client, &net, SocketAddr::from(([127, 0, 0, 1], 40001)))?;
     Ok((client, server))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::Channel;
+    use crate::token::{TokenMinter, TokenParams};
+
+    const PROTOCOL: u64 = 0x0054_5241_4e2d_3130;
+
+    fn layout() -> ChannelLayout {
+        ChannelLayout::builder()
+            .channel("events", Channel::Reliable { ordered: true }, 1)
+            .build()
+            .unwrap()
+    }
+
+    fn token(minter: &TokenMinter, server: SocketAddr, created: u64) -> ConnectToken {
+        minter
+            .mint(TokenParams {
+                client_id: ClientId(1),
+                server_addrs: vec![server],
+                created,
+                expires: created + 30,
+                timeout_s: 0,
+                user_data: [0; USER_DATA_BYTES],
+                client_to_server_key: Key::derive("c2s", b"1"),
+                server_to_client_key: Key::derive("s2c", b"1"),
+                nonce: [1; 24],
+            })
+            .unwrap()
+    }
+
+    /// Runs the handshake for a second between a client on `client_rev` and a server on
+    /// `server_rev`, with a token minted on `minter_rev`.
+    fn handshake(client_rev: u16, server_rev: u16, minter_rev: u16) -> (Endpoint, Endpoint) {
+        let key = Key::derive("tran-10", b"server");
+        let (mut client, mut server) = loopback_pair(
+            EndpointDesc::client(PROTOCOL, layout()),
+            EndpointDesc::server(PROTOCOL, layout(), key),
+        )
+        .unwrap();
+        client.set_wire_revision(client_rev);
+        server.set_wire_revision(server_rev);
+        let minter = TokenMinter::new(PROTOCOL, key).with_wire_revision(minter_rev);
+        let mut now = NetInstant::from_secs(1_000);
+        client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        for _ in 0..100 {
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+        }
+        (client, server)
+    }
+
+    #[test]
+    fn wire_revision_mismatch_fails_authentication() {
+        let w = WIRE_REVISION;
+        // The control: everyone on one revision connects.
+        let (client, server) = handshake(w, w, w);
+        assert_eq!((client.connected_count(), server.connected_count()), (1, 1));
+
+        // A backend on another revision: the server cannot open its tokens.
+        let (client, server) = handshake(w + 1, w, w + 1);
+        assert!(
+            server.counters().tokens_refused > 0,
+            "{:?}",
+            server.counters()
+        );
+        assert_eq!(server.counters().challenges_sent, 0);
+        assert_eq!((client.connected_count(), server.active), (0, 0));
+
+        // A client on another revision: the server's challenge does not authenticate.
+        let (client, server) = handshake(w + 1, w, w);
+        assert!(server.counters().challenges_sent > 0);
+        assert!(
+            client.counters().malformed_packets > 0,
+            "{:?}",
+            client.counters()
+        );
+        assert_eq!((client.connected_count(), server.active), (0, 0));
+
+        // A server on another revision refuses tokens from this revision's backend.
+        let (client, server) = handshake(w, w + 1, w);
+        assert!(server.counters().tokens_refused > 0);
+        assert_eq!((client.connected_count(), server.active), (0, 0));
+    }
 }
