@@ -82,20 +82,32 @@ pub struct TokenParams {
 #[derive(Clone, Debug)]
 pub struct TokenMinter {
     protocol_id: u64,
+    wire_revision: u16,
     key: Key,
 }
 
-fn aad(protocol_id: u64, expires: u64) -> [u8; 29] {
-    let mut a = [0u8; 29];
+fn aad(protocol_id: u64, wire_revision: u16, expires: u64) -> [u8; 31] {
+    let mut a = [0u8; 31];
     a[..13].copy_from_slice(b"euc.mnp.token");
-    a[13..21].copy_from_slice(&protocol_id.to_le_bytes());
-    a[21..29].copy_from_slice(&expires.to_le_bytes());
+    a[13..23].copy_from_slice(&crate::wire::binding(protocol_id, wire_revision));
+    a[23..31].copy_from_slice(&expires.to_le_bytes());
     a
 }
 
 impl TokenMinter {
     pub fn new(protocol_id: u64, key: Key) -> Self {
-        Self { protocol_id, key }
+        Self {
+            protocol_id,
+            wire_revision: crate::wire::WIRE_REVISION,
+            key,
+        }
+    }
+
+    /// A minter for another wire revision, to test that builds which disagree are refused.
+    #[cfg(test)]
+    pub(crate) fn with_wire_revision(mut self, wire_revision: u16) -> Self {
+        self.wire_revision = wire_revision;
+        self
     }
 
     /// The well-known key insecure dev tokens are sealed with. Servers accept it only with the
@@ -173,7 +185,7 @@ impl TokenMinter {
         let tag = xseal(
             &self.key,
             &p.nonce,
-            &aad(self.protocol_id, p.expires),
+            &aad(self.protocol_id, self.wire_revision, p.expires),
             &mut plain[..PRIVATE_PLAIN_BYTES],
         )
         .ok_or_else(|| TransportError::Config("token sealing failed".into()))?;
@@ -204,6 +216,7 @@ pub(crate) fn insecure_dev_key() -> Key {
 pub(crate) fn open_private(
     key: &Key,
     protocol_id: u64,
+    wire_revision: u16,
     expires: u64,
     nonce: &[u8; 24],
     sealed: &[u8],
@@ -215,7 +228,13 @@ pub(crate) fn open_private(
     body.copy_from_slice(&sealed[..PRIVATE_PLAIN_BYTES]);
     let mut tag = [0u8; TAG_BYTES];
     tag.copy_from_slice(&sealed[PRIVATE_PLAIN_BYTES..]);
-    if !xopen(key, nonce, &aad(protocol_id, expires), &mut body, &tag) {
+    if !xopen(
+        key,
+        nonce,
+        &aad(protocol_id, wire_revision, expires),
+        &mut body,
+        &tag,
+    ) {
         return None;
     }
     let mut r = Cursor { b: &body, at: 0 };
@@ -310,6 +329,8 @@ mod tests {
         }
     }
 
+    const W: u16 = crate::wire::WIRE_REVISION;
+
     #[test]
     fn tokens_open_only_with_the_right_key_and_claims() {
         let key = Key::derive("t", b"server");
@@ -318,7 +339,7 @@ mod tests {
         let token = minter.mint(params(addr)).unwrap();
         let p = &token.public;
         let opened =
-            open_private(&key, 77, p.expires, &p.nonce, &token.private_sealed[..]).unwrap();
+            open_private(&key, 77, W, p.expires, &p.nonce, &token.private_sealed[..]).unwrap();
         assert_eq!(opened.client_id, ClientId(42));
         assert_eq!(opened.server_addrs, p.server_addrs);
         assert_eq!(opened.client_to_server_key, p.client_to_server_key);
@@ -326,19 +347,38 @@ mod tests {
         assert!(open_private(
             &Key::derive("t", b"x"),
             77,
+            W,
             p.expires,
             &p.nonce,
             &token.private_sealed[..]
         )
         .is_none());
-        assert!(open_private(&key, 78, p.expires, &p.nonce, &token.private_sealed[..]).is_none());
         assert!(
-            open_private(&key, 77, p.expires + 1, &p.nonce, &token.private_sealed[..]).is_none()
+            open_private(&key, 78, W, p.expires, &p.nonce, &token.private_sealed[..]).is_none()
         );
+        assert!(open_private(
+            &key,
+            77,
+            W,
+            p.expires + 1,
+            &p.nonce,
+            &token.private_sealed[..]
+        )
+        .is_none());
         let mut bad = token.private_sealed.clone();
         bad[100] ^= 1;
-        assert!(open_private(&key, 77, p.expires, &p.nonce, &bad[..]).is_none());
-        assert!(open_private(&key, 77, p.expires, &p.nonce, &bad[..10]).is_none());
+        assert!(open_private(&key, 77, W, p.expires, &p.nonce, &bad[..]).is_none());
+        assert!(open_private(&key, 77, W, p.expires, &p.nonce, &bad[..10]).is_none());
+        // Another wire revision opens nothing.
+        assert!(open_private(
+            &key,
+            77,
+            W + 1,
+            p.expires,
+            &p.nonce,
+            &token.private_sealed[..]
+        )
+        .is_none());
         let mut too_many = params(addr);
         too_many.server_addrs = vec![addr; 33];
         assert!(minter.mint(too_many).is_err());

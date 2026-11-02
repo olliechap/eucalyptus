@@ -24,6 +24,9 @@
   profiles and packet logs (TRAN-06, review).
 - **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
   control plane, relays and NAT traversal. Settings: 19 keys, 12 live.
+- Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
+  dropped before parsing. An engine wire revision sits next to the protocol id in all associated
+  data (TRAN-10, review).
 - Insecure dev tokens are a `tools`-only parameter of the server endpoint
   (`CryptoConfig::insecure_dev`), never read from settings; `net.allow_insecure` stays a `Session`
   setting with `restart` and without `live` until session values exist (REFL-10, MCP-22)
@@ -221,7 +224,7 @@ handshake.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** Every MNP datagram starts with a byte in `0x80`–`0xBF`, a range that QUIC (fixed bit set)
 and STUN never use (RFC 9443). The receive path classifies the first byte before any MNP parsing, so
@@ -271,6 +274,14 @@ Ruling: reviews/tran05-phase-decision.md.
 **Review.** A wire and handshake change (module rule 3): a person reviews the layout, or delegates
 the review. No byte outside `0x80`–`0xBF` is ever sent. Foreign datagrams never reach parsing,
 counters that lead to a ban, or a connection slot.
+
+**Built.** First byte `0b10 | type(4) | flags(2)`: 16 types, the two flags in place, header still
+8 bytes. `is_mnp_first_byte` runs first in `Endpoint::handle`, before the ban check; an empty
+datagram counts as foreign too. The counter is `EndpointCounters::foreign_datagrams`, not a
+`TransportStats` field: `TransportStats` is per connection, and a foreign datagram never reaches
+one. `WIRE_REVISION: u16 = 1` follows the protocol id (`wire::binding`) in the token, cookie,
+handshake and packet associated data. The packet-log golden did not change: the log records the
+type and flags as fields, not the header byte, and its payload bytes start after the header.
 
 ## Module rules for implementers
 

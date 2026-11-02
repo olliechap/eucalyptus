@@ -340,7 +340,7 @@ fn garbage_datagrams_never_panic_or_break_a_connection() {
         let mut data: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
         if len >= 8 {
             // Plausible headers: every packet type, the live connection's id.
-            data[0] = (rng.range_u32(0..9) as u8) << 4 | (rng.next_u32() as u8 & 0xf);
+            data[0] = 0x80 | (rng.range_u32(0..9) as u8) << 2 | (rng.next_u32() as u8 & 0x3);
             if rng.chance(0.5) {
                 let id = w.server.connections().next().map_or(0, |c| c.id().0);
                 data[1..4].copy_from_slice(&id.to_le_bytes()[..3]);
@@ -364,9 +364,54 @@ fn garbage_datagrams_never_panic_or_break_a_connection() {
     assert_eq!(w.server_messages(EVENTS).len(), 60);
     let c = w.server.counters();
     assert!(
-        c.malformed_packets + c.rate_limited_drops + c.tokens_refused > 1_000,
+        c.malformed_packets + c.rate_limited_drops + c.tokens_refused + c.foreign_datagrams > 1_000,
         "{c:?}"
     );
+}
+
+#[test]
+fn quic_and_stun_shaped_datagrams_are_foreign() {
+    let mut w = World::new(0, None);
+    let mut other = w.net.socket(addr(45_000)).unwrap();
+    // A QUIC long header (Initial, fixed bit set), a QUIC short header, and a STUN binding
+    // request, each padded to a connection request's size and sent far past the rate limit.
+    let mut quic_long = vec![0xc3, 0, 0, 0, 1];
+    quic_long.resize(1200, 0xaa);
+    let mut quic_short = vec![0x41, 0x12, 0x34];
+    quic_short.resize(1200, 0x55);
+    let mut stun = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42];
+    stun.resize(1200, 0);
+    let shapes = [quic_long, quic_short, stun, vec![]];
+    for _ in 0..100 {
+        for d in &shapes {
+            other.send(w.now, addr(40_000), d).unwrap();
+        }
+        w.run(1, 1);
+    }
+    let c = w.server.counters();
+    assert_eq!(c.foreign_datagrams, 400, "{c:?}");
+    assert_eq!(c.malformed_packets, 0);
+    assert_eq!(c.rate_limited_drops, 0);
+    assert_eq!(c.banned_drops, 0);
+    assert_eq!(c.tokens_refused, 0);
+    assert_eq!(c.challenges_sent, 0);
+    assert_eq!(c.datagrams_sent, 0);
+    assert_eq!(w.server.connections().count(), 0);
+    // A real client still connects from the same address range afterwards.
+    let mut client = Endpoint::loopback(
+        EndpointDesc::client(PROTOCOL, layout()),
+        &w.net,
+        addr(41_000),
+    )
+    .unwrap();
+    let id = client
+        .connect(w.now, token_for(1, addr(40_000), START.as_secs(), 30))
+        .unwrap();
+    w.clients.push(client);
+    w.ids.push(id);
+    w.client_events.push(Vec::new());
+    w.run(500, 10);
+    assert!(w.all_connected());
 }
 
 /// Flips bits in, truncates or replays a share of the datagrams it sends.

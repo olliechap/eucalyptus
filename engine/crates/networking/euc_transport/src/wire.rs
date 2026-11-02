@@ -1,13 +1,20 @@
 //! The MNP v1 wire format: header, sequence reconstruction and message blocks.
 //!
 //! ```text
-//! plaintext (8 B, authenticated):  type(4) | flags(4) | connection id (24) | sequence low 32
+//! plaintext (8 B, authenticated):  0b10 | type(4) | flags(2) | connection id (24) | sequence low 32
 //! encrypted header (10 B):         ack (16) | ack bits (32) | send time (16) | ack delay (16)
 //! message blocks:                  channel(4) | block flags(4) | len varint | id u16? | frag? | payload
 //! tag (16 B)
 //! ```
 //!
 //! Handshake packets keep the 8-byte header and carry their own bodies.
+//!
+//! Every MNP datagram's first byte is in `0x80`–`0xBF` ([`is_mnp_first_byte`]). QUIC long and
+//! short headers set the fixed bit (`0x40`), and STUN starts with two zero bits (RFC 9443), so a
+//! later protocol can share the socket: the endpoint classifies the first byte before it parses
+//! anything. The associated data of tokens, cookies and packets binds the game's protocol id and
+//! the engine's [`WIRE_REVISION`] ([`binding`]), so builds on different wire revisions fail
+//! authentication instead of misparsing each other.
 
 /// Bytes of the plaintext header.
 pub const HEADER_BYTES: usize = 8;
@@ -22,6 +29,33 @@ pub const REQUEST_BYTES: usize = 1200;
 /// The largest datagram any endpoint reads.
 pub const MAX_DATAGRAM: usize = 1500;
 
+/// The engine's MNP wire revision. It goes up whenever the wire format changes, so builds that
+/// disagree fail authentication. It is the engine's, not the game's: the game's protocol id sits
+/// next to it.
+pub const WIRE_REVISION: u16 = 1;
+/// Bytes [`binding`] adds to associated data.
+pub const BINDING_BYTES: usize = 10;
+
+/// The protocol id and wire revision as they enter every associated data.
+pub fn binding(protocol_id: u64, wire_revision: u16) -> [u8; BINDING_BYTES] {
+    let mut b = [0u8; BINDING_BYTES];
+    b[..8].copy_from_slice(&protocol_id.to_le_bytes());
+    b[8..].copy_from_slice(&wire_revision.to_le_bytes());
+    b
+}
+
+/// The two high bits of every MNP first byte.
+const FIRST_BYTE_TAG: u8 = 0b1000_0000;
+const FIRST_BYTE_TAG_MASK: u8 = 0b1100_0000;
+/// The flag bits of the first byte.
+const FLAG_MASK: u8 = 0b11;
+
+/// True if `b` can start an MNP datagram: `0x80`–`0xBF`, which QUIC (fixed bit set) and STUN
+/// (two zero bits) never use. Anything else is a foreign datagram.
+pub fn is_mnp_first_byte(b: u8) -> bool {
+    b & FIRST_BYTE_TAG_MASK == FIRST_BYTE_TAG
+}
+
 /// Header flag: the ack fields are valid (the sender has received a packet).
 pub const FLAG_ACK_VALID: u8 = 1;
 /// Header flag: a path MTU probe. Only on a `KeepAlive`, whose body after the ack header is then
@@ -30,7 +64,7 @@ pub const FLAG_PROBE: u8 = 2;
 /// Block flag: the block is one fragment of a reliable message.
 pub const BLOCK_FRAGMENT: u8 = 0x10;
 
-/// Packet types (4 bits).
+/// Packet types (4 bits: room for 16; 8 to 15 are reserved for Noise IK and relay packets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PacketType {
@@ -64,6 +98,7 @@ impl PacketType {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub kind: PacketType,
+    /// Two bits: [`FLAG_ACK_VALID`] and [`FLAG_PROBE`].
     pub flags: u8,
     /// 24 significant bits.
     pub connection: u32,
@@ -73,7 +108,7 @@ pub struct Header {
 impl Header {
     pub fn write(&self, out: &mut [u8]) -> Option<()> {
         let h = out.get_mut(..HEADER_BYTES)?;
-        h[0] = ((self.kind as u8) << 4) | (self.flags & 0xf);
+        h[0] = FIRST_BYTE_TAG | ((self.kind as u8) << 2) | (self.flags & FLAG_MASK);
         h[1..4].copy_from_slice(&self.connection.to_le_bytes()[..3]);
         h[4..8].copy_from_slice(&self.seq_low.to_le_bytes());
         Some(())
@@ -81,9 +116,12 @@ impl Header {
 
     pub fn read(data: &[u8]) -> Option<Self> {
         let h = data.get(..HEADER_BYTES)?;
+        if !is_mnp_first_byte(h[0]) {
+            return None;
+        }
         Some(Self {
-            kind: PacketType::from_u8(h[0] >> 4)?,
-            flags: h[0] & 0xf,
+            kind: PacketType::from_u8((h[0] >> 2) & 0xf)?,
+            flags: h[0] & FLAG_MASK,
             connection: u32::from_le_bytes([h[1], h[2], h[3], 0]),
             seq_low: u32::from_le_bytes([h[4], h[5], h[6], h[7]]),
         })
@@ -258,7 +296,46 @@ mod tests {
         assert_eq!(Header::read(&buf[..7]), None);
         buf[0] = 0xf0;
         assert_eq!(Header::read(&buf), None);
+        // Type 8 is reserved: in range, but not a packet yet.
+        buf[0] = 0x80 | (8 << 2);
+        assert_eq!(Header::read(&buf), None);
         assert_eq!(PACKET_OVERHEAD, 34);
+    }
+
+    #[test]
+    fn mnp_first_byte_in_reserved_range() {
+        let mut kinds = 0;
+        for v in 0..16u8 {
+            let Some(kind) = PacketType::from_u8(v) else {
+                continue;
+            };
+            kinds += 1;
+            for flags in 0..4u8 {
+                let h = Header {
+                    kind,
+                    flags,
+                    connection: 0xff_ffff,
+                    seq_low: u32::MAX,
+                };
+                let mut buf = [0u8; HEADER_BYTES];
+                h.write(&mut buf).unwrap();
+                assert!(
+                    (0x80..=0xbf).contains(&buf[0]),
+                    "{kind:?} {flags}: {:#x}",
+                    buf[0]
+                );
+                assert!(is_mnp_first_byte(buf[0]));
+                assert_eq!(Header::read(&buf), Some(h));
+            }
+        }
+        assert_eq!(kinds, 8);
+        // The flags keep their meaning, and both fit.
+        assert_eq!((FLAG_ACK_VALID | FLAG_PROBE) & !FLAG_MASK, 0);
+        // The layout has room for 16 types.
+        assert_eq!((0x80u8 | (15 << 2) | FLAG_MASK), 0xbf);
+        for b in 0..=255u8 {
+            assert_eq!(is_mnp_first_byte(b), (0x80..=0xbf).contains(&b), "{b:#x}");
+        }
     }
 
     #[test]
