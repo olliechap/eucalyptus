@@ -60,13 +60,21 @@ pub fn grpc_timeout(timeout: Duration) -> String {
 
 /// Whether `host` is a DNS name of LDH labels (1 to 63 bytes each, 253 in all) or an IP literal,
 /// with no port, brackets, whitespace or control bytes. This is also what keeps CR and LF out of
-/// the `host` line.
+/// the `host` line. A name whose last label is a number (`127.1`, `0x7f.1`) is refused, since a
+/// resolver would read it as an IPv4 address (WHATWG's "ends in a number").
 pub fn host_is_valid(host: &str) -> bool {
     if host.parse::<std::net::IpAddr>().is_ok() {
         return true;
     }
     let name = host.strip_suffix('.').unwrap_or(host);
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let numeric = last.bytes().all(|b| b.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
     !name.is_empty()
+        && !numeric
         && name.len() <= 253
         && name.split('.').all(|label| {
             !label.is_empty()
@@ -123,12 +131,20 @@ pub fn encode_request(
     if let Some(value) = &bearer {
         headers.push(("authorization", value));
     }
+    debug_assert!(
+        !path.bytes().any(|b| b == b' ' || b == b'\r' || b == b'\n'),
+        "a request path holds no SP, CR or LF"
+    );
     let mut out = http1::request_head("POST", path, host, &headers, message.len() + PREFIX);
     out.extend_from_slice(&frame(DATA, message));
     out
 }
 
 fn frame(flag: u8, payload: &[u8]) -> Vec<u8> {
+    debug_assert!(
+        payload.len() <= MAX_MESSAGE_BYTES,
+        "callers check the message cap"
+    );
     let mut out = Vec::with_capacity(PREFIX + payload.len());
     out.push(flag);
     out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -139,7 +155,9 @@ fn frame(flag: u8, payload: &[u8]) -> Vec<u8> {
 /// What a finished reply says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
-    /// The reply message, or the status the call failed with.
+    /// The reply message, or the status the call failed with: an `Err` here is always
+    /// [`OnlineError::Status`]. Every transport fault is an `Err` from
+    /// [`ResponseReader::feed`] or [`ResponseReader::finish`] instead, and closes the connection.
     pub result: Result<Vec<u8>, OnlineError>,
     /// Whether the connection can carry another call: HTTP/1.1 with no `connection: close`,
     /// framed by length or chunks, and nothing left over.
@@ -242,6 +260,8 @@ pub struct ResponseReader {
     head_status: Option<(String, Option<String>)>,
     body: Option<Body>,
     done: bool,
+    /// The first error, returned again on every later call.
+    failed: Option<OnlineError>,
 }
 
 impl Default for ResponseReader {
@@ -258,13 +278,18 @@ impl ResponseReader {
             head_status: None,
             body: None,
             done: false,
+            failed: None,
         }
     }
 
     /// Takes the next bytes of the reply. `Ok(Some(reply))` once it is complete; bytes after
     /// that are an error. `Err` for a reply that cannot be read: the connection is then not
-    /// reusable.
+    /// reusable, and every later call returns the same error. Feed bounded reads (the driver
+    /// reads into a fixed buffer): the caps bound what is kept, not what one feed brings.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Option<Reply>, OnlineError> {
+        if let Some(err) = &self.failed {
+            return Err(err.clone());
+        }
         if self.done {
             return if bytes.is_empty() {
                 Ok(None)
@@ -280,15 +305,33 @@ impl ResponseReader {
     /// close_notify on TLS). Completes a close-delimited reply after a clean close; anything
     /// else unfinished is an error.
     pub fn finish(&mut self, clean: bool) -> Result<Reply, OnlineError> {
+        if let Some(err) = &self.failed {
+            return Err(err.clone());
+        }
         if self.done {
             return Err(transport("the reply was already read"));
         }
         self.http.close(clean);
-        self.pump()?.ok_or_else(|| Http1Error::Truncated.into())
+        let reply = self
+            .pump()
+            .and_then(|r| r.ok_or_else(|| Http1Error::Truncated.into()));
+        if let Err(err) = &reply {
+            self.failed = Some(err.clone());
+        }
+        reply
+    }
+
+    /// [`Self::pump_events`], keeping its first error.
+    fn pump(&mut self) -> Result<Option<Reply>, OnlineError> {
+        let out = self.pump_events();
+        if let Err(err) = &out {
+            self.failed = Some(err.clone());
+        }
+        out
     }
 
     /// Handles the HTTP events in byte order, so the first error is the same for every split.
-    fn pump(&mut self) -> Result<Option<Reply>, OnlineError> {
+    fn pump_events(&mut self) -> Result<Option<Reply>, OnlineError> {
         while let Some(event) = self.http.next_event()? {
             match event {
                 Event::Head(head) => self.on_head(head)?,
@@ -312,8 +355,11 @@ impl ResponseReader {
     }
 
     fn on_head(&mut self, head: ResponseHead) -> Result<(), OnlineError> {
-        if head.all("grpc-status").count() > 1 || head.all("grpc-message").count() > 1 {
+        if head.all("grpc-status").count() > 1 {
             return Err(transport("a repeated grpc-status"));
+        }
+        if head.all("grpc-message").count() > 1 {
+            return Err(transport("a repeated grpc-message"));
         }
         self.head_status = head.get("grpc-status").map(|code| {
             (
@@ -343,7 +389,7 @@ impl ResponseReader {
     fn interpret(&mut self) -> Result<Result<Vec<u8>, OnlineError>, OnlineError> {
         let head = self.head.take().ok_or_else(|| transport("no reply head"))?;
         if let Some((code, message)) = self.head_status.take() {
-            return Ok(status(&code, message.as_deref(), None));
+            return Ok(status(grpc_status(&code)?, message.as_deref(), None));
         }
         let no_status = || OnlineError::Status {
             code: StatusCode::Internal,
@@ -356,19 +402,20 @@ impl ResponseReader {
                     return Ok(Err(no_status()));
                 };
                 let lines = trailer_lines(&trailers)?;
-                let get = |name: &str| {
+                let get = |name: &str, repeated: &'static str| {
                     let mut values = lines
                         .iter()
                         .filter(|(n, _)| n == name)
                         .map(|(_, v)| v.as_str());
                     match (values.next(), values.next()) {
-                        (_, Some(_)) => Err(transport("a repeated grpc-status")),
+                        (_, Some(_)) => Err(transport(repeated)),
                         (value, None) => Ok(value),
                     }
                 };
-                let (code, message) = (get("grpc-status")?, get("grpc-message")?);
+                let code = get("grpc-status", "a repeated grpc-status")?;
+                let message = get("grpc-message", "a repeated grpc-message")?;
                 Ok(match code {
-                    Some(code) => status(code, message, data),
+                    Some(code) => status(grpc_status(code)?, message, data),
                     None => Err(no_status()),
                 })
             }
@@ -380,19 +427,18 @@ impl ResponseReader {
     }
 }
 
-/// The call's outcome for a `grpc-status`, its message and the data frame, if any. A status
-/// that is not ASCII digits fitting a u32 is a transport error.
-fn status(
-    code: &str,
-    message: Option<&str>,
-    data: Option<Vec<u8>>,
-) -> Result<Vec<u8>, OnlineError> {
-    let parsed = (!code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()))
+/// A `grpc-status` value: ASCII digits that fit a u32. Anything else is a reader error, so the
+/// connection is not reused (reviews/onln11-pr294-review.md, B5).
+fn grpc_status(code: &str) -> Result<u32, OnlineError> {
+    (!code.is_empty() && code.bytes().all(|b| b.is_ascii_digit()))
         .then(|| code.parse::<u32>().ok())
-        .flatten();
-    let Some(code) = parsed else {
-        return Err(transport("bad grpc-status"));
-    };
+        .flatten()
+        .ok_or_else(|| transport("bad grpc-status"))
+}
+
+/// The call's outcome for a `grpc-status`, its message and the data frame, if any. Its `Err` is
+/// always [`OnlineError::Status`].
+fn status(code: u32, message: Option<&str>, data: Option<Vec<u8>>) -> Result<Vec<u8>, OnlineError> {
     match StatusCode::from_grpc(code) {
         Some(code) => Err(OnlineError::Status {
             code,
@@ -409,6 +455,8 @@ fn status(
 fn trailer_lines(payload: &[u8]) -> Result<Vec<(String, String)>, OnlineError> {
     let bad = || transport("bad trailer frame");
     let text = std::str::from_utf8(payload).map_err(|_| bad())?;
+    let text = text.strip_suffix("\r\n").unwrap_or(text);
+    // One empty final line is allowed, as in an HTTP/1 header block; anywhere else it is not.
     let text = text.strip_suffix("\r\n").unwrap_or(text);
     let mut out = Vec::new();
     if text.is_empty() {
@@ -562,10 +610,7 @@ pub(crate) fn fuzz_read(bytes: &[u8]) {
         whole,
         "the outcome depends on the split"
     );
-    // A bad grpc-status has no encoding to round-trip.
-    if let Ok(read) = whole.as_ref()
-        && !matches!(read.result, Err(OnlineError::Transport(_)))
-    {
+    if let Ok(read) = &whole {
         let again = read_whole(&encode_reply(&read.result)).map(|r| r.result);
         assert_eq!(
             again,
@@ -718,6 +763,10 @@ mod tests {
             "[::1]",
             "svc:443",
             "a_b",
+            "127.1",
+            "1.2.3",
+            "svc.0x7f",
+            "01",
             long_label.as_str(),
             long_name.as_str(),
         ] {
@@ -741,6 +790,103 @@ mod tests {
             read_whole(&ok_reply(&one)).unwrap().result,
             Ok(b"x".to_vec())
         );
+        // An empty final line is allowed; an empty line before another is not.
+        for (trailers, ok) in [
+            (&b"grpc-status: 0\r\n\r\n"[..], true),
+            (b"grpc-status: 0", true),
+            (b"grpc-status: 0\r\n\r\n\r\n", false),
+            (b"\r\ngrpc-status: 0\r\n", false),
+        ] {
+            let mut body = frame(DATA, b"x");
+            body.extend(frame(TRAILERS, trailers));
+            let read = read_whole(&ok_reply(&body)).map(|r| r.result);
+            if ok {
+                assert_eq!(read, Ok(Ok(b"x".to_vec())));
+            } else {
+                assert_eq!(
+                    read,
+                    Err(OnlineError::Transport("bad trailer frame".into()))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seeds_read_as_intended() {
+        let status = |code, message: &str| {
+            Err(OnlineError::Status {
+                code,
+                message: message.into(),
+            })
+        };
+        let expected: [(&str, Result<Vec<u8>, OnlineError>); 7] = [
+            ("one_frame", Ok(b"\x0a\x03abc".to_vec())),
+            ("chunked", Ok(b"\x0a\x05hello".to_vec())),
+            (
+                "trailers_only",
+                status(StatusCode::NotFound, "no such account"),
+            ),
+            ("informational", Ok(b"\x08\x01".to_vec())),
+            ("http_error", status(StatusCode::Unavailable, "HTTP 503")),
+            ("empty_message", Ok(Vec::new())),
+            (
+                "tonic_web_status",
+                status(StatusCode::Unauthenticated, "sign in again ✓"),
+            ),
+        ];
+        let seeds = fuzz_seeds();
+        assert_eq!(seeds.len(), expected.len());
+        for ((name, bytes), (want_name, want)) in seeds.iter().zip(expected) {
+            assert_eq!(*name, want_name);
+            let reply = read_whole(&bytes[2..]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(reply.result, want, "{name}");
+        }
+        assert!(read_whole(&seeds[0].1[2..]).unwrap().reusable);
+    }
+
+    #[test]
+    fn errors_are_sticky() {
+        // An error from the head: later calls give the same error.
+        let mut r = ResponseReader::new();
+        let not_grpc = OnlineError::Transport("the reply is not gRPC-Web".into());
+        let head = b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 0\r\n\r\n";
+        assert_eq!(r.feed(head), Err(not_grpc.clone()));
+        assert_eq!(r.feed(b""), Err(not_grpc.clone()));
+        assert_eq!(r.finish(true), Err(not_grpc));
+        // Body and end in one push: the end queued behind the error never becomes a reply.
+        let mut r = ResponseReader::new();
+        let with_body = OnlineError::Transport("a trailers-only reply with a body".into());
+        let bytes = b"HTTP/1.1 200 OK\r\ngrpc-status: 5\r\ncontent-length: 1\r\n\r\nx";
+        assert_eq!(r.feed(bytes), Err(with_body.clone()));
+        assert_eq!(r.feed(b""), Err(with_body.clone()));
+        assert_eq!(r.feed(b"more"), Err(with_body.clone()));
+        assert_eq!(r.finish(true), Err(with_body));
+    }
+
+    #[test]
+    fn trickled_and_tiny_chunked_replies_read() {
+        // A head near the cap, a byte at a time, then 64 KiB of 1-byte chunks in one feed.
+        // Only the outcome is checked; the cursors in `http1` keep both linear.
+        let pad = "a".repeat(MAX_HEAD_BYTES - 200);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nx-pad: {pad}\r\ncontent-type: application/grpc-web\r\ntransfer-encoding: chunked\r\n\r\n"
+        );
+        let mut body = frame(DATA, &vec![7u8; 64 * 1024]);
+        body.extend(frame(TRAILERS, b"grpc-status:0\r\n"));
+        let mut chunks = Vec::new();
+        for b in &body {
+            chunks.extend_from_slice(b"1\r\n");
+            chunks.push(*b);
+            chunks.extend_from_slice(b"\r\n");
+        }
+        chunks.extend_from_slice(b"0\r\n\r\n");
+        let mut r = ResponseReader::new();
+        for b in head.as_bytes() {
+            assert_eq!(r.feed(std::slice::from_ref(b)), Ok(None));
+        }
+        let reply = r.feed(&chunks).unwrap().unwrap();
+        assert_eq!(reply.result, Ok(vec![7u8; 64 * 1024]));
+        assert!(reply.reusable);
     }
 
     #[test]
@@ -791,13 +937,11 @@ mod tests {
             b"grpc-status: 99999999999\r\n",
             b"grpc-status:\r\n",
         ] {
-            // The HTTP and frames were fine, so the connection stays usable.
-            let reply = read_whole(&ok_reply(&frame(TRAILERS, bad))).unwrap();
+            // A reader error: the connection is not reused (B5).
             assert_eq!(
-                reply.result,
+                read_whole(&ok_reply(&frame(TRAILERS, bad))),
                 Err(OnlineError::Transport("bad grpc-status".into()))
             );
-            assert!(reply.reusable);
         }
         for (status, code) in [
             (400, StatusCode::Internal),
@@ -832,6 +976,11 @@ mod tests {
         assert_eq!(
             transport_err(read_whole(bad.as_bytes())),
             "a trailers-only reply with a body"
+        );
+        let messages = "HTTP/1.1 200 OK\r\ngrpc-status: 5\r\ngrpc-message: a\r\ngrpc-message: b\r\ncontent-length: 0\r\n\r\n";
+        assert_eq!(
+            transport_err(read_whole(messages.as_bytes())),
+            "a repeated grpc-message"
         );
         let twice =
             "HTTP/1.1 200 OK\r\ngrpc-status: 5\r\ngrpc-status: 0\r\ncontent-length: 0\r\n\r\n";

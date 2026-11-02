@@ -151,10 +151,17 @@ enum State {
 /// Reads one response, fed in any split: [`push`](Self::push) bytes as they arrive, and
 /// [`close`](Self::close) when the peer closes; [`next_event`](Self::next_event) yields what
 /// they complete, in byte order, so a caller that stops at its own first error stops at the
-/// same place whatever the split.
+/// same place whatever the split. Work is linear in the bytes: a read cursor means consumed
+/// bytes are never shifted per event, and a scan cursor means a head or line that arrives a
+/// byte at a time is never rescanned from its start. Callers push bounded reads and take the
+/// events after each: the caps bound what is kept, not what one push brings.
 #[derive(Debug)]
 pub struct ResponseReader {
     buf: Vec<u8>,
+    /// The read cursor: `buf[..pos]` is consumed.
+    pos: usize,
+    /// How far past `pos` the current head, trailer line or chunk-size line has been scanned.
+    scanned: usize,
     state: State,
     keep_alive: bool,
     max_body: usize,
@@ -165,41 +172,14 @@ pub struct ResponseReader {
     failed: Option<Http1Error>,
 }
 
-fn find_crlf(bytes: &[u8]) -> Option<usize> {
-    bytes.windows(2).position(|w| w == b"\r\n")
-}
-
-/// A bare CR or LF in `bytes`, ignoring a last CR that the next byte may complete.
-fn has_bare_line_end(bytes: &[u8]) -> bool {
-    bytes.iter().enumerate().any(|(i, &b)| match b {
+/// A bare CR or LF in `bytes` at or after `from`, ignoring a last CR that the next byte may
+/// complete.
+fn has_bare_line_end(bytes: &[u8], from: usize) -> bool {
+    bytes.iter().enumerate().skip(from).any(|(i, &b)| match b {
         b'\n' => i == 0 || bytes[i - 1] != b'\r',
         b'\r' => bytes.get(i + 1).is_some_and(|&n| n != b'\n'),
         _ => false,
     })
-}
-
-/// Where a head (or trailer line) of at most `allowance` bytes ends, if its terminator is in
-/// `buf`. Only the bytes the allowance covers are checked for bare line ends, so the outcome
-/// never depends on how much follows.
-fn bounded_line_end(
-    buf: &[u8],
-    terminator: &[u8],
-    allowance: usize,
-) -> Result<Option<usize>, Http1Error> {
-    let end = buf
-        .windows(terminator.len())
-        .position(|w| w == terminator)
-        .map(|at| at + terminator.len());
-    let region = end.unwrap_or(buf.len()).min(allowance);
-    if has_bare_line_end(&buf[..region]) {
-        return Err(Http1Error::BareLineEnd);
-    }
-    match end {
-        Some(end) if end <= allowance => Ok(Some(end)),
-        Some(_) => Err(Http1Error::HeadTooLarge),
-        None if buf.len() > allowance => Err(Http1Error::HeadTooLarge),
-        None => Ok(None),
-    }
 }
 
 impl ResponseReader {
@@ -207,6 +187,8 @@ impl ResponseReader {
     pub fn new(max_body: usize) -> Self {
         Self {
             buf: Vec::new(),
+            pos: 0,
+            scanned: 0,
             state: State::Head { informational: 0 },
             keep_alive: false,
             max_body,
@@ -225,9 +207,16 @@ impl ResponseReader {
 
     /// Takes the next bytes. Bytes after a close are ignored.
     pub fn push(&mut self, bytes: &[u8]) {
-        if self.closed.is_none() {
-            self.buf.extend_from_slice(bytes);
+        if self.closed.is_some() {
+            return;
         }
+        // Compact only once at least half the buffer is consumed, so each byte moves O(1)
+        // times on average.
+        if self.pos > 0 && self.pos * 2 >= self.buf.len() {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+        self.buf.extend_from_slice(bytes);
     }
 
     /// The peer closed the connection. `clean`: an orderly close (`Ok(0)`; on TLS, after
@@ -255,6 +244,58 @@ impl ResponseReader {
         Ok(self.pending.pop_front())
     }
 
+    /// The bytes not yet consumed.
+    fn rest(&self) -> &[u8] {
+        &self.buf[self.pos..]
+    }
+
+    /// Consumes `n` bytes, which ends the current scan.
+    fn consume(&mut self, n: usize) {
+        self.pos += n;
+        self.scanned = 0;
+    }
+
+    /// Consumes `n` bytes and returns them.
+    fn take(&mut self, n: usize) -> Vec<u8> {
+        let bytes = self.rest()[..n].to_vec();
+        self.consume(n);
+        bytes
+    }
+
+    /// Where a head (or trailer line) of at most `allowance` bytes ends, if its terminator has
+    /// arrived. Only the bytes the allowance covers are checked for bare line ends, so the
+    /// outcome never depends on how much follows; the search resumes where the last one
+    /// stopped.
+    fn bounded_line_end(
+        &mut self,
+        terminator: &[u8],
+        allowance: usize,
+    ) -> Result<Option<usize>, Http1Error> {
+        let rest = self.rest();
+        let from = self
+            .scanned
+            .saturating_sub(terminator.len() - 1)
+            .min(rest.len());
+        let end = rest[from..]
+            .windows(terminator.len())
+            .position(|w| w == terminator)
+            .map(|at| from + at + terminator.len());
+        let region = end.unwrap_or(rest.len()).min(allowance);
+        let check_from = self.scanned.saturating_sub(1).min(region);
+        if has_bare_line_end(&rest[..region], check_from) {
+            return Err(Http1Error::BareLineEnd);
+        }
+        match end {
+            Some(end) if end <= allowance => Ok(Some(end)),
+            Some(_) => Err(Http1Error::HeadTooLarge),
+            None if rest.len() > allowance => Err(Http1Error::HeadTooLarge),
+            None => {
+                self.scanned = rest.len();
+                Ok(None)
+            }
+        }
+    }
+
     fn body_bytes(&mut self, n: usize) -> Result<(), Http1Error> {
         self.body_seen = self
             .body_seen
@@ -265,7 +306,7 @@ impl ResponseReader {
     }
 
     fn end(&mut self, events: &mut Vec<Event>, framed: bool) {
-        let reusable = self.keep_alive && framed && self.buf.is_empty();
+        let reusable = self.keep_alive && framed && self.rest().is_empty();
         self.state = State::Done;
         events.push(Event::End { reusable });
     }
@@ -293,19 +334,18 @@ impl ResponseReader {
         while events.is_empty() {
             match self.state {
                 State::Done => {
-                    return if self.buf.is_empty() {
+                    return if self.rest().is_empty() {
                         Ok(())
                     } else {
                         Err(Http1Error::AfterEnd)
                     };
                 }
                 State::Head { informational } => {
-                    let Some(end) = bounded_line_end(&self.buf, b"\r\n\r\n", MAX_HEAD_BYTES)?
-                    else {
+                    let Some(end) = self.bounded_line_end(b"\r\n\r\n", MAX_HEAD_BYTES)? else {
                         return self.starved(events);
                     };
-                    let head = parse_head(&self.buf[..end - 4])?;
-                    self.buf.drain(..end);
+                    let head = parse_head(&self.rest()[..end - 4])?;
+                    self.consume(end);
                     if (100..200).contains(&head.status) {
                         if head.status == 101 {
                             return Err(Http1Error::SwitchingProtocols);
@@ -336,12 +376,13 @@ impl ResponseReader {
                     framing: Framing::Length { left },
                     chunk,
                 } => {
-                    let take = left.min(self.buf.len());
+                    let take = left.min(self.rest().len());
                     if take == 0 {
                         return self.starved(events);
                     }
                     self.body_bytes(take)?;
-                    events.push(Event::Body(self.buf.drain(..take).collect()));
+                    let bytes = self.take(take);
+                    events.push(Event::Body(bytes));
                     if take == left {
                         self.end(events, true);
                     } else {
@@ -355,16 +396,17 @@ impl ResponseReader {
                     framing: Framing::UntilClose,
                     ..
                 } => {
-                    if self.buf.is_empty() {
+                    if self.rest().is_empty() {
                         return self.starved(events);
                     }
                     // Up to the cap first, so the caller sees those bytes before the error.
-                    let take = self.buf.len().min(self.max_body - self.body_seen);
+                    let take = self.rest().len().min(self.max_body - self.body_seen);
                     if take == 0 {
                         return Err(Http1Error::BodyTooLarge);
                     }
                     self.body_bytes(take)?;
-                    events.push(Event::Body(self.buf.drain(..take).collect()));
+                    let bytes = self.take(take);
+                    events.push(Event::Body(bytes));
                 }
                 State::Body {
                     framing: Framing::Chunked,
@@ -383,16 +425,28 @@ impl ResponseReader {
     fn advance_chunk(&mut self, chunk: Chunk, events: &mut Vec<Event>) -> Result<bool, Http1Error> {
         let next = match chunk {
             Chunk::Size => {
-                let Some(end) = find_crlf(&self.buf) else {
-                    if self.buf.len() >= MAX_CHUNK_LINE {
+                let rest = self.rest();
+                let from = self.scanned.saturating_sub(1).min(rest.len());
+                let line_end = rest[from..]
+                    .windows(2)
+                    .position(|w| w == b"\r\n")
+                    .map(|at| from + at);
+                let Some(end) = line_end else {
+                    if rest.len() >= MAX_CHUNK_LINE {
                         return Err(Http1Error::BadChunk);
                     }
+                    self.scanned = rest.len();
                     return Ok(false);
                 };
                 if end + 2 > MAX_CHUNK_LINE {
                     return Err(Http1Error::BadChunk);
                 }
-                let line = &self.buf[..end];
+                let line = &rest[..end];
+                // Extensions are ignored, but no control byte but HTAB is allowed anywhere
+                // in the line.
+                if line.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+                    return Err(Http1Error::BadChunk);
+                }
                 let digits = line
                     .iter()
                     .position(|&b| b == b';')
@@ -409,7 +463,7 @@ impl ResponseReader {
                         .ok_or(Http1Error::BadChunk)?;
                 }
                 self.body_bytes(end + 2)?;
-                self.buf.drain(..end + 2);
+                self.consume(end + 2);
                 if size == 0 {
                     Chunk::Trailers { bytes: 0, lines: 0 }
                 } else {
@@ -420,12 +474,13 @@ impl ResponseReader {
                 }
             }
             Chunk::Data(left) => {
-                let take = left.min(self.buf.len());
+                let take = left.min(self.rest().len());
                 if take == 0 {
                     return Ok(false);
                 }
                 self.body_bytes(take)?;
-                events.push(Event::Body(self.buf.drain(..take).collect()));
+                let bytes = self.take(take);
+                events.push(Event::Body(bytes));
                 if take == left {
                     Chunk::DataEnd
                 } else {
@@ -433,34 +488,35 @@ impl ResponseReader {
                 }
             }
             Chunk::DataEnd => {
-                match self.buf.get(..2) {
+                let rest = self.rest();
+                match rest.get(..2) {
                     Some(b"\r\n") => {}
                     Some(_) => return Err(Http1Error::BadChunk),
-                    None if self.buf.first().is_some_and(|&b| b != b'\r') => {
+                    None if rest.first().is_some_and(|&b| b != b'\r') => {
                         return Err(Http1Error::BadChunk);
                     }
                     None => return Ok(false),
                 }
                 self.body_bytes(2)?;
-                self.buf.drain(..2);
+                self.consume(2);
                 Chunk::Size
             }
             Chunk::Trailers { bytes, lines } => {
                 // Trailer fields are parsed to the final CRLF and otherwise ignored.
                 let allowance = MAX_HEAD_BYTES.saturating_sub(bytes);
-                let Some(end) = bounded_line_end(&self.buf, b"\r\n", allowance)? else {
+                let Some(end) = self.bounded_line_end(b"\r\n", allowance)? else {
                     return Ok(false);
                 };
                 if end == 2 {
-                    self.buf.drain(..2);
+                    self.consume(2);
                     self.end(events, true);
                     return Ok(true);
                 }
                 if lines + 1 > MAX_HEADERS {
                     return Err(Http1Error::TooManyHeaders);
                 }
-                header_line(&self.buf[..end - 2])?;
-                self.buf.drain(..end);
+                header_line(&self.rest()[..end - 2])?;
+                self.consume(end);
                 Chunk::Trailers {
                     bytes: bytes + end,
                     lines: lines + 1,
@@ -779,6 +835,21 @@ mod tests {
             ),
             Err(Http1Error::BadChunk)
         );
+        // A control byte anywhere in the chunk-size line, extensions included.
+        for line in [
+            &b"1;a\nb\r\n"[..],
+            b"1;a\x00\r\n",
+            b"1;\x7f\r\n",
+            b"1\x0b\r\n",
+        ] {
+            let mut bytes = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".to_vec();
+            bytes.extend_from_slice(line);
+            assert_eq!(
+                read(&bytes, &[], true),
+                Err(Http1Error::BadChunk),
+                "{line:?}"
+            );
+        }
         // Heads and headers over their caps.
         let big = format!(
             "HTTP/1.1 200 OK\r\nx: {}\r\n\r\n",

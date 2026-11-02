@@ -238,17 +238,11 @@ across a server mesh.
 
 **Spec.** Evolution path v3.
 
-## Module rules for implementers
-
-1. No secrets, tokens or keys in the repository.
-2. Anything that runs publicly is deployed by a person.
-3. Player data export and deletion work from the first version.
-
 ### ONLN-11 gRPC-Web client transport
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-01, TELE-03 | in_progress |
+| P3b | L | ONLN-01, TELE-03 | doing |
 
 **Goal.** The real `OnlineTransport`: unary gRPC-Web calls (`application/grpc-web+proto`) over
 HTTP/1.1 on `std::net::TcpStream`, plain only to a loopback address and through `euc_tls` otherwise
@@ -298,3 +292,9 @@ The constants the ruling lists for these layers are in `grpc_web` (the HTTP ones
 fuzz target `grpc_web_reply` is in `engine/fuzz` with seeds in `fuzz/seeds/grpc_web_reply/`
 (`fuzz_seeds_are_current`, `the_fuzz_entry_survives_its_seeds_mutated`). Still to do in this WP:
 the three handles, the DNS cache, TLS, the scripted-server tests and the 10-minute fuzz run.
+
+## Module rules for implementers
+
+1. No secrets, tokens or keys in the repository.
+2. Anything that runs publicly is deployed by a person.
+3. Player data export and deletion work from the first version.
