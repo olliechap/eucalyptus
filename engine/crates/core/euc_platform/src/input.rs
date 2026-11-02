@@ -565,6 +565,20 @@ impl RawInput {
         self.raw_mouse_error.as_deref()
     }
 
+    /// Starts the raw input thread when [`RawInputDesc::raw_mouse`] was off, so a caller that
+    /// tries one gamepad backend and falls back to another starts the thread once, after it has
+    /// chosen. Does nothing if the thread already runs; a failure goes to
+    /// [`RawInput::raw_mouse_error`].
+    pub fn start_raw_mouse(&mut self) {
+        if self.raw_mouse.is_some() {
+            return;
+        }
+        match RawMouseThread::spawn(self.capacity) {
+            Ok(thread) => self.set_raw_mouse(thread),
+            Err(err) => self.raw_mouse_error = Some(err),
+        }
+    }
+
     /// Runs `thread` as the raw input thread (tests and other backends).
     pub fn set_raw_mouse(&mut self, thread: RawMouseThread) {
         thread.set_active(self.owns_mouse());

@@ -153,6 +153,8 @@ pub(crate) struct MotionClock {
     bucket_start: u64,
     last_sensor: Option<u64>,
     last_t_ns: Option<u64>,
+    /// The estimate restarted since [`MotionClock::take_restart`] last looked.
+    restarted: bool,
 }
 
 impl MotionClock {
@@ -180,6 +182,7 @@ impl MotionClock {
         let estimate = self.estimate();
         let reset = self.last_sensor.is_some_and(|last| sensor_t <= last)
             || estimate.is_some_and(|e| offset > e + RESTART_NS);
+        self.restarted |= reset;
         if reset || self.current.is_none() {
             self.previous = None;
             self.current = Some(offset);
@@ -194,6 +197,11 @@ impl MotionClock {
         self.last_sensor = Some(sensor_t);
         let estimate = self.estimate().unwrap_or(offset);
         u64::try_from((i128::from(sensor_t) + estimate).max(0)).unwrap_or(u64::MAX)
+    }
+
+    /// True once after the estimate restarts on a backward or delayed device time.
+    pub(crate) fn take_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restarted)
     }
 
     fn estimate(&self) -> Option<i128> {
@@ -290,6 +298,11 @@ impl PadMapper {
                     };
                     let accel = paired_accel(events, i, pad, sensor_t, state.accel);
                     let t_ns = state.clock.map(t, sensor_t, clock);
+                    if state.clock.take_restart() {
+                        // The kept accelerometer sample's device time belongs to the old timeline;
+                        // left in place, it would block newer samples until the new times pass it.
+                        state.accel = None;
+                    }
                     out(
                         pad,
                         t_ns,
@@ -867,6 +880,50 @@ pub(crate) mod tests {
             RawInputKind::PadMotion {
                 gyro: [0.1; 3],
                 accel: [1.0; 3]
+            }
+        );
+    }
+
+    #[test]
+    fn a_clock_restart_drops_the_kept_accel() {
+        let mut mapper = PadMapper::default();
+        mapper.open(1);
+        let c = clock(10 * MS, 10 * MS);
+        collect(
+            &mut mapper,
+            &[
+                sensor(1, 6 * MS, Sensor::Accel, 1.0, 900 * MS),
+                sensor(1, 6 * MS, Sensor::Gyro, 0.5, 900 * MS),
+            ],
+            c,
+        );
+        // The device clock jumps back: this poll pairs by equal time as always.
+        let out = collect(
+            &mut mapper,
+            &[
+                sensor(1, 7 * MS, Sensor::Accel, 2.0, MS),
+                sensor(1, 7 * MS, Sensor::Gyro, 0.25, MS),
+            ],
+            c,
+        );
+        assert_eq!(
+            out[0].2,
+            RawInputKind::PadMotion {
+                gyro: [0.25; 3],
+                accel: [2.0; 3]
+            }
+        );
+        // The next poll's gyro, with no accel of its own, gets the new timeline's accel, not zero.
+        let out = collect(
+            &mut mapper,
+            &[sensor(1, 8 * MS, Sensor::Gyro, 0.125, 2 * MS)],
+            c,
+        );
+        assert_eq!(
+            out[0].2,
+            RawInputKind::PadMotion {
+                gyro: [0.125; 3],
+                accel: [2.0; 3]
             }
         );
     }

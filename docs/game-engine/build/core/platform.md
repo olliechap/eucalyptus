@@ -645,6 +645,10 @@ check.
   building SDL for MSVC needs an MSVC toolchain and Windows SDK, which are not installed and are not
   for an agent to install. The SDL path's Windows lines (the hint and the MMCSS join) are reviewed
   by reading; everything else in `pad_sdl.rs` is the code the Linux build runs.
+- Review follow-ups (reviews/plat10-pr284-review.md notes 1, 2, 4 and 6): a motion clock restart
+  drops the kept accelerometer sample, so later gyro samples never carry a stale or zero one
+  (`a_clock_restart_drops_the_kept_accel`); the client picks its gamepad backend before it starts
+  the raw input thread once (`RawInput::start_raw_mouse`); text nits.
 
 Still open:
 - Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
@@ -654,6 +658,7 @@ Still open:
   Steam Input was off for the game or the game ran outside Steam.
 - Person check: unplugging a pad while a button is held sends the release (Linux and Windows), in
   the same sitting.
+- Person check (inherited from PLAT-05): the manual 1 kHz check on Ollie's Windows machine.
 - macOS stays on gilrs (PLAT-13).
 - Adaptive trigger effects (PLAT-12).
 
@@ -688,7 +693,10 @@ accepted and logged, as today.
 |---|---|---|---|
 | P4 | M | PLAT-10 | todo |
 
-**Scope.** The SDL backend on macOS: which thread pumps it (a spawned thread if IOKit and GameController hot-plug work there, otherwise inside `pump_events` within `plat.pump_budget_ms` keeping SDL's sample times), built and run on a Mac, then gilrs removed from macOS. Person check: a DualSense or Switch Pro gyro on macOS.
+**Scope.** The SDL backend on macOS: which thread pumps it (a spawned thread if IOKit and
+GameController hot-plug work there, otherwise inside `pump_events` within `plat.pump_budget_ms`
+keeping SDL's sample times), built and run on a Mac, then gilrs removed from macOS. Person check: a
+DualSense or Switch Pro gyro on macOS.
 
 **Spec.** Platform "Threads owned by platform", PLAT-D2; `reviews/plat10-expansion-review.md` ruling 2.
 

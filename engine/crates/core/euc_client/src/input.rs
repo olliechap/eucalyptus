@@ -63,10 +63,10 @@ impl Input {
             && setting(MOUSE_RAW_KEY)
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true);
+        // The gamepad backend is chosen first and the raw input thread started once, after it.
         let open = |gamepads| {
             RawInput::new(RawInputDesc {
                 gamepads,
-                raw_mouse,
                 ..RawInputDesc::default()
             })
         };
@@ -78,6 +78,9 @@ impl Input {
             if let Some(gilrs) = raw.backend_error() {
                 pad_error = Some(format!("{}; gilrs: {gilrs}", pad_error.unwrap_or_default()));
             }
+        }
+        if raw_mouse {
+            raw.start_raw_mouse();
         }
         Self {
             raw,
