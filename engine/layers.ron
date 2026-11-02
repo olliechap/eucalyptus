@@ -112,6 +112,10 @@
         "euc_narrative": 4,
         // Server validation, detection and review cases (anti-cheat spec, Crate(s); ACHT-01).
         "euc_anticheat": 4,
+        // Client build integrity: the IntegrityProvider trait, DevNull and SignedBuild, which hash
+        // the running executable and the manifest's modules (anti-cheat spec, Crate(s); ACHT-06,
+        // delegated review 2026-11-02). Side "client", so no server build links it.
+        "euc_anticheat_integrity": 4,
         "euc_telemetry": 5,
         // The online client SDK and the proto wire types; no async runtime (KERNEL-D8); reaches
         // services over gRPC-Web on euc_tls (online services spec, Crate(s); ONLN-01, delegated
@@ -228,6 +232,10 @@
         // Player settings draws its Settings screen with the UI runtime's widgets (player-settings
         // spec, Dependencies).
         ("euc_settings", "euc_ui"),
+        // The client integrity provider builds the shared Attestation, Heartbeat and BuildManifest
+        // types that the server's IntegrityMonitor checks (anti-cheat spec, Crate(s); ACHT-06,
+        // delegated review 2026-11-02). euc_anticheat never depends on euc_anticheat_integrity.
+        ("euc_anticheat_integrity", "euc_anticheat"),
         // The game UI builds on the shared tree, layout, styling and text (UI-03).
         ("euc_ui", "euc_ui_core"),
         // The chip synth loads its songs into the mixer as media (AUD-03).

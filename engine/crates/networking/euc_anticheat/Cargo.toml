@@ -12,7 +12,14 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+default = []
+# Dev and test builds: `IntegrityPolicy::accept_dev`, which lets editor, PIE and dev servers accept
+# a dev attestation (ACHT-06; never read from settings). Shipping profiles refuse `tools`.
+tools = []
+
 [dependencies]
+blake3 = { workspace = true }
 euc_diagnostics = { workspace = true }
 euc_ecs = { workspace = true }
 euc_reflect = { workspace = true }
