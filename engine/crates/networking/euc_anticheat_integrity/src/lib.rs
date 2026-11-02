@@ -20,7 +20,7 @@
 //! The crate is `side = "client"`, so no dedicated-server build links it.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -239,17 +239,11 @@ fn package_path(root: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// blake3 of the file's raw bytes, streamed.
+/// blake3 of the file's raw bytes, streamed. `io::copy` retries an interrupted read, so a
+/// spurious `EINTR` is not a false mismatch.
 fn digest_file(path: &Path) -> io::Result<BuildDigest> {
     let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-    }
+    io::copy(&mut file, &mut hasher)?;
     Ok(BuildDigest(*hasher.finalize().as_bytes()))
 }

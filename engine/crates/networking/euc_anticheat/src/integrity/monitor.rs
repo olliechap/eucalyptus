@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::event::{Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind};
 use crate::settings::AntiCheatSettings;
 
-use super::manifest::{BuildDigest, BuildManifest};
+use super::manifest::{BuildDigest, BuildManifest, ManifestError};
 use super::wire::{Attestation, Heartbeat, IntegrityStamp};
 
 /// [`ViolationDetail::code`] of an integrity event: the attested manifest is not one the
@@ -99,8 +99,11 @@ impl AcceptedManifests {
         Self::default()
     }
 
-    /// Accepts `manifest` and returns its id.
-    pub fn insert(&mut self, manifest: &BuildManifest) -> BuildDigest {
+    /// Accepts `manifest` and returns its id. The manifest is checked first
+    /// ([`BuildManifest::check`]), so one built by hand with public fields cannot slip past the
+    /// rules `new` and `from_ron` enforce.
+    pub fn insert(&mut self, manifest: &BuildManifest) -> Result<BuildDigest, ManifestError> {
+        manifest.check()?;
         let id = manifest.manifest_digest();
         self.by_id.insert(
             id,
@@ -109,7 +112,18 @@ impl AcceptedManifests {
                 modules: manifest.module_digest(),
             },
         );
-        id
+        Ok(id)
+    }
+
+    /// A set of these manifests, each checked.
+    pub fn from_manifests<'a>(
+        manifests: impl IntoIterator<Item = &'a BuildManifest>,
+    ) -> Result<Self, ManifestError> {
+        let mut out = Self::new();
+        for manifest in manifests {
+            out.insert(manifest)?;
+        }
+        Ok(out)
     }
 
     /// Stops accepting the manifest with this id. Connections already attested keep their
@@ -128,16 +142,6 @@ impl AcceptedManifests {
 
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty()
-    }
-}
-
-impl FromIterator<BuildManifest> for AcceptedManifests {
-    fn from_iter<I: IntoIterator<Item = BuildManifest>>(iter: I) -> Self {
-        let mut out = Self::new();
-        for manifest in iter {
-            out.insert(&manifest);
-        }
-        out
     }
 }
 
@@ -183,6 +187,9 @@ pub struct IntegrityCounts {
     pub connections: u32,
     /// Attestations after a connection's first, which are ignored.
     pub repeat_attestations: u64,
+    /// Attestations from a connection the monitor does not know (never connected, or already
+    /// disconnected), which are ignored.
+    pub unknown_attestations: u64,
     /// Heartbeats whose `seq` did not increase, that came before an attestation, or from a
     /// connection the monitor does not know.
     pub ignored_heartbeats: u64,
@@ -233,9 +240,11 @@ impl IntegrityMonitor {
         &mut self.accepted
     }
 
-    /// Starts watching a connection: called when replication's `Hello` passes. A connection that
-    /// does not attest within twice `heartbeat_s` is reported by [`IntegrityMonitor::poll`].
-    /// Connecting an id already watched starts it again, unattested.
+    /// Starts watching a connection: called when replication's `Hello` passes, exactly once per
+    /// transport connection. A connection that does not attest within twice `heartbeat_s` is
+    /// reported by [`IntegrityMonitor::poll`]. Connecting an id already watched starts it again,
+    /// unattested, which would allow a fresh attestation: the caller must not do that for a live
+    /// connection.
     pub fn connect(&mut self, subject: SubjectId, now_ms: u64) {
         self.conns.insert(
             subject,
@@ -248,7 +257,9 @@ impl IntegrityMonitor {
         );
     }
 
-    /// Stops watching a connection. A reused id starts unattested.
+    /// Stops watching a connection: called when the transport connection closes, including when
+    /// the caller acts on a verdict's `disconnect`; otherwise the connection is reported again
+    /// later as `HeartbeatStopped`. A reused id starts unattested.
     pub fn disconnect(&mut self, subject: SubjectId) {
         self.conns.remove(&subject);
     }
@@ -256,21 +267,24 @@ impl IntegrityMonitor {
     /// Checks a connection's attestation. Only the first counts: a second one is ignored and
     /// counted, and the first verdict is returned again without an event, so a client cannot
     /// attest `Dev` and then `Signed`, or the reverse. An attestation from a connection the
-    /// monitor was not told about connects it at `now_ms` first.
+    /// monitor does not know (never connected, or already disconnected, for example one still
+    /// queued when the connection closed) is ignored and counted, and gives `None`: it never
+    /// starts tracking a connection.
     pub fn attest(
         &mut self,
         subject: SubjectId,
         attestation: &Attestation,
         tick: u64,
         now_ms: u64,
-    ) -> IntegrityVerdict {
-        if !self.conns.contains_key(&subject) {
-            self.connect(subject, now_ms);
-        }
-        let (outcome, stamp) = match self.conns.get(&subject).and_then(|c| c.verdict) {
+    ) -> Option<IntegrityVerdict> {
+        let Some(conn) = self.conns.get(&subject) else {
+            self.counts.unknown_attestations += 1;
+            return None;
+        };
+        let (outcome, stamp) = match conn.verdict {
             Some(first) => {
                 self.counts.repeat_attestations += 1;
-                return self.verdict(subject, first.0, first.1, None);
+                return Some(self.verdict(subject, first.0, first.1, None));
             }
             None => self.judge(attestation),
         };
@@ -290,7 +304,7 @@ impl IntegrityMonitor {
                 limit: 0.0,
             },
         });
-        self.verdict(subject, outcome, stamp, event)
+        Some(self.verdict(subject, outcome, stamp, event))
     }
 
     /// Records a heartbeat. One whose `seq` does not increase, one before the connection's

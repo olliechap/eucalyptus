@@ -101,6 +101,8 @@ impl<'de> Deserialize<'de> for BuildDigest {
 pub enum ManifestError {
     #[error("build manifest version {0} is newer than this reader ({BUILD_MANIFEST_VERSION})")]
     Newer(u16),
+    #[error("build manifest version {0} is not one this reader reads ({BUILD_MANIFEST_VERSION})")]
+    Unsupported(u16),
     #[error("build manifest: {0}")]
     Ron(String),
     #[error("build manifest: file name {name:?} is not a normalised package path: {why}")]
@@ -152,10 +154,14 @@ impl BuildManifest {
         Ok(manifest)
     }
 
-    /// Checks the version, every name, and that modules are sorted with no duplicates.
+    /// Checks the version (only [`BUILD_MANIFEST_VERSION`] until a later reader exists), every
+    /// name, and that modules are sorted with no duplicates.
     pub fn check(&self) -> Result<(), ManifestError> {
         if self.version > BUILD_MANIFEST_VERSION {
             return Err(ManifestError::Newer(self.version));
+        }
+        if self.version != BUILD_MANIFEST_VERSION {
+            return Err(ManifestError::Unsupported(self.version));
         }
         check_name(&self.executable.0)?;
         for (name, _) in &self.modules {

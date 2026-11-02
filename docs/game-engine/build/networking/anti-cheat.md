@@ -120,7 +120,7 @@ with a person's review.
 the `layers.ron` row and peer edge and the security sign-off on `euc_anticheat*`). The shared side
 is `euc_anticheat::integrity` (no file IO); the client side is the new `euc_anticheat_integrity`
 (L4, `side = "client"`). No vendor SDK, no `VendorPlugin`, no key and no new third-party crate;
-neither setting goes live (ACHT-10). Tests: `euc_anticheat/tests/integrity.rs` (26, plus 2 with
+neither setting goes live (ACHT-10). Tests: `euc_anticheat/tests/integrity.rs` (27, plus 2 with
 `tools`) and `euc_anticheat_integrity/tests/signed_build.rs` (11). `xtask check-deps` passes the
 layer and side checks, and `xtask check-server` passes, so no shared or server closure reaches the
 client crate. Still to do: carrying the bytes (ACHT-10); packaging writing `integrity.ron` from

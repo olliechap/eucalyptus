@@ -42,10 +42,10 @@ fn manifest(root: &Path) -> BuildManifest {
 fn judge(manifest: &BuildManifest, attestation: &Attestation) -> IntegrityOutcome {
     let mut policy = IntegrityPolicy::default();
     policy.required = true;
-    let accepted: AcceptedManifests = [manifest.clone()].into_iter().collect();
+    let accepted = AcceptedManifests::from_manifests([manifest]).unwrap();
     let mut monitor = IntegrityMonitor::new(policy, accepted);
     monitor.connect(A, 0);
-    monitor.attest(A, attestation, 1, 0).outcome
+    monitor.attest(A, attestation, 1, 0).unwrap().outcome
 }
 
 #[test]

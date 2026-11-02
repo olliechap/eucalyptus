@@ -73,13 +73,14 @@ fn policy(required: bool) -> IntegrityPolicy {
 }
 
 fn monitor(required: bool) -> IntegrityMonitor {
-    let accepted: AcceptedManifests = [windows_manifest(), linux_manifest()].into_iter().collect();
+    let accepted =
+        AcceptedManifests::from_manifests(&[windows_manifest(), linux_manifest()]).unwrap();
     IntegrityMonitor::new(policy(required), accepted)
 }
 
 fn attest_at(m: &mut IntegrityMonitor, subject: SubjectId, a: &Attestation) -> IntegrityVerdict {
     m.connect(subject, 0);
-    m.attest(subject, a, 5, 1_000)
+    m.attest(subject, a, 5, 1_000).expect("connected")
 }
 
 // ---- digests and manifests ----
@@ -231,6 +232,14 @@ fn manifest_from_ron_refuses_a_newer_version_before_the_body() {
     assert_eq!(
         m.check(),
         Err(ManifestError::Newer(BUILD_MANIFEST_VERSION + 1))
+    );
+    // Version 0 is not a version this reader reads either.
+    m.version = 0;
+    assert_eq!(m.check(), Err(ManifestError::Unsupported(0)));
+    let text = m.to_ron().unwrap();
+    assert_eq!(
+        BuildManifest::from_ron(&text),
+        Err(ManifestError::Unsupported(0))
     );
 }
 
@@ -452,7 +461,8 @@ fn a_dev_build_is_never_disconnected_where_tools_accept_it() {
     for required in [true, false] {
         let mut p = policy(required);
         p.accept_dev = true;
-        let mut m = IntegrityMonitor::new(p, [windows_manifest()].into_iter().collect());
+        let accepted = AcceptedManifests::from_manifests(&[windows_manifest()]).unwrap();
+        let mut m = IntegrityMonitor::new(p, accepted);
         let v = attest_at(&mut m, A, &dev());
         assert_eq!(v.outcome, IntegrityOutcome::DevAccepted);
         assert!(!v.disconnect);
@@ -481,7 +491,7 @@ fn a_second_attestation_is_ignored_and_counted() {
     // Dev, then Signed: still dev.
     let mut m = monitor(false);
     attest_at(&mut m, A, &dev());
-    let v = m.attest(A, &honest(&windows_manifest()), 6, 2_000);
+    let v = m.attest(A, &honest(&windows_manifest()), 6, 2_000).unwrap();
     assert_eq!(v.outcome, IntegrityOutcome::DevRefused);
     assert_eq!(v.stamp, Some(IntegrityStamp::Dev));
     assert_eq!(v.event, None, "the first verdict's event is not repeated");
@@ -489,14 +499,14 @@ fn a_second_attestation_is_ignored_and_counted() {
     // Signed, then Dev: still signed.
     let mut m = monitor(true);
     attest_at(&mut m, A, &honest(&windows_manifest()));
-    let v = m.attest(A, &dev(), 6, 2_000);
+    let v = m.attest(A, &dev(), 6, 2_000).unwrap();
     assert_eq!(v.outcome, IntegrityOutcome::Ok);
     assert!(!v.disconnect);
     // A mismatch cannot be retried into a pass.
     let mut bad = honest(&windows_manifest());
     bad.executable = d(9);
     attest_at(&mut m, B, &bad);
-    let v = m.attest(B, &honest(&windows_manifest()), 6, 2_000);
+    let v = m.attest(B, &honest(&windows_manifest()), 6, 2_000).unwrap();
     assert_eq!(v.outcome, IntegrityOutcome::Mismatch(EXECUTABLE));
     assert!(v.disconnect);
     assert_eq!(m.stamp(B), None);
@@ -616,7 +626,7 @@ fn disconnect_then_a_reused_id_starts_unattested() {
     let found = m.poll(1, 100_000 + WINDOW);
     assert_eq!(found[0].outcome, IntegrityOutcome::NotAttested);
     // Its new attestation is judged afresh.
-    let v = m.attest(A, &dev(), 2, 200_000);
+    let v = m.attest(A, &dev(), 2, 200_000).unwrap();
     assert_eq!(v.outcome, IntegrityOutcome::DevRefused);
 }
 
@@ -648,12 +658,41 @@ fn a_server_stall_does_not_flag_everyone() {
 }
 
 #[test]
-fn an_attestation_from_an_unknown_connection_connects_it() {
+fn an_attestation_after_disconnect_is_ignored() {
     let mut m = monitor(true);
-    let v = m.attest(A, &honest(&windows_manifest()), 1, 5_000);
-    assert_eq!(v.outcome, IntegrityOutcome::Ok);
-    assert!(m.poll(2, 5_000 + WINDOW - 1).is_empty());
-    assert_eq!(m.poll(3, 5_000 + WINDOW).len(), 1);
+    // Never connected.
+    assert_eq!(m.attest(A, &honest(&windows_manifest()), 1, 5_000), None);
+    // Connected, then gone, with its attestation still queued.
+    m.connect(B, 0);
+    m.disconnect(B);
+    assert_eq!(m.attest(B, &dev(), 2, 6_000), None);
+    assert_eq!(m.counts().unknown_attestations, 2);
+    assert_eq!(m.counts().connections, 0);
+    assert_eq!((m.stamp(A), m.stamp(B)), (None, None));
+    // Nothing is tracked, so nothing is reported later.
+    assert!(m.poll(3, 6_000 + 10 * WINDOW).is_empty());
+}
+
+#[test]
+fn accepted_manifests_are_checked() {
+    let mut bad = windows_manifest();
+    bad.version = 99;
+    assert_eq!(
+        AcceptedManifests::new().insert(&bad),
+        Err(ManifestError::Newer(99))
+    );
+    let mut bad = windows_manifest();
+    bad.executable.0 = name("/abs/game.exe");
+    assert!(matches!(
+        AcceptedManifests::from_manifests(&[linux_manifest(), bad]),
+        Err(ManifestError::BadName { .. })
+    ));
+    let mut set = AcceptedManifests::new();
+    let id = set.insert(&windows_manifest()).unwrap();
+    assert_eq!(id, windows_manifest().manifest_digest());
+    assert!(set.contains(&id));
+    assert!(set.remove(&id));
+    assert!(set.is_empty());
 }
 
 // ---- severity and the case book ----
