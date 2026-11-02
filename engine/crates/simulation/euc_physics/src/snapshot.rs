@@ -99,11 +99,12 @@ fn corrupt(what: impl Into<String>) -> PhysicsError {
     PhysicsError::SnapshotCorrupt(what.into())
 }
 
-/// Writes `{magic, version, layout, tick, body_count, joint_count}` and then each field as its
-/// own array (structure of arrays), little-endian.
-pub(crate) fn write(layout: u64, tick: u64, states: &BodyStates) -> Vec<u8> {
+/// Appends `{magic, version, layout, tick, body_count, joint_count}` and then each field as its
+/// own array (structure of arrays), little-endian, to `out`.
+pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut Vec<u8>) {
     let n = states.bodies.len();
-    let mut out = Vec::with_capacity(34 + n * 140 + states.joints.len() * 8);
+    let moves = states.bodies.iter().filter(|s| s.moved.is_some()).count();
+    out.reserve(34 + n * 95 + moves * 64 + states.joints.len() * 8);
     out.extend_from_slice(&SNAPSHOT_MAGIC);
     out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
     out.extend_from_slice(&layout.to_le_bytes());
@@ -130,28 +131,28 @@ pub(crate) fn write(layout: u64, tick: u64, states: &BodyStates) -> Vec<u8> {
         out.push(kind_code(s.kind));
     }
     for s in b {
-        v3(&mut out, s.translation);
+        v3(out, s.translation);
     }
     for s in b {
-        q4(&mut out, s.rotation);
+        q4(out, s.rotation);
     }
     for s in b {
-        v3(&mut out, s.linvel);
+        v3(out, s.linvel);
     }
     for s in b {
-        v3(&mut out, s.angvel);
+        v3(out, s.angvel);
     }
     for s in b {
         out.push(u8::from(s.sleeping));
     }
     for s in b {
-        f(&mut out, s.time_since_can_sleep);
+        f(out, s.time_since_can_sleep);
     }
     for s in b {
-        v3(&mut out, s.next_translation);
+        v3(out, s.next_translation);
     }
     for s in b {
-        q4(&mut out, s.next_rotation);
+        q4(out, s.next_rotation);
     }
     for s in b {
         out.push(u8::from(s.moved.is_some()));
@@ -162,12 +163,11 @@ pub(crate) fn write(layout: u64, tick: u64, states: &BodyStates) -> Vec<u8> {
                 out.extend_from_slice(&c.to_le_bytes());
             }
         }
-        q4(&mut out, m.turn);
+        q4(out, m.turn);
     }
     for j in &states.joints {
         out.extend_from_slice(&j.to_bits().to_le_bytes());
     }
-    out
 }
 
 struct Reader<'a> {
@@ -251,9 +251,28 @@ pub(crate) struct Header {
     pub tick: u64,
 }
 
-/// Reads a binary snapshot. Never panics; anything malformed is [`PhysicsError::SnapshotCorrupt`]
-/// and a newer version is [`PhysicsError::SnapshotMismatch`].
-pub(crate) fn read(data: &[u8]) -> Result<(Header, BodyStates), PhysicsError> {
+/// A placeholder that [`read_into`] overwrites field by field.
+const BLANK: BodyState = BodyState {
+    handle: BodyHandle::new(0, 0),
+    kind: BodyKind::Dynamic,
+    translation: Vec3::ZERO,
+    rotation: Quat::IDENTITY,
+    linvel: Vec3::ZERO,
+    angvel: Vec3::ZERO,
+    sleeping: false,
+    time_since_can_sleep: 0.0,
+    next_translation: Vec3::ZERO,
+    next_rotation: Quat::IDENTITY,
+    moved: None,
+};
+
+/// Reads a binary snapshot into `out`, whose buffers are cleared and reused, in one pass over
+/// `data`: each field array is read straight into the bodies. Never panics; anything malformed
+/// is [`PhysicsError::SnapshotCorrupt`] and a newer version is
+/// [`PhysicsError::SnapshotMismatch`]. On an error `out` holds what was read so far.
+pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, PhysicsError> {
+    out.bodies.clear();
+    out.joints.clear();
     let mut r = Reader { data, at: 0 };
     if r.take(4)? != SNAPSHOT_MAGIC {
         return Err(corrupt("not a physics snapshot: the magic is not MPSN"));
@@ -275,100 +294,87 @@ pub(crate) fn read(data: &[u8]) -> Result<(Header, BodyStates), PhysicsError> {
     {
         return Err(corrupt("the body or joint count does not fit the data"));
     }
-    let mut handles = Vec::with_capacity(n);
-    for _ in 0..n {
-        handles.push(BodyHandle::from_bits(r.u64()?));
+    out.bodies.resize(n, BLANK);
+    let bodies = &mut out.bodies[..];
+    for b in bodies.iter_mut() {
+        b.handle = BodyHandle::from_bits(r.u64()?);
     }
-    if handles.windows(2).any(|w| w[0] >= w[1]) {
+    if bodies.windows(2).any(|w| w[0].handle >= w[1].handle) {
         return Err(corrupt("body handles are not in strictly rising order"));
     }
-    let mut kinds = Vec::with_capacity(n);
-    for _ in 0..n {
-        kinds.push(match r.u8()? {
+    for b in bodies.iter_mut() {
+        b.kind = match r.u8()? {
             0 => BodyKind::Dynamic,
             1 => BodyKind::Kinematic,
             2 => BodyKind::Static,
             _ => return Err(corrupt("unknown body kind")),
-        });
+        };
     }
-    let vecs = |r: &mut Reader<'_>, what: &str| -> Result<Vec<Vec3>, PhysicsError> {
-        (0..n).map(|_| r.vec3(what)).collect()
-    };
-    let quats = |r: &mut Reader<'_>, what: &str| -> Result<Vec<Quat>, PhysicsError> {
-        (0..n).map(|_| r.quat(what)).collect()
-    };
-    let translations = vecs(&mut r, "a translation")?;
-    let rotations = quats(&mut r, "a rotation")?;
-    let linvels = vecs(&mut r, "a linear velocity")?;
-    let angvels = vecs(&mut r, "an angular velocity")?;
-    let mut sleeping = Vec::with_capacity(n);
-    for _ in 0..n {
-        sleeping.push(match r.u8()? {
+    for b in bodies.iter_mut() {
+        b.translation = r.vec3("a translation")?;
+    }
+    for b in bodies.iter_mut() {
+        b.rotation = r.quat("a rotation")?;
+    }
+    for b in bodies.iter_mut() {
+        b.linvel = r.vec3("a linear velocity")?;
+    }
+    for b in bodies.iter_mut() {
+        b.angvel = r.vec3("an angular velocity")?;
+    }
+    for b in bodies.iter_mut() {
+        b.sleeping = match r.u8()? {
             0 => false,
             1 => true,
             _ => return Err(corrupt("a sleep flag is not 0 or 1")),
-        });
+        };
     }
-    let mut timers = Vec::with_capacity(n);
-    for _ in 0..n {
+    for b in bodies.iter_mut() {
         let t = r.f32("a sleep timer")?;
         if t < 0.0 {
             return Err(corrupt("a sleep timer is negative"));
         }
-        timers.push(t);
+        b.time_since_can_sleep = t;
     }
-    let next_translations = vecs(&mut r, "a kinematic target")?;
-    let next_rotations = quats(&mut r, "a kinematic target rotation")?;
-    let mut has_move = Vec::with_capacity(n);
-    for (i, kind) in kinds.iter().enumerate() {
+    for b in bodies.iter_mut() {
+        b.next_translation = r.vec3("a kinematic target")?;
+    }
+    for b in bodies.iter_mut() {
+        b.next_rotation = r.quat("a kinematic target rotation")?;
+    }
+    // The move flags come before the moves, so a body with a move holds a placeholder until
+    // its move is read.
+    const PENDING: BodyMove = BodyMove {
+        from: WorldPos::ORIGIN,
+        to: WorldPos::ORIGIN,
+        turn: Quat::IDENTITY,
+    };
+    for (i, b) in bodies.iter_mut().enumerate() {
         let moved = match r.u8()? {
             0 => false,
             1 => true,
             _ => return Err(corrupt("a move flag is not 0 or 1")),
         };
-        if moved && *kind != BodyKind::Kinematic {
+        if moved && b.kind != BodyKind::Kinematic {
             return Err(corrupt(format!("body {i} has a move but is not kinematic")));
         }
-        has_move.push(moved);
+        b.moved = moved.then_some(PENDING);
     }
-    let mut bodies = Vec::with_capacity(n);
-    for i in 0..n {
-        let moved = if has_move[i] {
-            let mut p = [WorldPos::ORIGIN; 2];
-            for slot in &mut p {
-                *slot = WorldPos(DVec3::new(
-                    r.f64("a move")?,
-                    r.f64("a move")?,
-                    r.f64("a move")?,
-                ));
-            }
-            Some(BodyMove {
-                from: p[0],
-                to: p[1],
-                turn: r.quat("a move's turn")?,
-            })
-        } else {
-            None
-        };
-        bodies.push(BodyState {
-            handle: handles[i],
-            kind: kinds[i],
-            translation: translations[i],
-            rotation: rotations[i],
-            linvel: linvels[i],
-            angvel: angvels[i],
-            sleeping: sleeping[i],
-            time_since_can_sleep: timers[i],
-            next_translation: next_translations[i],
-            next_rotation: next_rotations[i],
-            moved,
-        });
+    for m in bodies.iter_mut().filter_map(|b| b.moved.as_mut()) {
+        for slot in [&mut m.from, &mut m.to] {
+            *slot = WorldPos(DVec3::new(
+                r.f64("a move")?,
+                r.f64("a move")?,
+                r.f64("a move")?,
+            ));
+        }
+        m.turn = r.quat("a move's turn")?;
     }
-    let mut joint_handles = Vec::with_capacity(joints);
+    out.joints.reserve(joints);
     for _ in 0..joints {
-        joint_handles.push(JointHandle::from_bits(r.u64()?));
+        out.joints.push(JointHandle::from_bits(r.u64()?));
     }
-    if joint_handles.windows(2).any(|w| w[0] >= w[1]) {
+    if out.joints.windows(2).any(|w| w[0] >= w[1]) {
         return Err(corrupt("joint handles are not in strictly rising order"));
     }
     if r.at != data.len() {
@@ -377,13 +383,7 @@ pub(crate) fn read(data: &[u8]) -> Result<(Header, BodyStates), PhysicsError> {
             data.len() - r.at
         )));
     }
-    Ok((
-        Header { layout, tick },
-        BodyStates {
-            bodies,
-            joints: joint_handles,
-        },
-    ))
+    Ok(Header { layout, tick })
 }
 
 #[cfg(test)]

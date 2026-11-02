@@ -20,7 +20,7 @@ macro_rules! handle {
         }
 
         impl $name {
-            pub(crate) fn new(index: u32, generation: u32) -> Self {
+            pub(crate) const fn new(index: u32, generation: u32) -> Self {
                 Self { index, generation }
             }
 

@@ -319,6 +319,18 @@ enum Content {
     Bodies(BodyStates),
 }
 
+impl Default for PhysicsSnapshot {
+    /// An empty body-state snapshot, for the `_into` calls to fill. Restoring it before it is
+    /// filled is [`PhysicsError::SnapshotMismatch`].
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            layout: 0,
+            content: Content::Bodies(BodyStates::default()),
+        }
+    }
+}
+
 impl PhysicsSnapshot {
     pub fn tick(&self) -> u64 {
         self.tick
@@ -331,14 +343,25 @@ impl PhysicsSnapshot {
 
     /// The body states this snapshot holds, in handle order. A full snapshot gives every body's.
     pub fn bodies(&self) -> Vec<BodyState> {
-        self.body_states().bodies
+        let mut out = Vec::new();
+        self.bodies_into(&mut out);
+        out
     }
 
-    fn body_states(&self) -> BodyStates {
+    /// [`PhysicsSnapshot::bodies`] into `out`, which is cleared first and keeps its capacity.
+    pub fn bodies_into(&self, out: &mut Vec<BodyState>) {
+        out.clear();
         match &self.content {
-            Content::Full(state) => body_states(state, &BodySelection::All)
-                .expect("selecting every body cannot name an unknown one"),
-            Content::Bodies(states) => states.clone(),
+            Content::Full(state) => {
+                let mut states = BodyStates {
+                    bodies: std::mem::take(out),
+                    joints: Vec::new(),
+                };
+                fill_body_states(state, &BodySelection::All, &mut states)
+                    .expect("selecting every body cannot name an unknown one");
+                *out = states.bodies;
+            }
+            Content::Bodies(states) => out.extend_from_slice(&states.bodies),
         }
     }
 
@@ -346,54 +369,80 @@ impl PhysicsSnapshot {
     /// then the joints among the kept bodies. A full snapshot writes every body's state; the
     /// contact cache is never written.
     pub fn to_bytes(&self) -> Vec<u8> {
-        snapshot::write(self.layout, self.tick, &self.body_states())
+        let mut out = Vec::new();
+        self.to_bytes_into(&mut out);
+        out
+    }
+
+    /// [`PhysicsSnapshot::to_bytes`] into `out`, which is cleared first and keeps its capacity.
+    pub fn to_bytes_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        match &self.content {
+            Content::Full(state) => {
+                let mut states = BodyStates::default();
+                fill_body_states(state, &BodySelection::All, &mut states)
+                    .expect("selecting every body cannot name an unknown one");
+                snapshot::write_into(self.layout, self.tick, &states, out);
+            }
+            Content::Bodies(states) => snapshot::write_into(self.layout, self.tick, states, out),
+        }
     }
 
     /// Reads [`PhysicsSnapshot::to_bytes`]. Never panics: malformed bytes are
     /// [`PhysicsError::SnapshotCorrupt`] and another version is
     /// [`PhysicsError::SnapshotMismatch`].
     pub fn from_bytes(data: &[u8]) -> Result<Self, PhysicsError> {
-        let (header, states) = snapshot::read(data)?;
-        Ok(Self {
-            tick: header.tick,
-            layout: header.layout,
-            content: Content::Bodies(states),
-        })
+        let mut out = Self::default();
+        out.read_bytes(data)?;
+        Ok(out)
+    }
+
+    /// [`PhysicsSnapshot::from_bytes`] into this snapshot, reusing its body and joint buffers
+    /// when it holds body states. On an error it is left an empty body-state snapshot.
+    pub fn read_bytes(&mut self, data: &[u8]) -> Result<(), PhysicsError> {
+        let mut states = match std::mem::take(&mut self.content) {
+            Content::Bodies(states) => states,
+            Content::Full(_) => BodyStates::default(),
+        };
+        self.tick = 0;
+        self.layout = 0;
+        let read = snapshot::read_into(data, &mut states);
+        if read.is_err() {
+            states.bodies.clear();
+            states.joints.clear();
+        }
+        self.content = Content::Bodies(states);
+        let header = read?;
+        self.tick = header.tick;
+        self.layout = header.layout;
+        Ok(())
     }
 }
 
-/// The state of the selected bodies, and the joints whose two bodies are both selected.
-fn body_states(state: &State, selection: &BodySelection) -> Result<BodyStates, PhysicsError> {
-    let selected: Vec<BodyHandle> = match selection {
-        BodySelection::All => state.body_meta.keys().copied().collect(),
-        BodySelection::Moving => state
-            .body_meta
-            .iter()
-            .filter(|(_, m)| m.kind != BodyKind::Static)
-            .map(|(h, _)| *h)
-            .collect(),
-        BodySelection::Only(list) => {
-            let mut list = list.clone();
-            list.sort();
-            list.dedup();
-            if let Some(h) = list.iter().find(|h| !state.body_meta.contains_key(h)) {
-                return Err(PhysicsError::StaleHandle(h.to_bits()));
-            }
-            list
-        }
-    };
-    let mut bodies = Vec::with_capacity(selected.len());
-    for handle in &selected {
-        let (Some(meta), Some(rb)) = (
-            state.body_meta.get(handle),
-            state.bodies.get(raw_body(*handle)),
-        ) else {
-            continue;
-        };
+impl Default for Content {
+    fn default() -> Self {
+        Content::Bodies(BodyStates::default())
+    }
+}
+
+/// The state of the selected bodies, and the joints whose two bodies are both selected, into
+/// `out` (cleared first). `All` and `Moving` walk the backend's body arena beside the body
+/// metadata, both in handle order, so no body costs a map lookup.
+fn fill_body_states(
+    state: &State,
+    selection: &BodySelection,
+    out: &mut BodyStates,
+) -> Result<(), PhysicsError> {
+    out.bodies.clear();
+    out.joints.clear();
+    let mut moves = state.moves.iter().peekable();
+    let mut push = |bodies: &mut Vec<BodyState>, handle: BodyHandle, kind, rb: &rp::RigidBody| {
+        while moves.next_if(|(h, _)| **h < handle).is_some() {}
+        let moved = moves.next_if(|(h, _)| **h == handle).map(|(_, m)| *m);
         let next = rb.next_position();
         bodies.push(BodyState {
-            handle: *handle,
-            kind: meta.kind,
+            handle,
+            kind,
             translation: m3(rb.translation()),
             rotation: mquat(*rb.rotation()),
             linvel: m3(rb.linvel()),
@@ -402,21 +451,65 @@ fn body_states(state: &State, selection: &BodySelection) -> Result<BodyStates, P
             time_since_can_sleep: rb.activation().time_since_can_sleep,
             next_translation: m3(next.translation),
             next_rotation: mquat(next.rotation),
-            moved: state.moves.get(handle).copied(),
+            moved,
         });
+    };
+    match selection {
+        BodySelection::All | BodySelection::Moving => {
+            let moving = matches!(selection, BodySelection::Moving);
+            out.bodies.reserve(state.body_meta.len());
+            let mut metas = state.body_meta.iter().peekable();
+            // The arena iterates by index, and a live index has one generation, so this is
+            // handle order; bodies outside the metadata (the joint anchor) are skipped.
+            for (raw, rb) in state.bodies.iter() {
+                let handle = body_handle(raw);
+                while metas.next_if(|(h, _)| **h < handle).is_some() {}
+                let Some((_, meta)) = metas.next_if(|(h, _)| **h == handle) else {
+                    continue;
+                };
+                if moving && meta.kind == BodyKind::Static {
+                    continue;
+                }
+                push(&mut out.bodies, handle, meta.kind, rb);
+            }
+        }
+        BodySelection::Only(list) => {
+            let sorted;
+            let list: &[BodyHandle] = if list.windows(2).all(|w| w[0] < w[1]) {
+                list
+            } else {
+                let mut l = list.clone();
+                l.sort();
+                l.dedup();
+                sorted = l;
+                &sorted
+            };
+            if let Some(h) = list.iter().find(|h| !state.body_meta.contains_key(h)) {
+                return Err(PhysicsError::StaleHandle(h.to_bits()));
+            }
+            out.bodies.reserve(list.len());
+            for handle in list {
+                let (Some(meta), Some(rb)) = (
+                    state.body_meta.get(handle),
+                    state.bodies.get(raw_body(*handle)),
+                ) else {
+                    continue;
+                };
+                push(&mut out.bodies, *handle, meta.kind, rb);
+            }
+        }
     }
-    let joints = state
-        .joint_meta
-        .keys()
-        .filter(|h| {
-            state.impulse_joints.get(raw_joint(**h)).is_some_and(|j| {
-                let (a, b) = (body_handle(j.body1()), body_handle(j.body2()));
-                selected.binary_search(&a).is_ok() && selected.binary_search(&b).is_ok()
-            })
-        })
-        .copied()
-        .collect();
-    Ok(BodyStates { bodies, joints })
+    let kept = |h: BodyHandle| out.bodies.binary_search_by(|b| b.handle.cmp(&h)).is_ok();
+    for h in state.joint_meta.keys() {
+        if state
+            .impulse_joints
+            .get(raw_joint(*h))
+            .is_some_and(|j| kept(body_handle(j.body1())) && kept(body_handle(j.body2())))
+        {
+            out.joints.push(*h);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -1635,11 +1728,35 @@ impl PhysicsWorld {
         &self,
         filter: &PhysicsSnapshotFilter,
     ) -> Result<PhysicsSnapshot, PhysicsError> {
-        Ok(PhysicsSnapshot {
-            tick: self.state.tick,
-            layout: self.layout(),
-            content: Content::Bodies(body_states(&self.state, &filter.bodies)?),
-        })
+        let mut out = PhysicsSnapshot::default();
+        self.snapshot_filtered_into(filter, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`PhysicsWorld::snapshot_filtered`] into `out`, reusing its body and joint buffers when it
+    /// already holds body states, so a rollback that keeps one snapshot per tick allocates only
+    /// while its buffers grow. On an error `out` is left an empty body-state snapshot.
+    pub fn snapshot_filtered_into(
+        &self,
+        filter: &PhysicsSnapshotFilter,
+        out: &mut PhysicsSnapshot,
+    ) -> Result<(), PhysicsError> {
+        let mut states = match std::mem::take(&mut out.content) {
+            Content::Bodies(states) => states,
+            Content::Full(_) => BodyStates::default(),
+        };
+        let filled = fill_body_states(&self.state, &filter.bodies, &mut states);
+        if filled.is_err() {
+            states.bodies.clear();
+            states.joints.clear();
+        }
+        out.content = Content::Bodies(states);
+        out.tick = 0;
+        out.layout = 0;
+        filled?;
+        out.tick = self.state.tick;
+        out.layout = self.layout();
+        Ok(())
     }
 
     /// Restores a snapshot from this world (or one built with the same tick rate and substeps).
@@ -1672,25 +1789,29 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Checks every body and joint first, so a refused snapshot changes nothing; then sets each
+    /// body's state. Both passes walk the body metadata beside the snapshot's bodies, which are
+    /// in handle order, and reach the backend's bodies by arena index.
     fn restore_bodies(&mut self, states: &BodyStates) -> Result<(), PhysicsError> {
+        debug_assert!(states.bodies.windows(2).all(|w| w[0].handle < w[1].handle));
+        let (Some(first), Some(last)) = (states.bodies.first(), states.bodies.last()) else {
+            return self.check_joints(states);
+        };
+        let span = first.handle..=last.handle;
+        let mut metas = self.state.body_meta.range(span.clone());
         for s in &states.bodies {
-            let fits = self
-                .state
-                .body_meta
-                .get(&s.handle)
-                .is_some_and(|m| m.kind == s.kind)
-                && self.state.bodies.get(raw_body(s.handle)).is_some();
-            if !fits {
+            let kind = loop {
+                match metas.next() {
+                    Some((h, _)) if *h < s.handle => {}
+                    Some((h, m)) if *h == s.handle => break Some(m.kind),
+                    _ => break None,
+                }
+            };
+            if kind != Some(s.kind) || self.state.bodies.get(raw_body(s.handle)).is_none() {
                 return Err(PhysicsError::SnapshotMismatch);
             }
         }
-        if states
-            .joints
-            .iter()
-            .any(|j| self.state.impulse_joints.get(raw_joint(*j)).is_none())
-        {
-            return Err(PhysicsError::SnapshotMismatch);
-        }
+        self.check_joints(states)?;
         // The same range `create_body` and `set_kinematic_target` keep to.
         let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
         for s in &states.bodies {
@@ -1702,14 +1823,31 @@ impl PhysicsWorld {
                 }
             }
         }
+        let st = &mut self.state;
+        let mut metas = st.body_meta.range_mut(span);
         for s in &states.bodies {
-            let st = &mut self.state;
+            let meta = loop {
+                match metas.next() {
+                    Some((h, _)) if *h < s.handle => {}
+                    Some((h, m)) if *h == s.handle => break Some(m),
+                    _ => break None,
+                }
+            };
+            if let Some(meta) = meta {
+                meta.sleeping = s.sleeping;
+            }
             let Some(rb) = st.bodies.get_mut(raw_body(s.handle)) else {
                 continue;
             };
+            // The backend's setters skip a value that is already set.
             rb.set_position(pose(s.translation, s.rotation), false);
             if s.kind == BodyKind::Kinematic {
                 rb.set_next_kinematic_position(pose(s.next_translation, s.next_rotation));
+                // Only kinematic bodies have moves.
+                match s.moved {
+                    Some(m) => st.moves.insert(s.handle, m),
+                    None => st.moves.remove(&s.handle),
+                };
             }
             if s.kind != BodyKind::Static {
                 rb.reset_forces(false);
@@ -1723,13 +1861,17 @@ impl PhysicsWorld {
                 }
                 rb.activation_mut().time_since_can_sleep = s.time_since_can_sleep;
             }
-            if let Some(meta) = st.body_meta.get_mut(&s.handle) {
-                meta.sleeping = s.sleeping;
-            }
-            match s.moved {
-                Some(m) => st.moves.insert(s.handle, m),
-                None => st.moves.remove(&s.handle),
-            };
+        }
+        Ok(())
+    }
+
+    fn check_joints(&self, states: &BodyStates) -> Result<(), PhysicsError> {
+        if states
+            .joints
+            .iter()
+            .any(|j| self.state.impulse_joints.get(raw_joint(*j)).is_none())
+        {
+            return Err(PhysicsError::SnapshotMismatch);
         }
         Ok(())
     }
@@ -1839,5 +1981,41 @@ impl PhysicsWorld {
             }
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body-state snapshot taken into the same `PhysicsSnapshot` again keeps its buffers.
+    #[test]
+    fn snapshot_filtered_into_reuses_its_buffers() {
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
+        for i in 0..64 {
+            world
+                .create_body(&BodyDesc::dynamic(WorldPos(euc_math::DVec3::new(
+                    f64::from(i) * 2.0,
+                    0.0,
+                    0.0,
+                ))))
+                .unwrap();
+        }
+        let filter = PhysicsSnapshotFilter::moving();
+        let mut out = PhysicsSnapshot::default();
+        world.snapshot_filtered_into(&filter, &mut out).unwrap();
+        let buffer = |s: &PhysicsSnapshot| match &s.content {
+            Content::Bodies(states) => (states.bodies.as_ptr(), states.bodies.capacity()),
+            Content::Full(_) => unreachable!("a filtered snapshot holds body states"),
+        };
+        let first = buffer(&out);
+        for _ in 0..3 {
+            world.restore(&out).unwrap();
+            world.snapshot_filtered_into(&filter, &mut out).unwrap();
+            assert_eq!(buffer(&out), first);
+        }
+        let bytes = out.to_bytes();
+        out.read_bytes(&bytes).unwrap();
+        assert_eq!(buffer(&out), first);
     }
 }
