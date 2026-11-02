@@ -24,7 +24,7 @@ use crate::TelemetryError;
 pub const BATCH_CONTENT_TYPE: &str = "application/eucalyptus-telemetry+json";
 /// A batch as one zstd frame of the same JSON, its content size stated (TELE-09).
 pub const BATCH_ZSTD_CONTENT_TYPE: &str = "application/eucalyptus-telemetry+zstd";
-/// The zstd level batches are compressed at: a protocol constant, not a setting.
+/// The zstd level batches are compressed at: the sender's choice (ingest decodes any level), not a setting.
 pub const BATCH_ZSTD_LEVEL: u8 = 3;
 /// Where batches are posted.
 pub const EVENTS_PATH: &str = "/v1/events";
@@ -38,6 +38,9 @@ pub const BATCH_BYTES: usize = 32 * 1024;
 pub const MAX_BATCH_BYTES: usize = 256 * 1024;
 /// How long a crash upload keeps retrying.
 pub const CRASH_RETRY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long an uploader sends JSON after a 415 to a compressed batch before it tries zstd
+/// again, in flush time: a client constant, not a setting.
+pub const JSON_FALLBACK_RETRY_S: f64 = 3600.0;
 
 /// The request method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,7 +531,8 @@ pub struct UploadReport {
     pub spooled: usize,
     /// Bytes on the wire: compressed bodies count at their compressed size.
     pub bytes_sent: usize,
-    /// Ingest answered 415 to a compressed batch, so this uploader now sends JSON.
+    /// Ingest answered 415 to a compressed batch in this flush, so this uploader sends JSON for
+    /// the next [`JSON_FALLBACK_RETRY_S`].
     pub json_fallback: bool,
 }
 
@@ -538,8 +542,9 @@ pub struct Uploader {
     spool: Option<Spool>,
     batch_bytes: usize,
     last_flush_s: Option<f64>,
-    /// Batches go as zstd until ingest answers 415 (with the `zstd` feature).
-    compress: bool,
+    /// Set to the flush time of a 415 to a compressed batch; batches go as JSON until
+    /// [`JSON_FALLBACK_RETRY_S`] after it.
+    json_since_s: Option<f64>,
 }
 
 impl Uploader {
@@ -549,13 +554,14 @@ impl Uploader {
             spool,
             batch_bytes: BATCH_BYTES,
             last_flush_s: None,
-            compress: cfg!(feature = "zstd"),
+            json_since_s: None,
         }
     }
 
-    /// Whether batches are compressed: with the `zstd` feature, until ingest answers 415.
+    /// Whether batches are compressed: until ingest answers 415, and again
+    /// [`JSON_FALLBACK_RETRY_S`] after it.
     pub fn compresses(&self) -> bool {
-        self.compress
+        self.json_since_s.is_none()
     }
 
     /// The target batch size (default [`BATCH_BYTES`]), at most [`MAX_BATCH_BYTES`].
@@ -581,6 +587,12 @@ impl Uploader {
     /// without consent; files the consent no longer covers are removed from the spool.
     pub fn flush(&mut self, sink: &BatchingSink, now_s: f64) -> UploadReport {
         self.last_flush_s = Some(now_s);
+        if self
+            .json_since_s
+            .is_some_and(|t| now_s - t >= JSON_FALLBACK_RETRY_S)
+        {
+            self.json_since_s = None;
+        }
         let consent = sink.consent();
         let mut report = UploadReport::default();
         if let Some(spool) = &self.spool {
@@ -695,10 +707,11 @@ impl Uploader {
 
 impl Uploader {
     /// Posts one JSON batch, compressed while this uploader compresses. A 415 to a compressed
-    /// batch turns compression off and sends the same batch again as JSON. True when ingest
+    /// batch sends the same batch again as JSON and keeps to JSON for
+    /// [`JSON_FALLBACK_RETRY_S`]. True when ingest
     /// took it.
     fn post_batch(&mut self, json: &[u8], report: &mut UploadReport) -> bool {
-        if self.compress
+        if self.json_since_s.is_none()
             && let Some(frame) = compress_batch(json)
         {
             let request = Request::post(EVENTS_PATH, BATCH_ZSTD_CONTENT_TYPE, frame);
@@ -708,7 +721,7 @@ impl Uploader {
                     return true;
                 }
                 Ok(r) if r.status == 415 => {
-                    self.compress = false;
+                    self.json_since_s = Some(self.last_flush_s.unwrap_or(0.0));
                     report.json_fallback = true;
                 }
                 _ => return false,
@@ -723,44 +736,27 @@ impl Uploader {
     }
 }
 
-/// One zstd frame of `json` at [`BATCH_ZSTD_LEVEL`], or `None` without the `zstd` feature or
-/// when compressing fails (the batch then goes as JSON).
+/// One zstd frame of `json` at [`BATCH_ZSTD_LEVEL`], or `None` when compressing fails (the
+/// batch then goes as JSON).
 fn compress_batch(json: &[u8]) -> Option<Vec<u8>> {
-    #[cfg(feature = "zstd")]
-    {
-        let mut out = Vec::new();
-        euc_compress::compress_zstd(json, BATCH_ZSTD_LEVEL, None, &mut out).ok()?;
-        Some(out)
-    }
-    #[cfg(not(feature = "zstd"))]
-    {
-        let _ = json;
-        None
-    }
+    let mut out = Vec::new();
+    euc_compress::compress_zstd(json, BATCH_ZSTD_LEVEL, None, &mut out).ok()?;
+    Some(out)
 }
 
 /// Reads a compressed batch body back to its JSON. `Err(413)` when the frame states more than
-/// [`MAX_BATCH_BYTES`], before anything is allocated for it; `Err(400)` for anything malformed;
-/// `Err(415)` without the `zstd` feature.
+/// [`MAX_BATCH_BYTES`], before anything is allocated for it; `Err(400)` for anything malformed.
 pub(crate) fn decompress_batch(body: &[u8]) -> Result<Vec<u8>, u16> {
-    #[cfg(feature = "zstd")]
-    {
-        let size = euc_compress::zstd_frame_content_size(body).map_err(|_| 400u16)?;
-        if size > MAX_BATCH_BYTES as u64 {
-            return Err(413);
-        }
-        let mut out = vec![0u8; size as usize];
-        let mut decoder = euc_compress::BlockDecoder::new().map_err(|_| 400u16)?;
-        decoder
-            .decompress_zstd(body, &mut out, None)
-            .map_err(|_| 400u16)?;
-        Ok(out)
+    let size = euc_compress::zstd_frame_content_size(body).map_err(|_| 400u16)?;
+    if size > MAX_BATCH_BYTES as u64 {
+        return Err(413);
     }
-    #[cfg(not(feature = "zstd"))]
-    {
-        let _ = body;
-        Err(415)
-    }
+    let mut out = vec![0u8; size as usize];
+    let mut decoder = euc_compress::BlockDecoder::new().map_err(|_| 400u16)?;
+    decoder
+        .decompress_zstd(body, &mut out, None)
+        .map_err(|_| 400u16)?;
+    Ok(out)
 }
 
 pub(crate) fn content_type(head: &str) -> Option<&str> {

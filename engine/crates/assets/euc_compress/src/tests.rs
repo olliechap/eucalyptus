@@ -241,4 +241,24 @@ fn frame_content_size_reads_the_header() {
         zstd_frame_content_size(&trailing),
         Err(CompressError::FrameSize { .. })
     ));
+    // A skippable frame is not a zstd frame.
+    let mut skippable = 0x184D_2A50u32.to_le_bytes().to_vec();
+    skippable.extend_from_slice(&4u32.to_le_bytes());
+    skippable.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(
+        zstd_frame_content_size(&skippable),
+        Err(CompressError::NotAFrame)
+    );
+    // A frame that does not state its size.
+    let mut cctx = CCtx::create();
+    cctx.set_parameter(CParameter::ContentSizeFlag(false))
+        .unwrap();
+    let src = sample(1000, 7);
+    let mut unsized_frame = vec![0u8; zstd_safe::compress_bound(src.len())];
+    let n = cctx.compress2(&mut unsized_frame[..], &src).unwrap();
+    unsized_frame.truncate(n);
+    assert!(matches!(
+        zstd_frame_content_size(&unsized_frame),
+        Err(CompressError::ContentSize { content: None, .. })
+    ));
 }

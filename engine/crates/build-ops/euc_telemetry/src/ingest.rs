@@ -163,7 +163,17 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
         }
         if let Some((head, body)) = split_head(&raw) {
             let want = content_length(head).unwrap_or(0);
-            if want > MAX_CRASH_BYTES {
+            // A batch's cap holds before its body is read (TELE-09); only crash uploads are larger.
+            let batch = head
+                .lines()
+                .next()
+                .is_some_and(|l| l.split_whitespace().nth(1) == Some(EVENTS_PATH));
+            let cap = if batch {
+                MAX_BATCH_BYTES
+            } else {
+                MAX_CRASH_BYTES
+            };
+            if want > cap {
                 respond(&mut stream, 413, b"too large");
                 return;
             }

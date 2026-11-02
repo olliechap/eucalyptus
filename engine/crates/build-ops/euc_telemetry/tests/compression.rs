@@ -1,6 +1,5 @@
 //! Compressed batches (TELE-09): zstd bodies on the wire, ingest's checks on them, the JSON
-//! fallback, and the spool keeping JSON. With the default features only.
-#![cfg(feature = "zstd")]
+//! fallback, and the spool keeping JSON.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -130,16 +129,22 @@ fn uploader_falls_back_to_json_on_415() {
     let r = up.flush(&sink(5), 1.0);
     assert!(!r.json_fallback);
     assert_eq!(r.events_sent, 5);
+    // An hour of flush time after the 415, the uploader tries zstd again.
+    let r = up.flush(&sink(3), JSON_FALLBACK_RETRY_S + 1.0);
+    assert!(r.json_fallback);
+    assert_eq!(r.events_sent, 3);
     let types: Vec<String> = log.lock().unwrap().iter().map(|(t, _)| t.clone()).collect();
     assert_eq!(
         types,
         [
             BATCH_ZSTD_CONTENT_TYPE,
             BATCH_CONTENT_TYPE,
+            BATCH_CONTENT_TYPE,
+            BATCH_ZSTD_CONTENT_TYPE,
             BATCH_CONTENT_TYPE
         ]
     );
-    assert_eq!(server.store().events.len(), 15);
+    assert_eq!(server.store().events.len(), 18);
 }
 
 #[test]
@@ -213,4 +218,23 @@ fn ingest_refuses_bad_frames() {
     assert_eq!(post(&mut t, "application/octet-stream", frame), 415);
     assert_eq!(post(&mut t, BATCH_CONTENT_TYPE, json), 200);
     assert_eq!(server.store().events.len(), 100);
+}
+
+#[test]
+fn ingest_refuses_an_oversized_batch_before_its_body() {
+    use std::io::{Read, Write};
+    let server = ingest();
+    let mut stream = std::net::TcpStream::connect(server.addr()).unwrap();
+    stream
+        .write_all(
+            b"POST /v1/events HTTP/1.1\r\nHost: x\r\nContent-Type: application/eucalyptus-telemetry+zstd\r\nContent-Length: 262145\r\n\r\n",
+        )
+        .unwrap();
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    assert!(
+        reply.starts_with(b"HTTP/1.1 413"),
+        "{}",
+        String::from_utf8_lossy(&reply)
+    );
 }

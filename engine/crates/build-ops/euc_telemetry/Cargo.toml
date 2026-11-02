@@ -11,16 +11,14 @@ side = "shared"
 ships = true
 
 [features]
-default = ["https", "zstd"]
+default = ["https"]
 # HttpsTransport: upload over TLS through euc_tls (TELE-03). Off, a lean client has only the
 # loopback HttpTransport and links no TLS.
 https = ["dep:euc_tls"]
-# zstd batch bodies through euc_compress (TELE-09). Off, batches go as plain JSON and ingest
-# answers 415 to a compressed one, so a lean client links no libzstd.
-zstd = ["dep:euc_compress"]
 
 [dependencies]
-euc_compress = { workspace = true, optional = true }
+# zstd batch bodies (TELE-09); libzstd only through euc_compress (IO-05).
+euc_compress = { workspace = true }
 euc_tls = { workspace = true, features = ["client"], optional = true }
 ed25519-dalek = { workspace = true }
 # Diagnostics owns the crash report format and its reader (TELE-01).

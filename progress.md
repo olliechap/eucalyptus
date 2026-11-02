@@ -1210,7 +1210,7 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 - Reads diagnostics' `CrashReport` (`find_reports`), with the build id and session from the report, and maps it to a `CrashUpload`; its own report type and text parser are gone.
 - The registry loads a game's cooked `telemetry/events.ron` after the engine's events; the game client forwards each settings commit as `settings.applied`.
 - HTTPS upload: `HttpsTransport` over `euc_tls` (rustls with ring), checked against the OS trust store or PEM roots, behind the `https` feature (TELE-03, done).
-- Compressed batches: one zstd frame of the batch JSON through `euc_compress`, the spool keeping JSON, ingest refusing an oversize frame from its header, and a JSON fallback on 415 and without the default `zstd` feature (TELE-09, review).
+- Compressed batches: one zstd frame of the batch JSON through `euc_compress`, the spool keeping JSON, ingest refusing an oversize frame from its header, and a JSON fallback on 415 (TELE-09, review).
 
 **To do**
 - **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).
