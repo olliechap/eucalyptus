@@ -25,12 +25,12 @@
 //!   at every rate: there is no acceleration curve. Turning the pad right turns the view
 //!   right and tipping its far edge up looks up; `input.look.invert_y` is for sticks and the
 //!   mouse and does not change the gyro.
-//! - **Mode** (`input.gyro.mode`): on, off, or automatic, which turns the view only with
-//!   samples from a handheld's built-in controls: each pad's `DeviceInfo::handheld`, which
-//!   platform's SDL backend reports for the Steam Deck (PLAT-10), or [`GyroLook::handheld`],
-//!   which the game may set for every pad. A docked handheld's controls do not turn gyro on for
-//!   an external pad, and a desk pad's gyro stays off by default. With `input.gyro.aim_only` the gyro turns only while the game
-//!   aims ([`crate::InputRuntime::set_aim`]).
+//! - **Mode** (`input.gyro.mode`): on, off, or automatic, which turns the view only with samples
+//!   from a handheld's built-in controls: each pad's `DeviceInfo::handheld`, which platform's SDL
+//!   backend reports for the Steam Deck (PLAT-10), or [`GyroLook::handheld`], which the game may
+//!   set for every pad. A docked handheld's controls do not turn gyro on for an external pad, and a
+//!   desk pad's gyro stays off by default. With `input.gyro.aim_only` the gyro turns only while the
+//!   game aims ([`crate::InputRuntime::set_aim`]).
 //!
 //! [`FlickStick`] (`input.gyro.flick_stick`, off by default): pushing the right stick to its
 //! edge turns the view to face the way it points, over `input.gyro.flick_time_ms` with an

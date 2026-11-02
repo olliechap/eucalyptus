@@ -5,12 +5,12 @@
 //!
 //! It reads `cargo metadata` once and resolves features itself. A `shared` crate is checked as a
 //! server links it: with no features of its own, so a default feature that exists for clients
-//! (`euc_platform`'s `window`, `gamepads` and `gamepads-gilrs`, `euc_input`'s `devices`) is not counted, while every
-//! feature a dependency edge asks for is. A `server` crate is a server build, so it starts from
-//! its default features. An optional dependency is followed only when a feature turns it on. Dev and
-//! build dependencies never reach a server binary, so they are skipped. Target-specific
-//! dependencies are followed for every target, so a crate that is clean here is clean on every
-//! platform.
+//! (`euc_platform`'s `window`, `gamepads` and `gamepads-gilrs`, `euc_input`'s `devices`) is not
+//! counted, while every feature a dependency edge asks for is. A `server` crate is a server build,
+//! so it starts from its default features. An optional dependency is followed only when a feature
+//! turns it on. Dev and build dependencies never reach a server binary, so they are skipped.
+//! Target-specific dependencies are followed for every target, so a crate that is clean here is
+//! clean on every platform.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;

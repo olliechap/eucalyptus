@@ -24,6 +24,8 @@ pub mod env;
 #[cfg(feature = "gamepads-gilrs")]
 mod gamepad;
 mod input;
+mod keys;
+mod net;
 // The SDL backend's pure-Rust half. Where SDL is not built only the ring types are used, by
 // `RawInput` and its tests.
 #[cfg_attr(
@@ -33,8 +35,6 @@ mod input;
 mod pad_map;
 // SDL3 on the pad thread (PLAT-10): Linux and Windows. Without the `gamepads` feature, and on
 // macOS (PLAT-13), it never starts, so servers link no SDL.
-mod keys;
-mod net;
 #[cfg(all(feature = "gamepads", any(target_os = "linux", windows)))]
 mod pad_sdl;
 #[cfg(not(all(feature = "gamepads", any(target_os = "linux", windows))))]
