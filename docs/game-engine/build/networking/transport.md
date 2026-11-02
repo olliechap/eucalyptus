@@ -88,7 +88,7 @@ delegated review as the person review, 2026-10-30. A later wire change needs its
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PLAT-06 | todo |
+| P3b | L | PLAT-06 | doing |
 
 **Goal.** Servers send and receive through platform's batched UDP on IO threads (`net.io_threads`),
 with socket buffer sizes and DSCP where the platform allows.
