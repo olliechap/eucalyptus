@@ -109,15 +109,41 @@ server container image, in two regions for the closed playtest.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-01 | todo |
+| P3b | S | ONLN-01 | review |
 
-**Goal.** Beacons per region that clients ping to pick the best region.
+**Goal.** A UDP echo beacon per region, and a client pinger that measures each region and picks the
+best one (spec items 16 and 72; the budget row of 5 samples before queueing).
 
-**Tests.** Beacon protocol test.
+**Scope.**
+1. Protocol in `euc_online::beacon`: a ping and a pong are 16 bytes, the magic `EUCB`, version
+   `u8` 1, kind `u8` (0 ping, 1 pong), two zero bytes and a little-endian `u64` nonce. The pong
+   echoes the nonce at the same size, so a beacon never amplifies.
+2. `beacon_reply(&[u8]) -> Option<[u8; 16]>`, pure, and `BeaconResponder` over a non-blocking std
+   `UdpSocket`: `poll(max)` answers at most `max` datagrams and returns answered and dropped counts.
+   Only an exact, valid ping is answered. No state per sender, no async, no threads.
+3. `RegionPinger` on the client: `(RegionId, SocketAddr)` beacons and a `BeaconSocket` trait (a
+   `UdpSocket` impl and a fake for tests); the caller passes the time in ms, so it reads no clock.
+   5 pings per region, one per round; a ping not answered within the timeout is lost; late,
+   repeated and unknown-nonce pongs are ignored. The `PingVector` gives each region's median, or
+   none with fewer than 3 samples.
+4. `PingVector::pick(max_rtt_ms, preferred)`: the first preferred region within the limit; with no
+   preference the lowest median within it, ties by region id. `online.max_rtt_ms` and
+   `online.region` stay not live: the values are passed in.
+
+Not here: sending the vector with the ticket (ONLN-08's matchmaker), deploying beacons (ONLN-05),
+and rate limiting (replies are 1:1 and stateless; a per-sender limit would need a setting).
+
+**Tests.** `beacon_answers_only_pings` (every other length, every changed header byte, random
+packets); the pinger over a fake socket: medians, losses, late, repeated and spoofed pongs, an
+unreachable region and failed sends; the pick rules; a real loopback beacon end to end.
 
 **Done when.** `cargo test -p euc_online`; `cargo run -p xtask -- ci`.
 
 **Review.** Beacons answer only pings.
+
+**Built.** As scoped, in `src/beacon.rs` with `tests/beacon.rs`. A round goes out every 50 ms, a
+ping times out after 1 s and an even count's median is its lower middle. Nonces come from SplitMix64
+on the caller's seed. A failed send is a lost ping and never an error. No new crates.
 
 ### ONLN-07 Co-op sessions
 
