@@ -63,6 +63,7 @@ pub fn run_all<H: Harness>(h: &mut H) {
     sign_in_refusals(h);
     profile_bytes_round_trip(h);
     export_and_delete_round_trip(h);
+    put_after_delete_is_unauthenticated(h);
     every_accounts_method_is_served(h);
 }
 
@@ -226,6 +227,33 @@ pub fn export_and_delete_round_trip<H: Harness>(h: &mut H) {
     assert_ne!(client.telemetry_id(), Some(telemetry));
     let call = client.profile_bytes().unwrap();
     assert_eq!(wait(h, &mut client, call).unwrap().revision, 0);
+}
+
+/// A put from another session of a deleted account is `Unauthenticated` and brings nothing
+/// back: a later login of the same identity finds a new account with no bytes.
+pub fn put_after_delete_is_unauthenticated<H: Harness>(h: &mut H) {
+    let mut client = h.client();
+    let token = h.token("contract-put-after-delete");
+    let call = client.login(token).unwrap();
+    let profile = wait(h, &mut client, call).unwrap();
+    let mut other = h.client();
+    let token = h.token("contract-put-after-delete");
+    let call = other.login(token).unwrap();
+    wait(h, &mut other, call).unwrap();
+
+    let call = client.delete_account(profile.account).unwrap();
+    wait(h, &mut client, call).unwrap();
+    let call = other.put_profile_bytes(b"back".to_vec(), 0).unwrap();
+    assert_eq!(code(wait(h, &mut other, call)), StatusCode::Unauthenticated);
+    assert!(!other.is_logged_in());
+
+    let token = h.token("contract-put-after-delete");
+    let call = client.login(token).unwrap();
+    let fresh = wait(h, &mut client, call).unwrap();
+    assert_ne!(fresh.account, profile.account);
+    let call = client.profile_bytes().unwrap();
+    let bytes = wait(h, &mut client, call).unwrap();
+    assert_eq!((bytes.revision, bytes.data.len()), (0, 0));
 }
 
 /// No accounts call the SDK makes is `Unimplemented`.
