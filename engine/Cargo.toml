@@ -48,6 +48,7 @@ members = [
     "crates/networking/euc_replication_macros",
     "crates/networking/euc_replication_attrs",
     "crates/networking/euc_online",
+    "crates/networking/euc_online_svc",
     "crates/networking/euc_tls",
     "crates/networking/euc_anticheat",
     "crates/gameplay/euc_ui",
@@ -250,6 +251,15 @@ protox = "0.10.0"
 prost-build = "0.14.4"
 # The descriptor types xtask proto reads for the field lock (xtask only).
 prost-types = "0.14.4"
+# The online services (ONLN-02; delegated reviews 2026-11-01 and 2026-11-02): tonic gRPC with
+# gRPC-Web, axum for health, tokio. `euc_online_svc` only: deny.toml and the `service` side keep
+# them out of every other crate; tonic-prost-build is xtask's, for the service stubs.
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+tonic = { version = "0.14.9", default-features = false, features = ["server", "codegen", "router"] }
+tonic-prost = "0.14.9"
+tonic-web = "0.14.9"
+tonic-prost-build = "0.14.9"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 exr = { version = "1.74", default-features = false }
 ufbx = "0.11"

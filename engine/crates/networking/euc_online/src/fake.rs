@@ -12,7 +12,8 @@ use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode, REPLY
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
     wire, AccountId, ImageDigest, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformLink,
-    PlayerProfile, RegionId, ResourceClass, ServerAllocation, SkillRating, TicketId, TicketState,
+    PlayerProfile, ProfileBytes, RegionId, ResourceClass, ServerAllocation, SkillRating, TicketId,
+    TicketState, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// What the fake's matchmaker and fleet hand out.
@@ -65,11 +66,20 @@ pub struct FakeOnline {
     log: Vec<Method>,
     cancelled: usize,
     accounts: BTreeMap<Vec<u8>, AccountId>,
+    stored: BTreeMap<AccountId, FakeAccount>,
     auth: BTreeMap<Vec<u8>, AccountId>,
     parties: BTreeMap<PartyId, AccountId>,
     tickets: BTreeMap<TicketId, (AccountId, MatchTicket)>,
     next_id: u64,
     next_client: u64,
+}
+
+/// What the fake stores for an account.
+struct FakeAccount {
+    identity: Vec<u8>,
+    name: String,
+    telemetry_id: u64,
+    bytes: ProfileBytes,
 }
 
 /// A call in flight: polls left before its reply arrives (`u32::MAX` never), the reply, and its
@@ -108,6 +118,7 @@ impl FakeOnline {
             log: Vec::new(),
             cancelled: 0,
             accounts: BTreeMap::new(),
+            stored: BTreeMap::new(),
             auth: BTreeMap::new(),
             parties: BTreeMap::new(),
             tickets: BTreeMap::new(),
@@ -200,37 +211,122 @@ impl FakeOnline {
         Ok(match method {
             Method::Login => {
                 let request = wire::LoginRequest::decode(request).map_err(invalid)?;
-                if request.platform != "dev" || request.token.is_empty() {
-                    return Err(status(
-                        StatusCode::Unauthenticated,
-                        "the fake signs in only dev tokens",
-                    ));
+                if !PLATFORMS.contains(&request.platform.as_str()) {
+                    return Err(status(StatusCode::InvalidArgument, "unknown platform"));
                 }
-                let account = match self.accounts.get(&request.token) {
+                if request.platform != "dev" {
+                    // A known platform the fake has off, as a service build without it.
+                    return Err(status(StatusCode::Unauthenticated, "sign-in refused"));
+                }
+                // Keyless (no tag is checked): a dev token's name is the identity, or the
+                // whole token when it is not a dev sign-in token.
+                let identity = dev_token_name(&request.token)
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_else(|| request.token.clone());
+                if identity.is_empty() {
+                    return Err(status(StatusCode::Unauthenticated, "sign-in refused"));
+                }
+                let account = match self.accounts.get(&identity) {
                     Some(account) => *account,
                     None => {
                         let account = AccountId(self.fresh_id());
-                        self.accounts.insert(request.token, account);
+                        let name = match dev_token_name(&request.token) {
+                            Some(name) => String::from_utf8_lossy(name).into_owned(),
+                            None => format!("dev-{:x}", account.0),
+                        };
+                        let telemetry_id = self.fresh_id() as u64;
+                        self.accounts.insert(identity.clone(), account);
+                        self.stored.insert(
+                            account,
+                            FakeAccount {
+                                identity,
+                                name,
+                                telemetry_id,
+                                bytes: ProfileBytes::default(),
+                            },
+                        );
                         account
                     }
                 };
                 let auth_token = self.fresh_id().to_le_bytes().to_vec();
                 self.auth.insert(auth_token.clone(), account);
-                let profile = PlayerProfile {
-                    account,
-                    name: format!("dev-{:x}", account.0),
-                    platforms: vec![PlatformLink {
-                        platform: "dev".into(),
-                        platform_account: account.0.to_string(),
-                    }],
-                    ratings: Vec::new(),
-                    sanctions: Vec::new(),
-                };
                 wire::LoginResponse {
-                    profile: Some((&profile).into()),
+                    profile: Some((&self.profile(account)).into()),
                     auth_token,
+                    telemetry_id: self.stored[&account].telemetry_id,
                 }
                 .encode_to_vec()
+            }
+            Method::GetProfile => {
+                wire::GetProfileRequest::decode(request).map_err(invalid)?;
+                wire::GetProfileResponse {
+                    profile: Some((&self.profile(caller.expect("needs login"))).into()),
+                }
+                .encode_to_vec()
+            }
+            Method::GetProfileBytes => {
+                wire::GetProfileBytesRequest::decode(request).map_err(invalid)?;
+                let stored = &self.stored[&caller.expect("needs login")];
+                wire::GetProfileBytesResponse {
+                    profile_bytes: Some((&stored.bytes).into()),
+                }
+                .encode_to_vec()
+            }
+            Method::PutProfileBytes => {
+                let request = wire::PutProfileBytesRequest::decode(request).map_err(invalid)?;
+                if request.data.len() > PROFILE_BYTES_MAX {
+                    return Err(status(
+                        StatusCode::ResourceExhausted,
+                        "profile bytes over the cap",
+                    ));
+                }
+                let now_ms = self.config.now_s * 1000;
+                let stored = self
+                    .stored
+                    .get_mut(&caller.expect("needs login"))
+                    .expect("a live account");
+                if stored.bytes.revision != request.expected_revision {
+                    return Err(status(StatusCode::Aborted, "stale revision"));
+                }
+                stored.bytes = ProfileBytes {
+                    data: request.data,
+                    revision: stored.bytes.revision + 1,
+                    stamp_ms: now_ms,
+                };
+                wire::PutProfileBytesResponse {
+                    profile_bytes: Some(wire::ProfileBytes {
+                        data: Vec::new(),
+                        revision: stored.bytes.revision,
+                        stamp_ms: stored.bytes.stamp_ms,
+                    }),
+                }
+                .encode_to_vec()
+            }
+            Method::ExportAccount => {
+                wire::ExportAccountRequest::decode(request).map_err(invalid)?;
+                let account = caller.expect("needs login");
+                let stored = &self.stored[&account];
+                wire::AccountExport {
+                    profile: Some((&self.profile(account)).into()),
+                    profile_bytes: Some((&stored.bytes).into()),
+                    telemetry_id: stored.telemetry_id,
+                }
+                .encode_to_vec()
+            }
+            Method::DeleteAccount => {
+                let request = wire::DeleteAccountRequest::decode(request).map_err(invalid)?;
+                let account = caller.expect("needs login");
+                if request.confirm_account != id128_to_wire(account.0) {
+                    return Err(status(
+                        StatusCode::InvalidArgument,
+                        "confirm_account is not the caller's account",
+                    ));
+                }
+                if let Some(stored) = self.stored.remove(&account) {
+                    self.accounts.remove(&stored.identity);
+                }
+                self.auth.retain(|_, a| *a != account);
+                wire::DeleteAccountResponse {}.encode_to_vec()
             }
             Method::CreateParty => {
                 wire::CreatePartyRequest::decode(request).map_err(invalid)?;
@@ -313,11 +409,35 @@ impl FakeOnline {
         })
     }
 
+    /// An account's profile, as the service builds it.
+    fn profile(&self, account: AccountId) -> PlayerProfile {
+        let stored = &self.stored[&account];
+        PlayerProfile {
+            account,
+            name: stored.name.clone(),
+            platforms: vec![PlatformLink {
+                platform: "dev".into(),
+                platform_account: stored.name.clone(),
+            }],
+            ratings: Vec::new(),
+            sanctions: Vec::new(),
+        }
+    }
+
     fn fresh_id(&mut self) -> u128 {
         let id = u128::from(self.next_id) | (0xFA4E << 64);
         self.next_id += 1;
         id
     }
+}
+
+/// The name a dev sign-in token (format v1, `euc_online::dev` with `tools`) carries, read
+/// without checking its tag or expiry: the fake holds no key.
+fn dev_token_name(token: &[u8]) -> Option<&[u8]> {
+    let (&version, rest) = token.split_first()?;
+    let (&len, rest) = rest.split_first()?;
+    let len = usize::from(len);
+    (version == 1 && rest.len() == len + 8 + 32).then(|| &rest[..len])
 }
 
 fn status(code: StatusCode, message: impl Into<String>) -> OnlineError {

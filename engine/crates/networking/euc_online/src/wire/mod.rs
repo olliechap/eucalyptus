@@ -7,3 +7,108 @@
 mod online;
 
 pub use online::*;
+
+// Hand-written `Debug` for the messages xtask proto generates without one (its `REDACTED`
+// list, ONLN-02): tokens, keys, names, platform accounts, profile bytes and the telemetry id
+// never print, so a log of a request or reply cannot leak them.
+
+use std::fmt;
+
+/// `len` bytes, never their content.
+struct Len(usize);
+
+impl fmt::Debug for Len {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0)
+    }
+}
+
+/// Whether a value is set, never the value.
+struct Set(bool);
+
+impl fmt::Debug for Set {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0 { "<set>" } else { "<unset>" })
+    }
+}
+
+impl fmt::Debug for LoginRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginRequest")
+            .field("platform", &self.platform)
+            .field("token", &Len(self.token.len()))
+            .finish()
+    }
+}
+
+impl fmt::Debug for LoginResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginResponse")
+            .field("profile", &self.profile)
+            .field("auth_token", &Len(self.auth_token.len()))
+            .field("telemetry_id", &Set(self.telemetry_id != 0))
+            .finish()
+    }
+}
+
+impl fmt::Debug for PlatformLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformLink")
+            .field("platform", &self.platform)
+            .field("platform_account", &Len(self.platform_account.len()))
+            .finish()
+    }
+}
+
+impl fmt::Debug for PlayerProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlayerProfile")
+            .field("account", &Len(self.account.len()))
+            .field("name", &Len(self.name.len()))
+            .field("platforms", &self.platforms)
+            .field("ratings", &self.ratings)
+            .field("sanctions", &self.sanctions)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ProfileBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfileBytes")
+            .field("data", &Len(self.data.len()))
+            .field("revision", &self.revision)
+            .field("stamp_ms", &self.stamp_ms)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PutProfileBytesRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PutProfileBytesRequest")
+            .field("data", &Len(self.data.len()))
+            .field("expected_revision", &self.expected_revision)
+            .finish()
+    }
+}
+
+impl fmt::Debug for AccountExport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountExport")
+            .field("profile", &self.profile)
+            .field("profile_bytes", &self.profile_bytes)
+            .field("telemetry_id", &Set(self.telemetry_id != 0))
+            .finish()
+    }
+}
+
+impl fmt::Debug for ConnectToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectToken")
+            .field("protocol_id", &self.protocol_id)
+            .field("created", &self.created)
+            .field("expires", &self.expires)
+            .field("server_addrs", &self.server_addrs)
+            .field("timeout_s", &self.timeout_s)
+            .finish_non_exhaustive()
+    }
+}

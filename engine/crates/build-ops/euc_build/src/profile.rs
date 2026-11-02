@@ -2,7 +2,8 @@
 //! `engine/ci/profiles.ron`, each turned into one Cargo invocation by [`BuildProfile::plan`].
 //!
 //! Shipping profiles keep two rules (module spec, "Profiles that matter"): they never turn on an
-//! `editor` or `tools` feature, and a server build never links a `client` or `tool` crate. The
+//! `editor` or `tools` feature, a server build never links a `client` or `tool` crate, and no
+//! shipping build links a `service` crate (ONLN-02). The
 //! first is checked on the profile itself ([`BuildProfile::check`]); the second needs the crates
 //! a build reaches, which the caller resolves from `cargo metadata` and hands to
 //! [`BuildProfile::check_closure`].
@@ -196,21 +197,31 @@ impl BuildProfile {
     }
 
     /// The rule that needs the build's crates: a shipping server build links no `client` or
-    /// `tool` crate. `closure` is each workspace crate the build reaches, with its side.
+    /// `tool` crate, and no shipping build links a `service` crate. `closure` is each workspace
+    /// crate the build reaches, with its side.
     pub fn check_closure(&self, closure: &[(String, String)]) -> Result<(), String> {
-        if !(self.ships && self.side == ProfileSide::Server) {
+        if !self.ships {
             return Ok(());
         }
+        let server = self.side == ProfileSide::Server;
         let wrong: Vec<String> = closure
             .iter()
-            .filter(|(_, side)| side == "client" || side == "tool")
+            .filter(|(_, side)| {
+                side == "service" || (server && (side == "client" || side == "tool"))
+            })
             .map(|(name, side)| format!("{name} ({side})"))
             .collect();
         if wrong.is_empty() {
             Ok(())
-        } else {
+        } else if server {
             Err(format!(
                 "profile {} is a shipping server build, but it links {}",
+                self.name,
+                wrong.join(", ")
+            ))
+        } else {
+            Err(format!(
+                "profile {} is a shipping build, but it links {}",
                 self.name,
                 wrong.join(", ")
             ))
@@ -418,6 +429,21 @@ mod tests {
         assert!(err.contains("euc_renderer (client)"), "{err}");
         // A client build may link client crates.
         profile("client-ship").check_closure(&bad).unwrap();
+    }
+
+    #[test]
+    fn shipping_build_with_service_crate_refused() {
+        let svc = vec![
+            ("euc_ecs".to_string(), "shared".to_string()),
+            ("euc_online_svc".to_string(), "service".to_string()),
+        ];
+        for name in ["server-ship", "client-ship"] {
+            let err = profile(name).check_closure(&svc).unwrap_err();
+            assert!(err.contains("euc_online_svc (service)"), "{name}: {err}");
+        }
+        for p in profiles().iter().filter(|p| !p.ships) {
+            p.check_closure(&svc).unwrap();
+        }
     }
 
     #[test]

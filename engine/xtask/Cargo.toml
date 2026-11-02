@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 protox = { workspace = true }
 prost-build = { workspace = true }
 prost-types = { workspace = true }
+tonic-prost-build = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

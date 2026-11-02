@@ -1,0 +1,122 @@
+//! Running the services: gRPC with gRPC-Web on one port (engine processes speak gRPC-Web over
+//! HTTP/1.1, ONLN-11), and `/healthz` on a second, plain HTTP port.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use tonic::service::interceptor::InterceptedService;
+
+use crate::auth::Platforms;
+use crate::service::{AccountsService, AuthInterceptor, Clock};
+use crate::store::AccountStore;
+use crate::wire::accounts_server::AccountsServer;
+
+/// The largest request `Accounts` decodes. A request between `PROFILE_BYTES_MAX` and this gets
+/// the handler's `ResourceExhausted`; tonic cuts off anything larger before buffering it.
+pub const MAX_DECODE_BYTES: usize = 128 * 1024;
+
+/// Why the services would not start.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("dev sign-in listens only on loopback, but {0} is not")]
+    DevNotLoopback(SocketAddr),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Transport(#[from] tonic::transport::Error),
+}
+
+/// Whether an address is loopback: `127.0.0.0/8`, `::1`, or IPv4-mapped loopback. `0.0.0.0`
+/// and `::` are not.
+pub fn is_loopback(addr: IpAddr) -> bool {
+    match addr {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// Refuses dev sign-in unless every address the services listen on is loopback.
+pub fn check_dev_binds(platforms: &Platforms, binds: &[SocketAddr]) -> Result<(), ServeError> {
+    if !platforms.dev_on() {
+        return Ok(());
+    }
+    match binds.iter().find(|a| !is_loopback(a.ip())) {
+        Some(addr) => Err(ServeError::DevNotLoopback(*addr)),
+        None => Ok(()),
+    }
+}
+
+/// The accounts service as tonic serves it: the interceptor around the generated server, with
+/// the decode limit.
+pub fn accounts(
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+    platforms: Platforms,
+) -> InterceptedService<AccountsServer<AccountsService>, AuthInterceptor> {
+    let interceptor = AuthInterceptor::new(store.clone(), clock.clone());
+    let server = AccountsServer::new(AccountsService::new(store, clock, platforms))
+        .max_decoding_message_size(MAX_DECODE_BYTES);
+    InterceptedService::new(server, interceptor)
+}
+
+/// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves.
+pub async fn serve_grpc(
+    grpc: tokio::net::TcpListener,
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+    platforms: Platforms,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), ServeError> {
+    let local = grpc.local_addr()?;
+    check_dev_binds(&platforms, &[local])?;
+    if platforms.dev_on() {
+        tracing::warn!("dev sign-in is on: a tools build listening on {local}");
+    }
+    tonic::transport::Server::builder()
+        .accept_http1(true)
+        .layer(tonic_web::GrpcWebLayer::new())
+        .add_service(accounts(store, clock, platforms))
+        .serve_with_incoming_shutdown(tonic::transport::server::TcpIncoming::from(grpc), shutdown)
+        .await?;
+    Ok(())
+}
+
+/// Serves `GET /healthz` on `health` until `shutdown` resolves. The body says only whether
+/// dev sign-in is on, so a deploy check can refuse an instance that says it is.
+pub async fn serve_health(
+    health: tokio::net::TcpListener,
+    dev_on: bool,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServeError> {
+    let body = if dev_on { "ok dev-sign-in" } else { "ok" };
+    let app =
+        axum::Router::new().route("/healthz", axum::routing::get(move || async move { body }));
+    axum::serve(health, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_is_only_loopback() {
+        for yes in ["127.0.0.1", "127.9.9.9", "::1", "::ffff:127.0.0.1"] {
+            assert!(is_loopback(yes.parse().unwrap()), "{yes}");
+        }
+        for no in [
+            "0.0.0.0",
+            "::",
+            "10.0.0.1",
+            "192.168.1.1",
+            "::ffff:10.0.0.1",
+            "fe80::1",
+        ] {
+            assert!(!is_loopback(no.parse().unwrap()), "{no}");
+        }
+    }
+}

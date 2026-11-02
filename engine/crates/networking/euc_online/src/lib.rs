@@ -21,11 +21,18 @@
 //! - **Ping beacons.** [`BeaconResponder`] is a region's UDP echo and [`RegionPinger`] measures
 //!   each region's round trip into a [`PingVector`] that picks the region to queue in
 //!   ([`beacon`], ONLN-06).
+//! - **Accounts.** Profiles, profile bytes ([`ProfileBytes`], at most [`PROFILE_BYTES_MAX`]),
+//!   account export and deletion, and telemetry's pseudonym [`TelemetryId`] (ONLN-02). With
+//!   the `tools` feature, [`dev`] mints and checks dev sign-in tokens.
 //! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
 //!   no threads, by decoding and encoding the same wire messages a service does.
 
 pub mod beacon;
 mod client;
+#[doc(hidden)]
+pub mod contract;
+#[cfg(feature = "tools")]
+pub mod dev;
 mod fake;
 pub mod grpc_web;
 mod grpc_web_transport;
@@ -71,11 +78,14 @@ pub use grpc_web_transport::{
     GrpcWebTransport, DNS_REFRESH, IDLE_CLOSE, LOOKUP_RETRY, MAX_ADDRESSES, MAX_CONNECTIONS,
     MAX_QUEUED_CALLS,
 };
+#[doc(hidden)]
+pub use types::{id128_from_wire, id128_to_wire};
 pub use types::{
-    AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest, MatchResult,
-    MatchTicket, ModeId, PartyId, Placement, PlatformLink, PlatformToken, PlayerProfile, RegionId,
-    ResourceClass, Sanction, SanctionKind, ServerAllocation, Session, SessionId, SkillRating,
-    TicketId, TicketState, VoiceChannel, VoiceChannelId, VoiceFrame, VoiceKind,
+    AccountExport, AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest,
+    MatchResult, MatchTicket, ModeId, PartyId, Placement, PlatformLink, PlatformToken,
+    PlayerProfile, ProfileBytes, RegionId, ResourceClass, Sanction, SanctionKind, ServerAllocation,
+    Session, SessionId, SkillRating, TelemetryId, TicketId, TicketState, VoiceChannel,
+    VoiceChannelId, VoiceFrame, VoiceKind, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// Why an online call failed.

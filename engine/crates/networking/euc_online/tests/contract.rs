@@ -407,6 +407,7 @@ fn bad_replies_are_errors_not_panics() {
             euc_online::wire::LoginResponse {
                 profile: Some(w),
                 auth_token: vec![1],
+                telemetry_id: 0,
             }
             .encode_to_vec(),
         ));
@@ -427,6 +428,7 @@ fn bad_replies_are_errors_not_panics() {
         euc_online::wire::LoginResponse {
             profile: Some((&profile()).into()),
             auth_token: Vec::new(),
+            telemetry_id: 0,
         }
         .encode_to_vec(),
     ));
@@ -439,6 +441,7 @@ fn logged_in(bytes: Vec<u8>) -> OnlineClient<Canned> {
     let login = euc_online::wire::LoginResponse {
         profile: Some((&profile()).into()),
         auth_token: vec![1],
+        telemetry_id: 0,
     }
     .encode_to_vec();
     let mut client = OnlineClient::new(Canned(login));
@@ -596,6 +599,11 @@ fn method_paths_come_from_the_protos() {
         paths,
         [
             "/euc.online.v1.Accounts/Login",
+            "/euc.online.v1.Accounts/GetProfile",
+            "/euc.online.v1.Accounts/GetProfileBytes",
+            "/euc.online.v1.Accounts/PutProfileBytes",
+            "/euc.online.v1.Accounts/ExportAccount",
+            "/euc.online.v1.Accounts/DeleteAccount",
             "/euc.online.v1.Parties/CreateParty",
             "/euc.online.v1.Matchmaker/Queue",
             "/euc.online.v1.Matchmaker/Accept",
@@ -629,4 +637,157 @@ fn the_sdk_has_no_service_dependencies() {
     // Debug output never shows a platform token or an auth token.
     let token = dev("secret-platform-token");
     assert!(!format!("{token:?}").contains("secret"));
+}
+
+/// One fake service shared by every client of a contract run.
+#[derive(Clone)]
+struct SharedFake(std::rc::Rc<std::cell::RefCell<FakeOnline>>);
+
+impl OnlineTransport for SharedFake {
+    fn start(
+        &mut self,
+        method: Method,
+        auth: Option<&[u8]>,
+        request: Vec<u8>,
+        deadline: std::time::Instant,
+    ) -> Result<CallId, OnlineError> {
+        self.0.borrow_mut().start(method, auth, request, deadline)
+    }
+    fn poll(&mut self, call: CallId) -> CallPoll {
+        self.0.borrow_mut().poll(call)
+    }
+    fn cancel(&mut self, call: CallId) {
+        self.0.borrow_mut().cancel(call)
+    }
+}
+
+struct FakeHarness(SharedFake);
+
+impl euc_online::contract::Harness for FakeHarness {
+    type Transport = SharedFake;
+    fn client(&mut self) -> OnlineClient<SharedFake> {
+        OnlineClient::new(self.0.clone())
+    }
+    fn token(&mut self, name: &str) -> PlatformToken {
+        dev(name)
+    }
+    fn foreign_token(&mut self, _name: &str) -> Option<PlatformToken> {
+        None
+    }
+    fn pump(&mut self, _client: &mut OnlineClient<SharedFake>) {}
+}
+
+#[test]
+fn the_fake_keeps_the_accounts_contract() {
+    let fake = SharedFake(std::rc::Rc::new(std::cell::RefCell::new(fake())));
+    euc_online::contract::run_all(&mut FakeHarness(fake));
+}
+
+#[test]
+fn debug_redacts_tokens() {
+    use euc_online::wire;
+    let canaries = [
+        "canary-token",
+        "canary-name",
+        "canary-account",
+        "canary-bytes",
+    ];
+    let link = wire::PlatformLink {
+        platform: "dev".into(),
+        platform_account: "canary-account".into(),
+    };
+    let profile = wire::PlayerProfile {
+        account: vec![0; 16],
+        name: "canary-name".into(),
+        platforms: vec![link.clone()],
+        ratings: Vec::new(),
+        sanctions: Vec::new(),
+    };
+    let bytes = wire::ProfileBytes {
+        data: b"canary-bytes".to_vec(),
+        revision: 1,
+        stamp_ms: 2,
+    };
+    let token = wire::ConnectToken {
+        client_to_server_key: b"canary-token".to_vec(),
+        server_to_client_key: b"canary-token".to_vec(),
+        private_sealed: b"canary-token".to_vec(),
+        nonce: b"canary-token".to_vec(),
+        ..Default::default()
+    };
+    let telemetry = 0x0123_4567_89ab_cdef_u64;
+    let printed = [
+        format!(
+            "{:?}",
+            wire::LoginRequest {
+                platform: "dev".into(),
+                token: b"canary-token".to_vec()
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::LoginResponse {
+                profile: Some(profile.clone()),
+                auth_token: b"canary-token".to_vec(),
+                telemetry_id: telemetry,
+            }
+        ),
+        format!("{link:?}"),
+        format!("{profile:?}"),
+        format!("{bytes:?}"),
+        format!(
+            "{:?}",
+            wire::PutProfileBytesRequest {
+                data: b"canary-bytes".to_vec(),
+                expected_revision: 1
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::AccountExport {
+                profile: Some(profile.clone()),
+                profile_bytes: Some(bytes.clone()),
+                telemetry_id: telemetry,
+            }
+        ),
+        format!("{token:?}"),
+        format!(
+            "{:?}",
+            wire::ServerAllocation {
+                token: Some(token.clone()),
+                ..Default::default()
+            }
+        ),
+        format!("{:?}", PlayerProfile::try_from(profile.clone()).unwrap()),
+        format!(
+            "{:?}",
+            euc_online::ProfileBytes {
+                data: b"canary-bytes".to_vec(),
+                revision: 1,
+                stamp_ms: 2
+            }
+        ),
+        format!("{:?}", euc_online::TelemetryId(telemetry)),
+    ];
+    for text in &printed {
+        for canary in canaries {
+            let hex = canary
+                .bytes()
+                .map(|b| format!("{b}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            assert!(!text.contains(canary), "{canary} in {text}");
+            assert!(!text.contains(&hex), "{canary} bytes in {text}");
+        }
+        assert!(!text.contains(&telemetry.to_string()), "{text}");
+        assert!(!text.contains("81985529216486895"), "{text}");
+    }
+    // The client prints neither its auth token nor its telemetry id.
+    let mut client = OnlineClient::new(fake());
+    let call = client.login(dev("canary-name")).unwrap();
+    let mut call = call;
+    let _ = client.poll(&mut call);
+    let text = format!("{client:?}");
+    assert!(text.contains("logged_in: true"), "{text}");
+    assert!(!text.contains("TelemetryId"), "{text}");
 }

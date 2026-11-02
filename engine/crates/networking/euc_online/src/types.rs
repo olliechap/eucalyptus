@@ -17,6 +17,19 @@ pub use euc_asset_db::AssetId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AccountId(pub u128);
 
+/// Telemetry's pseudonym for an account (TELE-13): random, never 0, the same at every login,
+/// destroyed with the account, and never derived from the [`AccountId`]. The online SDK never
+/// sends it anywhere; the code that owns both clients hands it to telemetry, whose consent gate
+/// decides whether it is used. `Debug` does not print it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TelemetryId(pub u64);
+
+impl std::fmt::Debug for TelemetryId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TelemetryId(..)")
+    }
+}
+
 /// A party.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PartyId(pub u128);
@@ -48,6 +61,10 @@ pub struct ImageDigest(pub [u8; 32]);
 /// A voice channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VoiceChannelId(pub u64);
+
+/// The `LoginRequest.platform` names a service knows. A known platform a build or run has off
+/// refuses sign-in (`Unauthenticated`); any other name is `InvalidArgument`.
+pub const PLATFORMS: &[&str] = &["dev", "steam", "psn", "xbox", "epic"];
 
 /// A platform sign-in token for [`crate::OnlineClient::login`]. Its bytes are never logged:
 /// `Debug` shows only the platform.
@@ -137,10 +154,19 @@ pub struct Session {
     pub players: Vec<AccountId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A platform identity linked to an account. `Debug` shows the platform, not the account on it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlatformLink {
     pub platform: String,
     pub platform_account: String,
+}
+
+impl std::fmt::Debug for PlatformLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformLink")
+            .field("platform", &self.platform)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,15 +184,67 @@ pub struct Sanction {
     pub reason: String,
 }
 
-/// A player's profile. Profile settings are opaque versioned bytes beside it, owned by
-/// player-settings; machine settings are not stored here.
-#[derive(Clone, Debug, PartialEq)]
+/// A player's profile. Profile settings are opaque versioned bytes beside it
+/// ([`ProfileBytes`]), owned by player-settings; machine settings are not stored here. `Debug`
+/// shows the account and counts, never the name or the platform accounts, so a game that logs
+/// a profile logs nothing personal.
+#[derive(Clone, PartialEq)]
 pub struct PlayerProfile {
     pub account: AccountId,
     pub name: String,
     pub platforms: Vec<PlatformLink>,
     pub ratings: Vec<(ModeId, SkillRating)>,
     pub sanctions: Vec<Sanction>,
+}
+
+impl std::fmt::Debug for PlayerProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerProfile")
+            .field("account", &self.account)
+            .field("platforms", &self.platforms)
+            .field("ratings", &self.ratings.len())
+            .field("sanctions", &self.sanctions.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The most profile bytes an account stores: player-settings' roaming document. The SDK
+/// refuses a larger write before sending it, and the service refuses it again
+/// (`ResourceExhausted`).
+pub const PROFILE_BYTES_MAX: usize = 64 * 1024;
+
+/// An account's profile bytes as stored: player-settings' roaming document, which the service
+/// never reads. `Debug` shows the length, not the bytes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ProfileBytes {
+    pub data: Vec<u8>,
+    /// Assigned by the service: 0 means nothing stored, the first write gives 1, and each write
+    /// adds 1. A write names the revision it read.
+    pub revision: u64,
+    /// The service's Unix time of the write, in milliseconds; for display and support only.
+    /// Merging uses the stamps inside the document.
+    pub stamp_ms: u64,
+}
+
+impl std::fmt::Debug for ProfileBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileBytes")
+            .field("data", &format_args!("<{} bytes>", self.data.len()))
+            .field("revision", &self.revision)
+            .field("stamp_ms", &self.stamp_ms)
+            .finish()
+    }
+}
+
+/// Everything the account service stores for an account, as one export (the online services
+/// spec, "Account export"). Ledger entries, inventory snapshots and voice metadata join it when
+/// those stores exist (ONLN-09). `Debug` prints neither the profile's personal fields nor the
+/// telemetry id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountExport {
+    pub profile: PlayerProfile,
+    pub profile_bytes: ProfileBytes,
+    pub telemetry_id: Option<TelemetryId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,11 +311,13 @@ fn bad(what: impl Into<String>) -> OnlineError {
     OnlineError::BadReply(what.into())
 }
 
-pub(crate) fn id128_to_wire(id: u128) -> Vec<u8> {
+#[doc(hidden)]
+pub fn id128_to_wire(id: u128) -> Vec<u8> {
     id.to_le_bytes().to_vec()
 }
 
-pub(crate) fn id128_from_wire(bytes: &[u8], what: &str) -> Result<u128, OnlineError> {
+#[doc(hidden)]
+pub fn id128_from_wire(bytes: &[u8], what: &str) -> Result<u128, OnlineError> {
     let bytes: [u8; 16] = bytes
         .try_into()
         .map_err(|_| bad(format!("{what} is {} bytes, not 16", bytes.len())))?;
@@ -686,6 +766,52 @@ impl TryFrom<wire::LedgerEntry> for LedgerEntry {
             reason: w.reason,
             idempotency_key: w.idempotency_key,
             schema_hash: w.schema_hash,
+        })
+    }
+}
+
+impl From<&ProfileBytes> for wire::ProfileBytes {
+    fn from(p: &ProfileBytes) -> Self {
+        Self {
+            data: p.data.clone(),
+            revision: p.revision,
+            stamp_ms: p.stamp_ms,
+        }
+    }
+}
+
+impl From<wire::ProfileBytes> for ProfileBytes {
+    fn from(w: wire::ProfileBytes) -> Self {
+        Self {
+            data: w.data,
+            revision: w.revision,
+            stamp_ms: w.stamp_ms,
+        }
+    }
+}
+
+/// A wire telemetry id: 0 means none was issued, which never fails a login.
+pub(crate) fn telemetry_id_from_wire(id: u64) -> Option<TelemetryId> {
+    (id != 0).then_some(TelemetryId(id))
+}
+
+impl From<&AccountExport> for wire::AccountExport {
+    fn from(e: &AccountExport) -> Self {
+        Self {
+            profile: Some((&e.profile).into()),
+            profile_bytes: Some((&e.profile_bytes).into()),
+            telemetry_id: e.telemetry_id.map_or(0, |t| t.0),
+        }
+    }
+}
+
+impl TryFrom<wire::AccountExport> for AccountExport {
+    type Error = OnlineError;
+    fn try_from(w: wire::AccountExport) -> Result<Self, OnlineError> {
+        Ok(Self {
+            profile: required(w.profile, "profile")?.try_into()?,
+            profile_bytes: w.profile_bytes.map(Into::into).unwrap_or_default(),
+            telemetry_id: telemetry_id_from_wire(w.telemetry_id),
         })
     }
 }
