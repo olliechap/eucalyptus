@@ -26,7 +26,7 @@ mod types;
 pub mod wire;
 
 pub use beacon::{
-    beacon_reply, BeaconResponder, BeaconSocket, BeaconStats, PingVector, RegionPing, RegionPinger,
+    beacon_reply, BeaconResponder, BeaconStats, PingVector, RegionPing, RegionPinger,
 };
 pub use client::{
     Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,

@@ -2,14 +2,14 @@
 //! pinger's medians and losses, and the region pick.
 
 use std::collections::VecDeque;
-use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 
 use euc_online::beacon::{
     decode_beacon, encode_beacon, BeaconKind, BEACON_INTERVAL_MS, BEACON_PACKET_BYTES,
     BEACON_SAMPLES, BEACON_TIMEOUT_MS,
 };
 use euc_online::*;
+use euc_transport::{DatagramIo, LoopbackNet, NetInstant, TransportError, UdpIo};
 
 fn addr(port: u16) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, 1], port))
@@ -86,20 +86,34 @@ struct Fake {
     fail_sends_to: Option<SocketAddr>,
 }
 
-impl BeaconSocket for Fake {
-    fn send_to(&mut self, packet: &[u8; BEACON_PACKET_BYTES], to: SocketAddr) -> io::Result<()> {
+impl DatagramIo for Fake {
+    fn send(
+        &mut self,
+        _now: NetInstant,
+        to: SocketAddr,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
         if self.fail_sends_to == Some(to) {
-            return Err(io::Error::other("unreachable"));
+            return Err(TransportError::Config("unreachable".into()));
         }
-        self.sent.push((*packet, to));
+        self.sent.push((data.try_into().unwrap(), to));
         Ok(())
     }
 
-    fn recv_from(&mut self, buf: &mut [u8]) -> io::Result<Option<(usize, SocketAddr)>> {
+    fn recv(
+        &mut self,
+        _now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
         Ok(self.inbox.pop_front().map(|(b, from)| {
-            buf[..b.len()].copy_from_slice(&b);
-            (b.len(), from)
+            let n = b.len().min(buf.len());
+            buf[..n].copy_from_slice(&b[..n]);
+            (n, from)
         }))
+    }
+
+    fn local_addr(&self) -> SocketAddr {
+        addr(9)
     }
 }
 
@@ -161,7 +175,7 @@ fn pinger_takes_the_median_of_five_and_counts_losses() {
             s.pong(nonce, from);
             s.pong(nonce, from);
         }
-        if let Some(v) = pinger.poll(&mut s, now).unwrap() {
+        if let Some(v) = pinger.poll(&mut s, NetInstant::from_millis(now)).unwrap() {
             vector = Some((now, v));
             break;
         }
@@ -183,18 +197,23 @@ fn pinger_takes_the_median_of_five_and_counts_losses() {
     // The last round went out at 4 intervals; its lost pings settle after the timeout.
     assert_eq!(finished, 4 * BEACON_INTERVAL_MS + BEACON_TIMEOUT_MS + 1);
     assert!(pinger.is_done());
-    assert_eq!(pinger.poll(&mut s, finished + 1).unwrap(), None);
+    assert_eq!(
+        pinger
+            .poll(&mut s, NetInstant::from_millis(finished + 1))
+            .unwrap(),
+        None
+    );
     assert!(s.take().is_empty());
     let by = |r: &str| v.regions.iter().find(|p| p.region == region(r)).unwrap();
     assert_eq!(
-        (by("eu-west").median_ms, by("eu-west").answered),
-        (Some(28), 5)
+        (by("eu-west").median_us, by("eu-west").answered),
+        (Some(28_000), 5)
     );
     assert_eq!(
-        (by("us-east").median_ms, by("us-east").answered),
-        (Some(90), 3)
+        (by("us-east").median_us, by("us-east").answered),
+        (Some(90_000), 3)
     );
-    assert_eq!((by("far").median_ms, by("far").answered), (None, 2));
+    assert_eq!((by("far").median_us, by("far").answered), (None, 2));
     assert_eq!(v.pick(150, &[]), Some(region("eu-west")));
     assert_eq!(v.pick(150, &[region("us-east")]), Some(region("us-east")));
     assert_eq!(
@@ -217,7 +236,10 @@ fn late_pongs_and_failed_sends_are_lost() {
     let mut now = 0;
     let mut late = Vec::new();
     for _ in 0..BEACON_SAMPLES {
-        assert_eq!(pinger.poll(&mut s, now).unwrap(), None);
+        assert_eq!(
+            pinger.poll(&mut s, NetInstant::from_millis(now)).unwrap(),
+            None
+        );
         let pings = s.take();
         assert_eq!(pings.len(), 1, "the failed send to b is not on the wire");
         late.push(pings[0].0);
@@ -229,13 +251,16 @@ fn late_pongs_and_failed_sends_are_lost() {
         s.pong(nonce, a);
     }
     let v = pinger
-        .poll(&mut s, sent_last + BEACON_TIMEOUT_MS + 1)
+        .poll(
+            &mut s,
+            NetInstant::from_millis(sent_last + BEACON_TIMEOUT_MS + 1),
+        )
         .unwrap()
         .unwrap();
     assert!(v
         .regions
         .iter()
-        .all(|p| p.median_ms.is_none() && p.answered == 0));
+        .all(|p| p.median_us.is_none() && p.answered == 0));
     assert_eq!(v.pick(500, &[]), None);
 }
 
@@ -246,19 +271,19 @@ fn ties_go_to_the_lower_region_id() {
             RegionPing {
                 region: region("b"),
                 beacon: addr(2),
-                median_ms: Some(40),
+                median_us: Some(40_000),
                 answered: 5,
             },
             RegionPing {
                 region: region("a"),
                 beacon: addr(1),
-                median_ms: Some(40),
+                median_us: Some(40_000),
                 answered: 4,
             },
             RegionPing {
                 region: region("c"),
                 beacon: addr(3),
-                median_ms: Some(150),
+                median_us: Some(150_000),
                 answered: 3,
             },
         ],
@@ -269,30 +294,113 @@ fn ties_go_to_the_lower_region_id() {
 }
 
 #[test]
-fn a_real_beacon_on_loopback() {
-    let mut beacon = BeaconResponder::bind("127.0.0.1:0").unwrap();
-    let beacon_addr = beacon.local_addr().unwrap();
-    let mut socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.set_nonblocking(true).unwrap();
-    // Junk first: the beacon drops it and answers nothing.
-    socket.send_to(b"hello", beacon_addr).unwrap();
-    socket.send_to(&[0u8; 200], beacon_addr).unwrap();
-    let pong = encode_beacon(BeaconKind::Pong, 5);
-    socket.send_to(&pong, beacon_addr).unwrap();
-    let mut pinger = RegionPinger::new([(region("local"), beacon_addr)], 42);
-    let mut dropped = 0;
-    let mut answered = 0;
+fn ties_and_the_cap_are_in_microseconds() {
+    let at = |us| PingVector {
+        regions: vec![RegionPing {
+            region: region("a"),
+            beacon: addr(1),
+            median_us: Some(us),
+            answered: 5,
+        }],
+    };
+    assert_eq!(at(150_000).pick(150, &[]), Some(region("a")));
+    assert_eq!(at(150_001).pick(150, &[]), None);
+    assert_eq!(at(u64::MAX).pick(u64::MAX, &[]), Some(region("a")));
+}
+
+#[test]
+fn beacon_first_byte_is_not_mnp_quic_or_stun() {
+    for kind in [BeaconKind::Ping, BeaconKind::Pong] {
+        let p = encode_beacon(kind, u64::MAX);
+        assert!((0x04..=0x0F).contains(&p[0]), "{:#x}", p[0]);
+        assert!(!euc_transport::wire::is_mnp_first_byte(p[0]));
+        assert_eq!(&p[1..4], b"EUC");
+    }
+}
+
+#[test]
+fn beacon_drops_low_source_ports() {
+    let net = LoopbackNet::new();
+    let beacon_addr = addr(7000);
+    let mut beacon = BeaconResponder::new(net.socket(beacon_addr).unwrap());
+    let now = NetInstant::ZERO;
+    let ping = encode_beacon(BeaconKind::Ping, 11);
+    let mut buf = [0u8; 64];
+    for (port, answered) in [
+        (0, false),
+        (53, false),
+        (1023, false),
+        (1024, true),
+        (50_000, true),
+    ] {
+        let mut client = net.socket(addr(port)).unwrap();
+        client.send(now, beacon_addr, &ping).unwrap();
+        let stats = beacon.poll(now, 16);
+        assert_eq!(
+            stats,
+            BeaconStats {
+                answered: usize::from(answered),
+                dropped: usize::from(!answered),
+            },
+            "port {port}"
+        );
+        let got = client.recv(now, &mut buf).unwrap();
+        assert_eq!(got.is_some(), answered, "port {port}");
+        if let Some((n, from)) = got {
+            assert_eq!((n, from), (BEACON_PACKET_BYTES, beacon_addr));
+            assert_eq!(decode_beacon(&buf[..n]), Some((BeaconKind::Pong, 11)));
+        }
+    }
+    assert_eq!(beacon.local_addr(), beacon_addr);
+}
+
+#[test]
+fn pinger_matches_ipv4_mapped_beacon_addresses() {
+    let mapped: SocketAddr = "[::ffff:10.0.0.1]:4000".parse().unwrap();
+    let plain: SocketAddr = "10.0.0.1:4000".parse().unwrap();
+    let mut pinger = RegionPinger::new([(region("mapped"), mapped)], 3);
+    let mut s = Fake::default();
     let mut vector = None;
-    // Time here is a counter the test advances; loopback answers well within a "millisecond".
-    for tick in 0..10_000u64 {
-        let now = tick;
+    for now in 0..2_000u64 {
+        if let Some(v) = pinger.poll(&mut s, NetInstant::from_millis(now)).unwrap() {
+            vector = Some(v);
+            break;
+        }
+        for (nonce, to) in s.take() {
+            assert_eq!(to, plain, "pings go to the canonical address");
+            s.pong(nonce, plain);
+        }
+    }
+    let v = vector.expect("the pinger finished");
+    assert_eq!(v.regions[0].beacon, plain);
+    assert_eq!(v.regions[0].answered, BEACON_SAMPLES);
+}
+
+#[test]
+fn a_real_beacon_on_loopback() {
+    let local = |s: &str| s.parse::<SocketAddr>().unwrap();
+    let mut beacon = BeaconResponder::new(UdpIo::bind(local("127.0.0.1:0")).unwrap());
+    let beacon_addr = beacon.local_addr();
+    let mut socket = UdpIo::bind(local("127.0.0.1:0")).unwrap();
+    let t0 = NetInstant::ZERO;
+    // Junk first: the beacon drops it and answers nothing.
+    socket.send(t0, beacon_addr, b"hello").unwrap();
+    socket.send(t0, beacon_addr, &[0u8; 200]).unwrap();
+    let pong = encode_beacon(BeaconKind::Pong, 5);
+    socket.send(t0, beacon_addr, &pong).unwrap();
+    let mut pinger = RegionPinger::new([(region("local"), beacon_addr)], 42);
+    let (mut dropped, mut answered) = (0, 0);
+    let mut vector = None;
+    // Time here is a counter the test advances by 1 µs a step; loopback answers well within
+    // the timeout's million steps.
+    for step in 0..20_000_000u64 {
+        let now = NetInstant::from_micros(step);
         if let Some(v) = pinger.poll(&mut socket, now).unwrap() {
             vector = Some(v);
             break;
         }
-        // Give the kernel time to deliver before the beacon and the pinger read.
-        std::thread::sleep(std::time::Duration::from_micros(200));
-        let stats = beacon.poll(64);
+        std::thread::yield_now();
+        let stats = beacon.poll(now, 64);
         dropped += stats.dropped;
         answered += stats.answered;
     }
@@ -301,6 +409,6 @@ fn a_real_beacon_on_loopback() {
     assert_eq!(dropped, 3);
     let p = &v.regions[0];
     assert_eq!(p.answered, BEACON_SAMPLES);
-    assert!(p.median_ms.is_some_and(|ms| ms <= BEACON_TIMEOUT_MS));
+    assert!(p.median_us.is_some_and(|us| us <= BEACON_TIMEOUT_MS * 1000));
     assert_eq!(v.pick(BEACON_TIMEOUT_MS, &[]), Some(region("local")));
 }

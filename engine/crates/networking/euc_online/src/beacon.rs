@@ -1,17 +1,20 @@
 //! Region ping beacons (ONLN-06): a UDP echo in each region, and the client pinger that measures
 //! each region's round trip and picks the best one.
 //!
-//! A ping and a pong are each [`BEACON_PACKET_BYTES`] bytes: the magic `EUCB`, a version byte, a
-//! kind byte (0 ping, 1 pong), two zero bytes and a little-endian `u64` nonce. A beacon answers
-//! an exact, valid ping with the pong of the same nonce and the same size, so it can never
-//! amplify traffic, and drops everything else. It keeps no state per sender.
+//! A ping and a pong are each [`BEACON_PACKET_BYTES`] bytes: the magic `0x0E 'E' 'U' 'C'`, a
+//! version byte, a kind byte (0 ping, 1 pong), two zero bytes and a little-endian `u64` nonce.
+//! A beacon answers an exact, valid ping from a source port of 1024 or above with the pong of
+//! the same nonce and the same size, so it can never amplify traffic, and drops everything else.
+//! It keeps no state per sender.
 //!
 //! The client sends [`BEACON_SAMPLES`] pings to each region and takes the median round trip of
-//! those that come back within [`BEACON_TIMEOUT_MS`]. Nothing here reads a clock or blocks: the
-//! caller passes the time and polls.
+//! those that come back within [`BEACON_TIMEOUT_MS`], in microseconds. Both ends run over
+//! transport's [`DatagramIo`] (`UdpIo` for real sockets, `LoopbackNet` in tests). Nothing here
+//! reads a clock or blocks: the caller passes a [`NetInstant`] and polls.
 
-use std::io;
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::SocketAddr;
+
+use euc_transport::{DatagramIo, NetInstant, TransportError};
 
 use crate::RegionId;
 
@@ -23,12 +26,15 @@ pub const BEACON_VERSION: u8 = 1;
 pub const BEACON_SAMPLES: usize = 5;
 /// The fewest samples that must come back for a region to have a round trip.
 pub const BEACON_MIN_SAMPLES: usize = 3;
-/// How long a ping waits for its pong before it counts as lost.
+/// How long a ping waits for its pong before it counts as lost. It stays at or above the top of
+/// `online.max_rtt_ms`'s range (500 ms), so a region at the limit can still be measured.
 pub const BEACON_TIMEOUT_MS: u64 = 1_000;
 /// The time between one round of pings and the next.
 pub const BEACON_INTERVAL_MS: u64 = 50;
 
-const MAGIC: [u8; 4] = *b"EUCB";
+/// The first byte is in 0x04..=0x0F, which MNP (0x80-0xBF), QUIC, STUN and DTLS never use
+/// (RFC 9443; transport spec, TRAN-10), so a beacon datagram is never mistaken for one.
+const MAGIC: [u8; 4] = [0x0E, b'E', b'U', b'C'];
 const KIND_PING: u8 = 0;
 const KIND_PONG: u8 = 1;
 
@@ -82,70 +88,65 @@ pub fn beacon_reply(packet: &[u8]) -> Option<[u8; BEACON_PACKET_BYTES]> {
 pub struct BeaconStats {
     /// Pings answered.
     pub answered: usize,
-    /// Datagrams that were not a valid ping, and receive errors other than "nothing waiting".
+    /// Datagrams that were not a valid ping or came from a port below 1024, pongs that could
+    /// not be sent, and receive errors.
     pub dropped: usize,
 }
 
-/// A region's beacon: answers pings on a non-blocking UDP socket.
+/// A region's beacon: answers pings on any [`DatagramIo`]. A beacon process calls
+/// `BeaconResponder::new(UdpIo::bind(addr)?)`. A ping from a source port below 1024 is dropped:
+/// clients send from ephemeral ports, so such a ping is spoofed to aim pongs at a service.
 #[derive(Debug)]
-pub struct BeaconResponder {
-    socket: UdpSocket,
+pub struct BeaconResponder<I: DatagramIo> {
+    io: I,
 }
 
-impl BeaconResponder {
-    /// Binds `addr` and makes the socket non-blocking.
-    pub fn bind(addr: impl ToSocketAddrs) -> io::Result<Self> {
-        let socket = UdpSocket::bind(addr)?;
-        socket.set_nonblocking(true)?;
-        Ok(Self { socket })
+impl<I: DatagramIo> BeaconResponder<I> {
+    pub fn new(io: I) -> Self {
+        Self { io }
     }
 
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.socket.local_addr()
+    pub fn local_addr(&self) -> SocketAddr {
+        self.io.local_addr()
     }
 
-    /// Handles at most `max` waiting datagrams and returns at once when none is left. A send
-    /// that fails drops that pong; the error is not returned, so one sender cannot stop the
-    /// beacon.
-    pub fn poll(&mut self, max: usize) -> BeaconStats {
+    /// Handles at most `max` waiting datagrams and returns at once when none is left. A
+    /// receive error counts as dropped and ends this poll; a pong that cannot be sent is
+    /// dropped. No error is returned, so one sender cannot stop the beacon.
+    pub fn poll(&mut self, now: NetInstant, max: usize) -> BeaconStats {
         let mut stats = BeaconStats::default();
+        if self.io.pump(now).is_err() {
+            stats.dropped += 1;
+        }
         // Longer than a packet, so a longer datagram reads as the wrong length.
         let mut buf = [0u8; 64];
         for _ in 0..max {
-            match self.socket.recv_from(&mut buf) {
-                Ok((n, from)) => match beacon_reply(&buf[..n]) {
-                    Some(pong) if self.socket.send_to(&pong, from).is_ok() => stats.answered += 1,
+            match self.io.recv(now, &mut buf) {
+                Ok(Some((n, from))) => match beacon_reply(&buf[..n]) {
+                    Some(pong) if from.port() >= 1024 && self.io.send(now, from, &pong).is_ok() => {
+                        stats.answered += 1
+                    }
                     _ => stats.dropped += 1,
                 },
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                // A datagram too long for the buffer on some platforms, or an ICMP error
-                // reported on the next receive.
-                Err(_) => stats.dropped += 1,
+                Ok(None) => break,
+                Err(_) => {
+                    stats.dropped += 1;
+                    break;
+                }
             }
         }
         stats
     }
 }
 
-/// How [`RegionPinger`] sends and receives. Neither call may block.
-pub trait BeaconSocket {
-    fn send_to(&mut self, packet: &[u8; BEACON_PACKET_BYTES], to: SocketAddr) -> io::Result<()>;
-    /// The next waiting datagram, or `None` when nothing is waiting.
-    fn recv_from(&mut self, buf: &mut [u8]) -> io::Result<Option<(usize, SocketAddr)>>;
-}
-
-/// A non-blocking `UdpSocket` (the caller calls `set_nonblocking(true)`).
-impl BeaconSocket for UdpSocket {
-    fn send_to(&mut self, packet: &[u8; BEACON_PACKET_BYTES], to: SocketAddr) -> io::Result<()> {
-        UdpSocket::send_to(self, packet, to).map(|_| ())
-    }
-
-    fn recv_from(&mut self, buf: &mut [u8]) -> io::Result<Option<(usize, SocketAddr)>> {
-        match UdpSocket::recv_from(self, buf) {
-            Ok(got) => Ok(Some(got)),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(e),
-        }
+/// An IPv4-mapped IPv6 address as the plain IPv4 one, as platform reports peers.
+fn canonical(a: SocketAddr) -> SocketAddr {
+    match a {
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map_or(a, |v4| SocketAddr::from((v4, v6.port()))),
+        v4 => v4,
     }
 }
 
@@ -153,10 +154,11 @@ impl BeaconSocket for UdpSocket {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionPing {
     pub region: RegionId,
+    /// The beacon's address, IPv4-mapped addresses given as IPv4.
     pub beacon: SocketAddr,
-    /// The median of the samples that came back (the lower middle of an even count), or `None`
-    /// when fewer than [`BEACON_MIN_SAMPLES`] did.
-    pub median_ms: Option<u64>,
+    /// The median round trip in microseconds of the samples that came back (the lower middle of
+    /// an even count), or `None` when fewer than [`BEACON_MIN_SAMPLES`] did.
+    pub median_us: Option<u64>,
     /// How many of the [`BEACON_SAMPLES`] pings came back in time.
     pub answered: usize,
 }
@@ -168,17 +170,17 @@ pub struct PingVector {
 }
 
 impl PingVector {
-    /// The region to queue in: the first of `preferred` whose round trip is at most
-    /// `max_rtt_ms`; with no preference, the lowest round trip at most `max_rtt_ms`, ties to the
-    /// lower region id. `None` when no region qualifies. These are `online.region` and
-    /// `online.max_rtt_ms`.
+    /// The region to queue in: the first of `preferred` whose round trip is at or under
+    /// `max_rtt_ms`, or none; with no preference, the lowest round trip at or under it, ties to
+    /// the lower region id. These are `online.region` and `online.max_rtt_ms`.
     pub fn pick(&self, max_rtt_ms: u64, preferred: &[RegionId]) -> Option<RegionId> {
-        let under = |p: &&RegionPing| p.median_ms.is_some_and(|ms| ms <= max_rtt_ms);
+        let cap = max_rtt_ms.saturating_mul(1000);
+        let under = |p: &&RegionPing| p.median_us.is_some_and(|us| us <= cap);
         if preferred.is_empty() {
             self.regions
                 .iter()
                 .filter(under)
-                .min_by(|a, b| (a.median_ms, &a.region).cmp(&(b.median_ms, &b.region)))
+                .min_by(|a, b| (a.median_us, &a.region).cmp(&(b.median_us, &b.region)))
                 .map(|p| p.region.clone())
         } else {
             preferred
@@ -188,15 +190,17 @@ impl PingVector {
         }
     }
 
-    /// The regions whose round trip is at most `max_rtt_ms`, lowest first, ties by region id.
+    /// The regions whose round trip is at or under `max_rtt_ms`, lowest first, ties by region
+    /// id.
     pub fn under(&self, max_rtt_ms: u64) -> Vec<RegionId> {
+        let cap = max_rtt_ms.saturating_mul(1000);
         let mut list: Vec<(u64, &RegionId)> = self
             .regions
             .iter()
             .filter_map(|p| {
-                p.median_ms
-                    .filter(|ms| *ms <= max_rtt_ms)
-                    .map(|ms| (ms, &p.region))
+                p.median_us
+                    .filter(|us| *us <= cap)
+                    .map(|us| (us, &p.region))
             })
             .collect();
         list.sort();
@@ -207,10 +211,10 @@ impl PingVector {
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     nonce: u64,
-    sent_ms: u64,
+    sent_at: NetInstant,
     /// False when the send failed: lost at once.
     sent: bool,
-    rtt_ms: Option<u64>,
+    rtt_us: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -225,28 +229,33 @@ struct Target {
 /// from the beacon it was sent to, with the nonce of a ping still waiting; late, repeated and
 /// unknown pongs are ignored. Nonces come from the caller's seed, so a seed nobody else knows
 /// keeps others from answering for a beacon.
+///
+/// A pong's round trip is taken when `poll` sees it, so it includes up to one poll period:
+/// poll every few milliseconds from an IO job while a measurement runs (about 1.2 s), not once
+/// a frame. Use a socket of its own, not the game endpoint's, which drops pongs as foreign.
 #[derive(Debug)]
 pub struct RegionPinger {
     targets: Vec<Target>,
-    next_round_ms: Option<u64>,
+    next_round: Option<NetInstant>,
     rounds: usize,
     rng: u64,
     done: bool,
 }
 
 impl RegionPinger {
-    /// `seed` should be random for each pinger.
+    /// `seed` comes from OS entropy, such as the key generator transport uses for connect
+    /// tokens; never a constant, or others can answer for a beacon.
     pub fn new(beacons: impl IntoIterator<Item = (RegionId, SocketAddr)>, seed: u64) -> Self {
         Self {
             targets: beacons
                 .into_iter()
                 .map(|(region, beacon)| Target {
                     region,
-                    beacon,
+                    beacon: canonical(beacon),
                     samples: Vec::with_capacity(BEACON_SAMPLES),
                 })
                 .collect(),
-            next_round_ms: None,
+            next_round: None,
             rounds: 0,
             rng: seed,
             done: false,
@@ -263,54 +272,57 @@ impl RegionPinger {
     }
 
     /// Reads waiting pongs, sends the next round when it is due, and returns the vector once,
-    /// when every ping has come back or timed out. `now_ms` must not go backwards. A failed send
-    /// counts as a lost ping; a receive error other than "nothing waiting" is returned.
+    /// when every ping has come back or timed out. `now` must not go backwards. A failed send
+    /// counts as a lost ping. Receive errors the platform reports as transient are skipped; any
+    /// other is returned, and the pings already sent keep their samples.
     pub fn poll(
         &mut self,
-        socket: &mut impl BeaconSocket,
-        now_ms: u64,
-    ) -> io::Result<Option<PingVector>> {
+        io: &mut impl DatagramIo,
+        now: NetInstant,
+    ) -> Result<Option<PingVector>, TransportError> {
         if self.done {
             return Ok(None);
         }
+        io.pump(now)?;
+        let timeout_us = BEACON_TIMEOUT_MS * 1000;
         let mut buf = [0u8; 64];
-        while let Some((n, from)) = socket.recv_from(&mut buf)? {
+        while let Some((n, from)) = io.recv(now, &mut buf)? {
             let Some((BeaconKind::Pong, nonce)) = decode_beacon(&buf[..n]) else {
                 continue;
             };
+            let from = canonical(from);
             let sample = self
                 .targets
                 .iter_mut()
                 .filter(|t| t.beacon == from)
                 .flat_map(|t| t.samples.iter_mut())
-                .find(|s| s.sent && s.nonce == nonce && s.rtt_ms.is_none());
+                .find(|s| s.sent && s.nonce == nonce && s.rtt_us.is_none());
             if let Some(s) = sample {
-                let rtt = now_ms.saturating_sub(s.sent_ms);
-                if rtt <= BEACON_TIMEOUT_MS {
-                    s.rtt_ms = Some(rtt);
+                let rtt = now.since(s.sent_at);
+                if rtt <= timeout_us {
+                    s.rtt_us = Some(rtt);
                 }
             }
         }
-        if self.rounds < BEACON_SAMPLES && self.next_round_ms.is_none_or(|due| now_ms >= due) {
+        if self.rounds < BEACON_SAMPLES && self.next_round.is_none_or(|due| now >= due) {
             for i in 0..self.targets.len() {
                 let nonce = self.nonce();
                 let target = &mut self.targets[i];
-                let sent = socket
-                    .send_to(&encode_beacon(BeaconKind::Ping, nonce), target.beacon)
+                let sent = io
+                    .send(now, target.beacon, &encode_beacon(BeaconKind::Ping, nonce))
                     .is_ok();
                 target.samples.push(Sample {
                     nonce,
-                    sent_ms: now_ms,
+                    sent_at: now,
                     sent,
-                    rtt_ms: None,
+                    rtt_us: None,
                 });
             }
             self.rounds += 1;
-            self.next_round_ms = Some(now_ms + BEACON_INTERVAL_MS);
+            self.next_round = Some(now.add_millis(BEACON_INTERVAL_MS));
         }
-        let settled = |s: &Sample| {
-            !s.sent || s.rtt_ms.is_some() || now_ms.saturating_sub(s.sent_ms) > BEACON_TIMEOUT_MS
-        };
+        let settled =
+            |s: &Sample| !s.sent || s.rtt_us.is_some() || now.since(s.sent_at) > timeout_us;
         if self.rounds < BEACON_SAMPLES
             || !self.targets.iter().all(|t| t.samples.iter().all(settled))
         {
@@ -331,12 +343,12 @@ impl RegionPinger {
                 .targets
                 .iter()
                 .map(|t| {
-                    let mut rtts: Vec<u64> = t.samples.iter().filter_map(|s| s.rtt_ms).collect();
+                    let mut rtts: Vec<u64> = t.samples.iter().filter_map(|s| s.rtt_us).collect();
                     rtts.sort_unstable();
                     RegionPing {
                         region: t.region.clone(),
                         beacon: t.beacon,
-                        median_ms: (rtts.len() >= BEACON_MIN_SAMPLES)
+                        median_us: (rtts.len() >= BEACON_MIN_SAMPLES)
                             .then(|| rtts[(rtts.len() - 1) / 2]),
                         answered: rtts.len(),
                     }
