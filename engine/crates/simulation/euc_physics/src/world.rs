@@ -587,6 +587,11 @@ struct SubsetScratch {
     reach: Vec<Aabb>,
     /// Unlisted dynamic bodies held as kinematic proxies, sorted, with their states.
     proxies: BodyStates,
+    /// The proxy search: bodies still to visit, and a mark per body index (`epoch` when chosen).
+    queue: Vec<BodyHandle>,
+    chosen: Vec<BodyHandle>,
+    mark: Vec<u32>,
+    epoch: u32,
     /// Each proxy's CCD flag, in proxy order.
     ccd: Vec<bool>,
     /// Each proxy collider's own active collision types.
@@ -1595,29 +1600,32 @@ impl PhysicsWorld {
         self.events.clear();
         self.collect_events(collector, None);
         self.break_joints(dt);
-        self.finish_step();
+        self.finish_step(None);
         self.record_rewind();
     }
 
     /// One tick in which only the listed dynamic `bodies` move, for client prediction to
     /// re-simulate its predicted bodies. Statics stay; kinematic bodies go to their targets as in
-    /// [`PhysicsWorld::step`], with their [`BodyMove`]s; every other dynamic body is held where it
-    /// is as a kinematic proxy for the tick and then put back exactly as it was (pose,
-    /// velocities, sleep state and timer, CCD). A sleeping unlisted body that nothing moving can
-    /// reach this tick is left alone. Drive proxies of remote entities and a kinematic pawn with
+    /// [`PhysicsWorld::step`], with their [`BodyMove`]s. Every unlisted dynamic body that is awake,
+    /// that a listed or moving kinematic body can reach, or that touches or is jointed to one of
+    /// those, is held where it is as a kinematic proxy for the tick, and its pose, velocities,
+    /// sleep state and timer and CCD flag are written back. A sleeping unlisted body that no
+    /// listed or moving kinematic body can reach, and that touches or is jointed to no proxy, is
+    /// left untouched. With rapier, a proxy that was asleep wakes with its island on the next
+    /// `step`. Drive proxies of remote entities and a kinematic pawn with
     /// [`PhysicsWorld::set_kinematic_target`] before each call. The tick advances.
     ///
     /// Events: contacts, triggers and impacts only for pairs with a listed body, and sleep and
-    /// wake only for listed bodies. Joints never break here: breaking is the server's decision,
-    /// made by `step`. No rewind slot is recorded, so the next `step` starts the rewind window
-    /// again.
+    /// wake only for listed bodies. Trigger events of kinematic bodies are not raised, and the
+    /// next `step` does not raise them either. Joints never break here: breaking is the server's
+    /// decision, made by `step`. No rewind slot is recorded, so the next `step` starts the rewind
+    /// window again.
     ///
-    /// Limits: with every dynamic body listed it matches `step` bit for bit, except that joints
-    /// cannot break. Unlisted bodies come back as they were, but awake ones in contact keep the
-    /// contact and joint warm-start impulses of the subset tick, so later `step`s can differ
-    /// from a world that never ran it, as after a body-state restore. A full
-    /// [`PhysicsWorld::snapshot`] restored afterwards stays bit-exact; rollback re-simulates with
-    /// `step` from those.
+    /// Limits: with every dynamic body listed it matches `step` bit for bit, apart from those
+    /// events. Awake proxies in contact, and joints to proxies, keep the subset tick's warm-start
+    /// impulses, so later `step`s can differ from a world that never ran it, as after a
+    /// body-state restore. A full [`PhysicsWorld::snapshot`] restored afterwards stays bit-exact;
+    /// rollback re-simulates with `step` from those.
     ///
     /// An unknown handle is [`PhysicsError::StaleHandle`], a static or kinematic body
     /// [`PhysicsError::InvalidValue`]; a refusal changes nothing. Order and duplicates in the list
@@ -1637,10 +1645,11 @@ impl PhysicsWorld {
             self.swap_in(&mut scratch);
             self.update_swept_ccd(Some(&scratch.listed));
             let collector = self.advance(dt);
+            self.check_left_alone(&scratch);
             self.swap_out(&scratch);
             self.events.clear();
             self.collect_events(collector, Some(&scratch.listed));
-            self.finish_step();
+            self.finish_step(Some(&scratch.listed));
         }
         self.subset = scratch;
         checked
@@ -1710,8 +1719,9 @@ impl PhysicsWorld {
         collector
     }
 
-    fn finish_step(&mut self) {
-        self.update_sleep_events();
+    /// Sleep and wake events (only for `only` bodies when given), then publishing.
+    fn finish_step(&mut self, only: Option<&[BodyHandle]>) {
+        self.update_sleep_events(only);
         self.events.sort_by_key(CollisionEvent::sort_key);
         self.state.removed_colliders.clear();
         self.invalidate(false);
@@ -1744,40 +1754,48 @@ impl PhysicsWorld {
         Ok(())
     }
 
-    /// The unlisted dynamic bodies to hold as proxies: every awake one, and every sleeping one
-    /// a listed or kinematic body can reach this tick. A sleeping body out of reach is one `step`
-    /// would not touch either.
+    /// The unlisted dynamic bodies to hold as proxies. Seeds: every awake one; every sleeping one
+    /// whose bounds meet a box a listed or moving kinematic body can reach this tick; every one
+    /// sharing a contact pair (touching or not) or a joint with a listed or moving kinematic
+    /// body. Then every unlisted dynamic body sharing a contact pair or a joint with a proxy,
+    /// until nothing is added: rapier wakes every contact neighbour of a body whose type
+    /// changes, with its island, so a body left alone must have none. Bounds come from the
+    /// bodies' current poses, never the colliders' cached ones, which are stale after a restore
+    /// or a teleport.
     fn choose_proxies(&self, dt: f32, s: &mut SubsetScratch) {
         let st = &self.state;
         let margin = st.params.prediction_distance();
-        let gravity = self.desc.gravity.length() * dt;
-        s.reach.clear();
-        let mut reach = |rb: &rp::RigidBody, moved: &dyn Fn(&rp::Collider) -> (Vector, f32)| {
-            for c in rb.colliders() {
-                let Some(c) = st.colliders.get(*c) else {
-                    continue;
-                };
-                let now = c.compute_aabb();
-                let (shift, grow) = moved(c);
-                let swept = now.merged(&Aabb::new(now.mins + shift, now.maxs + shift));
-                s.reach
-                    .push(swept.loosened(grow + c.contact_skin() + margin));
-            }
+        let gravity = self.desc.gravity.length();
+        let aabb_at = |c: &rp::Collider, body: &Pose| {
+            let at = match c.position_wrt_parent() {
+                Some(local) => *body * *local,
+                None => *body,
+            };
+            c.shape().compute_aabb(&at)
         };
+        // Reach boxes and the bodies whose neighbours seed the search.
+        s.reach.clear();
+        s.queue.clear();
+        s.chosen.clear();
+        s.epoch = s.epoch.wrapping_add(1);
+        if s.epoch == 0 {
+            s.mark.iter_mut().for_each(|m| *m = 0);
+            s.epoch = 1;
+        }
         for h in &s.listed {
             let Some(rb) = st.bodies.get(raw_body(*h)) else {
                 continue;
             };
-            let (v, w) = (
-                (rb.linvel().length() + gravity) * dt,
-                rb.angvel().length() * dt,
-            );
-            reach(rb, &|c| {
-                (
-                    Vector::ZERO,
-                    v + w * c.compute_aabb().half_extents().length(),
-                )
-            });
+            let pose = *rb.position();
+            let com = rb.center_of_mass();
+            let v = (rb.linvel().length() + gravity * rb.gravity_scale().abs() * dt) * dt;
+            let w = rb.angvel().length() * dt;
+            for c in rb.colliders().iter().filter_map(|c| st.colliders.get(*c)) {
+                let aabb = aabb_at(c, &pose);
+                let far = (aabb.center() - com).abs() + aabb.half_extents();
+                s.reach
+                    .push(aabb.loosened(v + w * far.length() + c.contact_skin() + margin));
+            }
         }
         for (h, meta) in &st.body_meta {
             if meta.kind != BodyKind::Kinematic {
@@ -1786,18 +1804,21 @@ impl PhysicsWorld {
             let Some(rb) = st.bodies.get(raw_body(*h)) else {
                 continue;
             };
-            let (now, next) = (rb.position(), rb.next_position());
-            let shift = next.translation - now.translation;
+            let (now, next) = (*rb.position(), *rb.next_position());
+            if now == next {
+                continue;
+            }
             let dot = now.rotation.dot(next.rotation).abs().min(1.0);
             // A point at radius r turns at most r * pi * sin(half the angle) away.
             let turn = std::f32::consts::PI * (1.0 - dot * dot).max(0.0).sqrt();
-            reach(rb, &|c| {
-                (shift, turn * c.compute_aabb().half_extents().length() * 2.0)
-            });
+            for c in rb.colliders().iter().filter_map(|c| st.colliders.get(*c)) {
+                let swept = aabb_at(c, &now).merged(&aabb_at(c, &next));
+                let r = swept.half_extents().length() * 2.0;
+                s.reach
+                    .push(swept.loosened(turn * r + c.contact_skin() + margin));
+            }
         }
-        let states = &mut s.proxies;
-        states.bodies.clear();
-        states.joints.clear();
+        // Seeds: awake bodies and sleeping bodies in reach.
         for (h, meta) in &st.body_meta {
             if meta.kind != BodyKind::Dynamic || s.listed.binary_search(h).is_ok() {
                 continue;
@@ -1805,17 +1826,46 @@ impl PhysicsWorld {
             let Some(rb) = st.bodies.get(raw_body(*h)) else {
                 continue;
             };
-            if rb.is_sleeping() {
-                let reached = rb.colliders().iter().any(|c| {
-                    st.colliders.get(*c).is_some_and(|c| {
-                        let aabb = c.compute_aabb();
+            let pose = *rb.position();
+            let reached = !rb.is_sleeping()
+                || rb
+                    .colliders()
+                    .iter()
+                    .filter_map(|c| st.colliders.get(*c))
+                    .any(|c| {
+                        let aabb = aabb_at(c, &pose);
                         s.reach.iter().any(|r| r.intersects(&aabb))
-                    })
-                });
-                if !reached {
-                    continue;
-                }
+                    });
+            if reached {
+                Self::choose(s, *h);
             }
+        }
+        // Seeds: neighbours of listed and moving kinematic bodies.
+        for (h, meta) in &st.body_meta {
+            let moving = match meta.kind {
+                BodyKind::Dynamic => s.listed.binary_search(h).is_ok(),
+                BodyKind::Kinematic => st
+                    .bodies
+                    .get(raw_body(*h))
+                    .is_some_and(|rb| rb.position() != rb.next_position()),
+                BodyKind::Static => false,
+            };
+            if moving {
+                self.choose_neighbours(*h, s);
+            }
+        }
+        // Closure over contact pairs and joints.
+        while let Some(h) = s.queue.pop() {
+            self.choose_neighbours(h, s);
+        }
+        s.chosen.sort_unstable();
+        let states = &mut s.proxies;
+        states.bodies.clear();
+        states.joints.clear();
+        for h in &s.chosen {
+            let Some(rb) = st.bodies.get(raw_body(*h)) else {
+                continue;
+            };
             let next = rb.next_position();
             states.bodies.push(BodyState {
                 handle: *h,
@@ -1830,6 +1880,56 @@ impl PhysicsWorld {
                 next_rotation: mquat(next.rotation),
                 moved: None,
             });
+        }
+    }
+
+    /// Marks an unlisted dynamic body a proxy, once, and queues it for the closure.
+    fn choose(s: &mut SubsetScratch, h: BodyHandle) {
+        let i = h.index() as usize;
+        if s.mark.len() <= i {
+            s.mark.resize(i + 1, 0);
+        }
+        if s.mark[i] != s.epoch {
+            s.mark[i] = s.epoch;
+            s.chosen.push(h);
+            s.queue.push(h);
+        }
+    }
+
+    /// Chooses every unlisted dynamic body that shares a contact pair (touching or not) or an
+    /// impulse joint with `body`.
+    fn choose_neighbours(&self, body: BodyHandle, s: &mut SubsetScratch) {
+        let st = &self.state;
+        let raw = raw_body(body);
+        let Some(rb) = st.bodies.get(raw) else {
+            return;
+        };
+        let consider = |other: Option<rp::RigidBodyHandle>, s: &mut SubsetScratch| {
+            let Some(other) = other.filter(|o| *o != raw) else {
+                return;
+            };
+            let h = body_handle(other);
+            if st
+                .body_meta
+                .get(&h)
+                .is_some_and(|m| m.kind == BodyKind::Dynamic)
+                && s.listed.binary_search(&h).is_err()
+            {
+                Self::choose(s, h);
+            }
+        };
+        for c in rb.colliders() {
+            for pair in st.narrow_phase.contact_pairs_with(*c) {
+                let other = if pair.collider1 == *c {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                consider(st.colliders.get(other).and_then(|o| o.parent()), s);
+            }
+        }
+        for (b1, b2, _, _) in st.impulse_joints.attached_joints(raw) {
+            consider(Some(if b1 == raw { b2 } else { b1 }), s);
         }
     }
 
@@ -1877,9 +1977,54 @@ impl PhysicsWorld {
                 collider.set_active_collision_types(*own);
             }
         }
+        // A proxy that was asleep is in rapier's awake island now and wakes on the next step;
+        // its resting contacts are not new impacts.
+        for p in s.proxies.bodies.iter().filter(|p| p.sleeping) {
+            let Some(rb) = st.bodies.get(raw_body(p.handle)) else {
+                continue;
+            };
+            for c in rb.colliders() {
+                for pair in st.narrow_phase.contact_pairs_with(*c) {
+                    if pair.has_any_active_contact() {
+                        let (a, b) = (
+                            collider_handle(pair.collider1),
+                            collider_handle(pair.collider2),
+                        );
+                        st.impact_pairs.insert((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
         // Same bodies, same kinds: this cannot be refused.
         let restored = self.restore_bodies(&s.proxies);
         debug_assert!(restored.is_ok(), "{restored:?}");
+    }
+
+    /// After a subset tick: every unlisted dynamic body that was not a proxy was asleep and must
+    /// still be.
+    fn check_left_alone(&self, s: &SubsetScratch) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        for (h, meta) in &self.state.body_meta {
+            if meta.kind != BodyKind::Dynamic
+                || s.listed.binary_search(h).is_ok()
+                || s.proxies
+                    .bodies
+                    .binary_search_by_key(h, |p| p.handle)
+                    .is_ok()
+            {
+                continue;
+            }
+            debug_assert!(
+                self.state
+                    .bodies
+                    .get(raw_body(*h))
+                    .is_none_or(|rb| rb.is_sleeping()),
+                "step_subset woke body {:#x}, which it left alone",
+                h.to_bits()
+            );
+        }
     }
 
     /// Turns swept CCD on for fast dynamic bodies, or only for the `only` bodies.
@@ -2045,7 +2190,9 @@ impl PhysicsWorld {
         }
     }
 
-    fn update_sleep_events(&mut self) {
+    /// Tracks every dynamic body's sleep flag and raises `Sleep` and `Wake` for changes, only
+    /// for `only` bodies when given.
+    fn update_sleep_events(&mut self, only: Option<&[BodyHandle]>) {
         let st = &mut self.state;
         for meta in st.body_meta.iter_mut() {
             let (h, meta) = meta;
@@ -2060,6 +2207,9 @@ impl PhysicsWorld {
                 continue;
             }
             meta.sleeping = sleeping;
+            if only.is_some_and(|l| l.binary_search(h).is_err()) {
+                continue;
+            }
             if let Some(body) = meta.entity {
                 self.events.push(if sleeping {
                     CollisionEvent::Sleep { body }

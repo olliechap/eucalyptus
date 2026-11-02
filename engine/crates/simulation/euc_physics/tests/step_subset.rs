@@ -25,8 +25,10 @@ struct Scene {
     /// The predicted body: a ball dropping onto the floor away from everything else.
     ball: BodyHandle,
     ball_e: Entity,
-    /// A kinematic pawn.
+    /// A kinematic pawn, and a static sensor in its way along +x.
     pawn: BodyHandle,
+    pawn_e: Entity,
+    gate_e: Entity,
     /// Three boxes stacked on the floor, kept awake.
     pile: Vec<BodyHandle>,
     pile_e: Vec<Entity>,
@@ -102,6 +104,18 @@ fn scene_with(pile_sleeps: bool) -> Scene {
             )
         })
         .collect();
+    let gate_e = ecs.spawn();
+    add(
+        &mut world,
+        BodyDesc {
+            entity: Some(gate_e),
+            ..BodyDesc::fixed(wp(-4.5, 0.5, 0.0))
+        },
+        ColliderDesc {
+            sensor: true,
+            ..ColliderDesc::new(ShapeRef::sphere(0.3))
+        },
+    );
     let pawn_e = ecs.spawn();
     let pawn = add(
         &mut world,
@@ -126,6 +140,8 @@ fn scene_with(pile_sleeps: bool) -> Scene {
         ball,
         ball_e,
         pawn,
+        pawn_e,
+        gate_e,
         pile,
         pile_e,
         sleepers,
@@ -212,6 +228,177 @@ fn subset_raises_no_events_for_a_resting_unlisted_pile() {
     for _ in 0..3 {
         s.world.step(&jobs, DT);
         assert_eq!(quiet(&s.world, &s.pile_e), 0, "{:?}", s.world.events());
+    }
+}
+
+#[test]
+fn a_sleeping_pile_in_reach_raises_only_its_wakes() {
+    // S2, second case: the pile asleep and in reach of the listed ball just above it.
+    let jobs = JobSystem::new(0);
+    let mut s = settled(true);
+    for b in &s.pile {
+        assert!(states(&s.world, &[*b])[0].sleeping);
+    }
+    s.world
+        .teleport_body(s.ball, wp(0.0, 3.302, 0.0), Quat::IDENTITY)
+        .unwrap();
+    s.world
+        .set_velocity(s.ball, Vec3::new(0.0, 2.0, 0.0), Vec3::ZERO)
+        .unwrap();
+    // Pile-only events (not naming the ball); `Wake` and `Sleep` are allowed on later steps.
+    let pile_only = |w: &PhysicsWorld, s: &Scene, wakes: bool| -> Vec<CollisionEvent> {
+        w.events()
+            .iter()
+            .filter(|e| {
+                let names = entities(e);
+                names.iter().any(|x| s.pile_e.contains(x)) && !names.contains(&s.ball_e)
+            })
+            .filter(|e| {
+                !(wakes
+                    && matches!(
+                        e,
+                        CollisionEvent::Wake { .. } | CollisionEvent::Sleep { .. }
+                    ))
+            })
+            .cloned()
+            .collect()
+    };
+    let before = states(&s.world, &s.pile);
+    for _ in 0..3 {
+        s.world.step_subset(&jobs, DT, &[s.ball]).unwrap();
+        assert_eq!(pile_only(&s.world, &s, false), [], "during the run");
+        assert_eq!(states(&s.world, &s.pile), before);
+    }
+    s.world.step(&jobs, DT);
+    assert_eq!(pile_only(&s.world, &s, true), [], "on the next step");
+    // The proxies that were asleep wake with their island: the allowed `Wake`s.
+    assert!(s
+        .world
+        .events()
+        .iter()
+        .any(|e| matches!(e, CollisionEvent::Wake { body } if s.pile_e.contains(body))));
+}
+
+#[test]
+fn a_restore_then_subset_uses_current_poses() {
+    // The NETC-03 flow: restore the predicted body, then re-simulate. The ball's restored state
+    // is just above the sleeping pile, rising; its collider's cached pose is still far away.
+    let jobs = JobSystem::new(0);
+    let mut s = settled(true);
+    let far = s.world.body_pose(s.ball).unwrap();
+    s.world
+        .teleport_body(s.ball, wp(0.0, 3.302, 0.0), Quat::IDENTITY)
+        .unwrap();
+    s.world
+        .set_velocity(s.ball, Vec3::new(0.0, 0.5, 0.0), Vec3::ZERO)
+        .unwrap();
+    let near = s
+        .world
+        .snapshot_filtered(&PhysicsSnapshotFilter::only([s.ball]))
+        .unwrap();
+    s.world.teleport_body(s.ball, far.0, far.1).unwrap();
+    s.world.step(&jobs, DT);
+    let before = states(&s.world, &s.pile);
+    s.world.restore(&near).unwrap();
+    for _ in 0..4 {
+        s.world.step_subset(&jobs, DT, &[s.ball]).unwrap();
+        assert_eq!(states(&s.world, &s.pile), before);
+        for e in s.world.events() {
+            assert!(
+                !entities(e).iter().any(|x| s.pile_e.contains(x)),
+                "{e:?} names the pile"
+            );
+        }
+    }
+}
+
+/// A floor, eight touching boxes in a row asleep, and a listed ball.
+fn row(ball: BodyDesc) -> (PhysicsWorld, Vec<BodyHandle>, BodyHandle) {
+    let jobs = JobSystem::new(0);
+    let mut ecs = World::new(WorldDesc::default());
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    add(
+        &mut world,
+        BodyDesc::fixed(wp(0.0, -0.5, 0.0)),
+        ColliderDesc::new(ShapeRef::cuboid(Vec3::new(60.0, 0.5, 60.0))),
+    );
+    let boxes: Vec<BodyHandle> = (0..8)
+        .map(|i| {
+            add(
+                &mut world,
+                BodyDesc {
+                    entity: Some(ecs.spawn()),
+                    ..BodyDesc::dynamic(wp(f64::from(i), 0.5, 0.0))
+                },
+                cube(0.5),
+            )
+        })
+        .collect();
+    for _ in 0..240 {
+        world.step(&jobs, DT);
+    }
+    for b in &boxes {
+        assert!(states(&world, &[*b])[0].sleeping, "the row sleeps");
+    }
+    let ball = add(
+        &mut world,
+        BodyDesc {
+            entity: Some(ecs.spawn()),
+            ..ball
+        },
+        ColliderDesc::new(ShapeRef::sphere(0.3)),
+    );
+    (world, boxes, ball)
+}
+
+#[test]
+fn bodies_touching_a_proxy_are_proxied_too() {
+    // A spinning ball resting on the floor just left of box 0: only that end is in reach.
+    let jobs = JobSystem::new(0);
+    let (mut world, boxes, ball) = row(BodyDesc {
+        angular_velocity: Vec3::new(0.0, 20.0, 0.0),
+        ..BodyDesc::dynamic(wp(-0.802, 0.3, 0.0))
+    });
+    let before = states(&world, &boxes);
+    for _ in 0..10 {
+        world.step_subset(&jobs, DT, &[ball]).unwrap();
+        assert_eq!(states(&world, &boxes), before);
+        assert!(
+            !world
+                .events()
+                .iter()
+                .any(|e| matches!(e, CollisionEvent::Wake { .. })),
+            "{:?}",
+            world.events()
+        );
+    }
+}
+
+#[test]
+fn a_kinematic_body_reaching_a_sleeper_holds_it() {
+    let jobs = JobSystem::new(0);
+    let (mut world, boxes, _) = row(BodyDesc::dynamic(wp(-20.0, 0.3, -20.0)));
+    let pawn = add(
+        &mut world,
+        BodyDesc::kinematic(wp(9.0, 0.5, 0.0)),
+        cube(0.4),
+    );
+    let before = states(&world, &boxes);
+    for i in 1..=30 {
+        // Driven into box 7 and on through the row.
+        world
+            .set_kinematic_target(
+                pawn,
+                wp(9.0 - 0.05 * f64::from(i), 0.5, 0.0),
+                Quat::IDENTITY,
+            )
+            .unwrap();
+        world.step_subset(&jobs, DT, &[]).unwrap();
+        assert_eq!(states(&world, &boxes), before, "call {i}");
     }
 }
 
@@ -358,19 +545,64 @@ fn an_awake_unlisted_pile_drifts_within_a_bound() {
 }
 
 #[test]
+fn a_listed_body_jointed_to_a_proxy_drifts_within_a_bound() {
+    // C3: the joint solves against the proxy as an anchor and keeps those warm-start impulses.
+    // The listed hanger stands on the weight it is welded to.
+    let jobs = JobSystem::new(0);
+    let build = || {
+        let mut s = settled(false);
+        let weight = add(
+            &mut s.world,
+            BodyDesc::dynamic(wp(-20.0, 0.3, 0.0)),
+            cube(0.3),
+        );
+        let hanger = add(
+            &mut s.world,
+            BodyDesc::dynamic(wp(-20.0, 0.9, 0.0)),
+            cube(0.3),
+        );
+        s.world
+            .create_joint(&JointDesc {
+                frame_a: Transform {
+                    translation: Vec3::new(0.0, 0.6, 0.0),
+                    ..Transform::IDENTITY
+                },
+                ..JointDesc::new(weight, Some(hanger), JointKind::Fixed)
+            })
+            .unwrap();
+        for _ in 0..30 {
+            s.world.step(&jobs, DT);
+        }
+        (s, hanger)
+    };
+    let ((mut a, hanger), (mut b, _)) = (build(), build());
+    a.world.step_subset(&jobs, DT, &[a.ball, hanger]).unwrap();
+    b.world.step(&jobs, DT);
+    for _ in 0..16 {
+        a.world.step(&jobs, DT);
+        b.world.step(&jobs, DT);
+    }
+    let drift = dist(
+        a.world.body_pose(hanger).unwrap().0,
+        b.world.body_pose(hanger).unwrap().0,
+    );
+    assert!(drift < 0.005, "{drift} m");
+}
+
+#[test]
 fn full_snapshot_rollback_after_a_subset_run_stays_bit_exact() {
     // S6
     let jobs = JobSystem::new(0);
     let (mut a, mut b) = (settled(false), settled(false));
-    let (snap_a, snap_b) = (a.world.snapshot(), b.world.snapshot());
+    let snap = a.world.snapshot();
     for _ in 0..8 {
-        a.world.step_subset(&jobs, DT, &[a.ball]).unwrap();
+        a.world
+            .step_subset(&jobs, DT, &[a.ball, a.pile[2]])
+            .unwrap();
     }
-    a.world.restore(&snap_a).unwrap();
-    // The other world rolls back too, but never ran a subset step.
-    b.world.step(&jobs, DT);
-    b.world.restore(&snap_b).unwrap();
-    for _ in 0..30 {
+    a.world.restore(&snap).unwrap();
+    // The other world never ran or restored anything.
+    for _ in 0..60 {
         a.world.step(&jobs, DT);
         b.world.step(&jobs, DT);
         assert_eq!(a.world.state_hash(), b.world.state_hash());
@@ -442,10 +674,43 @@ fn an_empty_subset_moves_kinematics_and_the_tick() {
 
 #[test]
 fn subset_of_every_dynamic_body_matches_step() {
-    // S8: no proxies, so the same tick as `step`, events included (no breakable joints).
+    // S8 and C1: no proxies, so the same tick as `step`. Events match except trigger events of
+    // the kinematic pawn crossing the static gate, and broken joints.
     let jobs = JobSystem::new(0);
-    let (mut a, mut b) = (settled(false), settled(false));
-    let all: Vec<BodyHandle> = std::iter::once(a.ball).chain(unlisted(&a)).collect();
+    let with_joint = |mut s: Scene| {
+        // A joint well below its limit.
+        let a = add(
+            &mut s.world,
+            BodyDesc::dynamic(wp(-20.0, 0.3, 5.0)),
+            cube(0.3),
+        );
+        let b = add(
+            &mut s.world,
+            BodyDesc::dynamic(wp(-19.0, 1.3, 5.0)),
+            cube(0.3),
+        );
+        s.world
+            .create_joint(&JointDesc {
+                frame_a: Transform {
+                    translation: Vec3::new(1.0, 1.0, 0.0),
+                    ..Transform::IDENTITY
+                },
+                break_force: Some(1e6),
+                ..JointDesc::new(a, Some(b), JointKind::Fixed)
+            })
+            .unwrap();
+        (s, [a, b])
+    };
+    let ((mut a, extra), (mut b, _)) = (with_joint(settled(false)), with_joint(settled(false)));
+    let all: Vec<BodyHandle> = std::iter::once(a.ball)
+        .chain(unlisted(&a))
+        .chain(extra)
+        .collect();
+    let gate = |e: &CollisionEvent| {
+        matches!(e, CollisionEvent::TriggerEnter { sensor, other } | CollisionEvent::TriggerExit { sensor, other }
+            if *sensor == a.gate_e && *other == a.pawn_e)
+    };
+    let mut crossed = 0;
     for i in 0..60 {
         a.world
             .set_kinematic_target(
@@ -464,8 +729,61 @@ fn subset_of_every_dynamic_body_matches_step() {
         a.world.step_subset(&jobs, DT, &all).unwrap();
         b.world.step(&jobs, DT);
         assert_eq!(a.world.state_hash(), b.world.state_hash(), "tick {i}");
-        assert_eq!(a.world.events(), b.world.events(), "tick {i}");
+        let expected: Vec<CollisionEvent> = b
+            .world
+            .events()
+            .iter()
+            .filter(|e| !gate(e))
+            .cloned()
+            .collect();
+        crossed += b.world.events().len() - expected.len();
+        assert_eq!(a.world.events(), expected, "tick {i}");
     }
+    assert_eq!(crossed, 2, "the pawn entered and left the gate");
+}
+
+#[test]
+fn a_joint_over_its_limit_survives_a_subset_step_and_breaks_on_the_next_step() {
+    let jobs = JobSystem::new(0);
+    let mut s = settled(false);
+    let mut ecs = World::new(WorldDesc::default());
+    let joint_e = ecs.spawn();
+    let weight = add(
+        &mut s.world,
+        BodyDesc::dynamic(wp(-20.0, 0.3, 0.0)),
+        cube(0.3),
+    );
+    let hanger = add(
+        &mut s.world,
+        BodyDesc::dynamic(wp(-19.0, 1.3, 0.0)),
+        cube(0.3),
+    );
+    let joint = s
+        .world
+        .create_joint(&JointDesc {
+            frame_a: Transform {
+                translation: Vec3::new(1.0, 1.0, 0.0),
+                ..Transform::IDENTITY
+            },
+            break_force: Some(1e-3),
+            entity: Some(joint_e),
+            ..JointDesc::new(weight, Some(hanger), JointKind::Fixed)
+        })
+        .unwrap();
+    let all: Vec<BodyHandle> = std::iter::once(s.ball)
+        .chain(unlisted(&s))
+        .chain([weight, hanger])
+        .collect();
+    for _ in 0..5 {
+        s.world.step_subset(&jobs, DT, &all).unwrap();
+        assert!(s.world.contains_joint(joint));
+    }
+    s.world.step(&jobs, DT);
+    assert!(!s.world.contains_joint(joint));
+    assert!(s
+        .world
+        .events()
+        .contains(&CollisionEvent::JointBroken { joint: joint_e }));
 }
 
 #[test]
@@ -545,6 +863,54 @@ fn bench_step_subset() {
         world.step(&jobs, DT);
     }
     measure("euc_physics::bench_step_subset", || {
+        for _ in 0..32 {
+            let x = 0.002 * (world.tick() % 1000) as f64;
+            world
+                .set_kinematic_target(pawn, wp(x, 0.5, -40.0), Quat::IDENTITY)
+                .unwrap();
+            world.step_subset(&jobs, DT, &[ball]).unwrap();
+        }
+        world.tick()
+    });
+}
+
+/// The physics share of a client re-simulation: one listed body and one kinematic pawn among
+/// 300 unlisted bodies all asleep and out of reach; one sample is 32 subset steps.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_step_subset_quiet() {
+    let jobs = JobSystem::new(0);
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    add(
+        &mut world,
+        BodyDesc::fixed(wp(0.0, -0.5, 0.0)),
+        ColliderDesc::new(ShapeRef::cuboid(Vec3::new(200.0, 0.5, 200.0))),
+    );
+    for i in 0..300 {
+        let (x, z) = (
+            f64::from(i % 20) * 3.0 - 30.0,
+            f64::from(i / 20) * 3.0 - 20.0,
+        );
+        add(&mut world, BodyDesc::dynamic(wp(x, 0.5, z)), cube(0.5));
+    }
+    let pawn = add(
+        &mut world,
+        BodyDesc::kinematic(wp(0.0, 0.5, -40.0)),
+        cube(0.4),
+    );
+    let ball = add(
+        &mut world,
+        BodyDesc::dynamic(wp(1.5, 2.0, -40.0)),
+        ColliderDesc::new(ShapeRef::sphere(0.3)),
+    );
+    for _ in 0..240 {
+        world.step(&jobs, DT);
+    }
+    measure("euc_physics::bench_step_subset_quiet", || {
         for _ in 0..32 {
             let x = 0.002 * (world.tick() % 1000) as f64;
             world
