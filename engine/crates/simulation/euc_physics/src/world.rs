@@ -472,6 +472,15 @@ fn fill_body_states(
                 }
                 push(&mut out.bodies, handle, meta.kind, rb);
             }
+            debug_assert_eq!(
+                out.bodies.len(),
+                state
+                    .body_meta
+                    .values()
+                    .filter(|m| !moving || m.kind != BodyKind::Static)
+                    .count(),
+                "rapier's body arena no longer iterates in handle order"
+            );
         }
         BodySelection::Only(list) => {
             let sorted;

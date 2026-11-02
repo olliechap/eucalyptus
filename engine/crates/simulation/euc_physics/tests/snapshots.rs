@@ -333,7 +333,6 @@ fn hostile_bytes_never_panic() {
     }
 }
 
-/// 2,000 resting spheres, apart.
 /// `MPSN` written out by hand, field by field, for two bodies (a dynamic one and a kinematic one
 /// with a move) and one joint. PHYS-17 changed how it is read and written, not a byte of it.
 #[test]
@@ -448,6 +447,7 @@ fn into_variants_match_and_refuse_cleanly() {
     ));
 }
 
+/// 2,000 resting spheres, apart.
 fn bench_world() -> PhysicsWorld {
     let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
     for i in 0..2_000u32 {
@@ -466,37 +466,56 @@ fn bench_world() -> PhysicsWorld {
     world
 }
 
-/// The spec's rollback row: take and restore 2,000 bodies' states in memory, as a rollback does.
+/// The spec's rollback row: take this tick's states of 2,000 bodies in memory and restore another
+/// tick's, as a rollback does, so every backend setter writes.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot_restore() {
     let mut world = bench_world();
+    let jobs = JobSystem::new(0);
     let filter = PhysicsSnapshotFilter::moving();
+    let earlier = world.snapshot_filtered(&filter).unwrap();
+    for _ in 0..10 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let later = world.snapshot_filtered(&filter).unwrap();
     let mut snapshot = PhysicsSnapshot::default();
+    let mut flip = false;
     measure("euc_physics::bench_snapshot_restore", || {
         world
             .snapshot_filtered_into(&filter, &mut snapshot)
             .unwrap();
-        world.restore(&snapshot).unwrap();
+        flip = !flip;
+        world.restore(if flip { &earlier } else { &later }).unwrap();
         snapshot.tick()
     });
 }
 
-/// The same through the binary format, as a replay or repro bundle would.
+/// The same through the binary format, as a replay or repro bundle would: this tick's states
+/// written, and another tick's read back and restored.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot_restore_bytes() {
     let mut world = bench_world();
+    let jobs = JobSystem::new(0);
     let filter = PhysicsSnapshotFilter::moving();
+    let earlier = world.snapshot_filtered(&filter).unwrap().to_bytes();
+    for _ in 0..10 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let later = world.snapshot_filtered(&filter).unwrap().to_bytes();
     let (mut taken, mut bytes, mut read) = (
         PhysicsSnapshot::default(),
         Vec::new(),
         PhysicsSnapshot::default(),
     );
+    let mut flip = false;
     measure("euc_physics::bench_snapshot_restore_bytes", || {
         world.snapshot_filtered_into(&filter, &mut taken).unwrap();
         taken.to_bytes_into(&mut bytes);
-        read.read_bytes(&bytes).unwrap();
+        flip = !flip;
+        read.read_bytes(if flip { &earlier } else { &later })
+            .unwrap();
         world.restore(&read).unwrap();
         bytes.len()
     });

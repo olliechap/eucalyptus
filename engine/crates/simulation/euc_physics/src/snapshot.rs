@@ -22,6 +22,8 @@ use crate::types::{BodyHandle, BodyKind, JointHandle, PhysicsError};
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"MPSN";
 /// The binary format version this build writes and reads.
 pub const SNAPSHOT_VERSION: u16 = 1;
+/// The header's length: magic, version, layout, tick and the two counts.
+const HEADER_LEN: usize = 30;
 /// The most bodies one binary snapshot may hold.
 pub const MAX_SNAPSHOT_BODIES: usize = 1 << 20;
 
@@ -104,7 +106,7 @@ fn corrupt(what: impl Into<String>) -> PhysicsError {
 pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut Vec<u8>) {
     let n = states.bodies.len();
     let moves = states.bodies.iter().filter(|s| s.moved.is_some()).count();
-    out.reserve(34 + n * 95 + moves * 64 + states.joints.len() * 8);
+    out.reserve(HEADER_LEN + n * 95 + moves * 64 + states.joints.len() * 8);
     out.extend_from_slice(&SNAPSHOT_MAGIC);
     out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
     out.extend_from_slice(&layout.to_le_bytes());

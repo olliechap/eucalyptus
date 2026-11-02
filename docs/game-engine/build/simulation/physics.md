@@ -238,10 +238,14 @@ so no body costs a map lookup; `Only` still looks its handles up. The reader fil
 pass over the bytes, with no array per field, and the writer reserves the exact size and writes a
 body-state snapshot without cloning it. A restore checks, then sets, by walking the metadata over
 the snapshot's handle span; the move map is touched only for kinematic bodies, and the backend's
-setters already skip unchanged values. On a 4-vCPU cloud VM in release, with
-`EUC_VERIFY_PERF_SAMPLES=301`: `bench_snapshot_restore` 0.083 ms (was 0.32 to 0.43 ms),
-`bench_snapshot_restore_bytes` 0.44 ms (was 0.70 ms), `bench_full_snapshot_restore` 1.03 ms (was
-1.06 to 1.10 ms; it clones the whole backend state, which this WP leaves alone). Tests:
+setters already skip unchanged values. `bench_snapshot_restore` measures a rollback: it takes this
+tick's states and restores another tick's, so every setter writes. On a 4-vCPU cloud VM in release,
+with `EUC_VERIFY_PERF_SAMPLES=301` over three runs: `bench_snapshot_restore` 0.136 to 0.143 ms (about
+0.35 ms on main), over the 0.1 ms row and under the 0.2 ms hard limit on that VM;
+`bench_snapshot_restore_bytes`, the same two states through reused byte buffers, 0.50 to 0.74 ms
+(about 0.7 ms before); `bench_full_snapshot_restore` 1.05 to 1.15 ms (it clones the whole backend
+state, which this WP leaves alone). The rest of the changed-state cost is mostly `set_position`'s
+world mass-property update, which is backend work for PHYS-09. Tests:
 `the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
 writes back unchanged), `into_variants_match_and_refuse_cleanly` and
 `snapshot_filtered_into_reuses_its_buffers`. Still open: the person check on the reference machine
