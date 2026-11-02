@@ -1,0 +1,764 @@
+//! The replication registry: which components and entity classes replicate, their ids on the
+//! wire, and the hashes both ends compare at connect (REPL-02).
+//!
+//! See [`ReplicationRegistry`].
+
+use std::any::TypeId;
+use std::collections::BTreeMap;
+
+use euc_asset_db::{ContentHash, ContentHasher};
+use euc_ecs::{ComponentId, Entity, World};
+use euc_reflect::{FieldInfo, TypeInfo, TypeKind};
+use euc_replication_attrs::{parse_replicated, AttrError};
+use euc_transport::{
+    check_net_plan, net_plan, BitReader, BitWriter, CodecError, FieldCodec, OwnedNetPlan,
+};
+use serde_json::{json, Value};
+
+use crate::{
+    ComponentNetId, NetClass, NetClassDesc, Replicated, ReplicatedDesc, ReplicationCondition,
+    ReplicationError, StreamKind,
+};
+
+/// The version of the hash encoding and of [`ReplicationRegistry::export_schema`]'s shape.
+pub const SCHEMA_ENCODING: u16 = 1;
+
+const SCHEMA_DOMAIN: &[u8] = b"euc.replication.schema";
+const CLASSES_DOMAIN: &[u8] = b"euc.replication.classes";
+/// Ids are `u16`.
+const MAX_ENTRIES: usize = 1 << 16;
+/// The profile grammar's limit, which class names share.
+const MAX_CLASS_NAME: usize = 32;
+const MAX_CLASS_HZ: f32 = 128.0;
+
+type EncodeFn = fn(&World, Entity, &mut BitWriter<'_>) -> Result<bool, ReplicationError>;
+type DecodeInsertFn = fn(&mut World, Entity, &mut BitReader<'_>) -> Result<(), ReplicationError>;
+type BindFn = fn(&mut World) -> ComponentId;
+
+/// What [`ReplicationRegistryBuilder`] refuses.
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum RegistryError {
+    /// `TypeInfo::attrs` does not start with the `replicated` marker: `Replicated` was written by
+    /// hand without `#[replicated]`.
+    #[error(
+        "`{name}` implements `Replicated` but its reflected attributes have no `replicated` \
+         marker; derive it with `#[derive(Replicated)]` and `#[replicated(..)]`"
+    )]
+    NotReplicated { name: &'static str },
+    /// `NAME` is not `::`-separated segments ending in the type's reflected name.
+    #[error(
+        "`{name}` is not a replicated component name: write `::`-separated module path \
+         segments ending in the type's own name, as `derive(Replicated)` does"
+    )]
+    BadName { name: &'static str },
+    #[error("`{name}` uses a custom condition; custom conditions arrive with REPL-17")]
+    CustomCondition { name: &'static str },
+    /// The runtime parse of the stored `replicated` keys refused them.
+    #[error("`{name}`: {error}")]
+    Attr {
+        name: &'static str,
+        error: AttrError,
+    },
+    /// `Replicated::DESC` differs from the parse of the stored keys in `field`.
+    #[error("`{name}`: `Replicated::DESC.{field}` disagrees with the type's `#[replicated]` keys")]
+    DescMismatch {
+        name: &'static str,
+        field: &'static str,
+    },
+    /// `euc_transport::check_net_plan` refused the type's `NetCodec`, a hand-written one
+    /// included.
+    #[error("`{name}`: {error}")]
+    Codec {
+        name: &'static str,
+        error: CodecError,
+    },
+    /// Two different types with one `NAME`.
+    #[error("two replicated types are named `{name}`")]
+    Duplicate { name: &'static str },
+    #[error("net class `{name}` is registered twice")]
+    DuplicateClass { name: String },
+    #[error("net class `{name}`: {reason}")]
+    BadClass { name: String, reason: &'static str },
+    #[error("more than 65,536 replicated components or net classes")]
+    TooMany,
+}
+
+/// A registered component, in [`ReplicationRegistry`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct RegisteredComponent {
+    pub net_id: ComponentNetId,
+    /// The id in the world this registry was finished in.
+    pub component: ComponentId,
+    /// [`Replicated::NAME`].
+    pub name: &'static str,
+    pub type_info: &'static TypeInfo,
+    pub desc: ReplicatedDesc,
+    pub max_bits: u32,
+    pub max_delta_bits: u32,
+    /// The plan read from reflection, which `register` checked against the derived one.
+    pub(crate) plan: OwnedNetPlan,
+    /// Writes the entity's value; `Ok(false)` when the entity has none. REPL-03 sends with it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) encode: EncodeFn,
+    /// Decodes a value and inserts it. Untrusted input: errors, never panics.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) decode_insert: DecodeInsertFn,
+}
+
+#[derive(Clone, Debug)]
+struct Pending {
+    type_id: TypeId,
+    bind: BindFn,
+    entry: RegisteredComponent,
+}
+
+/// Registers replicated components and classes, then [`finish`](Self::finish)es into a
+/// [`ReplicationRegistry`].
+#[derive(Clone, Debug, Default)]
+pub struct ReplicationRegistryBuilder {
+    components: Vec<Pending>,
+    classes: Vec<NetClassDesc>,
+}
+
+impl ReplicationRegistryBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Checks `T` and records it. Registering the same type again does nothing.
+    ///
+    /// The checks, in order: the `replicated` marker comes first in `TypeInfo::attrs`
+    /// ([`RegistryError::NotReplicated`]); `NAME` ends in `TypeInfo::name`
+    /// ([`RegistryError::BadName`]); the condition is built in
+    /// ([`RegistryError::CustomCondition`]); the stored keys parse ([`RegistryError::Attr`]);
+    /// `DESC` equals the parse ([`RegistryError::DescMismatch`]); the derived codec matches
+    /// reflection ([`RegistryError::Codec`]); and no other type has `NAME`
+    /// ([`RegistryError::Duplicate`]).
+    pub fn register<T: Replicated>(&mut self) -> Result<(), RegistryError> {
+        let type_id = TypeId::of::<T>();
+        if self.components.iter().any(|p| p.type_id == type_id) {
+            return Ok(());
+        }
+        let name = T::NAME;
+        let info = T::type_info();
+        if !matches!(info.attrs.first(), Some(a) if a.key == "replicated" && a.value.is_none()) {
+            return Err(RegistryError::NotReplicated { name });
+        }
+        let bare = info.name.strip_prefix("r#").unwrap_or(info.name);
+        let segments_ok = name.split("::").all(|s| !s.is_empty());
+        if !segments_ok || name.rsplit("::").next() != Some(bare) {
+            return Err(RegistryError::BadName { name });
+        }
+        if T::DESC.condition.builtin().is_none() {
+            return Err(RegistryError::CustomCondition { name });
+        }
+        let keys = info
+            .attrs
+            .iter()
+            .filter_map(|a| a.key.strip_prefix("replicated.").map(|k| (k, a.value)));
+        let parsed = ReplicatedDesc::from(
+            parse_replicated(keys).map_err(|error| RegistryError::Attr { name, error })?,
+        );
+        if let Some(field) = desc_mismatch(T::DESC, parsed) {
+            return Err(RegistryError::DescMismatch { name, field });
+        }
+        check_net_plan::<T>().map_err(|error| RegistryError::Codec { name, error })?;
+        let plan = net_plan(info).map_err(|error| RegistryError::Codec { name, error })?;
+        if self.components.iter().any(|p| p.entry.name == name) {
+            return Err(RegistryError::Duplicate { name });
+        }
+        if self.components.len() >= MAX_ENTRIES {
+            return Err(RegistryError::TooMany);
+        }
+        self.components.push(Pending {
+            type_id,
+            bind: bind::<T>,
+            entry: RegisteredComponent {
+                net_id: ComponentNetId::new(0),
+                component: ComponentId(0),
+                name,
+                type_info: info,
+                desc: T::DESC,
+                max_bits: T::MAX_BITS,
+                max_delta_bits: T::MAX_DELTA_BITS,
+                plan,
+                encode: encode::<T>,
+                decode_insert: decode_insert::<T>,
+            },
+        });
+        Ok(())
+    }
+
+    /// Checks a class and records it. Refuses a name that is not `[a-z][a-z0-9_]*` of at most
+    /// 32 bytes or is taken; a radius, base priority or rate that is not finite and above 0;
+    /// `max_hz` above 128; `min_hz` above `max_hz`; and a dormancy that is not finite or has its
+    /// sign bit set.
+    pub fn register_class(&mut self, class: NetClassDesc) -> Result<(), RegistryError> {
+        if !is_class_name(&class.name) {
+            return Err(bad_class(
+                class,
+                "a class name is `[a-z][a-z0-9_]*`, at most 32 bytes",
+            ));
+        }
+        if self.classes.iter().any(|c| c.name == class.name) {
+            return Err(RegistryError::DuplicateClass { name: class.name });
+        }
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        let reason = if !positive(class.relevancy_radius_m) {
+            Some("`relevancy_radius_m` must be finite and above 0")
+        } else if !positive(class.base_priority) {
+            Some("`base_priority` must be finite and above 0")
+        } else if !positive(class.min_hz) {
+            Some("`min_hz` must be finite and above 0")
+        } else if !positive(class.max_hz) {
+            Some("`max_hz` must be finite and above 0")
+        } else if class.max_hz > MAX_CLASS_HZ {
+            Some("`max_hz` is at most 128")
+        } else if class.min_hz > class.max_hz {
+            Some("`min_hz` is above `max_hz`")
+        } else if !class.dormancy_after_s.is_finite() || class.dormancy_after_s.is_sign_negative() {
+            Some("`dormancy_after_s` must be finite and not negative, `-0.0` included")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(bad_class(class, reason));
+        }
+        if self.classes.len() >= MAX_ENTRIES {
+            return Err(RegistryError::TooMany);
+        }
+        self.classes.push(class);
+        Ok(())
+    }
+
+    /// Sorts components by [`Replicated::NAME`] and classes by name (byte order), assigns ids,
+    /// registers each component in `world` and computes both hashes.
+    ///
+    /// Each component is registered with `world.register_component::<T>(TypeInfo::name,
+    /// false)`, in net id order. A component its owner already registered keeps its id and
+    /// storage, so run `finish` after every plugin that owns a replicated component has
+    /// registered it.
+    pub fn finish(self, world: &mut World) -> Result<ReplicationRegistry, RegistryError> {
+        let Self {
+            mut components,
+            mut classes,
+        } = self;
+        components.sort_by(|a, b| a.entry.name.cmp(b.entry.name));
+        classes.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut by_type = BTreeMap::new();
+        let mut by_component: Vec<Option<ComponentNetId>> = Vec::new();
+        let mut entries = Vec::with_capacity(components.len());
+        for (index, pending) in components.into_iter().enumerate() {
+            let net_id =
+                ComponentNetId::new(u16::try_from(index).map_err(|_| RegistryError::TooMany)?);
+            let component = (pending.bind)(world);
+            let slot = usize::from(component.0);
+            if by_component.len() <= slot {
+                by_component.resize(slot + 1, None);
+            }
+            by_component[slot] = Some(net_id);
+            by_type.insert(pending.type_id, net_id);
+            entries.push(RegisteredComponent {
+                net_id,
+                component,
+                ..pending.entry
+            });
+        }
+        if classes.len() > MAX_ENTRIES {
+            return Err(RegistryError::TooMany);
+        }
+        let schema_hash = schema_hash(&entries);
+        let class_table_hash = class_table_hash(&classes);
+        Ok(ReplicationRegistry {
+            components: entries,
+            by_type,
+            by_component,
+            classes,
+            schema_hash,
+            class_table_hash,
+        })
+    }
+}
+
+/// Which replicated components and classes a world has, their ids, and the hashes both ends
+/// compare. Immutable. One per world; the same registrations give the same ids and hashes in
+/// every world and on every peer, while `ComponentId`s may differ.
+///
+/// Build it in two steps. [`ReplicationRegistryBuilder::register`] and
+/// [`ReplicationRegistryBuilder::register_class`] check and record;
+/// [`ReplicationRegistryBuilder::finish`] sorts, assigns ids, binds each component to the world's
+/// `ComponentId` and returns the immutable [`ReplicationRegistry`]. Nothing registers after
+/// `finish`: a new plugin, mod or hot-reloaded replicated type needs a new registry and a new
+/// session. Each world has its own registry, built from the same registrations, so ids and
+/// hashes match on every peer while `ComponentId`s may differ.
+///
+/// **Order.** Components sort by [`Replicated::NAME`] and classes by [`NetClassDesc::name`], in
+/// byte order. `std::any::type_name` is never used, and `TypeId` only for lookups.
+///
+/// **Codecs.** A replicated component's own `NetCodec` must be derived: `register` compares the
+/// derived plan with reflection (`euc_transport::check_net_plan`) and refuses a hand-written
+/// codec, which has no plan. Hand-written codecs go on field types.
+///
+/// **The hashes** are the first 8 bytes, little-endian, of blake3 (`euc_asset_db::ContentHash`)
+/// over a versioned encoding ([`SCHEMA_ENCODING`]), each with its own domain string. All integers
+/// are little-endian at a fixed width, floats are hashed by their bits, and `field(x)` is a `u64`
+/// length then the bytes:
+///
+/// ```text
+/// schema_hash = ContentHash prefix_u64 of:
+///   field(b"euc.replication.schema")   u16 version = 1   u32 component count
+///   per component, in ComponentNetId order:
+///     field(NAME)
+///     u8  stream       Snapshot 0, Event 1
+///     u8  condition    All 0, OwnerOnly 1, SkipOwner 2, TeamOnly 3
+///     u32 priority.to_bits()
+///     u16 max_hz       0 for none
+///     field(profile)   empty for none
+///     u32 MAX_BITS     u32 MAX_DELTA_BITS
+///     u8  is_enum      u32 shape count (1 for a struct; enum variants in declaration order)
+///     per shape: u32 field count, then per field:
+///       u8 codec       Inner 0, IntRange 1, UintBits 2, FloatRange 3
+///       Inner:         field(FieldInfo::type_name)
+///       IntRange:      i128 min, i128 max, u32 bits
+///       UintBits:      u32 bits
+///       FloatRange:    u32 min.to_bits(), u32 max.to_bits(), u32 bits
+///
+/// class_table_hash = ContentHash prefix_u64 of:
+///   field(b"euc.replication.classes")  u16 version = 1   u32 class count
+///   per class, in NetClass order:
+///     field(name)
+///     u32 relevancy_radius_m, base_priority, min_hz, max_hz, dormancy_after_s (each to_bits)
+///     u8  always_relevant_to_owner
+/// ```
+///
+/// Field and variant names are not hashed: renaming one does not change the wire.
+/// **Nested codecs are a gap:** `TypeInfo` does not link a field to its type's `TypeInfo`, so a
+/// nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's
+/// spelled type name. A nested type's range change of the same width is not detected until the
+/// encoding recurses under version 2. Any encoding change bumps [`SCHEMA_ENCODING`].
+#[derive(Clone, Debug)]
+pub struct ReplicationRegistry {
+    /// In net id order.
+    components: Vec<RegisteredComponent>,
+    /// Lookup only; never iterated for order.
+    by_type: BTreeMap<TypeId, ComponentNetId>,
+    /// Indexed by `ComponentId`.
+    by_component: Vec<Option<ComponentNetId>>,
+    /// In `NetClass` order, which is name order.
+    classes: Vec<NetClassDesc>,
+    schema_hash: u64,
+    class_table_hash: u64,
+}
+
+impl ReplicationRegistry {
+    pub fn builder() -> ReplicationRegistryBuilder {
+        ReplicationRegistryBuilder::new()
+    }
+
+    pub fn net_id<T: Replicated>(&self) -> Option<ComponentNetId> {
+        self.by_type.get(&TypeId::of::<T>()).copied()
+    }
+
+    /// The net id of a component in the world this registry was finished in.
+    pub fn net_id_of(&self, id: ComponentId) -> Option<ComponentNetId> {
+        self.by_component.get(usize::from(id.0)).copied().flatten()
+    }
+
+    pub fn component(&self, id: ComponentNetId) -> Option<&RegisteredComponent> {
+        self.components.get(usize::from(id.index()))
+    }
+
+    /// In net id order.
+    pub fn components(&self) -> impl ExactSizeIterator<Item = &RegisteredComponent> + '_ {
+        self.components.iter()
+    }
+
+    pub fn class(&self, name: &str) -> Option<NetClass> {
+        let index = self
+            .classes
+            .binary_search_by(|c| c.name.as_str().cmp(name))
+            .ok()?;
+        Some(NetClass::new(u16::try_from(index).ok()?))
+    }
+
+    pub fn class_desc(&self, class: NetClass) -> Option<&NetClassDesc> {
+        self.classes.get(usize::from(class.index()))
+    }
+
+    /// In `NetClass` order.
+    pub fn classes(&self) -> impl ExactSizeIterator<Item = (NetClass, &NetClassDesc)> + '_ {
+        // `finish` refuses more than `u16` can count, so the index always fits.
+        self.classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (NetClass::new(i as u16), c))
+    }
+
+    pub fn schema_hash(&self) -> u64 {
+        self.schema_hash
+    }
+
+    pub fn class_table_hash(&self) -> u64 {
+        self.class_table_hash
+    }
+
+    /// Compares a peer's hashes with ours: [`ReplicationError::SchemaMismatch`] or
+    /// [`ReplicationError::ClassTableMismatch`], each with both values.
+    pub fn check_remote(
+        &self,
+        schema_hash: u64,
+        class_table_hash: u64,
+    ) -> Result<(), ReplicationError> {
+        if schema_hash != self.schema_hash {
+            return Err(ReplicationError::SchemaMismatch {
+                local: self.schema_hash,
+                remote: schema_hash,
+            });
+        }
+        if class_table_hash != self.class_table_hash {
+            return Err(ReplicationError::ClassTableMismatch {
+                local: self.class_table_hash,
+                remote: class_table_hash,
+            });
+        }
+        Ok(())
+    }
+
+    /// The registry as JSON, which `net.repl.registry` returns (REPL-11): the encoding version,
+    /// both hashes as `0x`-prefixed 16-digit hex strings, components in net id order and classes
+    /// in `NetClass` order.
+    pub fn export_schema(&self) -> Value {
+        let components: Vec<Value> = self.components.iter().map(component_json).collect();
+        let classes: Vec<Value> = self
+            .classes()
+            .map(|(id, c)| {
+                json!({
+                    "net_class": id.index(),
+                    "name": c.name,
+                    "relevancy_radius_m": f64::from(c.relevancy_radius_m),
+                    "base_priority": f64::from(c.base_priority),
+                    "min_hz": f64::from(c.min_hz),
+                    "max_hz": f64::from(c.max_hz),
+                    "dormancy_after_s": f64::from(c.dormancy_after_s),
+                    "always_relevant_to_owner": c.always_relevant_to_owner,
+                })
+            })
+            .collect();
+        json!({
+            "encoding": SCHEMA_ENCODING,
+            "schema_hash": format!("{:#018x}", self.schema_hash),
+            "class_table_hash": format!("{:#018x}", self.class_table_hash),
+            "components": components,
+            "classes": classes,
+        })
+    }
+}
+
+fn bind<T: Replicated>(world: &mut World) -> ComponentId {
+    world.register_component::<T>(T::type_info().name, false)
+}
+
+/// `World::get` only: a replicated component may be immutable, and `get_mut` on one fails to
+/// build.
+fn encode<T: Replicated>(
+    world: &World,
+    entity: Entity,
+    w: &mut BitWriter<'_>,
+) -> Result<bool, ReplicationError> {
+    match world.get::<T>(entity) {
+        Some(value) => {
+            value.encode(w)?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+fn decode_insert<T: Replicated>(
+    world: &mut World,
+    entity: Entity,
+    r: &mut BitReader<'_>,
+) -> Result<(), ReplicationError> {
+    let value = T::decode(r)?;
+    world.insert(entity, value)?;
+    Ok(())
+}
+
+/// The first field of `desc` that differs from `parsed`, in the order stream, condition,
+/// priority (by bits), max_hz, profile. The destructure is exhaustive on purpose: a field added
+/// to `ReplicatedDesc` fails to build here until it is compared, and then hashed.
+fn desc_mismatch(desc: ReplicatedDesc, parsed: ReplicatedDesc) -> Option<&'static str> {
+    let ReplicatedDesc {
+        stream,
+        condition,
+        priority,
+        max_hz,
+        profile,
+    } = desc;
+    if stream != parsed.stream {
+        Some("stream")
+    } else if condition != parsed.condition {
+        Some("condition")
+    } else if priority.to_bits() != parsed.priority.to_bits() {
+        Some("priority")
+    } else if max_hz != parsed.max_hz {
+        Some("max_hz")
+    } else if profile != parsed.profile {
+        Some("profile")
+    } else {
+        None
+    }
+}
+
+fn is_class_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() <= MAX_CLASS_NAME
+        && bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn bad_class(class: NetClassDesc, reason: &'static str) -> RegistryError {
+    RegistryError::BadClass {
+        name: class.name,
+        reason,
+    }
+}
+
+/// Fixed-width little-endian writes into a [`ContentHasher`].
+struct Enc(ContentHasher);
+
+impl Enc {
+    fn new(domain: &[u8], count: usize) -> Self {
+        let mut enc = Self(ContentHash::hasher());
+        enc.field(domain);
+        enc.u16(SCHEMA_ENCODING);
+        enc.count(count);
+        enc
+    }
+
+    fn u8(&mut self, v: u8) {
+        self.0.update(&[v]);
+    }
+
+    fn u16(&mut self, v: u16) {
+        self.0.update(&v.to_le_bytes());
+    }
+
+    fn u32(&mut self, v: u32) {
+        self.0.update(&v.to_le_bytes());
+    }
+
+    fn i128(&mut self, v: i128) {
+        self.0.update(&v.to_le_bytes());
+    }
+
+    /// Counts are at most 65,536 components or classes, or a type's fields and variants.
+    fn count(&mut self, n: usize) {
+        self.u32(u32::try_from(n).unwrap_or(u32::MAX));
+    }
+
+    fn field(&mut self, bytes: &[u8]) {
+        self.0.field(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.finish().prefix_u64()
+    }
+}
+
+fn stream_code(stream: StreamKind) -> u8 {
+    match stream {
+        StreamKind::Snapshot => 0,
+        StreamKind::Event => 1,
+    }
+}
+
+fn condition_code(condition: ReplicationCondition) -> u8 {
+    match condition {
+        ReplicationCondition::All => 0,
+        ReplicationCondition::OwnerOnly => 1,
+        ReplicationCondition::SkipOwner => 2,
+        ReplicationCondition::TeamOnly => 3,
+        // `register` refuses custom conditions, so none is ever hashed.
+        ReplicationCondition::Custom(_) => u8::MAX,
+    }
+}
+
+fn stream_text(stream: StreamKind) -> &'static str {
+    match stream {
+        StreamKind::Snapshot => "snapshot",
+        StreamKind::Event => "event",
+    }
+}
+
+fn condition_text(condition: ReplicationCondition) -> &'static str {
+    match condition {
+        ReplicationCondition::All => "All",
+        ReplicationCondition::OwnerOnly => "OwnerOnly",
+        ReplicationCondition::SkipOwner => "SkipOwner",
+        ReplicationCondition::TeamOnly => "TeamOnly",
+        ReplicationCondition::Custom(_) => "Custom",
+    }
+}
+
+/// Each shape's `FieldInfo`s: one shape for a struct, one per variant for an enum, matching
+/// `net_plan`.
+fn shapes(info: &'static TypeInfo) -> Vec<&'static [FieldInfo]> {
+    if info.kind == TypeKind::Enum {
+        info.variants.iter().map(|v| v.fields).collect()
+    } else {
+        vec![info.fields]
+    }
+}
+
+fn schema_hash(components: &[RegisteredComponent]) -> u64 {
+    let mut enc = Enc::new(SCHEMA_DOMAIN, components.len());
+    for c in components {
+        let ReplicatedDesc {
+            stream,
+            condition,
+            priority,
+            max_hz,
+            profile,
+        } = c.desc;
+        enc.field(c.name.as_bytes());
+        enc.u8(stream_code(stream));
+        enc.u8(condition_code(condition));
+        enc.u32(priority.to_bits());
+        enc.u16(max_hz.unwrap_or(0));
+        enc.field(profile.unwrap_or("").as_bytes());
+        enc.u32(c.max_bits);
+        enc.u32(c.max_delta_bits);
+        enc.u8(u8::from(c.plan.is_enum));
+        enc.count(c.plan.variants.len());
+        for (codecs, fields) in c.plan.variants.iter().zip(shapes(c.type_info)) {
+            enc.count(codecs.len());
+            for (codec, field) in codecs.iter().zip(fields) {
+                match *codec {
+                    FieldCodec::Inner => {
+                        enc.u8(0);
+                        enc.field(field.type_name.as_bytes());
+                    }
+                    FieldCodec::IntRange { min, max, bits } => {
+                        enc.u8(1);
+                        enc.i128(min);
+                        enc.i128(max);
+                        enc.u32(bits);
+                    }
+                    FieldCodec::UintBits { bits } => {
+                        enc.u8(2);
+                        enc.u32(bits);
+                    }
+                    FieldCodec::FloatRange { min, max, bits } => {
+                        enc.u8(3);
+                        enc.u32(min.to_bits());
+                        enc.u32(max.to_bits());
+                        enc.u32(bits);
+                    }
+                }
+            }
+        }
+    }
+    enc.finish()
+}
+
+fn class_table_hash(classes: &[NetClassDesc]) -> u64 {
+    let mut enc = Enc::new(CLASSES_DOMAIN, classes.len());
+    for c in classes {
+        enc.field(c.name.as_bytes());
+        enc.u32(c.relevancy_radius_m.to_bits());
+        enc.u32(c.base_priority.to_bits());
+        enc.u32(c.min_hz.to_bits());
+        enc.u32(c.max_hz.to_bits());
+        enc.u32(c.dormancy_after_s.to_bits());
+        enc.u8(u8::from(c.always_relevant_to_owner));
+    }
+    enc.finish()
+}
+
+/// A number when it fits `i64` or `u64`, decimal text otherwise (the reflection spec's rule).
+fn int_json(v: i128) -> Value {
+    if let Ok(v) = i64::try_from(v) {
+        Value::from(v)
+    } else if let Ok(v) = u64::try_from(v) {
+        Value::from(v)
+    } else {
+        Value::from(v.to_string())
+    }
+}
+
+fn fields_json(codecs: &[FieldCodec], fields: &[FieldInfo]) -> Vec<Value> {
+    codecs
+        .iter()
+        .zip(fields)
+        .map(|(codec, field)| {
+            let mut entry = json!({ "name": field.name, "type": field.type_name });
+            let extra = match *codec {
+                FieldCodec::Inner => json!({ "codec": "inner" }),
+                FieldCodec::IntRange { min, max, bits } => json!({
+                    "codec": "int_range", "min": int_json(min), "max": int_json(max), "bits": bits,
+                }),
+                FieldCodec::UintBits { bits } => json!({ "codec": "uint_bits", "bits": bits }),
+                FieldCodec::FloatRange { min, max, bits } => json!({
+                    "codec": "float_range",
+                    "min": f64::from(min),
+                    "max": f64::from(max),
+                    "bits": bits,
+                }),
+            };
+            if let (Some(entry), Value::Object(extra)) = (entry.as_object_mut(), extra) {
+                entry.extend(extra);
+            }
+            entry
+        })
+        .collect()
+}
+
+fn component_json(c: &RegisteredComponent) -> Value {
+    let mut entry = json!({
+        "net_id": c.net_id.index(),
+        "name": c.name,
+        "type": c.type_info.name,
+        "stream": stream_text(c.desc.stream),
+        "condition": condition_text(c.desc.condition),
+        "priority": f64::from(c.desc.priority),
+        "max_hz": c.desc.max_hz,
+        "profile": c.desc.profile,
+        "max_bits": c.max_bits,
+        "max_delta_bits": c.max_delta_bits,
+    });
+    let shapes = shapes(c.type_info);
+    let (key, shape) = if c.plan.is_enum {
+        let variants: Vec<Value> = c
+            .plan
+            .variants
+            .iter()
+            .zip(c.type_info.variants)
+            .zip(shapes)
+            .map(|((codecs, variant), fields)| {
+                json!({ "name": variant.name, "fields": fields_json(codecs, fields) })
+            })
+            .collect();
+        ("variants", Value::from(variants))
+    } else {
+        let fields = c
+            .plan
+            .variants
+            .first()
+            .zip(shapes.first())
+            .map(|(codecs, fields)| fields_json(codecs, fields))
+            .unwrap_or_default();
+        ("fields", Value::from(fields))
+    };
+    if let Some(entry) = entry.as_object_mut() {
+        entry.insert(key.to_string(), shape);
+    }
+    entry
+}
+
+#[cfg(test)]
+mod tests;

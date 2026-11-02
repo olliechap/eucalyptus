@@ -16,7 +16,7 @@ pub enum StreamKind {
 /// A custom per-client condition. Custom conditions arrive with REPL-17, which decides what
 /// this holds; nothing outside this crate can make one until then, reflection included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ConditionId(u16);
+pub struct ConditionId(pub(crate) u16);
 
 impl Reflect for ConditionId {
     fn type_name(&self) -> &'static str {

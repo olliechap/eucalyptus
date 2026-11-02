@@ -7,7 +7,9 @@
 //! ```
 //! use euc_ecs::{Component, World, WorldDesc};
 //! use euc_reflect::Reflect;
-//! use euc_replication::{rpc, NetEntity, NetId, Replicated, ReplicatedDesc};
+//! use euc_replication::{
+//!     rpc, NetClassDesc, NetEntity, NetId, Replicated, ReplicatedDesc, ReplicationRegistry,
+//! };
 //! use euc_transport::NetCodec;
 //!
 //! #[derive(Reflect, NetCodec, Replicated, Clone, Debug, PartialEq)]
@@ -28,6 +30,12 @@
 //! world.insert(e, NetId(NetEntity::from_bits(1))).unwrap();
 //! let _ = world.get::<NetId>(e);
 //! let _ = ReplicatedDesc::DEFAULT.with_max_hz(60);
+//!
+//! let mut builder = ReplicationRegistry::builder();
+//! builder.register::<Health>().unwrap();
+//! builder.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
+//! let registry = builder.finish(&mut world).unwrap();
+//! let _ = registry.net_id::<Health>();
 //! ```
 //!
 //! No `#[replicated]` ("derives `Replicated` but has no `#[replicated]`"):
@@ -203,5 +211,35 @@
 //!     priority: 1.0,
 //!     max_hz: Some(60),
 //!     profile: None,
+//! };
+//! ```
+//!
+//! Registering after `finish`, which consumes the builder ("borrow of moved value:
+//! `builder`"):
+//!
+//! ```compile_fail
+//! # use euc_ecs::{Component, World, WorldDesc}; use euc_reflect::Reflect;
+//! # use euc_transport::NetCodec; use euc_replication::{Replicated, ReplicationRegistry};
+//! # #[derive(Reflect, NetCodec, Replicated, Clone, Debug, PartialEq)]
+//! # #[replicated(stream = snapshot, max_hz = 128, profile = "pawn")]
+//! # pub struct Health { pub value: u16 }
+//! # impl Component for Health {}
+//! let mut world = World::new(WorldDesc::default());
+//! let mut builder = ReplicationRegistry::builder();
+//! let registry = builder.finish(&mut world).unwrap();
+//! builder.register::<Health>().unwrap();
+//! ```
+//!
+//! A `NetClassDesc` struct literal outside this crate ("cannot create non-exhaustive struct"):
+//!
+//! ```compile_fail
+//! let _ = euc_replication::NetClassDesc {
+//!     name: "pawn".to_string(),
+//!     relevancy_radius_m: 150.0,
+//!     base_priority: 1.0,
+//!     min_hz: 1.0,
+//!     max_hz: 60.0,
+//!     dormancy_after_s: 2.0,
+//!     always_relevant_to_owner: true,
 //! };
 //! ```

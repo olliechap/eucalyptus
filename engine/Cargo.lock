@@ -1565,6 +1565,7 @@ dependencies = [
  "euc_replication_attrs",
  "euc_replication_macros",
  "euc_transport",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]

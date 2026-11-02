@@ -10,7 +10,6 @@ use euc_transport::{ConnectionId, NetCodec};
 pub struct ComponentNetId(u16);
 
 impl ComponentNetId {
-    #[allow(dead_code)] // The registry (REPL-02) makes these.
     pub(crate) const fn new(index: u16) -> Self {
         Self(index)
     }
@@ -25,7 +24,6 @@ impl ComponentNetId {
 pub struct NetClass(u16);
 
 impl NetClass {
-    #[allow(dead_code)] // The registry (REPL-02) makes these.
     pub(crate) const fn new(index: u16) -> Self {
         Self(index)
     }
@@ -35,8 +33,11 @@ impl NetClass {
     }
 }
 
-/// Per entity class: radii, rates and base priority.
+/// Per entity class: radii, rates and base priority. Build one with [`NetClassDesc::new`] and the
+/// `with_*` methods, so fields added later break nobody, and register it with
+/// [`crate::ReplicationRegistryBuilder::register_class`].
 #[derive(Clone, Debug, Reflect)]
+#[non_exhaustive]
 pub struct NetClassDesc {
     /// `pawn`, `vehicle`, `prop`, `projectile`.
     pub name: String,
@@ -47,6 +48,44 @@ pub struct NetClassDesc {
     pub max_hz: f32,
     pub dormancy_after_s: f32,
     pub always_relevant_to_owner: bool,
+}
+
+impl NetClassDesc {
+    /// A class with the spec's `pawn` values for everything but its name and radius: base
+    /// priority 1, 1 to 60 Hz, dormant after 2 s, always relevant to its owner.
+    pub fn new(name: impl Into<String>, relevancy_radius_m: f32) -> Self {
+        Self {
+            name: name.into(),
+            relevancy_radius_m,
+            base_priority: 1.0,
+            min_hz: 1.0,
+            max_hz: 60.0,
+            dormancy_after_s: 2.0,
+            always_relevant_to_owner: true,
+        }
+    }
+
+    pub fn with_base_priority(mut self, v: f32) -> Self {
+        self.base_priority = v;
+        self
+    }
+
+    /// The staleness guarantee (`min_hz`) and the most the class is sent (`max_hz`).
+    pub fn with_rates(mut self, min_hz: f32, max_hz: f32) -> Self {
+        self.min_hz = min_hz;
+        self.max_hz = max_hz;
+        self
+    }
+
+    pub fn with_dormancy_after_s(mut self, v: f32) -> Self {
+        self.dormancy_after_s = v;
+        self
+    }
+
+    pub fn with_always_relevant_to_owner(mut self, v: bool) -> Self {
+        self.always_relevant_to_owner = v;
+        self
+    }
 }
 
 /// An entity's id on the wire: a 22-bit index and a 10-bit generation, as
