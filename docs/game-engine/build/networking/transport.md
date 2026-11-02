@@ -22,8 +22,11 @@
 - A 2 s packet log ring per connection behind `net.packet_log`, the `MNPL` dump, a dissector
   checked by a golden, and the `net_*` agent surface for connections, stats, the channel layout,
   profiles and packet logs (TRAN-06, done).
-- **Missing:** batched server IO and IO threads, socket buffers and DSCP, the QUIC
-  control plane, relays and NAT traversal. Settings: 19 keys, 12 live.
+- Batched server IO: `ServerUdpIo` receives on network IO threads (`net.io_threads`), in a
+  `SO_REUSEPORT` group on Linux and Android, and sends batched on the tick thread; server sockets
+  get `net.socket_buffer_kb` and `net.dscp`; `net.io_backend` gains `batched`, the server default
+  (TRAN-02, review).
+- **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 19 keys, 15 live.
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
   data (TRAN-10, done).
@@ -88,20 +91,114 @@ delegated review as the person review, 2026-10-30. A later wire change needs its
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PLAT-06 | todo |
+| P3b | L | PLAT-06 | review |
 
 **Goal.** Servers send and receive through platform's batched UDP on IO threads (`net.io_threads`),
 with socket buffer sizes and DSCP where the platform allows.
 
-**Tests.** Real-UDP integration tests on the batched path; a 16-client load row.
+**Read first.** The module spec's "Server socket scaling and threading", "Memory" and "Performance
+budgets"; README §8.2; the platform build spec, PLAT-06; `reviews/tran02-expansion-review.md`.
 
-**Settings.** `net.io_threads`, `net.socket_buffer_kb`, `net.dscp` live where honoured.
+**Change.** `euc_platform/src/net.rs`, `euc_platform/Cargo.toml` (the `windows-sys` feature
+`Win32_Networking_WinSock`), `euc_transport/src/{io.rs, server_io.rs, endpoint.rs, config.rs,
+metrics.rs}`, `euc_online/src/beacon.rs` (one line), the tests, `transport.settings.ron` and the
+docs.
 
-**Done when.** `cargo test -p euc_transport -p euc_platform`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+**API.**
+
+```rust
+// euc_platform
+pub struct UdpOptions { /* existing */ pub reuse_port: bool }
+pub fn reuse_port_balances() -> bool;
+impl PlatformUdp {
+    pub fn wait_readable(&self, timeout: std::time::Duration) -> std::io::Result<bool>;
+    pub fn buffer_sizes(&self) -> std::io::Result<(usize, usize)>;
+}
+// euc_transport
+pub enum IoBackend { Auto, Portable, Batched, IoUring, Rio }
+pub struct ServerUdpIo { /* private */ }
+impl ServerUdpIo {
+    pub fn bind(addr: SocketAddr, config: &TransportConfig) -> Result<Self, TransportError>;
+    pub fn threads(&self) -> usize;
+}
+impl UdpIo { pub fn bind_with(addr: SocketAddr, options: UdpOptions) -> Result<Self, TransportError>; }
+pub struct SocketInfo {
+    pub backend: IoBackend, pub threads: usize, pub threads_alive: usize,
+    pub send_buffer: usize, pub recv_buffer: usize, pub dscp: bool,
+    pub io_dropped: u64, pub io_truncated: u64, pub io_errors: u64, pub send_dropped: u64,
+}
+pub trait DatagramIo { /* existing */ fn socket_info(&self) -> Option<SocketInfo> { None } }
+impl Endpoint { pub fn socket_info(&self) -> Option<SocketInfo>; }
+```
+
+**Steps.**
+
+1. Platform: `reuse_port` sets `SO_REUSEPORT` before bind on Linux and Android and is `Unsupported`
+   elsewhere; `reuse_port_balances()`; `wait_readable` (`poll(2)`, `WSAPoll`; the timeout rounded
+   up to whole milliseconds; `POLLIN`, `POLLERR` or `POLLHUP` is readable; timeout or `EINTR` is
+   `false`); `buffer_sizes`.
+2. The group: `reuse_port` only for two or more sockets, behind an exclusive probe bind on an
+   explicit port; the count is fixed at bind.
+3. Sends: one batch of 64 preallocated slots, submitted on the first live socket at `pump`, when
+   full and when `recv` returns `None`; a short write drops the rest (`send_dropped`).
+4. Inboxes: 1,024 preallocated slots per thread in all; `poll_datagrams` fills them directly;
+   truncated datagrams dropped (`io_truncated`), a full inbox drops the newest (`io_dropped`); the
+   endpoint takes each inbox's batch under one lock at most once between two pumps; nothing
+   allocates after bind.
+5. IO threads: `std::thread::Builder`, `euc-net-io-{i}`, a 50 ms wait and a stop flag; errors are
+   counted and waited out; a thread that ends anyway is noticed at the next `pump`, which lowers
+   `threads_alive` and closes its socket.
+6. `resolve_io_threads(setting, max_connections, cores, balances)`.
+7. Server sockets only get `net.socket_buffer_kb` and `net.dscp`, with a warning when the OS
+   refuses the mark or caps the buffers; clients bind `UdpIo` with OS defaults.
+
+**Tests.** `tests/batched_io.rs`: `server_batched_round_trip`, `sends_from_a_group_reach_every_peer_in_order`,
+`handshake_replies_leave_in_the_same_poll`, `exclusive_bind_refuses_a_taken_port`,
+`socket_info_reports_buffers_and_dscp`, `client_sockets_keep_os_defaults` (Linux),
+`portable_stays_selectable_on_a_server`, `foreign_datagrams_reach_the_classifier`; crate-internal
+`an_inbox_drops_past_its_slots_and_keeps_the_oldest`, `full_inbox_drops_and_counts`,
+`io_threads_stop_on_drop`, `reuse_port_group_keeps_each_peer_on_one_thread` and
+`a_stopped_io_thread_degrades_not_blackholes` (both Linux and Android),
+`auto_threads_follow_max_connections`; `tests/batched_io_alloc.rs`:
+`batched_io_hot_path_does_not_allocate`; platform: `wait_readable_wakes_for_a_datagram_and_times_out_without_one`,
+`reuse_port_lets_a_group_share_one_port`, `buffer_sizes_report_what_the_os_kept`. No assertion reads
+a clock. `bench_load_16x60` in `tests/bench.rs` (ignored, release).
+
+**Settings.** `net.io_threads`, `net.socket_buffer_kb`, `net.dscp` live and still `restart`;
+`net.io_backend` gains `batched`; help texts as in the review (R9).
+
+**Done when.** `cargo test -p euc_platform -p euc_transport -p euc_online`;
+`cargo test -p euc_transport --features tools`;
+`cargo test --release -p euc_transport -- --ignored bench_load_16x60` (number in the PR, not
+committed); `cargo run -p xtask -- budgets-sync --check`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
 
 **Review.** The sans-IO core is unchanged; only the IO layer moves. Nothing below the endpoint
 parses MNP: datagrams reach the endpoint's first-byte classifier (TRAN-10) unchanged, so a second
-protocol can share the socket later (TRAN-05).
+protocol can share the socket later (TRAN-05). Every reuse-port group is guarded by the exclusive
+probe bind. The IO threads never parse, filter or drop a datagram except when an inbox is full or a
+datagram is truncated. `io_dropped` never reaches a connection, a ban or anti-cheat.
+
+Resolution (delegated review, 2026-11-02): reviews/tran02-expansion-review.md. Reuse-port load
+balancing on Linux and Android only, behind an exclusive probe bind; one IO thread elsewhere.
+Sends are submitted on the endpoint thread until a platform waker or GSO moves them (before
+TRAN-08). Client sockets keep OS defaults; buffers and DSCP apply to server sockets only.
+
+**Built.** `ServerUdpIo` in `server_io.rs` as the steps say: N sockets, one `euc-net-io-{i}`
+thread each, slots swapped between each thread and its inbox so the only copy on receive is slot
+to endpoint buffer, and the slots returned to the thread once the endpoint has read its batch.
+`TransportConfig` reads the three settings, `IoBackend::resolve` takes the role, and
+`Endpoint::bind_udp` binds `ServerUdpIo` for a batched server and `UdpIo` otherwise.
+`euc.net.transport.io_dropped` and `io_threads_alive` register with the other metrics.
+`BeaconResponder::poll` ends with a pump. `DatagramIo::queued_datagrams` and
+`Endpoint::queued_datagrams` (hidden) let the bench wait for a tick's datagrams.
+
+Still open:
+- `bench_load_16x60` on a 4-vCPU cloud VM over loopback: about 0.24 ms per tick, over the 0.05 ms
+  target and the 0.1 ms hard limit. The IO layer is not the cost: batched IO beats portable on
+  the same machine. TRAN-11 owns the row, which does not change here.
+- Person check: run cargo test -p euc_platform -p euc_transport on Windows (one IO thread, WSAPoll, the ICMP reset path) and on macOS (one IO thread, poll(2)).
+- Person check: run bench_load_16x60 on the dedicated-server reference VM and record it against the budget row.
 
 ### TRAN-03 Path MTU discovery
 
@@ -220,6 +317,11 @@ consumer (reviews/tran05-phase-decision.md).
 
 **Spec.** Task slicing steps 5 and 8.
 
+**Note (delegated review, 2026-11-02).** TRAN-02 submits sends on the tick thread. Before
+`load_150x60`, sends move to the IO threads behind a platform waker, or GSO cuts their syscalls;
+the TRAN-08 expansion says which. `bench_seal_send`, `bench_recv_open` and the IO-thread CPU row
+are measured there.
+
 ### TRAN-09 v3: shard links and multi-path
 
 | Milestone | Size | Depends on | Status |
@@ -296,6 +398,26 @@ type and flags as fields, not the header byte, and its payload bytes start after
 
 **Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
 the P3b work packages waiting at `review`. Every dependency is `done`.
+
+### TRAN-11 Transport CPU per datagram and the P3 load row
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-02 | todo |
+
+**Scope.** `bench_load_16x60` holds the P3 row (0.05 ms, hard limit 0.1 ms) on the reference VM,
+or a person changes the row. Add `bench_seal_send` and `bench_recv_open`: their rows and
+baselines exist, but no bench does. Each measures one 1,200-byte datagram through the real code
+path without sockets. Profile a `bench_load_16x60` tick. TRAN-02's review measured about 0.10 ms
+in `poll` and 0.17 ms in `flush` for 32 datagrams each way (4 vCPU, loopback). Portable sockets
+were slower, so the cost is the per-datagram core and the kernel, not the IO layer. Remove what
+the profile shows, starting with per-message allocations on the send and receive path (the
+spec's zero-allocation row). If the row is still out of reach, the PR proposes a row change with
+the measured per-datagram costs, for a person to approve. The budget table and
+`verify/baselines` change only with that approval. Ruling: reviews/tran02-pr301-review.md.
+
+**Spec.** Performance budgets; Definition of done (zero allocations on the hot path; the P3
+load row).
 
 ## Module rules for implementers
 

@@ -1,0 +1,74 @@
+//! The batched server IO's hot path allocates nothing after bind (TRAN-02): sends, the pump and
+//! receives, under a counting allocator. One test in its own binary, so nothing else allocates
+//! while it counts.
+
+use std::net::SocketAddr;
+
+use euc_memory::CountingAllocator;
+use euc_platform::{open_udp, UdpOptions};
+use euc_transport::{DatagramIo, NetInstant, ServerUdpIo, TransportConfig};
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator::new();
+
+fn local() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 0))
+}
+
+/// Waits in a bounded loop of yields until `io` holds `want` received datagrams.
+fn wait_queued(io: &ServerUdpIo, want: usize) {
+    for _ in 0..5_000_000 {
+        if io.queued_datagrams() >= want {
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("only {} of {want} datagrams arrived", io.queued_datagrams());
+}
+
+/// One round: the peer sends 64, the server sends 64 back, pumps and reads 64.
+fn round(io: &mut ServerUdpIo, peer: &euc_platform::PlatformUdp, payload: &[u8], buf: &mut [u8]) {
+    let now = NetInstant::ZERO;
+    let to = io.local_addr();
+    let back = peer.local_addr().unwrap();
+    let out: [(SocketAddr, &[u8]); 64] = [(to, payload); 64];
+    assert_eq!(peer.submit_datagrams(&out).unwrap(), 64);
+    wait_queued(io, 64);
+    for _ in 0..64 {
+        io.send(now, back, payload).unwrap();
+    }
+    io.pump(now).unwrap();
+    let mut got = 0;
+    while io.recv(now, buf).unwrap().is_some() {
+        got += 1;
+    }
+    assert_eq!(got, 64);
+    // Empty the peer's socket, so the next round starts clean.
+    let mut drained = 0;
+    while drained < 64 {
+        if peer.recv_from(buf).unwrap().is_some() {
+            drained += 1;
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[test]
+fn batched_io_hot_path_does_not_allocate() {
+    let config = TransportConfig {
+        io_threads: 1,
+        ..TransportConfig::default()
+    };
+    let mut io = ServerUdpIo::bind(local(), &config).unwrap();
+    let peer = open_udp(local(), UdpOptions::default()).unwrap();
+    let payload = [7u8; 1000];
+    let mut buf = vec![0u8; 1500];
+    // Warm up: the first round settles anything lazy in std and the OS.
+    round(&mut io, &peer, &payload, &mut buf);
+    let before = GLOBAL.report().allocations;
+    round(&mut io, &peer, &payload, &mut buf);
+    let after = GLOBAL.report().allocations;
+    assert_eq!(after - before, 0, "allocations on the batched IO hot path");
+    assert_eq!(io.socket_info().unwrap().send_dropped, 0);
+}

@@ -1,5 +1,6 @@
-//! Datagram IO behind one trait: portable UDP sockets, an in-memory loopback network, and the
-//! conditioner wrapped around either.
+//! Datagram IO behind one trait: portable UDP sockets, batched server sockets on network IO
+//! threads ([`crate::ServerUdpIo`]), an in-memory loopback network, and the conditioner wrapped
+//! around any of them.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -8,11 +9,38 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use euc_platform::{open_udp, PlatformUdp, UdpOptions};
 
 use crate::sim::{LinkSim, LinkStats, NetConditioner};
-use crate::{NetInstant, TransportError};
+use crate::{IoBackend, NetInstant, TransportError};
+
+/// What an endpoint's sockets are ([`crate::Endpoint::socket_info`]). Endpoint-wide: never
+/// attributed to a connection, a ban or anti-cheat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketInfo {
+    /// [`IoBackend::Portable`] or [`IoBackend::Batched`].
+    pub backend: IoBackend,
+    /// Network IO threads started; 0 when the endpoint's own thread receives.
+    pub threads: usize,
+    /// IO threads still running.
+    pub threads_alive: usize,
+    /// The send buffer the OS kept, in bytes (Linux doubles a request and caps it).
+    pub send_buffer: usize,
+    /// The receive buffer the OS kept, in bytes.
+    pub recv_buffer: usize,
+    /// Whether the sockets mark packets EF.
+    pub dscp: bool,
+    /// Datagrams received and dropped because an IO thread's inbox was full.
+    pub io_dropped: u64,
+    /// Datagrams received and dropped because they were longer than a slot.
+    pub io_truncated: u64,
+    /// Socket errors the IO threads met and waited out.
+    pub io_errors: u64,
+    /// Datagrams dropped on send: a full send buffer or an OS error.
+    pub send_dropped: u64,
+}
 
 /// Where an endpoint's datagrams go. Calls never block.
 pub trait DatagramIo: Send {
-    /// Sends one datagram. A full OS buffer drops it, as UDP does.
+    /// Sends one datagram, or queues it. A queued datagram leaves by the next `pump`, or when
+    /// `recv` returns `None`, at the latest. A full OS buffer drops it, as UDP does.
     fn send(&mut self, now: NetInstant, to: SocketAddr, data: &[u8]) -> Result<(), TransportError>;
     /// Receives one datagram into `buf` if one is due.
     fn recv(
@@ -21,7 +49,7 @@ pub trait DatagramIo: Send {
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, TransportError>;
     fn local_addr(&self) -> SocketAddr;
-    /// Lets delayed datagrams leave; the endpoint calls it on every poll and flush.
+    /// Lets delayed and queued datagrams leave; the endpoint calls it on every poll and flush.
     fn pump(&mut self, _now: NetInstant) -> Result<(), TransportError> {
         Ok(())
     }
@@ -33,6 +61,18 @@ pub trait DatagramIo: Send {
     /// The conditioner's counters, when one is in the path.
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {
         None
+    }
+
+    /// The sockets under this IO, when it has real ones.
+    fn socket_info(&self) -> Option<SocketInfo> {
+        None
+    }
+
+    /// Datagrams received and waiting for `recv` in IO-thread inboxes. For load benches, which
+    /// wait for a tick's datagrams before they time a poll.
+    #[doc(hidden)]
+    fn queued_datagrams(&self) -> usize {
+        0
     }
 }
 
@@ -59,20 +99,41 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {
         (**self).link_stats()
     }
+    fn socket_info(&self) -> Option<SocketInfo> {
+        (**self).socket_info()
+    }
+    fn queued_datagrams(&self) -> usize {
+        (**self).queued_datagrams()
+    }
 }
 
-/// A non-blocking UDP socket (the portable backend).
+/// A non-blocking UDP socket (the portable backend). Clients always use it.
 #[derive(Debug)]
 pub struct UdpIo {
     socket: PlatformUdp,
     addr: SocketAddr,
+    dscp: bool,
+    /// The send and receive buffers the OS kept, read once at bind.
+    buffers: (usize, usize),
 }
 
 impl UdpIo {
+    /// A socket with the OS's defaults.
     pub fn bind(addr: SocketAddr) -> Result<Self, TransportError> {
-        let socket = open_udp(addr, UdpOptions::default())?;
+        Self::bind_with(addr, UdpOptions::default())
+    }
+
+    /// A socket with `options`.
+    pub fn bind_with(addr: SocketAddr, options: UdpOptions) -> Result<Self, TransportError> {
+        let socket = open_udp(addr, options)?;
         let addr = socket.local_addr()?;
-        Ok(Self { socket, addr })
+        let buffers = socket.buffer_sizes()?;
+        Ok(Self {
+            socket,
+            addr,
+            dscp: options.dscp.is_some(),
+            buffers,
+        })
     }
 }
 
@@ -98,15 +159,31 @@ impl DatagramIo for UdpIo {
     fn local_addr(&self) -> SocketAddr {
         self.addr
     }
+
+    fn socket_info(&self) -> Option<SocketInfo> {
+        let (send_buffer, recv_buffer) = self.buffers;
+        Some(SocketInfo {
+            backend: IoBackend::Portable,
+            threads: 0,
+            threads_alive: 0,
+            send_buffer,
+            recv_buffer,
+            dscp: self.dscp,
+            io_dropped: 0,
+            io_truncated: 0,
+            io_errors: 0,
+            send_dropped: 0,
+        })
+    }
 }
 
-type Inbox = VecDeque<(SocketAddr, Vec<u8>)>;
+type LoopbackInbox = VecDeque<(SocketAddr, Vec<u8>)>;
 
 /// An in-memory network for Play in the studio and in-process tests. Datagrams to an address
 /// with no socket vanish, as on a real network.
 #[derive(Clone, Debug, Default)]
 pub struct LoopbackNet {
-    inner: Arc<Mutex<BTreeMap<SocketAddr, Inbox>>>,
+    inner: Arc<Mutex<BTreeMap<SocketAddr, LoopbackInbox>>>,
 }
 
 /// The most datagrams one loopback socket queues before new ones are dropped.
@@ -117,7 +194,7 @@ impl LoopbackNet {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<SocketAddr, Inbox>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<SocketAddr, LoopbackInbox>> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -266,5 +343,13 @@ impl<I: DatagramIo> DatagramIo for ConditionedIo<I> {
 
     fn link_stats(&self) -> Option<(LinkStats, LinkStats)> {
         Some((self.up.stats(), self.down.stats()))
+    }
+
+    fn socket_info(&self) -> Option<SocketInfo> {
+        self.inner.socket_info()
+    }
+
+    fn queued_datagrams(&self) -> usize {
+        self.inner.queued_datagrams()
     }
 }

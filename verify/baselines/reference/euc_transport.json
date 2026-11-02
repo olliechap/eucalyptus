@@ -29,6 +29,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_transport::bench_load_16x60",
+      "metric": "P3: server transport CPU per 60 Hz tick, 16 clients",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/transport.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_transport::bench_bitpack",
       "metric": "Bit packer: write 1M ranged 10-bit values",
       "unit": "s",

@@ -170,11 +170,12 @@
         (
             key: "net.io_backend",
             name: "Server IO backend",
-            help: "How a server sends and receives batches of datagrams. Automatic picks the best backend the platform has.",
+            help: "How a server sends and receives datagrams. Automatic uses batched IO on network IO threads; portable uses one socket on the tick thread. Clients always use portable sockets.",
             section: "Sockets and threads",
             kind: Choice([
                 (value: "auto", name: "Automatic"),
                 (value: "portable", name: "Portable sockets"),
+                (value: "batched", name: "Batched, on IO threads"),
                 (value: "io_uring", name: "io_uring (Linux)", phase: 6),
                 (value: "rio", name: "Registered IO (Windows)", phase: 6),
             ]),
@@ -188,7 +189,7 @@
         (
             key: "net.io_threads",
             name: "Server IO threads",
-            help: "Network IO threads on a server. 0 starts one per 64 connections, at most 4.",
+            help: "Network IO threads on a server. 0 starts one per 64 connections (net.max_connections), at most 4 and fewer than the CPU count. Only Linux and Android run more than one.",
             section: "Sockets and threads",
             kind: Int(min: 0, max: 4),
             default: 0,
@@ -196,6 +197,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -203,7 +205,7 @@
             // chosen default.
             key: "net.socket_buffer_kb",
             name: "Socket buffer size",
-            help: "Size of each UDP socket's send and receive buffers. Larger buffers absorb bursts on busy servers.",
+            help: "Size of each server UDP socket's send and receive buffers. Larger buffers absorb bursts on busy servers. The OS may cap it (on Linux, net.core.wmem_max and rmem_max); the server logs the size it got.",
             section: "Sockets and threads",
             kind: Int(min: 64, max: 65536),
             default: 2048,
@@ -211,6 +213,7 @@
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -218,13 +221,14 @@
             // the chosen default.
             key: "net.dscp",
             name: "Priority marking",
-            help: "Marks game packets for expedited forwarding (DSCP EF) on networks that allow it.",
+            help: "Marks a server's game packets for expedited forwarding (DSCP EF) where the OS allows it. Clients do not mark their packets.",
             section: "Sockets and threads",
             kind: Toggle,
             default: true,
             scope: Game,
             restart: true,
             phase: 3,
+            live: true,
             spec: "What to build",
         ),
         (

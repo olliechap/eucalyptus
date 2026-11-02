@@ -7,7 +7,8 @@
 //! - **Sans-IO core.** [`Connection`] and the handshake in [`Endpoint`] are state machines that
 //!   take `(now, bytes)` and produce bytes; time always comes in as [`NetInstant`]. IO sits
 //!   behind [`DatagramIo`]: [`UdpIo`] (portable non-blocking sockets from `euc_platform`),
-//!   [`LoopbackNet`] (in memory), and [`ConditionedIo`] around either.
+//!   [`ServerUdpIo`] (a server's batched sockets on network IO threads), [`LoopbackNet`] (in
+//!   memory), and [`ConditionedIo`] around any of them.
 //! - **Handshake.** netcode.io-style [`ConnectToken`]s minted by online services
 //!   ([`TokenMinter`]), a stateless challenge cookie, single-use tokens, keep-alives, timeouts
 //!   and disconnects with a [`DisconnectReason`].
@@ -74,6 +75,7 @@ pub mod metrics;
 mod packet_log;
 mod plugin;
 mod pmtu;
+mod server_io;
 mod sim;
 mod stats;
 mod time;
@@ -92,7 +94,7 @@ pub use codec_plan::{
 };
 #[cfg(feature = "tools")]
 pub use config::ALLOW_INSECURE_KEY;
-pub use config::{IoBackend, TransportConfig};
+pub use config::{resolve_io_threads, IoBackend, TransportConfig, DSCP_EF, MAX_IO_THREADS};
 pub use connection::{
     AckState, Connection, ConnectionId, ConnectionState, DisconnectReason, MessageId, Packet,
     ReceivedMessage, MAX_PACKETS_PER_FLUSH, RECV_WINDOW,
@@ -438,13 +440,14 @@ pub mod __derive {
         }
     }
 }
-pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, UdpIo};
+pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, SocketInfo, UdpIo};
 pub use packet_log::{
     dissect, logged_messages, LoggedMessage, PacketDir, PacketLog, PacketLogDump, PacketLogEntry,
     PacketLogError, PacketLogMode, CLOSED_LOGS_KEPT, PACKET_LOG_BYTES, PACKET_LOG_MAGIC,
     PACKET_LOG_MAX_ENTRIES, PACKET_LOG_VERSION, PACKET_LOG_WINDOW_US,
 };
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
+pub use server_io::{ServerUdpIo, IO_SLOTS};
 pub use sim::{
     JitterModel, LinkModel, LinkSim, LinkStats, LossModel, NetConditioner, Outage, PROFILES,
 };

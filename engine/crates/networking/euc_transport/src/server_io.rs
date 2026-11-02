@@ -1,0 +1,738 @@
+//! [`ServerUdpIo`]: a server's UDP sockets on network IO threads (TRAN-02).
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use euc_platform::{open_udp, reuse_port_balances, DatagramBuf, PlatformUdp, UdpOptions};
+
+use crate::config::{resolve_io_threads, DSCP_EF};
+use crate::io::{DatagramIo, SocketInfo};
+use crate::wire::MAX_DATAGRAM;
+use crate::{IoBackend, NetInstant, TransportConfig, TransportError};
+
+/// Datagrams an IO thread receives per OS call, and datagrams sent per batch.
+const IO_BATCH: usize = 64;
+/// Preallocated `MAX_DATAGRAM` slots per IO thread in total: its receive batch and its inbox.
+/// 1.5 MB per thread, 6 MB at four.
+pub const IO_SLOTS: usize = 1024;
+/// How long an IO thread waits for a datagram before it looks at its stop flag. A constant, not
+/// a setting: it bounds how long dropping the IO blocks.
+const IO_WAIT: Duration = Duration::from_millis(50);
+/// An IO thread logs a socket error at most this often.
+const WARN_EVERY: Duration = Duration::from_secs(1);
+
+/// The slots an inbox moves between its IO thread and the endpoint.
+struct Queues {
+    /// Received datagrams, oldest first, waiting for the endpoint.
+    filled: Vec<DatagramBuf>,
+    /// Empty slots the IO thread swaps in for the ones it fills.
+    free: Vec<DatagramBuf>,
+}
+
+/// What an IO thread shares with the endpoint's thread. Every slot is allocated at bind; slots
+/// only move between the vectors, so nothing allocates after that.
+struct Inbox {
+    queues: Mutex<Queues>,
+    queued: AtomicUsize,
+    dropped: AtomicU64,
+    truncated: AtomicU64,
+    errors: AtomicU64,
+    /// A test's way to end the thread, as a panic would.
+    end: AtomicBool,
+}
+
+impl Inbox {
+    fn new(slots: usize) -> Self {
+        Self {
+            queues: Mutex::new(Queues {
+                filled: Vec::with_capacity(slots),
+                free: (0..slots).map(|_| DatagramBuf::new(MAX_DATAGRAM)).collect(),
+            }),
+            queued: AtomicUsize::new(0),
+            dropped: AtomicU64::new(0),
+            truncated: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            end: AtomicBool::new(false),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Queues> {
+        self.queues.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The IO thread's side. Each received slot in `work` is swapped with a free one, which the
+    /// thread receives into next: no copy. A truncated datagram is dropped and counted; with no
+    /// free slot, the newest datagram is dropped and counted.
+    fn deliver(&self, work: &mut [DatagramBuf]) {
+        let (mut dropped, mut truncated) = (0, 0);
+        {
+            let mut q = self.lock();
+            for slot in work {
+                if slot.truncated() {
+                    truncated += 1;
+                    continue;
+                }
+                match q.free.pop() {
+                    Some(mut empty) => {
+                        std::mem::swap(slot, &mut empty);
+                        q.filled.push(empty);
+                    }
+                    None => dropped += 1,
+                }
+            }
+            self.queued.store(q.filled.len(), Ordering::Relaxed);
+        }
+        if dropped > 0 {
+            self.dropped.fetch_add(dropped, Ordering::Relaxed);
+        }
+        if truncated > 0 {
+            self.truncated.fetch_add(truncated, Ordering::Relaxed);
+        }
+    }
+
+    /// The endpoint's side, once per epoch: takes every queued datagram into `taken`, which is
+    /// empty. A swap; never a syscall.
+    fn take(&self, taken: &mut Vec<DatagramBuf>) {
+        let mut q = self.lock();
+        q.free.append(taken);
+        std::mem::swap(&mut q.filled, taken);
+        self.queued.store(0, Ordering::Relaxed);
+    }
+
+    /// The endpoint's side, once its batch is read: the slots go back to the IO thread. A move of
+    /// slot handles into preallocated room; never a syscall.
+    fn give_back(&self, taken: &mut Vec<DatagramBuf>) {
+        self.lock().free.append(taken);
+    }
+}
+
+/// Counts an IO thread out of its loop however it ends.
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A server's UDP sockets on network IO threads (`net.io_backend = batched`, TRAN-02).
+///
+/// It opens one socket per IO thread on one address. With more than one (Linux and Android
+/// only), they form a `SO_REUSEPORT` load-balancing group behind an exclusive probe bind.
+/// Linux pins each peer to one socket while the group is unchanged. MNP does not depend on
+/// that order. The socket count is fixed at bind; no socket is reopened.
+///
+/// Each IO thread waits until its socket is readable, receives up to 64 datagrams per OS call
+/// straight into preallocated slots and hands them to its inbox ([`IO_SLOTS`] slots per thread in
+/// all). A full inbox drops the newest datagram and counts it (`io_dropped`); a truncated one is
+/// dropped and counted (`io_truncated`). The threads never parse or filter a datagram otherwise.
+/// Once between two pumps, [`DatagramIo::recv`] takes each inbox's queued datagrams under one
+/// lock, returns them one inbox at a time in turn, and returns `None` when they are read, so a
+/// poll always ends.
+///
+/// Sends are batched on the caller's thread: [`DatagramIo::send`] copies into one batch of 64
+/// preallocated slots, which goes out on the first live socket with one `submit_datagrams` when it
+/// is full, when `recv` returns `None` (so replies made during a poll leave in it) and at every
+/// [`DatagramIo::pump`]. A short write drops the rest, as UDP would (`send_dropped`).
+///
+/// An IO thread never exits on a socket error: it counts it (`io_errors`), logs at most once a
+/// second and waits again. If one ends anyway, the next `pump` logs it, lowers `threads_alive`
+/// and closes its socket, so the kernel moves its peers to the live sockets. `recv` and `pump`
+/// never fail for it. Dropping the IO stops the threads within one 50 ms wait and joins them.
+pub struct ServerUdpIo {
+    sockets: Vec<Option<Arc<PlatformUdp>>>,
+    inboxes: Vec<Arc<Inbox>>,
+    /// Per inbox, the datagrams taken this epoch and how many `recv` has returned.
+    taken: Vec<Vec<DatagramBuf>>,
+    read: Vec<usize>,
+    threads: Vec<Option<JoinHandle<()>>>,
+    alive: usize,
+    stop: Arc<AtomicBool>,
+    running: Arc<AtomicUsize>,
+    addr: SocketAddr,
+    took: bool,
+    next: usize,
+    out: Box<[u8]>,
+    out_meta: [(SocketAddr, usize); IO_BATCH],
+    out_len: usize,
+    dscp: bool,
+    /// The send and receive buffers the OS kept, read once at bind.
+    buffers: (usize, usize),
+    send_dropped: u64,
+}
+
+impl std::fmt::Debug for ServerUdpIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerUdpIo")
+            .field("addr", &self.addr)
+            .field("threads", &self.threads.len())
+            .field("alive", &self.alive)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerUdpIo {
+    /// Binds the server's sockets to `addr` (port 0 picks one) and starts their IO threads:
+    /// [`resolve_io_threads`] of `net.io_threads`, `net.max_connections`, the CPU count and
+    /// [`reuse_port_balances`], with `net.socket_buffer_kb` and `net.dscp` on every socket.
+    pub fn bind(addr: SocketAddr, config: &TransportConfig) -> Result<Self, TransportError> {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = resolve_io_threads(
+            config.io_threads,
+            config.max_connections,
+            cores,
+            reuse_port_balances(),
+        );
+        Self::open(
+            addr,
+            threads,
+            Some(config.socket_buffer),
+            config.dscp,
+            IO_SLOTS - IO_BATCH,
+        )
+    }
+
+    /// `threads` sockets and IO threads, each inbox holding `inbox_slots` datagrams.
+    fn open(
+        addr: SocketAddr,
+        threads: usize,
+        buffer: Option<usize>,
+        dscp: bool,
+        inbox_slots: usize,
+    ) -> Result<Self, TransportError> {
+        let threads = threads.max(1);
+        let group = threads > 1;
+        if group && addr.port() != 0 {
+            // Keeps today's fail-fast bind: a reuse-port group must never silently share a port
+            // with another process. A same-uid process that joins after the probe is an
+            // accepted risk.
+            drop(open_udp(addr, UdpOptions::default())?);
+        }
+        let base = UdpOptions {
+            send_buffer: buffer,
+            recv_buffer: buffer,
+            reuse_port: group,
+            ..UdpOptions::default()
+        };
+        let (first, dscp) = open_marked(addr, base, dscp)?;
+        let addr = first.local_addr()?;
+        let buffers = first.buffer_sizes()?;
+        if let Some(asked) = buffer {
+            let (send, recv) = buffers;
+            if send < asked || recv < asked {
+                tracing::warn!(
+                    target: "euc.transport",
+                    "net.socket_buffer_kb asked for {} KB; the OS kept {}/{} KB. On Linux, raise \
+                     net.core.wmem_max and net.core.rmem_max.",
+                    asked / 1024,
+                    send / 1024,
+                    recv / 1024
+                );
+            }
+        }
+        let mut sockets = vec![Arc::new(first)];
+        for _ in 1..threads {
+            let options = UdpOptions {
+                dscp: dscp.then_some(DSCP_EF),
+                ..base
+            };
+            sockets.push(Arc::new(open_udp(addr, options)?));
+        }
+        let mut io = Self {
+            sockets: Vec::with_capacity(threads),
+            inboxes: Vec::with_capacity(threads),
+            taken: (0..threads)
+                .map(|_| Vec::with_capacity(inbox_slots))
+                .collect(),
+            read: vec![0; threads],
+            threads: Vec::with_capacity(threads),
+            alive: 0,
+            stop: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicUsize::new(0)),
+            addr,
+            took: false,
+            next: 0,
+            out: vec![0u8; IO_BATCH * MAX_DATAGRAM].into_boxed_slice(),
+            out_meta: [(addr, 0); IO_BATCH],
+            out_len: 0,
+            dscp,
+            buffers,
+            send_dropped: 0,
+        };
+        for (i, socket) in sockets.into_iter().enumerate() {
+            let inbox = Arc::new(Inbox::new(inbox_slots));
+            let work: Vec<DatagramBuf> = (0..IO_BATCH)
+                .map(|_| DatagramBuf::new(MAX_DATAGRAM))
+                .collect();
+            let (thread_socket, thread_inbox, stop) =
+                (socket.clone(), inbox.clone(), io.stop.clone());
+            io.running.fetch_add(1, Ordering::AcqRel);
+            let running = Running(io.running.clone());
+            // README §8.2: the server network IO threads are transport's own. std::thread until
+            // platform has spawn_thread (affinity and pinning come with it).
+            let spawned = std::thread::Builder::new()
+                .name(format!("euc-net-io-{i}"))
+                .spawn(move || {
+                    let _running = running;
+                    io_thread(i, &thread_socket, &thread_inbox, &stop, work);
+                });
+            // On an error, dropping `io` stops and joins the threads already started.
+            let handle = spawned.map_err(TransportError::Io)?;
+            io.sockets.push(Some(socket));
+            io.inboxes.push(inbox);
+            io.threads.push(Some(handle));
+            io.alive += 1;
+        }
+        Ok(io)
+    }
+
+    /// How many IO threads, and sockets, this server started.
+    pub fn threads(&self) -> usize {
+        self.threads.len()
+    }
+
+    /// Notices IO threads that ended: logs once, lowers `threads_alive` and closes the socket.
+    fn reap(&mut self) {
+        for i in 0..self.threads.len() {
+            if !self.threads[i]
+                .as_ref()
+                .is_some_and(JoinHandle::is_finished)
+            {
+                continue;
+            }
+            if let Some(handle) = self.threads[i].take()
+                && handle.join().is_err()
+            {
+                tracing::error!(target: "euc.transport", "network IO thread {i} panicked");
+            }
+            tracing::error!(
+                target: "euc.transport",
+                "network IO thread {i} stopped; its socket is closed and its peers move to the \
+                 other sockets"
+            );
+            self.sockets[i] = None;
+            self.alive -= 1;
+        }
+    }
+
+    /// Submits the send batch on the first live socket. A short write drops the rest; an error
+    /// drops `out[0]` and the rest is submitted again.
+    fn submit(&mut self) {
+        let n = std::mem::take(&mut self.out_len);
+        if n == 0 {
+            return;
+        }
+        let Some(socket) = self.sockets.iter().flatten().next() else {
+            self.send_dropped += n as u64;
+            return;
+        };
+        let mut list: [(SocketAddr, &[u8]); IO_BATCH] = [(self.addr, &[]); IO_BATCH];
+        for (i, (entry, &(to, len))) in list.iter_mut().zip(&self.out_meta[..n]).enumerate() {
+            *entry = (to, &self.out[i * MAX_DATAGRAM..][..len]);
+        }
+        let mut dropped = 0;
+        let mut start = 0;
+        while start < n {
+            match socket.submit_datagrams(&list[start..n]) {
+                Ok(sent) => {
+                    dropped += n - start - sent.min(n - start);
+                    break;
+                }
+                Err(_) => {
+                    dropped += 1;
+                    start += 1;
+                }
+            }
+        }
+        self.send_dropped += dropped as u64;
+    }
+
+    /// The next datagram, and the inbox it came from.
+    fn recv_from_inbox(&mut self, buf: &mut [u8]) -> Option<(usize, SocketAddr, usize)> {
+        if !self.took {
+            self.took = true;
+            for i in 0..self.inboxes.len() {
+                if self.read[i] >= self.taken[i].len() {
+                    self.inboxes[i].take(&mut self.taken[i]);
+                    self.read[i] = 0;
+                }
+            }
+        }
+        for _ in 0..self.inboxes.len() {
+            let i = self.next;
+            self.next = (self.next + 1) % self.inboxes.len();
+            if let Some(slot) = self.taken[i].get(self.read[i]) {
+                self.read[i] += 1;
+                let n = slot.data().len().min(buf.len());
+                buf[..n].copy_from_slice(&slot.data()[..n]);
+                return Some((n, slot.from(), i));
+            }
+        }
+        // Every batch is read: give the slots back, so the inboxes have their room again.
+        for (inbox, taken) in self.inboxes.iter().zip(&mut self.taken) {
+            if !taken.is_empty() {
+                inbox.give_back(taken);
+            }
+        }
+        self.read.fill(0);
+        None
+    }
+}
+
+/// Opens a socket marked EF when `dscp` is on. A mark the OS refuses is dropped with one
+/// warning; the flag says whether the mark is on.
+fn open_marked(
+    addr: SocketAddr,
+    base: UdpOptions,
+    dscp: bool,
+) -> Result<(PlatformUdp, bool), TransportError> {
+    if dscp {
+        let marked = UdpOptions {
+            dscp: Some(DSCP_EF),
+            ..base
+        };
+        match open_udp(addr, marked) {
+            Ok(socket) => return Ok((socket, true)),
+            Err(e) => {
+                let socket = open_udp(addr, base)?;
+                tracing::warn!(
+                    target: "euc.transport",
+                    "net.dscp is on, but the OS refused the EF mark ({e}); server packets go \
+                     unmarked"
+                );
+                return Ok((socket, false));
+            }
+        }
+    }
+    Ok((open_udp(addr, base)?, false))
+}
+
+/// One IO thread: wait, receive a batch into its slots, hand it to the inbox, until told to
+/// stop. Socket errors are counted and waited out; the loop never exits on one.
+fn io_thread(
+    index: usize,
+    socket: &PlatformUdp,
+    inbox: &Inbox,
+    stop: &AtomicBool,
+    mut work: Vec<DatagramBuf>,
+) {
+    let mut last_warn: Option<Instant> = None;
+    let mut error = |e: io::Error| {
+        inbox.errors.fetch_add(1, Ordering::Relaxed);
+        if last_warn.is_none_or(|at| at.elapsed() >= WARN_EVERY) {
+            last_warn = Some(Instant::now());
+            tracing::warn!(target: "euc.transport", "network IO thread {index}: {e}");
+        }
+    };
+    while !stop.load(Ordering::Acquire) {
+        if inbox.end.load(Ordering::Relaxed) {
+            return;
+        }
+        match socket.wait_readable(IO_WAIT) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                error(e);
+                std::thread::sleep(IO_WAIT);
+                continue;
+            }
+        }
+        while !stop.load(Ordering::Acquire) {
+            match socket.poll_datagrams(&mut work) {
+                Ok(0) => break,
+                Ok(n) => {
+                    inbox.deliver(&mut work[..n]);
+                    if n < IO_BATCH {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    error(e);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl DatagramIo for ServerUdpIo {
+    fn send(
+        &mut self,
+        _now: NetInstant,
+        to: SocketAddr,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        if data.len() > MAX_DATAGRAM {
+            self.send_dropped += 1;
+            return Ok(());
+        }
+        let i = self.out_len;
+        self.out[i * MAX_DATAGRAM..][..data.len()].copy_from_slice(data);
+        self.out_meta[i] = (to, data.len());
+        self.out_len += 1;
+        if self.out_len == IO_BATCH {
+            self.submit();
+        }
+        Ok(())
+    }
+
+    fn recv(
+        &mut self,
+        _now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
+        match self.recv_from_inbox(buf) {
+            Some((n, from, _)) => Ok(Some((n, from))),
+            None => {
+                // Replies made while receiving, such as handshakes, leave in this poll.
+                self.submit();
+                Ok(None)
+            }
+        }
+    }
+
+    fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    fn pump(&mut self, _now: NetInstant) -> Result<(), TransportError> {
+        self.reap();
+        self.submit();
+        self.took = false;
+        Ok(())
+    }
+
+    fn socket_info(&self) -> Option<SocketInfo> {
+        let (send_buffer, recv_buffer) = self.buffers;
+        let sum = |f: fn(&Inbox) -> &AtomicU64| -> u64 {
+            self.inboxes
+                .iter()
+                .map(|i| f(i).load(Ordering::Relaxed))
+                .sum()
+        };
+        Some(SocketInfo {
+            backend: IoBackend::Batched,
+            threads: self.threads.len(),
+            threads_alive: self.alive,
+            send_buffer,
+            recv_buffer,
+            dscp: self.dscp,
+            io_dropped: sum(|i| &i.dropped),
+            io_truncated: sum(|i| &i.truncated),
+            io_errors: sum(|i| &i.errors),
+            send_dropped: self.send_dropped,
+        })
+    }
+
+    fn queued_datagrams(&self) -> usize {
+        let unread: usize = (0..self.taken.len())
+            .map(|i| self.taken[i].len().saturating_sub(self.read[i]))
+            .sum();
+        unread
+            + self
+                .inboxes
+                .iter()
+                .map(|i| i.queued.load(Ordering::Relaxed))
+                .sum::<usize>()
+    }
+}
+
+impl Drop for ServerUdpIo {
+    fn drop(&mut self) {
+        self.submit();
+        self.stop.store(true, Ordering::Release);
+        for (i, handle) in self.threads.iter_mut().enumerate() {
+            if let Some(handle) = handle.take()
+                && handle.join().is_err()
+            {
+                tracing::error!(target: "euc.transport", "network IO thread {i} panicked");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 0))
+    }
+
+    fn peer() -> PlatformUdp {
+        open_udp(local(), UdpOptions::default()).unwrap()
+    }
+
+    /// Runs `step` until it returns true: a bounded loop of yields, not a clock.
+    fn until(what: &str, mut step: impl FnMut() -> bool) {
+        for _ in 0..5_000_000 {
+            if step() {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("never happened: {what}");
+    }
+
+    fn drain(io: &mut ServerUdpIo) -> Vec<(u32, SocketAddr, usize)> {
+        let mut buf = [0u8; MAX_DATAGRAM];
+        let mut got = Vec::new();
+        io.pump(NetInstant::ZERO).unwrap();
+        while let Some((n, from, inbox)) = io.recv_from_inbox(&mut buf) {
+            assert_eq!(n, 4);
+            got.push((
+                u32::from_le_bytes(buf[..4].try_into().unwrap()),
+                from,
+                inbox,
+            ));
+        }
+        got
+    }
+
+    #[test]
+    fn an_inbox_drops_past_its_slots_and_keeps_the_oldest() {
+        let inbox = Inbox::new(4);
+        let from = local();
+        let mut work: Vec<DatagramBuf> = (0..6)
+            .map(|i| {
+                let mut b = DatagramBuf::new(8);
+                b.fill(from, &[i as u8; 4]);
+                b
+            })
+            .collect();
+        // Slot 2 held a datagram longer than the slot.
+        work[2].fill(from, &[9u8; 20]);
+        inbox.deliver(&mut work);
+        assert_eq!(inbox.queued.load(Ordering::Relaxed), 4);
+        assert_eq!(inbox.dropped.load(Ordering::Relaxed), 1);
+        assert_eq!(inbox.truncated.load(Ordering::Relaxed), 1);
+        let mut taken = Vec::with_capacity(4);
+        inbox.take(&mut taken);
+        let kept: Vec<u8> = taken.iter().map(|b| b.data()[0]).collect();
+        assert_eq!(kept, [0, 1, 3, 4]);
+        // Taking again gives the slots back for the IO thread.
+        inbox.take(&mut taken);
+        assert!(taken.is_empty());
+        assert_eq!(inbox.lock().free.len(), 4);
+    }
+
+    #[test]
+    fn full_inbox_drops_and_counts() {
+        let mut io = ServerUdpIo::open(local(), 1, None, false, 16).unwrap();
+        let to = io.local_addr();
+        let p = peer();
+        // The endpoint stalls: nothing takes from the inbox while 64 datagrams arrive, well
+        // inside the OS buffer.
+        for n in 0u32..64 {
+            assert!(p.send_to(&n.to_le_bytes(), to).unwrap());
+        }
+        until("received plus dropped is 64", || {
+            let info = io.socket_info().unwrap();
+            io.queued_datagrams() as u64 + info.io_dropped == 64
+        });
+        assert_eq!(io.socket_info().unwrap().io_dropped, 48);
+        let got: Vec<u32> = drain(&mut io).into_iter().map(|g| g.0).collect();
+        assert_eq!(
+            got,
+            (0..16).collect::<Vec<_>>(),
+            "the oldest are kept, in order"
+        );
+        // Drained, the inbox takes datagrams again.
+        assert!(p.send_to(&99u32.to_le_bytes(), to).unwrap());
+        until("a datagram after the drain", || io.queued_datagrams() == 1);
+        assert_eq!(drain(&mut io)[0].0, 99);
+    }
+
+    #[test]
+    fn io_threads_stop_on_drop() {
+        let io = ServerUdpIo::open(local(), 1, None, false, 16).unwrap();
+        let running = io.running.clone();
+        assert_eq!(running.load(Ordering::Acquire), 1);
+        drop(io);
+        assert_eq!(
+            running.load(Ordering::Acquire),
+            0,
+            "every thread left its loop"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn reuse_port_group_keeps_each_peer_on_one_thread() {
+        let mut io = ServerUdpIo::open(local(), 2, None, false, 960).unwrap();
+        assert_eq!(io.threads(), 2);
+        let to = io.local_addr();
+        let peers: Vec<PlatformUdp> = (0..32).map(|_| peer()).collect();
+        let mut got = Vec::new();
+        for n in 0u32..50 {
+            for p in &peers {
+                assert!(p.send_to(&n.to_le_bytes(), to).unwrap());
+            }
+            // Drain every round, so no inbox fills.
+            until("a round of 32", || io.queued_datagrams() == 32);
+            got.extend(drain(&mut io));
+        }
+        assert_eq!(io.socket_info().unwrap().io_dropped, 0);
+        let mut used = [false; 2];
+        for p in &peers {
+            let addr = p.local_addr().unwrap();
+            let mine: Vec<_> = got.iter().filter(|g| g.1 == addr).collect();
+            let inbox = mine[0].2;
+            used[inbox] = true;
+            assert!(
+                mine.iter().all(|g| g.2 == inbox),
+                "{addr} moved between inboxes"
+            );
+            let order: Vec<u32> = mine.iter().map(|g| g.0).collect();
+            assert_eq!(order, (0..50).collect::<Vec<_>>(), "{addr} out of order");
+        }
+        assert_eq!(used, [true, true], "both sockets of the group are used");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_stopped_io_thread_degrades_not_blackholes() {
+        let mut io = ServerUdpIo::open(local(), 2, None, false, 960).unwrap();
+        let to = io.local_addr();
+        let peers: Vec<PlatformUdp> = (0..32).map(|_| peer()).collect();
+        for p in &peers {
+            assert!(p.send_to(&0u32.to_le_bytes(), to).unwrap());
+        }
+        until("the first round", || io.queued_datagrams() == 32);
+        let first = drain(&mut io);
+        let on_one: Vec<SocketAddr> = first.iter().filter(|g| g.2 == 1).map(|g| g.1).collect();
+        assert!(!on_one.is_empty(), "thread 1 had peers");
+        io.inboxes[1].end.store(true, Ordering::Relaxed);
+        until("thread 1 ends", || {
+            io.pump(NetInstant::ZERO).unwrap();
+            io.socket_info().unwrap().threads_alive == 1
+        });
+        let info = io.socket_info().unwrap();
+        assert_eq!((info.threads, info.threads_alive), (2, 1));
+        for p in &peers {
+            assert!(p.send_to(&1u32.to_le_bytes(), to).unwrap());
+        }
+        until("every peer through thread 0", || {
+            io.queued_datagrams() == 32
+        });
+        let second = drain(&mut io);
+        assert!(second.iter().all(|g| g.2 == 0));
+        for addr in on_one {
+            assert!(second.iter().any(|g| g.1 == addr), "{addr} is black-holed");
+        }
+        // Sends go out through the live socket.
+        let now = NetInstant::ZERO;
+        io.send(now, peers[0].local_addr().unwrap(), b"live")
+            .unwrap();
+        io.pump(now).unwrap();
+        let mut buf = [0u8; 8];
+        until("the reply", || {
+            peers[0].recv_from(&mut buf).unwrap().is_some()
+        });
+        assert_eq!(io.socket_info().unwrap().send_dropped, 0);
+    }
+}

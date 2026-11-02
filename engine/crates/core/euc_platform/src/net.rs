@@ -4,7 +4,10 @@
 //! sends and receives one datagram per call ([`PlatformUdp::send_to`], [`PlatformUdp::recv_from`])
 //! or many ([`PlatformUdp::submit_datagrams`], [`PlatformUdp::poll_datagrams`]). The batched calls
 //! use `sendmmsg`/`recvmmsg` on Linux and fall back to one call per datagram elsewhere, with the
-//! same results. GSO/GRO, `io_uring`, Windows RIO and `SO_REUSEPORT` are still to do.
+//! same results. [`PlatformUdp::wait_readable`] blocks a network IO thread until a datagram is
+//! waiting, and [`UdpOptions::reuse_port`] puts several sockets on one port in a group the kernel
+//! load-balances, on Linux and Android (TRAN-02). GSO/GRO, `io_uring` and Windows RIO are still
+//! to do.
 //!
 //! An IPv6 socket opened with [`UdpOptions::dual_stack`] also carries IPv4. Its peers are always
 //! reported and addressed as plain IPv4 addresses: received IPv4-mapped addresses
@@ -12,6 +15,7 @@
 
 use std::io;
 use std::net::{SocketAddr, SocketAddrV6, UdpSocket};
+use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -34,6 +38,17 @@ pub struct UdpOptions {
     /// Android, which take it from `IP_TOS`; macOS and FreeBSD mark only its IPv6 traffic.
     /// Windows accepts `IP_TOS` but may not honour it.
     pub dscp: Option<u8>,
+    /// `SO_REUSEPORT` load-balancing group: several sockets bind the same address and port,
+    /// and the kernel hands each peer's datagrams to one of them by its 4-tuple. Linux and
+    /// Android only ([`reuse_port_balances`]); elsewhere [`open_udp`] fails with
+    /// [`io::ErrorKind::Unsupported`], since macOS and the BSDs send a port's traffic to one
+    /// socket and let a later binder take it. Every socket of a group sets it.
+    pub reuse_port: bool,
+}
+
+/// Whether [`UdpOptions::reuse_port`] makes a group the kernel load-balances: Linux and Android.
+pub fn reuse_port_balances() -> bool {
+    cfg!(any(target_os = "linux", target_os = "android"))
 }
 
 /// One receive slot for [`PlatformUdp::poll_datagrams`]: a buffer of fixed capacity, filled
@@ -76,6 +91,16 @@ impl DatagramBuf {
     pub fn truncated(&self) -> bool {
         self.truncated
     }
+
+    /// Writes a datagram into the slot as a receive would, cutting it to the capacity: for
+    /// in-memory IO and tests.
+    pub fn fill(&mut self, from: SocketAddr, data: &[u8]) {
+        let n = data.len().min(self.data.len());
+        self.data[..n].copy_from_slice(&data[..n]);
+        self.len = n;
+        self.from = from;
+        self.truncated = n < data.len();
+    }
 }
 
 /// A bound, non-blocking UDP socket.
@@ -104,6 +129,9 @@ pub fn open_udp(bind: SocketAddr, options: UdpOptions) -> io::Result<PlatformUdp
     if bind.is_ipv6() {
         socket.set_only_v6(!options.dual_stack)?;
     }
+    if options.reuse_port {
+        set_reuse_port(&socket)?;
+    }
     if let Some(bytes) = options.send_buffer {
         socket.set_send_buffer_size(bytes)?;
     }
@@ -128,6 +156,20 @@ pub fn open_udp(bind: SocketAddr, options: UdpOptions) -> io::Result<PlatformUdp
         socket,
         v6: bind.is_ipv6(),
     })
+}
+
+/// `SO_REUSEPORT` on Linux and Android; `Unsupported` elsewhere.
+fn set_reuse_port(socket: &Socket) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return socket.set_reuse_port(true);
+    #[allow(unreachable_code)]
+    {
+        let _ = socket;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a SO_REUSEPORT load-balancing group needs Linux or Android",
+        ))
+    }
 }
 
 /// Sets the traffic class byte (DSCP in its top six bits) where the platform has the option.
@@ -156,6 +198,25 @@ fn set_dscp(socket: &Socket, v6: bool, dual_stack: bool, tos: u32) -> io::Result
 impl PlatformUdp {
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.socket.local_addr()
+    }
+
+    /// The send and receive buffer sizes the OS kept, in bytes, which may differ from what
+    /// [`UdpOptions`] asked for (Linux doubles a request and caps it).
+    pub fn buffer_sizes(&self) -> io::Result<(usize, usize)> {
+        let socket = socket2::SockRef::from(&self.socket);
+        Ok((socket.send_buffer_size()?, socket.recv_buffer_size()?))
+    }
+
+    /// Blocks until the socket is readable or `timeout` passes, and says which. It does not
+    /// receive anything. For a network IO thread, which waits here between
+    /// [`Self::poll_datagrams`] calls instead of spinning; never call it on a frame or tick.
+    /// `poll(2)` on Unix and `WSAPoll` on Windows, with the timeout rounded up to whole
+    /// milliseconds. A pending socket error or hang-up counts as readable, so the next receive
+    /// consumes it (after an ICMP reset, Windows reports one until it is read). A timeout or an
+    /// interrupted wait is `false`.
+    pub fn wait_readable(&self, timeout: Duration) -> io::Result<bool> {
+        let ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        wait::readable(&self.socket, ms)
     }
 
     /// Sends one datagram. `Ok(false)` means the OS buffer was full and nothing was sent.
@@ -285,6 +346,72 @@ fn skip_recv_error(e: &io::Error) -> bool {
         e.kind(),
         io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted
     )
+}
+
+/// Waiting for a socket to become readable.
+#[cfg(unix)]
+mod wait {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::os::fd::AsRawFd;
+
+    pub(super) fn readable(socket: &UdpSocket, timeout_ms: i32) -> io::Result<bool> {
+        let mut fd = libc::pollfd {
+            fd: socket.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one initialised `pollfd` for a socket this call borrows, so the
+        // descriptor stays open; the count of 1 matches it, and `poll` only writes `revents`.
+        let n = unsafe { libc::poll(&mut fd, 1, timeout_ms) };
+        match n {
+            n if n > 0 => Ok(fd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0),
+            0 => Ok(false),
+            _ => {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+}
+
+/// Waiting for a socket to become readable.
+#[cfg(windows)]
+mod wait {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::os::windows::io::AsRawSocket;
+
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAPoll, POLLERR, POLLHUP, POLLRDNORM, SOCKET_ERROR, WSAPOLLFD,
+    };
+
+    pub(super) fn readable(socket: &UdpSocket, timeout_ms: i32) -> io::Result<bool> {
+        let mut fd = WSAPOLLFD {
+            fd: socket.as_raw_socket() as usize,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one initialised `WSAPOLLFD` for a socket this call borrows, so the
+        // handle stays open; the count of 1 matches it, and `WSAPoll` only writes `revents`.
+        let n = unsafe { WSAPoll(&mut fd, 1, timeout_ms) };
+        match n {
+            SOCKET_ERROR => {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
+            0 => Ok(false),
+            _ => Ok(fd.revents & (POLLRDNORM | POLLERR | POLLHUP) != 0),
+        }
+    }
 }
 
 /// `sendmmsg`/`recvmmsg` on Linux, in batches of [`mmsg::BATCH`] kept on the stack, so a call
@@ -820,5 +947,87 @@ mod tests {
         assert!(v6
             .submit_datagrams(&[(v4.local_addr().unwrap(), b"x")])
             .is_err());
+    }
+
+    #[test]
+    fn wait_readable_wakes_for_a_datagram_and_times_out_without_one() {
+        let a = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let b = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        assert!(!b.wait_readable(Duration::from_micros(10)).unwrap());
+        assert!(!b.wait_readable(Duration::ZERO).unwrap());
+        let to = b.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            std::thread::yield_now();
+            assert!(a.send_to(b"wake", to).unwrap());
+        });
+        // Blocks until the datagram arrives; the long timeout only stops a broken wait hanging.
+        assert!(b.wait_readable(Duration::from_secs(60)).unwrap());
+        sender.join().unwrap();
+        // Waiting does not consume the datagram.
+        assert!(b.wait_readable(Duration::ZERO).unwrap());
+        let mut buf = [0u8; 16];
+        let (n, _) = wait_for(&b, &mut buf);
+        assert_eq!(&buf[..n], b"wake");
+        assert!(!b.wait_readable(Duration::ZERO).unwrap());
+    }
+
+    #[test]
+    fn buffer_sizes_report_what_the_os_kept() {
+        let udp = open_udp(
+            SocketAddr::from(LOCAL),
+            UdpOptions {
+                send_buffer: Some(128 * 1024),
+                recv_buffer: Some(128 * 1024),
+                ..UdpOptions::default()
+            },
+        )
+        .unwrap();
+        let (send, recv) = udp.buffer_sizes().unwrap();
+        assert!(send > 0 && recv > 0);
+        let sock = socket2::SockRef::from(&udp.socket);
+        assert_eq!(send, sock.send_buffer_size().unwrap());
+        assert_eq!(recv, sock.recv_buffer_size().unwrap());
+    }
+
+    #[test]
+    fn reuse_port_lets_a_group_share_one_port() {
+        let first = UdpOptions {
+            reuse_port: true,
+            ..UdpOptions::default()
+        };
+        let opened = open_udp(SocketAddr::from(LOCAL), first);
+        if !reuse_port_balances() {
+            assert_eq!(opened.unwrap_err().kind(), io::ErrorKind::Unsupported);
+            return;
+        }
+        let a = opened.unwrap();
+        let addr = a.local_addr().unwrap();
+        let b = open_udp(addr, first).unwrap();
+        assert_eq!(b.local_addr().unwrap(), addr);
+        // Without the option, the port is taken.
+        assert!(open_udp(addr, UdpOptions::default()).is_err());
+        // Every datagram from one peer lands on one socket of the group, in order.
+        let peer = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let payloads = numbered(32);
+        let out: Vec<(SocketAddr, &[u8])> = payloads.iter().map(|p| (addr, p.as_slice())).collect();
+        assert_eq!(peer.submit_datagrams(&out).unwrap(), 32);
+        let mut got: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
+        let mut bufs: Vec<DatagramBuf> = (0..32).map(|_| DatagramBuf::new(64)).collect();
+        // A bounded wait, not a clock: loopback delivers inside the send.
+        for _ in 0..1_000_000 {
+            if got[0].len() + got[1].len() == 32 {
+                break;
+            }
+            for (i, s) in [&a, &b].into_iter().enumerate() {
+                let n = s.poll_datagrams(&mut bufs).unwrap();
+                got[i].extend(bufs[..n].iter().map(|d| d.data().to_vec()));
+            }
+            std::thread::yield_now();
+        }
+        assert!(
+            got[0].is_empty() || got[1].is_empty(),
+            "one peer, one socket"
+        );
+        assert_eq!(got.concat(), payloads, "every datagram, in order");
     }
 }
