@@ -379,6 +379,24 @@ fn bodies_touching_a_proxy_are_proxied_too() {
 }
 
 #[test]
+fn a_proxy_from_an_earlier_call_is_held_again() {
+    // Two subset calls in one window with no step between: the first holds the sleeping row as
+    // proxies, which puts it in rapier's awake set; later calls must hold it again.
+    let jobs = JobSystem::new(0);
+    let (mut world, boxes, ball) = row(BodyDesc::dynamic(wp(-0.802, 0.3, 0.0)));
+    let before = states(&world, &boxes);
+    world.step_subset(&jobs, DT, &[ball]).unwrap();
+    assert_eq!(states(&world, &boxes), before);
+    world
+        .teleport_body(ball, wp(-20.0, 0.3, -20.0), Quat::IDENTITY)
+        .unwrap();
+    for i in 0..10 {
+        world.step_subset(&jobs, DT, &[ball]).unwrap();
+        assert_eq!(states(&world, &boxes), before, "call {i}");
+    }
+}
+
+#[test]
 fn a_kinematic_body_reaching_a_sleeper_holds_it() {
     let jobs = JobSystem::new(0);
     let (mut world, boxes, _) = row(BodyDesc::dynamic(wp(-20.0, 0.3, -20.0)));

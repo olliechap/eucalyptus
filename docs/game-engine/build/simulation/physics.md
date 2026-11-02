@@ -338,13 +338,13 @@ slot, events only for pairs with a listed body. The in-house backend (PHYS-09/10
 full-snapshot rollback stays bit-exact; `bench_step_subset` reported against `bench_resim_window`.
 
 **Built.** `step_subset` checks the list, then chooses proxies from current body poses: every
-awake unlisted dynamic body, every sleeping one a listed or moving kinematic body can reach this
+unlisted dynamic body in rapier's awake set, every sleeping one a listed or moving kinematic body can reach this
 tick, and every one sharing a contact pair or joint with those, closed over contacts and joints; a
 debug assertion checks that the bodies left alone stay asleep. Each proxy is held as a kinematic
 body with its pairs kept active, then its type, CCD, active types and MPSN state are written back;
 a proxy that was asleep wakes on the next step, with its resting contacts in the impact memory.
 Kinematic bodies follow their targets; events are only those of listed pairs, sleep and wake only
-for listed bodies; no joint breaks, no rewind slot. Tests: 18 in `tests/step_subset.rs`. On a
+for listed bodies; no joint breaks, no rewind slot. Tests: 19 in `tests/step_subset.rs`. On a
 4-vCPU cloud VM in release, `bench_step_subset_quiet` about 0.72–0.78 ms (the physics figure read
 against `bench_resim_window`'s 0.8 ms) and the stress `bench_step_subset` about 6.5–6.8 ms.
 

@@ -1818,6 +1818,19 @@ impl PhysicsWorld {
                     .push(swept.loosened(turn * r + c.contact_skin() + margin));
             }
         }
+        // Seeds: bodies in rapier's awake set. That is not the sleep flag: a proxy that was
+        // asleep is in the awake set, flagged asleep, until a `step` wakes it.
+        for raw in st.islands.active_bodies() {
+            let h = body_handle(raw);
+            if st
+                .body_meta
+                .get(&h)
+                .is_some_and(|m| m.kind == BodyKind::Dynamic)
+                && s.listed.binary_search(&h).is_err()
+            {
+                Self::choose(s, h);
+            }
+        }
         // Seeds: awake bodies and sleeping bodies in reach.
         for (h, meta) in &st.body_meta {
             if meta.kind != BodyKind::Dynamic || s.listed.binary_search(h).is_ok() {
@@ -2022,6 +2035,22 @@ impl PhysicsWorld {
                     .get(raw_body(*h))
                     .is_none_or(|rb| rb.is_sleeping()),
                 "step_subset woke body {:#x}, which it left alone",
+                h.to_bits()
+            );
+        }
+        for raw in self.state.islands.active_bodies() {
+            let h = body_handle(raw);
+            debug_assert!(
+                self.state
+                    .body_meta
+                    .get(&h)
+                    .is_none_or(|m| m.kind != BodyKind::Dynamic)
+                    || s.listed.binary_search(&h).is_ok()
+                    || s.proxies
+                        .bodies
+                        .binary_search_by_key(&h, |p| p.handle)
+                        .is_ok(),
+                "step_subset left body {:#x} alone in the backend's awake set",
                 h.to_bits()
             );
         }
