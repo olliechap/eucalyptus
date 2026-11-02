@@ -4,9 +4,9 @@
 |---|---|
 | Module spec | [networking/replication.md](../../modules/networking/replication.md) |
 | Crates | `euc_replication`, `euc_replication_macros`, `euc_replication_attrs` (the `replicated` key table and the `rpc` argument rules; no dependencies), `euc_replication_mesh` (P7); the first three built by REPL-01 |
-| Level now | started: the API skeleton and macros (REPL-01, review) |
+| Level now | started: the API skeleton and macros (REPL-01, review), and the registry and schema hashes (REPL-02, review) |
 | Next level | v1 for the multiplayer slice (P3b), v2 at 150 players (P6), server meshing (P7) |
-| Checked against | `main` at `06e698b5` |
+| Checked against | `main` at `88ee5d59` |
 
 ## Where the code stands
 
@@ -17,7 +17,14 @@ network. Settings: 14 keys, none live.
   `#[derive(Replicated)]` and `#[rpc]` check their keys against the attrs crate's table at compile
   time; `NetEntity`, `NetReplicate`, `NetId`, `Authority`, `Owner` and the opaque ids; a
   `ReplicationPlugin` that needs transport's and registers nothing; `ReplicationConfig` reads the
-  `repl.*` settings and nothing reads it. No registry, sending or applying yet.
+  `repl.*` settings and nothing reads it.
+- REPL-02 (review): `ReplicationRegistryBuilder` checks each `Replicated` type against its
+  `TypeInfo` and derived codec plan, and `finish` sorts by `Replicated::NAME`, binds
+  `ComponentId`s and returns an immutable `ReplicationRegistry` with `schema_hash`,
+  `class_table_hash`, `check_remote`, `export_schema` (pinned by a golden) and erased
+  `encode`/`decode_insert` functions. Classes register with `NetClassDesc::new`. A nested type's
+  own codec is not in the hash yet (the nested-codec gap). Nothing is wired into the plugin, and
+  nothing sends or applies yet.
 
 ## Work packages
 
@@ -273,14 +280,155 @@ Provisional on: TRAN-01, REFL-04, REFL-02 and ECS-09 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-01, REFL-04 | todo |
+| P3b | M | REPL-01, REFL-04 | review |
 
-**Goal.** Components marked `#[replicated]` (with quantisation, priority and owner-only attributes)
-register from reflection, with a schema hash for the handshake and codec binding through `NetCodec`.
+**Goal.** `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes,
+checking each component against its reflected `TypeInfo` and its derived `NetCodec` plan.
+`finish` sorts components by `Replicated::NAME` and classes by name, assigns `ComponentNetId`s
+and `NetClass`es, binds each component to the world's `ComponentId`, and returns an immutable
+`ReplicationRegistry`. That registry gives the `schema_hash` and `class_table_hash` both ends
+compare at connect, the type-erased codec functions REPL-03 sends with, and `export_schema`,
+which REPL-11's `net.repl.registry` returns.
 
-**Tests.** Unit tests; a schema golden; a fixture component's `TypeInfo` carries `replicated`,
-`replicated.*` and `net.*` (the REFL-04 keys), and `T::DESC` equals the runtime parse of those attrs;
-`#[replicated]` without the derive and an unknown key are compile errors (`compile_fail` doctests).
+**Read first.** Replication spec: Public API sketch (`ReplicationRegistry`), What-to-build item 1,
+Data formats (handshake payload, class data), Agent surface (`net.repl.registry`). The REPL-01
+section and `reviews/repl01-pr288-review.md` (N1). `euc_transport::codec_plan` (`check_net_plan`,
+`net_plan`). `euc_ecs::World::register_component(name, sparse)` and `register_reflect`.
+`euc_asset_db::ContentHash` and `ContentHasher`. `euc_transport::ChannelLayoutBuilder::build`
+(the `layout_hash` precedent). The `NAME` emission in `euc_replication_macros::expand_rpc`.
+`reviews/repl02-expansion-review.md`.
+
+**API.** As the spec's sketch: `Replicated::NAME`, `ReplicationRegistryBuilder` (`new`,
+`register::<T>`, `register_class`, `finish(self, &mut World)`), `ReplicationRegistry` (`builder`,
+`net_id::<T>`, `net_id_of`, `component`, `components`, `class`, `class_desc`, `classes`,
+`schema_hash`, `class_table_hash`, `check_remote`, `export_schema`), `RegisteredComponent`
+(`#[non_exhaustive]`, with crate-private `encode` and `decode_insert`), `RegistryError`
+(`NotReplicated`, `BadName`, `CustomCondition`, `Attr`, `DescMismatch`, `Codec`, `Duplicate`,
+`DuplicateClass`, `BadClass`, `TooMany`), and `ReplicationError::ClassTableMismatch`.
+
+**Steps.**
+
+1. `register::<T>()` returns `Ok(())` at once if `T`'s `TypeId` is already registered. Otherwise
+   it checks, in this order:
+   - the first entry of `T::type_info().attrs` is the `replicated` marker (`NotReplicated`);
+   - `T::NAME` is non-empty `::`-separated segments whose last equals `TypeInfo::name` without
+     `r#` (`BadName`);
+   - `T::DESC.condition` is built in (`CustomCondition`);
+   - `parse_replicated` over the `replicated.*` entries succeeds (`Attr`);
+   - `T::DESC` equals that parse field by field, through an exhaustive destructure of
+     `ReplicatedDesc`, with `priority` compared by bits. The first field that differs, in the
+     order stream, condition, priority, max_hz, profile, is named (`DescMismatch`). Because
+     the parse enforces every range, this closes N1: a hand-written `Replicated` whose `DESC`
+     is out of range, uses `Custom`, or has no `#[replicated]` is refused;
+   - `euc_transport::check_net_plan::<T>()` passes. A hand-written `NetCodec` has no plan and
+     is refused (`Codec`), so hand-written codecs go on field types;
+   - no other type has taken `T::NAME` (`Duplicate`).
+2. Ids are assigned by `finish`, never by `register`. `finish(self, world)` consumes the
+   builder, so nothing can register afterwards. A new plugin, mod or hot-reloaded replicated
+   type means a new registry and a new session.
+3. `derive(Replicated)` also emits
+   `const NAME: &'static str = ::core::concat!(::core::module_path!(), "::", "<Type>");`, the
+   identifier without `r#`, exactly as `#[rpc]` emits `Rpc::NAME`. `finish` sorts components by
+   `NAME` and classes by `NetClassDesc::name`, in byte order. `std::any::type_name` is never used
+   for an id, a hash or the export. `TypeId` is used only for lookups, never for order.
+4. `finish` calls `world.register_component::<T>(T::type_info().name, false)` for each entry,
+   in net id order. A component its owner already registered keeps its id and storage, so
+   `finish` runs after every plugin that owns a replicated component has registered it. Each
+   world gets its own registry, built from the same registrations. Where `finish` runs in the
+   app is REPL-03's.
+5. Codec binding: each entry stores two monomorphised fn pointers (`encode`, `decode_insert`) that
+   read `T` from the world and call `NetCodec::encode`, or decode and `World::insert`. REPL-02
+   tests them on a world; REPL-03 sends with them. The erased functions use `World::get` and
+   `World::insert` only. A replicated component may be immutable (ECS-09), and `get_mut` on one
+   fails to build. `decode_insert` treats its input as untrusted: it returns an error and never
+   panics.
+6. The schema hash: blake3 through `euc_asset_db::ContentHash`, truncated to the first 8 bytes,
+   little-endian, over this encoding (version 1). All integers are little-endian at the width
+   given. `field(x)` is `ContentHasher::field`: a `u64` length, then the bytes. Codes are written
+   by explicit `match`, never by `as` casts on discriminants or by `Debug` text.
+
+   ```text
+   schema_hash = ContentHash prefix_u64 of:
+     field(b"euc.replication.schema")   u16 version = 1   u32 component count
+     per component, in ComponentNetId order:
+       field(NAME)
+       u8  stream       Snapshot 0, Event 1
+       u8  condition    All 0, OwnerOnly 1, SkipOwner 2, TeamOnly 3   (Custom is refused at register)
+       u32 priority.to_bits()
+       u16 max_hz       0 for none (the key's range is 1..=128)
+       field(profile)   empty for none (a profile is never empty)
+       u32 MAX_BITS     u32 MAX_DELTA_BITS
+       u8  is_enum      u32 shape count (1 for a struct; enum variants in declaration order)
+       per shape: u32 field count, then per field, from net_plan(TypeInfo) zipped with its FieldInfo:
+         u8 codec       Inner 0, IntRange 1, UintBits 2, FloatRange 3
+         Inner:         field(FieldInfo::type_name)
+         IntRange:      i128 min, i128 max (16 bytes each), u32 bits
+         UintBits:      u32 bits
+         FloatRange:    u32 min.to_bits(), u32 max.to_bits(), u32 bits
+
+   class_table_hash = ContentHash prefix_u64 of:
+     field(b"euc.replication.classes")  u16 version = 1   u32 class count
+     per class, in NetClass order:
+       field(name)
+       u32 relevancy_radius_m.to_bits()  u32 base_priority.to_bits()  u32 min_hz.to_bits()
+       u32 max_hz.to_bits()              u32 dormancy_after_s.to_bits()
+       u8  always_relevant_to_owner
+   ```
+
+   Field and variant names are not hashed. A nested type's codec is covered only through
+   `MAX_BITS` and its spelled type name. Any encoding change bumps the version.
+7. `export_schema()` (`serde_json = { workspace = true }` in `euc_replication`'s
+   `[dependencies]`; it is already in the crate's build through `euc_reflect`) returns:
+
+   ```json
+   {"encoding": 1,
+    "schema_hash": "0x…",
+    "class_table_hash": "0x…",
+    "components": [{"net_id", "name", "type", "stream", "condition", "priority", "max_hz",
+                    "profile", "max_bits", "max_delta_bits",
+                    "fields": [..] | "variants": [{"name", "fields": [..]}]}],
+    "classes": [{"net_class", "name", "relevancy_radius_m", "base_priority", "min_hz", "max_hz",
+                 "dormancy_after_s", "always_relevant_to_owner"}]}
+   ```
+
+   Each field entry is `{"name", "type", "codec": "inner" | "int_range" | "uint_bits" |
+   "float_range", "min"?, "max"?, "bits"?}`. The hashes are `{:#018x}` strings. `IntRange`
+   bounds are numbers when they fit `i64` or `u64` and decimal strings otherwise; `f32` values go
+   through `f64::from`. Enum values are written as the attribute spells them (`"snapshot"`,
+   `"OwnerOnly"`).
+8. `register_class` refuses: a name that is not `[a-z][a-z0-9_]*` of at most 32 bytes (the profile
+   grammar), or that is a duplicate; a `relevancy_radius_m`, `base_priority`, `min_hz` or `max_hz`
+   that is not finite and above 0; `max_hz` above 128; `min_hz > max_hz`; and a
+   `dormancy_after_s` that is not finite or has its sign bit set. Strict now; widening later is
+   additive.
+9. Nothing is wired into `ReplicationPlugin` yet: REPL-03 builds the registry in the plugin when it
+   has a send path. No setting changes.
+
+Carried items: `AttrError` becomes `#[non_exhaustive]`, and the attrs crate's doc says other crates
+read `replicated` keys through `euc_replication`'s registry. `NetClassDesc` becomes
+`#[non_exhaustive]` with `new(name, relevancy_radius_m)` (the spec's `pawn` values otherwise) and
+`with_base_priority`, `with_rates`, `with_dormancy_after_s` and `with_always_relevant_to_owner`.
+
+**Tests.**
+- `register_refuses_a_disagreeing_impl`: hand-written `Replicated` impls with no `#[replicated]`, a
+  `DESC` that differs from the attrs in each field, an out-of-range `priority` and `max_hz`, and
+  `Custom`, each refused with its error.
+- `codec_plan_mismatch_is_refused`: a hand-written `NetCodec` with no plan, and one whose
+  `NET_PLAN` differs from its reflection.
+- `ids_are_sorted_by_name`: at least four types in every order give the same ids and both hashes.
+- `name_is_the_module_path`, including a raw identifier, which loses its `r#`.
+- `one_bare_name_in_two_modules`, `same_name_twice_is_refused` (`Duplicate`, `BadName`) and
+  `registering_a_type_twice_does_nothing`.
+- `the_hash_moves_when_anything_does`: each `DESC` field, `NAME`, a codec range of the same bit
+  width, a field type, adding a type, and each class field; a field rename does not move it.
+- `the_two_hashes_are_domain_separated`.
+- `schema_golden`: the golden set's parsed `export_schema` against `tests/golden/repl_schema.json`,
+  with the encoding version and both hashes pinned as constants (bless with `EUC_BLESS=1`).
+- `finish_binds_in_any_world` and `finish_keeps_existing_storage`.
+- `erased_codec_round_trips` (an immutable component, and an entity without one) and
+  `decode_insert_refuses_bad_bits` (truncated and 10,000 seeded random inputs).
+- `check_remote`, `class_validation` and `export_writes_hashes_as_hex_strings`.
+- A `compile_fail` doctest: registering after `finish`. The REPL-01 `compile_fail` doctests stay.
 
 **From REPL-01.** REPL-02 keeps the registry, the schema hash and golden, and registration from
 `TypeInfo` through `euc_replication_attrs::parse_replicated`. `register::<T>()` refuses a type whose
@@ -289,9 +437,37 @@ register from reflection, with a schema hash for the handshake and codec binding
 compile-error tests already exist after REPL-01. Name `export_schema` here when this WP is
 expanded; REPL-11's `net.repl.registry` uses it.
 
-**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_replication -p euc_replication_macros -p euc_replication_attrs`;
+`cargo run -p xtask -- ci`.
 
-**Review.** Registration order is sorted; the hash is stable across builds.
+**Review.**
+- Ids and both hashes depend only on what is registered: any registration order, any world,
+  every platform and toolchain give the same values. `std::any::type_name` and `TypeId` order
+  never reach an id, a hash or the export.
+- The hash covers every value that changes the wire, and field and variant names are not in it.
+  The nested-codec gap is documented.
+- A hand-written `Replicated` cannot skip the attribute rules. `DESC` is compared through an
+  exhaustive destructure, so a field added to `ReplicatedDesc` fails to build until it is
+  compared and hashed.
+- The erased codec functions never call `get_mut`, and `decode_insert` never panics.
+- The docs, the sketch, Implementation status and `progress.md` move with the code.
+
+Resolution (delegated review, 2026-11-02): the builder, `NAME`, binding, the encoding, the export
+and the tests as in `reviews/repl02-expansion-review.md`.
+
+**Built.** As above, in `euc_replication`'s `registry` module, with unit tests for the erased
+functions and the hand-written impls, and `tests/registry.rs` for the public API. Additions the
+steps do not list:
+
+- `ReplicationError::World(EcsError)`: `decode_insert` reports an insert the world refuses (a dead
+  entity) with it, since no existing variant fit.
+- `SCHEMA_ENCODING` (1) is public, and a unit test writes the documented bytes out by hand and
+  checks both hashes against them.
+- `euc_replication_macros` asks for `syn`'s `full` feature, which `#[rpc]` (REPL-01) already
+  needed; without it `cargo test -p euc_replication_macros` alone did not build.
+- `ConditionId`'s field is `pub(crate)`, so the registry's tests can build a `Custom` condition.
+
+Provisional on: REPL-01, REFL-04, REFL-02, TRAN-01 and ECS-09 (review).
 
 ### REPL-03 Full-state replication (the oracle)
 
@@ -309,6 +485,17 @@ the start (invariant 8), using `Owner`. It declares replication's `ChannelLayout
 `events`, `rpc_unreliable`, `blob`, in that order), so `layout_hash` is fixed once. It writes
 decoded components directly; the `ReplicationSink` trait is REPL-08's. It adds `NetEntity::stable`,
 `LevelInstanceId`, `Snapshot`, `ApplyReport`, `NetEntityMap`, `NetSpawned` and `NetDespawned`.
+
+**From REPL-02.** REPL-03 builds the registry in the app. Every plugin registers its
+replicated types and classes in shared code, so client and server register the same set.
+`finish` runs once per world, after every component owner has registered its storage and
+before the first tick. The kernel has no step after every plugin's `build` today, so REPL-03
+says where `finish` runs and adds what it needs. `ReplicationPlugin` becomes
+`#[non_exhaustive]` with a constructor when it gains a field. The first `events` message
+carries `schema_hash` and `class_table_hash`, and `check_remote` refuses a mismatch with both
+values. REPL-03 sends with `RegisteredComponent`'s erased `encode` and applies with
+`decode_insert`. Authored data names a class by `NetClassDesc::name`, and REPL-03 decides how
+a template or scene spells it.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -341,11 +528,15 @@ limits.
 
 **From REPL-01.** REPL-05 keeps sending, validation, rate limits, `RpcRejectReason`, the function
 form of `#[rpc]`, and a refusal of two RPCs with the same `NAME`. It may add a `name = ".."` key
-(`name` is reserved).
+(`name` is reserved). `Rpc` is not sealed, so registration refuses a `ToServer` RPC whose
+`MAX_PER_SECOND` is 0 (`reviews/repl01-pr288-review.md`, N1). The rate limit never rests on
+`#[rpc]` alone. RPCs register in `ReplicationRegistryBuilder`, sorted by `Rpc::NAME`, and join the
+schema hash as a new section under encoding version 2.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
-**Review.** Every client-to-server RPC has a validator.
+**Review.** Every client-to-server RPC has a validator and a rate limit above 0, hand-written `Rpc`
+impls included.
 
 ### REPL-06 Interest management
 
@@ -436,6 +627,9 @@ under the joining client's send budget. QUIC is not used (reviews/tran05-phase-d
 bandwidth goldens that flag outliers.
 
 **Tests.** Contract tests.
+
+**From REPL-02.** `net.repl.registry` returns `ReplicationRegistry::export_schema()`. Update
+the Agent surface table's output to its shape.
 
 **Done when.** `cargo test -p euc_replication -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 

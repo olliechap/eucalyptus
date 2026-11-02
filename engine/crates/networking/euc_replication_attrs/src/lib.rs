@@ -1,7 +1,8 @@
 //! The `replicated` attribute key table and the `rpc` argument rules. `#[derive(Replicated)]`
 //! and `#[rpc]` (in `euc_replication_macros`) call it at compile time, and replication's
 //! registry (REPL-02) calls it at run time over `TypeInfo::attrs`, so the two cannot disagree.
-//! Use it through `euc_replication`.
+//! Other crates read `replicated` keys through `euc_replication`'s registry, not through this
+//! crate.
 //!
 //! The `replicated` keys (values are the reflection spec's canonical text, REFL-04; keys come
 //! without the `replicated.` prefix):
@@ -160,6 +161,7 @@ impl Attr {
 
 /// What is wrong with a `#[replicated(..)]` or an `#[rpc(..)]`. Each names its key.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AttrError {
     UnknownKey {
         attr: Attr,

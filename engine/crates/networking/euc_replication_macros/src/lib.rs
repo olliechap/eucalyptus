@@ -414,8 +414,10 @@ fn expand_replicated(input: &DeriveInput) -> Result<TokenStream> {
     if let Some(profile) = spec.profile {
         calls.extend(quote!(.with_profile(#profile)));
     }
+    let name = ident.unraw().to_string();
     Ok(quote! {
         impl ::euc_replication::Replicated for #ident {
+            const NAME: &'static str = ::core::concat!(::core::module_path!(), "::", #name);
             const DESC: ::euc_replication::ReplicatedDesc =
                 ::euc_replication::ReplicatedDesc::DEFAULT #calls;
         }

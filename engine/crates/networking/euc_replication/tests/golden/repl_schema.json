@@ -1,0 +1,174 @@
+{
+  "class_table_hash": "0xf3634505b5544216",
+  "classes": [
+    {
+      "always_relevant_to_owner": true,
+      "base_priority": 1.5,
+      "dormancy_after_s": 0.0,
+      "max_hz": 60.0,
+      "min_hz": 1.0,
+      "name": "pawn",
+      "net_class": 0,
+      "relevancy_radius_m": 150.0
+    },
+    {
+      "always_relevant_to_owner": true,
+      "base_priority": 1.0,
+      "dormancy_after_s": 2.0,
+      "max_hz": 30.0,
+      "min_hz": 2.0,
+      "name": "vehicle",
+      "net_class": 1,
+      "relevancy_radius_m": 400.0
+    }
+  ],
+  "components": [
+    {
+      "condition": "OwnerOnly",
+      "fields": [
+        {
+          "bits": 10,
+          "codec": "int_range",
+          "max": 999,
+          "min": 0,
+          "name": "rounds",
+          "type": "u16"
+        },
+        {
+          "bits": 3,
+          "codec": "uint_bits",
+          "name": "clips",
+          "type": "u8"
+        }
+      ],
+      "max_bits": 13,
+      "max_delta_bits": 15,
+      "max_hz": null,
+      "name": "registry::Ammo",
+      "net_id": 0,
+      "priority": 1.0,
+      "profile": "inventory",
+      "stream": "snapshot",
+      "type": "Ammo"
+    },
+    {
+      "condition": "TeamOnly",
+      "max_bits": 19,
+      "max_delta_bits": 20,
+      "max_hz": 128,
+      "name": "registry::Stance",
+      "net_id": 1,
+      "priority": 0.25,
+      "profile": "a_b2",
+      "stream": "event",
+      "type": "Stance",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Idle"
+        },
+        {
+          "fields": [
+            {
+              "codec": "inner",
+              "name": "0",
+              "type": "u8"
+            }
+          ],
+          "name": "Moving"
+        },
+        {
+          "fields": [
+            {
+              "bits": 7,
+              "codec": "int_range",
+              "max": 45,
+              "min": -45,
+              "name": "degrees",
+              "type": "i32"
+            },
+            {
+              "bits": 10,
+              "codec": "float_range",
+              "max": 1.0,
+              "min": -1.0,
+              "name": "weight",
+              "type": "f32"
+            }
+          ],
+          "name": "Leaning"
+        }
+      ]
+    },
+    {
+      "condition": "All",
+      "fields": [
+        {
+          "bits": 64,
+          "codec": "int_range",
+          "max": 9000000000000000000,
+          "min": -9000000000000000000,
+          "name": "v",
+          "type": "i64"
+        },
+        {
+          "codec": "inner",
+          "name": "pos",
+          "type": "f32"
+        }
+      ],
+      "max_bits": 96,
+      "max_delta_bits": 98,
+      "max_hz": null,
+      "name": "registry::Wide",
+      "net_id": 2,
+      "priority": 2.0,
+      "profile": null,
+      "stream": "snapshot",
+      "type": "Wide"
+    },
+    {
+      "condition": "All",
+      "fields": [
+        {
+          "bits": 8,
+          "codec": "int_range",
+          "max": 200,
+          "min": 0,
+          "name": "value",
+          "type": "u16"
+        }
+      ],
+      "max_bits": 8,
+      "max_delta_bits": 9,
+      "max_hz": 60,
+      "name": "registry::a::Health",
+      "net_id": 3,
+      "priority": 1.0,
+      "profile": "pawn",
+      "stream": "snapshot",
+      "type": "Health"
+    },
+    {
+      "condition": "All",
+      "fields": [
+        {
+          "codec": "inner",
+          "name": "0",
+          "type": "u8"
+        }
+      ],
+      "max_bits": 8,
+      "max_delta_bits": 9,
+      "max_hz": null,
+      "name": "registry::loop",
+      "net_id": 4,
+      "priority": 1.0,
+      "profile": null,
+      "stream": "snapshot",
+      "type": "r#loop"
+    }
+  ],
+  "encoding": 1,
+  "schema_hash": "0x2d4804f75e974c49"
+}

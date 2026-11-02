@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** The API skeleton and macros (REPL-01, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationPlugin { role, config }` needs `TransportPlugin` and registers nothing yet; `ReplicationConfig` reads the 14 `repl.*` settings, none live. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples.
+**Done.** The API skeleton and macros (REPL-01, review), and the registry and schema hashes (REPL-02, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationPlugin { role, config }` needs `TransportPlugin` and registers nothing yet; `ReplicationConfig` reads the 14 `repl.*` settings, none live. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples. The registry (REPL-02): `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes, and `finish(&mut World)` consumes it and returns an immutable `ReplicationRegistry`. `derive(Replicated)` also writes `Replicated::NAME` as `concat!(module_path!(), "::", "<Type>")`. `register` checks, in order, the `replicated` marker, that `NAME` ends in `TypeInfo::name`, a built-in condition, the runtime parse of the stored keys, `DESC` against that parse (an exhaustive destructure, `priority` by bits), the derived `NetCodec` plan against reflection (a hand-written codec is refused), and that no other type has `NAME`; registering a type twice does nothing. `register_class` refuses a bad or duplicate name and any radius, priority or rate that is not finite and above 0, `max_hz` above 128, `min_hz` above `max_hz`, and a negative or non-finite dormancy. `finish` sorts components by `NAME` and classes by name in byte order, binds each component with `World::register_component(TypeInfo::name, false)`, keeping storage its owner chose, and computes `schema_hash` and `class_table_hash`: the first 8 bytes of blake3 (`ContentHash`) over a versioned (`SCHEMA_ENCODING` 1), domain-separated, fixed-width encoding that covers every `DESC` value, `MAX_BITS`, `MAX_DELTA_BITS` and the reflected codec plan, but not field or variant names. **Gap:** a nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's spelled type name, so a nested range change of the same width is not detected until the encoding recurses (version 2). `check_remote` gives `SchemaMismatch` or the new `ClassTableMismatch`. `export_schema` writes the JSON `net.repl.registry` will return, hashes as `{:#018x}` strings, pinned by a golden file. Each `RegisteredComponent` carries crate-private `encode` and `decode_insert` functions for REPL-03, which use `World::get` and `World::insert` only and return errors (`Decode`, or the new `ReplicationError::World`) on bad input. `NetClassDesc` and `AttrError` are `#[non_exhaustive]`; `NetClassDesc::new` and `with_*` build a class. Nothing is wired into `ReplicationPlugin` yet; REPL-03 decides where `finish` runs.
 
-**Still to do.** Everything else in this module: the registry and schema hash (REPL-02), full-state replication and client apply (REPL-03), baselines and deltas (REPL-04), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, and custom conditions (REPL-17).
+**Still to do.** Everything else in this module: full-state replication and client apply (REPL-03), baselines and deltas (REPL-04), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, and custom conditions (REPL-17).
 
 ## Purpose and scope
 
@@ -160,7 +160,7 @@ implicitly through transport acks.
 ### Data model on the server
 
 ```text
-ReplicationRegistry (process-wide, from euc_reflect)
+ReplicationRegistry (one per world, built identically on every peer, from euc_reflect)
   ComponentNetId 0: Transform      codec: pos cell+offset 1 mm, rot smallest-3 10 b   cond: All
   ComponentNetId 1: Health         codec: u8 range 0..=200                            cond: All
   ComponentNetId 2: Ammo           codec: u8                                           cond: OwnerOnly
@@ -366,6 +366,9 @@ Signatures only. `Replicated`, `ReplicationRegistry`, `NetEntity`, `RelevancyPol
 ///     #[net(range = 0..=200)] pub value: u16,
 /// }
 pub trait Replicated: Component + Reflect + NetCodec {
+    /// `concat!(module_path!(), "::", "<Type>")`, as `Rpc::NAME`: the registry's sort key and the
+    /// name the schema hash, `export_schema` and tools use.
+    const NAME: &'static str;
     const DESC: ReplicatedDesc;
 }
 
@@ -384,20 +387,72 @@ pub enum ReplicationCondition { All, OwnerOnly, SkipOwner, TeamOnly, Custom(Cond
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind { Snapshot, Event }
 
-/// Built at startup from every `Replicated` type; identical on client and server.
-pub struct ReplicationRegistry { /* ComponentNetId <-> ComponentId, codecs, classes */ }
+#[derive(Default)]
+pub struct ReplicationRegistryBuilder { /* pending components and classes */ }
+
+impl ReplicationRegistryBuilder {
+    pub fn new() -> Self;
+    /// Checks T and records it. Registering the same type again does nothing.
+    pub fn register<T: Replicated>(&mut self) -> Result<(), RegistryError>;
+    pub fn register_class(&mut self, class: NetClassDesc) -> Result<(), RegistryError>;
+    /// Sorts components by `Replicated::NAME` and classes by name (byte order), assigns ids,
+    /// registers each component in `world` and computes both hashes.
+    pub fn finish(self, world: &mut World) -> Result<ReplicationRegistry, RegistryError>;
+}
+
+/// Immutable. One per world; the same registrations give the same ids and hashes in every
+/// world and on every peer, while `ComponentId`s may differ.
+pub struct ReplicationRegistry { /* entries by net id, ComponentId map, classes, hashes */ }
 
 impl ReplicationRegistry {
-    pub fn register<T: Replicated>(&mut self) -> ComponentNetId;
-    pub fn register_class(&mut self, class: NetClassDesc) -> NetClass;
+    pub fn builder() -> ReplicationRegistryBuilder;
+    pub fn net_id<T: Replicated>(&self) -> Option<ComponentNetId>;
     pub fn net_id_of(&self, id: ComponentId) -> Option<ComponentNetId>;
+    pub fn component(&self, id: ComponentNetId) -> Option<&RegisteredComponent>;
+    pub fn components(&self) -> impl ExactSizeIterator<Item = &RegisteredComponent> + '_; // net id order
+    pub fn class(&self, name: &str) -> Option<NetClass>;
+    pub fn class_desc(&self, class: NetClass) -> Option<&NetClassDesc>;
+    pub fn classes(&self) -> impl ExactSizeIterator<Item = (NetClass, &NetClassDesc)> + '_; // NetClass order
     /// Exchanged at connect; mismatch disconnects with a clear error.
     pub fn schema_hash(&self) -> u64;
+    pub fn class_table_hash(&self) -> u64;
+    /// `SchemaMismatch` or `ClassTableMismatch`, each with both values.
+    pub fn check_remote(&self, schema_hash: u64, class_table_hash: u64)
+        -> Result<(), ReplicationError>;
     pub fn export_schema(&self) -> serde_json::Value;
+}
+
+#[derive(Clone, Debug)] #[non_exhaustive]
+pub struct RegisteredComponent {
+    pub net_id: ComponentNetId,
+    pub component: ComponentId,
+    pub name: &'static str,                  // Replicated::NAME
+    pub type_info: &'static TypeInfo,
+    pub desc: ReplicatedDesc,
+    pub max_bits: u32,
+    pub max_delta_bits: u32,
+    // crate-private, monomorphised per T: encode(&World, Entity, &mut BitWriter) -> Result<bool, _>
+    // (false when the entity has none) and decode_insert(&mut World, Entity, &mut BitReader)
+    // -> Result<(), ReplicationError>. They use World::get and World::insert only.
+}
+
+#[derive(thiserror::Error, Debug, Clone, PartialEq)] #[non_exhaustive]
+pub enum RegistryError {
+    NotReplicated { name: &'static str },              // no `replicated` marker first in TypeInfo::attrs
+    BadName { name: &'static str },                    // NAME is not `::` segments ending in TypeInfo::name
+    CustomCondition { name: &'static str },            // REPL-17
+    Attr { name: &'static str, error: AttrError },     // the runtime parse refused the stored attrs
+    DescMismatch { name: &'static str, field: &'static str }, // T::DESC != the parse
+    Codec { name: &'static str, error: CodecError },   // check_net_plan, a hand-written NetCodec included
+    Duplicate { name: &'static str },                  // two types with one NAME
+    DuplicateClass { name: String },
+    BadClass { name: String, reason: &'static str },
+    TooMany,                                           // more than 65,536 components, or classes
 }
 
 /// Per entity class: which components, radii, rates, base priority.
 #[derive(Clone, Debug, Reflect)]
+#[non_exhaustive]
 pub struct NetClassDesc {
     pub name: String,                // "pawn", "vehicle", "prop", "projectile"
     pub relevancy_radius_m: f32,
@@ -406,6 +461,15 @@ pub struct NetClassDesc {
     pub max_hz: f32,
     pub dormancy_after_s: f32,
     pub always_relevant_to_owner: bool,
+}
+
+impl NetClassDesc {
+    /// base_priority 1.0, min_hz 1.0, max_hz 60.0, dormancy_after_s 2.0, always relevant to owner.
+    pub fn new(name: impl Into<String>, relevancy_radius_m: f32) -> Self;
+    pub fn with_base_priority(self, v: f32) -> Self;
+    pub fn with_rates(self, min_hz: f32, max_hz: f32) -> Self;
+    pub fn with_dormancy_after_s(self, v: f32) -> Self;
+    pub fn with_always_relevant_to_owner(self, v: bool) -> Self;
 }
 
 // ---------- Network identity ----------
@@ -593,6 +657,8 @@ pub struct ByteCount { pub name: String, pub bytes: u32 }
 pub enum ReplicationError {
     #[error("replication schema mismatch (local {local:#x}, remote {remote:#x})")]
     SchemaMismatch { local: u64, remote: u64 },
+    #[error("replication class table mismatch (local {local:#x}, remote {remote:#x})")]
+    ClassTableMismatch { local: u64, remote: u64 },
     #[error("unknown net entity {0:?}")]
     UnknownEntity(NetEntity),
     #[error("decode error: {0}")]
@@ -601,6 +667,9 @@ pub enum ReplicationError {
     Send(#[from] SendError),
     #[error("replay io: {0}")]
     ReplayIo(String),
+    /// The world refused a decoded component, such as an insert on a dead entity (REPL-02).
+    #[error("world: {0}")]
+    World(#[from] EcsError),
 }
 ```
 
@@ -610,6 +679,25 @@ pub enum ReplicationError {
 > tuple impl and named fields read better in tool output. `AssetId` reflects as its UUID text, the
 > form the reflection spec's item 15 allows for opaque handles, implemented in `euc_asset_db`;
 > reflection does not gain a `u128`. `ConditionId`'s reflection refuses to build one until REPL-17.
+
+> **Resolution (delegated review, 2026-11-02).** The registry is built in two steps.
+> `ReplicationRegistryBuilder::register::<T>()` and `register_class` check and record.
+> `finish(world)` sorts components by `Replicated::NAME` and classes by name, in byte order;
+> assigns `ComponentNetId`s and `NetClass`es; binds each component to that world's
+> `ComponentId`; computes `schema_hash` and `class_table_hash`; and returns the immutable
+> `ReplicationRegistry`. Nothing registers after `finish`: a new plugin, mod or hot-reloaded
+> replicated type needs a new registry and a new session. Each world has its own registry, built
+> from the same registrations, so ids and hashes match on every peer. `Replicated` gains
+> `const NAME: &'static str`, written by `derive(Replicated)` as
+> `concat!(module_path!(), "::", "<Type>")`, the rule `Rpc::NAME` follows.
+> `std::any::type_name` is never used for ids or hashes, because its output is not stable
+> across compilers. Both hashes are the first 8 bytes, little-endian, of blake3
+> (`euc_asset_db::ContentHash`) over a versioned encoding with its own domain string (REPL-02),
+> and neither includes the channel layout, which transport's `layout_hash` checks. A replicated
+> component's own `NetCodec` must be derived. `ComponentNetId` and `NetClass` are valid only
+> under the hashes they came from: `NetClass` reflects as its index for inspection and
+> in-session snapshots, and authored data names a class by `NetClassDesc::name`, resolved with
+> `ReplicationRegistry::class`.
 
 Example: declaring a replicated component and an RPC in gameplay code.
 

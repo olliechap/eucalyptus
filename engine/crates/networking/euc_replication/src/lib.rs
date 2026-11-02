@@ -2,7 +2,8 @@
 //! server (replication spec).
 //!
 //! REPL-01 lands the public skeleton: the declaration traits and their macros, network
-//! identity, authority and ownership, and a plugin that does nothing yet.
+//! identity, authority and ownership, and a plugin that does nothing yet. REPL-02 adds the
+//! registry and its schema hashes.
 //!
 //! - **Declaring replicated state.** [`Replicated`] carries a [`ReplicatedDesc`], written by
 //!   `#[derive(Replicated)]` from the type's one `#[replicated(..)]`:
@@ -55,11 +56,36 @@
 //! - **Identity, authority and ownership.** [`NetEntity`] (22 index bits, 10 generation bits),
 //!   [`NetReplicate`], [`NetId`], [`Authority`] and [`Owner`]. The four components are
 //!   immutable: they change only by insert and remove.
+//! - **Registry.** [`ReplicationRegistryBuilder`] checks each [`Replicated`] type against its
+//!   reflected attributes and derived codec plan, and records [`NetClassDesc`]s; `finish` sorts
+//!   by [`Replicated::NAME`], binds each component in the world and returns an immutable
+//!   [`ReplicationRegistry`] with the `schema_hash` and `class_table_hash` both ends compare.
+//!   [`ReplicationRegistry`]'s docs give the hash encoding:
+//!
+//!   ```
+//!   # use euc_ecs::{Component, World, WorldDesc};
+//!   # use euc_reflect::Reflect;
+//!   # use euc_replication::{NetClassDesc, Replicated, ReplicationRegistry};
+//!   # use euc_transport::NetCodec;
+//!   # #[derive(Reflect, NetCodec, Replicated, Clone, Debug, PartialEq)]
+//!   # #[replicated]
+//!   # pub struct Health { #[net(range = 0..=200)] pub value: u16 }
+//!   # impl Component for Health {}
+//!   let mut world = World::new(WorldDesc::default());
+//!   let mut builder = ReplicationRegistry::builder();
+//!   builder.register::<Health>()?;
+//!   builder.register_class(NetClassDesc::new("pawn", 150.0).with_rates(1.0, 60.0))?;
+//!   let registry = builder.finish(&mut world)?;
+//!   assert!(registry.net_id::<Health>().is_some());
+//!   assert!(registry.class("pawn").is_some());
+//!   registry.check_remote(registry.schema_hash(), registry.class_table_hash())?;
+//!   # Ok::<(), Box<dyn std::error::Error>>(())
+//!   ```
 //! - **Plugin.** [`ReplicationPlugin`] needs [`euc_transport::TransportPlugin`] first. It
 //!   registers nothing yet; [`ReplicationConfig`] reads the `repl.*` settings, and nothing reads
 //!   the config yet.
 //!
-//! Not built yet: the registry and schema hash (REPL-02), the server send path, client apply
+//! Not built yet: the server send path, client apply
 //! and spawn (REPL-03), baselines (REPL-04), sending and validating RPCs (REPL-05), interest
 //! management (REPL-06), sinks and ownership commands (REPL-08), replays (REPL-09), the shard
 //! map (REPL-15), shard handoff (REPL-16) and custom conditions (REPL-17).
@@ -70,7 +96,12 @@ mod config;
 mod desc;
 mod ids;
 mod plugin;
+mod registry;
 mod rpc;
+
+// `derive(Replicated)` writes `::euc_replication::` paths; this lets the crate's own tests use it.
+#[cfg(test)]
+extern crate self as euc_replication;
 
 #[cfg(doctest)]
 pub mod compile_checks;
@@ -83,6 +114,10 @@ pub use ids::{
     NetEntity, NetId, NetReplicate, Owner, ShardId,
 };
 pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
+pub use registry::{
+    RegisteredComponent, RegistryError, ReplicationRegistry, ReplicationRegistryBuilder,
+    SCHEMA_ENCODING,
+};
 pub use rpc::{Rpc, RpcDirection};
 
 use euc_ecs::Component;
@@ -92,6 +127,9 @@ use euc_transport::{BitError, NetCodec, SendError};
 /// A component replication sends. Implement it with `#[derive(Replicated)]` and one
 /// `#[replicated(..)]`; see the crate docs for the keys.
 pub trait Replicated: Component + Reflect + NetCodec {
+    /// `concat!(module_path!(), "::", "<Type>")`, as `Rpc::NAME`: the registry's sort key and the
+    /// name the schema hash, `export_schema` and tools use. The derive writes it, without `r#`.
+    const NAME: &'static str;
     const DESC: ReplicatedDesc;
 }
 
@@ -101,6 +139,8 @@ pub trait Replicated: Component + Reflect + NetCodec {
 pub enum ReplicationError {
     #[error("replication schema mismatch (local {local:#x}, remote {remote:#x})")]
     SchemaMismatch { local: u64, remote: u64 },
+    #[error("replication class table mismatch (local {local:#x}, remote {remote:#x})")]
+    ClassTableMismatch { local: u64, remote: u64 },
     #[error("unknown net entity {0:?}")]
     UnknownEntity(NetEntity),
     #[error("decode error: {0}")]
@@ -109,4 +149,7 @@ pub enum ReplicationError {
     Send(#[from] SendError),
     #[error("replay io: {0}")]
     ReplayIo(String),
+    /// The world refused a decoded component, such as an insert on a dead entity.
+    #[error("world: {0}")]
+    World(#[from] euc_ecs::EcsError),
 }
