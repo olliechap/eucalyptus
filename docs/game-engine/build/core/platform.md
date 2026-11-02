@@ -22,7 +22,7 @@
   `push_text_from_window_event` and `set_text_input`.
 - PLAT-05 (review): `RawMouseThread`, the mouse on its own thread through a lock-free ring
   (`raw_mouse.rs`), with Linux evdev and Windows Raw Input backends and a winit fallback.
-- PLAT-06 (review): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
+- PLAT-06 (done): batched `submit_datagrams`/`poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux,
   one call per datagram elsewhere) and dual stack, buffer sizes and DSCP in `UdpOptions`, through
   `socket2`.
 - PLAT-10 (review): SDL3 gamepads with motion on their own thread, `euc-pad-input` (`pad_sdl.rs`,
@@ -210,7 +210,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** Servers send and receive many datagrams per call (`sendmmsg`/`recvmmsg` on Linux), with
 dual-stack sockets, buffer sizes and DSCP in `UdpOptions`.
@@ -250,6 +250,10 @@ Still open:
   `WSARecvFrom` filling in the byte count when it fails with `WSAEMSGSIZE`.
 - For TRAN-02: the OS may round or cap buffer sizes (Linux doubles and clamps them), so making
   `net.socket_buffer_kb` live may need the effective sizes read back.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`. Its `Person check:` bullets
+under Still open stay open as follow-ups.
 
 ### PLAT-07 Clipboard, file dialogs, power and thermal events
 

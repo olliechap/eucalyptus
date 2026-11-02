@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [networking/online-services.md](../../modules/networking/online-services.md) |
 | Crates | `euc_online` (client SDK and protos, ONLN-01), `euc_online_svc` (services); not built |
-| Level now | started: the client SDK (ONLN-01, review) |
+| Level now | started: the client SDK (ONLN-01, done) |
 | Next level | v1 accounts, parties, private sessions and allocation (P3b), co-op (P4), v2 at scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,7 +17,7 @@ anywhere public is an outward-facing step a person approves. Settings: 14 keys, 
   `cargo run -p xtask -- proto` and checked in with a field-number lock, the spec's types and
   their wire conversions, `OnlineClient` with polled calls and deadlines over `OnlineTransport`,
   and `FakeOnline` in process. `xtask check-server` refuses an async runtime in any shared,
-  server or client crate (ONLN-01, review).
+  server or client crate (ONLN-01, done).
 - **Missing:** the services (`euc_online_svc`), the gRPC-Web transport on `euc_tls`, and
   everything from ONLN-02 on.
 
@@ -27,7 +27,7 @@ anywhere public is an outward-facing step a person approves. Settings: 14 keys, 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** Shared proto types and an `OnlineClient` with stubs and a fake in-process server for tests.
 
@@ -43,6 +43,9 @@ The contract test is `tests/contract.rs`.
 **Done when.** `cargo test -p euc_online`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Client SDK has no service dependencies.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ### ONLN-02 Accounts and dev auth
 

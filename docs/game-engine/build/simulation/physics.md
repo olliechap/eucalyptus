@@ -24,7 +24,7 @@
   `MPSN` format, read without panics; filtered restore leaves other bodies alone. Bit-exact for
   kinematic bodies and bodies out of contact; awake bodies in contact drift about a millimetre,
   and the full `snapshot()` is the bit-exact path. Take and restore in memory is about 0.32 ms
-  for 2,000 bodies on a cloud VM, over the 0.1 ms row (PHYS-07, review).
+  for 2,000 bodies on a cloud VM, over the 0.1 ms row (PHYS-07, done).
 - **Missing:** regions and seams, moving a live world's origin, `RewindBuffer` and `step_subset`,
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
@@ -176,7 +176,7 @@ allocation added to the step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** `PhysicsSnapshot` has a versioned binary format and a filter (only bodies a rollback needs),
 for prediction's rollback budget.
@@ -191,6 +191,9 @@ budget row.
 Still open: person check — `bench_snapshot_restore` (in-memory) on the reference machine against
 0.1 ms / 0.2 ms; a miss is the v1→v2 trigger in the spec's evolution path, or a budget change
 Ollie approves.
+
+**Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
+the P3b work packages waiting at `review`. Every dependency is `done`.
 
 ### PHYS-08 Rewind buffer
 
