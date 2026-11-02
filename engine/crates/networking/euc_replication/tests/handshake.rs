@@ -129,7 +129,7 @@ impl RawServer {
         let mut raw = Self::new();
         let h = raw.events(raw.good_hello());
         raw.step(&[h]).as_ref().unwrap();
-        assert!(raw.client.core.is_ready());
+        assert!(raw.client.core.server_tick().is_some());
         raw
     }
 
@@ -211,10 +211,10 @@ fn hello_rules_on_the_client() {
     let mut raw = RawServer::new();
     let early = raw.snapshot(chunk(3, vec![]));
     raw.step(&[early]).as_ref().unwrap();
-    assert!(!raw.client.core.is_ready());
+    assert!(!raw.client.core.server_tick().is_some());
     let h = raw.events(raw.good_hello());
     raw.step(&[h]).as_ref().unwrap();
-    assert!(raw.client.core.is_ready());
+    assert!(raw.client.core.server_tick().is_some());
     assert_eq!(raw.client.core.server_tick(), Some(10));
     assert_eq!(raw.client.core.server_tick_rate(), Some(60));
 
@@ -306,7 +306,7 @@ fn hello_rules_on_the_server() {
         }
         raw.run(&mut s, 5);
         assert!(!raw.connected(), "case {i}: the server kept the connection");
-        assert_eq!(s.server.core.ready_clients().count(), 0);
+        assert_eq!(s.server.core.clients().count(), 0);
     }
 
     // Anything before the `Hello` on another channel is dropped; after it, every message is
@@ -330,7 +330,7 @@ fn hello_rules_on_the_server() {
     let h = good(&s);
     raw.send(s.channels.events, &h);
     raw.run(&mut s, 2);
-    assert_eq!(s.server.core.ready_clients().count(), 1);
+    assert_eq!(s.server.core.clients().count(), 1);
     let before = s.server.core.dropped_client_messages();
     for _ in 0..50 {
         let mut m = noise();
@@ -414,7 +414,7 @@ fn mismatched_schema_is_refused() {
     }
     assert!(seen.unwrap().contains("schema mismatch"));
     s.run(3);
-    assert_eq!(s.server.core.ready_clients().count(), 0);
+    assert_eq!(s.server.core.clients().count(), 0);
     assert!(s.server_conn(0).is_none());
 }
 
@@ -789,7 +789,7 @@ fn plugins_run_in_apps() {
     let net_id = server.lock().unwrap().net_entity(entity).unwrap();
     let client = client_plugin.client().unwrap();
     let client = client.lock().unwrap();
-    assert!(client.is_ready());
+    assert!(client.server_tick().is_some());
     // The server's kernel tick rate.
     assert!(client
         .server_tick_rate()

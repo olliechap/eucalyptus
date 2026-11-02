@@ -277,8 +277,9 @@ impl ReplicationServer {
         self.dropped_messages
     }
 
-    /// Connections whose `Hello` passed, in id order.
-    pub fn ready_clients(&self) -> impl Iterator<Item = ConnectionId> + '_ {
+    /// Connections whose `Hello` passed, in id order: the ones `send` writes to (what
+    /// `SendReport::clients` counts).
+    pub fn clients(&self) -> impl Iterator<Item = ConnectionId> + '_ {
         self.clients
             .iter()
             .filter(|(_, v)| v.hello_ok)
@@ -336,6 +337,7 @@ impl ReplicationServer {
             })
             .map(|(n, _)| *n)
             .collect();
+        let mut left: Vec<Entity> = Vec::new();
         for net in stale {
             let Some(rec) = self.table.remove(&net) else {
                 continue;
@@ -343,12 +345,8 @@ impl ReplicationServer {
             self.by_entity.remove(&rec.entity.to_bits());
             self.logged.remove(&rec.entity.to_bits());
             self.retired.insert(net);
-            if world.is_alive(rec.entity)
-                && world.get::<NetReplicate>(rec.entity).is_none()
-                && world.get::<NetId>(rec.entity).is_some()
-                && let Err(e) = world.remove::<NetId>(rec.entity)
-            {
-                tracing::warn!("replication could not remove a stale `NetId`: {e}");
+            if world.is_alive(rec.entity) {
+                left.push(rec.entity);
             }
         }
         self.free_retired();
@@ -393,6 +391,17 @@ impl ReplicationServer {
                 },
             );
             self.by_entity.insert(entity.to_bits(), net);
+        }
+        // A stale entity that got no new id (it lost `NetReplicate`, or names a class the
+        // registry does not hold) loses its `NetId`; one that was reassigned gets its new one
+        // below.
+        for entity in left {
+            if !self.by_entity.contains_key(&entity.to_bits())
+                && world.get::<NetId>(entity).is_some()
+                && let Err(e) = world.remove::<NetId>(entity)
+            {
+                tracing::warn!("replication could not remove a stale `NetId`: {e}");
+            }
         }
         for (net, rec) in &self.table {
             if world.get::<NetId>(rec.entity) != Some(&NetId(*net))

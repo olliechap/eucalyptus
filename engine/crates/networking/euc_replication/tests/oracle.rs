@@ -152,11 +152,11 @@ fn four_clients_converge_on_loopback() {
         for c in &s.clients {
             c.last.as_ref().unwrap();
         }
-        if s.clients.iter().all(|c| c.core.is_ready()) {
+        if s.clients.iter().all(|c| c.core.server_tick().is_some()) {
             s.check_all().unwrap();
         }
     }
-    assert!(s.clients.iter().all(|c| c.core.is_ready()));
+    assert!(s.clients.iter().all(|c| c.core.server_tick().is_some()));
     assert!(owner_moves > 10, "{owner_moves}");
     let views: Vec<_> = (0..4)
         .map(|i| {
@@ -442,6 +442,39 @@ fn net_id_is_restored() {
     assert!(s.server.world.get::<NetId>(e).is_none());
     assert!(s.server.core.net_entity(e).is_none());
     assert!(!s.clients[0].world.is_alive(p));
+    s.check_all().unwrap();
+}
+
+#[test]
+fn net_id_follows_an_unknown_class() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.step();
+    let p = s.proxy(0, e).unwrap();
+    assert!(s.server.world.get::<NetId>(e).is_some());
+    // A class from a registry with one more class: unknown to this one.
+    let mut more = builder();
+    more.register_class(euc_replication::NetClassDesc::new("vehicle", 300.0))
+        .unwrap();
+    let (_other, other) = world_with(&more);
+    let unknown = other.class("vehicle").unwrap();
+    assert!(s.server.registry.class_desc(unknown).is_none());
+    s.server
+        .world
+        .insert(
+            e,
+            NetReplicate {
+                class: unknown,
+                template: None,
+            },
+        )
+        .unwrap();
+    s.step();
+    assert!(s.server.core.net_entity(e).is_none());
+    assert!(s.server.world.get::<NetId>(e).is_none());
+    assert!(!s.clients[0].world.is_alive(p));
+    assert!(s.last_send.encode_errors > 0);
     s.check_all().unwrap();
 }
 

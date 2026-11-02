@@ -656,8 +656,8 @@ pub struct NetDespawned { pub net: NetEntity }
    REPL-10 use them; REPL-03 sends on neither.
 4. **Handshake.** When a connection is up, each end sends `Hello` as its first `events` message
    (format in step 7). `kind` and `version` keep their position in every future version. The
-   receiver checks, in order: the message is exactly the v1 length with `kind` 0;
-   `version == WIRE_VERSION` (`ProtocolVersion`); `check_remote` (`SchemaMismatch`,
+   receiver checks, in order: `kind` 0 and at least 3 bytes; `version == WIRE_VERSION`
+   (`ProtocolVersion`); exactly the v1 length; `check_remote` (`SchemaMismatch`,
    `ClassTableMismatch`). The server ignores a client's `tick_rate` and `server_tick`; the client
    refuses a server `tick_rate` outside 10..=240 (`Protocol`). On any failure the server logs both
    values and disconnects with `DisconnectReason::ProtocolError`; the client disconnects itself
@@ -865,16 +865,17 @@ the erased functions and the client decoders. Additions the steps do not list:
 - `SendReport::waiting` counts entities waiting for a free dynamic index (step 5's "counted").
 - `ReplicationServer::set_tick_rate` sets the tick rate its `Hello` announces (the plugin sets it
   from the kernel clock; 60 until then), and `ReplicationServer::dropped_client_messages` and
-  `ready_clients` report the handshake and step 9's "counts".
-- `ReplicationClient::server_tick_rate` and `is_ready` read the server's `Hello`.
+  `clients` (the connections whose `Hello` passed) report the handshake and step 9's "counts".
+- `ReplicationClient::server_tick_rate` reads the server's `Hello`; `server_tick` is `Some` once it
+  has passed.
 - `ReplicatedState::iter` and `NetEntityMap::iter` list their entries in NetEntity order.
-- `ReplicationHost::registry` and `channels` read what the host was built with.
 - The erased `remove` returns whether it removed, so `ApplyReport::removed` counts real removals.
 - The client keeps the NetEntities of proxies its own code despawned until the server's
   `Despawn`, so the server's later messages for them are ignored rather than refused as
-  `Protocol`; when its connection goes, it despawns every proxy and sends `NetDespawned`.
+  `Protocol`, and logs a warning for each; when its connection goes, it despawns every proxy and sends `NetDespawned`.
 - A `NetReplicate` naming a class the registry does not hold is not replicated, counted in
-  `encode_errors` and logged once.
+  `encode_errors` every tick and logged once; an entity that moves to such a class is despawned
+  on clients and loses its `NetId`.
 
 Provisional on: REPL-02, REPL-01, ECS-09, REFL-04, REFL-02 and TRAN-01 (review).
 

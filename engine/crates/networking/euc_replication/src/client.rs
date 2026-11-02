@@ -143,7 +143,8 @@ impl ReplicationClient {
         &self.map
     }
 
-    /// The latest server tick heard: the `Hello`'s, then each message's.
+    /// The latest server tick heard: the `Hello`'s, then each message's. `Some` once the
+    /// server's `Hello` has passed; `None` before it and after the connection goes.
     pub fn server_tick(&self) -> Option<u64> {
         self.server_tick
     }
@@ -151,11 +152,6 @@ impl ReplicationClient {
     /// The tick rate the server's `Hello` announced.
     pub fn server_tick_rate(&self) -> Option<u16> {
         self.server_tick_rate
-    }
-
-    /// Whether the server's `Hello` passed.
-    pub fn is_ready(&self) -> bool {
-        self.hello_ok
     }
 
     /// What this client holds now, in the form `ReplicationServer::view` gives.
@@ -196,6 +192,10 @@ impl ReplicationClient {
             .map(|(n, _)| n)
             .collect();
         for net in dead {
+            tracing::warn!(
+                net = net.to_bits(),
+                "client code despawned a replication proxy; its later server messages are ignored"
+            );
             self.map.remove(net);
             self.gone.insert(net);
             world.send_event(NetDespawned { net });

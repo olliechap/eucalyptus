@@ -326,8 +326,8 @@ impl Session {
     /// Steps until every client's `Hello` has passed both ways.
     pub fn connect_all(&mut self) {
         for _ in 0..200 {
-            if self.clients.iter().all(|c| c.core.is_ready())
-                && self.server.core.ready_clients().count() == self.clients.len()
+            if self.clients.iter().all(|c| c.core.server_tick().is_some())
+                && self.server.core.clients().count() == self.clients.len()
             {
                 return;
             }

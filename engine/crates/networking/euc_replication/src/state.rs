@@ -175,6 +175,8 @@ pub struct SendReport {
     pub blocked: u32,
     /// `Spawn`s and components larger than the `events` limit.
     pub too_big: u32,
+    /// Components that failed to encode, and entities whose `NetReplicate` names a class the
+    /// registry does not hold (each counted every tick, logged once).
     pub encode_errors: u32,
     /// Replicated entities waiting for a free dynamic index.
     pub waiting: u32,

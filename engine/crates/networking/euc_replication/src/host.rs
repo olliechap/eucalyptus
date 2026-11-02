@@ -141,12 +141,4 @@ impl ReplicationHost {
             channels,
         })
     }
-
-    pub fn registry(&self) -> &Arc<ReplicationRegistry> {
-        &self.registry
-    }
-
-    pub fn channels(&self) -> ReplicationChannels {
-        self.channels
-    }
 }
