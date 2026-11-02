@@ -326,6 +326,27 @@ nothing (5,427,195 runs in 601 s, nightly-2026-10-01, cargo-fuzz 0.13.2). Review
 reqwest or ureq; `cargo tree -p euc_client -e normal --target all -i rcgen` finds nothing; no
 `thread::spawn` in `euc_online/src`; `xtask check-server` passes.
 
+### ONLN-12 Sanction holds across deletion
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ONLN-09, ACHT-08 | todo |
+
+**Scope.** When an account with an active, person-decided ban is deleted, keep a sanction hold per
+linked platform identity: a keyed BLAKE3 tag under a server-held, rotatable key (at most two live),
+the key id, the sanction's case reference, severity and expiry, and nothing else. Expiry is the
+sanction's, clamped to `online.sanction_hold_max_days` (365, at most 1095, 0 off). A sign-in whose
+verified identity matches a live ban hold is `PermissionDenied` with the expiry and appeal
+reference, and creates nothing. Holds are purged on expiry, on ACHT-08's lift request for the case,
+and when the cap goes to 0 or a key is retired. `DeleteAccountResponse` reports the hold's end. A
+policy hook can only narrow; automatic restrictions never hold; deletion is never refused for a
+sanction. No telemetry id, export or telemetry event touches a hold. Audit lines carry no tag,
+key, platform id or telemetry id. Rules and required tests: `reviews/onln02-ban-evasion-decision.md`.
+A person's review (module spec, "Human review required").
+
+**Spec.** Risks and open questions ("deletion and ban evasion" and its Resolution); Human review
+required; Everything needed to be fully operational (Sanctions, Keys).
+
 ## Module rules for implementers
 
 1. No secrets, tokens or keys in the repository.

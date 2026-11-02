@@ -938,11 +938,21 @@ dependencies = [
 name = "euc_anticheat"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_diagnostics",
  "euc_ecs",
  "euc_reflect",
  "ron",
  "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_anticheat_integrity"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "euc_anticheat",
  "thiserror 2.0.21",
 ]
 

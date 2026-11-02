@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-11-02 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -14,7 +14,7 @@
 |---|---|
 | Group | networking |
 | Layer | L4 Gameplay |
-| Crate(s) | `euc_anticheat` (server validators, detection, review); `euc_anticheat_integrity` (client plugin trait, off in dedicated-server builds) |
+| Crate(s) | `euc_anticheat` (server validators, detection, review); `euc_anticheat_integrity` (client: `IntegrityProvider`, `DevNull`, `SignedBuild`; depends on `euc_anticheat` for the shared types, never the reverse; side `client`, so no dedicated-server build links it) |
 | Depends on | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [gameplay-framework](../gameplay/gameplay-framework.md), [diagnostics](../core/diagnostics.md); downward extras: [physics](../simulation/physics.md) (`RewindBuffer::view_at`), [transport](transport.md) |
 | Used by | [online-services](online-services.md) (enforcement), [telemetry-liveops](../build-ops/telemetry-liveops.md) (event export) |
 | Phase first needed | P3 (v1 server validation); v2 at P6; v3 at P7 |
@@ -24,7 +24,9 @@
 
 **Done.** Event and case types (ACHT-01, done). `euc_anticheat` (L4, shared, so a dedicated server links it; it links no presentation crate) holds the types the validators, the detection model and online services share. A `ViolationEvent` (also an ECS event) names its tick, its subject (`SubjectId::Connection` or `Account`, never an address), its `ViolationKind`, its `Severity` and a `ViolationDetail` of a reason code with the observed and allowed values. A `CaseBook` keeps the review cases: an `Info` event is counted only; a `Review` or `Restrict` event goes to the subject's live case in the match, opening one if there is none; a model score above `anticheat.model_threshold` does the same and keeps the case's highest score. New evidence opens a `Watching` case again, and `Dismissed`, `RestrictRequested` and `BanRequested` cases take none, so a later event opens a new case. A (match, subject) has at most one live case: `open_case` files only `Open` cases with at least one event or a score that pass `ReviewCase::check` (at most 64 events, all about the case's subject, a score in 0..=1), rebuilds their replay span from their events, merges them into the subject's live case when there is one and records a `Filed` decision either way, and `Watch` and `Reopen` are refused while another case holds the slot. A `Restrict` event requests a matchmaking restriction without a person only for the kinds listed in code (`ViolationKind::auto_restrictable`: `Movement`, the speed envelope, and `FireRate`) with `anticheat.auto_restrict` on, which can only switch the list off; a score never restricts or bans, and scores outside 0..=1 are refused. A person's `CaseAction` (watch, dismiss, reopen, request a restriction or a ban, each at a tick) moves a case through the same state machine, and requests queue `EnforcementRequest`s for online services (`take_enforcement`) carrying the match, the case and their `RequestOrigin` (`Person`, or `AutoRule` with the kind and reason code; a filing's decision is `Filed`). A case keeps its first `MAX_CASE_EVENTS` (64) events and its first `MAX_CASE_DECISIONS` (32) decisions (each move's status, origin and tick) and counts the rest, and covers its events' ticks with a `ReplaySpan` (its `replay_id` stays 0 until replication binds a replay). A case file is versioned RON (`CASE_FILE_VERSION` 1; `ReviewCase::to_ron` and `from_ron`, which refuses a newer file before reading its body and checks the case), with `MatchId(u128)` as 32 hex digits. `AntiCheatSettings::from_values` reads all seven `anticheat.*` keys with their declared ranges; none is live, since nothing runs validators yet. `CaseBook::publish` writes `anticheat.*` gauges to diagnostics. Tests: `tests/cases.rs` (22).
 
-**Still to do.** The validators, the visibility policy, input and RPC validators, the line-of-sight sampler, integrity, feature rows and the model, the agent surface, `AntiCheatServer` and the `ServerValidator` trait, and the case log on disk.
+Build integrity, both sides (ACHT-06, review). `euc_anticheat::integrity` (shared, no file IO) holds `BuildDigest` (blake3-256; a file's digest is plain blake3 of its raw bytes, the same bytes as `ContentHash` and `euc_package::Digest`; 64 lower-case hex digits in text), the versioned RON `BuildManifest` (`BUILD_MANIFEST_VERSION` 1: a build id, the executable and the sorted native modules, each named by its `/` path relative to the package root and refused unless normalised, sorted and unique; `from_ron` refuses a newer version before the body, and any version but 1), its id `manifest_digest()` and the module-set digest, each blake3 `derive_key` under its own dated context over a fixed encoding (never the RON text, so CRLF cannot change an id), the 98-byte `Attestation` (version, stamp, then the manifest, executable and module-set digests) and the 5-byte `Heartbeat` (version, `seq` from 1), whose decoders read the version first, then the length, then the stamp, and never panic. The server's `IntegrityMonitor` is pure and clock-free (the caller's monotonic `now_ms`; `tick` only stamps events): `connect` starts the clock, `attest` judges the first attestation against a set of `AcceptedManifests` keyed by manifest id (one per client platform package, each checked on insert; a second attestation, or one from a connection the monitor does not know, is ignored and counted), `heartbeat` accepts only an increasing `seq` after the attestation, `poll` reports a connection with no attestation, or no heartbeat, for twice `heartbeat_s`, once per stop, and `step` applies a call's heartbeats before polling so a server stall flags nobody. A verdict carries the outcome (`Ok`, `Mismatch` with code `UNKNOWN_MANIFEST`, `EXECUTABLE` or `MODULES`, `DevAccepted`, `DevRefused`, `NotAttested`, `HeartbeatStopped`), the stamp the server recorded (`Signed` only after `Ok`, `Dev` after any dev attestation, never from the client's byte), `disconnect` (only with `integrity_required` and an outcome other than `Ok` or `DevAccepted`) and an `Integrity` event, `Review` for a mismatch against a known manifest and `Info` otherwise, never `Restrict`; the monitor disconnects nothing itself. Only a `tools` build has `IntegrityPolicy::accept_dev`, which the host sets for editor, PIE and dev servers and which no setting reads. `euc_anticheat_integrity` (L4, client) holds `IntegrityProvider`, `DevNull` (attests `Dev`) and `SignedBuild::from_files`, which hashes the running executable and the manifest's modules from the package root once (a missing module folds a marker digest in and mismatches; only an unreadable executable is an error), and `manifest_from_files`, a test and dev helper. No vendor SDK, no key, no new third-party crate; neither setting is live. Tests: `tests/integrity.rs` (27, and 2 more with `tools`) and `euc_anticheat_integrity`'s `tests/signed_build.rs` (11).
+
+**Still to do.** The validators, the visibility policy, input and RPC validators, the line-of-sight sampler, integrity on the wire (ACHT-10: the attestation and heartbeats after replication's `Hello`, the monitor in the server loop, and both integrity settings live), packaging writing `integrity.ron` from `PackageManifest` and PKG-03 placing the accepted manifests in the server image, feature rows and the model, the agent surface, `AntiCheatServer` and the `ServerValidator` trait, and the case log on disk. The Definition of done line "A competitive client with a mismatched manifest is disconnected. PIE is not." stays unchecked until ACHT-10.
 
 ## Purpose and scope
 
@@ -161,6 +163,14 @@ link a kernel component. Heartbeats that stop for 60 s in a competitive match di
 client. Editor and PIE use `DevNull` and stamp the session `integrity: dev` so those sessions
 cannot enter ranked matchmaking (online services reads the stamp).
 
+> **Resolution (delegated review, 2026-11-02).** The server decides whether a `Dev` attestation is
+> acceptable (only with the `tools` feature, never from a setting) and records the session
+> stamp itself; it accepts a set of manifests, one per client platform package; a connection
+> that does not attest within twice `anticheat.heartbeat_s` is treated like a stopped
+> heartbeat. The attestation travels as anti-cheat's own message after replication's `Hello`
+> passes (ACHT-10), not inside the `Hello`. It carries no nonce and no signature: "signed"
+> means a release-signed package.
+
 ### Tick budget fit
 
 P6 150-player matches are 60 Hz with a 12 ms server budget. Validators aim at ≤ 0.5 ms of that.
@@ -258,6 +268,10 @@ pub enum EnforcementAction { RestrictMatchmaking, BanRequest }
 pub fn install_integrity(provider: Box<dyn IntegrityProvider>);
 ```
 
+> **Resolution (delegated review, 2026-11-02).** `BuildDigest` (plain blake3 of the file, the same
+> bytes as `ContentHash`) replaces `ContentHash` here; `heartbeat()` returns the next
+> `Heartbeat`; there is no `install_integrity`; the owner holds the provider.
+
 `RpcValidator` implementations for gameplay RPCs are ordinary impls of the replication trait
 in this crate. They share rate-limit state with `AntiCheatServer`.
 
@@ -267,6 +281,10 @@ in this crate. They share rate-limit state with `AntiCheatServer`.
 - **`FeatureRow` v1**: 32 bytes, little-endian, version byte. A version bump is a new model asset, not a silent layout change.
 - **Model asset (`.acmodel`)**: header `{magic "ACM1", feature_version, model_version}`, then a gradient-boosted tree blob. Signed with the build key. The server refuses an unsigned model in competitive modes.
 - **Build manifest**: `{build_id, executable ContentHash, modules: [(name, ContentHash)]}`. Published next to the dedicated-server image. Clients send the same hashes at attest.
+  > Resolution (delegated review, 2026-11-02): versioned RON; names are relative to the package
+  > root, `/`-separated and sorted, and the executable is named; the id is
+  > `manifest_digest()` over a fixed encoding, never the RON text; packaging writes it from
+  > `PackageManifest`.
 - **`ReviewCase` file**: RON for analyst tools, plus a `ReplaySpan { replay_id, tick_start, tick_end }` into replication's `ReplayLog`. The case does not embed the replay.
 - **Match id**: `MatchId(u128)` defined in this crate. Online services stores the same guid on `Session`. This crate does not depend on `euc_online` (that would be an upward edge).
 - **CVars owned**: `anticheat.movement_slack` (1.05), `anticheat.los_sample_n` (1 = every hit at ≤ 40 shots, 4 = one in four above that), `anticheat.visibility_hysteresis_ms` (150), `anticheat.model_threshold` (0.97), `anticheat.heartbeat_s` (30), `anticheat.integrity_required` (true in competitive), `anticheat.auto_restrict` (true; a toggle over the code list `ViolationKind::auto_restrictable`, never a list).
@@ -425,6 +443,8 @@ Invariants exposed to agents: the seven invariants above.
 - **Kernel vendor SDK.** Mitigation: not in the default build. A game opts in per platform with legal and certification review.
 - **Undo of already-applied damage** when LoS later disagrees. Open. v1–v2 record only, so a late check cannot rewrite the killfeed.
 - **Handshake hashes.** Depends on the replication handshake field the scripting doc already asked for. Until it exists, integrity covers the executable only.
+  > Resolution (delegated review, 2026-11-02): the manifest covers native modules in the package;
+  > scripting's loaded-mod `module_hashes` are a separate handshake field, still to come.
 - **Proposed:** no new module. Enforcement stays in online services.
 
 ## Design decisions

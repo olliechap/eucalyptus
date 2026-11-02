@@ -445,6 +445,20 @@ No agent command grants currency. That stays a signed server result or a human l
   link, so a sanctioned player could delete and return with the same platform account.
   Keeping a keyed hash of the platform identity for sanctioned accounts only would stop that,
   and is a privacy decision for a person. Recorded by the ONLN-02 review (2026-11-02).
+
+  > **Resolution (delegated review, 2026-11-02; reviews/onln02-ban-evasion-decision.md).** When an
+  > account with an active ban that a person decided is deleted, the accounts service keeps a
+  > sanction hold: a keyed BLAKE3 tag of each linked platform identity under a server-held,
+  > rotatable key that is never in the repository, with only the sanction's severity, expiry and
+  > case reference. It holds no account id, telemetry id, name or platform id in clear, is never in
+  > an export, and is never joined to telemetry. A hold ends at the sanction's expiry, when the
+  > sanction is overturned on appeal, or at `online.sanction_hold_max_days` (default 365, at most
+  > 1095; 0 turns holds off), whichever is first. Automatic restrictions never create a hold, and
+  > deletion is never refused because of a sanction. A sign-in whose verified platform identity
+  > matches a live ban hold is refused with the expiry and the appeal reference. Games narrow the
+  > policy through a hook that cannot widen it. Built by ONLN-12. The studio's privacy notice must
+  > describe the hold before a public service keeps one.
+
 - **Proposed:** no new module. The SFU stays in `euc_online_svc`.
 
 > **Resolution (delegated review, 2026-11-01; reviews/onln01-pr282-review.md).** `AccountId`

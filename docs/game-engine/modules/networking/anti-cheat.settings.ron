@@ -55,7 +55,7 @@
         (
             key: "anticheat.integrity_required",
             name: "Require build integrity",
-            help: "Disconnects a client whose build does not match the published manifest or whose heartbeats stop. Editor and PIE sessions are never disconnected.",
+            help: "Disconnects a client whose build does not match a manifest the server accepts, that sends no attestation, or whose heartbeats stop for twice the heartbeat interval. Only editor, PIE and dev servers accept a dev build; a shipping server refuses one while this is on.",
             section: "Integrity",
             kind: Toggle,
             default: false,
@@ -66,7 +66,7 @@
         (
             key: "anticheat.heartbeat_s",
             name: "Integrity heartbeat",
-            help: "How often the client's integrity provider reports in.",
+            help: "How often the client's integrity provider reports in. With integrity required, the server disconnects a client after twice this with no report; client and server use the same value.",
             section: "Integrity",
             kind: Int(min: 5, max: 120),
             default: 30,
