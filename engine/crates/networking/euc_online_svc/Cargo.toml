@@ -1,0 +1,36 @@
+[package]
+name = "euc_online_svc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The online services (ONLN-02 on): accounts first. tonic gRPC with gRPC-Web, axum health and
+# tokio. Side "service": never in a game package, and no shared, server, client or tool crate may
+# depend on it (`xtask check-deps`), so tokio stays out of them and their tests.
+[package.metadata.euc]
+side = "service"
+ships = false
+
+[features]
+# Dev sign-in: the `dev` platform, `--dev-auth` and `--dev-key`. Never in a shipping build
+# (euc_build's DEV_ONLY_FEATURES refuses `tools`).
+tools = ["euc_online/tools"]
+
+[dependencies]
+euc_online = { workspace = true }
+euc_platform = { workspace = true, default-features = false }
+axum = { workspace = true }
+blake3 = { workspace = true }
+getrandom = { workspace = true }
+prost = { workspace = true }
+tokio = { workspace = true }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tonic-web = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -24,7 +24,7 @@ pub const FORBIDDEN: &[&str] = &["winit", "wgpu", "cpal", "gilrs", "egui", "sdl3
 /// Async runtimes. A game client or dedicated server runs its work on the kernel's job system,
 /// so no `shared`, `server` or `client` crate may link one: a second thread pool would compete
 /// with the kernel's workers (KERNEL-D8; ONLN-01 in reviews/p3b-crates-tran04-decision.md). Only
-/// `tool` crates, and the services from ONLN-02, may. The check leaves out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
+/// `tool` and `service` crates may (the services from ONLN-02). The check leaves out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
 /// `target_os = "emscripten"`, alone or as a direct term of `all`):
 /// the engine ships no web build, and winit's and wgpu's web backends would otherwise trip it.
 pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-executor"];
@@ -278,7 +278,7 @@ pub fn closure_sides(
 }
 
 /// Checks that no `shared`, `server` or `client` workspace crate links a package in `runtimes`
-/// in its normal closure, leaving out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
+/// in its normal closure (only `tool` and `service` crates may), leaving out edges only WebAssembly targets ask for (`target_arch` wasm32/wasm64, `target_family = "wasm"`,
 /// `target_os = "emscripten"`, alone or as a direct term of `all`). `shared` crates are
 /// built with no features of their own, and `server` and `client` crates with their defaults.
 /// `Ok` carries the number of crates checked; `Err` lists one line per crate and runtime, with
@@ -342,7 +342,7 @@ pub fn check_metadata(json: &Value) -> Result<usize, String> {
             let reason = if FORBIDDEN.contains(&target.name.as_str()) {
                 "a forbidden package".to_string()
             } else if meta.members.contains(found)
-                && matches!(target.side.as_deref(), Some("client" | "tool"))
+                && matches!(target.side.as_deref(), Some("client" | "tool" | "service"))
             {
                 format!("a {} crate", target.side.as_deref().unwrap_or_default())
             } else {
@@ -960,6 +960,25 @@ mod tests {
         assert_eq!(
             err,
             "euc_sim (shared) links euc_render, a client crate: euc_sim -> euc_mid -> euc_render"
+        );
+    }
+
+    #[test]
+    fn a_shared_crate_that_links_a_service_crate_fails() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_sim",
+                Some("shared"),
+                json!({}),
+                &[("euc_online_svc", false, true, &[])],
+                &[],
+            )
+            .add("euc_online_svc", Some("service"), json!({}), &[], &[]);
+        let err = check_metadata(&fixture.json()).unwrap_err();
+        assert_eq!(
+            err,
+            "euc_sim (shared) links euc_online_svc, a service crate: euc_sim -> euc_online_svc"
         );
     }
 

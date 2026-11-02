@@ -12,7 +12,17 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# Dev sign-in tokens (`euc_online::dev`, ONLN-02) for tools, dev clients and the services' dev
+# platform. Never in a shipping build (euc_build's DEV_ONLY_FEATURES refuses `tools`).
+tools = ["dep:blake3", "dep:getrandom", "dep:euc_platform"]
+# The fuzz targets' entry points (`euc_online::fuzzing`); only `engine/fuzz` turns it on.
+fuzzing = []
+
 [dependencies]
+blake3 = { workspace = true, optional = true }
+euc_platform = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
 euc_transport = { workspace = true }
 prost = { workspace = true }
@@ -28,10 +38,6 @@ euc_tls = { workspace = true, default-features = false, features = ["client"] }
 euc_tls = { workspace = true, features = ["client", "server"] }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
-
-[features]
-# The fuzz targets' entry points (`euc_online::fuzzing`); only `engine/fuzz` turns it on.
-fuzzing = []
 
 [lints.rust]
 unsafe_code = "forbid"

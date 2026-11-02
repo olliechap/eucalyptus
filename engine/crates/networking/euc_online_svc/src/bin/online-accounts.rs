@@ -1,0 +1,114 @@
+//! `online-accounts`: the accounts service.
+//!
+//! ```text
+//! online-accounts [--listen 127.0.0.1:50051] [--health 127.0.0.1:50052]
+//!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
+//! ```
+//!
+//! `--dev-auth` turns on the `dev` platform with the key at `--dev-key` (default: the user's
+//! own config directory), created on first use. It is refused unless both ports are loopback.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use euc_online_svc::{serve_grpc, serve_health, MemoryStore, Platforms, SystemClock};
+
+struct Args {
+    listen: SocketAddr,
+    health: SocketAddr,
+    dev_auth: bool,
+    dev_key: Option<std::path::PathBuf>,
+}
+
+fn args() -> Result<Args, String> {
+    let mut out = Args {
+        listen: SocketAddr::from(([127, 0, 0, 1], 50051)),
+        health: SocketAddr::from(([127, 0, 0, 1], 50052)),
+        dev_auth: false,
+        dev_key: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--listen" => {
+                out.listen = value("--listen")?
+                    .parse()
+                    .map_err(|e| format!("--listen: {e}"))?
+            }
+            "--health" => {
+                out.health = value("--health")?
+                    .parse()
+                    .map_err(|e| format!("--health: {e}"))?
+            }
+            "--dev-auth" => out.dev_auth = true,
+            "--dev-key" => out.dev_key = Some(value("--dev-key")?.into()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "tools")]
+fn platforms(args: &Args) -> Result<Platforms, String> {
+    let platforms = Platforms::new();
+    if !args.dev_auth {
+        return Ok(platforms);
+    }
+    let path = match &args.dev_key {
+        Some(path) => path.clone(),
+        None => euc_online::dev::default_key_path().map_err(|e| e.to_string())?,
+    };
+    let key = euc_online::dev::DevKey::read_or_create(&path).map_err(|e| e.to_string())?;
+    Ok(platforms.with(Arc::new(euc_online_svc::DevAuth::new(key))))
+}
+
+#[cfg(not(feature = "tools"))]
+fn platforms(args: &Args) -> Result<Platforms, String> {
+    if args.dev_auth || args.dev_key.is_some() {
+        return Err("--dev-auth needs a build with the tools feature".into());
+    }
+    Ok(Platforms::new())
+}
+
+fn main() {
+    let result = (|| -> Result<(), String> {
+        let args = args()?;
+        let platforms = platforms(&args)?;
+        euc_online_svc::check_dev_binds(&platforms, &[args.listen, args.health])
+            .map_err(|e| e.to_string())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        runtime.block_on(async move {
+            let grpc = tokio::net::TcpListener::bind(args.listen)
+                .await
+                .map_err(|e| format!("{}: {e}", args.listen))?;
+            let health = tokio::net::TcpListener::bind(args.health)
+                .await
+                .map_err(|e| format!("{}: {e}", args.health))?;
+            let dev_on = platforms.dev_on();
+            let health = tokio::spawn(serve_health(health, dev_on, async {
+                let _ = tokio::signal::ctrl_c().await;
+            }));
+            serve_grpc(
+                grpc,
+                Arc::new(MemoryStore::new()),
+                Arc::new(SystemClock),
+                platforms,
+                async {
+                    let _ = tokio::signal::ctrl_c().await;
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let _ = health.await;
+            Ok(())
+        })
+    })();
+    if let Err(err) = result {
+        eprintln!("online-accounts: {err}");
+        std::process::exit(1);
+    }
+}

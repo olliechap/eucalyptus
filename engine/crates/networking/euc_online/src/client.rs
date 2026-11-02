@@ -6,16 +6,21 @@ use std::time::{Duration, Instant};
 
 use prost::Message;
 
-use crate::types::id128_from_wire;
+use crate::types::{id128_from_wire, id128_to_wire, telemetry_id_from_wire};
 use crate::{
-    wire, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformToken, PlayerProfile,
-    ServerAllocation, TicketId,
+    wire, AccountExport, AccountId, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformToken,
+    PlayerProfile, ProfileBytes, ServerAllocation, TelemetryId, TicketId, PROFILE_BYTES_MAX,
 };
 
 /// A call the SDK makes, by its gRPC path from the protos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Method {
     Login,
+    GetProfile,
+    GetProfileBytes,
+    PutProfileBytes,
+    ExportAccount,
+    DeleteAccount,
     CreateParty,
     Queue,
     Accept,
@@ -26,6 +31,11 @@ impl Method {
     pub fn path(self) -> &'static str {
         match self {
             Method::Login => wire::accounts::LOGIN,
+            Method::GetProfile => wire::accounts::GET_PROFILE,
+            Method::GetProfileBytes => wire::accounts::GET_PROFILE_BYTES,
+            Method::PutProfileBytes => wire::accounts::PUT_PROFILE_BYTES,
+            Method::ExportAccount => wire::accounts::EXPORT_ACCOUNT,
+            Method::DeleteAccount => wire::accounts::DELETE_ACCOUNT,
             Method::CreateParty => wire::parties::CREATE_PARTY,
             Method::Queue => wire::matchmaker::QUEUE,
             Method::Accept => wire::matchmaker::ACCEPT,
@@ -38,8 +48,13 @@ impl Method {
     }
 
     /// Every method, for transports and fakes that route by path.
-    pub const ALL: [Method; 4] = [
+    pub const ALL: [Method; 9] = [
         Method::Login,
+        Method::GetProfile,
+        Method::GetProfileBytes,
+        Method::PutProfileBytes,
+        Method::ExportAccount,
+        Method::DeleteAccount,
         Method::CreateParty,
         Method::Queue,
         Method::Accept,
@@ -140,8 +155,23 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// service answered.
 pub const REPLY_LINGER: Duration = Duration::from_secs(10);
 
-/// Reads a reply's bytes; may store the auth token a login returned.
-type Decode<R> = fn(&[u8], &mut Option<Vec<u8>>) -> Result<R, OnlineError>;
+/// What a login leaves on the client: the auth token later calls carry, the account it is for,
+/// and telemetry's pseudonym for it.
+#[derive(Default)]
+struct SessionState {
+    auth: Option<Vec<u8>>,
+    account: Option<AccountId>,
+    telemetry_id: Option<TelemetryId>,
+}
+
+impl SessionState {
+    fn clear(&mut self) {
+        *self = SessionState::default();
+    }
+}
+
+/// Reads a reply's bytes; a login stores its session, and a deletion clears it.
+type Decode<R> = fn(&[u8], &mut SessionState) -> Result<R, OnlineError>;
 
 /// A call in flight. Poll it with [`OnlineClient::poll`] until it is ready. To give up, pass it
 /// to [`OnlineClient::cancel`], which frees it on the transport at once; dropping it abandons
@@ -186,15 +216,15 @@ impl<R> std::fmt::Debug for Call<R> {
 /// (KERNEL-D8).
 pub struct OnlineClient<T> {
     transport: T,
-    auth: Option<Vec<u8>>,
+    session: SessionState,
     timeout: Duration,
 }
 
 impl<T> std::fmt::Debug for OnlineClient<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The auth token is never printed.
+        // Neither the auth token nor the telemetry id is printed.
         f.debug_struct("OnlineClient")
-            .field("logged_in", &self.auth.is_some())
+            .field("logged_in", &self.session.auth.is_some())
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -209,14 +239,27 @@ impl<T: OnlineTransport> OnlineClient<T> {
     pub fn with_timeout(transport: T, timeout: Duration) -> Self {
         Self {
             transport,
-            auth: None,
+            session: SessionState::default(),
             timeout,
         }
     }
 
-    /// Whether a login has succeeded, so calls carry an auth token.
+    /// Whether a login has succeeded, so calls carry an auth token. A call the service
+    /// answers `Unauthenticated` (the token expired, or the account was deleted) logs out.
     pub fn is_logged_in(&self) -> bool {
-        self.auth.is_some()
+        self.session.auth.is_some()
+    }
+
+    /// Telemetry's pseudonym for the signed-in account, from the last login: `None` before a
+    /// login, after a deletion, or when the service issued none. Holding it is not collection;
+    /// the owner hands it to telemetry, whose consent gate decides whether it is used.
+    pub fn telemetry_id(&self) -> Option<TelemetryId> {
+        self.session.telemetry_id
+    }
+
+    /// The signed-in account, from the last login.
+    pub fn account(&self) -> Option<AccountId> {
+        self.session.account
     }
 
     pub fn transport(&self) -> &T {
@@ -234,17 +277,110 @@ impl<T: OnlineTransport> OnlineClient<T> {
             platform: token.platform,
             token: token.token,
         };
-        self.start(Method::Login, &request, |bytes, auth| {
+        self.start(Method::Login, &request, |bytes, session| {
             let reply = wire::LoginResponse::decode(bytes).map_err(decode_error)?;
             if reply.auth_token.is_empty() {
                 return Err(OnlineError::BadReply("login returned no auth token".into()));
             }
-            let profile = reply
+            let profile: PlayerProfile = reply
                 .profile
                 .ok_or_else(|| OnlineError::BadReply("login returned no profile".into()))?
                 .try_into()?;
-            *auth = Some(reply.auth_token);
+            *session = SessionState {
+                auth: Some(reply.auth_token),
+                account: Some(profile.account),
+                telemetry_id: telemetry_id_from_wire(reply.telemetry_id),
+            };
             Ok(profile)
+        })
+    }
+
+    /// The caller's profile.
+    pub fn get_profile(&mut self) -> Result<Call<PlayerProfile>, OnlineError> {
+        self.start(
+            Method::GetProfile,
+            &wire::GetProfileRequest {},
+            |bytes, _| {
+                wire::GetProfileResponse::decode(bytes)
+                    .map_err(decode_error)?
+                    .profile
+                    .ok_or_else(|| OnlineError::BadReply("no profile".into()))?
+                    .try_into()
+            },
+        )
+    }
+
+    /// The caller's profile bytes; revision 0 and no data when none are stored.
+    pub fn profile_bytes(&mut self) -> Result<Call<ProfileBytes>, OnlineError> {
+        self.start(
+            Method::GetProfileBytes,
+            &wire::GetProfileBytesRequest {},
+            |bytes, _| {
+                Ok(wire::GetProfileBytesResponse::decode(bytes)
+                    .map_err(decode_error)?
+                    .profile_bytes
+                    .map(Into::into)
+                    .unwrap_or_default())
+            },
+        )
+    }
+
+    /// Replaces the caller's profile bytes, if the stored revision is still `expected_revision`
+    /// (0: only if none are stored). The reply has the new revision and stamp, and no data.
+    ///
+    /// A stale revision fails with `Status { code: Aborted, .. }`: someone else wrote first.
+    /// Read again ([`Self::profile_bytes`]), merge with player-settings' `import_roaming`,
+    /// `export_roaming` the result and put it with the revision just read; give up after 3
+    /// tries. More than [`PROFILE_BYTES_MAX`] is refused here, before anything is sent.
+    pub fn put_profile_bytes(
+        &mut self,
+        data: Vec<u8>,
+        expected_revision: u64,
+    ) -> Result<Call<ProfileBytes>, OnlineError> {
+        if data.len() > PROFILE_BYTES_MAX {
+            return Err(OnlineError::Status {
+                code: StatusCode::ResourceExhausted,
+                message: format!("profile bytes over {PROFILE_BYTES_MAX}"),
+            });
+        }
+        let request = wire::PutProfileBytesRequest {
+            data,
+            expected_revision,
+        };
+        self.start(Method::PutProfileBytes, &request, |bytes, _| {
+            Ok(wire::PutProfileBytesResponse::decode(bytes)
+                .map_err(decode_error)?
+                .profile_bytes
+                .map(Into::into)
+                .unwrap_or_default())
+        })
+    }
+
+    /// Everything the service stores for the caller's account.
+    pub fn export_account(&mut self) -> Result<Call<AccountExport>, OnlineError> {
+        self.start(
+            Method::ExportAccount,
+            &wire::ExportAccountRequest {},
+            |bytes, _| {
+                wire::AccountExport::decode(bytes)
+                    .map_err(decode_error)?
+                    .try_into()
+            },
+        )
+    }
+
+    /// Deletes the caller's account. `confirm` must be the signed-in account
+    /// ([`Self::account`]), as a guard against deleting from the wrong client. When it succeeds
+    /// the client is logged out and [`Self::telemetry_id`] is `None`; the owner then clears the
+    /// id on telemetry too. This cannot be undone.
+    pub fn delete_account(&mut self, confirm: AccountId) -> Result<Call<()>, OnlineError> {
+        let request = wire::DeleteAccountRequest {
+            confirm_account: id128_to_wire(confirm.0),
+        };
+        self.start(Method::DeleteAccount, &request, |bytes, session| {
+            wire::DeleteAccountResponse::decode(bytes).map_err(decode_error)?;
+            session.clear();
+            Ok(())
         })
     }
 
@@ -276,7 +412,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
     /// Accepts a proposed match; the reply says where to connect.
     pub fn accept(&mut self, ticket: TicketId) -> Result<Call<ServerAllocation>, OnlineError> {
         let request = wire::AcceptRequest {
-            ticket: crate::types::id128_to_wire(ticket.0),
+            ticket: id128_to_wire(ticket.0),
         };
         self.start(Method::Accept, &request, |bytes, _| {
             wire::ServerAllocation::decode(bytes)
@@ -309,7 +445,19 @@ impl<T: OnlineTransport> OnlineClient<T> {
             }
             CallPoll::Ready(result) => {
                 call.finished = true;
-                Poll::Ready(result.and_then(|bytes| (call.decode)(&bytes, &mut self.auth)))
+                if call.method.needs_login()
+                    && matches!(
+                        result,
+                        Err(OnlineError::Status {
+                            code: StatusCode::Unauthenticated,
+                            ..
+                        })
+                    )
+                {
+                    // The token expired or the account is gone: the client is logged out.
+                    self.session.clear();
+                }
+                Poll::Ready(result.and_then(|bytes| (call.decode)(&bytes, &mut self.session)))
             }
             CallPoll::Pending if now >= call.deadline => {
                 call.finished = true;
@@ -334,7 +482,12 @@ impl<T: OnlineTransport> OnlineClient<T> {
         decode: Decode<R>,
     ) -> Result<Call<R>, OnlineError> {
         let auth = if method.needs_login() {
-            Some(self.auth.as_deref().ok_or(OnlineError::NotLoggedIn)?)
+            Some(
+                self.session
+                    .auth
+                    .as_deref()
+                    .ok_or(OnlineError::NotLoggedIn)?,
+            )
         } else {
             None
         };

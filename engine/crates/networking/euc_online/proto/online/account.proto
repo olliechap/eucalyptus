@@ -1,10 +1,12 @@
-// Accounts: login and the player profile (online services spec, Public API sketch).
+// Accounts: login and the player profile (online services spec, Public API sketch), profile
+// bytes, data export and deletion (ONLN-02).
 // Field numbers are never reused: a removed field is listed under `reserved`, and
 // `xtask proto --check` fails on one that is not (proto/online/fields.lock).
 //
 // Every RPC but `Login` carries the auth token from `LoginResponse` in the header
-// `authorization: Bearer <the token's bytes in lowercase hex>`. The account service issues
-// 32-byte tokens (64 hex digits). The client treats the bytes as opaque.
+// `authorization: Bearer <the token's bytes in lowercase hex>`, and acts only on the caller's
+// own account: no request names another account. The account service issues 32-byte tokens
+// (64 hex digits). The client treats the bytes as opaque.
 syntax = "proto3";
 
 package euc.online.v1;
@@ -16,6 +18,18 @@ package euc.online.v1;
 service Accounts {
   // Exchanges a platform sign-in token for a profile and a session auth token.
   rpc Login(LoginRequest) returns (LoginResponse);
+  // The caller's profile.
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  // The caller's profile bytes: player-settings' roaming document, stored opaque.
+  rpc GetProfileBytes(GetProfileBytesRequest) returns (GetProfileBytesResponse);
+  // Replaces the caller's profile bytes if the stored revision is `expected_revision`;
+  // otherwise ABORTED, and the client reads, merges and writes again.
+  rpc PutProfileBytes(PutProfileBytesRequest) returns (PutProfileBytesResponse);
+  // Everything stored for the caller's account, in one message.
+  rpc ExportAccount(ExportAccountRequest) returns (AccountExport);
+  // Deletes the caller's account: profile, profile bytes, platform links and telemetry id. The
+  // auth token stops working.
+  rpc DeleteAccount(DeleteAccountRequest) returns (DeleteAccountResponse);
 }
 
 message LoginRequest {
@@ -29,6 +43,9 @@ message LoginResponse {
   PlayerProfile profile = 1;
   // Sent with every later call. Opaque to the client.
   bytes auth_token = 2;
+  // Telemetry's pseudonym for this account (TELE-13): random, never 0, the same at every
+  // login, destroyed with the account. Never derived from the account id; never logged.
+  fixed64 telemetry_id = 3;
 }
 
 message PlatformLink {
@@ -69,3 +86,55 @@ message PlayerProfile {
   repeated ModeRating ratings = 4;
   repeated Sanction sanctions = 5;
 }
+
+// Player-settings' roaming document, as stored. The service never reads it.
+message ProfileBytes {
+  bytes data = 1;
+  // Assigned by the service: 0 means nothing stored, the first write gives 1, and each write
+  // adds 1.
+  uint64 revision = 2;
+  // The service's Unix time of the write, in milliseconds, for display and support only.
+  // Merging uses the stamps inside the document.
+  uint64 stamp_ms = 3;
+}
+
+message GetProfileRequest {}
+
+message GetProfileResponse {
+  PlayerProfile profile = 1;
+}
+
+message GetProfileBytesRequest {}
+
+message GetProfileBytesResponse {
+  ProfileBytes profile_bytes = 1;
+}
+
+message PutProfileBytesRequest {
+  // At most 64 KiB (PROFILE_BYTES_MAX); larger is RESOURCE_EXHAUSTED.
+  bytes data = 1;
+  // The revision the client read; 0 writes only if nothing is stored.
+  uint64 expected_revision = 2;
+}
+
+message PutProfileBytesResponse {
+  // The new revision and stamp; `data` is left empty.
+  ProfileBytes profile_bytes = 1;
+}
+
+message ExportAccountRequest {}
+
+// The archive an account export returns.
+message AccountExport {
+  PlayerProfile profile = 1;
+  ProfileBytes profile_bytes = 2;
+  fixed64 telemetry_id = 3;
+}
+
+message DeleteAccountRequest {
+  // The caller's own 16-byte account id, as a guard against deleting from the wrong client;
+  // anything else is INVALID_ARGUMENT.
+  bytes confirm_account = 1;
+}
+
+message DeleteAccountResponse {}

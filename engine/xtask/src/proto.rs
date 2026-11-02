@@ -5,6 +5,12 @@
 //! descriptors (`compile_fds`), so no `protoc` and no build script. The output is formatted with
 //! the workspace's rustfmt settings and checked in under `euc_online/src/wire/`. Each service
 //! method becomes a path constant, so the client's gRPC paths come from the protos too.
+//! Messages that hold a token, key, name, platform account, profile bytes or telemetry id get no
+//! derived `Debug` ([`REDACTED`]); `euc_online::wire` writes redacting ones by hand (ONLN-02).
+//!
+//! The services' server traits come from the same descriptors through `tonic-prost-build`,
+//! into `euc_online_svc/src/wire/online.rs`, with no client, no transport and every message
+//! taken from `euc_online::wire` (`extern_path`), so the messages exist once (ONLN-02).
 //!
 //! `proto/online/fields.lock` lists every message field and enum value by number. A field
 //! number is never reused: `--check` fails when a locked field is gone without its number
@@ -25,6 +31,22 @@ const PROTO_SUBDIR: &str = "online";
 const WIRE_FILE: &str = "src/wire/online.rs";
 /// The field lock, in the include root's `online` folder.
 const LOCK_FILE: &str = "proto/online/fields.lock";
+/// The services' crate and its generated server traits.
+pub const SVC_CRATE_DIR: &str = "crates/networking/euc_online_svc";
+const SVC_WIRE_FILE: &str = "src/wire/online.rs";
+
+/// Wire messages whose derived `Debug` would print a secret or personal data. Each has a
+/// hand-written `Debug` in `euc_online::wire`.
+pub const REDACTED: &[&str] = &[
+    ".euc.online.v1.LoginRequest",
+    ".euc.online.v1.LoginResponse",
+    ".euc.online.v1.PlatformLink",
+    ".euc.online.v1.PlayerProfile",
+    ".euc.online.v1.ProfileBytes",
+    ".euc.online.v1.PutProfileBytesRequest",
+    ".euc.online.v1.AccountExport",
+    ".euc.online.v1.ConnectToken",
+];
 
 /// What `run` did.
 pub struct Outcome {
@@ -57,10 +79,16 @@ pub fn run(root: &Path, check: bool) -> Result<Outcome, String> {
     let old_lock = std::fs::read_to_string(&lock_path).unwrap_or_default();
     let lock = merge_lock(&parse_lock(&old_lock)?, &current)?;
 
-    let rust = generate(fds, &prost_build_version(root)?)?;
+    let version = prost_build_version(root)?;
+    let rust = generate(fds.clone(), &version)?;
+    let services = generate_services(fds, &version)?;
 
     let mut changed = Vec::new();
-    for (path, text) in [(krate.join(WIRE_FILE), rust), (lock_path, lock.clone())] {
+    for (path, text) in [
+        (krate.join(WIRE_FILE), rust),
+        (root.join(SVC_CRATE_DIR).join(SVC_WIRE_FILE), services),
+        (lock_path, lock.clone()),
+    ] {
         let old = std::fs::read_to_string(&path).unwrap_or_default();
         if old == text {
             continue;
@@ -90,20 +118,12 @@ fn generate(fds: prost_types::FileDescriptorSet, version: &str) -> Result<String
         config
             .out_dir(&out)
             .service_generator(Box::new(MethodPaths))
+            .skip_debug(REDACTED.iter().copied())
             .protoc_executable("/nonexistent/protoc-is-not-used");
         config
             .compile_fds(fds)
             .map_err(|err| format!("prost-build: {err}"))?;
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&out)
-            .map_err(|err| err.to_string())?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        files.sort();
-        let mut body = String::new();
-        for file in files {
-            body.push_str(&std::fs::read_to_string(&file).map_err(|err| err.to_string())?);
-        }
-        Ok::<_, String>(body)
+        read_out(&out)
     })();
     let _ = std::fs::remove_dir_all(&out);
     let body = result?;
@@ -112,6 +132,49 @@ fn generate(fds: prost_types::FileDescriptorSet, version: &str) -> Result<String
         version
     );
     rustfmt(&text)
+}
+
+/// The services' server traits, formatted by rustfmt: no client, no transport, and every
+/// message from `euc_online::wire`.
+fn generate_services(fds: prost_types::FileDescriptorSet, version: &str) -> Result<String, String> {
+    let out = std::env::temp_dir().join(format!("euc-xtask-proto-svc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;
+    let result = (|| {
+        let mut config = prost_build::Config::new();
+        config.protoc_executable("/nonexistent/protoc-is-not-used");
+        tonic_prost_build::configure()
+            .build_client(false)
+            .build_transport(false)
+            .build_server(true)
+            .emit_rerun_if_changed(false)
+            .extern_path(".euc.online.v1", "::euc_online::wire")
+            .out_dir(&out)
+            .compile_fds_with_config(fds, config)
+            .map_err(|err| format!("tonic-prost-build: {err}"))?;
+        read_out(&out)
+    })();
+    let _ = std::fs::remove_dir_all(&out);
+    let body = result?;
+    let text = format!(
+        "// @generated by xtask proto (tonic-prost-build, prost-build {}); do not edit.\n// Regenerate with `cargo run -p xtask -- proto`.\n\n{body}",
+        version
+    );
+    rustfmt(&text)
+}
+
+/// Every file a generator wrote to `out`, in name order, concatenated.
+fn read_out(out: &Path) -> Result<String, String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(out)
+        .map_err(|err| err.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    files.sort();
+    let mut body = String::new();
+    for file in files {
+        body.push_str(&std::fs::read_to_string(&file).map_err(|err| err.to_string())?);
+    }
+    Ok(body)
 }
 
 /// The prost-build version `Cargo.lock` resolves, which is the one linked into this xtask.

@@ -117,6 +117,11 @@
         // services over gRPC-Web on euc_tls (online services spec, Crate(s); ONLN-01, delegated
         // review 2026-11-01).
         "euc_online": 5,
+        // The online services: accounts from ONLN-02, then parties, sessions, fleet and the rest.
+        // tonic gRPC with gRPC-Web, axum health and tokio; side "service": never shipped in a game
+        // package and never linked by a shared, server, client or tool crate (online services
+        // spec, Crate(s); ONLN-02, delegated reviews 2026-11-01 and 2026-11-02).
+        "euc_online_svc": 5,
         "euc_build": 5,
         "euc_package": 5,
         // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's
@@ -247,6 +252,9 @@
         // The game client forwards player settings' commits to telemetry (telemetry-liveops build
         // spec, TELE-02).
         ("euc_client", "euc_telemetry"),
+        // The services serve the SDK's wire contract and reuse its wire types and conversions
+        // (online services spec, Crate(s); ONLN-02). euc_online never depends on euc_online_svc.
+        ("euc_online_svc", "euc_online"),
         ("euc_engine_mcp", "euc_agents"),
         ("euc_engine_mcp", "euc_knowledge"),
         // tasks_get lists a task's golden proposals through FsGoldenStore, verification's

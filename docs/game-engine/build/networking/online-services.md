@@ -21,7 +21,9 @@ anywhere public is an outward-facing step a person approves. Settings: 14 keys, 
 - `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, review): a front that never blocks,
   a non-blocking driver and a connector for the blocking steps, run as `Background` kernel jobs,
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
-- **Missing:** the services (`euc_online_svc`) and everything from ONLN-02 on.
+- The accounts service `euc_online_svc` (ONLN-02, review): tonic with gRPC-Web, an in-memory
+  store, profile bytes, export and deletion, dev sign-in only in `tools` builds on loopback.
+- **Missing:** everything from ONLN-03 on.
 
 ## Work packages
 
@@ -53,7 +55,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-01, ONLN-11 | todo |
+| P3b | M | ONLN-01, ONLN-11 | review |
 
 **Goal.** Accounts with dev platform auth, profile bytes, data export and deletion. `LoginResponse` gains the per-account telemetry id that TELE-13 reads: random, issued at login, destroyed with the account (`reviews/onln01-pr282-review.md`, F1).
 
@@ -89,6 +91,21 @@ refusals and refusal without `tools`; Debug redaction; the service side's xtask 
 refuses dev sign-in. No token, key, platform token or telemetry id in a log, a status message or a
 `Debug`. tokio, tonic, axum and hyper reach no shared, server, client or tool crate. Export and
 deletion are a person's review (module spec, "Human review required").
+
+**Built.** As scoped; the module spec's Implementation status describes it. The tests the
+review names: `login_through_the_sdk_and_grpc_web` and `the_contract_holds_against_the_service`
+(`euc_online_svc/tests/login_integration.rs`, the contract suite through `GrpcWebTransport` on
+loopback); the suite (`euc_online::contract`: `login_is_stable`, `sign_in_refusals`,
+`profile_bytes_round_trip`, `export_and_delete_round_trip`, `put_after_delete_is_unauthenticated`
+and `every_accounts_method_is_served`, the review's `every_sdk_method_is_served` for the
+accounts calls, since parties and the matchmaker are ONLN-03 on) also runs against `FakeOnline`;
+`dev_sign_in_refused_without_tools`, `dev_token_refusals`, `key_file_created_private` and
+`key_file_readable_by_others_refused` (`euc_online_svc/tests`);
+`stale_revision_is_aborted_and_oversized_bytes_are_resource_exhausted` and
+`delete_needs_own_account_confirmation` (`tests/accounts.rs`);
+`concurrent_first_logins_make_one_account` and `telemetry_id_is_never_zero_and_unique`
+(`store.rs`); `debug_redacts_tokens` (`euc_online/tests/contract.rs`); `side_service_rules`
+(`xtask/src/sides.rs`).
 
 ### ONLN-03 Parties and presence
 
