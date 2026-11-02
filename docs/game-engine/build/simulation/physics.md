@@ -216,7 +216,7 @@ so the server checks hit claims where targets were (lag compensation).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-07 | todo |
+| P3b | S | PHYS-07 | review |
 
 **Goal.** Body-state snapshots meet the rollback row (2,000 bodies in 0.1 ms, 0.2 ms hard): read
 `MPSN` in one pass, write without cloning `BodyStates`, `_into` variants that reuse the caller's
@@ -229,6 +229,27 @@ reported with `bench_full_snapshot_restore` (the bit-exact path `RollbackSession
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
 **Review.** No change to the `MPSN` bytes; no allocation per body on the in-memory path.
+
+**Built.** `PhysicsWorld::snapshot_filtered_into`, `PhysicsSnapshot::to_bytes_into`,
+`read_bytes` and `bodies_into` reuse the caller's buffers (an empty `PhysicsSnapshot::default()`
+to start); the allocating calls go through them. `All` and `Moving` take states by walking the
+backend's body arena beside the body metadata, both in handle order, and the move map beside them,
+so no body costs a map lookup; `Only` still looks its handles up. The reader fills the bodies in one
+pass over the bytes, with no array per field, and the writer reserves the exact size and writes a
+body-state snapshot without cloning it. A restore checks, then sets, by walking the metadata over
+the snapshot's handle span; the move map is touched only for kinematic bodies, and the backend's
+setters already skip unchanged values. `bench_snapshot_restore` measures a rollback: it takes this
+tick's states and restores another tick's, so every setter writes. On a 4-vCPU cloud VM in release,
+with `EUC_VERIFY_PERF_SAMPLES=301` over three runs: `bench_snapshot_restore` 0.136 to 0.143 ms (about
+0.35 ms on main), over the 0.1 ms row and under the 0.2 ms hard limit on that VM;
+`bench_snapshot_restore_bytes`, the same two states through reused byte buffers, 0.50 to 0.74 ms
+(about 0.7 ms before); `bench_full_snapshot_restore` 1.05 to 1.15 ms (it clones the whole backend
+state, which this WP leaves alone). The rest of the changed-state cost is mostly `set_position`'s
+world mass-property update, which is backend work for PHYS-09. Tests:
+`the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
+writes back unchanged), `into_variants_match_and_refuse_cleanly` and
+`snapshot_filtered_into_reuses_its_buffers`. Still open: the person check on the reference machine
+that PHYS-07 left.
 
 ### PHYS-06 Regions, seams and origin moves
 

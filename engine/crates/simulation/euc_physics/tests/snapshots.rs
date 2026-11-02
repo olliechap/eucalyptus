@@ -333,6 +333,120 @@ fn hostile_bytes_never_panic() {
     }
 }
 
+/// `MPSN` written out by hand, field by field, for two bodies (a dynamic one and a kinematic one
+/// with a move) and one joint. PHYS-17 changed how it is read and written, not a byte of it.
+#[test]
+fn the_binary_format_is_unchanged() {
+    let mut b = Vec::new();
+    let f =
+        |b: &mut Vec<u8>, v: &[f32]| v.iter().for_each(|x| b.extend_from_slice(&x.to_le_bytes()));
+    b.extend_from_slice(b"MPSN");
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&0xfeed_u64.to_le_bytes()); // layout
+    b.extend_from_slice(&42u64.to_le_bytes()); // tick
+    b.extend_from_slice(&2u32.to_le_bytes());
+    b.extend_from_slice(&1u32.to_le_bytes());
+    for h in [(1u64 << 32) | 3, (2u64 << 32) | 7] {
+        b.extend_from_slice(&h.to_le_bytes());
+    }
+    b.extend_from_slice(&[0, 1]); // kinds
+    f(&mut b, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]); // translations
+    f(&mut b, &[0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]); // rotations
+    f(&mut b, &[0.5, -0.5, 0.25, 0.0, 0.0, 0.0]); // linear velocities
+    f(&mut b, &[0.1, 0.2, 0.3, 0.0, 0.0, 0.0]); // angular velocities
+    b.extend_from_slice(&[0, 1]); // sleeping
+    f(&mut b, &[0.0, 1.5]); // sleep timers
+    f(&mut b, &[1.0, 2.0, 3.0, 4.5, 5.0, 6.0]); // kinematic targets
+    f(&mut b, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]); // target rotations
+    b.extend_from_slice(&[0, 1]); // move flags
+    for c in [4.0f64, 5.0, 6.0, 4.5, 5.0, 6.0] {
+        b.extend_from_slice(&c.to_le_bytes());
+    }
+    f(&mut b, &[0.0, 0.0, 0.0, 1.0]); // the move's turn
+    b.extend_from_slice(&((5u64 << 32) | 9).to_le_bytes()); // the joint
+    let snapshot = PhysicsSnapshot::from_bytes(&b).unwrap();
+    assert_eq!(snapshot.tick(), 42);
+    let bodies = snapshot.bodies();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].handle.to_bits(), (1 << 32) | 3);
+    assert_eq!(bodies[0].linvel, Vec3::new(0.5, -0.5, 0.25));
+    assert_eq!(bodies[1].kind, BodyKind::Kinematic);
+    assert!(bodies[1].sleeping && bodies[1].time_since_can_sleep == 1.5);
+    let moved = bodies[1].moved.unwrap();
+    assert_eq!(
+        (moved.from, moved.to),
+        (wp(4.0, 5.0, 6.0), wp(4.5, 5.0, 6.0))
+    );
+    assert_eq!(snapshot.to_bytes(), b);
+    let mut out = vec![0xaa; 3];
+    snapshot.to_bytes_into(&mut out);
+    assert_eq!(out, b);
+}
+
+/// The `_into` calls give what the allocating calls give, and leave an empty snapshot when they
+/// refuse.
+#[test]
+fn into_variants_match_and_refuse_cleanly() {
+    let jobs = JobSystem::new(0);
+    let mut s = scene();
+    let mut snap = PhysicsSnapshot::default();
+    let mut bytes = Vec::new();
+    let mut back = PhysicsSnapshot::default();
+    for (tick, filter) in [
+        (0, PhysicsSnapshotFilter::moving()),
+        (30, PhysicsSnapshotFilter::all()),
+        (60, PhysicsSnapshotFilter::only([s.sleeper, s.mover])),
+        (90, PhysicsSnapshotFilter::moving()),
+    ] {
+        run(&mut s, &jobs, tick, 30, &filter);
+        s.world.snapshot_filtered_into(&filter, &mut snap).unwrap();
+        let fresh = s.world.snapshot_filtered(&filter).unwrap();
+        assert_eq!(snap.tick(), fresh.tick());
+        assert_eq!(snap.bodies(), fresh.bodies());
+        snap.to_bytes_into(&mut bytes);
+        assert_eq!(bytes, fresh.to_bytes());
+        back.read_bytes(&bytes).unwrap();
+        assert_eq!(back.tick(), fresh.tick());
+        assert_eq!(back.bodies(), fresh.bodies());
+        s.world.restore(&back).unwrap();
+    }
+    // A full snapshot's bodies, into a reused buffer.
+    let mut list = vec![snap.bodies()[0]];
+    s.world.snapshot().bodies_into(&mut list);
+    assert_eq!(
+        list,
+        s.world
+            .snapshot_filtered(&PhysicsSnapshotFilter::all())
+            .unwrap()
+            .bodies()
+    );
+    // The joint anchor a world joint makes is not a body of the snapshot.
+    let before = list.len();
+    s.world
+        .create_joint(&JointDesc::new(s.faller, None, JointKind::Fixed))
+        .unwrap();
+    s.world.snapshot().bodies_into(&mut list);
+    assert_eq!(list.len(), before);
+    // Refusals leave an empty snapshot that no world restores.
+    let gone = s.pile[0];
+    s.world.destroy_body(gone).unwrap();
+    assert!(s
+        .world
+        .snapshot_filtered_into(&PhysicsSnapshotFilter::only([gone]), &mut snap)
+        .is_err());
+    assert!(snap.bodies().is_empty());
+    assert!(matches!(
+        s.world.restore(&snap),
+        Err(PhysicsError::SnapshotMismatch)
+    ));
+    assert!(back.read_bytes(&bytes[..bytes.len() - 1]).is_err());
+    assert!(back.bodies().is_empty() && back.tick() == 0);
+    assert!(matches!(
+        s.world.restore(&PhysicsSnapshot::default()),
+        Err(PhysicsError::SnapshotMismatch)
+    ));
+}
+
 /// 2,000 resting spheres, apart.
 fn bench_world() -> PhysicsWorld {
     let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
@@ -352,29 +466,57 @@ fn bench_world() -> PhysicsWorld {
     world
 }
 
-/// The spec's rollback row: take and restore 2,000 bodies' states in memory, as a rollback does.
+/// The spec's rollback row: take this tick's states of 2,000 bodies in memory and restore another
+/// tick's, as a rollback does, so every backend setter writes.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot_restore() {
     let mut world = bench_world();
+    let jobs = JobSystem::new(0);
     let filter = PhysicsSnapshotFilter::moving();
+    let earlier = world.snapshot_filtered(&filter).unwrap();
+    for _ in 0..10 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let later = world.snapshot_filtered(&filter).unwrap();
+    let mut snapshot = PhysicsSnapshot::default();
+    let mut flip = false;
     measure("euc_physics::bench_snapshot_restore", || {
-        let snapshot = world.snapshot_filtered(&filter).unwrap();
-        world.restore(&snapshot).unwrap();
+        world
+            .snapshot_filtered_into(&filter, &mut snapshot)
+            .unwrap();
+        flip = !flip;
+        world.restore(if flip { &earlier } else { &later }).unwrap();
         snapshot.tick()
     });
 }
 
-/// The same through the binary format, as a replay or repro bundle would.
+/// The same through the binary format, as a replay or repro bundle would: this tick's states
+/// written, and another tick's read back and restored.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_snapshot_restore_bytes() {
     let mut world = bench_world();
+    let jobs = JobSystem::new(0);
     let filter = PhysicsSnapshotFilter::moving();
+    let earlier = world.snapshot_filtered(&filter).unwrap().to_bytes();
+    for _ in 0..10 {
+        world.step(&jobs, 1.0 / 60.0);
+    }
+    let later = world.snapshot_filtered(&filter).unwrap().to_bytes();
+    let (mut taken, mut bytes, mut read) = (
+        PhysicsSnapshot::default(),
+        Vec::new(),
+        PhysicsSnapshot::default(),
+    );
+    let mut flip = false;
     measure("euc_physics::bench_snapshot_restore_bytes", || {
-        let bytes = world.snapshot_filtered(&filter).unwrap().to_bytes();
-        let snapshot = PhysicsSnapshot::from_bytes(&bytes).unwrap();
-        world.restore(&snapshot).unwrap();
+        world.snapshot_filtered_into(&filter, &mut taken).unwrap();
+        taken.to_bytes_into(&mut bytes);
+        flip = !flip;
+        read.read_bytes(if flip { &earlier } else { &later })
+            .unwrap();
+        world.restore(&read).unwrap();
         bytes.len()
     });
 }
