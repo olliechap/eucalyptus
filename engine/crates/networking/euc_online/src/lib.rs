@@ -66,7 +66,7 @@ pub use grpc_web_transport::{
 };
 #[cfg(not(target_family = "wasm"))]
 #[doc(hidden)]
-pub use grpc_web_transport::{grpc_web_with_resolver, Conn, Resolver};
+pub use grpc_web_transport::{grpc_web_with_resolver, Resolver};
 pub use grpc_web_transport::{
     GrpcWebTransport, DNS_REFRESH, IDLE_CLOSE, LOOKUP_RETRY, MAX_ADDRESSES, MAX_CONNECTIONS,
     MAX_QUEUED_CALLS,

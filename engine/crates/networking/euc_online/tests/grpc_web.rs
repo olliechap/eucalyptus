@@ -526,10 +526,75 @@ fn deadline_during_handshake() {
     driver.drive(now());
     match front.poll(call) {
         CallPoll::Ready(Err(OnlineError::Transport(text))) => assert!(text.starts_with("tls: ")),
-        CallPoll::Ready(Err(OnlineError::Cancelled)) => {}
         other => panic!("{other:?}"),
     }
     done_tx.send(()).unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn slow_lookup_does_not_fail_later_calls() {
+    // A slow lookup outlasts call A's deadline. Call B, started meanwhile with time to spare,
+    // must not fail with A's open: it stays queued and completes on the next open.
+    let fixture = tls_fixture();
+    let tls = fixture.server.clone();
+    let (addr, server) = server(vec![Box::new(move |s| {
+        let mut s = tls.accept(s).unwrap();
+        read_request(&mut s).unwrap();
+        s.write_all(&ok_reply(b"b ok")).unwrap();
+        s.flush().unwrap();
+        let _ = read_request(&mut s);
+    })]);
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let mut gate = Some((entered_tx, release_rx));
+    let (mut front, mut driver, mut connector) = grpc_web_with_resolver(
+        GrpcWebEndpoint::tls("localhost", addr.port(), fixture.roots),
+        Box::new(move |_, _| {
+            if let Some((entered, release)) = gate.take() {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+            }
+            Ok(vec![addr])
+        }),
+    )
+    .unwrap();
+    let a_deadline = now() + Duration::from_millis(200);
+    let a = front
+        .start(Method::Login, None, b"a".to_vec(), a_deadline)
+        .unwrap();
+    driver.drive(now());
+    assert!(front.wants_connect());
+    let connecting = thread::spawn(move || {
+        connector.connect(now());
+        connector
+    });
+    entered_rx.recv().unwrap();
+    // A's deadline passes during the lookup and the driver forgets A.
+    while now() <= a_deadline {
+        thread::yield_now();
+    }
+    driver.drive(now());
+    assert_eq!(front.poll(a), CallPoll::Ready(Err(OnlineError::Cancelled)));
+    let b = start(&mut front, None, b"b");
+    driver.drive(now());
+    release_tx.send(()).unwrap();
+    let mut connector = connecting.join().unwrap();
+    driver.drive(now());
+    assert!(
+        matches!(front.poll(b), CallPoll::Pending),
+        "B is still waiting"
+    );
+    let got = run(
+        &mut front,
+        &mut driver,
+        &mut connector,
+        b,
+        Duration::from_secs(10),
+    );
+    assert_eq!(got, Ok(b"b ok".to_vec()));
+    drop(front);
+    driver.drive(now());
     server.join().unwrap();
 }
 

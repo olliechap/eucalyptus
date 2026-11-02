@@ -293,10 +293,18 @@ error mapping, and `grpc-message` decoding; the fuzz target `grpc_web_reply` wit
 `GrpcWebTransport`, `GrpcWebDriver` and `GrpcWebConnector` over one call table, with the ruling's
 constants (`MAX_CONNECTIONS`, `MAX_QUEUED_CALLS`, `IDLE_CLOSE`, `DNS_REFRESH`, `LOOKUP_RETRY`,
 `MAX_ADDRESSES`), plain HTTP to loopback literals and `localhost` only, the refreshing address
-cache with an injectable resolver, and the owner pattern on `Background` kernel jobs. Tests:
+cache with an injectable resolver, and the owner pattern on `Background` kernel jobs. An open
+is bounded by the latest deadline of the calls waiting when it begins and fails only those;
+the platform trust store is read by the connector on its first TLS open, never in
+`grpc_web()` (the ruling's N6). Tests:
 `tests/grpc_web.rs` (scripted servers on loopback, plain and TLS) and unit tests over a scripted
-in-memory stream; the module spec's Implementation status names them. A 10-minute local
-`cargo fuzz run grpc_web_reply` found nothing (5,427,195 runs in 601 s, nightly-2026-10-01, cargo-fuzz 0.13.2). Review lines: `cargo tree -p euc_online
+in-memory stream; the module spec's Implementation status names them. Part 1's named tests
+are rows of `http1::tests::refusals` (`content_length_with_chunked_is_refused`,
+`conflicting_content_lengths_are_refused`, `other_transfer_encodings_are_refused`,
+`bare_lf_is_refused`, `switching_protocols_is_refused`, `chunk_size_overflow_is_refused`,
+`chunk_line_over_the_cap_is_refused`) and of `every_split_reads_the_same`
+(`informational_heads_are_skipped`). A 10-minute local `cargo fuzz run grpc_web_reply` found
+nothing (5,427,195 runs in 601 s, nightly-2026-10-01, cargo-fuzz 0.13.2). Review lines: `cargo tree -p euc_online
 -e normal,dev --target all` holds none of tokio, async-std, smol, hyper, h2, tower, tonic, http,
 reqwest or ureq; `cargo tree -p euc_client -e normal --target all -i rcgen` finds nothing; no
 `thread::spawn` in `euc_online/src`; `xtask check-server` passes.

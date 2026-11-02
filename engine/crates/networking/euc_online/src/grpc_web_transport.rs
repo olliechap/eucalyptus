@@ -11,7 +11,9 @@
 //! connector into its IO jobs. Each frame it spawns a driver job while
 //! [`GrpcWebTransport::wants_drive`] holds and none is running, and a connector job while
 //! [`GrpcWebTransport::wants_connect`] holds and none is running. So at most one kernel worker
-//! is ever held by blocking online IO, and the owner never waits on either:
+//! is ever held by blocking online IO, and the owner never waits on either. `wants_drive()`
+//! stays true while an idle connection is open, up to `IDLE_CLOSE` after the last call, so a
+//! cheap driver job runs each frame in that time; that is expected, not a leak:
 //!
 //! ```text
 //! if client.transport().wants_drive() && driver_job.is_none() {
@@ -27,11 +29,18 @@
 //! **Time.** A call is on time when `drive` completes its reply at a `now` on or before its
 //! deadline; a reply that sat in the socket while the driver job was late counts as late. The
 //! connector reads the clock afresh before each blocking step and bounds the step by what is
-//! left of the call's deadline; std cannot bound a name lookup, so a lookup may hold the
+//! left of the latest deadline among the calls waiting when the open began, since an open
+//! serves the pool; an earlier call still reports `Timeout` at its own deadline; std cannot bound a name lookup, so a lookup may hold the
 //! connector's worker for the system resolver's own timeout. The front still reports `Timeout`
 //! at the deadline. The handshake uses per-syscall timeouts inside `euc_tls`, so a peer that
 //! trickles handshake bytes can hold the connector past the deadline; that costs one
 //! `Background` worker and no new connections, never the owner (ruling, Q4).
+//!
+//! **Trust store.** The platform trust store is read by the connector on its first TLS open,
+//! never in [`grpc_web()`](fn@crate::grpc_web) (ruling, N6).
+
+// The front is all a web build has; the bookkeeping only the socket side uses is unused there.
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
@@ -106,10 +115,13 @@ impl Table {
             .filter(|(_, c)| matches!(c.state, CallState::Queued { .. }))
     }
 
-    /// Fails every call still waiting for a connection, at once.
-    fn fail_queued(&mut self, err: &OnlineError) {
-        for call in self.calls.values_mut() {
-            if matches!(call.state, CallState::Queued { .. }) {
+    /// Fails the given calls that are still waiting for a connection, at once. A call queued
+    /// later stays queued for the next open.
+    fn fail_queued(&mut self, ids: &[CallId], err: &OnlineError) {
+        for id in ids {
+            if let Some(call) = self.calls.get_mut(id)
+                && matches!(call.state, CallState::Queued { .. })
+            {
                 call.state = CallState::Done(Err(err.clone()));
             }
         }
@@ -230,8 +242,7 @@ impl OnlineTransport for GrpcWebTransport {
 
 /// A connection the driver reads and writes without blocking: a `TcpStream`, a `TlsStream`
 /// or, in tests, a scripted stream.
-#[doc(hidden)]
-pub trait Conn: Read + Write + Send {
+pub(crate) trait Conn: Read + Write + Send {
     /// Best-effort orderly close, without blocking (TLS close_notify).
     fn close(&mut self) {}
 }
@@ -332,21 +343,22 @@ mod native {
         if !grpc_web::host_is_valid(&endpoint.host) {
             return Err(transport("bad endpoint host"));
         }
-        let (fixed, tls) = match &endpoint.security {
+        let fixed = match &endpoint.security {
             Security::PlainLoopback => {
                 let Some(ips) = loopback_addresses(&endpoint.host) else {
                     return Err(transport(
                         "plain HTTP goes only to a loopback address or localhost",
                     ));
                 };
-                (Some(ips), None)
+                Some(ips)
             }
-            Security::Tls(roots) => {
-                let client = euc_tls::TlsClient::new(roots)
-                    .map_err(|err| OnlineError::Transport(format!("tls: {err}")))?;
-                let fixed = endpoint.host.parse::<IpAddr>().ok().map(|ip| vec![ip]);
-                (fixed, Some(client))
-            }
+            Security::Tls(_) => endpoint.host.parse::<IpAddr>().ok().map(|ip| vec![ip]),
+        };
+        // The TLS client is built by the connector on its first TLS open: building it may read
+        // the platform trust store, which is blocking IO (ruling, N6).
+        let roots = match endpoint.security {
+            Security::Tls(roots) => Some(roots),
+            Security::PlainLoopback => None,
         };
         let table = Arc::new(Mutex::new(Table::default()));
         let front = GrpcWebTransport {
@@ -361,7 +373,8 @@ mod native {
             table,
             host: endpoint.host,
             port: endpoint.port,
-            tls,
+            roots,
+            tls: None,
             cache: DnsCache::new(fixed.map(|ips| {
                 ips.into_iter()
                     .map(|ip| SocketAddr::new(ip, endpoint.port))
@@ -536,8 +549,8 @@ mod native {
 
     impl GrpcWebDriver {
         /// Takes over a connection directly, for tests of the state machine over a scripted stream.
-        #[doc(hidden)]
-        pub fn adopt(&mut self, stream: Box<dyn Conn>, now: Instant) {
+        #[cfg(test)]
+        fn adopt(&mut self, stream: Box<dyn Conn>, now: Instant) {
             self.conns.push(Connection {
                 stream,
                 phase: Phase::Idle {
@@ -832,11 +845,16 @@ mod native {
 
     /// The connector: the only blocking steps (name lookup, TCP connect, TLS handshake), one open
     /// per call. Run [`Self::connect`] on a `Background` job, one at a time. A name lookup may hold
-    /// its worker for the system resolver's own timeout; that is why only one runs at a time.
+    /// its worker for the system resolver's own timeout; that is why only one runs at a time. The
+    /// platform trust store is read by the connector on its first TLS open, never in
+    /// [`grpc_web()`](fn@crate::grpc_web).
     pub struct GrpcWebConnector {
         table: Arc<Mutex<Table>>,
         host: String,
         port: u16,
+        /// The roots for a TLS endpoint; `None` for plain HTTP.
+        roots: Option<euc_tls::TlsRoots>,
+        /// Built from `roots` on the first TLS open; a failure is not kept.
         tls: Option<euc_tls::TlsClient>,
         cache: DnsCache,
         resolver: Resolver,
@@ -847,27 +865,34 @@ mod native {
             f.debug_struct("GrpcWebConnector")
                 .field("host", &self.host)
                 .field("port", &self.port)
-                .field("tls", &self.tls.is_some())
+                .field("tls", &self.roots.is_some())
                 .finish_non_exhaustive()
         }
     }
 
     impl GrpcWebConnector {
-        /// Makes one open if the driver asked for one, as of `now`. Returns whether it did work. On
-        /// failure, every call still waiting for a connection fails at once with the step's error.
+        /// Makes one open if the driver asked for one, as of `now`. Returns whether it did work.
+        /// The open serves the pool, so it is bounded by the latest deadline of the calls still
+        /// live and waiting when it begins. On failure those calls, if still waiting, fail at once
+        /// with the step's error; a call queued during the open waits for the next one.
         pub fn connect(&mut self, now: Instant) -> bool {
-            let deadline = {
+            let (waiting, deadline) = {
                 let mut table = lock(&self.table);
                 if table.front_dropped || table.want_connections == 0 {
                     return false;
                 }
-                let Some(deadline) = table.queued().map(|(_, c)| c.deadline).min() else {
+                let waiting: Vec<(CallId, Instant)> = table
+                    .queued()
+                    .filter(|(_, c)| c.deadline > now)
+                    .map(|(id, c)| (*id, c.deadline))
+                    .collect();
+                let Some(deadline) = waiting.iter().map(|(_, d)| *d).max() else {
                     table.want_connections = 0;
                     return false;
                 };
                 table.want_connections -= 1;
                 table.connecting += 1;
-                deadline
+                (waiting, deadline)
             };
             let opened = self.open(now, deadline);
             let mut table = lock(&self.table);
@@ -875,12 +900,20 @@ mod native {
             match opened {
                 // Into the pool even if its call was cancelled meanwhile.
                 Ok(stream) => table.handoff.push(stream),
-                Err(err) => table.fail_queued(&err),
+                Err(err) => {
+                    let ids: Vec<CallId> = waiting.into_iter().map(|(id, _)| id).collect();
+                    table.fail_queued(&ids, &err);
+                }
             }
             true
         }
 
         fn open(&mut self, now: Instant, deadline: Instant) -> Result<Box<dyn Conn>, OnlineError> {
+            if let (Some(roots), None) = (&self.roots, &self.tls) {
+                let client = euc_tls::TlsClient::new(roots)
+                    .map_err(|err| OnlineError::Transport(format!("tls: {err}")))?;
+                self.tls = Some(client);
+            }
             let (host, port) = (self.host.clone(), self.port);
             let resolver = &mut self.resolver;
             let addrs = self.cache.addresses(now, || resolver(&host, port))?;
@@ -1178,6 +1211,40 @@ mod native {
             assert!(script.lock().unwrap().writes > 0);
             assert!(matches!(front.poll(call), CallPoll::Pending));
             // Past the deadline the call is forgotten and its connection closed, half sent.
+            assert!(!driver.drive(deadline + Duration::from_millis(1)));
+            assert!(script.lock().unwrap().closed);
+            assert_eq!(
+                front.poll(call),
+                CallPoll::Ready(Err(OnlineError::Cancelled))
+            );
+            assert!(!front.wants_drive());
+        }
+
+        #[test]
+        fn deadline_during_read() {
+            let (mut front, mut driver, script, t0) = scripted(Script {
+                take: usize::MAX,
+                ..Script::default()
+            });
+            let deadline = t0 + Duration::from_secs(1);
+            let call = front
+                .start(Method::Login, None, b"x".to_vec(), deadline)
+                .unwrap();
+            for _ in 0..10 {
+                driver.drive(t0);
+            }
+            assert!(
+                script.lock().unwrap().flushes >= 2,
+                "the request is written"
+            );
+            // Half a reply: the head and part of the body.
+            let reply = grpc_web::encode_reply(&Ok(b"a longer reply".to_vec()));
+            let head_end = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            script.lock().unwrap().inbox = reply[..head_end + 3].to_vec();
+            driver.drive(t0);
+            assert!(script.lock().unwrap().inbox.is_empty());
+            assert!(matches!(front.poll(call), CallPoll::Pending));
+            // Past the deadline the call is forgotten and its connection closed, half read.
             assert!(!driver.drive(deadline + Duration::from_millis(1)));
             assert!(script.lock().unwrap().closed);
             assert_eq!(
