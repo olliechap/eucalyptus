@@ -283,7 +283,24 @@ impl QueryEntry {
 
 pub(crate) struct QueryTree {
     entries: Vec<QueryEntry>,
-    bvh: Option<Bvh>,
+    /// Shared, so a rewind interval's tree serves every view in it.
+    bvh: Option<Arc<Bvh>>,
+    /// Which entries each leaf bounds. `None`: leaf `i` is entry `i`.
+    groups: Option<Arc<LeafGroups>>,
+}
+
+/// Entries per leaf, for a coarse tree whose leaf bounds several entries (a rewind interval's
+/// tree has one leaf per body): leaf `l` holds `items[starts[l]..starts[l + 1]]`.
+#[derive(Default)]
+pub(crate) struct LeafGroups {
+    pub starts: Vec<u32>,
+    pub items: Vec<u32>,
+}
+
+impl LeafGroups {
+    pub(crate) fn memory_bytes(&self) -> usize {
+        (self.starts.capacity() + self.items.capacity()) * std::mem::size_of::<u32>()
+    }
 }
 
 impl QueryTree {
@@ -292,26 +309,72 @@ impl QueryTree {
         let bvh = if entries.is_empty() {
             None
         } else {
-            Some(Bvh::from_iter(
+            Some(Arc::new(Bvh::from_iter(
                 BvhBuildStrategy::Binned,
                 entries.iter().enumerate().map(|(i, e)| (i, e.aabb)),
-            ))
+            )))
         };
-        Self { entries, bvh }
+        Self {
+            entries,
+            bvh,
+            groups: None,
+        }
+    }
+
+    /// A tree over `entries`, sorted by collider, with a tree built elsewhere whose leaves bound
+    /// the entries `groups` gives them (a rewind interval's tree, whose bounds hold each
+    /// collider at every fraction).
+    pub(crate) fn with_bvh(
+        entries: Vec<QueryEntry>,
+        bvh: Option<Arc<Bvh>>,
+        groups: Arc<LeafGroups>,
+    ) -> Self {
+        debug_assert!(entries.windows(2).all(|w| w[0].collider < w[1].collider));
+        Self {
+            entries,
+            bvh,
+            groups: Some(groups),
+        }
+    }
+
+    /// The entries leaf `leaf` bounds.
+    fn leaf(&self, leaf: u32) -> impl Iterator<Item = &QueryEntry> + '_ {
+        let l = leaf as usize;
+        let (direct, grouped): (Option<usize>, &[u32]) = match &self.groups {
+            None => (Some(l), &[]),
+            Some(g) => (
+                None,
+                match (g.starts.get(l), g.starts.get(l + 1)) {
+                    (Some(a), Some(b)) => g.items.get(*a as usize..*b as usize).unwrap_or(&[]),
+                    _ => &[],
+                },
+            ),
+        };
+        direct
+            .into_iter()
+            .chain(grouped.iter().map(|i| *i as usize))
+            .filter_map(move |i| self.entries.get(i))
     }
 
     fn by_aabb<'a>(&'a self, aabb: &'a Aabb) -> impl Iterator<Item = &'a QueryEntry> + 'a {
         self.bvh
             .iter()
             .flat_map(move |bvh| bvh.intersect_aabb(aabb))
-            .filter_map(move |i| self.entries.get(i as usize))
+            .flat_map(move |i| self.leaf(i))
+            // A grouped leaf bounds several entries over a whole interval: test each entry's
+            // own bounds, so the narrow phase runs only on entries the box can touch.
+            .filter(move |e| self.groups.is_none() || e.aabb.intersects(aabb))
     }
 
     fn by_ray<'a>(&'a self, ray: &'a PRay, max: f32) -> impl Iterator<Item = &'a QueryEntry> + 'a {
         self.bvh
             .iter()
             .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
-            .filter_map(move |i| self.entries.get(i as usize))
+            .flat_map(move |i| self.leaf(i))
+            // As in `by_aabb`: a ray reaching a body's leaf tests only the hitboxes it can hit.
+            .filter(move |e| {
+                self.groups.is_none() || pq::RayCast::intersects_local_ray(&e.aabb, ray, max)
+            })
     }
 
     pub(crate) fn len(&self) -> usize {

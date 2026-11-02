@@ -81,6 +81,12 @@ pub enum PhysicsError {
     SnapshotCorrupt(String),
     #[error("{limit} dynamic bodies are awake, the physics.max_active_bodies limit")]
     TooManyBodies { limit: u32 },
+    #[error("rewind time {requested:?} outside window [{oldest}, {newest}]")]
+    RewindOutOfRange {
+        requested: euc_kernel::TickTime,
+        oldest: u64,
+        newest: u64,
+    },
 }
 
 pub(crate) fn finite(name: &str, value: f32) -> Result<f32, PhysicsError> {
@@ -529,7 +535,10 @@ pub struct ColliderDesc {
     pub layer: CollisionLayer,
     /// A trigger volume: events, no contact response.
     pub sensor: bool,
-    /// Recorded for rewound hit checks once the rewind buffer exists.
+    /// Recorded for rewound hit checks ([`crate::RewindBuffer`]). On a dynamic or kinematic
+    /// body its pose is recorded every tick; on a static body it is kept as removed cover for
+    /// the rewind window when it is removed or teleported. Doors, lifts and other moving cover
+    /// must be kinematic bodies so that they rewind exactly.
     pub hit_relevant: bool,
     /// Caller-owned tag returned in every hit (gameplay keeps hit zones and surface tags here).
     pub user_tag: u32,

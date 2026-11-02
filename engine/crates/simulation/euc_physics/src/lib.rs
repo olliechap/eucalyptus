@@ -29,6 +29,7 @@ mod ecs;
 pub mod planar;
 mod query;
 mod ragdoll;
+mod rewind;
 pub mod serde_math;
 pub mod snapshot;
 mod types;
@@ -51,6 +52,7 @@ pub use query::{
     RayHit, SceneQuery, SweepHit,
 };
 pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
+pub use rewind::{RewindBuffer, RewindStats, RewoundView};
 pub use snapshot::{
     BodySelection, BodyState, PhysicsSnapshotFilter, MAX_SNAPSHOT_BODIES, SNAPSHOT_MAGIC,
     SNAPSHOT_VERSION,
@@ -62,5 +64,5 @@ pub use types::{
 };
 pub use world::{
     CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld, PhysicsWorldDesc,
-    SETTING_KEYS,
+    MAX_REWIND_TICKS, SETTING_KEYS,
 };

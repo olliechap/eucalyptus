@@ -248,6 +248,8 @@ flowchart TB
   position is downgraded to `Rejected(TargetInCover)`. Reduces "shot behind the wall" complaints
   at the cost of some valid shots for high-ping shooters.
 
+> **Resolution (delegated review, 2026-11-02).** Physics' `view_at` returns an owned `RewoundView` with no lifetime. It holds the statics snapshot and its rewound hitbox tree by `Arc`, so each bucket's view can go to a job, and anti-cheat's line-of-sight sampler can keep one past the tick. Where this spec says `RewoundView<'a>`, or that the view "borrows the buffer and the statics", read the owned type. `with_rewound_view` takes `f: impl FnOnce(&RewoundView) -> R`. `step_subset` is built by PHYS-18, returns `Result<(), PhysicsError>`, and moves kinematic bodies to their targets, so re-simulation drives proxies and the predicted pawn with kinematic targets each tick.
+
 ### Hit registration pipeline
 
 ```mermaid

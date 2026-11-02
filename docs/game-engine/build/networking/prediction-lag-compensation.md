@@ -51,7 +51,7 @@ out-of-window frames and synthesises missing ones with the flag set.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | NETC-02, ECS-10, PHYS-07, REPL-08 | todo |
+| P3b | L | NETC-02, ECS-10, PHYS-07, REPL-08, PHYS-18 | todo |
 
 **Goal.** `PredictedComponent`, a history ring, `Reconciler` and `PredictionSet`: the client
 predicts its pawn, compares with the server state, and re-simulates from the correction tick with
@@ -97,7 +97,7 @@ counter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-08, GAME-13 | todo |
+| P3b | L | PHYS-08, GAME-13, PHYS-19 | todo |
 
 **Goal.** `LagCompensator` checks `HitClaim`s against rewound hitboxes (≤ 250 ms) and returns
 `HitVerdict`s, with sub-tick fire times.
