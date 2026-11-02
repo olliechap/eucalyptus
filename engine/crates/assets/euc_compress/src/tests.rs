@@ -226,8 +226,14 @@ fn frame_content_size_reads_the_header() {
         assert_eq!(decompress(&frame, len).unwrap(), src);
     }
     let frame = compress(&sample(5000, 1), 3);
-    assert_eq!(zstd_frame_content_size(&frame[..3]), Err(CompressError::NotAFrame));
-    assert_eq!(zstd_frame_content_size(b"nope"), Err(CompressError::NotAFrame));
+    assert_eq!(
+        zstd_frame_content_size(&frame[..3]),
+        Err(CompressError::NotAFrame)
+    );
+    assert_eq!(
+        zstd_frame_content_size(b"nope"),
+        Err(CompressError::NotAFrame)
+    );
     assert!(zstd_frame_content_size(&frame[..frame.len() - 1]).is_err());
     let mut trailing = frame.clone();
     trailing.push(0);
