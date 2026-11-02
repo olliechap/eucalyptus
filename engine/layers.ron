@@ -87,6 +87,16 @@
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
         "euc_audio_world": 3,
+        // Replication: network identity, replicated declarations, authority, RPC traits and the
+        // plugin (replication spec, Crate(s); REPL-01).
+        "euc_replication": 3,
+        // `#[derive(Replicated)]` and `#[rpc]`, re-exported by replication (REPL-01).
+        "euc_replication_macros": 3,
+        // The `replicated` key table and the `rpc` argument rules, shared by the macros at compile
+        // time and replication's runtime parser over `TypeInfo::attrs` (REFL-04 decision: one key
+        // table per owner). Depends on no crate. At L3, not L0, so no crate below replication can
+        // interpret `replicated` keys (REFL-D5; REPL-01 delegated review 2026-11-02).
+        "euc_replication_attrs": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
         "euc_settings": 4,
@@ -224,6 +234,13 @@
         ("euc_transport", "euc_transport_attrs"),
         // The derive checks `#[net(..)]` and builds codec plans with transport's key table (TRAN-01).
         ("euc_transport_macros", "euc_transport_attrs"),
+        // `#[derive(Replicated)]` and `#[rpc]`, re-exported by replication (REPL-01).
+        ("euc_replication", "euc_replication_macros"),
+        // The runtime `replicated` parser uses the key table the derive checks with (REPL-01;
+        // REFL-04 decision, one key table per owner).
+        ("euc_replication", "euc_replication_attrs"),
+        // The derive and `#[rpc]` check their keys with replication's key table (REPL-01).
+        ("euc_replication_macros", "euc_replication_attrs"),
         // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
         // and packaging-deployment specs).
         ("euc_client", "euc_package"),

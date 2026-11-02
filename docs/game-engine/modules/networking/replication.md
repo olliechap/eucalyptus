@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-17 |
+| Last updated | 2026-11-02 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -14,7 +14,7 @@
 |---|---|
 | Group | networking |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_replication`, `euc_replication_macros` (`#[replicated]` attribute and `#[rpc]`), `euc_replication_mesh` (server meshing: shard links, handoff, gateway; feature `server`, needed from P7) |
+| Crate(s) | `euc_replication`, `euc_replication_macros` (`#[replicated]` attribute and `#[rpc]`), `euc_replication_attrs` (the `replicated` key table and the `rpc` argument rules; no dependencies), `euc_replication_mesh` (server meshing: shard links, handoff, gateway; feature `server`, needed from P7) |
 | Depends on | [transport](transport.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [asset-database](../assets/asset-database.md) (`AssetId`, `ContentHash`), [world-partition](../world/world-partition.md), [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [prediction-lag-compensation](prediction-lag-compensation.md), [anti-cheat](anti-cheat.md), [online-services](online-services.md), [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via reflection attributes), [destruction](../simulation/destruction.md) (via a gameplay adapter), [animation](../simulation/animation.md) (via data, registered by gameplay), [narrative-cinematics](../gameplay/narrative-cinematics.md) (`#[replicated]` on the journal), [time-weather](../world/time-weather.md) (via data), editor-shell (studio) (PIE), [verification](../ai-tooling/verification.md), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 (server meshing) by P7 |
@@ -22,9 +22,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** The API skeleton and macros (REPL-01, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationPlugin { role, config }` needs `TransportPlugin` and registers nothing yet; `ReplicationConfig` reads the 14 `repl.*` settings, none live. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Everything else in this module: the registry and schema hash (REPL-02), full-state replication and client apply (REPL-03), baselines and deltas (REPL-04), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, and custom conditions (REPL-17).
 
 ## Purpose and scope
 
@@ -72,6 +72,13 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 ## What to build
 
 1. **`#[replicated]` attribute and registry**: attribute on components (channel, condition, priority, update rate cap, quantisation profile) feeding `ReplicationRegistry`; field-level `#[net(...)]` attributes are read through `euc_reflect` and codecs come from transport's `NetCodec` derive. Registry hash exchanged at connect to reject mismatched builds.
+
+   > **Resolution (delegated review, 2026-11-02).** The `#[replicated]` key that picks the stream is
+   > `stream` (`snapshot` or `event`), matching `ReplicatedDesc::stream`. `channel` is refused and
+   > kept free for a later transport-channel override. `derive(Replicated)` requires exactly one
+   > `#[replicated]`. Custom conditions are refused until REPL-17. `ConditionId` is opaque until then,
+   > and `Custom(..)` call syntax is outside the attribute value grammar.
+
 2. **`NetEntity` identity**: 32-bit network id (22-bit index + 10-bit generation) assigned by the server; stable precomputed ids for level-placed entities (an index range per `LevelInstance` reserved at cook time, plus the local id; a hash would collide in 22 bits) so they need no spawn message; per-client `NetEntity ↔ Entity` maps.
 
    > **Resolution (delegated review, 2026-10-29).** `EntityGuid` is not sent per tick. For level-placed entities, `local` in `NetEntity::stable(level, local)` is the entity's index in the level's cooked, sorted guid table. Server and client compute the same `NetEntity`, and the client finds its entity with `World::guid_entity`. This is what REPL-03 needs from ECS-09.
@@ -87,6 +94,12 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 10. **Bandwidth budgeter**: per client byte budget per send from cvars and transport `available_bandwidth`; reserves for events/RPCs; fills snapshot packet with highest-priority deltas until full.
 11. **Event stream**: reliable ordered channel for spawn/despawn, authority changes, reliable RPCs and gameplay events; ordering relative to snapshots guaranteed by tick stamps. Per-cell event streams, relevant by `CellId`, carry state that has no entity (destruction logs, `LayerStateMsg`).
 12. **RPCs**: `#[rpc(server|client|multicast, reliable|unreliable)]` on systems/functions generating typed message structs; client→server RPCs pass through validation hooks (`RpcValidator`) before execution; rate limits per RPC type.
+
+    > **Resolution (delegated review, 2026-11-02).** The spelling is the API sketch's:
+    > `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]`;
+    > `max_per_second` is required for `to_server`. REPL-01 builds it on structs and enums; the
+    > function form is REPL-05's.
+
 13. **Authority and ownership**: `Authority` component (`Server`, `Shard(id)`), `Owner(ConnectionId)` for client-controlled entities (input source, owner-only fields), authority transfer protocol for vehicles and pickups.
 14. **Client apply system**: decodes snapshots and events in `PreTick`, spawns/despawns proxies, writes server state into components or hands it to netcode buffers (`ReplicationSink` registered by netcode), fires `Replicated<T>` change events.
 15. **Large-world encoding**: `WorldPos` sent as cell id + cell-local quantised offset (1 mm default), with per-class precision profiles; velocity and rotation quantisation profiles.
@@ -347,7 +360,7 @@ Signatures only. `Replicated`, `ReplicationRegistry`, `NetEntity`, `RelevancyPol
 /// Attribute macro (from euc_replication_macros) that implements `Replicated`.
 ///
 /// #[derive(Component, Reflect, NetCodec)]
-/// #[replicated(channel = snapshot, condition = All, priority = 1.0, max_hz = 60,
+/// #[replicated(stream = snapshot, condition = All, priority = 1.0, max_hz = 60,
 ///              profile = "pawn")]
 /// pub struct Health {
 ///     #[net(range = 0..=200)] pub value: u16,
@@ -396,7 +409,7 @@ pub struct NetClassDesc {
 }
 
 // ---------- Network identity ----------
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect, NetCodec)]
 pub struct NetEntity(u32); // 22-bit index + 10-bit generation
 
 impl NetEntity {
@@ -561,15 +574,20 @@ impl EnginePlugin for ReplicationPlugin { /* registers schedules, systems, regis
 pub enum NetRole { DedicatedServer, ListenServer, Client, Gateway, Shard, ReplayPlayback }
 
 #[derive(Clone, Debug, Default, Reflect)]
+#[non_exhaustive]
 pub struct ClientReplicationStats {
     pub relevant_entities: u32,
     pub sent_entities_per_s: f32,
     pub bytes_per_s: u32,
-    pub bytes_by_class: Vec<(String, u32)>,
-    pub bytes_by_component: Vec<(String, u32)>,
+    pub bytes_by_class: Vec<ByteCount>,
+    pub bytes_by_component: Vec<ByteCount>,
     pub mean_staleness_ms: f32,
     pub budget_saturation: f32,      // fraction of sends that hit the byte budget
 }
+
+/// Bytes sent for one class or component, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Reflect)]
+pub struct ByteCount { pub name: String, pub bytes: u32 }
 
 #[derive(thiserror::Error, Debug)]
 pub enum ReplicationError {
@@ -585,6 +603,13 @@ pub enum ReplicationError {
     ReplayIo(String),
 }
 ```
+
+> **Resolution (delegated review, 2026-11-02).** As built by REPL-01: `NetEntity` derives
+> `NetCodec` (its 32 bits), so an RPC can carry one; REPL-03 may give snapshots their own entity
+> encoding. `ClientReplicationStats` lists bytes as `Vec<ByteCount>`, because reflection has no
+> tuple impl and named fields read better in tool output. `AssetId` reflects as its UUID text, the
+> form the reflection spec's item 15 allows for opaque handles, implemented in `euc_asset_db`;
+> reflection does not gain a `u128`. `ConditionId`'s reflection refuses to build one until REPL-17.
 
 Example: declaring a replicated component and an RPC in gameplay code.
 

@@ -34,8 +34,9 @@ const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
 pub const MAX_PACKETS_PER_FLUSH: usize = 4;
 
-/// A connection's handle. On a server it is also the id on the wire (24 bits).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// A connection's handle. On a server it is also the id on the wire (24 bits). It is reflected
+/// so components that name a connection, such as replication's `Owner`, can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, euc_reflect::Reflect)]
 pub struct ConnectionId(pub u32);
 
 /// A sent message, for ack notifications.

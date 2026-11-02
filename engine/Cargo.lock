@@ -1555,6 +1555,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_replication"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_ecs",
+ "euc_kernel",
+ "euc_reflect",
+ "euc_replication_attrs",
+ "euc_replication_macros",
+ "euc_transport",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "euc_replication_attrs"
+version = "0.1.0"
+
+[[package]]
+name = "euc_replication_macros"
+version = "0.1.0"
+dependencies = [
+ "euc_replication_attrs",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "euc_rhi"
 version = "0.1.0"
 dependencies = [
