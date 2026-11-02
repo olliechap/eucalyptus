@@ -629,8 +629,9 @@ impl Endpoint {
         data: &mut [u8],
         out: &mut TransportEvents,
     ) {
-        // First, before bans, rate limits or parsing: is it MNP at all? TRAN-05 hooks a foreign
-        // protocol in here.
+        // First, before bans, rate limits or parsing: is it MNP at all? Foreign datagrams are
+        // dropped, so skipping the ban check costs nothing. TRAN-05 hooks QUIC in here, and that
+        // branch must still drop banned addresses itself.
         if !data.first().is_some_and(|b| is_mnp_first_byte(*b)) {
             self.counters.foreign_datagrams += 1;
             return;

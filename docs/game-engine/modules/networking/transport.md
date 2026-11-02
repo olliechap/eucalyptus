@@ -549,10 +549,17 @@ fn send_snapshot(conn: &mut Connection, ch: ChannelId, delta: &SnapshotDelta) ->
 
 ## Data formats and schemas
 
-- **MNP datagram**: as in "Packet format". Protocol id (u64 constant + version) is in the
-  connect token and the AEAD associated data, so mismatched builds fail authentication rather
-  than misparse. Versioning: the protocol id changes on any wire-incompatible change; servers may
-  accept two protocol ids during a rolling deploy.
+- **MNP datagram**: as in "Packet format". The associated data of tokens, cookies and packets
+  binds the game's protocol id and the engine's `WIRE_REVISION` (`wire::binding`), so mismatched
+  builds fail authentication rather than misparse. The engine bumps `WIRE_REVISION` on any change
+  to the MNP wire; the game changes its protocol id for incompatibilities of its own (channel
+  layout mismatches are already caught by `layout_hash`). An endpoint speaks one revision, so a
+  rolling deploy runs a server pool per revision, and online services mint each token for the
+  revision of the server it allocates. A client on an unsupported revision learns that from online
+  services ("update required"), never from MNP: MNP has no version negotiation and no
+  unauthenticated reject. Every MNP first byte is in `0x80`–`0xBF`, which RFC 7983 and RFC 9443
+  give to RTP/RTCP; MNP carries voice as Opus in its own channels, so RTP/SRTP never shares the
+  MNP socket (TRAN-10).
 - **Control packet types** (4-bit `type`): `ConnectionRequest`, `Challenge`, `ChallengeResponse`,
   `Connected`, `Denied`, `Payload`, `KeepAlive`, `Disconnect`, `RelayWrap`. A path MTU probe
   is not a type of its own: it is a `KeepAlive` with header flag `FLAG_PROBE` (2), its body
@@ -560,7 +567,8 @@ fn send_snapshot(conn: &mut Connection, ch: ChannelId, delta: &SnapshotDelta) ->
   ignore the padding; `FLAG_PROBE` on any other type makes the packet malformed. Flag 1 is
   `FLAG_ACK_VALID` (the ack header carries an ack). (TRAN-03 review R3: this replaces the
   `PathProbe` type; types 8 to 15 stay free.)
-- **ConnectToken** (sealed part, 1,024 bytes, XChaCha20-Poly1305 with the server-shared key):
+- **ConnectToken** (sealed part, 1,024 bytes, XChaCha20-Poly1305 with the server-shared key,
+  bound in its associated data to the protocol id, `WIRE_REVISION` and expiry):
   `{protocol_id u64, created u64, expires u64, client_id u64, timeout_s u16, server_addrs [≤ 32],
   c2s_key [32], s2c_key [32], user_data [256]}`. Public part: `{protocol_id, created, expires,
   server_addrs, nonce}`. Format owned here; minted by [online-services](online-services.md).

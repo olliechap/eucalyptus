@@ -167,7 +167,9 @@ MNP socket, demultiplexed by first byte (TRAN-10), and use a second platform soc
 reason in the PR. Disable QUIC-bit greasing on both endpoint configs (`grease_quic_bit(false)`), so
 that QUIC packets always keep the fixed bit. A QUIC Version Negotiation packet can land in MNP's
 range; both ends run the same `quinn-proto` line, so treat that case as a lost packet and say so in
-the PR. Ruling: reviews/tran05-phase-decision.md.
+the PR. Ruling: reviews/tran05-phase-decision.md. The QUIC branch of the first-byte classifier drops
+banned addresses too, and relies on quinn's own address validation (Retry) for cost, because the
+endpoint's handshake rate limiter does not cover it (TRAN-10 review R3).
 
 ### TRAN-06 Packet log, dissector and agent surface
 

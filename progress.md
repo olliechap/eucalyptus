@@ -1018,6 +1018,7 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ · P5 ↑ · P6 v2 · P7 v3
 - Path MTU discovery: per-connection probing from `net.mtu_floor` to `net.mtu_max`, fallback to the floor on lost larger packets (TRAN-03, review).
 - Packet log: a 2 s ring per connection behind `net.packet_log` (no keys or token contents), kept for closed connections, the binary `MNPL` dump, a text dissector checked by a golden, and the `net_*` agent tools for connections, stats, channel layout, conditioner profiles and packet logs (TRAN-06, review).
 - Insecure dev tokens: a `tools`-only server endpoint parameter (`CryptoConfig::insecure_dev`), never read from settings; `net.allow_insecure` is a `Session` setting with `restart`, not live until session values exist (REFL-10, MCP-22), and is in telemetry's `LOCKED_CVARS` (TRAN-04, review).
+- MNP first byte in `0x80`–`0xBF`, classified before bans, rate limits and parsing, with `EndpointCounters::foreign_datagrams`; an engine `WIRE_REVISION` (1) in every associated data (TRAN-10, review).
 
 **To do**
 - **P3 (v1):** sans-IO core (or a wrapped crate behind the engine API), portable sockets, tokens, channels, network conditioner, loopback, relay-only NAT.

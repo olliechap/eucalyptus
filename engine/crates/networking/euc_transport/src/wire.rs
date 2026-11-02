@@ -107,6 +107,7 @@ pub struct Header {
 
 impl Header {
     pub fn write(&self, out: &mut [u8]) -> Option<()> {
+        debug_assert_eq!(self.flags & !FLAG_MASK, 0, "a header flag does not fit");
         let h = out.get_mut(..HEADER_BYTES)?;
         h[0] = FIRST_BYTE_TAG | ((self.kind as u8) << 2) | (self.flags & FLAG_MASK);
         h[1..4].copy_from_slice(&self.connection.to_le_bytes()[..3]);
