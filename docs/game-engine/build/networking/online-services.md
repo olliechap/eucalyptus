@@ -97,27 +97,70 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 | P3b | L | ONLN-04, PKG-03 | todo |
 
 **Goal.** Dedicated servers allocated on a local Agones cluster (`Ready` to `Allocated`) from the
-server container image, in two regions for the closed playtest.
+server container image, in two regions for the closed playtest. Each region runs a ping beacon
+(`euc_online::BeaconResponder`) and the services publish its endpoint per region to clients. The
+beacon process caps replies per source, keyed by IPv4 address and IPv6 /64, with a token bucket in a
+fixed table indexed by a per-process keyed hash (transport's keyed hash), plus a global cap. The
+cap's rate and burst are a new setting in `online-services.settings.ron`, live in this WP.
 
-**Tests.** Allocation integration on a local cluster.
+**Tests.** Allocation integration on a local cluster; a beacon caps replies to one source and keeps
+answering others.
 
 **Done when.** `cargo test -p euc_online_svc`; the local cluster script runs; `cargo run -p xtask -- ci`.
 
-**Review.** Deploying outside a local cluster is a person's step.
+**Review.** Deploying outside a local cluster is a person's step. No beacon is reachable outside a
+local cluster until the per-source cap is in.
 
 ### ONLN-06 Region ping beacons
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-01 | todo |
+| P3b | S | ONLN-01 | review |
 
-**Goal.** Beacons per region that clients ping to pick the best region.
+**Goal.** A UDP echo beacon per region, and a client pinger that measures each region and picks the
+best one (What to build items 3 and 16; the budget row of 5 samples before queueing).
 
-**Tests.** Beacon protocol test.
+**Scope.**
+1. Protocol in `euc_online::beacon`: a ping and a pong are 16 bytes: the magic
+   `0x0E 'E' 'U' 'C'` (first byte in `0x04`–`0x0F`, clear of MNP, QUIC, STUN and DTLS), version
+   `u8` 1, kind `u8` (0 ping, 1 pong), two zero bytes and a little-endian `u64` nonce. The pong
+   echoes the nonce at the same size, so a beacon never amplifies.
+2. `beacon_reply(&[u8]) -> Option<[u8; 16]>`, pure, and `BeaconResponder<I: DatagramIo>`:
+   `poll(now, max)` answers at most `max` datagrams and returns answered and dropped counts.
+   Only an exact, valid ping from a source port of 1024 or above is answered. No state per
+   sender, no async, no threads.
+3. `RegionPinger` on the client over transport's `DatagramIo` (`UdpIo` for real sockets,
+   `LoopbackNet` in tests), with `NetInstant` passed in, so it reads no clock. 5 pings per
+   region, a round every 50 ms; a ping not answered within 1 s is lost; late, repeated and
+   unknown-nonce pongs, and pongs from any address but the beacon's, are ignored. The
+   `PingVector` gives each region's median in microseconds (the lower middle of an even
+   count), or none with fewer than 3 samples.
+4. `PingVector::pick(max_rtt_ms, preferred)`: the first preferred region at or under the limit, or
+   none; with no preference the lowest median at or under it, ties by region id.
+   `online.max_rtt_ms` and `online.region` both stay not live until the WP that reads them
+   (ONLN-05 or ONLN-08).
+
+Not here: where the beacon list comes from and the client's region pick for private sessions
+(ONLN-05, which publishes each region's beacon endpoint and is the first to read `online.region`
+and `online.max_rtt_ms`); sending the vector with the ticket (ONLN-08); running a beacon process
+(ONLN-05); the per-source reply cap (ONLN-05, before any beacon is reachable outside a local
+cluster).
+
+**Tests.** `beacon_answers_only_pings` (every other length, every changed header byte, random
+packets), `beacon_first_byte_is_not_mnp_quic_or_stun`, `beacon_drops_low_source_ports`; the
+pinger over a fake socket: medians, losses, late, repeated and spoofed pongs, an unreachable
+region, failed sends and IPv4-mapped beacon addresses; the pick rules; a real loopback beacon end
+to end.
 
 **Done when.** `cargo test -p euc_online`; `cargo run -p xtask -- ci`.
 
 **Review.** Beacons answer only pings.
+
+**Built.** As scoped, in `src/beacon.rs` with `tests/beacon.rs`, after the ONLN-06 review
+(`reviews/onln06-expansion-review.md`). Nonces come from SplitMix64 on the caller's seed, which
+comes from OS entropy. Beacon addresses are canonicalised, IPv4-mapped to IPv4, as platform
+reports peers. A failed send is a lost ping and never an error. An RTT includes up to one poll
+period, so the owner polls every few milliseconds while a measurement runs. No new crate or edge.
 
 ### ONLN-07 Co-op sessions
 

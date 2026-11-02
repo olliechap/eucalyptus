@@ -11,9 +11,13 @@
 //!   (an IO job or a kernel phase, never the sim tick) polls it until it is ready or its
 //!   deadline passes. The bytes travel through an [`OnlineTransport`]: gRPC-Web over HTTPS on
 //!   `euc_tls` from ONLN-02, or [`FakeOnline`] in tests.
+//! - **Ping beacons.** [`BeaconResponder`] is a region's UDP echo and [`RegionPinger`] measures
+//!   each region's round trip into a [`PingVector`] that picks the region to queue in
+//!   ([`beacon`], ONLN-06).
 //! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
 //!   no threads, by decoding and encoding the same wire messages a service does.
 
+pub mod beacon;
 mod client;
 mod fake;
 mod types;
@@ -21,6 +25,9 @@ mod types;
 #[doc(hidden)]
 pub mod wire;
 
+pub use beacon::{
+    beacon_reply, BeaconResponder, BeaconStats, PingVector, RegionPing, RegionPinger,
+};
 pub use client::{
     Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,
     REPLY_LINGER,

@@ -148,6 +148,7 @@ protocol without sockets.
   datagram starts with a byte in `0x80`–`0xBF`, which QUIC (fixed bit set) and STUN (two zero
   bits) never use (RFC 9443). The endpoint classifies the first byte before anything else and
   drops a foreign datagram uncounted by bans and rate limits (TRAN-10). Types 8 to 15 are free.
+  The online services' region beacon (ONLN-06) starts with `0x0E`, outside every range above.
 - The associated data of tokens, challenge cookies and packets carries the game's protocol id and
   the engine's MNP wire revision (`WIRE_REVISION`, 1), so builds on different revisions fail
   authentication instead of misparsing each other (TRAN-10).
