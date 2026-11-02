@@ -7,7 +7,7 @@ use std::any::TypeId;
 use std::collections::BTreeMap;
 
 use euc_asset_db::{ContentHash, ContentHasher};
-use euc_ecs::{ComponentId, Entity, World};
+use euc_ecs::{ComponentId, Entity, World, WorldId};
 use euc_reflect::{FieldInfo, TypeInfo, TypeKind};
 use euc_replication_attrs::{parse_replicated, AttrError};
 use euc_transport::{
@@ -33,6 +33,10 @@ const MAX_CLASS_HZ: f32 = 128.0;
 
 type EncodeFn = fn(&World, Entity, &mut BitWriter<'_>) -> Result<bool, ReplicationError>;
 type DecodeInsertFn = fn(&mut World, Entity, &mut BitReader<'_>) -> Result<(), ReplicationError>;
+type RemoveFn = fn(&mut World, Entity) -> Result<bool, ReplicationError>;
+type SkipFn = fn(&mut BitReader<'_>) -> Result<(), ReplicationError>;
+type ApplyFn =
+    fn(&mut World, Entity, &mut BitReader<'_>, &mut Vec<u8>) -> Result<bool, ReplicationError>;
 type BindFn = fn(&mut World) -> ComponentId;
 
 /// What [`ReplicationRegistryBuilder`] refuses.
@@ -52,6 +56,7 @@ pub enum RegistryError {
          segments ending in the type's own name, as `derive(Replicated)` does"
     )]
     BadName { name: &'static str },
+    /// `DESC.condition` is `Custom`, which cannot be registered until REPL-17.
     #[error("`{name}` uses a custom condition; custom conditions arrive with REPL-17")]
     CustomCondition { name: &'static str },
     /// The runtime parse of the stored `replicated` keys refused them.
@@ -76,10 +81,13 @@ pub enum RegistryError {
     /// Two different types with one `NAME`.
     #[error("two replicated types are named `{name}`")]
     Duplicate { name: &'static str },
+    /// Two classes with one name.
     #[error("net class `{name}` is registered twice")]
     DuplicateClass { name: String },
+    /// A class's name or values are outside what `register_class` accepts; `reason` says which.
     #[error("net class `{name}`: {reason}")]
     BadClass { name: String, reason: &'static str },
+    /// More than 65,536 components, or classes: ids are `u16`.
     #[error("more than 65,536 replicated components or net classes")]
     TooMany,
 }
@@ -99,12 +107,18 @@ pub struct RegisteredComponent {
     pub max_delta_bits: u32,
     /// The plan read from reflection, which `register` checked against the derived one.
     pub(crate) plan: OwnedNetPlan,
-    /// Writes the entity's value; `Ok(false)` when the entity has none. REPL-03 sends with it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Writes the entity's value; `Ok(false)` when the entity has none.
     pub(crate) encode: EncodeFn,
     /// Decodes a value and inserts it. Untrusted input: errors, never panics.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) decode_insert: DecodeInsertFn,
+    /// Removes the component; `Ok(false)` when the entity had none.
+    pub(crate) remove: RemoveFn,
+    /// Decodes a value and drops it, to validate a message before applying any of it.
+    pub(crate) skip: SkipFn,
+    /// Decodes a value and inserts it only when the entity holds none, or one that encodes
+    /// differently; `Ok(true)` when it inserted. The `Vec` is scratch space.
+    pub(crate) apply: ApplyFn,
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +200,9 @@ impl ReplicationRegistryBuilder {
                 plan,
                 encode: encode::<T>,
                 decode_insert: decode_insert::<T>,
+                remove: remove::<T>,
+                skip: skip::<T>,
+                apply: apply::<T>,
             },
         });
         Ok(())
@@ -245,14 +262,18 @@ impl ReplicationRegistryBuilder {
             mut components,
             mut classes,
         } = self;
+        // Both counts first, so no `bind` runs before a step that can fail.
+        if components.len() > MAX_ENTRIES || classes.len() > MAX_ENTRIES {
+            return Err(RegistryError::TooMany);
+        }
         components.sort_by(|a, b| a.entry.name.cmp(b.entry.name));
         classes.sort_by(|a, b| a.name.cmp(&b.name));
         let mut by_type = BTreeMap::new();
         let mut by_component: Vec<Option<ComponentNetId>> = Vec::new();
         let mut entries = Vec::with_capacity(components.len());
         for (index, pending) in components.into_iter().enumerate() {
-            let net_id =
-                ComponentNetId::new(u16::try_from(index).map_err(|_| RegistryError::TooMany)?);
+            // The count check above keeps every index within `u16`.
+            let net_id = ComponentNetId::new(index as u16);
             let component = (pending.bind)(world);
             let slot = usize::from(component.0);
             if by_component.len() <= slot {
@@ -266,12 +287,10 @@ impl ReplicationRegistryBuilder {
                 ..pending.entry
             });
         }
-        if classes.len() > MAX_ENTRIES {
-            return Err(RegistryError::TooMany);
-        }
         let schema_hash = schema_hash(&entries);
         let class_table_hash = class_table_hash(&classes);
         Ok(ReplicationRegistry {
+            world: world.id(),
             components: entries,
             by_type,
             by_component,
@@ -341,6 +360,8 @@ impl ReplicationRegistryBuilder {
 /// encoding recurses under version 2. Any encoding change bumps [`SCHEMA_ENCODING`].
 #[derive(Debug)]
 pub struct ReplicationRegistry {
+    /// The world `finish` bound the components in.
+    world: WorldId,
     /// In net id order.
     components: Vec<RegisteredComponent>,
     /// Lookup only; never iterated for order.
@@ -356,6 +377,21 @@ pub struct ReplicationRegistry {
 impl ReplicationRegistry {
     pub fn builder() -> ReplicationRegistryBuilder {
         ReplicationRegistryBuilder::new()
+    }
+
+    /// The world this registry was finished in. Its `ComponentId`s are that world's, so
+    /// replication refuses the registry with any other world (`ReplicationError::WrongWorld`).
+    pub fn world_id(&self) -> WorldId {
+        self.world
+    }
+
+    /// `WrongWorld` unless `world` is the one this registry was finished in.
+    pub(crate) fn check_world(&self, world: &World) -> Result<(), ReplicationError> {
+        if world.id() == self.world {
+            Ok(())
+        } else {
+            Err(ReplicationError::WrongWorld)
+        }
     }
 
     pub fn net_id<T: Replicated>(&self) -> Option<ComponentNetId> {
@@ -485,6 +521,55 @@ fn decode_insert<T: Replicated>(
     let value = T::decode(r)?;
     world.insert(entity, value)?;
     Ok(())
+}
+
+fn remove<T: Replicated>(world: &mut World, entity: Entity) -> Result<bool, ReplicationError> {
+    if world.get::<T>(entity).is_none() {
+        return Ok(false);
+    }
+    world.remove::<T>(entity)?;
+    Ok(true)
+}
+
+fn skip<T: Replicated>(r: &mut BitReader<'_>) -> Result<(), ReplicationError> {
+    T::decode(r)?;
+    Ok(())
+}
+
+/// The bytes `value` encodes to, into `scratch`, which is resized to fit.
+fn encode_into<T: Replicated>(
+    value: &T,
+    scratch: &mut Vec<u8>,
+    at: usize,
+) -> Result<usize, ReplicationError> {
+    let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
+    if scratch.len() < at + len {
+        scratch.resize(at + len, 0);
+    }
+    let buf = &mut scratch[at..at + len];
+    buf.fill(0);
+    let mut w = BitWriter::new(buf);
+    value.encode(&mut w)?;
+    Ok(w.finish())
+}
+
+fn apply<T: Replicated>(
+    world: &mut World,
+    entity: Entity,
+    r: &mut BitReader<'_>,
+    scratch: &mut Vec<u8>,
+) -> Result<bool, ReplicationError> {
+    let value = T::decode(r)?;
+    if let Some(held) = world.get::<T>(entity) {
+        let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
+        let new = encode_into(&value, scratch, 0)?;
+        let old = encode_into(held, scratch, len)?;
+        if new == old && scratch[..new] == scratch[len..len + old] {
+            return Ok(false);
+        }
+    }
+    world.insert(entity, value)?;
+    Ok(true)
 }
 
 /// The first field of `desc` that differs from `parsed`, in the order stream, condition,

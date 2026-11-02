@@ -1,0 +1,199 @@
+//! The oracle's comparable state, the client's id map, reports and ECS events.
+
+use std::collections::BTreeMap;
+
+use euc_ecs::{Entity, Event, World};
+
+use crate::wire::Enc;
+use crate::{ComponentNetId, NetEntity, ReplicationRegistry};
+
+/// A replicated view as encoded bytes per NetEntity and ComponentNetId. Equal states mean equal
+/// quantised values, because every registered codec re-encodes a decoded value to the same
+/// bytes. The oracle comparison: REPL-03's tests, REPL-04, the desync detector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplicatedState {
+    entities: BTreeMap<NetEntity, Vec<(ComponentNetId, Vec<u8>)>>,
+}
+
+impl ReplicatedState {
+    pub fn len(&self) -> usize {
+        self.entities.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
+    /// The entities, in NetEntity order, each with its components in ComponentNetId order.
+    pub fn iter(&self) -> impl Iterator<Item = (NetEntity, &[(ComponentNetId, Vec<u8>)])> + '_ {
+        self.entities.iter().map(|(n, c)| (*n, c.as_slice()))
+    }
+
+    /// The first entity, and component if any, where the two differ, for test messages. The
+    /// component is `None` when only one side holds the entity.
+    pub fn first_difference(&self, other: &Self) -> Option<(NetEntity, Option<ComponentNetId>)> {
+        let mut a = self.entities.iter().peekable();
+        let mut b = other.entities.iter().peekable();
+        loop {
+            match (a.peek(), b.peek()) {
+                (None, None) => return None,
+                (Some((n, _)), None) | (None, Some((n, _))) => return Some((**n, None)),
+                (Some((na, ca)), Some((nb, cb))) => {
+                    if na != nb {
+                        return Some(((**na).min(**nb), None));
+                    }
+                    if ca != cb {
+                        let at = ca.iter().zip(cb.iter()).find(|(x, y)| x != y);
+                        let id = match at {
+                            Some((x, y)) => x.0.min(y.0),
+                            None if ca.len() > cb.len() => ca[cb.len()].0,
+                            None => cb[ca.len()].0,
+                        };
+                        return Some((**na, Some(id)));
+                    }
+                    a.next();
+                    b.next();
+                }
+            }
+        }
+    }
+
+    /// Adds `entity`'s registered components that pass `keep`, under `net`.
+    pub(crate) fn add(
+        &mut self,
+        registry: &ReplicationRegistry,
+        world: &World,
+        net: NetEntity,
+        entity: Entity,
+        mut keep: impl FnMut(ComponentNetId) -> bool,
+    ) {
+        let mut components = Vec::new();
+        for c in registry.components() {
+            if !keep(c.net_id) {
+                continue;
+            }
+            if let Ok(Some(enc)) = Enc::new(c.max_bits, |w| (c.encode)(world, entity, w)) {
+                components.push((c.net_id, enc.bytes));
+            }
+        }
+        self.entities.insert(net, components);
+    }
+}
+
+/// Client side: NetEntity to Entity and back, with each entity's state tick. Read-only outside
+/// the crate.
+#[derive(Clone, Debug, Default)]
+pub struct NetEntityMap {
+    by_net: BTreeMap<NetEntity, (Entity, u64)>,
+    by_entity: BTreeMap<u64, NetEntity>,
+}
+
+impl NetEntityMap {
+    pub fn entity(&self, net: NetEntity) -> Option<Entity> {
+        self.by_net.get(&net).map(|(e, _)| *e)
+    }
+
+    pub fn net(&self, entity: Entity) -> Option<NetEntity> {
+        self.by_entity.get(&entity.to_bits()).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_net.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_net.is_empty()
+    }
+
+    /// Every mapped entity, in NetEntity order.
+    pub fn iter(&self) -> impl Iterator<Item = (NetEntity, Entity)> + '_ {
+        self.by_net.iter().map(|(n, (e, _))| (*n, *e))
+    }
+
+    pub(crate) fn insert(&mut self, net: NetEntity, entity: Entity, tick: u64) {
+        self.by_net.insert(net, (entity, tick));
+        self.by_entity.insert(entity.to_bits(), net);
+    }
+
+    pub(crate) fn remove(&mut self, net: NetEntity) -> Option<Entity> {
+        let (entity, _) = self.by_net.remove(&net)?;
+        self.by_entity.remove(&entity.to_bits());
+        Some(entity)
+    }
+
+    pub(crate) fn contains(&self, net: NetEntity) -> bool {
+        self.by_net.contains_key(&net)
+    }
+
+    pub(crate) fn state_tick(&self, net: NetEntity) -> Option<u64> {
+        self.by_net.get(&net).map(|(_, t)| *t)
+    }
+
+    pub(crate) fn set_state_tick(&mut self, net: NetEntity, tick: u64) {
+        if let Some((_, t)) = self.by_net.get_mut(&net) {
+            *t = tick;
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.by_net.clear();
+        self.by_entity.clear();
+    }
+}
+
+/// What one [`crate::ReplicationClient::receive`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ApplyReport {
+    /// Proxies spawned by `Spawn`.
+    pub spawned: u32,
+    /// Proxies despawned: by `Despawn`, by a disconnect, or found despawned by the client's own
+    /// code.
+    pub despawned: u32,
+    /// Components inserted because their value changed.
+    pub updated: u32,
+    pub removed: u32,
+    /// Chunk entries and snapshot `EventState`s older than the entity's state tick.
+    pub dropped_stale: u32,
+    /// Chunk entries for an entity the client does not hold.
+    pub dropped_unknown: u32,
+    /// Snapshot chunks refused whole.
+    pub malformed: u32,
+}
+
+/// What one [`crate::ReplicationServer::send`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct SendReport {
+    /// Clients whose `Hello` passed.
+    pub clients: u32,
+    /// Entities holding a NetEntity.
+    pub entities: u32,
+    pub bytes: u64,
+    pub messages: u32,
+    /// Clients whose reliable writes stopped on `WouldBlock` this tick.
+    pub blocked: u32,
+    /// `Spawn`s and components larger than the `events` limit.
+    pub too_big: u32,
+    pub encode_errors: u32,
+    /// Replicated entities waiting for a free dynamic index.
+    pub waiting: u32,
+}
+
+/// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`
+/// outside any schedule: the world's next schedule run flips it to readable at its end, so
+/// systems read it in the run after that, one tick after the proxy appears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetSpawned {
+    pub entity: Entity,
+    pub net: NetEntity,
+}
+
+impl Event for NetSpawned {}
+impl Event for NetDespawned {}
+
+/// Sent on the client when a proxy goes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetDespawned {
+    pub net: NetEntity,
+}
