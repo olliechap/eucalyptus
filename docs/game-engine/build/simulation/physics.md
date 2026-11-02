@@ -25,10 +25,14 @@
   kinematic bodies and bodies out of contact; awake bodies in contact drift about a millimetre,
   and the full `snapshot()` is the bit-exact path. Take and restore in memory is about 0.32 ms
   for 2,000 bodies on a cloud VM, over the 0.1 ms row (PHYS-07, done).
-- **Missing:** regions and seams, moving a live world's origin, `RewindBuffer` and `step_subset`,
+- A `RewindBuffer` of hit-relevant collider poses for `physics.rewind_ticks` ticks, with removed
+  hit-relevant cover, and owned `RewoundView`s at a past view time over an interval tree built when
+  first viewed; never touches the live world. About 0.96 MB at 16 clients; the rewind ray rows are
+  missed on a cloud VM (PHYS-08, review).
+- **Missing:** regions and seams, moving a live world's origin, `step_subset` (PHYS-18),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
-  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 16 keys, 8 live.
+  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
 
 ## Work packages
 
@@ -199,18 +203,57 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-07 | todo |
+| P3b | L | PHYS-07 | review |
 
-**Goal.** A `RewindBuffer` keeps hitbox poses for up to 250 ms, and `step_subset` steps chosen bodies,
-so the server checks hit claims where targets were (lag compensation).
+**Goal.** A `RewindBuffer` keeps the poses of hit-relevant colliders for up to 250 ms, and removed hit-relevant cover with its removal tick, so the server checks hit claims against where targets and cover were (lag compensation), without touching the live world.
 
 **Read first.** Prediction and lag compensation spec's server rewind section.
+`reviews/phys08-expansion-review.md`.
 
 **Tests.** `rewind_query_hits_past_position`; memory and time budget rows at 16 clients.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
 **Review.** Rewind never mutates the live world.
+
+**Built.** `PhysicsWorldDesc::rewind_ticks` and `rewind_max_colliders` read the two settings, now
+live. The world records a slot after each step and restore from a `hit_index` of hit-relevant
+colliders on moving bodies, into a ring that reuses its slots, with shapes and query data once per
+collider in a side table; a teleport or restore marks a jump that is never interpolated across.
+Removed or moved hit-relevant statics, destroyed bodies and detached colliders stay as cover until
+their removal tick leaves the window. `view_at` returns an owned `RewoundView` over the live static
+tree and one coarse tree per slot interval (a leaf per body, bounds over the whole interval), built
+lazily and shared; `pose_at` and `rewound_batch_raycast` use it. Tests: 20 in `tests/rewind.rs`,
+including memory (about 0.96 MB at 16 × 20 × 33 with every tree built) and rewind on or off giving
+the same `state_hash`. Benches, cloud VM, release: `bench_rewind_record_16` about 0.06 ms,
+`bench_rewind_rays_16` about 0.35 ms with the step (row 0.1 ms), `bench_rewind_rays` about 0.41 ms
+(row 0.15 ms). **Still open:** both ray rows; a view builds every collider's entry, and building
+only the entries a query touches is the likely fix. The reference-machine run is a person check.
+
+### PHYS-18 Subset step for prediction
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-07 | todo |
+
+**Goal.** `PhysicsWorld::step_subset` steps one tick in which only the listed dynamic bodies move,
+against statics and kinematic proxies, so client prediction re-simulates its predicted bodies.
+
+**Read first.** Physics spec: API sketch, Determinism, Snapshots. Prediction spec: Prediction and
+reconciliation. `reviews/phys08-expansion-review.md`, Q2.
+
+**API.** `pub fn step_subset(&mut self, jobs: &JobSystem, dt: f64, bodies: &[BodyHandle]) -> Result<(), PhysicsError>;`
+
+**Steps.** v1 swaps each unlisted dynamic body to kinematic for the tick and back (conditions S1 to
+S8 of the review). Kinematic bodies move to their targets as in `step`. No joint breaks, no rewind
+slot, events only for pairs with a listed body. The in-house backend (PHYS-09/10) replaces the swap.
+
+**Tests.** S1 to S8 of the review, each named; deterministic across two runs and 0, 1, 2, 4 workers.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
+
+**Review.** Unlisted bodies come back byte-identical in MPSN; no false contact or trigger events;
+full-snapshot rollback stays bit-exact; `bench_step_subset` reported against `bench_resim_window`.
 
 ### PHYS-17 Snapshot and restore cost
 

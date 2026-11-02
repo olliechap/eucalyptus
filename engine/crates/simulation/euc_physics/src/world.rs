@@ -19,6 +19,7 @@ use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery};
+use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
@@ -27,8 +28,11 @@ use crate::types::{
 };
 use rapier3d::parry::shape::SharedShape;
 
+/// The most ticks of rewind history (`physics.rewind_ticks`' range).
+pub const MAX_REWIND_TICKS: u16 = 64;
+
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 8] = [
+pub const SETTING_KEYS: [&str; 10] = [
     "physics.gravity",
     "physics.deterministic",
     "physics.substeps",
@@ -37,6 +41,8 @@ pub const SETTING_KEYS: [&str; 8] = [
     "physics.ccd_swept_speed_mps",
     "physics.batch_ray_bucket",
     "physics.max_active_bodies",
+    "physics.rewind_ticks",
+    "physics.rewind_max_colliders",
 ];
 
 /// How a physics world is set up. [`PhysicsWorldDesc::from_settings`] reads the module settings.
@@ -65,6 +71,11 @@ pub struct PhysicsWorldDesc {
     pub max_active_bodies: u32,
     pub matrix: CollisionMatrix,
     pub materials: MaterialTable,
+    /// Ticks of history the [`RewindBuffer`] keeps; 0 turns rewind off. `physics.rewind_ticks`.
+    pub rewind_ticks: u16,
+    /// Most hit-relevant colliders per rewind slot, and most removed-cover records.
+    /// `physics.rewind_max_colliders`.
+    pub rewind_max_colliders: u32,
 }
 
 impl Default for PhysicsWorldDesc {
@@ -83,6 +94,8 @@ impl Default for PhysicsWorldDesc {
             max_active_bodies: 20_000,
             matrix: CollisionMatrix::all(),
             materials: MaterialTable::new(),
+            rewind_ticks: 32,
+            rewind_max_colliders: 6000,
         }
     }
 }
@@ -131,6 +144,12 @@ impl PhysicsWorldDesc {
         if let Some(v) = num("physics.max_active_bodies") {
             self.max_active_bodies = v.clamp(1.0, f64::from(u32::MAX)) as u32;
         }
+        if let Some(v) = num("physics.rewind_ticks") {
+            self.rewind_ticks = v.clamp(0.0, f64::from(MAX_REWIND_TICKS)) as u16;
+        }
+        if let Some(v) = num("physics.rewind_max_colliders") {
+            self.rewind_max_colliders = v.clamp(256.0, 16384.0) as u32;
+        }
     }
 
     pub fn validate(&self) -> Result<(), PhysicsError> {
@@ -143,6 +162,15 @@ impl PhysicsWorldDesc {
         }
         if self.max_active_bodies == 0 {
             return bad("max_active_bodies must be at least 1".into());
+        }
+        if self.rewind_ticks > MAX_REWIND_TICKS {
+            return bad(format!(
+                "rewind_ticks {} is over {MAX_REWIND_TICKS}",
+                self.rewind_ticks
+            ));
+        }
+        if self.rewind_ticks > 0 && self.rewind_max_colliders == 0 {
+            return bad("rewind_max_colliders must be at least 1 while rewind is on".into());
         }
         finite_vec("gravity", self.gravity)?;
         finite_pos("origin", self.origin)?;
@@ -300,6 +328,8 @@ struct State {
     ecs: crate::ecs::EcsLinks,
     /// How each kinematic body that moved in the last step moved, for carrying what rides it.
     moves: BTreeMap<BodyHandle, BodyMove>,
+    /// Hit-relevant colliders on dynamic and kinematic bodies: what each rewind slot records.
+    hit_index: BTreeSet<ColliderHandle>,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -537,6 +567,12 @@ pub struct PhysicsWorld {
     geometry_changes: Vec<GeometryChanged>,
     /// One backend shape per cooked content hash, alive while a collider (or a snapshot) holds it.
     cooked_shapes: BTreeMap<[u8; 32], Weak<dyn rapier3d::parry::shape::Shape>>,
+    /// Outside [`State`], so snapshots, hashes and restores never copy it.
+    rewind: Option<RewindBuffer>,
+    /// Bodies teleported or restored since the last rewind slot: their next entries do not
+    /// interpolate from the previous slot.
+    rewind_jumps: BTreeSet<BodyHandle>,
+    rewind_jump_all: bool,
 }
 
 fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
@@ -673,6 +709,14 @@ impl rp::EventHandler for Collector {
     }
 }
 
+/// World pose of a collider from its parent body, current even before the next step.
+fn collider_pose(bodies: &rp::RigidBodySet, c: &rp::Collider) -> Pose {
+    match c.parent().and_then(|p| bodies.get(p)) {
+        Some(rb) => *rb.position() * c.position_wrt_parent().copied().unwrap_or_default(),
+        None => *c.position(),
+    }
+}
+
 /// FNV-1a, for state hashes.
 pub(crate) struct Fnv(u64);
 
@@ -733,7 +777,13 @@ impl PhysicsWorld {
                 world_anchor: None,
                 ecs: crate::ecs::EcsLinks::default(),
                 moves: BTreeMap::new(),
+                hit_index: BTreeSet::new(),
             },
+            rewind: (desc.rewind_ticks > 0).then(|| {
+                RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
+            }),
+            rewind_jumps: BTreeSet::new(),
+            rewind_jump_all: false,
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
@@ -741,6 +791,97 @@ impl PhysicsWorld {
             geometry_changes: Vec::new(),
             cooked_shapes: BTreeMap::new(),
         })
+    }
+
+    /// The rewind buffer: hit-relevant collider poses for the last `rewind_ticks` ticks, and the
+    /// removed hit-relevant cover of that window. `None` when `rewind_ticks` is 0.
+    ///
+    /// Only [`PhysicsWorld::step`] records. A restore drops newer slots and records its own tick
+    /// again; a gap in recorded ticks clears the window. So a world that both rewinds and
+    /// re-simulates loses its window for `rewind_ticks` ticks after a re-simulation.
+    pub fn rewind(&self) -> Option<&RewindBuffer> {
+        self.rewind.as_ref()
+    }
+
+    /// Records the rewind slot for the current tick.
+    fn record_rewind(&mut self) {
+        let Some(buf) = self.rewind.as_mut() else {
+            return;
+        };
+        let st = &self.state;
+        buf.begin(st.tick);
+        for h in &st.hit_index {
+            let (Some(m), Some(c)) = (st.collider_meta.get(h), st.colliders.get(raw_collider(*h)))
+            else {
+                continue;
+            };
+            let Some(kind) = st.body_meta.get(&m.body).map(|b| b.kind) else {
+                continue;
+            };
+            let pose = collider_pose(&st.bodies, c);
+            let jump = self.rewind_jump_all || self.rewind_jumps.contains(&m.body);
+            buf.push(*h, &pose, jump, || ColliderRecord {
+                body: m.body,
+                kind,
+                entity: m.entity,
+                shape: c.shared_shape().clone(),
+                layer: m.layer,
+                sensor: m.sensor,
+                user_tag: m.user_tag,
+                material: m.material,
+                triangle_materials: m.triangle_materials.clone(),
+            });
+        }
+        self.rewind_jumps.clear();
+        self.rewind_jump_all = false;
+    }
+
+    /// Query entries of a static body's hit-relevant colliders (or of one collider), at their
+    /// current pose, to keep as removed cover before they go.
+    fn cover_entries(&self, body: BodyHandle, only: Option<ColliderHandle>) -> Vec<QueryEntry> {
+        if self.rewind.is_none() {
+            return Vec::new();
+        }
+        let Some(kind) = self.state.body_meta.get(&body).map(|b| b.kind) else {
+            return Vec::new();
+        };
+        if kind != BodyKind::Static {
+            return Vec::new();
+        }
+        self.state
+            .collider_meta
+            .iter()
+            .filter(|(h, m)| m.body == body && m.hit_relevant && only.is_none_or(|o| o == **h))
+            .filter_map(|(h, m)| {
+                let c = self.state.colliders.get(raw_collider(*h))?;
+                let pose = self.parent_pose(c);
+                Some(QueryEntry {
+                    collider: *h,
+                    body,
+                    kind,
+                    entity: m.entity,
+                    shape: c.shared_shape().clone(),
+                    pose,
+                    aabb: c.shape().compute_aabb(&pose),
+                    layer: m.layer,
+                    sensor: m.sensor,
+                    user_tag: m.user_tag,
+                    material: m.material,
+                    triangle_materials: m.triangle_materials.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps removed hit-relevant statics in the rewind buffer: their removal tick is the first
+    /// tick whose state lacks them.
+    fn keep_cover(&mut self, entries: Vec<QueryEntry>) {
+        let removed_at = self.state.tick + 1;
+        if let Some(buf) = self.rewind.as_mut() {
+            for entry in entries {
+                buf.remove_cover(entry, removed_at);
+            }
+        }
     }
 
     pub(crate) fn links(&self) -> &crate::ecs::EcsLinks {
@@ -894,6 +1035,7 @@ impl PhysicsWorld {
     /// Removes a body with its colliders and joints.
     pub fn destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
         let meta = *self.meta(body)?;
+        let cover = self.cover_entries(body, None);
         let st = &mut self.state;
         let had_static_colliders =
             meta.kind == BodyKind::Static && st.collider_meta.values().any(|c| c.body == body);
@@ -925,10 +1067,13 @@ impl PhysicsWorld {
             .map(|(h, _)| *h)
             .collect();
         for h in gone {
+            st.hit_index.remove(&h);
             if let Some(m) = st.collider_meta.remove(&h) {
                 st.removed_colliders.insert(h, m);
             }
         }
+        self.keep_cover(cover);
+        let st = &mut self.state;
         let joints = &st.impulse_joints;
         st.joint_meta
             .retain(|h, _| joints.get(raw_joint(*h)).is_some());
@@ -1081,6 +1226,13 @@ impl PhysicsWorld {
         let local = self.local("position", position)?;
         let rotation = unit_quat("rotation", rotation)?;
         let target = pose(local, rotation);
+        // A moved hit-relevant static is a removal at its old pose plus an addition; a moved
+        // body's recorded colliders do not interpolate across the jump.
+        let cover = self.cover_entries(body, None);
+        self.keep_cover(cover);
+        if kind != BodyKind::Static && self.rewind.is_some() {
+            self.rewind_jumps.insert(body);
+        }
         let rb = self.rb_mut(body)?;
         rb.set_position(target, true);
         if kind == BodyKind::Kinematic {
@@ -1155,6 +1307,9 @@ impl PhysicsWorld {
             rb.recompute_mass_properties_from_colliders(&st.colliders);
         }
         let handle = collider_handle(raw);
+        if desc.hit_relevant && meta.kind != BodyKind::Static {
+            st.hit_index.insert(handle);
+        }
         st.collider_meta.insert(
             handle,
             ColliderMeta {
@@ -1212,7 +1367,10 @@ impl PhysicsWorld {
             .cloned()
             .ok_or(PhysicsError::StaleHandle(collider.to_bits()))?;
         let kind = self.meta(meta.body).map(|m| m.kind).unwrap_or_default();
+        let cover = self.cover_entries(meta.body, Some(collider));
+        self.keep_cover(cover);
         let st = &mut self.state;
+        st.hit_index.remove(&collider);
         st.colliders.remove(
             raw_collider(collider),
             &mut st.islands,
@@ -1249,14 +1407,7 @@ impl PhysicsWorld {
 
     /// World pose of a collider from its parent body, current even before the next step.
     fn parent_pose(&self, c: &rp::Collider) -> Pose {
-        let parent = c
-            .parent()
-            .and_then(|p| self.state.bodies.get(p))
-            .map(|rb| *rb.position());
-        match parent {
-            Some(body_pose) => body_pose * c.position_wrt_parent().copied().unwrap_or_default(),
-            None => *c.position(),
-        }
+        collider_pose(&self.state.bodies, c)
     }
 
     fn parent_aabb(&self, c: &rp::Collider) -> (Vector, Vector) {
@@ -1483,6 +1634,7 @@ impl PhysicsWorld {
         self.events.sort_by_key(CollisionEvent::sort_key);
         self.state.removed_colliders.clear();
         self.invalidate(false);
+        self.record_rewind();
     }
 
     fn update_swept_ccd(&mut self) {
@@ -1789,12 +1941,24 @@ impl PhysicsWorld {
         }
         self.state.tick = snapshot.tick;
         self.events.clear();
+        if let Some(buf) = self.rewind.as_mut() {
+            let metas = &self.state.collider_meta;
+            buf.restore(snapshot.tick, |h| metas.contains_key(&h));
+            match &snapshot.content {
+                Content::Full(_) => self.rewind_jump_all = true,
+                Content::Bodies(states) => self
+                    .rewind_jumps
+                    .extend(states.bodies.iter().map(|b| b.handle)),
+            }
+        }
         // The static query tree is rebuilt only when a restore moves a static body.
         let statics = match &snapshot.content {
             Content::Full(_) => true,
             Content::Bodies(states) => states.bodies.iter().any(|b| b.kind == BodyKind::Static),
         };
         self.invalidate(statics);
+        // The newest slot always matches the live world after a restore.
+        self.record_rewind();
         Ok(())
     }
 
