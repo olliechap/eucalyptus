@@ -1763,6 +1763,7 @@ version = "0.1.0"
 dependencies = [
  "euc_tls",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "thiserror 2.0.21",
@@ -1782,6 +1783,7 @@ dependencies = [
  "euc_memory",
  "euc_platform",
  "euc_reflect",
+ "euc_tls",
  "euc_transport_attrs",
  "euc_transport_macros",
  "euc_verify_harness",

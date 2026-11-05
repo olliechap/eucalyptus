@@ -28,6 +28,9 @@ euc_transport_attrs = { workspace = true }
 euc_transport_macros = { workspace = true }
 blake3 = { workspace = true }
 chacha20poly1305 = { workspace = true }
+# Packets are sealed and opened through euc_tls's ring ChaCha20-Poly1305 (TRAN-11); connect
+# tokens and cookies stay on RustCrypto XChaCha20-Poly1305 above. No rustls, no verifier.
+euc_tls = { workspace = true, features = ["aead"] }
 getrandom = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true, optional = true }

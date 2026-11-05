@@ -242,6 +242,8 @@ opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-de
 # TLS (TELE-03; delegated review 2026-11-01). Only euc_tls depends on these (deny.toml enforces it).
 # The ring provider, passed explicitly; aws-lc-rs is banned. Pinned to a minor line: Cargo.lock holds
 # the exact versions, and security patches come in with `cargo update -p`.
+# The transport's packet AEAD (TRAN-11; reviews/tran11-expansion-review.md), only through euc_tls.
+ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }

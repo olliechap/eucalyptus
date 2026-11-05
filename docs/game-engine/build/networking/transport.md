@@ -11,7 +11,7 @@
 ## Where the code stands
 
 - 6,752 lines, 35 tests and a loopback demo: `Endpoint`, MNP v1 packets, netcode.io-style tokens,
-  challenge cookies, ChaCha20-Poly1305, replay window, keep-alives, bans, 16 channels,
+  challenge cookies, ChaCha20-Poly1305 (ring since TRAN-11), replay window, keep-alives, bans, 16 channels,
   reliability and fragmentation to 256 KB, a priority scheduler under a send budget,
   `TransportStats`, delay-based congestion control, `UdpIo`, `LoopbackNet`, `NetConditioner`,
   `NetCodec` trait, metrics, `TransportPlugin`.
@@ -27,6 +27,10 @@
   get `net.socket_buffer_kb` and `net.dscp`; `net.io_backend` gains `batched`, the server default
   (TRAN-02, review).
 - **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 19 keys, 15 live.
+- Packets are sealed and opened with ring's ChaCha20-Poly1305 through `euc_tls`'s `aead`
+  feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
+  proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path still
+  allocates per datagram and per message (TRAN-12).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
   data (TRAN-10, done).
@@ -399,25 +403,132 @@ type and flags as fields, not the header byte, and its payload bytes start after
 **Done.** Marked done on Ollie's instruction of 2026-11-02 ("Sign them off then."), which signed off
 the P3b work packages waiting at `review`. Every dependency is `done`.
 
-### TRAN-11 Transport CPU per datagram and the P3 load row
+### TRAN-11 Packet AEAD cost, per-datagram benches and the P3 load row
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-02 | todo |
+| P3b | M | TRAN-02 | review |
 
-**Scope.** `bench_load_16x60` holds the P3 row (0.05 ms, hard limit 0.1 ms) on the reference VM,
-or a person changes the row. Add `bench_seal_send` and `bench_recv_open`: their rows and
-baselines exist, but no bench does. Each measures one 1,200-byte datagram through the real code
-path without sockets. Profile a `bench_load_16x60` tick. TRAN-02's review measured about 0.10 ms
-in `poll` and 0.17 ms in `flush` for 32 datagrams each way (4 vCPU, loopback). Portable sockets
-were slower, so the cost is the per-datagram core and the kernel, not the IO layer. Remove what
-the profile shows, starting with per-message allocations on the send and receive path (the
-spec's zero-allocation row). If the row is still out of reach, the PR proposes a row change with
-the measured per-datagram costs, for a person to approve. The budget table and
-`verify/baselines` change only with that approval. Ruling: reviews/tran02-pr301-review.md.
+**Goal.** The per-datagram rows (`bench_seal_send`, `bench_recv_open`) have benches. Packets are
+sealed and opened through ring's ChaCha20-Poly1305 behind `euc_tls`, with the wire unchanged.
+`bench_load_16x60` holds the P3 row, or the PR proposes a row for a person.
 
-**Spec.** Performance budgets; Definition of done (zero allocations on the hot path; the P3
-load row).
+**Read first.** reviews/tran11-expansion-review.md (the ruling, with the profile); the transport
+spec's "Performance budgets", "Memory" and "Definition of done"; `crypto.rs`, `connection.rs`
+(`seal`, `open`, `flush`), `endpoint.rs` (`poll`); `tests/bench.rs`; `euc_tls`'s manifest;
+reviews/p3b-crates-tran04-decision.md; reviews/tran02-pr301-review.md.
+
+**Change.** `euc_tls` (a new `aead` feature and `PacketAead`), `euc_transport`'s `crypto.rs` and
+manifest, `tests/bench.rs` and a test IO in `tests/common/`, the workspace manifest,
+`deny.toml`, the transport spec's **Implementation status** and Risks, `progress.md`.
+
+**API.** `euc_tls::PacketAead` (feature `aead`): `new(&[u8; 32])`, `seal(nonce, aad, body) ->
+Option<[u8; 16]>` and `open(nonce, aad, body, &tag) -> bool`, in place, with a 12-byte nonce the
+caller builds and no allocation. `PacketKey`'s public API and nonce are unchanged.
+
+**Steps.**
+1. Add `ring = { version = "0.17.14", default-features = false }` to the workspace, used only
+   through `euc_tls`. `deny.toml` wraps `ring` to `euc_tls` and ring's existing direct
+   dependents (`rcgen`, `rustls`, `rustls-webpki`, as `cargo tree -i ring -e normal` shows them).
+   No `layers.ron` change: `euc_tls` is L0, transport L2.
+2. `euc_tls` gains the `aead` feature with `PacketAead` over ring's `LessSafeKey`; `rustls` becomes
+   optional so `aead` alone links neither rustls nor the platform verifier. `euc_transport`
+   depends on `euc_tls` with `aead` only.
+3. `PacketKey` seals and opens through `PacketAead`. The nonce is the sequence, packet type and
+   direction, and nothing from any buffer. Connect tokens and challenge cookies stay on RustCrypto
+   XChaCha20-Poly1305 (ring has none; they run once per handshake).
+4. Add `bench_seal_send` and `bench_recv_open` (R3, R4 of the ruling) over an in-memory IO that
+   allocates nothing per datagram, and print, unrecorded, `PacketKey` alone at 64, 1,000 and
+   1,200 B against RustCrypto, and `bench_load_16x60`'s workload with no syscalls.
+5. If `bench_load_16x60` misses the row, write reviews/tran11-row-proposal.md in the ruling's
+   form (R7). The budget table, `verify/baselines` and `budgets-sync` change only with a person's
+   approval.
+
+**Tests.**
+- `rfc8439_vector` (`euc_tls`): RFC 8439 §2.8.2 seals and opens.
+- `cross_implementation_aead_agrees`: 10,000 random cases (bodies empty to 1,452 bytes, the
+  packet path's associated data, random sequences, both directions); ring's seal opens with
+  RustCrypto's and the reverse, ciphertext and tags are identical, and one flipped bit fails both.
+- `bench_seal_send`, `bench_recv_open` (recorded), `bench_packet_key_alone` and
+  `bench_load_16x60_sans_io` (printed). `bench_recv_open` opens fresh datagrams in batches of
+  1,024, 102,400 in all, and asserts every one is delivered with no malformed or replayed packet.
+- The wire golden, packet-log golden and determinism tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tls --features aead`; `cargo test -p euc_transport`, then with
+`--features tools`; `cargo test --release -p euc_transport -- --ignored bench_` (numbers in the
+PR); `cargo run -p xtask -- budgets-sync --check`; `check-deps`; `check-server`; `cargo deny check`
+if installed; `cargo run -p xtask -- ci`.
+
+**Review.** A crypto implementation change (module rule 3): a person reviews it, or delegates the
+review. The wire is byte-for-byte unchanged: same algorithm, same nonce, same associated data,
+same goldens. Connect tokens and challenge cookies stay on RustCrypto XChaCha20-Poly1305. Neither
+ring nor the previous RustCrypto build zeroises keys on drop; that is unchanged here. Resolution
+(delegated review, 2026-11-05): reviews/tran11-expansion-review.md.
+
+**Built.** As the steps say. On the 4-vCPU container (Xeon @ 2.10 GHz, AVX2 and AVX-512):
+`PacketKey` seal at 1,200 B went from 2.79 µs to 0.77 µs; `bench_seal_send` 1.33 µs and
+`bench_recv_open` 1.20 µs a datagram; `bench_load_16x60`'s workload with no syscalls 0.081 ms a
+tick (`poll` 0.032, `flush` 0.050; real UDP 0.11 ms). The real-UDP tick still misses the row, so
+reviews/tran11-row-proposal.md proposes one for a person, after a reference-VM run.
+
+Still open: the row decision (a person, after the reference-VM run in the proposal); AES-GCM,
+which would cut seal and open by a further 3× on CPUs with AES instructions but is a wire and
+crypto change for a person; an upstream report of RustCrypto `poly1305`'s slow autodetected AVX2
+path.
+
+### TRAN-12 Zero allocations on the send and receive hot path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-11 | todo |
+
+**Goal.** After warm-up, a server or client `Connection::send`, `Endpoint::poll` and
+`Endpoint::flush` allocate nothing (the module spec's "Allocations on send/receive hot path: 0"
+row), with no public API change. Rules and tests: reviews/tran11-expansion-review.md, R5 and R6.
+
+**Read first.** The ruling's R5 and R6; the transport spec's "Memory"; `connection.rs` (`send`,
+`flush`, `send_probe`, `seal`), `endpoint.rs` (`poll`, `flush`, `TransportEvents`);
+`tests/net_codec_alloc.rs`, `tests/batched_io_alloc.rs`; `tests/common/mem.rs` (TRAN-11's
+non-allocating IO).
+
+**Change.** `connection.rs`, `endpoint.rs`, a new test binary, the spec's **Implementation
+status** and `progress.md`.
+
+**API.** None. `Connection::send(&mut self, channel, msg: &[u8])` and `ReceivedMessage` keep their
+shape. If a public change proves unavoidable, stop and ask.
+
+**Steps.**
+1. A per-endpoint pool of `MAX_DATAGRAM` slabs for outgoing datagrams, returned after the IO takes
+   them; scratch vectors (`expired`, `closed`, the channel order) kept on the connection and the
+   endpoint; a per-channel ring arena for queued message bodies inside `Connection`.
+2. `Endpoint::poll` takes back the `payload` buffers of the messages already in the
+   `TransportEvents` it is given, before it clears them, and reuses them for delivery. A caller
+   that keeps its messages only costs allocations.
+3. Padding is written as zeros, explicitly, never left from a slab's previous contents: the PMTU
+   probe padding and the 1,200-byte handshake padding. The nonce comes only from the send
+   sequence; a datagram that fails to send is dropped, never re-sealed under its sequence.
+4. Pool capacity is fixed at bind, or bounded by `MAX_PACKETS_PER_FLUSH` × `net.max_connections`;
+   the PR states it in bytes.
+
+**Tests.**
+- `steady_tick_allocates_nothing`, in its own test binary under `euc_memory::CountingAllocator`:
+  `Endpoint`s driven directly (no plugin, job system or tracing subscriber) over a preallocated
+  test IO, nothing printed in the counted region; after warm-up one `load_16x60`-shaped tick on
+  both sides counts zero allocations across `send`, `poll` and `flush`, on every thread.
+- `pooled_buffers_are_returned`: the pool's high-water mark stays within its bound, and dropping
+  the IO frees the buffers.
+- `probe_padding_is_zero_after_a_pooled_buffer_held_data`: fill the pool's slabs with `0xAA`
+  datagrams, send a probe, open it on the peer and check the padding is all zero.
+- Packet bytes, goldens and seeded traces are unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_transport`, then with `--features tools`;
+`cargo test --release -p euc_transport -- --ignored bench_`; `cargo run -p xtask -- ci`.
+
+**Review.** Not a crypto or wire change. A person checks the padding and nonce rules (R6).
 
 ## Module rules for implementers
 

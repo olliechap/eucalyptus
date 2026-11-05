@@ -3,11 +3,15 @@
 //! Every packet after the header is sealed with ChaCha20-Poly1305 (RFC 8439). The nonce is the
 //! packet's 64-bit sequence plus its type and direction, so a nonce is never reused under one
 //! key: each connection's sequence only grows, and connect tokens (which carry the keys) are
-//! single use. Connect tokens and challenge cookies are sealed with XChaCha20-Poly1305 under
-//! server-held keys. The RustCrypto types stay inside this module.
+//! single use. Packets go through `euc_tls`'s ring ChaCha20-Poly1305 (TRAN-11: RustCrypto's
+//! autodetected Poly1305 cost about 1.2 µs a message); the bytes are RFC 8439's either way,
+//! which `cross_implementation_aead_agrees` holds. Connect tokens and challenge cookies are
+//! sealed with RustCrypto's XChaCha20-Poly1305 under server-held keys, once per handshake (ring
+//! has no XChaCha). The crypto types stay inside this module.
 
 use chacha20poly1305::aead::inout::InOutBuf;
-use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit, XChaCha20Poly1305};
+use chacha20poly1305::{AeadInOut, KeyInit, XChaCha20Poly1305};
+use euc_tls::PacketAead;
 
 /// Bytes of a Poly1305 tag.
 pub const TAG_BYTES: usize = 16;
@@ -48,7 +52,7 @@ pub enum Direction {
 /// Seals and opens packets for one direction of one connection.
 #[derive(Clone)]
 pub struct PacketKey {
-    cipher: ChaCha20Poly1305,
+    cipher: PacketAead,
 }
 
 impl std::fmt::Debug for PacketKey {
@@ -57,18 +61,20 @@ impl std::fmt::Debug for PacketKey {
     }
 }
 
-fn nonce(seq: u64, kind: u8, dir: Direction) -> chacha20poly1305::Nonce {
+/// The nonce: the packet's sequence, type and direction, and nothing from any buffer, so a
+/// sequence sealed once under a key is never sealed again with other bytes.
+fn nonce(seq: u64, kind: u8, dir: Direction) -> [u8; 12] {
     let mut n = [0u8; 12];
     n[..8].copy_from_slice(&seq.to_le_bytes());
     n[8] = kind;
     n[9] = dir as u8;
-    chacha20poly1305::Nonce::from(n)
+    n
 }
 
 impl PacketKey {
     pub fn new(key: &Key) -> Self {
         Self {
-            cipher: ChaCha20Poly1305::new(&chacha20poly1305::Key::from(key.0)),
+            cipher: PacketAead::new(&key.0),
         }
     }
 
@@ -81,13 +87,7 @@ impl PacketKey {
         aad: &[u8],
         body: &mut [u8],
     ) -> Option<[u8; TAG_BYTES]> {
-        let tag = self
-            .cipher
-            .encrypt_inout_detached(&nonce(seq, kind, dir), aad, InOutBuf::from(body))
-            .ok()?;
-        let mut out = [0u8; TAG_BYTES];
-        out.copy_from_slice(&tag);
-        Some(out)
+        self.cipher.seal(nonce(seq, kind, dir), aad, body)
     }
 
     /// Decrypts `body` in place if `tag` authenticates it with `aad`; returns false (and leaves
@@ -101,14 +101,7 @@ impl PacketKey {
         body: &mut [u8],
         tag: &[u8; TAG_BYTES],
     ) -> bool {
-        self.cipher
-            .decrypt_inout_detached(
-                &nonce(seq, kind, dir),
-                aad,
-                InOutBuf::from(body),
-                &chacha20poly1305::Tag::from(*tag),
-            )
-            .is_ok()
+        self.cipher.open(nonce(seq, kind, dir), aad, body, tag)
     }
 }
 
@@ -256,6 +249,81 @@ mod tests {
         let mut b = sealed;
         assert!(!other.open(7, 5, Direction::ClientToServer, b"hdr", &mut b, &tag));
         assert_eq!(format!("{:?}", Key([1; 32])), "Key(..)");
+    }
+
+    /// TRAN-11 (review R6): ring's ChaCha20-Poly1305 and RustCrypto's give the same bytes for
+    /// the packet path's nonce and associated data, each opens the other's, and one flipped bit
+    /// fails both. RustCrypto stays the reference here; the crate already links it for XChaCha.
+    #[test]
+    fn cross_implementation_aead_agrees() {
+        use chacha20poly1305::ChaCha20Poly1305;
+        use euc_math::{Rng, StreamId};
+        let mut rng = Rng::stream(11, StreamId::from_name("cross_implementation_aead_agrees"));
+        for case in 0..10_000u32 {
+            let mut raw = [0u8; 32];
+            raw.iter_mut().for_each(|b| *b = rng.next_u32() as u8);
+            let key = Key(raw);
+            let ours = PacketKey::new(&key);
+            let theirs = ChaCha20Poly1305::new(&chacha20poly1305::Key::from(raw));
+            let seq = rng.next_u64();
+            let kind = rng.range_u32(0..8) as u8;
+            let dir = if case % 2 == 0 {
+                Direction::ClientToServer
+            } else {
+                Direction::ServerToClient
+            };
+            // The real associated data: an 8-byte header and the protocol binding.
+            let mut header = [0u8; crate::wire::HEADER_BYTES];
+            header.iter_mut().for_each(|b| *b = rng.next_u32() as u8);
+            let mut aad = header.to_vec();
+            aad.extend_from_slice(&crate::wire::binding(
+                rng.next_u64(),
+                crate::wire::WIRE_REVISION,
+            ));
+            let len = rng.range_u32(0..1453) as usize;
+            let plain: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
+            let n = chacha20poly1305::Nonce::from(nonce(seq, kind, dir));
+
+            let mut a = plain.clone();
+            let tag_a = ours.seal(seq, kind, dir, &aad, &mut a).unwrap();
+            let mut b = plain.clone();
+            let tag_b = theirs
+                .encrypt_inout_detached(&n, &aad, InOutBuf::from(&mut b[..]))
+                .unwrap();
+            assert_eq!(a, b, "case {case}: ciphertext");
+            assert_eq!(&tag_a[..], &tag_b[..], "case {case}: tag");
+
+            let mut x = a.clone();
+            assert!(theirs
+                .decrypt_inout_detached(&n, &aad, InOutBuf::from(&mut x[..]), &tag_b)
+                .is_ok());
+            assert_eq!(x, plain);
+            let mut y = b.clone();
+            assert!(ours.open(seq, kind, dir, &aad, &mut y, &tag_a));
+            assert_eq!(y, plain);
+
+            // One flipped bit, in the body, the tag or the associated data, fails both.
+            let bit = rng.range_u32(0..((len + 16 + aad.len()) * 8) as u32) as usize;
+            let (mut body, mut tag, mut ad) = (a.clone(), tag_a, aad.clone());
+            if bit < len * 8 {
+                body[bit / 8] ^= 1 << (bit % 8);
+            } else if bit < (len + 16) * 8 {
+                tag[bit / 8 - len] ^= 1 << (bit % 8);
+            } else {
+                ad[bit / 8 - len - 16] ^= 1 << (bit % 8);
+            }
+            let mut x = body.clone();
+            assert!(!ours.open(seq, kind, dir, &ad, &mut x, &tag), "case {case}");
+            let mut y = body.clone();
+            assert!(theirs
+                .decrypt_inout_detached(
+                    &n,
+                    &ad,
+                    InOutBuf::from(&mut y[..]),
+                    &chacha20poly1305::Tag::from(tag)
+                )
+                .is_err());
+        }
     }
 
     #[test]

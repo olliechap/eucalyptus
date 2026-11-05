@@ -8,7 +8,8 @@ publish.workspace = true
 
 # TLS for every module (TELE-03; delegated review 2026-11-01): rustls with the ring provider,
 # passed explicitly. Telemetry's HTTPS upload, the QUIC control plane (TRAN-05) and the online
-# client (ONLN-11) use it; no other crate names a rustls type.
+# client (ONLN-11) use it; no other crate names a rustls type. The `aead` feature is the
+# transport's packet ChaCha20-Poly1305 over ring (TRAN-11); no other crate uses ring.
 [package.metadata.euc]
 side = "shared"
 ships = true
@@ -17,18 +18,22 @@ ships = true
 default = ["client"]
 # `TlsClient`: a blocking client stream over a `TcpStream`, checked by the OS trust store or by
 # PEM roots.
-client = ["dep:rustls-platform-verifier"]
+client = ["dep:rustls", "dep:rustls-platform-verifier"]
 # `TlsServer` from a PEM certificate and key, and `self_signed` certificates through rcgen.
-server = ["dep:rcgen"]
+server = ["dep:rustls", "dep:rcgen"]
+# `PacketAead`: ChaCha20-Poly1305 over ring for the transport's packets (TRAN-11), with no
+# rustls and no verifier.
+aead = ["dep:ring"]
 
 [dependencies]
-rustls = { workspace = true }
+rustls = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-euc_tls = { path = ".", features = ["client", "server"] }
+euc_tls = { path = ".", features = ["client", "server", "aead"] }
 
 [lints.rust]
 unsafe_code = "forbid"
