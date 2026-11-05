@@ -156,22 +156,31 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const REPLY_LINGER: Duration = Duration::from_secs(10);
 
 /// What a login leaves on the client: the auth token later calls carry, the account it is for,
-/// and telemetry's pseudonym for it.
+/// and telemetry's pseudonym for it. `generation` counts logins and survives a logout, so a
+/// reply to a call started under an older session cannot log out a newer one.
 #[derive(Default)]
 struct SessionState {
     auth: Option<Vec<u8>>,
     account: Option<AccountId>,
     telemetry_id: Option<TelemetryId>,
+    generation: u64,
 }
 
 impl SessionState {
-    fn clear(&mut self) {
-        *self = SessionState::default();
+    /// Logs out, if the session is still the one `generation` names.
+    fn clear_if(&mut self, generation: u64) {
+        if self.generation == generation {
+            *self = SessionState {
+                generation: self.generation,
+                ..SessionState::default()
+            };
+        }
     }
 }
 
-/// Reads a reply's bytes; a login stores its session, and a deletion clears it.
-type Decode<R> = fn(&[u8], &mut SessionState) -> Result<R, OnlineError>;
+/// Reads a reply's bytes; a login stores its session, and a deletion clears it if it is still
+/// the session the call was started under (the third argument, that session's generation).
+type Decode<R> = fn(&[u8], &mut SessionState, u64) -> Result<R, OnlineError>;
 
 /// A call in flight. Poll it with [`OnlineClient::poll`] until it is ready. To give up, pass it
 /// to [`OnlineClient::cancel`], which frees it on the transport at once; dropping it abandons
@@ -182,6 +191,8 @@ pub struct Call<R> {
     method: Method,
     deadline: Instant,
     finished: bool,
+    /// The session generation the call was started under.
+    generation: u64,
     decode: Decode<R>,
     _reply: PhantomData<fn() -> R>,
 }
@@ -277,7 +288,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
             platform: token.platform,
             token: token.token,
         };
-        self.start(Method::Login, &request, |bytes, session| {
+        self.start(Method::Login, &request, |bytes, session, _| {
             let reply = wire::LoginResponse::decode(bytes).map_err(decode_error)?;
             if reply.auth_token.is_empty() {
                 return Err(OnlineError::BadReply("login returned no auth token".into()));
@@ -290,6 +301,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
                 auth: Some(reply.auth_token),
                 account: Some(profile.account),
                 telemetry_id: telemetry_id_from_wire(reply.telemetry_id),
+                generation: session.generation + 1,
             };
             Ok(profile)
         })
@@ -300,7 +312,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
         self.start(
             Method::GetProfile,
             &wire::GetProfileRequest {},
-            |bytes, _| {
+            |bytes, _, _| {
                 wire::GetProfileResponse::decode(bytes)
                     .map_err(decode_error)?
                     .profile
@@ -315,7 +327,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
         self.start(
             Method::GetProfileBytes,
             &wire::GetProfileBytesRequest {},
-            |bytes, _| {
+            |bytes, _, _| {
                 Ok(wire::GetProfileBytesResponse::decode(bytes)
                     .map_err(decode_error)?
                     .profile_bytes
@@ -347,7 +359,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
             data,
             expected_revision,
         };
-        self.start(Method::PutProfileBytes, &request, |bytes, _| {
+        self.start(Method::PutProfileBytes, &request, |bytes, _, _| {
             Ok(wire::PutProfileBytesResponse::decode(bytes)
                 .map_err(decode_error)?
                 .profile_bytes
@@ -361,7 +373,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
         self.start(
             Method::ExportAccount,
             &wire::ExportAccountRequest {},
-            |bytes, _| {
+            |bytes, _, _| {
                 wire::AccountExport::decode(bytes)
                     .map_err(decode_error)?
                     .try_into()
@@ -377,11 +389,15 @@ impl<T: OnlineTransport> OnlineClient<T> {
         let request = wire::DeleteAccountRequest {
             confirm_account: id128_to_wire(confirm.0),
         };
-        self.start(Method::DeleteAccount, &request, |bytes, session| {
-            wire::DeleteAccountResponse::decode(bytes).map_err(decode_error)?;
-            session.clear();
-            Ok(())
-        })
+        self.start(
+            Method::DeleteAccount,
+            &request,
+            |bytes, session, generation| {
+                wire::DeleteAccountResponse::decode(bytes).map_err(decode_error)?;
+                session.clear_if(generation);
+                Ok(())
+            },
+        )
     }
 
     /// Makes a party with the caller as its only member and leader.
@@ -389,7 +405,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
         self.start(
             Method::CreateParty,
             &wire::CreatePartyRequest {},
-            |bytes, _| {
+            |bytes, _, _| {
                 let reply = wire::CreatePartyResponse::decode(bytes).map_err(decode_error)?;
                 Ok(PartyId(id128_from_wire(&reply.party, "party")?))
             },
@@ -401,7 +417,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
         self.start(
             Method::Queue,
             &wire::MatchRequest::from(request),
-            |bytes, _| {
+            |bytes, _, _| {
                 wire::MatchTicket::decode(bytes)
                     .map_err(decode_error)?
                     .try_into()
@@ -414,7 +430,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
         let request = wire::AcceptRequest {
             ticket: id128_to_wire(ticket.0),
         };
-        self.start(Method::Accept, &request, |bytes, _| {
+        self.start(Method::Accept, &request, |bytes, _, _| {
             wire::ServerAllocation::decode(bytes)
                 .map_err(decode_error)?
                 .try_into()
@@ -454,10 +470,15 @@ impl<T: OnlineTransport> OnlineClient<T> {
                         })
                     )
                 {
-                    // The token expired or the account is gone: the client is logged out.
-                    self.session.clear();
+                    // The token expired or the account is gone: the client is logged out,
+                    // unless it has logged in again since the call started.
+                    self.session.clear_if(call.generation);
                 }
-                Poll::Ready(result.and_then(|bytes| (call.decode)(&bytes, &mut self.session)))
+                Poll::Ready(
+                    result.and_then(|bytes| {
+                        (call.decode)(&bytes, &mut self.session, call.generation)
+                    }),
+                )
             }
             CallPoll::Pending if now >= call.deadline => {
                 call.finished = true;
@@ -502,6 +523,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
             method,
             deadline,
             finished: false,
+            generation: self.session.generation,
             decode,
             _reply: PhantomData,
         })

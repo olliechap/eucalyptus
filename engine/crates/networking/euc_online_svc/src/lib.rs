@@ -8,14 +8,17 @@
 //! SDK over gRPC-Web.
 
 pub mod auth;
+pub mod codec;
 pub mod serve;
 pub mod service;
 pub mod store;
 pub mod wire;
 
 pub use auth::{AuthRefused, PlatformAuth, Platforms};
-pub use serve::{accounts, check_dev_binds, is_loopback, serve_grpc, serve_health, ServeError};
-pub use service::{AccountsService, AuthInterceptor, Clock, ManualClock, SystemClock};
+pub use serve::{
+    accounts, check_dev_binds, is_loopback, serve_grpc, serve_health, ServeError, ACCOUNTS_OPEN,
+};
+pub use service::{AccountsService, Authenticator, Clock, ManualClock, RequireAuth, SystemClock};
 pub use store::{AccountStore, MemoryStore, PlatformIdentity, StoreError};
 
 #[cfg(feature = "tools")]

@@ -16,8 +16,8 @@ use common::START_MS;
 use euc_online::contract::{self, Harness};
 use euc_online::dev::{sign_in_token, DevKey};
 use euc_online::{
-    grpc_web, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, GrpcWebTransport, OnlineClient,
-    PlatformToken,
+    grpc_web, CallPoll, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, GrpcWebTransport, Method,
+    OnlineClient, OnlineError, OnlineTransport, PlatformToken, StatusCode,
 };
 use euc_online_svc::{serve_grpc, DevAuth, ManualClock, MemoryStore, Platforms};
 
@@ -141,4 +141,115 @@ fn login_through_the_sdk_and_grpc_web() {
 fn the_contract_holds_against_the_service() {
     let mut h = real();
     contract::run_all(&mut h);
+}
+
+impl Real {
+    /// One call straight on a gRPC-Web transport, below the SDK: any method, any auth, any
+    /// body. Returns the status code, or `None` for OK.
+    fn raw(&mut self, method: Method, auth: Option<&[u8]>, body: Vec<u8>) -> Option<StatusCode> {
+        let endpoint = GrpcWebEndpoint::plain_loopback("127.0.0.1", self.service.addr.port());
+        let (mut front, mut driver, mut connector) = grpc_web(endpoint).unwrap();
+        let give_up = Instant::now() + std::time::Duration::from_secs(20);
+        let call = front.start(method, auth, body, give_up).unwrap();
+        loop {
+            connector.connect(Instant::now());
+            driver.drive(Instant::now());
+            match front.poll(call) {
+                CallPoll::Pending => assert!(Instant::now() < give_up, "{method:?} hung"),
+                CallPoll::Ready(Ok(_)) => return None,
+                CallPoll::Ready(Err(OnlineError::Status { code, .. })) => return Some(code),
+                CallPoll::Ready(Err(err)) => panic!("{method:?}: {err}"),
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// The service fails closed (#296 review, N5): every served method that needs a login,
+/// called with no token, an unknown token or a malformed one, and with a body that would not
+/// decode or is over the cap, is `Unauthenticated`, so nothing is decoded for an anonymous
+/// caller.
+#[test]
+fn every_served_method_without_a_live_token_is_unauthenticated() {
+    let mut h = real();
+    let unknown = [7u8; 32];
+    for method in Method::ALL {
+        if !method.needs_login() || contract::NOT_YET_SERVED.contains(&method) {
+            continue;
+        }
+        for auth in [None, Some(&unknown[..]), Some(&b"short"[..])] {
+            for body in [Vec::new(), vec![0xff; 16], vec![0; 100 * 1024]] {
+                assert_eq!(
+                    h.raw(method, auth, body),
+                    Some(StatusCode::Unauthenticated),
+                    "{method:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A request body that does not decode is `InvalidArgument`, never `Internal` (#296 review,
+/// N1), with or without a token.
+#[test]
+fn an_undecodable_request_is_invalid_argument() {
+    let mut h = real();
+    // A truncated varint and a field with a reserved wire type.
+    for body in [vec![0x08, 0xff], vec![0x0f, 0x01]] {
+        assert_eq!(
+            h.raw(Method::Login, None, body.clone()),
+            Some(StatusCode::InvalidArgument)
+        );
+    }
+    let login = euc_online::wire::LoginRequest {
+        platform: "dev".into(),
+        token: h.token("undecodable").token,
+    };
+    let auth = raw_login(&mut h, login);
+    assert_eq!(
+        h.raw(Method::PutProfileBytes, Some(&auth), vec![0x08, 0xff]),
+        Some(StatusCode::InvalidArgument)
+    );
+}
+
+/// Logs in on the raw path and returns the auth token.
+fn raw_login(h: &mut Real, login: euc_online::wire::LoginRequest) -> Vec<u8> {
+    use prost::Message;
+    let endpoint = GrpcWebEndpoint::plain_loopback("127.0.0.1", h.service.addr.port());
+    let (mut front, mut driver, mut connector) = grpc_web(endpoint).unwrap();
+    let give_up = Instant::now() + std::time::Duration::from_secs(20);
+    let call = front
+        .start(Method::Login, None, login.encode_to_vec(), give_up)
+        .unwrap();
+    loop {
+        connector.connect(Instant::now());
+        driver.drive(Instant::now());
+        if let CallPoll::Ready(reply) = front.poll(call) {
+            return euc_online::wire::LoginResponse::decode(&reply.unwrap()[..])
+                .unwrap()
+                .auth_token;
+        }
+        assert!(Instant::now() < give_up, "login hung");
+        std::thread::yield_now();
+    }
+}
+
+/// Each method in the contract's not-yet-served list is `Unimplemented` on the service today,
+/// for a signed-in caller (#296 review, N6). A WP that serves one fails here until it moves the
+/// method into the contract's checked arm.
+#[test]
+fn the_methods_not_yet_served_are_unimplemented() {
+    let mut h = real();
+    let login = euc_online::wire::LoginRequest {
+        platform: "dev".into(),
+        token: h.token("unserved").token,
+    };
+    let auth = raw_login(&mut h, login);
+    for method in contract::NOT_YET_SERVED {
+        assert_eq!(
+            h.raw(method, Some(&auth), Vec::new()),
+            Some(StatusCode::Unimplemented),
+            "{method:?}"
+        );
+    }
 }

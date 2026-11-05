@@ -1503,7 +1503,6 @@ dependencies = [
  "axum",
  "blake3",
  "euc_online",
- "euc_platform",
  "getrandom 0.4.3",
  "prost",
  "thiserror 2.0.21",

@@ -256,6 +256,12 @@ pub fn put_after_delete_is_unauthenticated<H: Harness>(h: &mut H) {
     assert_eq!((bytes.revision, bytes.data.len()), (0, 0));
 }
 
+/// The SDK's methods the service does not serve yet: parties (ONLN-03) and the matchmaker
+/// (ONLN-04). The service's own harness asserts each one is `Unimplemented` there, so a WP that
+/// serves one must take it out of this list and check it in
+/// [`every_accounts_method_is_served`] in the same change (#296 review, N6).
+pub const NOT_YET_SERVED: [Method; 3] = [Method::CreateParty, Method::Queue, Method::Accept];
+
 /// No accounts call the SDK makes is `Unimplemented`.
 pub fn every_accounts_method_is_served<H: Harness>(h: &mut H) {
     let mut client = h.client();
@@ -286,7 +292,10 @@ pub fn every_accounts_method_is_served<H: Harness>(h: &mut H) {
                 .delete_account(AccountId(profile.account.0 ^ 1))
                 .map(|c| wait(h, &mut client, c).map(drop)),
             // Parties and the matchmaker are ONLN-03 on.
-            Method::CreateParty | Method::Queue | Method::Accept => continue,
+            Method::CreateParty | Method::Queue | Method::Accept => {
+                assert!(NOT_YET_SERVED.contains(&method), "{method:?}");
+                continue;
+            }
         };
         let result = result.unwrap();
         assert!(
@@ -302,4 +311,5 @@ pub fn every_accounts_method_is_served<H: Harness>(h: &mut H) {
         seen.push(method);
     }
     assert_eq!(seen.len(), 6);
+    assert_eq!(seen.len() + NOT_YET_SERVED.len(), Method::ALL.len());
 }

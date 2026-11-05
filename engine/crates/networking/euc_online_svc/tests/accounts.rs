@@ -9,9 +9,26 @@ use common::*;
 use euc_online::{wire, AccountId, PROFILE_BYTES_MAX};
 use euc_online_svc::store::AccountStore;
 use euc_online_svc::wire::accounts_server::Accounts;
-use euc_online_svc::{AuthInterceptor, PlatformIdentity, Platforms};
-use tonic::service::Interceptor;
-use tonic::{Code, Request};
+use euc_online_svc::{Authenticator, PlatformIdentity, Platforms, ACCOUNTS_OPEN};
+use tonic::codegen::http;
+use tonic::{Code, Request, Status};
+
+/// Runs the authenticator on a request to `path` carrying `authorization` (if any).
+fn check(
+    auth: &Authenticator,
+    path: &str,
+    authorization: Option<&str>,
+) -> Result<http::Request<()>, Status> {
+    let mut request = http::Request::builder().uri(path);
+    if let Some(value) = authorization {
+        request = request.header("authorization", value);
+    }
+    let mut request = request.body(()).unwrap();
+    auth.check(&mut request, ACCOUNTS_OPEN).map(|()| request)
+}
+
+const GET_PROFILE: &str = euc_online::wire::accounts::GET_PROFILE;
+const LOGIN: &str = euc_online::wire::accounts::LOGIN;
 
 fn signed_in(setup: &Setup, name: &str) -> (AccountId, [u8; 32]) {
     let login = setup
@@ -84,15 +101,13 @@ fn delete_needs_own_account_confirmation() {
         assert_eq!(delete(confirm).unwrap_err().code(), Code::InvalidArgument);
     }
     delete(euc_online::id128_to_wire(account.0)).unwrap();
-    // Every call after a delete is Unauthenticated, through the interceptor and in the store.
-    let mut interceptor = AuthInterceptor::new(setup.store.clone(), Arc::new(setup.clock.clone()));
-    let mut request = Request::new(());
+    // Every call after a delete is Unauthenticated, through the authenticator and in the store.
+    let auth = Authenticator::new(setup.store.clone(), Arc::new(setup.clock.clone()));
     let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
-    request
-        .metadata_mut()
-        .insert("authorization", format!("Bearer {hex}").parse().unwrap());
     assert_eq!(
-        interceptor.call(request).unwrap_err().code(),
+        check(&auth, GET_PROFILE, Some(&format!("Bearer {hex}")))
+            .unwrap_err()
+            .code(),
         Code::Unauthenticated
     );
     let err = rt
@@ -116,17 +131,14 @@ fn delete_needs_own_account_confirmation() {
 }
 
 #[test]
-fn the_interceptor_authenticates_and_strips_the_token() {
+fn the_authenticator_fails_closed_and_strips_the_token() {
     let setup = setup(Platforms::new());
     let (account, token) = signed_in(&setup, "intercept");
-    let mut interceptor = AuthInterceptor::new(setup.store.clone(), Arc::new(setup.clock.clone()));
+    let auth = Authenticator::new(setup.store.clone(), Arc::new(setup.clock.clone()));
     let hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
-    let mut request = Request::new(());
-    request
-        .metadata_mut()
-        .insert("authorization", format!("Bearer {hex}").parse().unwrap());
-    let request = interceptor.call(request).unwrap();
-    assert!(request.metadata().get("authorization").is_none());
+    let bearer = format!("Bearer {hex}");
+    let request = check(&auth, GET_PROFILE, Some(&bearer)).unwrap();
+    assert!(request.headers().get("authorization").is_none());
     assert!(!format!("{request:?}").contains(&hex));
     assert_eq!(
         request
@@ -136,12 +148,25 @@ fn the_interceptor_authenticates_and_strips_the_token() {
             .0,
         account
     );
-    // No header: on, unauthenticated, and only Login accepts that.
-    let request = interceptor.call(Request::new(())).unwrap();
-    assert!(request
-        .extensions()
-        .get::<euc_online_svc::service::Caller>()
-        .is_none());
+    // Login is the only open path: it passes with or without a header, never gets a Caller,
+    // and the header is stripped there too.
+    for value in [None, Some(bearer.as_str()), Some("Bearer xyz")] {
+        let request = check(&auth, LOGIN, value).unwrap();
+        assert!(request.headers().get("authorization").is_none());
+        assert!(request
+            .extensions()
+            .get::<euc_online_svc::service::Caller>()
+            .is_none());
+    }
+    // Every other path without a header is refused here, before its body is decoded (#296
+    // review, N5), including paths the service does not have.
+    for path in [GET_PROFILE, "/euc.online.v1.Accounts/Nope", "/elsewhere"] {
+        assert_eq!(
+            check(&auth, path, None).unwrap_err().code(),
+            Code::Unauthenticated
+        );
+    }
+    // A handler reached without a Caller still refuses.
     let err = runtime()
         .block_on(
             setup
@@ -150,29 +175,23 @@ fn the_interceptor_authenticates_and_strips_the_token() {
         )
         .unwrap_err();
     assert_eq!(err.code(), Code::Unauthenticated);
-    // A malformed or unknown token, and an expired one, are refused with the same message.
+    // No header, a malformed or unknown token, and an expired one, are refused with the same
+    // message.
     let mut messages = Vec::new();
     for value in [
-        "Bearer xyz".to_string(),
-        format!("Bearer {}", "00".repeat(32)),
-        format!("Basic {hex}"),
+        None,
+        Some("Bearer xyz".to_string()),
+        Some(format!("Bearer {}", "00".repeat(32))),
+        Some(format!("Basic {hex}")),
     ] {
-        let mut request = Request::new(());
-        request
-            .metadata_mut()
-            .insert("authorization", value.parse().unwrap());
-        let status = interceptor.call(request).unwrap_err();
+        let status = check(&auth, GET_PROFILE, value.as_deref()).unwrap_err();
         assert_eq!(status.code(), Code::Unauthenticated);
         messages.push(status.message().to_string());
     }
     setup
         .clock
         .advance_s(euc_online_svc::store::AUTH_TOKEN_LIFE_S);
-    let mut request = Request::new(());
-    request
-        .metadata_mut()
-        .insert("authorization", format!("Bearer {hex}").parse().unwrap());
-    let status = interceptor.call(request).unwrap_err();
+    let status = check(&auth, GET_PROFILE, Some(&bearer)).unwrap_err();
     assert_eq!(status.code(), Code::Unauthenticated);
     messages.push(status.message().to_string());
     assert!(messages.iter().all(|m| *m == messages[0]), "{messages:?}");

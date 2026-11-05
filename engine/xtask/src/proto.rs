@@ -149,6 +149,9 @@ fn generate_services(fds: prost_types::FileDescriptorSet, version: &str) -> Resu
             .build_server(true)
             .emit_rerun_if_changed(false)
             .extern_path(".euc.online.v1", "::euc_online::wire")
+            // Undecodable requests are InvalidArgument, not tonic-prost's Internal (#296
+            // review, N1).
+            .codec_path("crate::codec::Codec")
             .out_dir(&out)
             .compile_fds_with_config(fds, config)
             .map_err(|err| format!("tonic-prost-build: {err}"))?;

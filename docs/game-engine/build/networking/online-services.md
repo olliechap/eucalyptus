@@ -107,6 +107,22 @@ accounts calls, since parties and the matchmaker are ONLN-03 on) also runs again
 (`store.rs`); `debug_redacts_tokens` (`euc_online/tests/contract.rs`); `side_service_rules`
 (`xtask/src/sides.rs`).
 
+**Follow-ups from the PR review.** reviews/onln02-pr296-review.md's notes, done in one change
+after the merge, before ONLN-03: N1, undecodable requests are `InvalidArgument` through
+`euc_online_svc::codec::Codec` (`xtask proto` sets `codec_path`); N2 and N3, the Implementation
+status says "the user's config directory" and "the store's one lock"; N4, the unused
+`euc_platform` dependency is gone; N5, authentication fails closed (`Authenticator` and
+`RequireAuth` replace the interceptor); N6, `contract::NOT_YET_SERVED` and a service test that
+each listed method is `Unimplemented`; N7, a stale reply never logs out a newer session; N10,
+`tests/common/mod.rs`. Tests: `the_authenticator_fails_closed_and_strips_the_token`
+(`tests/accounts.rs`); `every_served_method_without_a_live_token_is_unauthenticated`,
+`an_undecodable_request_is_invalid_argument` and `the_methods_not_yet_served_are_unimplemented`
+(`tests/login_integration.rs`); `a_stale_reply_never_clears_a_newer_session`
+(`euc_online/tests/contract.rs`). Left for later WPs: N8 (open the key file with `O_NOFOLLOW`,
+`fstat`, read at most 33 bytes) with the next change to `euc_online::dev`; N9 (connection limits,
+timeouts and age on the tonic server) with ONLN-05; N10's `fields.lock` for RPCs and indexing
+tokens by expiry, with persistence.
+
 ### ONLN-03 Parties and presence
 
 | Milestone | Size | Depends on | Status |

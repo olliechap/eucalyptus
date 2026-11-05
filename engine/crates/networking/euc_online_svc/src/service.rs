@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use euc_online::{wire, AccountId};
+use tonic::codegen::{http, Service};
 use tonic::{Request, Response, Status};
 
 use crate::auth::{Platforms, Resolved};
@@ -82,20 +83,48 @@ fn store_status(err: StoreError) -> Status {
     }
 }
 
-/// Authenticates every call that carries `authorization: Bearer <64 lowercase hex>`, puts the
-/// [`Caller`] in its extensions, and removes the header, so no handler and no `Debug` of the
-/// request can print it. A call without the header goes on unauthenticated: only `Login`
-/// accepts that, and every other handler answers `Unauthenticated`. Shared by every service
-/// over the one store (ONLN-03 reuses it).
+/// Authenticates calls before anything decodes them, and fails closed: a call to any path but
+/// the service's open ones (`Login`) needs `authorization: Bearer <64 lowercase hex>` naming a
+/// live token, or it is answered `Unauthenticated` before its body is read (#296 review, N5).
+/// The [`Caller`] goes in the request's extensions, and the header is always removed, so no
+/// handler and no `Debug` of the request can print it. Shared by every service over the one
+/// store (ONLN-03 on): wrap each generated server with [`Authenticator::require`].
 #[derive(Clone)]
-pub struct AuthInterceptor {
+pub struct Authenticator {
     store: Arc<dyn AccountStore>,
     clock: Arc<dyn Clock>,
 }
 
-impl AuthInterceptor {
+impl Authenticator {
     pub fn new(store: Arc<dyn AccountStore>, clock: Arc<dyn Clock>) -> Self {
         Self { store, clock }
+    }
+
+    /// Checks one request in place. `open` lists the gRPC paths that need no token.
+    pub fn check<B>(&self, request: &mut http::Request<B>, open: &[&str]) -> Result<(), Status> {
+        let value = request.headers_mut().remove(http::header::AUTHORIZATION);
+        if open.contains(&request.uri().path()) {
+            return Ok(());
+        }
+        let token = value
+            .as_ref()
+            .and_then(|v| bearer(v.as_bytes()))
+            .ok_or_else(|| Status::unauthenticated(NOT_AUTHENTICATED))?;
+        let account = self
+            .store
+            .authenticate(&token, self.clock.now_s())
+            .map_err(store_status)?;
+        request.extensions_mut().insert(Caller(account));
+        Ok(())
+    }
+
+    /// `inner` behind this authenticator, with `open` the paths that need no token.
+    pub fn require<S>(&self, inner: S, open: &'static [&'static str]) -> RequireAuth<S> {
+        RequireAuth {
+            auth: self.clone(),
+            open,
+            inner,
+        }
     }
 }
 
@@ -117,19 +146,51 @@ fn bearer(value: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-impl tonic::service::Interceptor for AuthInterceptor {
-    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
-        let Some(value) = request.metadata_mut().remove("authorization") else {
-            return Ok(request);
-        };
-        let token =
-            bearer(value.as_bytes()).ok_or_else(|| Status::unauthenticated(NOT_AUTHENTICATED))?;
-        let account = self
-            .store
-            .authenticate(&token, self.clock.now_s())
-            .map_err(store_status)?;
-        request.extensions_mut().insert(Caller(account));
-        Ok(request)
+/// A generated server behind an [`Authenticator`].
+#[derive(Clone)]
+pub struct RequireAuth<S> {
+    auth: Authenticator,
+    open: &'static [&'static str],
+    inner: S,
+}
+
+impl<S: tonic::server::NamedService> tonic::server::NamedService for RequireAuth<S> {
+    const NAME: &'static str = S::NAME;
+}
+
+type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>;
+
+impl<S, B> Service<http::Request<B>> for RequireAuth<S>
+where
+    S: Service<
+            http::Request<B>,
+            Response = http::Response<tonic::body::Body>,
+            Error = std::convert::Infallible,
+        > + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+    B: Send + 'static,
+{
+    type Response = http::Response<tonic::body::Body>;
+    type Error = std::convert::Infallible;
+    type Future = BoxFuture<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut request: http::Request<B>) -> Self::Future {
+        if let Err(status) = self.auth.check(&mut request, self.open) {
+            return Box::pin(std::future::ready(Ok(status.into_http())));
+        }
+        // The inner service was made ready; take it and leave a clone for the next call.
+        let clone = self.inner.clone();
+        let mut inner = std::mem::replace(&mut self.inner, clone);
+        Box::pin(inner.call(request))
     }
 }
 
