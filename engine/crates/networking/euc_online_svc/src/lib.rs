@@ -1,6 +1,7 @@
-//! The online services (ONLN-02 on), beginning with accounts: platform sign-in (dev only with
-//! the `tools` feature), the player profile, profile bytes, account export and deletion, and
-//! the telemetry id. tonic gRPC with gRPC-Web on one port and `/healthz` on another, over an
+//! The online services (ONLN-02 on). Accounts: platform sign-in (dev only with the `tools`
+//! feature), the player profile, profile bytes, account export and deletion, and
+//! the telemetry id. Parties, invites, presence and block lists on `Parties` and `Social`
+//! (ONLN-03). tonic gRPC with gRPC-Web on one port and `/healthz` on another, over one
 //! in-memory [`store::MemoryStore`] for P3b.
 //!
 //! A `service` crate: never in a game package, and nothing that is not a service depends on it
@@ -11,15 +12,18 @@ pub mod auth;
 pub mod codec;
 pub mod serve;
 pub mod service;
+pub mod social;
 pub mod store;
 pub mod wire;
 
 pub use auth::{AuthRefused, PlatformAuth, Platforms};
 pub use serve::{
-    accounts, check_dev_binds, is_loopback, serve_grpc, serve_health, ServeError, ACCOUNTS_OPEN,
+    accounts, check_dev_binds, is_loopback, parties, serve_grpc, serve_health, social, ServeError,
+    ACCOUNTS_OPEN, MAX_SOCIAL_DECODE_BYTES, PARTIES_OPEN, SOCIAL_OPEN,
 };
 pub use service::{AccountsService, Authenticator, Clock, ManualClock, RequireAuth, SystemClock};
-pub use store::{AccountStore, MemoryStore, PlatformIdentity, StoreError};
+pub use social::{PartiesConfig, SocialService, PARTY_CAP_KEY, SWEEP_S};
+pub use store::{AccountStore, Directory, MemoryStore, PlatformIdentity, SocialStore, StoreError};
 
 #[cfg(feature = "tools")]
 pub use auth::DevAuth;

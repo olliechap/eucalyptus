@@ -97,6 +97,7 @@ impl fmt::Debug for AccountExport {
             .field("profile", &self.profile)
             .field("profile_bytes", &self.profile_bytes)
             .field("telemetry_id", &Set(self.telemetry_id != 0))
+            .field("social", &self.social)
             .finish()
     }
 }
@@ -110,5 +111,61 @@ impl fmt::Debug for ConnectToken {
             .field("server_addrs", &self.server_addrs)
             .field("timeout_s", &self.timeout_s)
             .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for PartyMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartyMember")
+            .field("account", &Len(self.account.len()))
+            .field("name", &Len(self.name.len()))
+            .field("joined_at_s", &self.joined_at_s)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PartyInvite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartyInvite")
+            .field("party", &Len(self.party.len()))
+            .field("inviter", &Len(self.inviter.len()))
+            .field("inviter_name", &Len(self.inviter_name.len()))
+            .field("expires_at_s", &self.expires_at_s)
+            .finish()
+    }
+}
+
+// Presence, block lists and the social export print nothing but counts (ONLN-03).
+
+impl fmt::Debug for Presence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Presence").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for AccountPresence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountPresence")
+            .field("account", &Len(self.account.len()))
+            .field("presence", &Set(self.presence.is_some()))
+            .finish()
+    }
+}
+
+impl fmt::Debug for BlockedAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockedAccount").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for SocialExport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SocialExport")
+            .field("blocked", &self.blocked.len())
+            .field("party", &Set(self.party.is_some()))
+            .field("presence", &Set(self.presence.is_some()))
+            .field("invites_sent", &self.invites_sent.len())
+            .field("invites_received", &self.invites_received.len())
+            .finish()
     }
 }

@@ -6,12 +6,19 @@ use std::sync::Arc;
 
 use crate::auth::Platforms;
 use crate::service::{AccountsService, Authenticator, Clock, RequireAuth};
+use crate::social::SocialService;
 use crate::store::AccountStore;
 use crate::wire::accounts_server::AccountsServer;
+use crate::wire::parties_server::PartiesServer;
+use crate::wire::social_server::SocialServer;
 
 /// The largest request `Accounts` decodes. A request between `PROFILE_BYTES_MAX` and this gets
 /// the handler's `ResourceExhausted`; tonic cuts off anything larger before buffering it.
 pub const MAX_DECODE_BYTES: usize = 128 * 1024;
+
+/// The largest request `Parties` and `Social` decode. Their requests are tiny: the largest,
+/// `GetPresence` with 64 ids, is about 1.2 KiB.
+pub const MAX_SOCIAL_DECODE_BYTES: usize = 16 * 1024;
 
 /// Why the services would not start.
 #[derive(Debug, thiserror::Error)]
@@ -63,7 +70,38 @@ pub fn accounts(
     auth.require(server, ACCOUNTS_OPEN)
 }
 
-/// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves.
+/// The gRPC paths of `Parties` open without an auth token: none.
+pub const PARTIES_OPEN: &[&str] = &[];
+/// The gRPC paths of `Social` open without an auth token: none.
+pub const SOCIAL_OPEN: &[&str] = &[];
+
+/// The parties service (ONLN-03) as tonic serves it: the generated server with the social
+/// decode limit, behind the authenticator. No path is open.
+pub fn parties(
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+) -> RequireAuth<PartiesServer<SocialService>> {
+    let auth = Authenticator::new(store.clone(), clock.clone());
+    let server = PartiesServer::new(SocialService::new(store, clock))
+        .max_decoding_message_size(MAX_SOCIAL_DECODE_BYTES);
+    auth.require(server, PARTIES_OPEN)
+}
+
+/// The social service (ONLN-03: presence and block lists; friends from ONLN-14) as tonic serves
+/// it: the generated server with the social decode limit, behind the authenticator. No path is
+/// open.
+pub fn social(
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+) -> RequireAuth<SocialServer<SocialService>> {
+    let auth = Authenticator::new(store.clone(), clock.clone());
+    let server = SocialServer::new(SocialService::new(store, clock))
+        .max_decoding_message_size(MAX_SOCIAL_DECODE_BYTES);
+    auth.require(server, SOCIAL_OPEN)
+}
+
+/// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves: `Accounts`, `Parties` and
+/// `Social`, over one store.
 pub async fn serve_grpc(
     grpc: tokio::net::TcpListener,
     store: Arc<dyn AccountStore>,
@@ -79,7 +117,9 @@ pub async fn serve_grpc(
     tonic::transport::Server::builder()
         .accept_http1(true)
         .layer(tonic_web::GrpcWebLayer::new())
-        .add_service(accounts(store, clock, platforms))
+        .add_service(accounts(store.clone(), clock.clone(), platforms))
+        .add_service(parties(store.clone(), clock.clone()))
+        .add_service(social(store, clock))
         .serve_with_incoming_shutdown(tonic::transport::server::TcpIncoming::from(grpc), shutdown)
         .await?;
     Ok(())

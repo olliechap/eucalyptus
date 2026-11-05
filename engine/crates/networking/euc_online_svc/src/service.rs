@@ -74,7 +74,7 @@ pub struct Caller(pub AccountId);
 /// persistence.
 pub const AUDIT_TARGET: &str = "euc_online_svc::audit";
 
-fn store_status(err: StoreError) -> Status {
+pub(crate) fn store_status(err: StoreError) -> Status {
     match err {
         StoreError::Unauthenticated => Status::unauthenticated(NOT_AUTHENTICATED),
         StoreError::StaleRevision => Status::aborted("stale revision; read and write again"),
@@ -194,7 +194,7 @@ where
     }
 }
 
-fn caller<T>(request: &Request<T>) -> Result<AccountId, Status> {
+pub(crate) fn caller<T>(request: &Request<T>) -> Result<AccountId, Status> {
     request
         .extensions()
         .get::<Caller>()
@@ -289,7 +289,10 @@ impl Accounts for AccountsService {
         request: Request<wire::ExportAccountRequest>,
     ) -> Result<Response<wire::AccountExport>, Status> {
         let account = caller(&request)?;
-        let export = self.store.export(account).map_err(store_status)?;
+        let export = self
+            .store
+            .export(account, self.clock.now_s())
+            .map_err(store_status)?;
         tracing::info!(
             target: AUDIT_TARGET,
             account = %format_args!("{:032x}", account.0),
@@ -300,6 +303,7 @@ impl Accounts for AccountsService {
             profile: Some((&export.profile).into()),
             profile_bytes: Some((&export.profile_bytes).into()),
             telemetry_id: export.telemetry_id,
+            social: Some((&export.social).into()),
         }))
     }
 

@@ -1,9 +1,13 @@
-//! `online-accounts`: the accounts service.
+//! `online-accounts`: the `Accounts`, `Parties` and `Social` services, over one store.
 //!
 //! ```text
-//! online-accounts [--listen 127.0.0.1:50051] [--health 127.0.0.1:50052]
+//! online-accounts [--listen 127.0.0.1:50051] [--health 127.0.0.1:50052] [--party-cap 4]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
 //! ```
+//!
+//! `--party-cap` is for dev runs: it feeds `online.party_cap` (1 to 16, default 4) to
+//! `PartiesConfig::from_settings`. Deployed services take the game's resolved setting from
+//! ONLN-05 on. Expired invites, presence and idle party members are swept every `SWEEP_S`.
 //!
 //! `--dev-auth` turns on the `dev` platform with the key at `--dev-key` (default: the user's
 //! own config directory), created on first use. It is refused unless both ports are loopback.
@@ -11,13 +15,17 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use euc_online_svc::{serve_grpc, serve_health, MemoryStore, Platforms, SystemClock};
+use euc_online_svc::{
+    serve_grpc, serve_health, Clock, MemoryStore, PartiesConfig, Platforms, SocialStore,
+    SystemClock, SWEEP_S,
+};
 
 struct Args {
     listen: SocketAddr,
     health: SocketAddr,
     dev_auth: bool,
     dev_key: Option<std::path::PathBuf>,
+    party_cap: Option<i64>,
 }
 
 fn args() -> Result<Args, String> {
@@ -26,6 +34,7 @@ fn args() -> Result<Args, String> {
         health: SocketAddr::from(([127, 0, 0, 1], 50052)),
         dev_auth: false,
         dev_key: None,
+        party_cap: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -40,6 +49,15 @@ fn args() -> Result<Args, String> {
                 out.health = value("--health")?
                     .parse()
                     .map_err(|e| format!("--health: {e}"))?
+            }
+            "--party-cap" => {
+                let cap: u32 = value("--party-cap")?
+                    .parse()
+                    .map_err(|e| format!("--party-cap: {e}"))?;
+                if !euc_online::social::PARTY_CAP_RANGE.contains(&cap) {
+                    return Err("--party-cap is 1 to 16".into());
+                }
+                out.party_cap = Some(i64::from(cap));
             }
             "--dev-auth" => out.dev_auth = true,
             "--dev-key" => out.dev_key = Some(value("--dev-key")?.into()),
@@ -92,15 +110,23 @@ fn main() {
             let health = tokio::spawn(serve_health(health, dev_on, async {
                 let _ = tokio::signal::ctrl_c().await;
             }));
-            serve_grpc(
-                grpc,
-                Arc::new(MemoryStore::new()),
-                Arc::new(SystemClock),
-                platforms,
-                async {
-                    let _ = tokio::signal::ctrl_c().await;
-                },
-            )
+            let config = PartiesConfig::from_settings(|key| {
+                (key == euc_online_svc::PARTY_CAP_KEY)
+                    .then_some(args.party_cap)
+                    .flatten()
+            });
+            let store = Arc::new(MemoryStore::with_party_cap(config.party_cap));
+            let swept = store.clone();
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(SWEEP_S));
+                loop {
+                    every.tick().await;
+                    let _ = swept.sweep(SystemClock.now_s());
+                }
+            });
+            serve_grpc(grpc, store, Arc::new(SystemClock), platforms, async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
             .await
             .map_err(|e| e.to_string())?;
             let _ = health.await;

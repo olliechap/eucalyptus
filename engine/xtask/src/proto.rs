@@ -46,6 +46,12 @@ pub const REDACTED: &[&str] = &[
     ".euc.online.v1.PutProfileBytesRequest",
     ".euc.online.v1.AccountExport",
     ".euc.online.v1.ConnectToken",
+    ".euc.online.v1.PartyMember",
+    ".euc.online.v1.PartyInvite",
+    ".euc.online.v1.Presence",
+    ".euc.online.v1.AccountPresence",
+    ".euc.online.v1.BlockedAccount",
+    ".euc.online.v1.SocialExport",
 ];
 
 /// What `run` did.

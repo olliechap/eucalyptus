@@ -205,6 +205,9 @@ fn wall_now() -> Instant {
     Instant::now()
 }
 
+// The timing tests below use `blocked()` as their repeatable call: `create_party` succeeds
+// once per account since ONLN-03.
+
 #[test]
 fn replies_are_polled_time_out_and_cancel() {
     let mut client = OnlineClient::with_timeout(fake(), Duration::from_secs(5));
@@ -222,8 +225,8 @@ fn replies_are_polled_time_out_and_cancel() {
     );
 
     // A call the service never answers times out at its deadline and is cancelled.
-    client.transport_mut().hold(Method::CreateParty);
-    let mut call = client.create_party().unwrap();
+    client.transport_mut().hold(Method::ListBlocked);
+    let mut call = client.blocked().unwrap();
     assert!(client.poll_at(&mut call, wall_now()).is_pending());
     let deadline = call.deadline();
     assert_eq!(
@@ -234,7 +237,7 @@ fn replies_are_polled_time_out_and_cancel() {
     assert_eq!(client.transport().in_flight(), 0);
 
     // Giving up on a call cancels it on the transport.
-    let call = client.create_party().unwrap();
+    let call = client.blocked().unwrap();
     assert_eq!(client.transport().in_flight(), 1);
     client.cancel(call);
     assert_eq!(client.transport().in_flight(), 0);
@@ -242,7 +245,7 @@ fn replies_are_polled_time_out_and_cancel() {
 
     // A dropped call is abandoned: with no reply, the transport holds it until its deadline,
     // then forgets it whether or not anyone polls it.
-    let call = client.create_party().unwrap();
+    let call = client.blocked().unwrap();
     let deadline = call.deadline();
     drop(call);
     assert_eq!(client.transport().in_flight(), 1);
@@ -272,7 +275,7 @@ fn a_reply_in_time_survives_a_late_poll() {
 
     // A reply that arrives after a few polls, still by the deadline, is kept too.
     client.transport_mut().set_latency_polls(2);
-    let mut call = client.create_party().unwrap();
+    let mut call = client.blocked().unwrap();
     let deadline = call.deadline();
     let early = deadline - Duration::from_secs(1);
     assert!(client.poll_at(&mut call, early).is_pending());
@@ -286,7 +289,7 @@ fn a_reply_in_time_survives_a_late_poll() {
     // No reply by the deadline: the transport forgets the call, and the client says Timeout,
     // not Cancelled.
     client.transport_mut().set_latency_polls(5);
-    let mut call = client.create_party().unwrap();
+    let mut call = client.blocked().unwrap();
     let deadline = call.deadline();
     client.transport_mut().reap(deadline);
     assert_eq!(client.transport().in_flight(), 0);
@@ -298,7 +301,7 @@ fn a_reply_in_time_survives_a_late_poll() {
 
     // An abandoned reply is kept for the linger past its deadline, then forgotten.
     client.transport_mut().set_latency_polls(0);
-    let call = client.create_party().unwrap();
+    let call = client.blocked().unwrap();
     let deadline = call.deadline();
     drop(call);
     client.transport_mut().reap(deadline);
@@ -605,6 +608,18 @@ fn method_paths_come_from_the_protos() {
             "/euc.online.v1.Accounts/ExportAccount",
             "/euc.online.v1.Accounts/DeleteAccount",
             "/euc.online.v1.Parties/CreateParty",
+            "/euc.online.v1.Parties/GetParty",
+            "/euc.online.v1.Parties/InviteToParty",
+            "/euc.online.v1.Parties/ListInvites",
+            "/euc.online.v1.Parties/AcceptInvite",
+            "/euc.online.v1.Parties/DeclineInvite",
+            "/euc.online.v1.Parties/LeaveParty",
+            "/euc.online.v1.Parties/KickMember",
+            "/euc.online.v1.Social/SetPresence",
+            "/euc.online.v1.Social/GetPresence",
+            "/euc.online.v1.Social/Block",
+            "/euc.online.v1.Social/Unblock",
+            "/euc.online.v1.Social/ListBlocked",
             "/euc.online.v1.Matchmaker/Queue",
             "/euc.online.v1.Matchmaker/Accept",
         ]
@@ -675,10 +690,18 @@ impl euc_online::contract::Harness for FakeHarness {
         None
     }
     fn pump(&mut self, _client: &mut OnlineClient<SharedFake>) {}
+    fn advance(&mut self, secs: u64) {
+        let mut fake = self.0 .0.borrow_mut();
+        let now = fake.config_mut().now_s;
+        fake.set_now_s(now + secs);
+    }
+    fn set_party_cap(&mut self, cap: u32) {
+        self.0 .0.borrow_mut().social_mut().set_cap(cap);
+    }
 }
 
 #[test]
-fn the_fake_keeps_the_accounts_contract() {
+fn the_fake_keeps_the_contract() {
     let fake = SharedFake(std::rc::Rc::new(std::cell::RefCell::new(fake())));
     euc_online::contract::run_all(&mut FakeHarness(fake));
 }
@@ -748,6 +771,7 @@ fn debug_redacts_tokens() {
                 profile: Some(profile.clone()),
                 profile_bytes: Some(bytes.clone()),
                 telemetry_id: telemetry,
+                social: None,
             }
         ),
         format!("{token:?}"),
@@ -790,6 +814,103 @@ fn debug_redacts_tokens() {
     let text = format!("{client:?}");
     assert!(text.contains("logged_in: true"), "{text}");
     assert!(!text.contains("TelemetryId"), "{text}");
+}
+
+/// No name, presence or blocked id prints in the `Debug` of the social messages, the SDK's
+/// types or the export (ONLN-03).
+#[test]
+fn debug_redacts_names() {
+    use euc_online::social::{BlockedAccount, SocialExport};
+    use euc_online::{wire, Party, PartyInvite, PartyMember, Presence, PresenceState};
+    let blocked_id = 0x0123_4567_89ab_cdef_0011_2233_4455_6677_u128;
+    let id_hex = format!("{blocked_id:x}");
+    let id_dec = blocked_id.to_string();
+    let presence = Presence {
+        state: PresenceState::InMatch,
+        joinable: true,
+        mode: Some(euc_online::ModeId(424_242)),
+    };
+    let member = PartyMember {
+        account: AccountId(1),
+        name: "canary-member".into(),
+        joined_at_s: 5,
+    };
+    let party = Party {
+        id: PartyId(2),
+        leader: AccountId(1),
+        members: vec![member.clone()],
+        cap: 4,
+        revision: 1,
+    };
+    let invite = PartyInvite {
+        party: PartyId(2),
+        inviter: AccountId(1),
+        inviter_name: "canary-inviter".into(),
+        expires_at_s: 9,
+    };
+    let export = SocialExport {
+        blocked: vec![BlockedAccount {
+            account: AccountId(blocked_id),
+            since_s: 3,
+        }],
+        presence: Some(presence),
+        ..Default::default()
+    };
+    let wire_export = wire::SocialExport::from(&export);
+    let printed = [
+        format!("{member:?}"),
+        format!("{party:?}"),
+        format!("{invite:?}"),
+        format!("{presence:?}"),
+        format!("{export:?}"),
+        format!("{:?}", wire::Party::from(&party)),
+        format!("{:?}", wire::PartyInvite::from(&invite)),
+        format!("{:?}", wire::Presence::from(presence)),
+        format!("{wire_export:?}"),
+        format!(
+            "{:?}",
+            wire::ListBlockedResponse {
+                blocked: wire_export.blocked.clone()
+            }
+        ),
+        format!(
+            "{:?}",
+            wire::GetPresenceResponse {
+                presences: vec![wire::AccountPresence {
+                    account: vec![1; 16],
+                    presence: Some(presence.into()),
+                }]
+            }
+        ),
+    ];
+    for text in &printed {
+        for canary in [
+            "canary-member",
+            "canary-inviter",
+            "424242",
+            "InMatch",
+            "IN_MATCH",
+        ] {
+            assert!(!text.contains(canary), "{canary} in {text}");
+        }
+        assert!(!text.contains(&id_hex) && !text.contains(&id_dec), "{text}");
+    }
+}
+
+/// A presence state the SDK does not know, `UNSPECIFIED` among them, reads as offline; the
+/// strict reading the service uses refuses it.
+#[test]
+fn unknown_presence_state_reads_offline() {
+    use euc_online::{wire, Presence};
+    for state in [0, 99] {
+        let w = wire::Presence {
+            state,
+            joinable: true,
+            mode: 3,
+        };
+        assert_eq!(Presence::from_wire(&w), Presence::OFFLINE);
+        assert!(Presence::from_wire_strict(&w).is_err());
+    }
 }
 
 /// A transport whose calls wait until the test answers them.

@@ -6,6 +6,9 @@ use std::net::SocketAddr;
 
 use euc_transport::{ConnectToken, ConnectTokenPublic, Key};
 
+use crate::social::{
+    BlockedAccount, InviteRecord, PartyMembership, Presence, PresenceState, SocialExport,
+};
 use crate::{wire, OnlineError};
 
 pub use euc_asset_db::AssetId;
@@ -245,6 +248,57 @@ pub struct AccountExport {
     pub profile: PlayerProfile,
     pub profile_bytes: ProfileBytes,
     pub telemetry_id: Option<TelemetryId>,
+    /// Block list, party membership, presence and live invites (ONLN-03).
+    pub social: SocialExport,
+}
+
+/// A party member, as its party sees it. `Debug` prints the account, never the name.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PartyMember {
+    pub account: AccountId,
+    pub name: String,
+    /// Unix seconds.
+    pub joined_at_s: u64,
+}
+
+impl std::fmt::Debug for PartyMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartyMember")
+            .field("account", &self.account)
+            .field("joined_at_s", &self.joined_at_s)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A party (ONLN-03): its leader, its members in join order, its cap, and a counter the
+/// service bumps at every change of members or leader, for cheap change detection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Party {
+    pub id: PartyId,
+    pub leader: AccountId,
+    pub members: Vec<PartyMember>,
+    pub cap: u32,
+    pub revision: u64,
+}
+
+/// A live invite to a party. `Debug` prints the ids, never the inviter's name.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PartyInvite {
+    pub party: PartyId,
+    pub inviter: AccountId,
+    pub inviter_name: String,
+    /// Unix seconds.
+    pub expires_at_s: u64,
+}
+
+impl std::fmt::Debug for PartyInvite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartyInvite")
+            .field("party", &self.party)
+            .field("inviter", &self.inviter)
+            .field("expires_at_s", &self.expires_at_s)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -801,6 +855,7 @@ impl From<&AccountExport> for wire::AccountExport {
             profile: Some((&e.profile).into()),
             profile_bytes: Some((&e.profile_bytes).into()),
             telemetry_id: e.telemetry_id.map_or(0, |t| t.0),
+            social: Some((&e.social).into()),
         }
     }
 }
@@ -812,6 +867,223 @@ impl TryFrom<wire::AccountExport> for AccountExport {
             profile: required(w.profile, "profile")?.try_into()?,
             profile_bytes: w.profile_bytes.map(Into::into).unwrap_or_default(),
             telemetry_id: telemetry_id_from_wire(w.telemetry_id),
+            social: w
+                .social
+                .map(TryInto::try_into)
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+impl From<&PartyMember> for wire::PartyMember {
+    fn from(m: &PartyMember) -> Self {
+        Self {
+            account: id128_to_wire(m.account.0),
+            name: m.name.clone(),
+            joined_at_s: m.joined_at_s,
+        }
+    }
+}
+
+impl TryFrom<wire::PartyMember> for PartyMember {
+    type Error = OnlineError;
+    fn try_from(w: wire::PartyMember) -> Result<Self, OnlineError> {
+        Ok(Self {
+            account: AccountId(id128_from_wire(&w.account, "member")?),
+            name: w.name,
+            joined_at_s: w.joined_at_s,
+        })
+    }
+}
+
+impl From<&Party> for wire::Party {
+    fn from(p: &Party) -> Self {
+        Self {
+            id: id128_to_wire(p.id.0),
+            leader: id128_to_wire(p.leader.0),
+            members: p.members.iter().map(Into::into).collect(),
+            cap: p.cap,
+            revision: p.revision,
+        }
+    }
+}
+
+impl TryFrom<wire::Party> for Party {
+    type Error = OnlineError;
+    fn try_from(w: wire::Party) -> Result<Self, OnlineError> {
+        let party = Self {
+            id: PartyId(id128_from_wire(&w.id, "party")?),
+            leader: AccountId(id128_from_wire(&w.leader, "leader")?),
+            members: w
+                .members
+                .into_iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
+            cap: w.cap,
+            revision: w.revision,
+        };
+        if !party.members.iter().any(|m| m.account == party.leader) {
+            return Err(bad("the party's leader is not a member"));
+        }
+        Ok(party)
+    }
+}
+
+impl From<&PartyInvite> for wire::PartyInvite {
+    fn from(i: &PartyInvite) -> Self {
+        Self {
+            party: id128_to_wire(i.party.0),
+            inviter: id128_to_wire(i.inviter.0),
+            inviter_name: i.inviter_name.clone(),
+            expires_at_s: i.expires_at_s,
+        }
+    }
+}
+
+impl TryFrom<wire::PartyInvite> for PartyInvite {
+    type Error = OnlineError;
+    fn try_from(w: wire::PartyInvite) -> Result<Self, OnlineError> {
+        Ok(Self {
+            party: PartyId(id128_from_wire(&w.party, "party")?),
+            inviter: AccountId(id128_from_wire(&w.inviter, "inviter")?),
+            inviter_name: w.inviter_name,
+            expires_at_s: w.expires_at_s,
+        })
+    }
+}
+
+impl From<Presence> for wire::Presence {
+    fn from(p: Presence) -> Self {
+        Self {
+            state: match p.state {
+                PresenceState::Offline => wire::PresenceState::Offline,
+                PresenceState::Online => wire::PresenceState::Online,
+                PresenceState::InMatch => wire::PresenceState::InMatch,
+            } as i32,
+            joinable: p.joinable,
+            mode: p.mode.map_or(0, |m| m.0),
+        }
+    }
+}
+
+/// A presence state the reader does not know, `UNSPECIFIED` among them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownPresenceState;
+
+impl Presence {
+    /// A presence as sent, offline with a mode included: `UNSPECIFIED` or a state this build does not know is an error
+    /// (the service answers `InvalidArgument`).
+    pub fn from_wire_strict(w: &wire::Presence) -> Result<Presence, UnknownPresenceState> {
+        let state = match wire::PresenceState::try_from(w.state) {
+            Ok(wire::PresenceState::Offline) => PresenceState::Offline,
+            Ok(wire::PresenceState::Online) => PresenceState::Online,
+            Ok(wire::PresenceState::InMatch) => PresenceState::InMatch,
+            _ => return Err(UnknownPresenceState),
+        };
+        Ok(Presence {
+            state,
+            joinable: w.joinable,
+            mode: (w.mode != 0).then_some(ModeId(w.mode)),
+        })
+    }
+
+    /// A presence the service sent: `UNSPECIFIED` or a state this build does not know reads as
+    /// [`Presence::OFFLINE`], so an older client never fails on a newer service's state. A
+    /// known state is read as sent (the service already sends every offline reply as
+    /// [`Presence::OFFLINE`], which the contract suite checks).
+    pub fn from_wire(w: &wire::Presence) -> Presence {
+        Presence::from_wire_strict(w).unwrap_or(Presence::OFFLINE)
+    }
+}
+
+impl From<&BlockedAccount> for wire::BlockedAccount {
+    fn from(b: &BlockedAccount) -> Self {
+        Self {
+            account: id128_to_wire(b.account.0),
+            since_s: b.since_s,
+        }
+    }
+}
+
+impl TryFrom<&wire::BlockedAccount> for BlockedAccount {
+    type Error = OnlineError;
+    fn try_from(w: &wire::BlockedAccount) -> Result<Self, OnlineError> {
+        Ok(Self {
+            account: AccountId(id128_from_wire(&w.account, "blocked account")?),
+            since_s: w.since_s,
+        })
+    }
+}
+
+impl From<&InviteRecord> for wire::InviteRecord {
+    fn from(i: &InviteRecord) -> Self {
+        Self {
+            party: id128_to_wire(i.party.0),
+            account: id128_to_wire(i.account.0),
+            expires_at_s: i.expires_at_s,
+        }
+    }
+}
+
+impl TryFrom<&wire::InviteRecord> for InviteRecord {
+    type Error = OnlineError;
+    fn try_from(w: &wire::InviteRecord) -> Result<Self, OnlineError> {
+        Ok(Self {
+            party: PartyId(id128_from_wire(&w.party, "party")?),
+            account: AccountId(id128_from_wire(&w.account, "account")?),
+            expires_at_s: w.expires_at_s,
+        })
+    }
+}
+
+impl From<&SocialExport> for wire::SocialExport {
+    fn from(e: &SocialExport) -> Self {
+        Self {
+            blocked: e.blocked.iter().map(Into::into).collect(),
+            party: e.party.map(|p| wire::PartyMembership {
+                party: id128_to_wire(p.party.0),
+                joined_at_s: p.joined_at_s,
+                leader: p.leader,
+            }),
+            presence: e.presence.map(Into::into),
+            invites_sent: e.invites_sent.iter().map(Into::into).collect(),
+            invites_received: e.invites_received.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl TryFrom<wire::SocialExport> for SocialExport {
+    type Error = OnlineError;
+    fn try_from(w: wire::SocialExport) -> Result<Self, OnlineError> {
+        let records = |list: &[wire::InviteRecord]| {
+            list.iter()
+                .map(TryInto::try_into)
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Self {
+            blocked: w
+                .blocked
+                .iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
+            party: w
+                .party
+                .map(|p| {
+                    Ok::<_, OnlineError>(PartyMembership {
+                        party: PartyId(id128_from_wire(&p.party, "party")?),
+                        joined_at_s: p.joined_at_s,
+                        leader: p.leader,
+                    })
+                })
+                .transpose()?,
+            // The export holds the presence as set, offline with a mode included.
+            presence: w
+                .presence
+                .as_ref()
+                .map(|p| Presence::from_wire_strict(p).unwrap_or(Presence::OFFLINE)),
+            invites_sent: records(&w.invites_sent)?,
+            invites_received: records(&w.invites_received)?,
         })
     }
 }
