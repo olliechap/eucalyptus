@@ -465,7 +465,8 @@ if installed; `cargo run -p xtask -- ci`.
 review. The wire is byte-for-byte unchanged: same algorithm, same nonce, same associated data,
 same goldens. Connect tokens and challenge cookies stay on RustCrypto XChaCha20-Poly1305. Neither
 ring nor the previous RustCrypto build zeroises keys on drop; that is unchanged here. Resolution
-(delegated review, 2026-11-05): reviews/tran11-expansion-review.md.
+(delegated review, 2026-11-05): reviews/tran11-expansion-review.md. Crypto review signed off by the delegated reviewer under
+Ollie's delegation: reviews/tran11-pr304-review.md.
 
 **Built.** As the steps say. On the 4-vCPU container (Xeon @ 2.10 GHz, AVX2 and AVX-512):
 `PacketKey` seal at 1,200 B went from 2.79 µs to 0.77 µs; `bench_seal_send` 1.33 µs and
@@ -473,10 +474,11 @@ ring nor the previous RustCrypto build zeroises keys on drop; that is unchanged 
 tick (`poll` 0.032, `flush` 0.050; real UDP 0.11 ms). The real-UDP tick still misses the row, so
 reviews/tran11-row-proposal.md proposes one for a person, after a reference-VM run.
 
-Still open: the row decision (a person, after the reference-VM run in the proposal); AES-GCM,
-which would cut seal and open by a further 3× on CPUs with AES instructions but is a wire and
-crypto change for a person; an upstream report of RustCrypto `poly1305`'s slow autodetected AVX2
-path.
+Still open:
+- Person check: on the dedicated-server reference VM, run `cargo test --release -p euc_transport -- --ignored bench_` and record the medians in reviews/tran11-row-proposal.md before the row is decided.
+- The row decision (a person, after that run; reviews/tran11-pr304-review.md recommends ≤ 0.1 ms, hard limit 0.2 ms, under the conditions it states).
+- AES-GCM, which would cut seal and open by a further 3× on CPUs with AES instructions, but is a wire and crypto change for a person.
+- An upstream report of RustCrypto `poly1305`'s slow autodetected AVX2 path.
 
 ### TRAN-12 Zero allocations on the send and receive hot path
 
@@ -529,6 +531,21 @@ shape. If a public change proves unavoidable, stop and ask.
 `cargo test --release -p euc_transport -- --ignored bench_`; `cargo run -p xtask -- ci`.
 
 **Review.** Not a crypto or wire change. A person checks the padding and nonce rules (R6).
+
+### TRAN-13 Used-token cache fails closed
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** The server's used-token cache (`USED_TOKENS`, 65,536) evicts its oldest entry when
+full, even an unexpired one, and a token whose entry was evicted can open a second connection
+with the same packet keys, so the server's sequence restarts at 0 and nonces repeat under one
+key. When the cache is full of unexpired tokens, refuse new connections (`ServerFull`) instead
+of evicting, and count the refusals; or size the cache so that it cannot fill within
+`net.token_expiry_s` at `net.max_connections`, and say which in the PR. Test: a full cache of
+unexpired tokens never lets an earlier token connect again. A handshake change (module rule 3):
+a person reviews it, or delegates the review. Found in reviews/tran11-pr304-review.md.
 
 ## Module rules for implementers
 
