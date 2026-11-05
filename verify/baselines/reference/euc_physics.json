@@ -55,6 +55,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_physics::bench_projectile_sweeps",
+      "metric": "`sweep_projectiles`, 2,000 projectiles (ball and point) vs city statics + dynamics",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/simulation/physics.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_physics::bench_single_ray",
       "metric": "Single `raycast` p99 (cache-warm, city)",
       "unit": "s",

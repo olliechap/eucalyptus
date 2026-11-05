@@ -67,7 +67,7 @@ cargo run -p xtask -- ci
 
 It stops at the first failure: the lockfile check (the lock is tracked and is the one Cargo
 resolves), format, clippy with warnings as errors, every test, the determinism
-double run, the layer, server, settings and build plan checks, and cargo-deny when it is installed
+double run, the layer, server, settings, build plan and budgets checks, and cargo-deny when it is installed
 (`cargo install cargo-deny --locked`). GitHub Actions does not run on pull requests here, so say in
 the pull request that `xtask ci` passed and on which system.
 

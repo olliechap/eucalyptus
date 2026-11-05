@@ -95,6 +95,9 @@ with `Projectile { from: WorldPos, velocity: Vec3, radius: f32, dt: f32 }`.
 
 **Review.** No allocation in the batch path after warm-up.
 
+Still open:
+- `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine, against 0.5 ms (hard limit 1.0 ms). Since its baseline landed (reviews/budgets-pr305-review.md), the nightly perf gate reports the miss.
+
 ### PHYS-04 Collider cooking
 
 | Milestone | Size | Depends on | Status |

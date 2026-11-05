@@ -1,7 +1,7 @@
 //! Decoder benchmarks (AUD-01). `bench_*` tests are ignored; the perf gate runs them with
 //! `--ignored bench_` and judges what they record against `verify/baselines/`.
 //! `bench_stream_decode_*` decodes 20 ms of stereo on the calling thread, as a stream job does;
-//! `bench_stream_decode_opus` is the spec's `bench_opus` row (APIPE-08). `bench_adpcm_mix` mixes one
+//! `bench_stream_decode_opus` is the spec's Opus decode row (APIPE-08). `bench_adpcm_mix` mixes one
 //! 256-frame block of a resident ADPCM voice, the decode the mixer does itself.
 
 use euc_audio::{encode_media, open_decoder, AudioConfig, AudioEngine, MediaCodec};

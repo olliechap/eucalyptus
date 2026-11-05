@@ -471,6 +471,7 @@ mod tests {
                 "proto check",
                 "settings check",
                 "build plan check",
+                "budgets check",
                 "cargo deny"
             ]
         );

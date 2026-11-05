@@ -1,0 +1,84 @@
+{
+  "crate": "euc_replication",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_replication::bench_repl_16x60",
+      "metric": "P3: server replication CPU per 60 Hz tick, P3 mission (16 clients, 2k entities)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_replication::bench_repl_150x60",
+      "metric": "P6: server replication CPU per 60 Hz tick, 150-participant session (150 clients, 60k entities, ~3k changes/tick), critical path with 14 workers",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0025,
+      "hard_limit": 0.0035,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_replication::bench_repl_48x128",
+      "metric": "P6: server replication CPU per 128 Hz tick, sessions of ≤ 48 (48 clients, 20k entities)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0008,
+      "hard_limit": 0.0012,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_replication::bench_repl_150x128",
+      "metric": "P7: server replication CPU per 128 Hz tick, densest pockets (150 clients)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0015,
+      "hard_limit": 0.0025,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_replication::bench_replay_append",
+      "metric": "Replay log write cost on server",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0001,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_replication::bench_gateway",
+      "metric": "Server meshing: gateway CPU per client",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000029999999999999997,
+      "hard_limit": 0.000059999999999999995,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

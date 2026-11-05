@@ -488,7 +488,7 @@ Golden files are regenerated only with a human approval. An agent that "updates 
 3. **SPSC queues and the device callback** (`cpal` allowed). Gate: 10-minute underrun test; alloc abort test.
 4. **Voices**: virtual table, selection, 10 ms fades. Gate: `bench_select` and the property test.
 5. **Events and banks**: `.msnd` load, random/switch containers, limits. Gate: weapon-graph unit test, fuzz on the loader.
-6. **Decoders** (ADPCM, Opus) on kernel jobs. Gate: `bench_opus`, ring stays ≥ 200 ms ahead in the soak.
+6. **Decoders** (ADPCM, Opus) on kernel jobs. Gate: `bench_stream_decode_opus`, ring stays ≥ 200 ms ahead in the soak.
 7. **Spatial**: attenuation, VBAP, Doppler. Gate: golden stereo of a circling emitter.
 8. **HRTF** for the nearest 64. Gate: cue-sector test.
 9. **`euc_audio_world`**: `AcousticQuery` over a fake physics world first, real `SceneQuery` second. Gate: door fixture.

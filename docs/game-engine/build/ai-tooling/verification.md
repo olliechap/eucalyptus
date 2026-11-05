@@ -209,6 +209,19 @@ textures.
 
 **Spec.** [Evolution path](../../modules/ai-tooling/verification.md#evolution-path) v3.
 
+### VER-12 Budget parser reads the time, not a count, as the target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** `budgets-sync` reads a target cell such as "16k at ≤ 0.6 ms per tick" or
+"≤ 4,096/tick within ≤ 0.35 ms" as the first number with the hard limit's unit, so a count
+becomes a time (`euc_gameplay::bench_projectiles` has a 16,000 s target on main). Make the parser
+take the number that carries a unit, refuse a cell with none, and add a test in `euc_verify` for
+both shapes. Rerun `budgets-sync --write`; only the affected targets change, in a reviewed commit
+(`verify/baselines` is protected). Found in reviews/budgets-pr305-review.md.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
