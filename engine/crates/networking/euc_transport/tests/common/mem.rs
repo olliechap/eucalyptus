@@ -7,7 +7,19 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_transport::wire::MAX_DATAGRAM;
-use euc_transport::{DatagramIo, NetInstant, TransportError};
+use euc_transport::{
+    ChannelId, ConnectionId, DatagramIo, Endpoint, EndpointDesc, NetInstant, TransportConfig,
+    TransportError, TransportEvents,
+};
+
+use super::{addr, layout, server_key, token_for, PROTOCOL};
+
+/// The datagram `MemWorld::message_for_datagram` sizes messages for, as the module spec's
+/// per-datagram rows say.
+pub const DATAGRAM: usize = 1200;
+/// Datagrams each `MemNet` socket of a `MemWorld` holds.
+pub const WORLD_SLOTS: usize = 4096;
+const UNRELIABLE: ChannelId = ChannelId(0);
 
 struct Inbox {
     addr: SocketAddr,
@@ -147,5 +159,143 @@ impl Drop for MemIo {
     fn drop(&mut self) {
         let addr = self.addr;
         self.net.lock().retain(|i| i.addr != addr);
+    }
+}
+
+/// A connected server and `clients` clients over [`MemNet`], which allocates nothing per
+/// datagram, on a simulated clock. Congestion control is off and the send budgets are lifted,
+/// so every queued message leaves at the next flush.
+pub struct MemWorld {
+    pub net: MemNet,
+    pub server: Endpoint,
+    pub clients: Vec<Endpoint>,
+    /// Each client's connection, on the client.
+    pub ids: Vec<ConnectionId>,
+    /// Each client's connection, on the server, in client order.
+    pub peers: Vec<ConnectionId>,
+    pub now: NetInstant,
+    pub ev: TransportEvents,
+}
+
+pub const SERVER: u16 = 40_000;
+
+impl MemWorld {
+    pub fn new(clients: usize) -> Self {
+        let net = MemNet::new(WORLD_SLOTS);
+        let config = TransportConfig {
+            max_connections: clients as u32,
+            cc_enabled: false,
+            ..TransportConfig::default()
+        };
+        let server = Endpoint::new(
+            EndpointDesc {
+                config: config.clone(),
+                ..EndpointDesc::server(PROTOCOL, layout(), server_key())
+            },
+            Box::new(net.socket(addr(SERVER))),
+        )
+        .unwrap();
+        let start = NetInstant::from_secs(1_000);
+        let mut world = Self {
+            net,
+            server,
+            clients: Vec::new(),
+            ids: Vec::new(),
+            peers: Vec::new(),
+            now: start,
+            ev: TransportEvents::default(),
+        };
+        for i in 0..clients {
+            let mut client = Endpoint::new(
+                EndpointDesc {
+                    config: config.clone(),
+                    ..EndpointDesc::client(PROTOCOL, layout())
+                },
+                Box::new(world.net.socket(addr(41_000 + i as u16))),
+            )
+            .unwrap();
+            let id = client
+                .connect(
+                    start,
+                    token_for(i as u64 + 1, addr(SERVER), start.as_secs(), 30),
+                )
+                .unwrap();
+            world.clients.push(client);
+            world.ids.push(id);
+        }
+        // Handshakes from one address are rate limited, so step until all are connected.
+        let mut steps = 0;
+        while !world
+            .clients
+            .iter()
+            .zip(&world.ids)
+            .all(|(c, id)| c.connection(*id).is_some_and(|c| c.is_connected()))
+        {
+            steps += 1;
+            assert!(steps < 100_000, "the clients did not connect");
+            world.now = world.now.add_millis(10);
+            world.exchange();
+        }
+        for client in 0..clients {
+            let id = world
+                .server
+                .connections()
+                .find(|c| c.client_id() == euc_transport::ClientId(client as u64 + 1))
+                .map(|c| c.id())
+                .unwrap();
+            world.peers.push(id);
+            world
+                .server
+                .connection_mut(id)
+                .unwrap()
+                .set_send_budget(u32::MAX);
+            let cid = world.ids[client];
+            world.clients[client]
+                .connection_mut(cid)
+                .unwrap()
+                .set_send_budget(u32::MAX);
+        }
+        world
+    }
+
+    /// One untimed round: clients flush, the server polls and flushes, clients poll.
+    pub fn exchange(&mut self) {
+        let now = self.now;
+        for c in &mut self.clients {
+            c.flush(now).unwrap();
+        }
+        self.server.poll(now, &mut self.ev).unwrap();
+        self.server.flush(now).unwrap();
+        for c in &mut self.clients {
+            c.poll(now, &mut self.ev).unwrap();
+        }
+    }
+
+    /// The unreliable message size two of which fill one `DATAGRAM`-byte datagram from the
+    /// server, found by sending a pair and reading the length. (One message alone cannot: an
+    /// unreliable message is sized for `net.mtu_floor` with room for the IP and UDP headers.)
+    pub fn message_for_datagram(&mut self) -> usize {
+        let probe = 500;
+        let at = addr(41_000);
+        self.net.discard(at);
+        self.now = self.now.add_micros(100);
+        let peer = self.peers[0];
+        self.server
+            .connection_mut(peer)
+            .unwrap()
+            .send(UNRELIABLE, &vec![1u8; probe])
+            .unwrap();
+        self.server
+            .connection_mut(peer)
+            .unwrap()
+            .send(UNRELIABLE, &vec![1u8; probe])
+            .unwrap();
+        self.server.flush(self.now).unwrap();
+        let mut lengths = Vec::new();
+        self.net.lengths(at, &mut lengths);
+        let len = *lengths.iter().max().unwrap();
+        self.net.discard(at);
+        assert_eq!((DATAGRAM - len) % 2, 0);
+        probe + (DATAGRAM - len) / 2
     }
 }

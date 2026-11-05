@@ -16,6 +16,7 @@ use crate::config::TransportConfig;
 use crate::crypto::{Direction, PacketKey, ReplayWindow, TAG_BYTES};
 use crate::packet_log::{PacketDir, PacketLog, PacketLogDump, PacketLogEntry};
 use crate::pmtu::Pmtu;
+use crate::pool::FreeList;
 use crate::stats::{Congestion, RttEstimator, TransportStats, Window};
 use crate::token::{ClientId, USER_DATA_BYTES};
 use crate::wire::{
@@ -33,6 +34,11 @@ const SENT_RING: usize = 1024;
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
 pub const MAX_PACKETS_PER_FLUSH: usize = 4;
+/// Spare message bodies kept per connection (TRAN-12): 32 × `net.mtu_floor` (37.5 KiB at the
+/// 1,200-byte default).
+pub(crate) const SPARE_BODIES: usize = 32;
+/// Spare per-packet lists kept per connection, of each kind.
+const SPARE_PACKET_LISTS: usize = 64;
 
 /// A connection's handle. On a server it is also the id on the wire (24 bits). It is reflected
 /// so components that name a connection, such as replication's `Owner`, can be.
@@ -239,6 +245,18 @@ pub struct Connection {
     rotate: usize,
     body: Vec<u8>,
     order: Vec<usize>,
+    /// Spare message bodies for `send`, `send_with` and fragments (TRAN-12): `net.mtu_floor`
+    /// bytes each, at most [`SPARE_BODIES`].
+    bodies: FreeList,
+    /// Scratch for messages dropped stale in `flush`.
+    expired: Vec<MessageId>,
+    /// Scratch for reliable messages completed by one packet.
+    ready: Vec<Vec<u8>>,
+    /// Spare per-packet unit and message lists, so a packet in the sent ring reuses an acked
+    /// packet's lists instead of allocating on the ring's first lap (at most
+    /// [`SPARE_PACKET_LISTS`] each).
+    spare_units: Vec<Vec<(u8, u16)>>,
+    spare_msgs: Vec<Vec<MessageId>>,
     scan_from: u64,
     pmtu: Pmtu,
     log: Option<PacketLog>,
@@ -342,7 +360,9 @@ impl Connection {
             recv,
             next_msg: 0,
             msg_base: 0,
-            msg_states: VecDeque::new(),
+            // Made at full size (128 KiB): growing it would allocate on the hot path until the
+            // 16,384th message (TRAN-12).
+            msg_states: VecDeque::with_capacity(MESSAGE_STATES),
             rtt: RttEstimator::default(),
             budget,
             bucket: 0.0,
@@ -362,6 +382,11 @@ impl Connection {
             rotate: 0,
             body: Vec::with_capacity(1500),
             order: Vec::with_capacity(16),
+            bodies: FreeList::new(SPARE_BODIES, usize::from(config_mtu)),
+            expired: Vec::new(),
+            ready: Vec::new(),
+            spare_units: Vec::with_capacity(SPARE_PACKET_LISTS),
+            spare_msgs: Vec::with_capacity(SPARE_PACKET_LISTS),
             scan_from: 0,
             pmtu: Pmtu::new(config_mtu, config_mtu_max),
             log: init.packet_log.then(PacketLog::new),
@@ -421,9 +446,33 @@ impl Connection {
         self.max_unreliable_bytes()
     }
 
+    /// The connection's spare message bodies.
+    #[cfg(test)]
+    pub(crate) fn spare_bodies(&mut self) -> &mut FreeList {
+        &mut self.bodies
+    }
+
+    /// Starts the path MTU search again, so the next flush may probe.
+    #[cfg(test)]
+    pub(crate) fn restart_pmtu(&mut self) {
+        self.pmtu = Pmtu::new(self.config.mtu, self.config.mtu_max);
+    }
+
     /// Queues a message. Reliable messages larger than one packet are fragmented, up to the
     /// channel's limit (at most 256 KB).
     pub fn send(&mut self, channel: ChannelId, msg: &[u8]) -> Result<MessageId, SendError> {
+        self.enqueue(channel, msg, false).map(|(id, _)| id)
+    }
+
+    /// Queues `msg`, copied into recycled bodies (fragment by fragment if reliable). With
+    /// `owned`, an unreliable or sequenced message is queued with an empty body for the caller to
+    /// fill with the one it owns, and its channel is returned with the id.
+    fn enqueue(
+        &mut self,
+        channel: ChannelId,
+        msg: &[u8],
+        owned: bool,
+    ) -> Result<(MessageId, Option<usize>), SendError> {
         if self.state != ConnectionState::Connected {
             return Err(SendError::NotConnected);
         }
@@ -433,6 +482,7 @@ impl Connection {
             .ok_or(SendError::UnknownChannel(channel))?;
         let ch = usize::from(channel.0);
         let msg_id = MessageId(self.next_msg);
+        let mut placeholder = None;
         match desc.kind {
             Channel::Unreliable | Channel::Sequenced => {
                 let limit = desc.max_message_bytes.min(self.max_unreliable_bytes());
@@ -442,13 +492,21 @@ impl Connection {
                         limit,
                     });
                 }
+                let data = if owned {
+                    placeholder = Some(ch);
+                    Vec::new()
+                } else {
+                    let mut body = self.bodies.take();
+                    body.extend_from_slice(msg);
+                    body
+                };
                 let sc = &mut self.send[ch];
                 let seq = sc.next_seq;
                 sc.next_seq = sc.next_seq.wrapping_add(1);
                 sc.messages.push_back(OutMsg {
                     msg: msg_id,
                     seq,
-                    data: msg.to_vec(),
+                    data,
                     flushes: 0,
                     queued_bytes: msg.len(),
                 });
@@ -471,7 +529,6 @@ impl Connection {
                 {
                     return Err(SendError::WouldBlock);
                 }
-                let sc = &mut self.send[ch];
                 let count = msg.len().div_ceil(frag).max(1);
                 for (index, chunk) in msg
                     .chunks(frag.max(1))
@@ -481,13 +538,16 @@ impl Connection {
                     )
                     .enumerate()
                 {
+                    let mut data = self.bodies.take();
+                    data.extend_from_slice(chunk);
+                    let sc = &mut self.send[ch];
                     let id = sc.next_unit;
                     sc.next_unit = sc.next_unit.wrapping_add(1);
                     sc.units.push_back(OutUnit {
                         id,
                         msg: msg_id,
                         frag: (count > 1).then_some((index as u8, count as u16)),
-                        data: chunk.to_vec(),
+                        data,
                         last_sent: None,
                         acked: false,
                     });
@@ -499,7 +559,7 @@ impl Connection {
         self.next_msg += 1;
         let cs = &mut self.stats.per_channel[ch];
         cs.messages_sent += 1;
-        Ok(msg_id)
+        Ok((msg_id, placeholder))
     }
 
     /// Encodes a message with a [`BitWriter`] straight into the queue.
@@ -509,12 +569,29 @@ impl Connection {
         max_bits: u32,
         f: impl FnOnce(&mut BitWriter<'_>) -> Result<(), BitError>,
     ) -> Result<MessageId, SendError> {
-        let mut buf = vec![0u8; (max_bits as usize).div_ceil(8)];
+        // A recycled body, cleared, then zero-filled, so the last byte's spare bits are zero.
+        let mut buf = self.bodies.take();
+        buf.resize((max_bits as usize).div_ceil(8), 0);
         let mut w = BitWriter::new(&mut buf);
-        f(&mut w).map_err(SendError::Encode)?;
+        if let Err(e) = f(&mut w) {
+            self.bodies.give(buf);
+            return Err(SendError::Encode(e));
+        }
         let used = w.finish();
         buf.truncate(used);
-        self.send(channel, &buf)
+        let result = self.enqueue(channel, &buf, true);
+        match result {
+            Ok((id, Some(ch))) => {
+                if let Some(m) = self.send[ch].messages.back_mut() {
+                    m.data = buf;
+                }
+                Ok(id)
+            }
+            other => {
+                self.bodies.give(buf);
+                other.map(|(id, _)| id)
+            }
+        }
     }
 
     /// The bytes per second the layers above want to send (replication sets it). Congestion
@@ -549,14 +626,15 @@ impl Connection {
     }
 
     fn push_msg_state(&mut self, units: u32) {
+        // Make room first, so the ring never outgrows the capacity it was made with.
+        while self.msg_states.len() >= MESSAGE_STATES {
+            self.msg_states.pop_front();
+            self.msg_base += 1;
+        }
         self.msg_states.push_back(MsgState {
             units_left: units,
             state: AckState::Pending,
         });
-        while self.msg_states.len() > MESSAGE_STATES {
-            self.msg_states.pop_front();
-            self.msg_base += 1;
-        }
     }
 
     fn msg_state_mut(&mut self, id: MessageId) -> Option<&mut MsgState> {
@@ -718,6 +796,7 @@ impl Connection {
     }
 
     /// Handles a decrypted payload or keep-alive body. `Err` means malformed.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_payload(
         &mut self,
         now: NetInstant,
@@ -726,6 +805,7 @@ impl Connection {
         body: &[u8],
         size: usize,
         out: &mut Vec<ReceivedMessage>,
+        payloads: &mut FreeList,
     ) -> Result<(), ()> {
         let ack_header = body.get(..ACK_HEADER_BYTES).ok_or(())?;
         let blocks = if flags & FLAG_PROBE != 0 {
@@ -785,13 +865,19 @@ impl Connection {
             let ch = usize::from(b.channel);
             self.stats.per_channel[ch].bytes_received += b.payload.len() as u64;
             match self.recv[ch].kind {
-                Channel::Unreliable => self.deliver(ch, packet, b.payload.to_vec(), out),
+                Channel::Unreliable => {
+                    let mut payload = payloads.take_for(b.payload.len());
+                    payload.extend_from_slice(b.payload);
+                    self.deliver(ch, packet, payload, out);
+                }
                 Channel::Sequenced => {
                     let id = b.id.unwrap_or(0);
                     let rc = &mut self.recv[ch];
                     if rc.newest.is_none_or(|n| wire::seq16_newer(id, n)) {
                         rc.newest = Some(id);
-                        self.deliver(ch, packet, b.payload.to_vec(), out);
+                        let mut payload = payloads.take_for(b.payload.len());
+                        payload.extend_from_slice(b.payload);
+                        self.deliver(ch, packet, payload, out);
                     } else {
                         self.stats.per_channel[ch].dropped += 1;
                     }
@@ -805,6 +891,7 @@ impl Connection {
                         b.payload,
                         packet,
                         out,
+                        payloads,
                     )?;
                 }
             }
@@ -838,6 +925,7 @@ impl Connection {
         payload: &[u8],
         packet: Packet,
         out: &mut Vec<ReceivedMessage>,
+        payloads: &mut FreeList,
     ) -> Result<(), ()> {
         let max = self
             .layout
@@ -859,12 +947,15 @@ impl Connection {
         if rc.slots[slot].is_some() {
             return Ok(());
         }
+        let mut data = payloads.take_for(payload.len());
+        data.extend_from_slice(payload);
         rc.slots[slot] = Some(RecvUnit {
             frag,
-            data: payload.to_vec(),
+            data,
             done: false,
         });
-        let mut ready: Vec<Vec<u8>> = Vec::new();
+        let mut ready = std::mem::take(&mut self.ready);
+        ready.clear();
         if ordered {
             loop {
                 let next = rc.next;
@@ -883,7 +974,7 @@ impl Connection {
                         if !complete(rc, next, count) {
                             break;
                         }
-                        ready.push(take_message(rc, next, count));
+                        ready.push(take_message(rc, next, count, payloads));
                         rc.next = next.wrapping_add(count);
                     }
                     Some(_) => {
@@ -904,12 +995,15 @@ impl Connection {
                 Some((index, count)) => {
                     let start = id.wrapping_sub(u16::from(index));
                     if start.wrapping_sub(rc.next) < RECV_WINDOW && complete(rc, start, count) {
-                        let mut msg = Vec::new();
+                        // One allocation, sized up front: past `MAX_DATAGRAM`, it is not pooled.
+                        let mut msg = Vec::with_capacity(units_len(rc, start, count));
                         for i in 0..count {
                             let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
                             if let Some(u) = rc.slots[s].as_mut() {
                                 u.done = true;
-                                msg.extend_from_slice(&std::mem::take(&mut u.data));
+                                let part = std::mem::take(&mut u.data);
+                                msg.extend_from_slice(&part);
+                                payloads.give(part);
                             }
                         }
                         ready.push(msg);
@@ -927,9 +1021,10 @@ impl Connection {
                 }
             }
         }
-        for msg in ready {
+        for msg in ready.drain(..) {
             self.deliver(ch, packet, msg, out);
         }
+        self.ready = ready;
         Ok(())
     }
 
@@ -1007,7 +1102,9 @@ impl Connection {
                 settled = Some((u.msg, u.data.len()));
             }
             while sc.units.front().is_some_and(|u| u.acked) {
-                sc.units.pop_front();
+                if let Some(u) = sc.units.pop_front() {
+                    self.bodies.give(u.data);
+                }
             }
             if let Some((msg, len)) = settled {
                 self.pending_reliable = self.pending_reliable.saturating_sub(len);
@@ -1017,11 +1114,16 @@ impl Connection {
         for m in &msgs {
             self.settle_unit(*m);
         }
-        let rec = &mut self.sent[slot];
-        rec.units = units;
-        rec.units.clear();
-        rec.msgs = msgs;
-        rec.msgs.clear();
+        // The lists go to the spares, for whichever packet is sent next.
+        let (mut units, mut msgs) = (units, msgs);
+        units.clear();
+        msgs.clear();
+        if self.spare_units.len() < SPARE_PACKET_LISTS {
+            self.spare_units.push(units);
+        }
+        if self.spare_msgs.len() < SPARE_PACKET_LISTS {
+            self.spare_msgs.push(msgs);
+        }
     }
 
     /// Marks packets as lost once they are well past their retransmission timeout. Packets are
@@ -1074,7 +1176,7 @@ impl Connection {
     }
 
     /// Builds and seals up to [`MAX_PACKETS_PER_FLUSH`] datagrams into `out`.
-    pub(crate) fn flush(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>) {
+    pub(crate) fn flush(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>, spare: &mut FreeList) {
         self.scan_losses(now);
         self.cc.update(now);
         let rate = f64::from(self.cc.available());
@@ -1104,22 +1206,26 @@ impl Connection {
             if !sendable && !(p == 0 && (self.ack_dirty || idle)) {
                 break;
             }
-            let mut datagram = Vec::with_capacity(usize::from(self.pmtu.current()));
+            let mut datagram = spare.take();
             if !self.build_packet(now, rto, sendable, &mut datagram) {
+                spare.give(datagram);
                 break;
             }
             self.bucket -= datagram.len() as f64;
             out.push(datagram);
         }
-        self.send_probe(now, out);
+        self.send_probe(now, out, spare);
         // Unreliable and sequenced messages get one more flush, then are dropped.
-        let mut expired: Vec<MessageId> = Vec::new();
+        let mut expired = std::mem::take(&mut self.expired);
+        expired.clear();
+        let bodies = &mut self.bodies;
         for (ch, sc) in self.send.iter_mut().enumerate() {
             let before = expired.len();
             sc.messages.retain_mut(|m| {
                 m.flushes += 1;
                 if m.flushes > 1 {
                     expired.push(m.msg);
+                    bodies.give(std::mem::take(&mut m.data));
                     false
                 } else {
                     true
@@ -1127,9 +1233,10 @@ impl Connection {
             });
             self.stats.per_channel[ch].dropped += (expired.len() - before) as u64;
         }
-        for m in expired {
+        for &m in &expired {
             self.mark_lost(m);
         }
+        self.expired = expired;
         let now_rates = self.send_rate.sum(now);
         let span = self.send_rate.span_secs();
         self.stats.send_bytes_per_sec = (now_rates.0 as f64 / span) as u32;
@@ -1151,7 +1258,7 @@ impl Connection {
     /// Sends a path MTU probe of `size` bytes if the search wants one and the whole probe fits
     /// in what the send budget has spare: a keep-alive padded to `size`, flagged so the receiver
     /// skips the padding. A saturated connection sends no probes; its search waits.
-    fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>) {
+    fn send_probe(&mut self, now: NetInstant, out: &mut Vec<Vec<u8>>, spare: &mut FreeList) {
         if self.state != ConnectionState::Connected {
             return;
         }
@@ -1168,6 +1275,8 @@ impl Connection {
             return;
         }
         let mut body = std::mem::take(&mut self.body);
+        // `ack_header` clears the body first, so the padding is written as zeros, never left
+        // from an earlier packet (TRAN-11 review, R6).
         self.ack_header(now, &mut body);
         body.resize(usize::from(size) - HEADER_BYTES - TAG_BYTES, 0);
         let flags = FLAG_PROBE
@@ -1176,10 +1285,11 @@ impl Connection {
             } else {
                 0
             };
-        let mut datagram = Vec::with_capacity(usize::from(size));
+        let mut datagram = spare.take();
         let ok = self.seal(now, PacketType::KeepAlive, flags, &body, &mut datagram);
         self.body = body;
         if !ok {
+            spare.give(datagram);
             return;
         }
         let rec = &mut self.sent[slot];
@@ -1220,9 +1330,21 @@ impl Connection {
             for m in &msgs {
                 self.mark_lost(*m);
             }
+            // Back into the ring, so the slot keeps its capacity.
+            self.sent[slot].msgs = msgs;
         }
         let mut units = std::mem::take(&mut self.sent[slot].units);
         let mut msgs = std::mem::take(&mut self.sent[slot].msgs);
+        if units.capacity() == 0
+            && let Some(spare) = self.spare_units.pop()
+        {
+            units = spare;
+        }
+        if msgs.capacity() == 0
+            && let Some(spare) = self.spare_msgs.pop()
+        {
+            msgs = spare;
+        }
         units.clear();
         msgs.clear();
         let mut payload_bytes = 0usize;
@@ -1289,6 +1411,7 @@ impl Connection {
                                 payload_bytes += len;
                                 msgs.push(m.msg);
                                 self.stats.per_channel[ch].bytes_sent += m.queued_bytes as u64;
+                                self.bodies.give(m.data);
                             }
                         }
                         _ => {}
@@ -1371,12 +1494,22 @@ fn complete(rc: &RecvChannel, start: u16, count: u16) -> bool {
     })
 }
 
-fn take_message(rc: &mut RecvChannel, start: u16, count: u16) -> Vec<u8> {
-    let mut msg = Vec::new();
+/// The bytes held by the `count` units from `start`.
+fn units_len(rc: &RecvChannel, start: u16, count: u16) -> usize {
+    (0..count)
+        .filter_map(|i| rc.slots[usize::from(start.wrapping_add(i) % RECV_WINDOW)].as_ref())
+        .map(|u| u.data.len())
+        .sum()
+}
+
+fn take_message(rc: &mut RecvChannel, start: u16, count: u16, payloads: &mut FreeList) -> Vec<u8> {
+    // One allocation, sized up front: past `MAX_DATAGRAM`, it is not pooled.
+    let mut msg = Vec::with_capacity(units_len(rc, start, count));
     for i in 0..count {
         let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
         if let Some(u) = rc.slots[s].take() {
             msg.extend_from_slice(&u.data);
+            payloads.give(u.data);
         }
     }
     msg

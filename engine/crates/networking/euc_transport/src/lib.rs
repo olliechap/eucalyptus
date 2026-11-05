@@ -75,6 +75,7 @@ pub mod metrics;
 mod packet_log;
 mod plugin;
 mod pmtu;
+mod pool;
 mod server_io;
 mod sim;
 mod stats;

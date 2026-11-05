@@ -21,12 +21,13 @@ use crate::channel::ChannelLayout;
 use crate::config::{IoBackend, TransportConfig};
 use crate::connection::{
     Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason, Keys, MessageId,
-    ReceivedMessage,
+    ReceivedMessage, MAX_PACKETS_PER_FLUSH,
 };
 use crate::crypto::{keyed_hash64, xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
 use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo, UdpIo};
 use crate::metrics::{self, TRANSPORT_METRICS};
 use crate::packet_log::{PacketLogDump, CLOSED_LOGS_KEPT, PACKET_LOG_WINDOW_US};
+use crate::pool::FreeList;
 use crate::server_io::ServerUdpIo;
 use crate::sim::NetConditioner;
 use crate::token::{
@@ -160,6 +161,11 @@ const LIMITER_BUCKETS: usize = 256;
 const LIMITER_RATE: f64 = 20.0;
 const LIMITER_BURST: f64 = 40.0;
 const MAX_DATAGRAMS_PER_POLL: usize = 8192;
+/// Outgoing datagram buffers per endpoint: one connection's flush, at most
+/// [`MAX_PACKETS_PER_FLUSH`] packets and a probe, or three disconnect copies.
+const SPARE_DATAGRAMS: usize = MAX_PACKETS_PER_FLUSH + 1;
+/// Spare payload buffers per endpoint.
+pub(crate) const SPARE_PAYLOADS: usize = 1024;
 const SLOT_BITS: u32 = 14;
 
 struct ClientHandshake {
@@ -204,6 +210,14 @@ pub struct Endpoint {
     recv_buf: Vec<u8>,
     out_buf: Vec<u8>,
     datagrams: Vec<Vec<u8>>,
+    /// Reused outgoing datagram buffers (TRAN-12): [`SPARE_DATAGRAMS`] × `MAX_DATAGRAM`
+    /// (7,500 B), enough for one connection's flush; connections flush one at a time.
+    spare_datagrams: FreeList,
+    /// Reused payload buffers for delivered messages (TRAN-12): at most [`SPARE_PAYLOADS`] ×
+    /// `MAX_DATAGRAM` (1.5 MB); `poll` refills it from the events it is given.
+    payloads: FreeList,
+    /// Scratch for connections closed in `flush` and timed out in `poll`.
+    closed: Vec<(ConnectionId, DisconnectReason)>,
     published: [u64; 10],
     closed_logs: VecDeque<PacketLogDump>,
 }
@@ -287,7 +301,10 @@ impl Endpoint {
             pending_disconnected: Vec::new(),
             recv_buf: vec![0u8; MAX_DATAGRAM],
             out_buf: Vec::with_capacity(MAX_DATAGRAM),
-            datagrams: Vec::new(),
+            datagrams: Vec::with_capacity(SPARE_DATAGRAMS),
+            spare_datagrams: FreeList::filled(SPARE_DATAGRAMS, MAX_DATAGRAM),
+            payloads: FreeList::new(SPARE_PAYLOADS, MAX_DATAGRAM),
+            closed: Vec::new(),
             published: [0; 10],
             closed_logs: VecDeque::new(),
         })
@@ -331,6 +348,12 @@ impl Endpoint {
     }
 
     /// Makes this endpoint speak another wire revision, as a build that disagrees would.
+    /// The endpoint's spare datagram and payload buffers.
+    #[cfg(test)]
+    pub(crate) fn free_lists(&mut self) -> (&mut FreeList, &mut FreeList) {
+        (&mut self.spare_datagrams, &mut self.payloads)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_wire_revision(&mut self, wire_revision: u16) {
         self.wire_revision = wire_revision;
@@ -568,11 +591,19 @@ impl Endpoint {
 
     /// Receives every waiting datagram, runs timeouts and fills `out`. Call before simulation
     /// (the kernel's `NetReceive` phase).
+    ///
+    /// `poll` reuses the payload buffers of the messages already in `out` before it clears it. A
+    /// caller that reads `out.messages` by reference keeps the hot path free of allocations; one
+    /// that moves payloads out costs one allocation per message it keeps, and nothing else
+    /// changes.
     pub fn poll(
         &mut self,
         now: NetInstant,
         out: &mut TransportEvents,
     ) -> Result<(), TransportError> {
+        for m in out.messages.drain(..) {
+            self.payloads.give(m.payload);
+        }
         out.clear();
         self.io.pump(now)?;
         let mut buf = std::mem::take(&mut self.recv_buf);
@@ -1214,7 +1245,15 @@ impl Endpoint {
             }
             _ => {
                 if conn
-                    .on_payload(now, seq, header.flags, body, size, &mut out.messages)
+                    .on_payload(
+                        now,
+                        seq,
+                        header.flags,
+                        body,
+                        size,
+                        &mut out.messages,
+                        &mut self.payloads,
+                    )
                     .is_err()
                 {
                     conn.stats.malformed_packets += 1;
@@ -1231,21 +1270,27 @@ impl Endpoint {
         self.io.pump(now)?;
         self.flush_handshake(now);
         let mut datagrams = std::mem::take(&mut self.datagrams);
-        let mut closed = Vec::new();
+        let mut spare = std::mem::take(&mut self.spare_datagrams);
+        let mut closed = std::mem::take(&mut self.closed);
+        closed.clear();
         for slot in 0..self.slots.len() {
             let Some(conn) = self.slots[slot].as_mut() else {
                 continue;
             };
-            datagrams.clear();
+            for d in datagrams.drain(..) {
+                spare.give(d);
+            }
             let remote = conn.remote;
             match conn.state {
-                ConnectionState::Connected => conn.flush(now, &mut datagrams),
+                ConnectionState::Connected => conn.flush(now, &mut datagrams, &mut spare),
                 ConnectionState::Disconnecting(reason) => {
                     // Three copies, as netcode.io does: there is no ack for a goodbye.
                     for _ in 0..3 {
-                        let mut d = Vec::new();
+                        let mut d = spare.take();
                         if conn.disconnect_datagram(now, reason, &mut d) {
                             datagrams.push(d);
+                        } else {
+                            spare.give(d);
                         }
                     }
                     conn.state = ConnectionState::Disconnected(reason);
@@ -1257,10 +1302,15 @@ impl Endpoint {
                 self.send_raw(now, remote, d);
             }
         }
+        for d in datagrams.drain(..) {
+            spare.give(d);
+        }
         self.datagrams = datagrams;
-        for (id, reason) in closed {
+        self.spare_datagrams = spare;
+        for &(id, reason) in &closed {
             self.release(id, reason);
         }
+        self.closed = closed;
         self.io.pump(now)?;
         Ok(())
     }
@@ -1273,7 +1323,12 @@ impl Endpoint {
         let (Some(hs), Some(conn)) = (self.client.as_mut(), self.slots[0].as_mut()) else {
             return;
         };
-        if hs.last_sent.is_some_and(|t| now.since(t) < resend) {
+        if hs.last_sent.is_some_and(|t| now.since(t) < resend)
+            || !matches!(
+                conn.state,
+                ConnectionState::Connecting | ConnectionState::Challenged
+            )
+        {
             return;
         }
         let mut out = Vec::with_capacity(REQUEST_BYTES);
@@ -1449,8 +1504,10 @@ pub fn loopback_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::Channel;
+    use crate::channel::{Channel, ChannelId};
     use crate::token::{TokenMinter, TokenParams};
+    use crate::wire::ACK_HEADER_BYTES;
+    use crate::{BitWriter, SendError};
 
     const PROTOCOL: u64 = 0x0054_5241_4e2d_3130;
 
@@ -1502,6 +1559,230 @@ mod tests {
             client.poll(now, &mut ev).unwrap();
         }
         (client, server)
+    }
+
+    /// An unreliable channel and a reliable one, for the TRAN-12 tests.
+    fn mixed_layout() -> ChannelLayout {
+        ChannelLayout::builder()
+            .channel("input", Channel::Unreliable, 2)
+            .channel("events", Channel::Reliable { ordered: true }, 1)
+            .build()
+            .unwrap()
+    }
+
+    /// A connected pair on `mixed_layout`, with send budgets lifted, and the time.
+    fn connected_pair() -> (Endpoint, Endpoint, ConnectionId, ConnectionId, NetInstant) {
+        let key = Key::derive("tran-12", b"server");
+        let (mut client, mut server) = loopback_pair(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            EndpointDesc::server(PROTOCOL, mixed_layout(), key),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let cid = client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        for _ in 0..100 {
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+        }
+        let sid = server.connections().next().unwrap().id;
+        client
+            .connection_mut(cid)
+            .unwrap()
+            .set_send_budget(u32::MAX);
+        server
+            .connection_mut(sid)
+            .unwrap()
+            .set_send_budget(u32::MAX);
+        (client, server, cid, sid, now)
+    }
+
+    /// TRAN-12 (reviews/tran12-expansion-review.md, R1 to R3): after a flood of 8,192 datagrams
+    /// in one poll and a 256 KB reliable message, every free list is within its cap and holds no
+    /// buffer past its size.
+    #[test]
+    fn free_lists_stay_bounded() {
+        let (mut client, mut server, cid, sid, mut now) = connected_pair();
+        let mut ev = TransportEvents::default();
+        for _ in 0..8192 {
+            now = now.add_micros(100);
+            client
+                .connection_mut(cid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            client.flush(now).unwrap();
+        }
+        server.poll(now, &mut ev).unwrap();
+        assert!(ev.messages.len() >= 8192, "{}", ev.messages.len());
+        // The next poll takes the flood's payloads back.
+        server.poll(now, &mut ev).unwrap();
+        let big = vec![3u8; 256 * 1024];
+        client
+            .connection_mut(cid)
+            .unwrap()
+            .send(ChannelId(1), &big)
+            .unwrap();
+        let mut got = false;
+        for _ in 0..2000 {
+            now = now.add_millis(5);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            got |= ev.messages.iter().any(|m| m.payload.len() == big.len());
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+            if got
+                && client
+                    .connection(cid)
+                    .unwrap()
+                    .stats()
+                    .unacked_reliable_bytes
+                    == 0
+            {
+                break;
+            }
+        }
+        assert!(got, "the 256 KB message arrived");
+        server.poll(now, &mut ev).unwrap();
+        for e in [&mut client, &mut server] {
+            let (datagrams, payloads) = e.free_lists();
+            assert!(datagrams.len() <= SPARE_DATAGRAMS && datagrams.sizes_bounded());
+            assert!(payloads.len() <= SPARE_PAYLOADS && payloads.sizes_bounded());
+        }
+        assert!(server.free_lists().1.len() > 0);
+        for (e, id) in [(&mut client, cid), (&mut server, sid)] {
+            let bodies = e.connection_mut(id).unwrap().spare_bodies();
+            assert!(bodies.len() <= crate::connection::SPARE_BODIES);
+            assert!(bodies.sizes_bounded());
+        }
+    }
+
+    /// TRAN-12 review B1: `send` and `send_with` refuse a connection that is not connected, on
+    /// a client still connecting and on a server connection after `disconnect`.
+    #[test]
+    fn send_refuses_a_connection_that_is_not_connected() {
+        let key = Key::derive("tran-12", b"server");
+        let (mut client, server) = loopback_pair(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            EndpointDesc::server(PROTOCOL, mixed_layout(), key),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let now = NetInstant::from_secs(1_000);
+        let cid = client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let conn = client.connection_mut(cid).unwrap();
+        assert!(!conn.is_connected());
+        for ch in [ChannelId(0), ChannelId(1)] {
+            assert_eq!(conn.send(ch, &[1]), Err(SendError::NotConnected));
+            assert_eq!(
+                conn.send_with(ch, 8, |w| w.write_bits(1, 1)),
+                Err(SendError::NotConnected)
+            );
+        }
+        let (_client, mut server, _cid, sid, _now) = connected_pair();
+        server.disconnect(sid, DisconnectReason::Closed);
+        let conn = server.connection_mut(sid).unwrap();
+        for ch in [ChannelId(0), ChannelId(1)] {
+            assert_eq!(conn.send(ch, &[1]), Err(SendError::NotConnected));
+            assert_eq!(
+                conn.send_with(ch, 8, |w| w.write_bits(1, 1)),
+                Err(SendError::NotConnected)
+            );
+        }
+    }
+
+    /// TRAN-11 review R6: a probe's padding is zeros, even when every pooled buffer and the
+    /// body scratch held other bytes.
+    #[test]
+    fn probe_padding_is_zero_after_a_pooled_buffer_held_data() {
+        let (mut client, mut server, cid, sid, mut now) = connected_pair();
+        let mut ev = TransportEvents::default();
+        // Full-size 0xAA payloads through the server's buffers.
+        let max = server.connection(sid).unwrap().max_unreliable_bytes();
+        for _ in 0..4 {
+            now = now.add_millis(10);
+            let conn = server.connection_mut(sid).unwrap();
+            for _ in 0..4 {
+                conn.send(ChannelId(0), &vec![0xAA; max]).unwrap();
+            }
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+        }
+        // And every spare datagram buffer holds 0xAA bytes past its length.
+        let (datagrams, _) = server.free_lists();
+        for _ in 0..SPARE_DATAGRAMS {
+            let mut d = datagrams.take();
+            d.resize(MAX_DATAGRAM, 0xAA);
+            datagrams.give(d);
+        }
+        now = now.add_millis(10);
+        let conn = server.connection_mut(sid).unwrap();
+        conn.restart_pmtu();
+        let mut out = Vec::new();
+        let mut spare = std::mem::take(&mut server.spare_datagrams);
+        server
+            .connection_mut(sid)
+            .unwrap()
+            .flush(now, &mut out, &mut spare);
+        let mut probes = 0;
+        for d in &mut out {
+            let header = Header::read(d).unwrap();
+            if header.flags & FLAG_PROBE == 0 {
+                continue;
+            }
+            probes += 1;
+            let (_, tag_at) = client
+                .connection_mut(cid)
+                .unwrap()
+                .open(now, &header, d)
+                .unwrap();
+            let padding = &d[HEADER_BYTES + ACK_HEADER_BYTES..tag_at];
+            assert!(!padding.is_empty());
+            assert!(padding.iter().all(|&b| b == 0), "probe padding is not zero");
+        }
+        assert_eq!(probes, 1);
+    }
+
+    /// TRAN-12 R2: `send_with` on a recycled body writes the bits asked for and zeros after
+    /// them, never the body's old bytes.
+    #[test]
+    fn send_with_on_a_recycled_body_writes_no_old_bits() {
+        let (mut client, mut server, _cid, sid, mut now) = connected_pair();
+        let mut ev = TransportEvents::default();
+        let conn = server.connection_mut(sid).unwrap();
+        let bodies = conn.spare_bodies();
+        let size = usize::from(TransportConfig::default().mtu);
+        for _ in 0..crate::connection::SPARE_BODIES {
+            let mut b = Vec::with_capacity(size);
+            b.resize(size, 0xFF);
+            bodies.give(b);
+        }
+        conn.send_with(ChannelId(0), 64, |w| w.write_bits(0b101, 3))
+            .unwrap();
+        now = now.add_millis(10);
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+        let msgs: Vec<_> = ev
+            .messages
+            .iter()
+            .filter(|m| m.channel == ChannelId(0))
+            .collect();
+        assert_eq!(msgs.len(), 1);
+        let mut expected = [0u8; 1];
+        let mut w = BitWriter::new(&mut expected);
+        w.write_bits(0b101, 3).unwrap();
+        let used = w.finish();
+        assert_eq!(msgs[0].payload, expected[..used]);
     }
 
     #[test]

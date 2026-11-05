@@ -29,8 +29,9 @@
 - **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 19 keys, 15 live.
 - Packets are sealed and opened with ring's ChaCha20-Poly1305 through `euc_tls`'s `aead`
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
-  proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path still
-  allocates per datagram and per message (TRAN-12).
+  proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
+  allocates nothing after warm-up, through free lists of datagrams, bodies and payloads
+  (TRAN-12, review).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
   data (TRAN-10, done).
@@ -484,53 +485,76 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-11 | todo |
+| P3b | M | TRAN-11 | review |
 
 **Goal.** After warm-up, a server or client `Connection::send`, `Endpoint::poll` and
 `Endpoint::flush` allocate nothing (the module spec's "Allocations on send/receive hot path: 0"
-row), with no public API change. Rules and tests: reviews/tran11-expansion-review.md, R5 and R6.
+row), with no public API change. A fragmented reliable message still costs one allocation when it is reassembled, since buffers past `MAX_DATAGRAM` are freed, not pooled. Rules and tests: reviews/tran11-expansion-review.md, R5 and R6;
+reviews/tran12-expansion-review.md.
 
-**Read first.** The ruling's R5 and R6; the transport spec's "Memory"; `connection.rs` (`send`,
-`flush`, `send_probe`, `seal`), `endpoint.rs` (`poll`, `flush`, `TransportEvents`);
-`tests/net_codec_alloc.rs`, `tests/batched_io_alloc.rs`; `tests/common/mem.rs` (TRAN-11's
-non-allocating IO).
+**Read first.** Both reviews above; the transport spec's "Memory"; `connection.rs` (`send`,
+`send_with`, `flush`, `send_probe`, `seal`, `deliver`, reassembly), `endpoint.rs` (`poll`,
+`flush`, `TransportEvents`); `tests/net_codec_alloc.rs`, `tests/batched_io_alloc.rs`;
+`tests/common/mem.rs` (TRAN-11's non-allocating IO).
 
-**Change.** `connection.rs`, `endpoint.rs`, a new test binary, the spec's **Implementation
-status** and `progress.md`.
+**Change.** `connection.rs`, `endpoint.rs`, a new `pool.rs`, a new test binary, the spec's
+"Memory" and **Implementation status**, and `progress.md`.
 
 **API.** None. `Connection::send(&mut self, channel, msg: &[u8])` and `ReceivedMessage` keep their
 shape. If a public change proves unavoidable, stop and ask.
 
 **Steps.**
-1. A per-endpoint pool of `MAX_DATAGRAM` slabs for outgoing datagrams, returned after the IO takes
-   them; scratch vectors (`expired`, `closed`, the channel order) kept on the connection and the
-   endpoint; a per-channel ring arena for queued message bodies inside `Connection`.
+1. Outgoing datagrams: `MAX_PACKETS_PER_FLUSH + 1` reused `MAX_DATAGRAM` buffers on the
+   endpoint, used one connection at a time. Message bodies: a free list per connection of
+   `net.mtu_floor`-capacity buffers, at most 32 spare, used by `send`, `send_with` and
+   fragmenting. Scratch vectors (`expired`, `closed`, the disconnect copies, reassembly's
+   `ready`) kept on their owners.
 2. `Endpoint::poll` takes back the `payload` buffers of the messages already in the
    `TransportEvents` it is given, before it clears them, and reuses them for delivery. A caller
    that keeps its messages only costs allocations.
 3. Padding is written as zeros, explicitly, never left from a slab's previous contents: the PMTU
    probe padding and the 1,200-byte handshake padding. The nonce comes only from the send
-   sequence; a datagram that fails to send is dropped, never re-sealed under its sequence.
-4. Pool capacity is fixed at bind, or bounded by `MAX_PACKETS_PER_FLUSH` × `net.max_connections`;
-   the PR states it in bytes.
+   sequence; a datagram that fails to send is dropped, never re-sealed under its sequence. Every
+   free list hands out buffers through one function that clears them; no code path uses
+   `set_len`, sends a buffer's capacity, or resizes a buffer it did not clear first.
+4. Received payloads come from one endpoint free list, at most 1,024 spare `MAX_DATAGRAM`
+   buffers; larger buffers are freed, not pooled. The PR states every bound in bytes.
 
 **Tests.**
-- `steady_tick_allocates_nothing`, in its own test binary under `euc_memory::CountingAllocator`:
-  `Endpoint`s driven directly (no plugin, job system or tracing subscriber) over a preallocated
-  test IO, nothing printed in the counted region; after warm-up one `load_16x60`-shaped tick on
-  both sides counts zero allocations across `send`, `poll` and `flush`, on every thread.
-- `pooled_buffers_are_returned`: the pool's high-water mark stays within its bound, and dropping
-  the IO frees the buffers.
-- `probe_padding_is_zero_after_a_pooled_buffer_held_data`: fill the pool's slabs with `0xAA`
-  datagrams, send a probe, open it on the peer and check the padding is all zero.
-- Packet bytes, goldens and seeded traces are unchanged.
+- `tests/hot_path_alloc.rs` holds exactly one `#[test]`, under `euc_memory::CountingAllocator`:
+  16 clients over `MemNet` in the `load_16x60` shape, the server's packet log on, the clock
+  stepped by hand, unreliable, sequenced and ordered reliable messages both ways; 240 ticks of warm-up, then 600 counted ticks on both sides with zero
+  allocations; then live bytes after dropping both endpoints are back at the level before bind.
+- `send_refuses_a_connection_that_is_not_connected`: a client still connecting and a server
+  connection after `disconnect` get `NotConnected` from `send` and `send_with`.
+- `free_lists_stay_bounded`: after a flood filling 8,192 datagrams in one poll and a 256 KB
+  reliable message, each list is at or under its cap, and no pooled buffer is past its size.
+- `probe_padding_is_zero_after_a_pooled_buffer_held_data`: full-MTU `0xAA` payloads first, then
+  a probe opened with the peer's keys; every byte after the ack header is zero.
+- `send_with_on_a_recycled_body_writes_no_old_bits`: bodies of `0xFF`, `send_with` writing 3 bits
+  within `max_bits = 64`; the peer receives exactly one byte, those 3 bits then zeros.
+- The goldens, the determinism double run and the loopback demo stay unchanged.
 
 **Settings.** None.
 
 **Done when.** `cargo test -p euc_transport`, then with `--features tools`;
 `cargo test --release -p euc_transport -- --ignored bench_`; `cargo run -p xtask -- ci`.
 
-**Review.** Not a crypto or wire change. A person checks the padding and nonce rules (R6).
+**Review.** Not a crypto or wire change.
+Person check: the padding and nonce rules (R6 of reviews/tran11-expansion-review.md) against `probe_padding_is_zero_after_a_pooled_buffer_held_data` and `seal`, or a delegated review.
+
+**Built.** As the steps say, with three additions the count found: the sent ring's per-packet
+lists circulate through 64 spares per connection instead of being made on the ring's first lap;
+the message-state ring is made at its full 16,384 entries (128 KiB per connection, where it grew
+by doubling to 256 KiB before); a connected client no longer makes a handshake buffer every
+flush. One reading of R3: a new payload buffer is made at its message's size and a reused one
+grows exactly to fit, capped at `MAX_DATAGRAM`, so a flood of 1-byte messages costs bytes, not
+1.5 KB each.
+
+**Still open.**
+- Person check: rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
+- A count through `TransportPlugin` and `UdpIo` on a client.
+- Reporting pooled bytes under `MemTag::Network` ("Buffer usage reports" in Dependencies).
 
 ### TRAN-13 Used-token cache fails closed
 
