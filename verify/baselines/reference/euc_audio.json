@@ -55,7 +55,7 @@
       "updated_from": ""
     },
     {
-      "bench": "euc_audio::bench_opus",
+      "bench": "euc_audio::bench_stream_decode_opus",
       "metric": "One Opus stream, 20 ms of audio, decode on a worker",
       "unit": "s",
       "dimension": "time",

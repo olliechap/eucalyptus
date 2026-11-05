@@ -1,0 +1,71 @@
+{
+  "crate": "euc_anticheat",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_anticheat::bench_ac_16",
+      "metric": "P3: validators per 60 Hz tick, 16 players, ≤ 40 shots",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/anti-cheat.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_anticheat::bench_ac_150x60",
+      "metric": "P6: validators per 60 Hz tick, 150 players",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.0008,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/anti-cheat.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_anticheat::bench_ac_48x128",
+      "metric": "P6: validators per 128 Hz tick, ≤ 48 players",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00025,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/anti-cheat.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_anticheat::bench_ac_150x128",
+      "metric": "P7: validators per 128 Hz tick, 150 players, densest pockets",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00035,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/anti-cheat.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_anticheat::bench_ac_model",
+      "metric": "Model score, one row, off tick",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/anti-cheat.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
