@@ -489,7 +489,7 @@ Still open:
 
 **Goal.** After warm-up, a server or client `Connection::send`, `Endpoint::poll` and
 `Endpoint::flush` allocate nothing (the module spec's "Allocations on send/receive hot path: 0"
-row), with no public API change. Rules and tests: reviews/tran11-expansion-review.md, R5 and R6;
+row), with no public API change. A fragmented reliable message still costs one allocation when it is reassembled, since buffers past `MAX_DATAGRAM` are freed, not pooled. Rules and tests: reviews/tran11-expansion-review.md, R5 and R6;
 reviews/tran12-expansion-review.md.
 
 **Read first.** Both reviews above; the transport spec's "Memory"; `connection.rs` (`send`,
@@ -523,8 +523,10 @@ shape. If a public change proves unavoidable, stop and ask.
 **Tests.**
 - `tests/hot_path_alloc.rs` holds exactly one `#[test]`, under `euc_memory::CountingAllocator`:
   16 clients over `MemNet` in the `load_16x60` shape, the server's packet log on, the clock
-  stepped by hand; 240 ticks of warm-up, then 600 counted ticks on both sides with zero
+  stepped by hand, unreliable, sequenced and ordered reliable messages both ways; 240 ticks of warm-up, then 600 counted ticks on both sides with zero
   allocations; then live bytes after dropping both endpoints are back at the level before bind.
+- `send_refuses_a_connection_that_is_not_connected`: a client still connecting and a server
+  connection after `disconnect` get `NotConnected` from `send` and `send_with`.
 - `free_lists_stay_bounded`: after a flood filling 8,192 datagrams in one poll and a 256 KB
   reliable message, each list is at or under its cap, and no pooled buffer is past its size.
 - `probe_padding_is_zero_after_a_pooled_buffer_held_data`: full-MTU `0xAA` payloads first, then

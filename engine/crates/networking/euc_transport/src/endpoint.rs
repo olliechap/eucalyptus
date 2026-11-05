@@ -1270,7 +1270,7 @@ impl Endpoint {
         self.io.pump(now)?;
         self.flush_handshake(now);
         let mut datagrams = std::mem::take(&mut self.datagrams);
-        let mut spare = std::mem::replace(&mut self.spare_datagrams, FreeList::new(0, 0));
+        let mut spare = std::mem::take(&mut self.spare_datagrams);
         let mut closed = std::mem::take(&mut self.closed);
         closed.clear();
         for slot in 0..self.slots.len() {
@@ -1507,7 +1507,7 @@ mod tests {
     use crate::channel::{Channel, ChannelId};
     use crate::token::{TokenMinter, TokenParams};
     use crate::wire::ACK_HEADER_BYTES;
-    use crate::BitWriter;
+    use crate::{BitWriter, SendError};
 
     const PROTOCOL: u64 = 0x0054_5241_4e2d_3130;
 
@@ -1663,6 +1663,42 @@ mod tests {
         }
     }
 
+    /// TRAN-12 review B1: `send` and `send_with` refuse a connection that is not connected, on
+    /// a client still connecting and on a server connection after `disconnect`.
+    #[test]
+    fn send_refuses_a_connection_that_is_not_connected() {
+        let key = Key::derive("tran-12", b"server");
+        let (mut client, server) = loopback_pair(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            EndpointDesc::server(PROTOCOL, mixed_layout(), key),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let now = NetInstant::from_secs(1_000);
+        let cid = client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let conn = client.connection_mut(cid).unwrap();
+        assert!(!conn.is_connected());
+        for ch in [ChannelId(0), ChannelId(1)] {
+            assert_eq!(conn.send(ch, &[1]), Err(SendError::NotConnected));
+            assert_eq!(
+                conn.send_with(ch, 8, |w| w.write_bits(1, 1)),
+                Err(SendError::NotConnected)
+            );
+        }
+        let (_client, mut server, _cid, sid, _now) = connected_pair();
+        server.disconnect(sid, DisconnectReason::Closed);
+        let conn = server.connection_mut(sid).unwrap();
+        for ch in [ChannelId(0), ChannelId(1)] {
+            assert_eq!(conn.send(ch, &[1]), Err(SendError::NotConnected));
+            assert_eq!(
+                conn.send_with(ch, 8, |w| w.write_bits(1, 1)),
+                Err(SendError::NotConnected)
+            );
+        }
+    }
+
     /// TRAN-11 review R6: a probe's padding is zeros, even when every pooled buffer and the
     /// body scratch held other bytes.
     #[test]
@@ -1693,7 +1729,7 @@ mod tests {
         let conn = server.connection_mut(sid).unwrap();
         conn.restart_pmtu();
         let mut out = Vec::new();
-        let mut spare = std::mem::replace(&mut server.spare_datagrams, FreeList::new(0, 0));
+        let mut spare = std::mem::take(&mut server.spare_datagrams);
         server
             .connection_mut(sid)
             .unwrap()

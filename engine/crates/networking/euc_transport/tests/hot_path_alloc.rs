@@ -19,12 +19,16 @@ static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 const CLIENTS: usize = 16;
 const UNRELIABLE: ChannelId = ChannelId(0);
+const SEQUENCED: ChannelId = ChannelId(1);
+const RELIABLE: ChannelId = ChannelId(2);
 /// Longer than the packet log's 2 s window and the path MTU search.
 const WARM_UP: usize = 240;
 const COUNTED: usize = 600;
 
-/// One `load_16x60`-shaped tick: each client sends two 800-byte messages, the server two
-/// 1,000-byte messages to each client; every endpoint flushes and polls once. Returns the
+/// One `load_16x60`-shaped tick: each client sends two 800-byte unreliable messages, a
+/// 120-byte sequenced one and a 200-byte ordered reliable one, the server two 1,000-byte
+/// unreliable messages and a 400-byte reliable one to each client, so the sent ring's lists and
+/// bodies returned on ack are counted too; every endpoint flushes and polls once. Returns the
 /// messages the server and the clients received.
 fn tick(
     w: &mut MemWorld,
@@ -39,6 +43,8 @@ fn tick(
         let conn = c.connection_mut(*id).unwrap();
         conn.send(UNRELIABLE, &up).unwrap();
         conn.send(UNRELIABLE, &up).unwrap();
+        conn.send(SEQUENCED, &up[..120]).unwrap();
+        conn.send(RELIABLE, &up[..200]).unwrap();
         c.flush(now).unwrap();
     }
     w.server.poll(now, server_ev).unwrap();
@@ -46,6 +52,7 @@ fn tick(
         let conn = w.server.connection_mut(*id).unwrap();
         conn.send(UNRELIABLE, &down).unwrap();
         conn.send(UNRELIABLE, &down).unwrap();
+        conn.send(RELIABLE, &down[..400]).unwrap();
     }
     w.server.flush(now).unwrap();
     let mut got = 0;

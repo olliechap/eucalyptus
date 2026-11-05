@@ -473,6 +473,9 @@ impl Connection {
         msg: &[u8],
         owned: bool,
     ) -> Result<(MessageId, Option<usize>), SendError> {
+        if self.state != ConnectionState::Connected {
+            return Err(SendError::NotConnected);
+        }
         let desc = self
             .layout
             .get(channel)
@@ -992,7 +995,8 @@ impl Connection {
                 Some((index, count)) => {
                     let start = id.wrapping_sub(u16::from(index));
                     if start.wrapping_sub(rc.next) < RECV_WINDOW && complete(rc, start, count) {
-                        let mut msg = Vec::new();
+                        // One allocation, sized up front: past `MAX_DATAGRAM`, it is not pooled.
+                        let mut msg = Vec::with_capacity(units_len(rc, start, count));
                         for i in 0..count {
                             let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
                             if let Some(u) = rc.slots[s].as_mut() {
@@ -1490,8 +1494,17 @@ fn complete(rc: &RecvChannel, start: u16, count: u16) -> bool {
     })
 }
 
+/// The bytes held by the `count` units from `start`.
+fn units_len(rc: &RecvChannel, start: u16, count: u16) -> usize {
+    (0..count)
+        .filter_map(|i| rc.slots[usize::from(start.wrapping_add(i) % RECV_WINDOW)].as_ref())
+        .map(|u| u.data.len())
+        .sum()
+}
+
 fn take_message(rc: &mut RecvChannel, start: u16, count: u16, payloads: &mut FreeList) -> Vec<u8> {
-    let mut msg = Vec::new();
+    // One allocation, sized up front: past `MAX_DATAGRAM`, it is not pooled.
+    let mut msg = Vec::with_capacity(units_len(rc, start, count));
     for i in 0..count {
         let s = usize::from(start.wrapping_add(i) % RECV_WINDOW);
         if let Some(u) = rc.slots[s].take() {

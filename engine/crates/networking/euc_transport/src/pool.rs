@@ -10,8 +10,8 @@
 //! asked for and grows a reused one exactly to fit, so a flood of tiny received messages costs
 //! their bytes, not a full datagram each.
 
-/// Spare buffers of one fixed capacity, at most `cap` of them.
-#[derive(Debug)]
+/// Spare buffers of one fixed capacity, at most `cap` of them. The default keeps none.
+#[derive(Debug, Default)]
 pub(crate) struct FreeList {
     spare: Vec<Vec<u8>>,
     cap: usize,
