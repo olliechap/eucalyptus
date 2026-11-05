@@ -4,10 +4,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use tonic::service::interceptor::InterceptedService;
-
 use crate::auth::Platforms;
-use crate::service::{AccountsService, AuthInterceptor, Clock};
+use crate::service::{AccountsService, Authenticator, Clock, RequireAuth};
 use crate::store::AccountStore;
 use crate::wire::accounts_server::AccountsServer;
 
@@ -48,17 +46,21 @@ pub fn check_dev_binds(platforms: &Platforms, binds: &[SocketAddr]) -> Result<()
     }
 }
 
-/// The accounts service as tonic serves it: the interceptor around the generated server, with
-/// the decode limit.
+/// The gRPC paths of `Accounts` a caller reaches without an auth token: only `Login`.
+pub const ACCOUNTS_OPEN: &[&str] = &[euc_online::wire::accounts::LOGIN];
+
+/// The accounts service as tonic serves it: the generated server with the decode limit, behind
+/// the authenticator, which refuses every call but `Login` without a live token before its
+/// body is decoded.
 pub fn accounts(
     store: Arc<dyn AccountStore>,
     clock: Arc<dyn Clock>,
     platforms: Platforms,
-) -> InterceptedService<AccountsServer<AccountsService>, AuthInterceptor> {
-    let interceptor = AuthInterceptor::new(store.clone(), clock.clone());
+) -> RequireAuth<AccountsServer<AccountsService>> {
+    let auth = Authenticator::new(store.clone(), clock.clone());
     let server = AccountsServer::new(AccountsService::new(store, clock, platforms))
         .max_decoding_message_size(MAX_DECODE_BYTES);
-    InterceptedService::new(server, interceptor)
+    auth.require(server, ACCOUNTS_OPEN)
 }
 
 /// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves.

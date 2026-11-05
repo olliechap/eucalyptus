@@ -791,3 +791,97 @@ fn debug_redacts_tokens() {
     assert!(text.contains("logged_in: true"), "{text}");
     assert!(!text.contains("TelemetryId"), "{text}");
 }
+
+/// A transport whose calls wait until the test answers them.
+#[derive(Default)]
+struct Scripted {
+    next: u64,
+    replies: std::collections::BTreeMap<CallId, Result<Vec<u8>, OnlineError>>,
+}
+
+impl OnlineTransport for Scripted {
+    fn start(
+        &mut self,
+        _: Method,
+        _: Option<&[u8]>,
+        _: Vec<u8>,
+        _: Instant,
+    ) -> Result<CallId, OnlineError> {
+        self.next += 1;
+        Ok(CallId(self.next))
+    }
+    fn poll(&mut self, call: CallId) -> CallPoll {
+        match self.replies.remove(&call) {
+            Some(reply) => CallPoll::Ready(reply),
+            None => CallPoll::Pending,
+        }
+    }
+    fn cancel(&mut self, call: CallId) {
+        self.replies.remove(&call);
+    }
+}
+
+fn scripted_login(client: &mut OnlineClient<Scripted>, auth: u8) {
+    let reply = euc_online::wire::LoginResponse {
+        profile: Some((&profile()).into()),
+        auth_token: vec![auth],
+        telemetry_id: 9,
+    }
+    .encode_to_vec();
+    let call = client.login(dev("x")).unwrap();
+    client.transport_mut().replies.insert(call.id(), Ok(reply));
+    wait(client, call).unwrap();
+}
+
+fn unauthenticated() -> Result<Vec<u8>, OnlineError> {
+    Err(OnlineError::Status {
+        code: StatusCode::Unauthenticated,
+        message: "not signed in".into(),
+    })
+}
+
+/// A reply to a call started under an older session never logs out a newer one (#296 review,
+/// N7): neither an `Unauthenticated` reply nor a successful deletion. The same replies under the
+/// session they were started in do log out.
+#[test]
+fn a_stale_reply_never_clears_a_newer_session() {
+    let mut client = OnlineClient::new(Scripted::default());
+    scripted_login(&mut client, 1);
+    let stale_get = client.get_profile().unwrap();
+    let stale_delete = client.delete_account(profile().account).unwrap();
+    scripted_login(&mut client, 2);
+
+    client
+        .transport_mut()
+        .replies
+        .insert(stale_get.id(), unauthenticated());
+    assert!(wait(&mut client, stale_get).is_err());
+    assert!(client.is_logged_in(), "a stale Unauthenticated logged out");
+
+    let deleted = euc_online::wire::DeleteAccountResponse {}.encode_to_vec();
+    client
+        .transport_mut()
+        .replies
+        .insert(stale_delete.id(), Ok(deleted.clone()));
+    wait(&mut client, stale_delete).unwrap();
+    assert!(client.is_logged_in(), "a stale deletion logged out");
+    assert_eq!(client.telemetry_id(), Some(TelemetryId(9)));
+
+    let current = client.get_profile().unwrap();
+    client
+        .transport_mut()
+        .replies
+        .insert(current.id(), unauthenticated());
+    assert!(wait(&mut client, current).is_err());
+    assert!(!client.is_logged_in());
+
+    scripted_login(&mut client, 3);
+    let current = client.delete_account(profile().account).unwrap();
+    client
+        .transport_mut()
+        .replies
+        .insert(current.id(), Ok(deleted));
+    wait(&mut client, current).unwrap();
+    assert!(!client.is_logged_in());
+    assert_eq!(client.telemetry_id(), None);
+}

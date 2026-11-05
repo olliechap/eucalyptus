@@ -20,7 +20,6 @@ tools = ["euc_online/tools"]
 
 [dependencies]
 euc_online = { workspace = true }
-euc_platform = { workspace = true, default-features = false }
 axum = { workspace = true }
 blake3 = { workspace = true }
 getrandom = { workspace = true }
