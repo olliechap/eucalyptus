@@ -46,7 +46,7 @@
       "metric": "Perception raycasts",
       "unit": "s",
       "dimension": "time",
-      "target": 4.096,
+      "target": 0.00035,
       "hard_limit": 0.0005,
       "higher_is_better": false,
       "samples": [],

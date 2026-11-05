@@ -230,8 +230,8 @@ with findings ranked by severity.
 7. **Hidden cost.** No allocation added to a per-tick or per-frame hot path the module spec marks
    allocation-free; no new dependency that pulls `wgpu`, `winit`, `cpal` or `gilrs` into a sim or
    server crate (`cargo run -p xtask -- check-server` after M0).
-8. **Budgets.** A WP that adds or renames a row in a module's performance budget table commits
-   the row's baseline in the same change (`cargo run -p xtask -- budgets-sync --write`), so
+8. **Budgets.** A WP that adds, edits, renames or removes a row in a module's performance budget
+   table commits the matching baseline change in the same change (`cargo run -p xtask -- budgets-sync --write`), so
    `budgets-sync --check` passes; `verify/baselines` is a protected path a person approves.
 
 ## Index

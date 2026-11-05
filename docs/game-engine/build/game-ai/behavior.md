@@ -108,6 +108,9 @@ and memory, and an information-hiding view so bots only act on what they could p
 
 **Review.** Bots never read another entity's state except through perception.
 
+Still open:
+- `bench_perceive` measures about 0.93 ms on the 4-vCPU CI machine, over the 0.35 ms target and the 0.5 ms hard limit; batching rays across observers is the next step. Since its baseline landed (reviews/budgets-pr305-review.md), the nightly perf gate reports the miss.
+
 ### BEH-06 Cover and environment queries
 
 | Milestone | Size | Depends on | Status |
