@@ -31,7 +31,8 @@
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
   proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
   allocates nothing after warm-up, through free lists of datagrams, bodies and payloads
-  (TRAN-12, review).
+  (TRAN-12, review). The used-token cache refuses new connections with `ServerFull` when it is
+  full of unexpired ids and never evicts one (TRAN-13, review).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
   data (TRAN-10, done).
@@ -560,16 +561,74 @@ grows exactly to fit, capped at `MAX_DATAGRAM`, so a flood of 1-byte messages co
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
+| P3b | S | — | review |
+
+**Goal.** A server never readmits a token whose id it still remembers: when the used-token
+cache is full of unexpired ids, new connections are refused with `ServerFull`, counted, and
+nothing is evicted. Rules and tests: reviews/tran13-expansion-review.md.
+
+**Read first.** That review; reviews/tran11-pr304-review.md (B1); the transport spec's
+handshake section; `endpoint.rs` (`on_request`, `prune_tokens`, `on_response`,
+`publish_metrics`).
+
+**Change.** `endpoint.rs` (or a new `used_tokens.rs`), `metrics.rs`, the spec's handshake
+section, Risks, **Implementation status**, and `progress.md`.
+
+**API.** One new public field, `EndpointCounters::token_cache_full`, and the metric
+`euc.net.transport.token_cache_full`. Nothing else public changes.
+
+**Steps.**
+1. `UsedTokens`: a `BTreeMap` from token id to expiry and address, and a `BTreeSet` of
+   (expiry, id) for the prune; insert refuses when full and never evicts; the cap is
+   `USED_TOKENS` (65,536) outside tests.
+2. `on_request` and `on_response` use it. In `on_response`, after the existing-connection check:
+   prune, refuse a remembered id, then refuse with `Denied(ServerFull)` when full (counting
+   `handshakes_denied` and `token_cache_full`), then the slot check, then insert.
+3. `Denied` is sent only after a cookie has verified the address, never in answer to a request.
+4. `USED_TOKENS` carries its sizing arithmetic in its doc comment; the PR states the memory
+   bound (about 6.3 MiB).
+
+**Tests.** As R4 of reviews/tran13-expansion-review.md.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_transport`, then with `--features tools`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A handshake change (module rule 3).
+Person check: the handshake change against R1 and the R4 tests, or a delegated review.
+
+**Built.** `used_tokens.rs` holds `UsedTokens` and `USED_TOKENS` with the R3 doc comment. The
+`pop_front` eviction is gone; `on_response` checks in R1's order and refuses a full cache with
+`Denied(ServerFull)`. The five R4 tests are unit tests in `used_tokens.rs` and `endpoint.rs`,
+which lower the cap through a `#[cfg(test)]` setter. The wire, goldens and existing handshake
+tests are unchanged.
+
+**Still open.**
+- Per-connection packet keys, so a token used on two servers or across a restart never repeats a key and nonce (spec, Risks; a wire and crypto change for a person).
+- The handshake limiter keys IPv6 by the full address; keying by /64 would stop one host from spreading over every bucket (TRAN-14).
+- Online services' per-account and per-server token mint limits (ONLN-05).
+
+### TRAN-14 Handshake limiter keys IPv6 by /64
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
 | P3b | S | — | todo |
 
-**Scope.** The server's used-token cache (`USED_TOKENS`, 65,536) evicts its oldest entry when
-full, even an unexpired one, and a token whose entry was evicted can open a second connection
-with the same packet keys, so the server's sequence restarts at 0 and nonces repeat under one
-key. When the cache is full of unexpired tokens, refuse new connections (`ServerFull`) instead
-of evicting, and count the refusals; or size the cache so that it cannot fill within
-`net.token_expiry_s` at `net.max_connections`, and say which in the PR. Test: a full cache of
-unexpired tokens never lets an earlier token connect again. A handshake change (module rule 3):
-a person reviews it, or delegates the review. Found in reviews/tran11-pr304-review.md.
+**Goal.** The per-address handshake limiter and its keyed hash key an IPv6 source by its /64
+prefix, not the full 128-bit address, so one host cannot spread its handshakes over all 256
+buckets; IPv4 stays keyed by the full address. Found in reviews/tran13-expansion-review.md
+("Can an attacker fill the cache").
+
+**Read first.** That review; `endpoint.rs` (`rate_ok`, the limiter constants); ONLN-05's beacon
+cap, which keys the same way.
+
+**Tests.** Two IPv6 sources in one /64 share a bucket and are limited together; sources in two
+/64s are limited apart; IPv4 is unchanged.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** A handshake change (module rule 3): a person reviews it, or delegates the review.
 
 ## Module rules for implementers
 

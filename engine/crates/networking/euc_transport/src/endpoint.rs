@@ -34,6 +34,7 @@ use crate::token::{
     open_private, token_id, ClientId, ConnectToken, Cursor, PrivateToken, PRIVATE_TOKEN_BYTES,
     USER_DATA_BYTES,
 };
+use crate::used_tokens::UsedTokens;
 use crate::wire::{
     binding, is_mnp_first_byte, Header, PacketType, BINDING_BYTES, FLAG_PROBE, HEADER_BYTES,
     MAX_DATAGRAM, REQUEST_BYTES, WIRE_REVISION,
@@ -149,6 +150,9 @@ pub struct EndpointCounters {
     pub tokens_refused: u64,
     pub challenges_sent: u64,
     pub handshakes_denied: u64,
+    /// Handshakes denied with `ServerFull` because the used-token cache was full of unexpired
+    /// ids (TRAN-13). Also counted in `handshakes_denied`.
+    pub token_cache_full: u64,
     pub connections_opened: u64,
 }
 
@@ -156,7 +160,6 @@ const COOKIE_PLAIN: usize = 8 * 4 + 2 + 32 + 32 + USER_DATA_BYTES;
 const COOKIE_BYTES: usize = 24 + COOKIE_PLAIN + TAG_BYTES;
 const COOKIE_LIFETIME_S: u64 = 10;
 const CONNECTED_BODY: usize = 4 + 8 + 2 + 8 + 2;
-const USED_TOKENS: usize = 65_536;
 const LIMITER_BUCKETS: usize = 256;
 const LIMITER_RATE: f64 = 20.0;
 const LIMITER_BURST: f64 = 40.0;
@@ -200,7 +203,7 @@ pub struct Endpoint {
     free: Vec<usize>,
     active: usize,
     client: Option<ClientHandshake>,
-    used_tokens: VecDeque<(u64, u64, SocketAddr)>,
+    used_tokens: UsedTokens,
     limiter: Vec<(f64, NetInstant)>,
     bans: Vec<(IpAddr, NetInstant)>,
     handshake_seq: u64,
@@ -218,7 +221,7 @@ pub struct Endpoint {
     payloads: FreeList,
     /// Scratch for connections closed in `flush` and timed out in `poll`.
     closed: Vec<(ConnectionId, DisconnectReason)>,
-    published: [u64; 10],
+    published: [u64; 11],
     closed_logs: VecDeque<PacketLogDump>,
 }
 
@@ -292,7 +295,7 @@ impl Endpoint {
             free: (0..slots).rev().collect(),
             active: 0,
             client: None,
-            used_tokens: VecDeque::new(),
+            used_tokens: UsedTokens::new(),
             limiter: vec![(LIMITER_BURST, NetInstant::ZERO); LIMITER_BUCKETS],
             bans: Vec::new(),
             handshake_seq: 0,
@@ -305,7 +308,7 @@ impl Endpoint {
             spare_datagrams: FreeList::filled(SPARE_DATAGRAMS, MAX_DATAGRAM),
             payloads: FreeList::new(SPARE_PAYLOADS, MAX_DATAGRAM),
             closed: Vec::new(),
-            published: [0; 10],
+            published: [0; 11],
             closed_logs: VecDeque::new(),
         })
     }
@@ -357,6 +360,12 @@ impl Endpoint {
     #[cfg(test)]
     pub(crate) fn set_wire_revision(&mut self, wire_revision: u16) {
         self.wire_revision = wire_revision;
+    }
+
+    /// Gives this server a used-token cache with a smaller cap (TRAN-13 tests only).
+    #[cfg(test)]
+    pub(crate) fn set_used_token_cap(&mut self, cap: usize) {
+        self.used_tokens = UsedTokens::with_test_cap(cap);
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -795,20 +804,16 @@ impl Endpoint {
             return refuse(self);
         }
         let id = token_id(&nonce);
-        self.prune_tokens(now_s);
+        self.used_tokens.prune(now_s);
         if self
             .used_tokens
-            .iter()
-            .any(|(t, _, addr)| *t == id && *addr != from)
+            .used_from(id)
+            .is_some_and(|addr| addr != from)
         {
             return refuse(self);
         }
         self.send_challenge(now, from, id, &token);
         true
-    }
-
-    fn prune_tokens(&mut self, now_s: u64) {
-        self.used_tokens.retain(|(_, expires, _)| *expires > now_s);
     }
 
     fn send_challenge(&mut self, now: NetInstant, to: SocketAddr, id: u64, token: &PrivateToken) {
@@ -999,9 +1004,23 @@ impl Endpoint {
             }
             return true;
         }
-        self.prune_tokens(now_s);
-        if self.used_tokens.iter().any(|(t, _, _)| *t == id) {
+        self.used_tokens.prune(now_s);
+        if self.used_tokens.used_from(id).is_some() {
             self.counters.tokens_refused += 1;
+            return true;
+        }
+        // Full of unexpired ids: refuse rather than forget one (TRAN-13). The cookie has
+        // verified `from`, so this `Denied` cannot reflect to a spoofed address.
+        if self.used_tokens.is_full() {
+            self.counters.handshakes_denied += 1;
+            self.counters.token_cache_full += 1;
+            self.send_handshake(
+                now,
+                from,
+                PacketType::Denied,
+                &send_key,
+                &[DisconnectReason::ServerFull.code()],
+            );
             return true;
         }
         let Some((slot, conn_id)) = (if self.active < self.slots.len() {
@@ -1019,10 +1038,8 @@ impl Endpoint {
             );
             return true;
         };
-        if self.used_tokens.len() >= USED_TOKENS {
-            self.used_tokens.pop_front();
-        }
-        self.used_tokens.push_back((id, expires, from));
+        let inserted = self.used_tokens.insert(id, expires, from);
+        debug_assert!(inserted, "checked above: not remembered and not full");
         let mut conn = Connection::new(ConnectionInit {
             id: conn_id,
             wire_id: conn_id.0,
@@ -1428,6 +1445,7 @@ impl Endpoint {
             c.rate_limited_drops,
             c.handshakes_denied + c.tokens_refused,
             sockets.map_or(0, |s| s.io_dropped),
+            c.token_cache_full,
         ];
         let names = [
             metrics::PACKETS_SENT,
@@ -1440,6 +1458,7 @@ impl Endpoint {
             metrics::RATE_LIMITED,
             metrics::HANDSHAKES_REFUSED,
             metrics::IO_DROPPED,
+            metrics::TOKEN_CACHE_FULL,
         ];
         for (i, (total, name)) in totals.iter().zip(names).enumerate() {
             // Lost packets and resends are per connection and vanish with it; never go back.
@@ -1816,5 +1835,298 @@ mod tests {
         let (client, server) = handshake(w, w + 1, w);
         assert!(server.counters().tokens_refused > 0);
         assert_eq!((client.connected_count(), server.active), (0, 0));
+    }
+
+    // TRAN-13 (reviews/tran13-expansion-review.md, R4): the used-token cache fails closed.
+
+    /// A token with its own nonce, and so its own id and keys.
+    fn token_n(minter: &TokenMinter, server: SocketAddr, created: u64, n: u8) -> ConnectToken {
+        minter
+            .mint(TokenParams {
+                client_id: ClientId(u64::from(n)),
+                server_addrs: vec![server],
+                created,
+                expires: created + 30,
+                timeout_s: 0,
+                user_data: [0; USER_DATA_BYTES],
+                client_to_server_key: Key::derive("c2s", &[n]),
+                server_to_client_key: Key::derive("s2c", &[n]),
+                nonce: [n; 24],
+            })
+            .unwrap()
+    }
+
+    const SERVER_ADDR: SocketAddr =
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 40_000);
+
+    fn client_addr(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    /// A datagram socket that records what it sends.
+    struct Tap {
+        inner: crate::io::LoopbackIo,
+        sent: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl DatagramIo for Tap {
+        fn send(
+            &mut self,
+            now: NetInstant,
+            to: SocketAddr,
+            data: &[u8],
+        ) -> Result<(), TransportError> {
+            self.sent.lock().unwrap().push(data.to_vec());
+            self.inner.send(now, to, data)
+        }
+
+        fn recv(
+            &mut self,
+            now: NetInstant,
+            buf: &mut [u8],
+        ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
+            self.inner.recv(now, buf)
+        }
+
+        fn local_addr(&self) -> SocketAddr {
+            self.inner.local_addr()
+        }
+    }
+
+    type Sent = Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+    fn tapped(desc: EndpointDesc, net: &LoopbackNet, addr: SocketAddr) -> (Endpoint, Sent) {
+        let sent = Sent::default();
+        let io = Tap {
+            inner: net.socket(addr).unwrap(),
+            sent: Arc::clone(&sent),
+        };
+        (Endpoint::new(desc, Box::new(io)).unwrap(), sent)
+    }
+
+    /// A server with a used-token cache of `cap`, on `net`.
+    fn cache_server(net: &LoopbackNet, key: Key, cap: usize) -> (Endpoint, Sent) {
+        let (mut server, sent) = tapped(
+            EndpointDesc::server(PROTOCOL, layout(), key),
+            net,
+            SERVER_ADDR,
+        );
+        server.set_used_token_cap(cap);
+        (server, sent)
+    }
+
+    /// Runs `client` against `server` for half a second; returns the client's disconnect
+    /// reasons.
+    fn pump(
+        client: &mut Endpoint,
+        server: &mut Endpoint,
+        now: &mut NetInstant,
+    ) -> Vec<DisconnectReason> {
+        let mut ev = TransportEvents::default();
+        let mut reasons = Vec::new();
+        for _ in 0..50 {
+            *now = now.add_millis(10);
+            client.flush(*now).unwrap();
+            server.poll(*now, &mut ev).unwrap();
+            server.flush(*now).unwrap();
+            client.poll(*now, &mut ev).unwrap();
+            reasons.extend(ev.disconnected.iter().map(|(_, r)| *r));
+        }
+        reasons
+    }
+
+    /// Connects token `n` from `port`; returns the client and whether it connected.
+    fn try_connect(
+        net: &LoopbackNet,
+        server: &mut Endpoint,
+        minter: &TokenMinter,
+        n: u8,
+        created: u64,
+        port: u16,
+        now: &mut NetInstant,
+    ) -> (Endpoint, bool, Vec<DisconnectReason>) {
+        let (mut client, _) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            net,
+            client_addr(port),
+        );
+        client
+            .connect(*now, token_n(minter, SERVER_ADDR, created, n))
+            .unwrap();
+        let reasons = pump(&mut client, server, now);
+        let connected = client.connected_count() == 1;
+        (client, connected, reasons)
+    }
+
+    /// Closes every server connection and lets the slots free.
+    fn disconnect_all(server: &mut Endpoint, now: &mut NetInstant) {
+        let ids: Vec<ConnectionId> = server.connections().map(|c| c.id).collect();
+        for id in ids {
+            server.disconnect(id, DisconnectReason::Closed);
+        }
+        let mut ev = TransportEvents::default();
+        for _ in 0..10 {
+            *now = now.add_millis(10);
+            server.flush(*now).unwrap();
+            server.poll(*now, &mut ev).unwrap();
+        }
+        assert_eq!(server.active, 0);
+    }
+
+    #[test]
+    fn a_full_token_cache_refuses_and_never_readmits_an_earlier_token() {
+        let key = Key::derive("tran-13", b"server");
+        let net = LoopbackNet::new();
+        let (mut server, _) = cache_server(&net, key, 4);
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let created = now.as_secs();
+        for n in 1..=4 {
+            let (_c, ok, _) = try_connect(
+                &net,
+                &mut server,
+                &minter,
+                n,
+                created,
+                1_000 + u16::from(n),
+                &mut now,
+            );
+            assert!(ok, "token {n}");
+        }
+        disconnect_all(&mut server, &mut now);
+        assert!(server.used_tokens.is_full());
+        let opened = server.counters().connections_opened;
+        let free = server.free.len();
+
+        // A fifth token: Denied(ServerFull), no slot taken.
+        let (_c, ok, reasons) =
+            try_connect(&net, &mut server, &minter, 5, created, 1_005, &mut now);
+        assert!(!ok);
+        assert_eq!(reasons, vec![DisconnectReason::ServerFull]);
+        let c = server.counters();
+        assert_eq!(c.token_cache_full, 1);
+        assert_eq!(c.connections_opened, opened);
+        assert_eq!(server.free.len(), free);
+        assert_eq!(server.active, 0);
+
+        // Each earlier token, still unexpired, is refused from its own address and a new one.
+        for n in 1..=4u8 {
+            for port in [1_000 + u16::from(n), 2_000 + u16::from(n)] {
+                let refused = server.counters().tokens_refused;
+                let (_c, ok, _) =
+                    try_connect(&net, &mut server, &minter, n, created, port, &mut now);
+                assert!(!ok, "token {n} from {port}");
+                assert!(server.counters().tokens_refused > refused);
+            }
+        }
+        assert_eq!(server.counters().connections_opened, opened);
+        assert_eq!(server.counters().token_cache_full, 1);
+        // Nothing was evicted.
+        assert_eq!(server.used_tokens.len(), 4);
+        let ids: Vec<u64> = (1..=4u8).map(|n| token_id(&[n; 24])).collect();
+        for id in ids {
+            assert!(server.used_tokens.used_from(id).is_some());
+        }
+    }
+
+    #[test]
+    fn a_full_token_cache_still_answers_a_connected_clients_repeated_response() {
+        let key = Key::derive("tran-13", b"server");
+        let net = LoopbackNet::new();
+        let (mut server, server_sent) = cache_server(&net, key, 1);
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let (mut client, client_sent) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_001),
+        );
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, now.as_secs(), 1))
+            .unwrap();
+        pump(&mut client, &mut server, &mut now);
+        assert_eq!(client.connected_count(), 1);
+        assert!(server.used_tokens.is_full());
+
+        let response_len = HEADER_BYTES + COOKIE_BYTES + 8 + TAG_BYTES;
+        let mut response = client_sent
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.len() == response_len)
+            .cloned()
+            .expect("the client sent a challenge response");
+        let before = server.counters();
+        server_sent.lock().unwrap().clear();
+        let mut ev = TransportEvents::default();
+        server.handle(now, client_addr(1_001), &mut response, &mut ev);
+        server.flush(now).unwrap();
+        let after = server.counters();
+        assert_eq!(after.token_cache_full, before.token_cache_full);
+        assert_eq!(after.handshakes_denied, before.handshakes_denied);
+        assert_eq!(after.tokens_refused, before.tokens_refused);
+        let kinds: Vec<PacketType> = server_sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|d| Header::read(d).map(|h| h.kind))
+            .collect();
+        assert!(kinds.contains(&PacketType::Connected), "{kinds:?}");
+        assert!(!kinds.contains(&PacketType::Denied), "{kinds:?}");
+    }
+
+    #[test]
+    fn a_used_token_is_remembered_until_the_second_it_expires() {
+        let key = Key::derive("tran-13", b"server");
+        let net = LoopbackNet::new();
+        let (mut server, _) = cache_server(&net, key, 1);
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let created = now.as_secs();
+        let expires = created + 30;
+        let (_c, ok, _) = try_connect(&net, &mut server, &minter, 1, created, 1_001, &mut now);
+        assert!(ok);
+        drop(_c);
+        disconnect_all(&mut server, &mut now);
+
+        // One second before expiry: remembered, and refused from a new address.
+        now = NetInstant::from_secs(expires - 1);
+        let refused = server.counters().tokens_refused;
+        let (_c, ok, _) = try_connect(&net, &mut server, &minter, 1, created, 2_001, &mut now);
+        assert!(!ok);
+        assert!(server.counters().tokens_refused > refused);
+        assert!(server.used_tokens.used_from(token_id(&[1; 24])).is_some());
+        drop(_c);
+
+        // At expiry the server refuses the token itself: the client sends its request at
+        // exactly `expires`.
+        now = NetInstant::from_secs(expires - 1).add_millis(990);
+        let refused = server.counters().tokens_refused;
+        let challenges = server.counters().challenges_sent;
+        let (_c, ok, _) = try_connect(&net, &mut server, &minter, 1, created, 3_001, &mut now);
+        assert!(!ok);
+        assert!(server.counters().tokens_refused > refused);
+        assert_eq!(server.counters().challenges_sent, challenges);
+        drop(_c);
+
+        // The entry is pruned on the next handshake: a new token connects into the freed space.
+        now = NetInstant::from_secs(expires);
+        let (_c, ok, _) = try_connect(&net, &mut server, &minter, 2, expires, 4_001, &mut now);
+        assert!(ok);
+        assert_eq!(server.used_tokens.used_from(token_id(&[1; 24])), None);
+        assert!(server.used_tokens.used_from(token_id(&[2; 24])).is_some());
+        assert_eq!(server.counters().token_cache_full, 0);
+    }
+
+    #[test]
+    fn the_token_cache_cap_is_65536() {
+        assert_eq!(crate::used_tokens::USED_TOKENS, 65_536);
+        let key = Key::derive("tran-13", b"server");
+        let (_, server) = loopback_pair(
+            EndpointDesc::client(PROTOCOL, layout()),
+            EndpointDesc::server(PROTOCOL, layout(), key),
+        )
+        .unwrap();
+        assert_eq!(server.used_tokens.cap(), crate::used_tokens::USED_TOKENS);
     }
 }

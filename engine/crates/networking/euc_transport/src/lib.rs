@@ -81,6 +81,7 @@ mod sim;
 mod stats;
 mod time;
 mod token;
+mod used_tokens;
 pub mod wire;
 
 #[cfg(feature = "tools")]

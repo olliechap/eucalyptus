@@ -264,6 +264,10 @@ The services gain per-account rate limits on the `Parties` and `Social` reads be
 connection limits, and read the game's resolved `online.*` settings by key, which turns
 `online.party_cap` live (reviews/onln03-expansion-review.md, Q4).
 
+The services limit connect-token minting per account and per server, since filling one server's
+used-token cache takes at least 65,536 / `net.token_expiry_s` tokens a second for it
+(reviews/tran13-expansion-review.md).
+
 ### ONLN-06 Region ping beacons
 
 | Milestone | Size | Depends on | Status |
