@@ -568,8 +568,7 @@ cache is full of unexpired ids, new connections are refused with `ServerFull`, c
 nothing is evicted. Rules and tests: reviews/tran13-expansion-review.md.
 
 **Read first.** That review; reviews/tran11-pr304-review.md (B1); the transport spec's
-handshake section; `endpoint.rs` (`on_request`, `prune_tokens`, `on_response`,
-`publish_metrics`).
+handshake section; `endpoint.rs` (`on_request`, `on_response`, `publish_metrics`) and `used_tokens.rs`.
 
 **Change.** `endpoint.rs` (or a new `used_tokens.rs`), `metrics.rs`, the spec's handshake
 section, Risks, **Implementation status**, and `progress.md`.
@@ -607,7 +606,7 @@ tests are unchanged.
 **Still open.**
 - Per-connection packet keys, so a token used on two servers or across a restart never repeats a key and nonce (spec, Risks; a wire and crypto change for a person).
 - The handshake limiter keys IPv6 by the full address; keying by /64 would stop one host from spreading over every bucket (TRAN-14).
-- Online services' per-account and per-server token mint limits (ONLN-05).
+- Online services' per-account and per-server token mint limits (ONLN-04).
 
 ### TRAN-14 Handshake limiter keys IPv6 by /64
 

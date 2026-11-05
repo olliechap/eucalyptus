@@ -227,9 +227,12 @@ now use `blocked()`.
 | P3b | M | ONLN-03 | todo |
 
 **Goal.** Private sessions a party creates and joins; join tokens minted for the transport's
-`ConnectToken`, so a dedicated server rejects a bad token.
+`ConnectToken`, so a dedicated server rejects a bad token. The services limit connect-token
+minting per account and per server, since filling one server's used-token cache takes at least
+65,536 / `net.token_expiry_s` tokens a second for it (reviews/tran13-expansion-review.md).
 
-**Tests.** The bad-token rejection test end to end on loopback.
+**Tests.** The bad-token rejection test end to end on loopback. A token request over the
+per-account or per-server mint limit is refused.
 
 **Done when.** `cargo test -p euc_online_svc -p euc_transport`; `cargo run -p xtask -- ci`.
 
@@ -263,10 +266,6 @@ local cluster until the per-source cap is in.
 The services gain per-account rate limits on the `Parties` and `Social` reads beside N9's
 connection limits, and read the game's resolved `online.*` settings by key, which turns
 `online.party_cap` live (reviews/onln03-expansion-review.md, Q4).
-
-The services limit connect-token minting per account and per server, since filling one server's
-used-token cache takes at least 65,536 / `net.token_expiry_s` tokens a second for it
-(reviews/tran13-expansion-review.md).
 
 ### ONLN-06 Region ping beacons
 
