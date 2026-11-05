@@ -180,7 +180,7 @@ impl State {
             .ok_or(StoreError::Unauthenticated)?;
         Ok(PlayerProfile {
             account,
-            name: stored.identity.platform_account.clone(),
+            name: display_name(stored),
             platforms: vec![PlatformLink {
                 platform: stored.identity.platform.clone(),
                 platform_account: stored.identity.platform_account.clone(),
@@ -395,12 +395,18 @@ impl Directory for Accounts<'_> {
         self.0.contains_key(&account)
     }
 
+    /// The profile's name, from [`display_name`], the one source for names shown to other
+    /// players, so a platform account id never reaches a party member (#303 review, R2).
     fn name(&self, account: AccountId) -> String {
-        self.0
-            .get(&account)
-            .map(|a| a.identity.platform_account.clone())
-            .unwrap_or_default()
+        self.0.get(&account).map(display_name).unwrap_or_default()
     }
+}
+
+/// The name an account shows: its profile's `name`, and in parties and invites. For P3b's dev
+/// platform that is the dev name; a platform bridge sets the platform's display name here,
+/// never a platform account id.
+fn display_name(account: &Account) -> String {
+    account.identity.platform_account.clone()
 }
 
 #[cfg(test)]

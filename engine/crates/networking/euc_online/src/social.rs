@@ -955,8 +955,9 @@ impl Social {
         }
     }
 
-    /// Everything about a deleted account: it leaves its party (with handover), its invites
-    /// sent and received go both ways, and so do its block list, presence and rate limit.
+    /// Everything about a deleted account: it leaves its party (with handover), the invites it
+    /// sent go both ways, those sent to it leave its side (the inviter's records stay until they
+    /// expire, holding only the id), and its block list, presence and rate limit go.
     /// Entries naming it in other block lists stay: they hold only an id that is never issued
     /// again, and purging them would tell the blocker the account was deleted.
     pub fn remove_account(&mut self, account: AccountId) {
@@ -979,15 +980,10 @@ impl Social {
                 }
             }
         }
-        for r in self.received.remove(&account).unwrap_or_default() {
-            if self.sent_by.get(&(r.inviter, account)) == Some(&r.party) {
-                self.sent_by.remove(&(r.inviter, account));
-            }
-            if let Some(rec) = self.parties.get_mut(&r.party) {
-                rec.invites
-                    .retain(|i| !(i.inviter == r.inviter && i.invitee == account));
-            }
-        }
+        // Invites sent to it leave its side only. The inviter's records stay until they expire,
+        // delivered or not, so its view never shows the deletion or tells a delivered invite
+        // from one a block stopped (#303 review, B1).
+        self.received.remove(&account);
         self.blocks.remove(&account);
         self.presence.remove(&account);
         self.buckets.remove(&account);

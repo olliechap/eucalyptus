@@ -238,6 +238,46 @@ fn an_undecodable_request_is_invalid_argument() {
     }
 }
 
+/// `Parties` and `Social` decode at most `MAX_SOCIAL_DECODE_BYTES` (16 KiB): under it a request
+/// reaches the handler, over it tonic cuts it off as `OutOfRange` (#303 review, R1).
+#[test]
+fn social_requests_over_16_kib_are_cut_off() {
+    use euc_online_svc::MAX_SOCIAL_DECODE_BYTES;
+    use prost::Message;
+    let mut h = real();
+    let login = euc_online::wire::LoginRequest {
+        platform: "dev".into(),
+        token: h.token("decode-limit").token,
+    };
+    let auth = raw_login(&mut h, login);
+    let presence = |n: usize| {
+        euc_online::wire::GetPresenceRequest {
+            accounts: (0..n as u128).map(|i| i.to_le_bytes().to_vec()).collect(),
+        }
+        .encode_to_vec()
+    };
+    let (ok, many, over) = (presence(64), presence(800), presence(1000));
+    assert!(many.len() < MAX_SOCIAL_DECODE_BYTES && over.len() > MAX_SOCIAL_DECODE_BYTES);
+    assert_eq!(h.raw(Method::GetPresence, Some(&auth), ok), None);
+    assert_eq!(
+        h.raw(Method::GetPresence, Some(&auth), many),
+        Some(StatusCode::InvalidArgument)
+    );
+    assert_eq!(
+        h.raw(Method::GetPresence, Some(&auth), over),
+        Some(StatusCode::OutOfRange)
+    );
+    let invite = euc_online::wire::InviteToPartyRequest {
+        account: vec![1; 20 * 1024],
+    }
+    .encode_to_vec();
+    assert!(invite.len() > MAX_SOCIAL_DECODE_BYTES);
+    assert_eq!(
+        h.raw(Method::InviteToParty, Some(&auth), invite),
+        Some(StatusCode::OutOfRange)
+    );
+}
+
 /// Logs in on the raw path and returns the auth token.
 fn raw_login(h: &mut Real, login: euc_online::wire::LoginRequest) -> Vec<u8> {
     use prost::Message;

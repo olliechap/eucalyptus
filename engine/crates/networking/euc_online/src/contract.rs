@@ -94,6 +94,7 @@ pub fn run_all<H: Harness>(h: &mut H) {
     presence_is_only_what_the_client_set(h);
     presence_expires(h);
     deletion_cascades(h);
+    deleting_an_invitee_changes_nothing_the_inviter_sees(h);
     export_holds_the_social_record(h);
     block_entries_naming_a_deleted_account_stay_unchanged(h);
 }
@@ -1100,6 +1101,53 @@ pub fn deletion_cascades<H: Harness>(h: &mut H) {
     assert!(call!(h, c, invites()).unwrap().is_empty());
     assert_eq!(call!(h, b, presence(&[aid])).unwrap(), [Presence::OFFLINE]);
     call!(h, b, leave_party()).unwrap();
+}
+
+/// When an invitee deletes their account, nothing the inviter sees changes, whether the
+/// invite was delivered, stopped by the invitee's block or quieted by a decline: the records in
+/// the inviter's export and the party's slots stay until each invite's own expiry (#303
+/// review, B1).
+pub fn deleting_an_invitee_changes_nothing_the_inviter_sees<H: Harness>(h: &mut H) {
+    let (mut lead, lid) = signed_in(h, "gone-lead");
+    let (mut plain, plain_id) = signed_in(h, "gone-plain");
+    let (mut blocker, blocker_id) = signed_in(h, "gone-blocker");
+    let (mut decliner, decliner_id) = signed_in(h, "gone-decliner");
+    call!(h, blocker, block(lid)).unwrap();
+    let party = call!(h, lead, create_party()).unwrap();
+    for id in [plain_id, blocker_id, decliner_id] {
+        call!(h, lead, invite(id)).unwrap();
+    }
+    call!(h, decliner, decline_invite(party)).unwrap();
+    let before = sent(h, &mut lead);
+    assert_eq!(before.len(), 3);
+    assert!(before
+        .iter()
+        .all(|i| i.expires_at_s == before[0].expires_at_s));
+    for (client, id) in [
+        (&mut plain, plain_id),
+        (&mut blocker, blocker_id),
+        (&mut decliner, decliner_id),
+    ] {
+        call!(h, *client, delete_account(id)).unwrap();
+    }
+    assert_eq!(sent(h, &mut lead), before);
+    // The three still hold their slots: thirteen more fill the party's sixteen.
+    pass(h, INVITE_REFILL_S * INVITE_BURST as u64, &mut [&mut lead]);
+    for i in 0..INVITE_BURST as u128 {
+        call!(h, lead, invite(AccountId(0x60e_0000 + i))).unwrap();
+    }
+    pass(h, INVITE_REFILL_S * INVITE_BURST as u64, &mut [&mut lead]);
+    for i in 0..(MAX_PARTY_INVITES - 3) as u128 - INVITE_BURST as u128 {
+        call!(h, lead, invite(AccountId(0x60e_1000 + i))).unwrap();
+    }
+    assert_eq!(
+        code(call!(h, lead, invite(AccountId(0x60e_2000)))),
+        StatusCode::ResourceExhausted
+    );
+    // Each leaves at its own expiry.
+    pass(h, INVITE_LIFE_S, &mut [&mut lead]);
+    assert!(sent(h, &mut lead).is_empty());
+    call!(h, lead, leave_party()).unwrap();
 }
 
 /// The export holds the caller's social record: blocks with times, party membership, live
