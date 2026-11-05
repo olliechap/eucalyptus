@@ -5,12 +5,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::mem::MemNet;
+use common::mem::{MemWorld, DATAGRAM, SERVER};
 use common::{addr, layout, server_key, token_for, PROTOCOL};
 use euc_math::{Rng, StreamId};
 use euc_transport::{
-    BitReader, BitWriter, ChannelId, ConnectionId, Direction, Endpoint, EndpointDesc, IoBackend,
-    Key, NetCodec, NetInstant, PacketKey, TransportConfig, TransportEvents,
+    BitReader, BitWriter, ChannelId, Direction, Endpoint, EndpointDesc, IoBackend, Key, NetCodec,
+    NetInstant, PacketKey, TransportConfig, TransportEvents,
 };
 
 /// Eight ranged 10-bit values: 125,000 of these are 1,000,000 values.
@@ -201,8 +201,6 @@ fn bench_load_16x60() {
     assert_eq!((info.io_dropped, info.send_dropped), (0, 0));
 }
 
-/// The bytes `bench_seal_send` and `bench_recv_open` time, as the module spec's rows say.
-const DATAGRAM: usize = 1200;
 /// Datagrams sealed or opened per untimed batch: at most the replay window, so every datagram
 /// `bench_recv_open` opens is new to it (TRAN-11 review, R3).
 const BATCH: usize = 1024;
@@ -210,149 +208,11 @@ const BATCH: usize = 1024;
 const TOTAL: usize = 102_400;
 const UNRELIABLE: ChannelId = ChannelId(0);
 
-/// A connected server and `clients` clients over [`MemNet`], which allocates nothing per
-/// datagram, on a simulated clock. Congestion control is off and the send budgets are lifted,
-/// so every queued message leaves at the next flush.
-struct MemWorld {
-    net: MemNet,
-    server: Endpoint,
-    clients: Vec<Endpoint>,
-    /// Each client's connection, on the client.
-    ids: Vec<ConnectionId>,
-    /// Each client's connection, on the server, in client order.
-    peers: Vec<ConnectionId>,
-    now: NetInstant,
-    ev: TransportEvents,
-}
-
-const SERVER: u16 = 40_000;
-
 /// The median of samples in seconds, in microseconds, for people.
 fn micros(samples: &[f64]) -> f64 {
     let mut v = samples.to_vec();
     v.sort_by(f64::total_cmp);
     v[v.len() / 2] * 1e6
-}
-
-impl MemWorld {
-    fn new(clients: usize) -> Self {
-        let net = MemNet::new(4 * BATCH);
-        let config = TransportConfig {
-            max_connections: clients as u32,
-            cc_enabled: false,
-            ..TransportConfig::default()
-        };
-        let server = Endpoint::new(
-            EndpointDesc {
-                config: config.clone(),
-                ..EndpointDesc::server(PROTOCOL, layout(), server_key())
-            },
-            Box::new(net.socket(addr(SERVER))),
-        )
-        .unwrap();
-        let start = NetInstant::from_secs(1_000);
-        let mut world = Self {
-            net,
-            server,
-            clients: Vec::new(),
-            ids: Vec::new(),
-            peers: Vec::new(),
-            now: start,
-            ev: TransportEvents::default(),
-        };
-        for i in 0..clients {
-            let mut client = Endpoint::new(
-                EndpointDesc {
-                    config: config.clone(),
-                    ..EndpointDesc::client(PROTOCOL, layout())
-                },
-                Box::new(world.net.socket(addr(41_000 + i as u16))),
-            )
-            .unwrap();
-            let id = client
-                .connect(
-                    start,
-                    token_for(i as u64 + 1, addr(SERVER), start.as_secs(), 30),
-                )
-                .unwrap();
-            world.clients.push(client);
-            world.ids.push(id);
-        }
-        // Handshakes from one address are rate limited, so step until all are connected.
-        let mut steps = 0;
-        while !world
-            .clients
-            .iter()
-            .zip(&world.ids)
-            .all(|(c, id)| c.connection(*id).is_some_and(|c| c.is_connected()))
-        {
-            steps += 1;
-            assert!(steps < 100_000, "the clients did not connect");
-            world.now = world.now.add_millis(10);
-            world.exchange();
-        }
-        for client in 0..clients {
-            let id = world
-                .server
-                .connections()
-                .find(|c| c.client_id() == euc_transport::ClientId(client as u64 + 1))
-                .map(|c| c.id())
-                .unwrap();
-            world.peers.push(id);
-            world
-                .server
-                .connection_mut(id)
-                .unwrap()
-                .set_send_budget(u32::MAX);
-            let cid = world.ids[client];
-            world.clients[client]
-                .connection_mut(cid)
-                .unwrap()
-                .set_send_budget(u32::MAX);
-        }
-        world
-    }
-
-    /// One untimed round: clients flush, the server polls and flushes, clients poll.
-    fn exchange(&mut self) {
-        let now = self.now;
-        for c in &mut self.clients {
-            c.flush(now).unwrap();
-        }
-        self.server.poll(now, &mut self.ev).unwrap();
-        self.server.flush(now).unwrap();
-        for c in &mut self.clients {
-            c.poll(now, &mut self.ev).unwrap();
-        }
-    }
-
-    /// The unreliable message size two of which fill one `DATAGRAM`-byte datagram from the
-    /// server, found by sending a pair and reading the length. (One message alone cannot: an
-    /// unreliable message is sized for `net.mtu_floor` with room for the IP and UDP headers.)
-    fn message_for_datagram(&mut self) -> usize {
-        let probe = 500;
-        let at = addr(41_000);
-        self.net.discard(at);
-        self.now = self.now.add_micros(100);
-        let peer = self.peers[0];
-        self.server
-            .connection_mut(peer)
-            .unwrap()
-            .send(UNRELIABLE, &vec![1u8; probe])
-            .unwrap();
-        self.server
-            .connection_mut(peer)
-            .unwrap()
-            .send(UNRELIABLE, &vec![1u8; probe])
-            .unwrap();
-        self.server.flush(self.now).unwrap();
-        let mut lengths = Vec::new();
-        self.net.lengths(at, &mut lengths);
-        let len = *lengths.iter().max().unwrap();
-        self.net.discard(at);
-        assert_eq!((DATAGRAM - len) % 2, 0);
-        probe + (DATAGRAM - len) / 2
-    }
 }
 
 /// The module spec's "Seal + send one 1,200 B datagram" row (target 1.2 µs, hard limit
