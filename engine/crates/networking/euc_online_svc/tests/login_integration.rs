@@ -166,9 +166,9 @@ impl Real {
 }
 
 /// The service fails closed (#296 review, N5): every served method that needs a login,
-/// called with no token, an unknown token or a malformed one, and with a body that would not
-/// decode or is over the cap, is `Unauthenticated`, so nothing is decoded for an anonymous
-/// caller.
+/// called with no token, an unknown token or a malformed one, and with an empty body, one that
+/// would not decode, or one over `PROFILE_BYTES_MAX` (but under the 128 KiB decode limit), is
+/// `Unauthenticated`, so nothing is decoded for an anonymous caller.
 #[test]
 fn every_served_method_without_a_live_token_is_unauthenticated() {
     let mut h = real();

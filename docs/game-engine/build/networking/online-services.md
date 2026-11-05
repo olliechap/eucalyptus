@@ -121,7 +121,17 @@ each listed method is `Unimplemented`; N7, a stale reply never logs out a newer 
 (`euc_online/tests/contract.rs`). Left for later WPs: N8 (open the key file with `O_NOFOLLOW`,
 `fstat`, read at most 33 bytes) with the next change to `euc_online::dev`; N9 (connection limits,
 timeouts and age on the tonic server) with ONLN-05; N10's `fields.lock` for RPCs and indexing
-tokens by expiry, with persistence.
+tokens by expiry, with persistence; N10's generated `Ledger`, `Matchmaker`, `Parties` and `Voice`
+server traits, unused until their WPs (harmless; each WP either serves its trait or the generator
+stops emitting it). The N1 residual (reviews/onln02fu-pr302-review.md): framing faults that tonic
+finds before the codec (a truncated frame, a compressed flag without `grpc-encoding`, an invalid
+flag) still answer `Internal`, and the open `Login` path lets an anonymous caller send them; the
+compressed-flag case is required by the gRPC spec. Before any metric or alert counts `Internal`
+(with ONLN-05, or the first WP that counts service status codes, whichever is first), either count
+these as client faults or map them in front of the server. The PR review's R1 test,
+`only_the_exact_login_path_is_open` and `the_discriminating_bodies_do_discriminate`
+(`tests/auth_paths.rs`, raw HTTP/1.1 in the default test step), pins that every request target but
+exactly `Login` is refused or unrouted before decode; it must keep passing as services are added.
 
 ### ONLN-03 Parties and presence
 
