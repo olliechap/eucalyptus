@@ -19,11 +19,15 @@ use euc_online::{
     grpc_web, CallPoll, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, GrpcWebTransport, Method,
     OnlineClient, OnlineError, OnlineTransport, PlatformToken, StatusCode,
 };
-use euc_online_svc::{serve_grpc, DevAuth, ManualClock, MemoryStore, Platforms};
+use euc_online_svc::{
+    serve_grpc, Clock, DevAuth, ManualClock, MemoryStore, Platforms, SocialStore,
+};
 
 /// The accounts service on loopback until the value is dropped.
 struct Service {
     addr: SocketAddr,
+    clock: ManualClock,
+    store: Arc<MemoryStore>,
     stop: Option<mpsc::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -35,6 +39,10 @@ impl Service {
         let addr = listener.local_addr().unwrap();
         let platforms = Platforms::new().with(Arc::new(DevAuth::new(key.clone())));
         let (stop, stopped) = mpsc::channel::<()>();
+        let clock = ManualClock::at_ms(START_MS);
+        let server_clock = clock.clone();
+        let store = Arc::new(MemoryStore::new());
+        let served = store.clone();
         let thread = thread::spawn(move || {
             let rt = common::runtime();
             rt.block_on(async move {
@@ -44,8 +52,8 @@ impl Service {
                 };
                 serve_grpc(
                     listener,
-                    Arc::new(MemoryStore::new()),
-                    Arc::new(ManualClock::at_ms(START_MS)),
+                    served,
+                    Arc::new(server_clock),
                     platforms,
                     shutdown,
                 )
@@ -55,6 +63,8 @@ impl Service {
         });
         Self {
             addr,
+            clock,
+            store,
             stop: Some(stop),
             thread: Some(thread),
         }
@@ -92,14 +102,14 @@ impl Harness for Real {
     fn token(&mut self, name: &str) -> PlatformToken {
         PlatformToken {
             platform: "dev".into(),
-            token: sign_in_token(&self.key, name, START_MS / 1000 + 60).unwrap(),
+            token: sign_in_token(&self.key, name, self.service.clock.now_s() + 60).unwrap(),
         }
     }
 
     fn foreign_token(&mut self, name: &str) -> Option<PlatformToken> {
         Some(PlatformToken {
             platform: "dev".into(),
-            token: sign_in_token(&self.other, name, START_MS / 1000 + 60).unwrap(),
+            token: sign_in_token(&self.other, name, self.service.clock.now_s() + 60).unwrap(),
         })
     }
 
@@ -108,6 +118,14 @@ impl Harness for Real {
             connector.connect(Instant::now());
             driver.drive(Instant::now());
         }
+    }
+
+    fn advance(&mut self, secs: u64) {
+        self.service.clock.advance_s(secs);
+    }
+
+    fn set_party_cap(&mut self, cap: u32) {
+        self.service.store.set_party_cap(cap).unwrap();
     }
 }
 
@@ -206,9 +224,57 @@ fn an_undecodable_request_is_invalid_argument() {
         token: h.token("undecodable").token,
     };
     let auth = raw_login(&mut h, login);
+    // One method of each service.
+    for method in [
+        Method::PutProfileBytes,
+        Method::InviteToParty,
+        Method::SetPresence,
+    ] {
+        assert_eq!(
+            h.raw(method, Some(&auth), vec![0x08, 0xff]),
+            Some(StatusCode::InvalidArgument),
+            "{method:?}"
+        );
+    }
+}
+
+/// `Parties` and `Social` decode at most `MAX_SOCIAL_DECODE_BYTES` (16 KiB): under it a request
+/// reaches the handler, over it tonic cuts it off as `OutOfRange` (#303 review, R1).
+#[test]
+fn social_requests_over_16_kib_are_cut_off() {
+    use euc_online_svc::MAX_SOCIAL_DECODE_BYTES;
+    use prost::Message;
+    let mut h = real();
+    let login = euc_online::wire::LoginRequest {
+        platform: "dev".into(),
+        token: h.token("decode-limit").token,
+    };
+    let auth = raw_login(&mut h, login);
+    let presence = |n: usize| {
+        euc_online::wire::GetPresenceRequest {
+            accounts: (0..n as u128).map(|i| i.to_le_bytes().to_vec()).collect(),
+        }
+        .encode_to_vec()
+    };
+    let (ok, many, over) = (presence(64), presence(800), presence(1000));
+    assert!(many.len() < MAX_SOCIAL_DECODE_BYTES && over.len() > MAX_SOCIAL_DECODE_BYTES);
+    assert_eq!(h.raw(Method::GetPresence, Some(&auth), ok), None);
     assert_eq!(
-        h.raw(Method::PutProfileBytes, Some(&auth), vec![0x08, 0xff]),
+        h.raw(Method::GetPresence, Some(&auth), many),
         Some(StatusCode::InvalidArgument)
+    );
+    assert_eq!(
+        h.raw(Method::GetPresence, Some(&auth), over),
+        Some(StatusCode::OutOfRange)
+    );
+    let invite = euc_online::wire::InviteToPartyRequest {
+        account: vec![1; 20 * 1024],
+    }
+    .encode_to_vec();
+    assert!(invite.len() > MAX_SOCIAL_DECODE_BYTES);
+    assert_eq!(
+        h.raw(Method::InviteToParty, Some(&auth), invite),
+        Some(StatusCode::OutOfRange)
     );
 }
 

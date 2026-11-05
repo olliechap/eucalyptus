@@ -5,11 +5,13 @@
 //
 // Every RPC but `Login` carries the auth token from `LoginResponse` in the header
 // `authorization: Bearer <the token's bytes in lowercase hex>`, and acts only on the caller's
-// own account: no request names another account. The account service issues 32-byte tokens
-// (64 hex digits). The client treats the bytes as opaque.
+// own account: no `Accounts` request names another account. The account service issues
+// 32-byte tokens (64 hex digits). The client treats the bytes as opaque.
 syntax = "proto3";
 
 package euc.online.v1;
+
+import "online/social.proto";
 
 // Account, session, party and ticket ids are 128-bit, little-endian, in 16 bytes. An account id
 // is minted at random by the account service and means nothing: no timestamp, region or
@@ -129,6 +131,8 @@ message AccountExport {
   PlayerProfile profile = 1;
   ProfileBytes profile_bytes = 2;
   fixed64 telemetry_id = 3;
+  // The caller's block list, party membership, presence and live invites (ONLN-03).
+  SocialExport social = 4;
 }
 
 message DeleteAccountRequest {

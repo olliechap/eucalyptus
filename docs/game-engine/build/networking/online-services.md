@@ -23,7 +23,10 @@ anywhere public is an outward-facing step a person approves. Settings: 14 keys, 
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
 - The accounts service `euc_online_svc` (ONLN-02, review): tonic with gRPC-Web, an in-memory
   store, profile bytes, export and deletion, dev sign-in only in `tools` builds on loopback.
-- **Missing:** everything from ONLN-03 on.
+- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, review): one
+  rules module the fake and the service share, behind the same fail-closed authenticator, with
+  the social record in the export and the deletion cascade.
+- **Missing:** everything from ONLN-04 on, and friends (ONLN-14).
 
 ## Work packages
 
@@ -137,15 +140,85 @@ exactly `Login` is refused or unrouted before decode; it must keep passing as se
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-02 | todo |
+| P3b | L | ONLN-02 | review |
 
-**Goal.** Parties, invites, presence and block lists.
+**Goal.** Parties, invites, presence and block lists on the services and the SDK, where a block
+stops invites, joins and presence both ways and the blocked player cannot tell a block from an
+unknown account.
 
-**Tests.** Invite and block-list tests.
+**Scope.** reviews/onln03-expansion.md as amended by reviews/onln03-expansion-review.md:
+1. Protos: `party.proto` gains `GetParty`, `InviteToParty`, `ListInvites`, `AcceptInvite`,
+   `DeclineInvite`, `LeaveParty` and `KickMember`; a new `social.proto` with service `Social`
+   (`SetPresence`, `GetPresence`, `Block`, `Unblock`, `ListBlocked`); `AccountExport` gains
+   `SocialExport social`. Additive only; `fields.lock` updated. The exact messages are the
+   review's change 3.
+2. One process: `serve_grpc` adds `PartiesServer` and `SocialServer` beside `AccountsServer`, each
+   behind `Authenticator::require` with no open paths and a 16 KiB decode limit.
+3. `SocialStore`, implemented by the same `MemoryStore` under its one lock. Every method checks the
+   caller is live, and deletion cascades in the same critical section. Every block check goes
+   through one `blocked_between`. `sweep(now_s)` deletes expired invites, presence and idle
+   members, the binary calls it every 30 s, and reads treat expired records as absent.
+4. Parties: at most one per account; the cap from `PartiesConfig::from_settings` (key
+   `online.party_cap`, default 4, 1 to 16; `--party-cap` for dev runs); lowering it removes no one.
+   Only the leader invites and kicks. Handover goes to the earliest by join sequence. A member with
+   no `Parties` or `Social` call for `PARTY_IDLE_S` (120 s) is removed. `GetParty` returns only the
+   caller's own party, and `Party.revision` counts changes. Accept, leave, decline, block, unblock
+   and kick are safe to retry.
+5. Invites: live `INVITE_LIFE_S` (300 s). At most `MAX_PENDING_INVITES` (32) per invitee, oldest
+   dropped, and one per inviter and invitee pair; at most `MAX_PARTY_INVITES` (16) per party. A
+   per-account bucket (`INVITE_BURST` 10, one more every `INVITE_REFILL_S` 6 s) is charged for every
+   invite whatever its outcome, then `ResourceExhausted`. Accept re-checks every rule with one
+   message.
+6. Blocks: at most `MAX_BLOCKED` (1000). Unknown and deleted ids are accepted. An invite a block
+   stops is `OK`, is not delivered, and is recorded on the inviter's side exactly like a delivered
+   one. A decline is invisible to the inviter and quiets that inviter until the invite's expiry. A
+   later block never changes the counterpart's view. `ListBlocked` gives ids and block times only.
+   Entries naming a deleted account stay, and no reverse index exists.
+7. Presence: `{ state, joinable, mode }`, set by the client, live `PRESENCE_TTL_S` (60 s), never
+   derived from activity; "appear offline" is honoured. It is visible only to members of the
+   caller's party, whom a block does not hide while they share it. Every other case reads as the
+   one `OFFLINE` reply (`joinable` false, `mode` 0). `GetPresence` takes at most
+   `MAX_PRESENCE_QUERY` (64) ids.
+8. Export holds the social record (the review's Q5); deletion cascades as the review's Q5 says.
+9. No audit, `tracing` line or telemetry event names a counterparty or a presence. `Debug` of
+   parties and invites prints ids and counts, of blocks, presence and the export counts only.
+10. SDK: `OnlineClient` gains `party`, `invite`, `invites`, `accept_invite`, `decline_invite`,
+    `leave_party`, `kick`, `set_presence`, `presence`, `block`, `unblock` and `blocked`; the poll
+    interval constants; `FakeOnline` with the same rules on its clock; `contract::NOT_YET_SERVED`
+    becomes `Queue` and `Accept`.
 
-**Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
+What is stored, for how long, and where it goes on export and deletion: the table in the review
+("What is stored, and for how long").
 
-**Review.** Blocked players cannot invite.
+Not here: friends (ONLN-14); platform friend import and platform block lists; lobbies and the
+ready check; party voice; the shared ticket; cross-play on the party; read rate limits and
+connection limits (ONLN-05); server streaming (ONLN-08); persistence; the agent surface.
+
+**Tests.** The contract suite (`euc_online::contract`) against `FakeOnline` and the service through
+`GrpcWebTransport`: the review's list (Tests). Store unit tests for the caps, eviction, sweeps,
+concurrent accepts and writes racing a deletion; `debug_redacts_names` with canaries.
+
+**Settings.** None added. `online.party_cap` is read by key and stays without `live: true` until
+ONLN-05.
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo test -p euc_online -p euc_online_svc --features euc_online/tools,euc_online_svc/tools`; `cargo run -p xtask -- proto --check`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Blocked players cannot invite or join, in either direction. No reply, list, count,
+rate limit, export or presence lets a player tell a block from an unknown or deleted account, or
+tell a decline from silence. No request reads a party the caller is not in. No log, status message,
+`Debug` or telemetry event names a counterparty. Export and deletion changes are a person's review
+(module spec, "Human review required"). For this WP's design they were ruled in
+reviews/onln03-expansion-review.md under Ollie's delegation, open to his override.
+
+**Built.** As scoped. The rules live once, as plain data with no clock, in
+`euc_online::social`, which `FakeOnline` and the service's `MemoryStore` both run, so the fake
+and the service agree by construction and the contract suite (`euc_online::contract`, 22 new
+checks) proves the wire around them against both. The service limits are those constants,
+re-exported by `euc_online_svc::social`. `SocialStore` is a supertrait of `AccountStore` on the
+one `MemoryStore`, so deletion cascades in the same critical section. Expiry is lazy on every
+call (reads never see an expired invite, presence or idle member) and `sweep` deletes; the
+binary sweeps every `SWEEP_S`. The ONLN-02 timing tests that called `create_party` repeatedly
+now use `blocked()`.
 
 ### ONLN-04 Private sessions and join tokens
 
@@ -186,6 +259,10 @@ answering others.
 
 **Review.** Deploying outside a local cluster is a person's step. No beacon is reachable outside a
 local cluster until the per-source cap is in.
+
+The services gain per-account rate limits on the `Parties` and `Social` reads beside N9's
+connection limits, and read the game's resolved `online.*` settings by key, which turns
+`online.party_cap` live (reviews/onln03-expansion-review.md, Q4).
 
 ### ONLN-06 Region ping beacons
 
@@ -255,6 +332,8 @@ period, so the owner polls every few milliseconds while a measurement runs. No n
 | P6 | L | ONLN-05 | todo |
 
 **Scope.** Matchmaker with party atomicity, fleet autoscale, 150-participant fill, cross-play.
+Server streaming on the gRPC-Web transport for party, invite and presence changes replaces
+ONLN-03's polling before the 10k CCU test; split it into its own WP if ONLN-08 would pass L.
 
 **Spec.** Task slicing step 4; Evolution path v2.
 
@@ -266,7 +345,8 @@ period, so the owner polls every few milliseconds while a measurement runs. No n
 
 **Scope.** Voice SFU and PCM handoff, ledger and match results (idempotent), enforcement consumer,
 load tests, agent surface. On account deletion, append the ledger's `Deleted` entry; account export
-gains ledger entries, inventory snapshots and voice metadata.
+gains ledger entries, inventory snapshots and voice metadata. A block between two players
+(ONLN-03) stops voice between them in both directions, through the same check that stops invites.
 
 **Spec.** Task slicing steps 7 to 10.
 
@@ -410,6 +490,24 @@ removes it; a region that is not a telemetry region id is refused when it is sto
 **Spec.** Online services spec, accounts and `LoginResponse`; the telemetry module spec's
 Integration points and Interface requests ("online-services", the request R1 wrote); TELE-10's
 review `reviews/tele10-expansion-review.md` (R1).
+
+### ONLN-14 Friends
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ONLN-03 | todo |
+
+**Scope.** Mutual friends on the `Social` service: a request the other side accepts, declines or
+lets expire, where a decline is invisible to the sender as an invite's is; unfriend; caps on friends
+and on pending requests; a request rate limit charged the same whatever the outcome. Friends see
+each other's presence. A block ends a friendship and looks to the blocked player exactly like an
+unfriend, and stops requests silently as it stops invites. A per-account choice of who may see
+presence and send invites, with a default a person decides. Export gains the friend list and
+pending requests as ids; deletion removes the account's edges on both sides. Platform friend import
+stays behind the spec's privacy review, and platform block lists join `blocked_between` when the
+platform bridges land. Rulings: reviews/onln03-expansion-review.md.
+
+**Spec.** What to build 9 and 11; Known traps; Human review required.
 
 ## Module rules for implementers
 

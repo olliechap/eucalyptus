@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
+use euc_online::social::{Social, SocialExport};
 use euc_online::{AccountId, PlatformLink, PlayerProfile, ProfileBytes, PROFILE_BYTES_MAX};
 
 /// How long an auth token lasts.
@@ -52,10 +53,37 @@ pub struct Export {
     pub profile: PlayerProfile,
     pub profile_bytes: ProfileBytes,
     pub telemetry_id: u64,
+    /// Block list, party membership, presence and live invites (ONLN-03).
+    pub social: SocialExport,
+}
+
+/// What the social rules may ask about other accounts, inside the store's lock.
+pub trait Directory {
+    /// Whether the account is live.
+    fn exists(&self, account: AccountId) -> bool;
+    /// The account's display name; empty for one that is gone.
+    fn name(&self, account: AccountId) -> String;
+}
+
+/// Parties, invites, presence and block lists (ONLN-03), kept by the same object as the
+/// accounts under the same lock, so a deletion and a social change never interleave.
+pub trait SocialStore: Send + Sync + 'static {
+    /// Runs `op` on the social rules for `caller`. The caller must be a live account, checked
+    /// under the lock: one deleted after the authenticator admitted its call is
+    /// [`StoreError::Unauthenticated`], so nothing is written for it.
+    fn social(
+        &self,
+        caller: AccountId,
+        op: &mut dyn FnMut(&mut Social, &dyn Directory),
+    ) -> Result<(), StoreError>;
+    /// Deletes expired invites and presence and idle members as of `now_s`.
+    fn sweep(&self, now_s: u64) -> Result<(), StoreError>;
+    /// Sets the party cap, clamped to `online.party_cap`'s range; lowering it removes no one.
+    fn set_party_cap(&self, cap: u32) -> Result<(), StoreError>;
 }
 
 /// Where accounts live. Every call takes the time from the caller's clock.
-pub trait AccountStore: Send + Sync + 'static {
+pub trait AccountStore: SocialStore {
     /// Signs in `identity`: finds its account or makes one, and issues an auth token.
     fn login(&self, identity: &PlatformIdentity, now_s: u64) -> Result<Login, StoreError>;
     /// The account a live auth token is for.
@@ -71,9 +99,10 @@ pub trait AccountStore: Send + Sync + 'static {
         expected_revision: u64,
         now_ms: u64,
     ) -> Result<ProfileBytes, StoreError>;
-    fn export(&self, account: AccountId) -> Result<Export, StoreError>;
+    fn export(&self, account: AccountId, now_s: u64) -> Result<Export, StoreError>;
     /// Deletes an account: profile, profile bytes, identity links and telemetry id go, and
-    /// every auth token of it stops working. Only the id and the time of deletion stay.
+    /// every auth token of it stops working; it leaves its party, and its invites, block list
+    /// and presence go (ONLN-03). Only the id and the time of deletion stay.
     fn delete(&self, account: AccountId, now_s: u64) -> Result<(), StoreError>;
 }
 
@@ -94,6 +123,7 @@ struct TokenEntry {
 struct State {
     identities: BTreeMap<PlatformIdentity, AccountId>,
     accounts: BTreeMap<AccountId, Account>,
+    social: Social,
     /// Deleted accounts and when: the id is never issued again.
     tombstones: BTreeMap<AccountId, u64>,
     telemetry_ids: BTreeSet<u64>,
@@ -109,6 +139,17 @@ pub struct MemoryStore {
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A store whose parties hold at most `cap` members (`online.party_cap`, clamped to its
+    /// range).
+    pub fn with_party_cap(cap: u32) -> Self {
+        Self {
+            state: Mutex::new(State {
+                social: Social::new(cap),
+                ..State::default()
+            }),
+        }
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, StoreError> {
@@ -139,7 +180,7 @@ impl State {
             .ok_or(StoreError::Unauthenticated)?;
         Ok(PlayerProfile {
             account,
-            name: stored.identity.platform_account.clone(),
+            name: display_name(stored),
             platforms: vec![PlatformLink {
                 platform: stored.identity.platform.clone(),
                 platform_account: stored.identity.platform_account.clone(),
@@ -286,8 +327,9 @@ impl AccountStore for MemoryStore {
         })
     }
 
-    fn export(&self, account: AccountId) -> Result<Export, StoreError> {
-        let state = self.lock()?;
+    fn export(&self, account: AccountId, now_s: u64) -> Result<Export, StoreError> {
+        let mut state = self.lock()?;
+        let social = state.social.export(account, now_s);
         let stored = state
             .accounts
             .get(&account)
@@ -296,6 +338,7 @@ impl AccountStore for MemoryStore {
             profile: state.profile(account)?,
             profile_bytes: stored.bytes.clone(),
             telemetry_id: stored.telemetry_id,
+            social,
         })
     }
 
@@ -311,8 +354,59 @@ impl AccountStore for MemoryStore {
             state.tokens.remove(hash);
         }
         state.tombstones.insert(account, now_s);
+        state.social.remove_account(account);
         Ok(())
     }
+}
+
+impl SocialStore for MemoryStore {
+    fn social(
+        &self,
+        caller: AccountId,
+        op: &mut dyn FnMut(&mut Social, &dyn Directory),
+    ) -> Result<(), StoreError> {
+        let mut state = self.lock()?;
+        if !state.accounts.contains_key(&caller) {
+            return Err(StoreError::Unauthenticated);
+        }
+        let State {
+            accounts, social, ..
+        } = &mut *state;
+        op(social, &Accounts(accounts));
+        Ok(())
+    }
+
+    fn sweep(&self, now_s: u64) -> Result<(), StoreError> {
+        self.lock()?.social.sweep(now_s);
+        Ok(())
+    }
+
+    fn set_party_cap(&self, cap: u32) -> Result<(), StoreError> {
+        self.lock()?.social.set_cap(cap);
+        Ok(())
+    }
+}
+
+/// The live accounts, as the social rules see them.
+struct Accounts<'a>(&'a BTreeMap<AccountId, Account>);
+
+impl Directory for Accounts<'_> {
+    fn exists(&self, account: AccountId) -> bool {
+        self.0.contains_key(&account)
+    }
+
+    /// The profile's name, from [`display_name`], the one source for names shown to other
+    /// players, so a platform account id never reaches a party member (#303 review, R2).
+    fn name(&self, account: AccountId) -> String {
+        self.0.get(&account).map(display_name).unwrap_or_default()
+    }
+}
+
+/// The name an account shows: its profile's `name`, and in parties and invites. For P3b's dev
+/// platform that is the dev name; a platform bridge sets the platform's display name here,
+/// never a platform account id.
+fn display_name(account: &Account) -> String {
+    account.identity.platform_account.clone()
 }
 
 #[cfg(test)]
@@ -413,5 +507,118 @@ mod tests {
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
         assert!(accounts.iter().all(|a| *a == accounts[0]));
+    }
+
+    // ---- social (ONLN-03) ---------------------------------------------------------------
+
+    use euc_online::social::{SocialError, INVITE_LIFE_S, PARTY_IDLE_S};
+    use euc_online::PartyId;
+
+    /// Runs one social rule for `caller`.
+    fn with<R>(
+        store: &MemoryStore,
+        caller: AccountId,
+        f: impl FnOnce(&mut Social, &dyn Directory) -> R,
+    ) -> Result<R, StoreError> {
+        let mut f = Some(f);
+        let mut out = None;
+        store.social(caller, &mut |s, d| out = f.take().map(|f| f(s, d)))?;
+        Ok(out.expect("ran"))
+    }
+
+    fn account(store: &MemoryStore, name: &str) -> AccountId {
+        store.login(&dev(name), 1).unwrap().profile.account
+    }
+
+    #[test]
+    fn concurrent_accepts_respect_the_cap() {
+        let store = std::sync::Arc::new(MemoryStore::with_party_cap(3));
+        let lead = account(&store, "lead");
+        let party = PartyId(77);
+        with(&store, lead, |s, _| s.create_party(lead, party, 1))
+            .unwrap()
+            .unwrap();
+        let joiners: Vec<AccountId> = (0..8).map(|i| account(&store, &format!("j{i}"))).collect();
+        for j in &joiners {
+            with(&store, lead, |s, d| s.invite(lead, *j, d.exists(*j), 1))
+                .unwrap()
+                .unwrap();
+        }
+        // The bucket allows ten at once; eight went.
+        let joined: Vec<bool> = std::thread::scope(|scope| {
+            let handles: Vec<_> = joiners
+                .iter()
+                .map(|j| {
+                    let store = store.clone();
+                    let j = *j;
+                    scope.spawn(move || {
+                        with(&store, j, |s, _| s.accept(j, party, 2))
+                            .unwrap()
+                            .is_ok()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(joined.iter().filter(|j| **j).count(), 2);
+        let members = with(&store, lead, |s, _| s.party(lead, 2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(members.members.len(), 3);
+    }
+
+    #[test]
+    fn social_writes_after_delete_are_unauthenticated() {
+        let store = MemoryStore::new();
+        let a = account(&store, "a");
+        let b = account(&store, "b");
+        with(&store, a, |s, _| s.create_party(a, PartyId(1), 1))
+            .unwrap()
+            .unwrap();
+        with(&store, a, |s, d| s.invite(a, b, d.exists(b), 1))
+            .unwrap()
+            .unwrap();
+        with(&store, a, |s, _| s.block(a, AccountId(99), 1))
+            .unwrap()
+            .unwrap();
+        store.delete(a, 2).unwrap();
+        // Admitted before the deletion, run after it: nothing is written.
+        assert_eq!(
+            with(&store, a, |s, _| s.create_party(a, PartyId(2), 2)).unwrap_err(),
+            StoreError::Unauthenticated
+        );
+        assert_eq!(
+            with(&store, a, |s, _| s.block(a, b, 2)).unwrap_err(),
+            StoreError::Unauthenticated
+        );
+        // The deletion cascaded in the same critical section: b's invite is gone.
+        assert!(with(&store, b, |s, _| s.invites(b, 2)).unwrap().is_empty());
+        assert_eq!(
+            with(&store, b, |s, _| s.accept(b, PartyId(1), 2)).unwrap(),
+            Err(SocialError::InviteInvalid)
+        );
+        let social = with(&store, b, |s, _| s.export(a, 2)).unwrap();
+        assert!(social.blocked.is_empty() && social.party.is_none());
+    }
+
+    #[test]
+    fn the_sweep_deletes_what_reads_already_ignore() {
+        let store = MemoryStore::new();
+        let a = account(&store, "a");
+        let b = account(&store, "b");
+        with(&store, a, |s, _| s.create_party(a, PartyId(1), 1))
+            .unwrap()
+            .unwrap();
+        with(&store, a, |s, d| s.invite(a, b, d.exists(b), 1))
+            .unwrap()
+            .unwrap();
+        let held = |store: &MemoryStore| with(store, a, |s, _| s.held()).unwrap();
+        assert_eq!(held(&store), [1, 1, 1, 0, 1]);
+        let later = 1 + INVITE_LIFE_S.max(PARTY_IDLE_S);
+        assert!(with(&store, b, |s, _| s.invites(b, later))
+            .unwrap()
+            .is_empty());
+        store.sweep(later).unwrap();
+        assert_eq!(held(&store), [0, 0, 0, 0, 0]);
     }
 }

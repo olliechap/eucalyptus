@@ -8,9 +8,19 @@ use prost::Message;
 
 use crate::types::{id128_from_wire, id128_to_wire, telemetry_id_from_wire};
 use crate::{
-    wire, AccountExport, AccountId, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformToken,
-    PlayerProfile, ProfileBytes, ServerAllocation, TelemetryId, TicketId, PROFILE_BYTES_MAX,
+    wire, AccountExport, AccountId, BlockedAccount, MatchRequest, MatchTicket, OnlineError, Party,
+    PartyId, PartyInvite, PlatformToken, PlayerProfile, Presence, ProfileBytes, ServerAllocation,
+    TelemetryId, TicketId, PROFILE_BYTES_MAX,
 };
+
+/// How often an owner polls [`OnlineClient::party`] while a party screen is open.
+pub const PARTY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often a signed-in owner polls [`OnlineClient::invites`].
+pub const INVITES_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often an owner polls [`OnlineClient::presence`] for the accounts on screen.
+pub const PRESENCE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often a signed-in owner sets its presence again.
+pub const PRESENCE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A call the SDK makes, by its gRPC path from the protos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -22,6 +32,18 @@ pub enum Method {
     ExportAccount,
     DeleteAccount,
     CreateParty,
+    GetParty,
+    InviteToParty,
+    ListInvites,
+    AcceptInvite,
+    DeclineInvite,
+    LeaveParty,
+    KickMember,
+    SetPresence,
+    GetPresence,
+    Block,
+    Unblock,
+    ListBlocked,
     Queue,
     Accept,
 }
@@ -37,6 +59,18 @@ impl Method {
             Method::ExportAccount => wire::accounts::EXPORT_ACCOUNT,
             Method::DeleteAccount => wire::accounts::DELETE_ACCOUNT,
             Method::CreateParty => wire::parties::CREATE_PARTY,
+            Method::GetParty => wire::parties::GET_PARTY,
+            Method::InviteToParty => wire::parties::INVITE_TO_PARTY,
+            Method::ListInvites => wire::parties::LIST_INVITES,
+            Method::AcceptInvite => wire::parties::ACCEPT_INVITE,
+            Method::DeclineInvite => wire::parties::DECLINE_INVITE,
+            Method::LeaveParty => wire::parties::LEAVE_PARTY,
+            Method::KickMember => wire::parties::KICK_MEMBER,
+            Method::SetPresence => wire::social::SET_PRESENCE,
+            Method::GetPresence => wire::social::GET_PRESENCE,
+            Method::Block => wire::social::BLOCK,
+            Method::Unblock => wire::social::UNBLOCK,
+            Method::ListBlocked => wire::social::LIST_BLOCKED,
             Method::Queue => wire::matchmaker::QUEUE,
             Method::Accept => wire::matchmaker::ACCEPT,
         }
@@ -47,8 +81,36 @@ impl Method {
         self != Method::Login
     }
 
+    /// The method's place in [`Self::ALL`]. The `match` has no wildcard, so a new method does
+    /// not compile until it has a place, and `ALL` is checked against it (#302 review, note 3).
+    pub const fn index(self) -> usize {
+        match self {
+            Method::Login => 0,
+            Method::GetProfile => 1,
+            Method::GetProfileBytes => 2,
+            Method::PutProfileBytes => 3,
+            Method::ExportAccount => 4,
+            Method::DeleteAccount => 5,
+            Method::CreateParty => 6,
+            Method::GetParty => 7,
+            Method::InviteToParty => 8,
+            Method::ListInvites => 9,
+            Method::AcceptInvite => 10,
+            Method::DeclineInvite => 11,
+            Method::LeaveParty => 12,
+            Method::KickMember => 13,
+            Method::SetPresence => 14,
+            Method::GetPresence => 15,
+            Method::Block => 16,
+            Method::Unblock => 17,
+            Method::ListBlocked => 18,
+            Method::Queue => 19,
+            Method::Accept => 20,
+        }
+    }
+
     /// Every method, for transports and fakes that route by path.
-    pub const ALL: [Method; 9] = [
+    pub const ALL: [Method; 21] = [
         Method::Login,
         Method::GetProfile,
         Method::GetProfileBytes,
@@ -56,10 +118,31 @@ impl Method {
         Method::ExportAccount,
         Method::DeleteAccount,
         Method::CreateParty,
+        Method::GetParty,
+        Method::InviteToParty,
+        Method::ListInvites,
+        Method::AcceptInvite,
+        Method::DeclineInvite,
+        Method::LeaveParty,
+        Method::KickMember,
+        Method::SetPresence,
+        Method::GetPresence,
+        Method::Block,
+        Method::Unblock,
+        Method::ListBlocked,
         Method::Queue,
         Method::Accept,
     ];
 }
+
+// `ALL` lists each method at its own index, so none is listed twice or out of place.
+const _: () = {
+    let mut i = 0;
+    while i < Method::ALL.len() {
+        assert!(Method::ALL[i].index() == i);
+        i += 1;
+    }
+};
 
 /// gRPC status codes other than OK.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -408,6 +491,182 @@ impl<T: OnlineTransport> OnlineClient<T> {
             |bytes, _, _| {
                 let reply = wire::CreatePartyResponse::decode(bytes).map_err(decode_error)?;
                 Ok(PartyId(id128_from_wire(&reply.party, "party")?))
+            },
+        )
+    }
+
+    /// The caller's own party; `NotFound` "not in a party" when in none. Poll it every
+    /// [`PARTY_POLL_INTERVAL`] while a party screen is open, and compare
+    /// [`Party::revision`] to see a change; there is no push.
+    pub fn party(&mut self) -> Result<Call<Party>, OnlineError> {
+        self.start(
+            Method::GetParty,
+            &wire::GetPartyRequest {},
+            |bytes, _, _| {
+                wire::GetPartyResponse::decode(bytes)
+                    .map_err(decode_error)?
+                    .party
+                    .ok_or_else(|| OnlineError::BadReply("no party".into()))?
+                    .try_into()
+            },
+        )
+    }
+
+    /// The leader invites `account` to their party. `Ok` does not mean delivered: an invite a
+    /// block stops, one to an account that does not exist and one the invitee already
+    /// declined all answer the same. At most [`crate::social::INVITE_BURST`] at once, then one
+    /// every [`crate::social::INVITE_REFILL_S`]; past that, `ResourceExhausted`.
+    pub fn invite(&mut self, account: AccountId) -> Result<Call<()>, OnlineError> {
+        let request = wire::InviteToPartyRequest {
+            account: id128_to_wire(account.0),
+        };
+        self.start(Method::InviteToParty, &request, |bytes, _, _| {
+            wire::InviteToPartyResponse::decode(bytes).map_err(decode_error)?;
+            Ok(())
+        })
+    }
+
+    /// The caller's live invites, newest first. Poll it every [`INVITES_POLL_INTERVAL`] while
+    /// signed in; that poll also keeps the caller's party membership from going idle.
+    pub fn invites(&mut self) -> Result<Call<Vec<PartyInvite>>, OnlineError> {
+        self.start(
+            Method::ListInvites,
+            &wire::ListInvitesRequest {},
+            |bytes, _, _| {
+                wire::ListInvitesResponse::decode(bytes)
+                    .map_err(decode_error)?
+                    .invites
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect()
+            },
+        )
+    }
+
+    /// Joins the party an invite is for. Safe to retry: a caller already in that party gets
+    /// it again. Any reason it cannot is one `FailedPrecondition` "invite is no longer valid".
+    pub fn accept_invite(&mut self, party: PartyId) -> Result<Call<Party>, OnlineError> {
+        let request = wire::AcceptInviteRequest {
+            party: id128_to_wire(party.0),
+        };
+        self.start(Method::AcceptInvite, &request, |bytes, _, _| {
+            wire::AcceptInviteResponse::decode(bytes)
+                .map_err(decode_error)?
+                .party
+                .ok_or_else(|| OnlineError::BadReply("no party".into()))?
+                .try_into()
+        })
+    }
+
+    /// Declines the invites to `party`. The inviter is never told. `Ok` if there are none.
+    pub fn decline_invite(&mut self, party: PartyId) -> Result<Call<()>, OnlineError> {
+        let request = wire::DeclineInviteRequest {
+            party: id128_to_wire(party.0),
+        };
+        self.start(Method::DeclineInvite, &request, |bytes, _, _| {
+            wire::DeclineInviteResponse::decode(bytes).map_err(decode_error)?;
+            Ok(())
+        })
+    }
+
+    /// Leaves the caller's party; `Ok` if in none. If they led it, the earliest remaining
+    /// member leads.
+    pub fn leave_party(&mut self) -> Result<Call<()>, OnlineError> {
+        self.start(
+            Method::LeaveParty,
+            &wire::LeavePartyRequest {},
+            |bytes, _, _| {
+                wire::LeavePartyResponse::decode(bytes).map_err(decode_error)?;
+                Ok(())
+            },
+        )
+    }
+
+    /// The leader removes a member; `Ok` if the account is not one.
+    pub fn kick(&mut self, account: AccountId) -> Result<Call<()>, OnlineError> {
+        let request = wire::KickMemberRequest {
+            account: id128_to_wire(account.0),
+        };
+        self.start(Method::KickMember, &request, |bytes, _, _| {
+            wire::KickMemberResponse::decode(bytes).map_err(decode_error)?;
+            Ok(())
+        })
+    }
+
+    /// Sets the caller's presence, which the members of their party see, until the returned
+    /// Unix second ([`crate::social::PRESENCE_TTL_S`] on). Set it again every
+    /// [`PRESENCE_REFRESH_INTERVAL`] while signed in. [`crate::PresenceState::Offline`] while
+    /// signed in is "appear offline", and the service honours it. Before logging out or
+    /// shutting down, the owner sets it offline, best effort; the TTL covers a crash.
+    pub fn set_presence(&mut self, presence: Presence) -> Result<Call<u64>, OnlineError> {
+        let request = wire::SetPresenceRequest {
+            presence: Some(presence.into()),
+        };
+        self.start(Method::SetPresence, &request, |bytes, _, _| {
+            Ok(wire::SetPresenceResponse::decode(bytes)
+                .map_err(decode_error)?
+                .expires_at_s)
+        })
+    }
+
+    /// The presence of each account, in the order asked, at most
+    /// [`crate::social::MAX_PRESENCE_QUERY`]. Only the caller's party members show; every
+    /// other account reads as [`Presence::OFFLINE`], as does a state this build does not know.
+    /// Poll it every [`PRESENCE_POLL_INTERVAL`] for the accounts on screen.
+    pub fn presence(&mut self, accounts: &[AccountId]) -> Result<Call<Vec<Presence>>, OnlineError> {
+        let request = wire::GetPresenceRequest {
+            accounts: accounts.iter().map(|a| id128_to_wire(a.0)).collect(),
+        };
+        self.start(Method::GetPresence, &request, |bytes, _, _| {
+            Ok(wire::GetPresenceResponse::decode(bytes)
+                .map_err(decode_error)?
+                .presences
+                .iter()
+                .map(|p| {
+                    p.presence
+                        .as_ref()
+                        .map_or(Presence::OFFLINE, Presence::from_wire)
+                })
+                .collect())
+        })
+    }
+
+    /// Blocks an account, which need not exist: no invites or joins either way, and once the
+    /// two share no party, no presence. `Ok` if already blocked.
+    pub fn block(&mut self, account: AccountId) -> Result<Call<()>, OnlineError> {
+        let request = wire::BlockRequest {
+            account: id128_to_wire(account.0),
+        };
+        self.start(Method::Block, &request, |bytes, _, _| {
+            wire::BlockResponse::decode(bytes).map_err(decode_error)?;
+            Ok(())
+        })
+    }
+
+    /// Unblocks an account; `Ok` if it was not blocked.
+    pub fn unblock(&mut self, account: AccountId) -> Result<Call<()>, OnlineError> {
+        let request = wire::UnblockRequest {
+            account: id128_to_wire(account.0),
+        };
+        self.start(Method::Unblock, &request, |bytes, _, _| {
+            wire::UnblockResponse::decode(bytes).map_err(decode_error)?;
+            Ok(())
+        })
+    }
+
+    /// The caller's block list, oldest first: ids and block times only. The service never
+    /// serves names here, so the game keeps the name it showed when the player blocked.
+    pub fn blocked(&mut self) -> Result<Call<Vec<BlockedAccount>>, OnlineError> {
+        self.start(
+            Method::ListBlocked,
+            &wire::ListBlockedRequest {},
+            |bytes, _, _| {
+                wire::ListBlockedResponse::decode(bytes)
+                    .map_err(decode_error)?
+                    .blocked
+                    .iter()
+                    .map(TryInto::try_into)
+                    .collect()
             },
         )
     }

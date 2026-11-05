@@ -24,6 +24,8 @@
 //! - **Accounts.** Profiles, profile bytes ([`ProfileBytes`], at most [`PROFILE_BYTES_MAX`]),
 //!   account export and deletion, and telemetry's pseudonym [`TelemetryId`] (ONLN-02). With
 //!   the `tools` feature, [`dev`] mints and checks dev sign-in tokens.
+//! - **Parties and presence.** Parties, invites, presence and block lists ([`social`],
+//!   ONLN-03): the rules as plain data, which the service and the fake share.
 //! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
 //!   no threads, by decoding and encoding the same wire messages a service does.
 
@@ -37,6 +39,7 @@ mod fake;
 pub mod grpc_web;
 mod grpc_web_transport;
 mod http1;
+pub mod social;
 mod types;
 
 #[doc(hidden)]
@@ -64,6 +67,7 @@ pub use beacon::{
 };
 pub use client::{
     Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,
+    INVITES_POLL_INTERVAL, PARTY_POLL_INTERVAL, PRESENCE_POLL_INTERVAL, PRESENCE_REFRESH_INTERVAL,
     REPLY_LINGER,
 };
 pub use fake::{FakeConfig, FakeOnline};
@@ -78,14 +82,16 @@ pub use grpc_web_transport::{
     GrpcWebTransport, DNS_REFRESH, IDLE_CLOSE, LOOKUP_RETRY, MAX_ADDRESSES, MAX_CONNECTIONS,
     MAX_QUEUED_CALLS,
 };
+pub use social::{BlockedAccount, Presence, PresenceState, SocialExport};
 #[doc(hidden)]
 pub use types::{id128_from_wire, id128_to_wire};
 pub use types::{
     AccountExport, AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest,
-    MatchResult, MatchTicket, ModeId, PartyId, Placement, PlatformLink, PlatformToken,
-    PlayerProfile, ProfileBytes, RegionId, ResourceClass, Sanction, SanctionKind, ServerAllocation,
-    Session, SessionId, SkillRating, TelemetryId, TicketId, TicketState, VoiceChannel,
-    VoiceChannelId, VoiceFrame, VoiceKind, PLATFORMS, PROFILE_BYTES_MAX,
+    MatchResult, MatchTicket, ModeId, Party, PartyId, PartyInvite, PartyMember, Placement,
+    PlatformLink, PlatformToken, PlayerProfile, ProfileBytes, RegionId, ResourceClass, Sanction,
+    SanctionKind, ServerAllocation, Session, SessionId, SkillRating, TelemetryId, TicketId,
+    TicketState, UnknownPresenceState, VoiceChannel, VoiceChannelId, VoiceFrame, VoiceKind,
+    PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// Why an online call failed.

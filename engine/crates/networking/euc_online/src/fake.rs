@@ -9,11 +9,12 @@ use euc_transport::{ClientId, Key, TokenMinter, USER_DATA_BYTES};
 use prost::Message;
 
 use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode, REPLY_LINGER};
+use crate::social::{Social, SocialError, BAD_ID, BAD_PRESENCE};
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
     wire, AccountId, ImageDigest, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformLink,
-    PlayerProfile, ProfileBytes, RegionId, ResourceClass, ServerAllocation, SkillRating, TicketId,
-    TicketState, PLATFORMS, PROFILE_BYTES_MAX,
+    PlayerProfile, Presence, ProfileBytes, RegionId, ResourceClass, ServerAllocation, SkillRating,
+    TicketId, TicketState, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// What the fake's matchmaker and fleet hand out.
@@ -68,7 +69,7 @@ pub struct FakeOnline {
     accounts: BTreeMap<Vec<u8>, AccountId>,
     stored: BTreeMap<AccountId, FakeAccount>,
     auth: BTreeMap<Vec<u8>, AccountId>,
-    parties: BTreeMap<PartyId, AccountId>,
+    social: Social,
     tickets: BTreeMap<TicketId, (AccountId, MatchTicket)>,
     next_id: u64,
     next_client: u64,
@@ -120,7 +121,7 @@ impl FakeOnline {
             accounts: BTreeMap::new(),
             stored: BTreeMap::new(),
             auth: BTreeMap::new(),
-            parties: BTreeMap::new(),
+            social: Social::default(),
             tickets: BTreeMap::new(),
             next_id: 1,
             next_client: 1,
@@ -310,6 +311,7 @@ impl FakeOnline {
                     profile: Some((&self.profile(account)).into()),
                     profile_bytes: Some((&stored.bytes).into()),
                     telemetry_id: stored.telemetry_id,
+                    social: Some((&self.social.export(account, self.config.now_s)).into()),
                 }
                 .encode_to_vec()
             }
@@ -326,14 +328,153 @@ impl FakeOnline {
                     self.accounts.remove(&stored.identity);
                 }
                 self.auth.retain(|_, a| *a != account);
+                self.social.remove_account(account);
                 wire::DeleteAccountResponse {}.encode_to_vec()
             }
             Method::CreateParty => {
                 wire::CreatePartyRequest::decode(request).map_err(invalid)?;
-                let party = PartyId(self.fresh_id());
-                self.parties.insert(party, caller.expect("needs login"));
+                let id = PartyId(self.fresh_id());
+                let party = self
+                    .social
+                    .create_party(caller.expect("needs login"), id, self.config.now_s)
+                    .map_err(social)?;
                 wire::CreatePartyResponse {
-                    party: id128_to_wire(party.0),
+                    party: id128_to_wire(party.id.0),
+                }
+                .encode_to_vec()
+            }
+            Method::GetParty => {
+                wire::GetPartyRequest::decode(request).map_err(invalid)?;
+                let party = self
+                    .social
+                    .party(caller.expect("needs login"), self.config.now_s)
+                    .map_err(social)?;
+                wire::GetPartyResponse {
+                    party: Some((&party.with_names(|a| self.name(a))).into()),
+                }
+                .encode_to_vec()
+            }
+            Method::InviteToParty => {
+                let request = wire::InviteToPartyRequest::decode(request).map_err(invalid)?;
+                let invitee = AccountId(id_arg(&request.account, "account")?);
+                let exists = self.stored.contains_key(&invitee);
+                self.social
+                    .invite(
+                        caller.expect("needs login"),
+                        invitee,
+                        exists,
+                        self.config.now_s,
+                    )
+                    .map_err(social)?;
+                wire::InviteToPartyResponse {}.encode_to_vec()
+            }
+            Method::ListInvites => {
+                wire::ListInvitesRequest::decode(request).map_err(invalid)?;
+                let invites = self
+                    .social
+                    .invites(caller.expect("needs login"), self.config.now_s);
+                wire::ListInvitesResponse {
+                    invites: invites
+                        .iter()
+                        .map(|i| (&i.with_name(|a| self.name(a))).into())
+                        .collect(),
+                }
+                .encode_to_vec()
+            }
+            Method::AcceptInvite => {
+                let request = wire::AcceptInviteRequest::decode(request).map_err(invalid)?;
+                let party = PartyId(id_arg(&request.party, "party")?);
+                let view = self
+                    .social
+                    .accept(caller.expect("needs login"), party, self.config.now_s)
+                    .map_err(social)?;
+                wire::AcceptInviteResponse {
+                    party: Some((&view.with_names(|a| self.name(a))).into()),
+                }
+                .encode_to_vec()
+            }
+            Method::DeclineInvite => {
+                let request = wire::DeclineInviteRequest::decode(request).map_err(invalid)?;
+                let party = PartyId(id_arg(&request.party, "party")?);
+                self.social
+                    .decline(caller.expect("needs login"), party, self.config.now_s);
+                wire::DeclineInviteResponse {}.encode_to_vec()
+            }
+            Method::LeaveParty => {
+                wire::LeavePartyRequest::decode(request).map_err(invalid)?;
+                self.social
+                    .leave(caller.expect("needs login"), self.config.now_s);
+                wire::LeavePartyResponse {}.encode_to_vec()
+            }
+            Method::KickMember => {
+                let request = wire::KickMemberRequest::decode(request).map_err(invalid)?;
+                let member = AccountId(id_arg(&request.account, "account")?);
+                self.social
+                    .kick(caller.expect("needs login"), member, self.config.now_s)
+                    .map_err(social)?;
+                wire::KickMemberResponse {}.encode_to_vec()
+            }
+            Method::SetPresence => {
+                let request = wire::SetPresenceRequest::decode(request).map_err(invalid)?;
+                let presence = request
+                    .presence
+                    .as_ref()
+                    .and_then(|p| Presence::from_wire_strict(p).ok())
+                    .ok_or_else(|| status(StatusCode::InvalidArgument, BAD_PRESENCE))?;
+                let expires_at_s = self.social.set_presence(
+                    caller.expect("needs login"),
+                    presence,
+                    self.config.now_s,
+                );
+                wire::SetPresenceResponse { expires_at_s }.encode_to_vec()
+            }
+            Method::GetPresence => {
+                let request = wire::GetPresenceRequest::decode(request).map_err(invalid)?;
+                let accounts = request
+                    .accounts
+                    .iter()
+                    .map(|a| id_arg(a, "account").map(AccountId))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let presence = self
+                    .social
+                    .presence(caller.expect("needs login"), &accounts, self.config.now_s)
+                    .map_err(social)?;
+                wire::GetPresenceResponse {
+                    presences: accounts
+                        .iter()
+                        .zip(presence)
+                        .map(|(a, p)| wire::AccountPresence {
+                            account: id128_to_wire(a.0),
+                            presence: Some(p.into()),
+                        })
+                        .collect(),
+                }
+                .encode_to_vec()
+            }
+            Method::Block => {
+                let request = wire::BlockRequest::decode(request).map_err(invalid)?;
+                let account = AccountId(id_arg(&request.account, "account")?);
+                self.social
+                    .block(caller.expect("needs login"), account, self.config.now_s)
+                    .map_err(social)?;
+                wire::BlockResponse {}.encode_to_vec()
+            }
+            Method::Unblock => {
+                let request = wire::UnblockRequest::decode(request).map_err(invalid)?;
+                let account = AccountId(id_arg(&request.account, "account")?);
+                self.social
+                    .unblock(caller.expect("needs login"), account, self.config.now_s);
+                wire::UnblockResponse {}.encode_to_vec()
+            }
+            Method::ListBlocked => {
+                wire::ListBlockedRequest::decode(request).map_err(invalid)?;
+                wire::ListBlockedResponse {
+                    blocked: self
+                        .social
+                        .blocked(caller.expect("needs login"), self.config.now_s)
+                        .iter()
+                        .map(Into::into)
+                        .collect(),
                 }
                 .encode_to_vec()
             }
@@ -345,7 +486,7 @@ impl FakeOnline {
                         status(StatusCode::InvalidArgument, err.to_string())
                     })?;
                 let caller = caller.expect("needs login");
-                if self.parties.get(&request.party) != Some(&caller) {
+                if self.social.leader(request.party) != Some(caller) {
                     return Err(status(
                         StatusCode::PermissionDenied,
                         "only the party's leader queues it",
@@ -424,6 +565,24 @@ impl FakeOnline {
         }
     }
 
+    /// An account's display name; empty for one that is gone.
+    fn name(&self, account: AccountId) -> String {
+        self.stored
+            .get(&account)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// The fake's social rules, for tests that change the party cap.
+    pub fn social_mut(&mut self) -> &mut Social {
+        &mut self.social
+    }
+
+    /// Moves the fake's clock: invites, presence and idle members expire by it.
+    pub fn set_now_s(&mut self, now_s: u64) {
+        self.config.now_s = now_s;
+    }
+
     fn fresh_id(&mut self) -> u128 {
         let id = u128::from(self.next_id) | (0xFA4E << 64);
         self.next_id += 1;
@@ -438,6 +597,16 @@ fn dev_token_name(token: &[u8]) -> Option<&[u8]> {
     let (&len, rest) = rest.split_first()?;
     let len = usize::from(len);
     (version == 1 && rest.len() == len + 8 + 32).then(|| &rest[..len])
+}
+
+/// A 16-byte id from a request, or `InvalidArgument` [`BAD_ID`].
+fn id_arg(bytes: &[u8], what: &str) -> Result<u128, OnlineError> {
+    id128_from_wire(bytes, what).map_err(|_| status(StatusCode::InvalidArgument, BAD_ID))
+}
+
+/// The status a service answers a social rule with.
+fn social(err: SocialError) -> OnlineError {
+    status(err.code(), err.message())
 }
 
 fn status(code: StatusCode, message: impl Into<String>) -> OnlineError {

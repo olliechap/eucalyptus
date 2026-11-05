@@ -1,11 +1,26 @@
-// Parties (online services spec). Field numbers are never reused (see account.proto).
+// Parties and invites (online services spec, What to build 10; ONLN-03). Field numbers are never
+// reused (see account.proto). Every RPC carries the auth token as account.proto says. A request
+// may name another account by its id; no reply says whether an id names a live account, or
+// whether anyone but the caller has blocked anyone.
 syntax = "proto3";
 
 package euc.online.v1;
 
 service Parties {
-  // Creates a party with the caller as its only member and leader.
+  // Creates a party with the caller as its only member and leader; FAILED_PRECONDITION if the
+  // caller is in one.
   rpc CreateParty(CreatePartyRequest) returns (CreatePartyResponse);
+  // The caller's party; NOT_FOUND "not in a party" if none.
+  rpc GetParty(GetPartyRequest) returns (GetPartyResponse);
+  // The leader invites an account to the caller's party. OK whether or not it is delivered.
+  rpc InviteToParty(InviteToPartyRequest) returns (InviteToPartyResponse);
+  // Live invites to the caller, newest first.
+  rpc ListInvites(ListInvitesRequest) returns (ListInvitesResponse);
+  rpc AcceptInvite(AcceptInviteRequest) returns (AcceptInviteResponse);
+  rpc DeclineInvite(DeclineInviteRequest) returns (DeclineInviteResponse);
+  rpc LeaveParty(LeavePartyRequest) returns (LeavePartyResponse);
+  // The leader removes a member.
+  rpc KickMember(KickMemberRequest) returns (KickMemberResponse);
 }
 
 message CreatePartyRequest {}
@@ -13,3 +28,41 @@ message CreatePartyRequest {}
 message CreatePartyResponse {
   bytes party = 1;
 }
+
+message Party {
+  bytes id = 1;
+  bytes leader = 2;
+  // In join order.
+  repeated PartyMember members = 3;
+  uint32 cap = 4;
+  // Assigned by the service: 1 at creation, plus 1 at every change of members or leader.
+  uint64 revision = 5;
+}
+
+message PartyMember {
+  bytes account = 1;
+  string name = 2;
+  uint64 joined_at_s = 3;
+}
+
+message PartyInvite {
+  bytes party = 1;
+  bytes inviter = 2;
+  string inviter_name = 3;
+  uint64 expires_at_s = 4;
+}
+
+message GetPartyRequest {}
+message GetPartyResponse { Party party = 1; }
+message InviteToPartyRequest { bytes account = 1; }
+message InviteToPartyResponse {}
+message ListInvitesRequest {}
+message ListInvitesResponse { repeated PartyInvite invites = 1; }
+message AcceptInviteRequest { bytes party = 1; }
+message AcceptInviteResponse { Party party = 1; }
+message DeclineInviteRequest { bytes party = 1; }
+message DeclineInviteResponse {}
+message LeavePartyRequest {}
+message LeavePartyResponse {}
+message KickMemberRequest { bytes account = 1; }
+message KickMemberResponse {}

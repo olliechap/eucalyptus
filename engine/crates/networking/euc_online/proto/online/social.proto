@@ -1,0 +1,77 @@
+// Presence and block lists (online services spec, What to build 11; ONLN-03); friends join this
+// service with ONLN-14. The spec's `presence` process serves it. Field numbers are never reused
+// (see account.proto). Every RPC carries the auth token as account.proto says. A request may name
+// another account by its id; no reply says whether an id names a live account, or whether anyone
+// but the caller has blocked anyone.
+syntax = "proto3";
+
+package euc.online.v1;
+
+service Social {
+  // Sets the caller's presence for PRESENCE_TTL_S; OFFLINE is stored as set.
+  rpc SetPresence(SetPresenceRequest) returns (SetPresenceResponse);
+  // One entry per requested id, in order; at most 64 ids.
+  rpc GetPresence(GetPresenceRequest) returns (GetPresenceResponse);
+  rpc Block(BlockRequest) returns (BlockResponse);
+  rpc Unblock(UnblockRequest) returns (UnblockResponse);
+  // The accounts the caller has blocked, oldest first: ids and times only.
+  rpc ListBlocked(ListBlockedRequest) returns (ListBlockedResponse);
+}
+
+enum PresenceState {
+  PRESENCE_STATE_UNSPECIFIED = 0;
+  PRESENCE_STATE_OFFLINE = 1;
+  PRESENCE_STATE_ONLINE = 2;
+  PRESENCE_STATE_IN_MATCH = 3;
+}
+
+message Presence {
+  PresenceState state = 1;
+  bool joinable = 2;
+  uint32 mode = 3;
+}
+
+message AccountPresence {
+  bytes account = 1;
+  Presence presence = 2;
+}
+
+message BlockedAccount {
+  bytes account = 1;
+  uint64 since_s = 2;
+}
+
+message PartyMembership {
+  bytes party = 1;
+  uint64 joined_at_s = 2;
+  bool leader = 3;
+}
+
+message InviteRecord {
+  bytes party = 1;
+  // The other side: the invitee of a sent invite, the inviter of a received one.
+  bytes account = 2;
+  uint64 expires_at_s = 3;
+}
+
+// The caller's social data when the export is made. Other accounts appear only as ids.
+message SocialExport {
+  // Never the accounts that blocked the caller.
+  repeated BlockedAccount blocked = 1;
+  PartyMembership party = 2;
+  // The caller's own presence, while it has not expired.
+  Presence presence = 3;
+  repeated InviteRecord invites_sent = 4;
+  repeated InviteRecord invites_received = 5;
+}
+
+message SetPresenceRequest { Presence presence = 1; }
+message SetPresenceResponse { uint64 expires_at_s = 1; }
+message GetPresenceRequest { repeated bytes accounts = 1; }
+message GetPresenceResponse { repeated AccountPresence presences = 1; }
+message BlockRequest { bytes account = 1; }
+message BlockResponse {}
+message UnblockRequest { bytes account = 1; }
+message UnblockResponse {}
+message ListBlockedRequest {}
+message ListBlockedResponse { repeated BlockedAccount blocked = 1; }
