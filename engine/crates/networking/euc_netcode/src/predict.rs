@@ -24,10 +24,13 @@ pub struct BodyPose {
     pub angular: Vec3,
 }
 
-/// How far a correction moved what the player sees (NETC-04 smooths it).
+/// How far a correction moved what the player sees: the new pose minus the old
+/// ([`crate::NetVisualOffset`] eases it).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VisualError {
     pub translation: Vec3,
+    /// `new · old⁻¹`; identity when the component carries no rotation.
+    pub rotation: Quat,
 }
 
 /// A replicated component the owning client predicts. Hand-written until the `#[predicted]`
@@ -69,8 +72,9 @@ impl Component for HostOwned {}
 pub struct PredictionContext<'a> {
     /// The tick being simulated.
     pub tick: u64,
-    /// False while re-simulating: one-shot effects (sounds, particles) play only the first time.
-    pub first_time: bool,
+    /// False while re-simulating: one-shot effects (footsteps, sounds, muzzle flashes, predicted
+    /// VFX) play only when it is true.
+    pub first_time_predicted: bool,
     pub(crate) inputs: Inputs<'a>,
 }
 

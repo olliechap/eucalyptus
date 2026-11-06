@@ -26,7 +26,8 @@ use crate::predict::{
     BodyPose, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
     PredictionContext,
 };
-use crate::{InputHistory, NetcodeError, PredictedStep, ServerTimingReport};
+use crate::smooth::{smooth, SmoothingConfig};
+use crate::{InputHistory, NetcodeError, PredictedStep, ServerTimingReport, VisualError};
 
 /// The predicted components' newest server values, shared with the sink.
 type Shared = Arc<Mutex<Vec<Box<dyn Erased>>>>;
@@ -52,6 +53,8 @@ pub struct PredictionConfig {
     pub tick_hz: u32,
     /// `netcode.max_rewind_ms`: how old a server state may be and still be re-simulated from.
     pub max_rewind_ms: u32,
+    /// How corrections are drawn (NETC-04).
+    pub smoothing: SmoothingConfig,
 }
 
 impl Default for PredictionConfig {
@@ -59,6 +62,7 @@ impl Default for PredictionConfig {
         Self {
             tick_hz: 60,
             max_rewind_ms: 250,
+            smoothing: SmoothingConfig::default(),
         }
     }
 }
@@ -366,7 +370,7 @@ impl PredictionClient {
     fn run_tick(&mut self, world: &mut World, tick: u64, input: Option<&InputFrame>, first: bool) {
         let cx = PredictionContext {
             tick,
-            first_time: first,
+            first_time_predicted: first,
             inputs: Inputs::Client(input),
         };
         self.prediction.run_before(world, &cx);
@@ -528,8 +532,15 @@ impl PredictionClient {
         entities.sort_unstable_by_key(|e| e.to_bits());
         entities.dedup();
         let oldest = newest + 1 - (self.ring.len() as u64).min(newest + 1);
+        // What the world held before any correction, for the visual error.
+        if !entities.is_empty()
+            && let Some(set) = self.set.as_ref()
+        {
+            let _ = world.capture_columns_into(set, &mut self.before);
+        }
         // (entity, its state's tick) that need a correction.
         let mut wrong: Vec<(Entity, u64)> = Vec::new();
+        let mut snapped: Vec<Entity> = Vec::new();
         let mut snap = false;
         for &e in &entities {
             if world.get::<Predicted>(e).is_none() {
@@ -546,12 +557,14 @@ impl PredictionClient {
             if t > newest {
                 report.ahead += 1;
                 self.write_server(world, e);
+                snapped.push(e);
                 snap = true;
                 continue;
             }
             let Some(slot) = self.slot(t).filter(|_| t >= oldest) else {
                 report.too_old += 1;
                 self.write_server(world, e);
+                snapped.push(e);
                 snap = true;
                 continue;
             };
@@ -589,6 +602,13 @@ impl PredictionClient {
                 self.rollback(world, inputs, from, newest, &wrong, &mut report);
             }
         }
+        snapped.extend(wrong.iter().map(|(e, _)| *e));
+        for e in snapped {
+            let error = self.visual_error(world, e);
+            report.max_position_error_m =
+                report.max_position_error_m.max(error.translation.length());
+            smooth(world, e, &error, &self.config.smoothing);
+        }
         for c in lock(&self.shared).iter_mut() {
             c.clear();
         }
@@ -613,9 +633,6 @@ impl PredictionClient {
         wrong: &[(Entity, u64)],
         report: &mut ReconcileReport,
     ) {
-        if let Some(set) = self.set.as_ref() {
-            let _ = world.capture_columns_into(set, &mut self.before);
-        }
         if !self.restore(world, from) {
             return;
         }
@@ -635,15 +652,19 @@ impl PredictionClient {
         }
         report.rollbacks += 1;
         report.ticks_resimulated += (newest - from) as u32;
-        let shared = lock(&self.shared);
-        for &(e, _) in wrong {
-            for c in shared.iter() {
-                if let Some(err) = c.visual_error(world, e, &self.before) {
-                    report.max_position_error_m =
-                        report.max_position_error_m.max(err.translation.length());
-                }
+    }
+
+    /// What the corrections moved `entity`'s drawn pose: each predicted component's error since
+    /// the capture before them, summed.
+    fn visual_error(&self, world: &World, entity: Entity) -> VisualError {
+        let mut total = VisualError::default();
+        for c in lock(&self.shared).iter() {
+            if let Some(err) = c.visual_error(world, entity, &self.before) {
+                total.translation = total.translation + err.translation;
+                total.rotation = crate::smooth::compose(err.rotation, total.rotation);
             }
         }
+        total
     }
 }
 
@@ -693,7 +714,7 @@ impl PredictionServer {
         self.update_predicted(world);
         let cx = PredictionContext {
             tick,
-            first_time: true,
+            first_time_predicted: true,
             inputs: Inputs::Server {
                 by_connection,
                 host,
@@ -712,7 +733,7 @@ impl PredictionServer {
     ) {
         let cx = PredictionContext {
             tick,
-            first_time: true,
+            first_time_predicted: true,
             inputs: Inputs::Server {
                 by_connection,
                 host,
