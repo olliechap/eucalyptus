@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use euc_diagnostics::CrashReport;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{BuildId, SessionId};
+use crate::event::{looks_personal_value, BuildId, SessionId};
 use crate::TelemetryError;
 
 /// The longest message an upload carries, in bytes.
@@ -60,6 +60,33 @@ impl CrashUpload {
             frames: report.frames.clone(),
             recent_spans: recent_spans[skip..].iter().map(|s| s.to_string()).collect(),
         }
+    }
+}
+
+impl CrashUpload {
+    /// The minimal upload sent before the player chooses (TELE-14): the build id, the GPU name,
+    /// the frames and the recent span names, with no message (the panic note is free text) and
+    /// no session (it joins to the session's events). A frame or span name that looks personal
+    /// ([`looks_personal_value`]) is dropped. There is never an account id.
+    pub fn minimal(report: &CrashReport, gpu: &str, recent_spans: &[&str]) -> CrashUpload {
+        let mut upload = CrashUpload::from_report(report, gpu, recent_spans);
+        upload.message.clear();
+        upload.session = None;
+        upload.frames.retain(|f| !looks_personal_value(f));
+        upload.recent_spans.retain(|s| !looks_personal_value(s));
+        upload
+    }
+
+    /// Whether this is a minimal upload: no message, no session, and no frame or span name that
+    /// looks personal. Ingest refuses an `unasked` crash that is not one (400).
+    pub fn is_minimal(&self) -> bool {
+        self.message.is_empty()
+            && self.session.is_none()
+            && !self
+                .frames
+                .iter()
+                .chain(&self.recent_spans)
+                .any(|s| looks_personal_value(s))
     }
 }
 

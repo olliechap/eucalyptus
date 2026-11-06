@@ -8,7 +8,11 @@
 //! ([`CONSENT_HEADER`]) and the account's residency region ([`REGION_HEADER`]). The declared
 //! consent is a ceiling: events whose class (from this registry, not the client) it does not cover
 //! are dropped and counted, never stored, and a missing or unknown value is `none`. A crash upload
-//! needs crash consent (403). A region this ingest does not serve is refused with 421; nothing is
+//! needs crash consent (403), with one exception (TELE-14): a crash declared `unasked` (the player
+//! has not chosen yet) is stored only when the request names a served region, not a defaulted
+//! one, whose signed policy entry turns `crashes_without_consent` on, and only in the minimal form
+//! ([`CrashUpload::is_minimal`], otherwise 400). It is stored marked `unasked`. A crash declared
+//! `none` is always 403, and a batch declared `unasked` keeps nothing. A region this ingest does not serve is refused with 421; nothing is
 //! decoded, parsed or stored. An invalid region, or either header given twice, is 400. A request
 //! with no region is stored in the home region and counted as defaulted. Each region's data is kept
 //! apart and [`IngestServer::expire`] removes what is past that region's retention.
@@ -109,6 +113,8 @@ pub struct StoredCrash {
     pub received_unix_s: u64,
     /// The request named no region, so this is the home region by default.
     pub defaulted: bool,
+    /// Sent before the player chose (declared `unasked`, TELE-14), so erasure can find it.
+    pub unasked: bool,
 }
 
 /// One region's data. Nothing moves between regions.
@@ -118,6 +124,9 @@ pub struct RegionStore {
     pub crashes: Vec<StoredCrash>,
     /// Requests stored here because they named no region (the home region only).
     pub defaulted: u64,
+    /// Crash reports stored under the region's `crashes_without_consent` switch (TELE-14), so
+    /// its use can be audited.
+    pub unasked_crashes: u64,
 }
 
 /// What the server has stored.
@@ -556,7 +565,15 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             );
         }
         ("POST", CRASH_PATH) => {
-            if !consent.allows_crashes() {
+            // Before the player chooses, only a named region whose signed entry has the switch
+            // on (TELE-14); `none` and a defaulted region never qualify.
+            let unasked = consent.allows_unasked_crash();
+            let switch_on = !defaulted
+                && shared
+                    .policies
+                    .get(&region)
+                    .is_some_and(|p| p.crashes_without_consent);
+            if !(consent.allows_crashes() || unasked && switch_on) {
                 if let Ok(mut s) = shared.store.lock() {
                     s.refused_crashes += 1;
                 }
@@ -564,6 +581,9 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                 return;
             }
             match serde_json::from_slice::<CrashUpload>(&body) {
+                Ok(upload) if unasked && !upload.is_minimal() => {
+                    respond(&mut stream, 400, b"not a minimal crash upload");
+                }
                 Ok(upload) => {
                     let crash = shared.symbols.symbolicate(&upload);
                     let reply = serde_json::to_vec(&crash).unwrap_or_default();
@@ -573,8 +593,10 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                             crash,
                             received_unix_s: now,
                             defaulted,
+                            unasked,
                         });
                         r.defaulted += u64::from(defaulted);
+                        r.unasked_crashes += u64::from(unasked);
                     }
                     respond(&mut stream, 200, &reply);
                 }

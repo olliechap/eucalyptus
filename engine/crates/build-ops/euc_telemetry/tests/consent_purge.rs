@@ -152,6 +152,7 @@ fn the_kill_switch_purges_the_spool() {
     let upload = |on: bool, generation: u64| {
         let doc = RemoteConfig {
             generation,
+            crashes_without_consent: Vec::new(),
             entries: vec![ConfigEntry {
                 cvar: UPLOAD_KEY.into(),
                 value: SettingValue::Bool(on),

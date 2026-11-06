@@ -32,6 +32,7 @@ fn entry(region: &str) -> RegionPolicy {
         approved_by: "test fixture".into(),
         approved_on: "2026-11-02".into(),
         document: "test fixture".into(),
+        crashes_without_consent: false,
     }
 }
 
@@ -853,12 +854,9 @@ fn policy_document_refusals() {
     refused(
         &doc(
             GAME,
-            &[entry(
-                "eu",
-                &format!("{signed}, crashes_without_consent: true"),
-            )],
+            &[entry("eu", &format!("{signed}, legal_basis: \"consent\""))],
         ),
-        "crashes without consent is TELE-14, not a field here",
+        "an unknown field: the engine names no legal basis",
     );
     refused("(regions: [])", "no game field");
 

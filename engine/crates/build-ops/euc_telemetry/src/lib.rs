@@ -192,6 +192,9 @@ pub struct TelemetryClient {
     killed: bool,
     /// The consent last applied to the ring, held events and spool (TELE-15).
     applied: Consent,
+    /// Before the player chose, a crash report was found that may not go yet: the next tick may
+    /// fetch the signed config to learn whether it can (TELE-14).
+    crash_waiting: bool,
 }
 
 impl TelemetryClient {
@@ -223,7 +226,29 @@ impl TelemetryClient {
             perf: PerfSampler::default(),
             killed: false,
             applied: settings.effective_consent(),
+            crash_waiting: false,
         }
+    }
+
+    /// Whether the player has not chosen a consent level yet (`telemetry.consent` is `unasked`,
+    /// which only a true first launch writes), so the game should show its consent screen, with
+    /// its own copy. Choosing any option, Nothing included, ends it for good.
+    pub fn consent_prompt_needed(&self) -> bool {
+        self.settings.consent.allows_unasked_crash()
+    }
+
+    /// Whether a minimal crash report may be sent before the player chooses (TELE-14): consent
+    /// in force is `Unasked` (so `telemetry.upload` is on and the kill switch is off), uploads
+    /// are not paused, and the account's residency region is in `crashes_without_consent` of the
+    /// signed config document held now. No document, no region or an empty list is false.
+    /// Ingest checks its own signed region policy as well.
+    pub fn unasked_crash_allowed(&self) -> bool {
+        self.consent().allows_unasked_crash()
+            && self.region_paused.is_none()
+            && self
+                .config
+                .as_ref()
+                .is_some_and(|c| c.crashes_without_consent(&self.region))
     }
 
     /// The telemetry account and its residency region (online services' account record, never a
@@ -329,6 +354,9 @@ impl TelemetryClient {
     /// come here.
     fn set_consent(&mut self, consent: Consent) {
         self.sink.set_consent(consent);
+        if !consent.allows_unasked_crash() {
+            self.crash_waiting = false;
+        }
         if consent != self.applied {
             if let Some(u) = self.uploader.as_mut() {
                 u.set_consent(consent, &self.registry);
@@ -425,11 +453,26 @@ impl TelemetryClient {
         validate: impl Fn(&str, &SettingValue) -> Result<(), String>,
     ) -> TickReport {
         let mut report = TickReport::default();
-        if self.settings.effective_consent().allows_nothing() || self.region_paused.is_some() {
+        let consent = self.settings.effective_consent();
+        let unasked = consent.allows_unasked_crash();
+        if consent.allows_nothing() && !unasked || self.region_paused.is_some() {
             return report;
         }
-        if self.uploader.is_none() {
+        let Some(uploader) = self.uploader.as_ref() else {
             return report;
+        };
+        // Before the player chooses, the wire carries only a config fetch while a crash report
+        // waits and the account has a residency region, and the minimal crash uploads the
+        // signed config allows (TELE-14).
+        if unasked {
+            let spooled = uploader.spool().is_some_and(|s| {
+                s.pending()
+                    .iter()
+                    .any(|(_, k)| *k == SpoolKind::UnaskedCrash)
+            });
+            if self.region.is_empty() || !(self.crash_waiting || spooled) {
+                return report;
+            }
         }
         let poll_due = self
             .last_poll_s
@@ -452,9 +495,11 @@ impl TelemetryClient {
             }
             report.config = Some(result);
         }
+        let unasked_ok = self.unasked_crash_allowed();
         if let Some(uploader) = self.uploader.as_mut()
             && uploader.due(&self.sink, now_s, f64::from(self.settings.batch_s))
         {
+            uploader.allow_unasked(unasked_ok);
             report.upload = Some(uploader.flush(&self.sink, now_s));
         }
         report
@@ -470,6 +515,13 @@ impl TelemetryClient {
 
     /// Uploads the local crash reports in `dir` (this build's crash folder) and removes each one
     /// that was sent. Returns the symbolicated crashes.
+    ///
+    /// Before the player chooses (consent `Unasked`), each report goes as a minimal upload
+    /// ([`CrashUpload::minimal`]) only while [`TelemetryClient::unasked_crash_allowed`] holds.
+    /// While it does not, the reports stay where they are and the call is
+    /// [`TelemetryError::NoConsent`]; if any was found and the account has a residency region,
+    /// the next [`TelemetryClient::tick`] fetches the signed config, and the game calls this again
+    /// after it. At `None` nothing is ever sent.
     pub fn upload_crash_reports(
         &mut self,
         dir: &Path,
@@ -477,6 +529,9 @@ impl TelemetryClient {
         recent_spans: &[&str],
     ) -> Result<Vec<SymbolicatedCrash>, TelemetryError> {
         let consent = self.consent();
+        if consent.allows_unasked_crash() {
+            return self.upload_unasked_crash_reports(dir, gpu, recent_spans);
+        }
         if !consent.allows_crashes() {
             return Err(TelemetryError::NoConsent);
         }
@@ -494,6 +549,48 @@ impl TelemetryClient {
                 }
                 // The upload is in the spool and retries from there: with a spool, `Transport`
                 // means the spool write succeeded (TELE-15). Anything else keeps the report.
+                Err(TelemetryError::Transport(_)) if uploader.spool().is_some() => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
+
+    /// [`TelemetryClient::upload_crash_reports`] before the player chooses (TELE-14).
+    fn upload_unasked_crash_reports(
+        &mut self,
+        dir: &Path,
+        gpu: &str,
+        recent_spans: &[&str],
+    ) -> Result<Vec<SymbolicatedCrash>, TelemetryError> {
+        if let Some(bad) = &self.region_paused {
+            return Err(TelemetryError::BadRegion(bad.clone()));
+        }
+        if self.uploader.is_none() {
+            return Err(TelemetryError::NoTransport);
+        }
+        let reports = find_reports(dir)?;
+        if reports.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.unasked_crash_allowed() {
+            self.crash_waiting = !self.region.is_empty();
+            return Err(TelemetryError::NoConsent);
+        }
+        self.crash_waiting = false;
+        let uploader = self.uploader.as_mut().ok_or(TelemetryError::NoTransport)?;
+        uploader.allow_unasked(true);
+        let mut out = Vec::new();
+        for (path, report) in reports {
+            let upload = CrashUpload::minimal(&report, gpu, recent_spans);
+            match uploader.upload_unasked_crash(&upload) {
+                Ok(crash) => {
+                    let _ = std::fs::remove_file(&path);
+                    out.push(crash);
+                }
+                // Spooled: it retries from there, and goes only while allowed (TELE-14).
                 Err(TelemetryError::Transport(_)) if uploader.spool().is_some() => {
                     let _ = std::fs::remove_file(&path);
                 }

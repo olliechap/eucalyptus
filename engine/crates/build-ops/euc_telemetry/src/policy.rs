@@ -50,7 +50,8 @@ fn valid_date(date: &str) -> bool {
     y >= 1 && (1..=days).contains(&d)
 }
 
-/// One region's entry in the policy document. Every field is required.
+/// One region's entry in the policy document. Every field is required except
+/// `crashes_without_consent`, which is off when missing.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegionPolicy {
@@ -66,6 +67,11 @@ pub struct RegionPolicy {
     pub approved_on: String,
     /// Where the signed policy this entry implements is kept.
     pub document: String,
+    /// Whether ingest stores a minimal crash report from a player who has not chosen yet
+    /// (declared `unasked`) in this region (TELE-14). The switch is off unless the entry, signed
+    /// like every entry, turns it on; the engine never turns it on.
+    #[serde(default)]
+    pub crashes_without_consent: bool,
 }
 
 impl RegionPolicy {
@@ -152,6 +158,7 @@ impl RegionPolicies {
             approved_by: "engine loopback test policy".into(),
             approved_on: "2026-11-02".into(),
             document: "engine loopback test policy".into(),
+            crashes_without_consent: false,
         };
         Self {
             game: "local".into(),

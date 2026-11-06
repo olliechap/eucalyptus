@@ -97,6 +97,11 @@ Per-platform overrides will sit in `config/<platform>/<module>.ron` when packagi
 | `phase` | yes | The roadmap phase (1 to 7) the spec brings the setting in. A choice may arrive later than its setting, with its own `phase` |
 | `live` | no | True once the engine reads it: §6. A choice option with its own `phase` has its own `live` |
 | `spec` | yes | The heading in the module spec that describes it, copied exactly, so a reader can check it |
+| `first_launch` | no | A value written into the profile when the game starts with neither settings file present (a true first launch, never after a file was set aside). It is written without a roaming stamp, so a profile from another device replaces it. Reset, a lost file and a missing row all give `default` |
+
+A `Choice` option may say `offered: false`: the menu shows it only while it is the value in force
+and never offers it, and no menu, tool, game or project value can set it. Only `first_launch`
+writes it.
 
 When the spec gives no default or range, the file chooses one and a `//` comment above the
 setting says so and why. A later change to that value is a normal settings change.
@@ -181,7 +186,8 @@ cargo run -p xtask -- check-settings rhi        # one module's problems
 spec with no settings file, a duplicate key or prefix, a key outside its module's prefixes, a
 default or tier value outside its kind, a rule naming a setting that does not exist, a `spec`
 heading the spec does not have, a preset whose defaults break a rule, a live setting no crate
-reads, and a saved value its declaration does not accept.
+reads, a saved value its declaration does not accept, a saved value that is not offered, and a
+`first_launch` that is not an option of a player profile choice.
 
 It also checks `docs/game-engine/new-game.ron`, the questions a new game is made from: every
 module and key it names exists, every value fits its setting and is a game setting, each question
