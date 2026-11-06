@@ -100,7 +100,17 @@ impl fmt::Debug for AccountExport {
             .field("telemetry_id", &Set(self.telemetry_id != 0))
             .field("social", &self.social)
             .field("residency_region", &Set(!self.residency_region.is_empty()))
+            .field("session", &self.session)
             .finish()
+    }
+}
+
+impl fmt::Debug for SessionRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionRecord")
+            .field("mode", &self.mode)
+            .field("players", &self.players.len())
+            .finish_non_exhaustive()
     }
 }
 

@@ -26,6 +26,8 @@
 //!   the `tools` feature, [`dev`] mints and checks dev sign-in tokens.
 //! - **Parties and presence.** Parties, invites, presence and block lists ([`social`],
 //!   ONLN-03): the rules as plain data, which the service and the fake share.
+//! - **Private sessions and join tokens.** A party's private session ([`session`]) and the join
+//!   token a dedicated server checks with [`JoinGate`] ([`join`], ONLN-04).
 //! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
 //!   no threads, by decoding and encoding the same wire messages a service does.
 
@@ -39,6 +41,8 @@ mod fake;
 pub mod grpc_web;
 mod grpc_web_transport;
 mod http1;
+pub mod join;
+pub mod session;
 pub mod social;
 mod types;
 
@@ -82,6 +86,8 @@ pub use grpc_web_transport::{
     GrpcWebTransport, DNS_REFRESH, IDLE_CLOSE, LOOKUP_RETRY, MAX_ADDRESSES, MAX_CONNECTIONS,
     MAX_QUEUED_CALLS,
 };
+pub use join::{AdmitReport, JoinClaims, JoinError, JoinGate, JoinKey, JoinToken, SessionJoinKey};
+pub use session::{MintConfig, MintLimits, SessionError, SessionHost, NO_SUCH_SESSION};
 pub use social::{BlockedAccount, Presence, PresenceState, SocialExport};
 #[doc(hidden)]
 pub use types::{id128_from_wire, id128_to_wire};
@@ -90,9 +96,9 @@ pub use types::{
     AccountExport, AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest,
     MatchResult, MatchTicket, ModeId, Party, PartyId, PartyInvite, PartyMember, Placement,
     PlatformLink, PlatformToken, PlayerProfile, ProfileBytes, RegionId, ResourceClass, Sanction,
-    SanctionKind, ServerAllocation, Session, SessionId, SkillRating, TelemetryId, TicketId,
-    TicketState, UnknownPresenceState, VoiceChannel, VoiceChannelId, VoiceFrame, VoiceKind,
-    PLATFORMS, PROFILE_BYTES_MAX,
+    SanctionKind, ServerAllocation, Session, SessionId, SessionRecord, SkillRating, TelemetryId,
+    TicketId, TicketState, UnknownPresenceState, VoiceChannel, VoiceChannelId, VoiceFrame,
+    VoiceKind, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// Why an online call failed.

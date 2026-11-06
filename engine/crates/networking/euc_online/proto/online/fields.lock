@@ -27,6 +27,7 @@ message euc.online.v1.AccountExport 2 profile_bytes euc.online.v1.ProfileBytes
 message euc.online.v1.AccountExport 3 telemetry_id TYPE_FIXED64
 message euc.online.v1.AccountExport 4 social euc.online.v1.SocialExport
 message euc.online.v1.AccountExport 5 residency_region TYPE_STRING
+message euc.online.v1.AccountExport 6 session euc.online.v1.SessionRecord
 message euc.online.v1.AccountPresence 1 account TYPE_BYTES
 message euc.online.v1.AccountPresence 2 presence euc.online.v1.Presence
 message euc.online.v1.AppendResponse 1 seq TYPE_UINT64
@@ -46,6 +47,8 @@ message euc.online.v1.ConnectToken 7 client_to_server_key TYPE_BYTES
 message euc.online.v1.ConnectToken 8 server_to_client_key TYPE_BYTES
 message euc.online.v1.ConnectToken 9 private_sealed TYPE_BYTES
 message euc.online.v1.CreatePartyResponse 1 party TYPE_BYTES
+message euc.online.v1.CreatePrivateSessionRequest 1 mode TYPE_UINT32
+message euc.online.v1.CreatePrivateSessionResponse 1 session euc.online.v1.Session
 message euc.online.v1.DeclineInviteRequest 1 party TYPE_BYTES
 message euc.online.v1.DeleteAccountRequest 1 confirm_account TYPE_BYTES
 message euc.online.v1.GetPartyResponse 1 party euc.online.v1.Party
@@ -53,10 +56,12 @@ message euc.online.v1.GetPresenceRequest 1 accounts repeated TYPE_BYTES
 message euc.online.v1.GetPresenceResponse 1 presences repeated euc.online.v1.AccountPresence
 message euc.online.v1.GetProfileBytesResponse 1 profile_bytes euc.online.v1.ProfileBytes
 message euc.online.v1.GetProfileResponse 1 profile euc.online.v1.PlayerProfile
+message euc.online.v1.GetSessionResponse 1 session euc.online.v1.Session
 message euc.online.v1.InviteRecord 1 party TYPE_BYTES
 message euc.online.v1.InviteRecord 2 account TYPE_BYTES
 message euc.online.v1.InviteRecord 3 expires_at_s TYPE_UINT64
 message euc.online.v1.InviteToPartyRequest 1 account TYPE_BYTES
+message euc.online.v1.JoinSessionRequest 1 session TYPE_BYTES
 message euc.online.v1.KickMemberRequest 1 account TYPE_BYTES
 message euc.online.v1.LedgerEntry 1 account TYPE_BYTES
 message euc.online.v1.LedgerEntry 2 currency TYPE_UINT32
@@ -138,6 +143,10 @@ message euc.online.v1.Session 3 region TYPE_STRING
 message euc.online.v1.Session 4 tick_hz TYPE_UINT32
 message euc.online.v1.Session 5 player_cap TYPE_UINT32
 message euc.online.v1.Session 6 players repeated TYPE_BYTES
+message euc.online.v1.SessionRecord 1 id TYPE_BYTES
+message euc.online.v1.SessionRecord 2 mode TYPE_UINT32
+message euc.online.v1.SessionRecord 3 region TYPE_STRING
+message euc.online.v1.SessionRecord 4 players repeated TYPE_BYTES
 message euc.online.v1.SetPresenceRequest 1 presence euc.online.v1.Presence
 message euc.online.v1.SetPresenceResponse 1 expires_at_s TYPE_UINT64
 message euc.online.v1.SkillRating 1 mu TYPE_DOUBLE

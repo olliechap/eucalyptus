@@ -6,13 +6,14 @@
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use crate::session::{MintConfig, NO_SUCH_SESSION, PRIVATE_SESSION_TICK_HZ};
 use crate::social::{
     InviteRecord, PartyMembership, INVITE_BURST, INVITE_LIFE_S, INVITE_REFILL_S, MAX_PARTY_INVITES,
     MAX_PRESENCE_QUERY, PARTY_IDLE_S, PRESENCE_TTL_S,
 };
 use crate::{
     AccountId, Call, Method, ModeId, OnlineClient, OnlineError, OnlineTransport, PartyId,
-    PlatformToken, Presence, PresenceState, StatusCode, PROFILE_BYTES_MAX,
+    PlatformToken, Presence, PresenceState, SessionId, StatusCode, PROFILE_BYTES_MAX,
 };
 
 /// What the suite needs from a set-up: fresh clients on one service, sign-in tokens, and a way
@@ -36,6 +37,10 @@ pub trait Harness {
     /// Sets the residency region accounts made from now on get (ONLN-13): a region id, or empty
     /// for none. Accounts already made keep theirs.
     fn set_residency_region(&mut self, region: &str);
+    /// Sets the mint limits (ONLN-04), with fresh buckets.
+    fn set_mint_limits(&mut self, limits: MintConfig);
+    /// The dedicated server private sessions name, and its fleet region.
+    fn session_server(&mut self) -> (std::net::SocketAddr, String);
 }
 
 /// How long [`wait`] pumps before it gives up.
@@ -105,6 +110,15 @@ pub fn run_all<H: Harness>(h: &mut H) {
     the_region_is_fixed_at_creation(h);
     export_includes_the_region_and_deletion_removes_it(h);
     h.set_residency_region("");
+    a_leader_creates_one_private_session(h);
+    only_party_members_join(h);
+    joining_returns_a_token_for_the_named_server(h);
+    ending_a_session_stops_joins(h);
+    a_disbanded_party_ends_its_session(h);
+    join_session_answers_one_not_found_for_every_case(h);
+    a_mint_over_the_account_limit_is_refused(h);
+    a_mint_over_the_server_limit_is_refused(h);
+    export_and_deletion_cover_the_session(h);
 }
 
 /// A first login makes an account; the next login of the same identity finds it, with the same
@@ -364,6 +378,18 @@ pub fn every_sdk_method_is_served<H: Harness>(h: &mut H) {
                 .unblock(AccountId(7))
                 .map(|c| wait(h, &mut client, c).map(drop)),
             Method::ListBlocked => client.blocked().map(|c| wait(h, &mut client, c).map(drop)),
+            Method::CreatePrivateSession => client
+                .create_private_session(ModeId(1))
+                .map(|c| wait(h, &mut client, c).map(drop)),
+            Method::JoinSession => client
+                .join_session(SessionId(7))
+                .map(|c| wait(h, &mut client, c).map(drop)),
+            Method::GetSession => client
+                .get_session()
+                .map(|c| wait(h, &mut client, c).map(drop)),
+            Method::EndSession => client
+                .end_session()
+                .map(|c| wait(h, &mut client, c).map(drop)),
             Method::Queue | Method::Accept => {
                 assert!(NOT_YET_SERVED.contains(&method), "{method:?}");
                 continue;
@@ -1297,4 +1323,281 @@ pub fn export_includes_the_region_and_deletion_removes_it<H: Harness>(h: &mut H)
     assert_eq!(fresh.residency_region(), Some("contract-new"));
     let export = call!(h, fresh, export_account()).unwrap();
     assert_eq!(export.residency_region, "contract-new");
+}
+
+// ---- private sessions (ONLN-04) -----------------------------------------------------------
+
+/// The status code and message of a refusal.
+fn refusal<T: std::fmt::Debug>(result: Result<T, OnlineError>) -> (StatusCode, String) {
+    match result {
+        Err(OnlineError::Status { code, message }) => (code, message),
+        other => panic!("expected a status, got {other:?}"),
+    }
+}
+
+/// A party led by `lead` with `members` joined, and its id.
+fn party_of<H: Harness>(
+    h: &mut H,
+    lead: &mut OnlineClient<H::Transport>,
+    members: &mut [(&mut OnlineClient<H::Transport>, AccountId)],
+) -> PartyId {
+    let party = call!(h, *lead, create_party()).unwrap();
+    for (client, id) in members.iter_mut() {
+        call!(h, *lead, invite(*id)).unwrap();
+        call!(h, **client, accept_invite(party)).unwrap();
+    }
+    party
+}
+
+/// Only the leader creates the party's session; a second call returns the same one. It holds
+/// the party cap, the configured region and no players yet.
+pub fn a_leader_creates_one_private_session<H: Harness>(h: &mut H) {
+    let (mut lead, _) = signed_in(h, "session-lead");
+    let (mut member, mid) = signed_in(h, "session-member");
+    let (mut alone, _) = signed_in(h, "session-alone");
+    assert_eq!(
+        refusal(call!(h, alone, create_private_session(ModeId(2)))),
+        (StatusCode::FailedPrecondition, "not in a party".into())
+    );
+    party_of(h, &mut lead, &mut [(&mut member, mid)]);
+    assert!(call!(h, lead, get_session()).unwrap().is_none());
+    let session = call!(h, lead, create_private_session(ModeId(2))).unwrap();
+    let (_, region) = h.session_server();
+    assert_eq!(session.mode, ModeId(2));
+    assert_eq!(session.region.0, region);
+    assert_eq!(session.tick_hz, PRIVATE_SESSION_TICK_HZ);
+    assert_eq!(
+        u32::from(session.player_cap),
+        crate::social::DEFAULT_PARTY_CAP
+    );
+    assert!(session.players.is_empty());
+    assert_eq!(
+        call!(h, lead, create_private_session(ModeId(3))).unwrap(),
+        session
+    );
+    assert_eq!(
+        refusal(call!(h, member, create_private_session(ModeId(2)))),
+        (
+            StatusCode::PermissionDenied,
+            "only the leader can do that".into()
+        )
+    );
+    assert_eq!(call!(h, member, get_session()).unwrap(), Some(session));
+    assert!(call!(h, alone, get_session()).unwrap().is_none());
+    call!(h, member, leave_party()).unwrap();
+    call!(h, lead, leave_party()).unwrap();
+}
+
+/// Anyone outside the session's party gets `NotFound`, and no other answer.
+pub fn only_party_members_join<H: Harness>(h: &mut H) {
+    let (mut lead, _) = signed_in(h, "members-lead");
+    let (mut outsider, _) = signed_in(h, "members-outsider");
+    let (mut other_lead, _) = signed_in(h, "members-other-lead");
+    party_of(h, &mut lead, &mut []);
+    let session = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    call!(h, other_lead, create_party()).unwrap();
+    for client in [&mut outsider, &mut other_lead] {
+        assert_eq!(
+            refusal(call!(h, *client, join_session(session.id))),
+            (StatusCode::NotFound, NO_SUCH_SESSION.into())
+        );
+    }
+    call!(h, lead, join_session(session.id)).unwrap();
+    call!(h, lead, leave_party()).unwrap();
+    call!(h, other_lead, leave_party()).unwrap();
+}
+
+/// A member's join returns a connect token for the server the session names, which expires
+/// after the connect-token lifetime; `players` lists each member given one, once.
+pub fn joining_returns_a_token_for_the_named_server<H: Harness>(h: &mut H) {
+    let (mut lead, lid) = signed_in(h, "named-lead");
+    let (mut member, mid) = signed_in(h, "named-member");
+    party_of(h, &mut lead, &mut [(&mut member, mid)]);
+    let session = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    let (server, region) = h.session_server();
+    let allocation = call!(h, member, join_session(session.id)).unwrap();
+    assert_eq!(allocation.endpoint, server);
+    assert_eq!(allocation.region.0, region);
+    assert_eq!(allocation.token.public.server_addrs, [server]);
+    let life = allocation.token.public.expires - allocation.token.public.created;
+    assert!((1..=300).contains(&life), "{life}");
+    call!(h, member, join_session(session.id)).unwrap();
+    call!(h, lead, join_session(session.id)).unwrap();
+    let players = call!(h, lead, get_session()).unwrap().unwrap().players;
+    assert_eq!(players, [mid, lid]);
+    // Each join is a new token, with a new connection id.
+    let again = call!(h, member, join_session(session.id)).unwrap();
+    assert_ne!(again.token.public.nonce, allocation.token.public.nonce);
+    call!(h, member, leave_party()).unwrap();
+    call!(h, lead, leave_party()).unwrap();
+}
+
+/// After `EndSession` a join is `NotFound` and the party has no session; a join made before it
+/// was listed in `players` until then. Only the leader ends it.
+pub fn ending_a_session_stops_joins<H: Harness>(h: &mut H) {
+    let (mut lead, _) = signed_in(h, "end-lead");
+    let (mut member, mid) = signed_in(h, "end-member");
+    party_of(h, &mut lead, &mut [(&mut member, mid)]);
+    let session = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    call!(h, member, join_session(session.id)).unwrap();
+    assert_eq!(
+        call!(h, lead, get_session()).unwrap().unwrap().players,
+        [mid]
+    );
+    assert_eq!(
+        code(call!(h, member, end_session())),
+        StatusCode::PermissionDenied
+    );
+    call!(h, lead, end_session()).unwrap();
+    call!(h, lead, end_session()).unwrap();
+    assert!(call!(h, member, get_session()).unwrap().is_none());
+    assert_eq!(
+        refusal(call!(h, member, join_session(session.id))),
+        (StatusCode::NotFound, NO_SUCH_SESSION.into())
+    );
+    // A new session is another id.
+    let next = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    assert_ne!(next.id, session.id);
+    call!(h, member, leave_party()).unwrap();
+    call!(h, lead, leave_party()).unwrap();
+}
+
+/// A member who leaves can no longer join, and the session ends with its party.
+pub fn a_disbanded_party_ends_its_session<H: Harness>(h: &mut H) {
+    let (mut lead, _) = signed_in(h, "disband-lead");
+    let (mut member, mid) = signed_in(h, "disband-member");
+    party_of(h, &mut lead, &mut [(&mut member, mid)]);
+    let session = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    call!(h, member, leave_party()).unwrap();
+    assert_eq!(
+        code(call!(h, member, join_session(session.id))),
+        StatusCode::NotFound
+    );
+    call!(h, lead, join_session(session.id)).unwrap();
+    call!(h, lead, leave_party()).unwrap();
+    // The party is gone, and its session with it: a new party of the same leader has none.
+    party_of(h, &mut lead, &mut []);
+    assert!(call!(h, lead, get_session()).unwrap().is_none());
+    assert_eq!(
+        code(call!(h, lead, join_session(session.id))),
+        StatusCode::NotFound
+    );
+    call!(h, lead, leave_party()).unwrap();
+}
+
+/// Never existed, ended, not a member and in no party all read the same.
+pub fn join_session_answers_one_not_found_for_every_case<H: Harness>(h: &mut H) {
+    let (mut lead, _) = signed_in(h, "nf-lead");
+    let (mut outsider, _) = signed_in(h, "nf-outsider");
+    let (mut alone, _) = signed_in(h, "nf-alone");
+    party_of(h, &mut lead, &mut []);
+    let live = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    call!(h, lead, end_session()).unwrap();
+    let ended = live.id;
+    let live = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    call!(h, outsider, create_party()).unwrap();
+    let answers = [
+        refusal(call!(h, lead, join_session(SessionId(0x1234_5678)))),
+        refusal(call!(h, lead, join_session(ended))),
+        refusal(call!(h, outsider, join_session(live.id))),
+        refusal(call!(h, alone, join_session(live.id))),
+    ];
+    for a in &answers {
+        assert_eq!(*a, (StatusCode::NotFound, NO_SUCH_SESSION.to_string()));
+    }
+    call!(h, lead, leave_party()).unwrap();
+    call!(h, outsider, leave_party()).unwrap();
+}
+
+/// Over the per-account limit a join is `ResourceExhausted`, names the account bucket, mints
+/// nothing and changes no session; the bucket refills with the clock.
+pub fn a_mint_over_the_account_limit_is_refused<H: Harness>(h: &mut H) {
+    h.set_mint_limits(MintConfig {
+        per_account_min: 2,
+        per_server_s: 1000,
+    });
+    let (mut lead, lid) = signed_in(h, "limit-lead");
+    party_of(h, &mut lead, &mut []);
+    let session = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    call!(h, lead, join_session(session.id)).unwrap();
+    call!(h, lead, join_session(session.id)).unwrap();
+    let (code, message) = refusal(call!(h, lead, join_session(session.id)));
+    assert_eq!(code, StatusCode::ResourceExhausted);
+    assert!(message.contains("account"), "{message}");
+    assert_eq!(
+        call!(h, lead, get_session()).unwrap().unwrap().players,
+        [lid]
+    );
+    // Two a minute: one token every 30 s.
+    h.advance(30);
+    call!(h, lead, join_session(session.id)).unwrap();
+    call!(h, lead, leave_party()).unwrap();
+    h.set_mint_limits(MintConfig::default());
+}
+
+/// Over the per-server limit a join is `ResourceExhausted` and names the server bucket, for any
+/// account; it refills with the clock.
+pub fn a_mint_over_the_server_limit_is_refused<H: Harness>(h: &mut H) {
+    h.set_mint_limits(MintConfig {
+        per_account_min: 60,
+        per_server_s: 1,
+    });
+    let (mut lead, _) = signed_in(h, "server-limit-lead");
+    let (mut b, bid) = signed_in(h, "server-limit-b");
+    let (mut c, cid) = signed_in(h, "server-limit-c");
+    party_of(h, &mut lead, &mut [(&mut b, bid), (&mut c, cid)]);
+    let session = call!(h, lead, create_private_session(ModeId(1))).unwrap();
+    // A burst of two.
+    call!(h, lead, join_session(session.id)).unwrap();
+    call!(h, b, join_session(session.id)).unwrap();
+    let (code, message) = refusal(call!(h, c, join_session(session.id)));
+    assert_eq!(code, StatusCode::ResourceExhausted);
+    assert!(message.contains("server"), "{message}");
+    assert!(!call!(h, c, get_session())
+        .unwrap()
+        .unwrap()
+        .players
+        .contains(&cid));
+    h.advance(1);
+    call!(h, c, join_session(session.id)).unwrap();
+    for client in [&mut c, &mut b, &mut lead] {
+        call!(h, *client, leave_party()).unwrap();
+    }
+    h.set_mint_limits(MintConfig::default());
+}
+
+/// An export holds the caller's live session, players as ids; deleting an account removes it
+/// from `players`.
+pub fn export_and_deletion_cover_the_session<H: Harness>(h: &mut H) {
+    let (mut lead, lid) = signed_in(h, "export-session-lead");
+    let (mut member, mid) = signed_in(h, "export-session-member");
+    assert!(call!(h, member, export_account())
+        .unwrap()
+        .session
+        .is_none());
+    party_of(h, &mut lead, &mut [(&mut member, mid)]);
+    let session = call!(h, lead, create_private_session(ModeId(5))).unwrap();
+    call!(h, member, join_session(session.id)).unwrap();
+    call!(h, lead, join_session(session.id)).unwrap();
+    let export = call!(h, member, export_account()).unwrap().session.unwrap();
+    assert_eq!(
+        (
+            export.id,
+            export.mode,
+            export.region.clone(),
+            export.players.clone()
+        ),
+        (
+            session.id,
+            ModeId(5),
+            session.region.clone(),
+            vec![mid, lid]
+        )
+    );
+    call!(h, member, delete_account(mid)).unwrap();
+    assert_eq!(
+        call!(h, lead, get_session()).unwrap().unwrap().players,
+        [lid]
+    );
+    call!(h, lead, leave_party()).unwrap();
 }

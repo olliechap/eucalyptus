@@ -1,0 +1,298 @@
+//! The `Sessions` service (ONLN-04): private sessions with the party as the access list, and
+//! the connect tokens that join them, over the rules in [`euc_online::session`] that the fake
+//! follows too. Every call runs under the store's one lock ([`SessionStore::sessions`]), so a
+//! join's membership check, both mint buckets, the mint and the `players` update are one step.
+//! Status messages are the rules' fixed texts: a join the caller may not make is always
+//! `NotFound` "no such session". Nothing here logs or emits telemetry, and no reply, log, audit
+//! line or `Debug` holds a key: the master join key and the connect-token key stay inside the
+//! store's [`euc_online::SessionHost`]. Rules: reviews/onln04-expansion-review.md.
+//!
+//! [`SessionStore::sessions`]: crate::store::SocialStore::sessions
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use euc_online::join::{JoinKey, JOIN_KEY_ID};
+use euc_online::session::SessionError;
+use euc_online::social::BAD_ID;
+use euc_online::{
+    id128_from_wire, wire, ImageDigest, MintConfig, MintLimits, ModeId, RegionId, ResourceClass,
+    ServerAllocation, SessionHost, SessionId,
+};
+use euc_transport::{ClientId, Key};
+use tonic::{Request, Response, Status};
+
+use crate::service::{caller, store_status, Clock};
+use crate::store::SocialStore;
+use crate::wire::sessions_server::Sessions;
+
+pub use euc_online::session::{
+    MINT_PER_ACCOUNT_KEY, MINT_PER_SERVER_KEY, NO_SUCH_SESSION, PRIVATE_SESSION_TICK_HZ,
+};
+/// Transport's connect-token lifetime, which every minted token lives (`net.token_expiry_s`,
+/// 5 to 300 s, default 30).
+pub const TOKEN_EXPIRY_KEY: &str = "net.token_expiry_s";
+
+/// The connection timeout minted into private sessions' connect tokens.
+pub const SESSION_TOKEN_TIMEOUT_S: u16 = 10;
+
+/// The sessions service's configuration, read from the game's resolved settings by key
+/// (`PartiesConfig`'s pattern): the two mint limits and `net.token_expiry_s`, which is every
+/// connect token's lifetime. None of them is live until ONLN-05 hands deployed services the
+/// game's settings; the dev binary's flags feed the reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionConfig {
+    pub mint: MintConfig,
+    /// `net.token_expiry_s`.
+    pub token_expiry_s: u64,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            mint: MintConfig::default(),
+            token_expiry_s: 30,
+        }
+    }
+}
+
+impl SessionConfig {
+    /// Reads the keys through `get`; a missing or out-of-range value is the declared default.
+    pub fn from_settings(get: impl Fn(&str) -> Option<i64>) -> Self {
+        let token_expiry_s = get(TOKEN_EXPIRY_KEY)
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|v| (5..=300).contains(v))
+            .unwrap_or(30);
+        Self {
+            mint: MintConfig::from_settings(&get),
+            token_expiry_s,
+        }
+    }
+
+    /// The startup check ([`MintConfig::check`]): the services refuse to start when one
+    /// server's bucket could let more tokens live at once than half its used-token cache.
+    pub fn check(&self) -> Result<(), String> {
+        self.mint.check(self.token_expiry_s)
+    }
+}
+
+/// The two keys private sessions mint with: transport's connect-token key and the master join
+/// key. `Debug` shows neither.
+#[derive(Clone, Debug)]
+pub struct SessionKeys {
+    pub token_key: Key,
+    pub join_key: JoinKey,
+    /// Dev key files the binary made or read, to print (paths only, never bytes).
+    pub dev_files: Vec<PathBuf>,
+}
+
+/// Where the session keys come from.
+#[derive(Clone, Debug, Default)]
+pub struct KeyArgs {
+    /// `--token-key-file`: 32 raw bytes, transport's server-shared connect-token key.
+    pub token_key_file: Option<PathBuf>,
+    /// `--join-key-file`: 32 raw bytes, the master join key.
+    pub join_key_file: Option<PathBuf>,
+}
+
+/// The dev key files' names, in the per-user directory beside the dev sign-in key.
+pub const DEV_TOKEN_KEY_FILE: &str = "dev-connect-token.key";
+pub const DEV_JOIN_KEY_FILE: &str = "dev-join.key";
+
+/// Reads the session keys. Key files given are read by the dev key file rules (exactly 32
+/// bytes, no symlink, mode 0600). Without them, a build with `tools` that listens only on
+/// loopback (`binds`) reads or creates dev key files in `dev_dir()` (the per-user config
+/// directory, never the working directory or a repository); every other case refuses to start.
+pub fn load_session_keys(
+    args: &KeyArgs,
+    binds: &[SocketAddr],
+    dev_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<SessionKeys, String> {
+    let read = |path: &Path| euc_online::join::read_key_file(path).map_err(|e| e.to_string());
+    match (&args.token_key_file, &args.join_key_file) {
+        (Some(token), Some(join)) => Ok(SessionKeys {
+            token_key: Key(read(token)?),
+            join_key: JoinKey::from_bytes(JOIN_KEY_ID, read(join)?),
+            dev_files: Vec::new(),
+        }),
+        (Some(_), None) | (None, Some(_)) => {
+            Err("--token-key-file and --join-key-file go together".into())
+        }
+        (None, None) => dev_session_keys(binds, dev_dir),
+    }
+}
+
+#[cfg(feature = "tools")]
+fn dev_session_keys(
+    binds: &[SocketAddr],
+    dev_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<SessionKeys, String> {
+    if let Some(addr) = binds.iter().find(|a| !crate::is_loopback(a.ip())) {
+        return Err(format!(
+            "dev session keys need every address on loopback, but {addr} is not; give --token-key-file and --join-key-file"
+        ));
+    }
+    let dir = dev_dir()?;
+    let token = dir.join(DEV_TOKEN_KEY_FILE);
+    let join = dir.join(DEV_JOIN_KEY_FILE);
+    let read =
+        |path: &Path| euc_online::join::read_or_create_key_file(path).map_err(|e| e.to_string());
+    Ok(SessionKeys {
+        token_key: Key(read(&token)?),
+        join_key: JoinKey::from_bytes(JOIN_KEY_ID, read(&join)?),
+        dev_files: vec![token, join],
+    })
+}
+
+#[cfg(not(feature = "tools"))]
+fn dev_session_keys(
+    _binds: &[SocketAddr],
+    _dev_dir: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<SessionKeys, String> {
+    Err("--token-key-file and --join-key-file are required: dev session keys need a build with the tools feature".into())
+}
+
+/// The per-user directory dev session keys live in: beside the dev sign-in key.
+#[cfg(feature = "tools")]
+pub fn default_dev_key_dir() -> Result<PathBuf, String> {
+    let path = euc_online::dev::default_key_path().map_err(|e| e.to_string())?;
+    path.parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "no directory for dev keys".into())
+}
+
+/// What private sessions name and how they mint, from the keys and the configuration.
+pub fn session_host(
+    protocol_id: u64,
+    keys: &SessionKeys,
+    server: SocketAddr,
+    region: RegionId,
+    config: &SessionConfig,
+) -> SessionHost {
+    SessionHost::new(
+        protocol_id,
+        keys.token_key,
+        keys.join_key.clone(),
+        server,
+        region,
+        config.token_expiry_s,
+        SESSION_TOKEN_TIMEOUT_S,
+    )
+}
+
+fn session_status(err: SessionError) -> Status {
+    Status::new(tonic::Code::from(err.code() as i32), err.message())
+}
+
+/// Private sessions over one store.
+#[derive(Clone)]
+pub struct SessionsService {
+    store: Arc<dyn SocialStore>,
+    clock: Arc<dyn Clock>,
+}
+
+impl SessionsService {
+    pub fn new(store: Arc<dyn SocialStore>, clock: Arc<dyn Clock>) -> Self {
+        Self { store, clock }
+    }
+
+    /// Runs one rule for `caller` under the store's lock.
+    fn run<R>(
+        &self,
+        caller: euc_online::AccountId,
+        f: impl FnOnce(
+            &mut euc_online::social::Social,
+            &SessionHost,
+            &mut MintLimits,
+        ) -> Result<R, SessionError>,
+    ) -> Result<R, Status> {
+        let mut f = Some(f);
+        let mut out = None;
+        self.store
+            .sessions(caller, &mut |social, host, limits| {
+                if let Some(f) = f.take() {
+                    out = Some(f(social, host, limits));
+                }
+            })
+            .map_err(store_status)?;
+        out.ok_or_else(|| Status::internal("internal error"))?
+            .map_err(session_status)
+    }
+}
+
+fn random_u64() -> Result<u64, Status> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|_| Status::internal("internal error"))?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+#[tonic::async_trait]
+impl Sessions for SessionsService {
+    async fn create_private_session(
+        &self,
+        request: Request<wire::CreatePrivateSessionRequest>,
+    ) -> Result<Response<wire::CreatePrivateSessionResponse>, Status> {
+        let caller = caller(&request)?;
+        let mode = ModeId(request.get_ref().mode);
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(|_| Status::internal("internal error"))?;
+        let id = SessionId(u128::from_le_bytes(id));
+        let now_s = self.clock.now_s();
+        let session = self.run(caller, |s, host, _| {
+            s.create_private_session(caller, id, mode, host.region.clone(), now_s)
+        })?;
+        Ok(Response::new(wire::CreatePrivateSessionResponse {
+            session: Some((&session).into()),
+        }))
+    }
+
+    async fn join_session(
+        &self,
+        request: Request<wire::JoinSessionRequest>,
+    ) -> Result<Response<wire::ServerAllocation>, Status> {
+        let caller = caller(&request)?;
+        let id = id128_from_wire(&request.get_ref().session, "session")
+            .map(SessionId)
+            .map_err(|_| Status::invalid_argument(BAD_ID))?;
+        // The connection id is per token, never the account: the join token is what tells the
+        // server which account a connection is.
+        let client = ClientId(random_u64()?);
+        let now_ms = self.clock.now_ms();
+        let allocation = self.run(caller, |s, host, limits| {
+            s.joinable_session(caller, id, now_ms / 1000)?;
+            let token = limits.mint(host, caller, id, client, now_ms)?;
+            s.add_player(caller, id);
+            Ok(ServerAllocation {
+                region: host.region.clone(),
+                endpoint: host.server,
+                token,
+                resource_class: ResourceClass(String::new()),
+                image: ImageDigest([0; 32]),
+            })
+        })?;
+        Ok(Response::new((&allocation).into()))
+    }
+
+    async fn get_session(
+        &self,
+        request: Request<wire::GetSessionRequest>,
+    ) -> Result<Response<wire::GetSessionResponse>, Status> {
+        let caller = caller(&request)?;
+        let now_s = self.clock.now_s();
+        let session = self.run(caller, |s, _, _| Ok(s.session(caller, now_s)))?;
+        Ok(Response::new(wire::GetSessionResponse {
+            session: session.as_ref().map(Into::into),
+        }))
+    }
+
+    async fn end_session(
+        &self,
+        request: Request<wire::EndSessionRequest>,
+    ) -> Result<Response<wire::EndSessionResponse>, Status> {
+        let caller = caller(&request)?;
+        let now_s = self.clock.now_s();
+        self.run(caller, |s, _, _| s.end_session(caller, now_s).map(drop))?;
+        Ok(Response::new(wire::EndSessionResponse {}))
+    }
+}

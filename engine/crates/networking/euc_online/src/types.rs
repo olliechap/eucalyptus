@@ -252,6 +252,67 @@ pub struct AccountExport {
     pub social: SocialExport,
     /// The account's data residency region, as login returns it; empty for none (ONLN-13).
     pub residency_region: String,
+    /// The caller's party's live private session, if it has one (ONLN-04).
+    pub session: Option<SessionRecord>,
+}
+
+/// A private session as an account export holds it (ONLN-04). `Debug` prints the number of
+/// players, never their ids.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub id: SessionId,
+    pub mode: ModeId,
+    pub region: RegionId,
+    /// The party members given a join token.
+    pub players: Vec<AccountId>,
+}
+
+impl std::fmt::Debug for SessionRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionRecord")
+            .field("mode", &self.mode)
+            .field("region", &self.region)
+            .field("players", &self.players.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<&Session> for SessionRecord {
+    fn from(s: &Session) -> Self {
+        Self {
+            id: s.id,
+            mode: s.mode,
+            region: s.region.clone(),
+            players: s.players.clone(),
+        }
+    }
+}
+
+impl From<&SessionRecord> for wire::SessionRecord {
+    fn from(s: &SessionRecord) -> Self {
+        Self {
+            id: id128_to_wire(s.id.0),
+            mode: s.mode.0,
+            region: s.region.0.clone(),
+            players: s.players.iter().map(|a| id128_to_wire(a.0)).collect(),
+        }
+    }
+}
+
+impl TryFrom<wire::SessionRecord> for SessionRecord {
+    type Error = OnlineError;
+    fn try_from(w: wire::SessionRecord) -> Result<Self, OnlineError> {
+        Ok(Self {
+            id: SessionId(id128_from_wire(&w.id, "session id")?),
+            mode: ModeId(w.mode),
+            region: RegionId(w.region),
+            players: w
+                .players
+                .iter()
+                .map(|p| Ok(AccountId(id128_from_wire(p, "account")?)))
+                .collect::<Result<_, OnlineError>>()?,
+        })
+    }
 }
 
 /// A party member, as its party sees it. `Debug` prints the account, never the name.
@@ -876,6 +937,7 @@ impl From<&AccountExport> for wire::AccountExport {
             telemetry_id: e.telemetry_id.map_or(0, |t| t.0),
             social: Some((&e.social).into()),
             residency_region: e.residency_region.clone(),
+            session: e.session.as_ref().map(Into::into),
         }
     }
 }
@@ -888,6 +950,7 @@ impl TryFrom<wire::AccountExport> for AccountExport {
             profile_bytes: w.profile_bytes.map(Into::into).unwrap_or_default(),
             telemetry_id: telemetry_id_from_wire(w.telemetry_id),
             residency_region: w.residency_region,
+            session: w.session.map(TryInto::try_into).transpose()?,
             social: w
                 .social
                 .map(TryInto::try_into)

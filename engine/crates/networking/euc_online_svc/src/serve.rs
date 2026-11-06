@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use crate::auth::Platforms;
 use crate::service::{AccountsService, Authenticator, Clock, RequireAuth};
+use crate::sessions::SessionsService;
 use crate::social::SocialService;
 use crate::store::AccountStore;
 use crate::wire::accounts_server::AccountsServer;
 use crate::wire::parties_server::PartiesServer;
+use crate::wire::sessions_server::SessionsServer;
 use crate::wire::social_server::SocialServer;
 
 /// The largest request `Accounts` decodes. A request between `PROFILE_BYTES_MAX` and this gets
@@ -100,8 +102,23 @@ pub fn social(
     auth.require(server, SOCIAL_OPEN)
 }
 
-/// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves: `Accounts`, `Parties` and
-/// `Social`, over one store.
+/// The gRPC paths of `Sessions` open without an auth token: none.
+pub const SESSIONS_OPEN: &[&str] = &[];
+
+/// The sessions service (ONLN-04) as tonic serves it: the generated server with the social
+/// decode limit, behind the authenticator. No path is open.
+pub fn sessions(
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+) -> RequireAuth<SessionsServer<SessionsService>> {
+    let auth = Authenticator::new(store.clone(), clock.clone());
+    let server = SessionsServer::new(SessionsService::new(store, clock))
+        .max_decoding_message_size(MAX_SOCIAL_DECODE_BYTES);
+    auth.require(server, SESSIONS_OPEN)
+}
+
+/// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves: `Accounts`, `Parties`,
+/// `Social` and `Sessions`, over one store.
 pub async fn serve_grpc(
     grpc: tokio::net::TcpListener,
     store: Arc<dyn AccountStore>,
@@ -119,7 +136,8 @@ pub async fn serve_grpc(
         .layer(tonic_web::GrpcWebLayer::new())
         .add_service(accounts(store.clone(), clock.clone(), platforms))
         .add_service(parties(store.clone(), clock.clone()))
-        .add_service(social(store, clock))
+        .add_service(social(store.clone(), clock.clone()))
+        .add_service(sessions(store, clock))
         .serve_with_incoming_shutdown(tonic::transport::server::TcpIncoming::from(grpc), shutdown)
         .await?;
     Ok(())

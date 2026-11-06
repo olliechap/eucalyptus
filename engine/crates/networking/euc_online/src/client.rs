@@ -8,9 +8,9 @@ use prost::Message;
 
 use crate::types::{id128_from_wire, id128_to_wire, telemetry_id_from_wire};
 use crate::{
-    wire, AccountExport, AccountId, BlockedAccount, MatchRequest, MatchTicket, OnlineError, Party,
-    PartyId, PartyInvite, PlatformToken, PlayerProfile, Presence, ProfileBytes, ServerAllocation,
-    TelemetryId, TicketId, PROFILE_BYTES_MAX,
+    wire, AccountExport, AccountId, BlockedAccount, MatchRequest, MatchTicket, ModeId, OnlineError,
+    Party, PartyId, PartyInvite, PlatformToken, PlayerProfile, Presence, ProfileBytes,
+    ServerAllocation, Session, SessionId, TelemetryId, TicketId, PROFILE_BYTES_MAX,
 };
 
 /// How often an owner polls [`OnlineClient::party`] while a party screen is open.
@@ -46,6 +46,10 @@ pub enum Method {
     ListBlocked,
     Queue,
     Accept,
+    CreatePrivateSession,
+    JoinSession,
+    GetSession,
+    EndSession,
 }
 
 impl Method {
@@ -73,6 +77,10 @@ impl Method {
             Method::ListBlocked => wire::social::LIST_BLOCKED,
             Method::Queue => wire::matchmaker::QUEUE,
             Method::Accept => wire::matchmaker::ACCEPT,
+            Method::CreatePrivateSession => wire::sessions::CREATE_PRIVATE_SESSION,
+            Method::JoinSession => wire::sessions::JOIN_SESSION,
+            Method::GetSession => wire::sessions::GET_SESSION,
+            Method::EndSession => wire::sessions::END_SESSION,
         }
     }
 
@@ -106,11 +114,15 @@ impl Method {
             Method::ListBlocked => 18,
             Method::Queue => 19,
             Method::Accept => 20,
+            Method::CreatePrivateSession => 21,
+            Method::JoinSession => 22,
+            Method::GetSession => 23,
+            Method::EndSession => 24,
         }
     }
 
     /// Every method, for transports and fakes that route by path.
-    pub const ALL: [Method; 21] = [
+    pub const ALL: [Method; 25] = [
         Method::Login,
         Method::GetProfile,
         Method::GetProfileBytes,
@@ -132,6 +144,10 @@ impl Method {
         Method::ListBlocked,
         Method::Queue,
         Method::Accept,
+        Method::CreatePrivateSession,
+        Method::JoinSession,
+        Method::GetSession,
+        Method::EndSession,
     ];
 }
 
@@ -718,6 +734,64 @@ impl<T: OnlineTransport> OnlineClient<T> {
                 .map_err(decode_error)?
                 .try_into()
         })
+    }
+
+    /// The leader makes the party's private session, or gets the one it has (ONLN-04). Its
+    /// `players` lists the members given a join token so far.
+    pub fn create_private_session(&mut self, mode: ModeId) -> Result<Call<Session>, OnlineError> {
+        let request = wire::CreatePrivateSessionRequest { mode: mode.0 };
+        self.start(Method::CreatePrivateSession, &request, |bytes, _, _| {
+            wire::CreatePrivateSessionResponse::decode(bytes)
+                .map_err(decode_error)?
+                .session
+                .ok_or_else(|| OnlineError::BadReply("no session".into()))?
+                .try_into()
+        })
+    }
+
+    /// Joins the caller's party's session `session`: a connect token for the server it names,
+    /// with a join token the server checks locally (ONLN-04). `NotFound` "no such session" for
+    /// a session the caller may not join; `ResourceExhausted` over a mint limit. Each call mints
+    /// a new token: call it to connect, not to poll.
+    pub fn join_session(
+        &mut self,
+        session: SessionId,
+    ) -> Result<Call<ServerAllocation>, OnlineError> {
+        let request = wire::JoinSessionRequest {
+            session: id128_to_wire(session.0),
+        };
+        self.start(Method::JoinSession, &request, |bytes, _, _| {
+            wire::ServerAllocation::decode(bytes)
+                .map_err(decode_error)?
+                .try_into()
+        })
+    }
+
+    /// The caller's party's session; `None` when it has none or the caller is in no party.
+    pub fn get_session(&mut self) -> Result<Call<Option<Session>>, OnlineError> {
+        self.start(
+            Method::GetSession,
+            &wire::GetSessionRequest {},
+            |bytes, _, _| {
+                wire::GetSessionResponse::decode(bytes)
+                    .map_err(decode_error)?
+                    .session
+                    .map(TryInto::try_into)
+                    .transpose()
+            },
+        )
+    }
+
+    /// The leader ends the party's session. Tokens already minted stay valid until they expire.
+    pub fn end_session(&mut self) -> Result<Call<()>, OnlineError> {
+        self.start(
+            Method::EndSession,
+            &wire::EndSessionRequest {},
+            |bytes, _, _| {
+                wire::EndSessionResponse::decode(bytes).map_err(decode_error)?;
+                Ok(())
+            },
+        )
     }
 
     /// Polls a call against the clock.

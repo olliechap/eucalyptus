@@ -15,9 +15,11 @@ use std::time::Instant;
 use common::START_MS;
 use euc_online::contract::{self, Harness};
 use euc_online::dev::{sign_in_token, DevKey};
+use euc_online::join::{JoinKey, JOIN_KEY_ID};
 use euc_online::{
     grpc_web, CallPoll, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, GrpcWebTransport, Method,
-    OnlineClient, OnlineError, OnlineTransport, PlatformToken, StatusCode,
+    MintConfig, OnlineClient, OnlineError, OnlineTransport, PlatformToken, RegionId, SessionHost,
+    StatusCode,
 };
 use euc_online_svc::{
     serve_grpc, Clock, DevAuth, ManualClock, MemoryStore, Platforms, SocialStore,
@@ -41,7 +43,8 @@ impl Service {
         let (stop, stopped) = mpsc::channel::<()>();
         let clock = ManualClock::at_ms(START_MS);
         let server_clock = clock.clone();
-        let store = Arc::new(MemoryStore::new());
+        let store =
+            Arc::new(MemoryStore::new().with_sessions(session_host(), MintConfig::default()));
         let served = store.clone();
         let thread = thread::spawn(move || {
             let rt = common::runtime();
@@ -131,6 +134,32 @@ impl Harness for Real {
     fn set_residency_region(&mut self, region: &str) {
         self.service.store.set_residency_region(region).unwrap();
     }
+
+    fn set_mint_limits(&mut self, limits: MintConfig) {
+        self.service.store.set_mint_limits(limits).unwrap();
+    }
+
+    fn session_server(&mut self) -> (SocketAddr, String) {
+        (session_server(), "local".into())
+    }
+}
+
+/// The protocol id, server and region the service's private sessions name.
+pub const SESSION_PROTOCOL: u64 = 0x4555_435f_4f4e_4c4e;
+pub fn session_server() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 40_000))
+}
+
+fn session_host() -> SessionHost {
+    SessionHost::new(
+        SESSION_PROTOCOL,
+        euc_transport::Key::derive("login integration", b"connect token"),
+        JoinKey::from_bytes(JOIN_KEY_ID, [0x5a; 32]),
+        session_server(),
+        RegionId("local".into()),
+        30,
+        10,
+    )
 }
 
 fn real() -> Real {
@@ -413,4 +442,170 @@ fn the_login_region_reaches_telemetry_uploads() {
     let store = ingest.store();
     assert_eq!(store.region("test-eu").events.len(), 1);
     assert!(store.region("test-home").events.is_empty());
+}
+
+// ---- join tokens end to end (ONLN-04) ------------------------------------------------------
+
+use euc_online::join::{JoinError, JoinToken, SessionJoinKey};
+use euc_online::{AccountId, JoinGate, ModeId, SessionId};
+use euc_transport::{
+    Channel, ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, LoopbackNet,
+    NetInstant, TokenMinter, TokenParams, TransportEvents,
+};
+
+fn session_token_key() -> euc_transport::Key {
+    euc_transport::Key::derive("login integration", b"connect token")
+}
+
+fn game_layout() -> ChannelLayout {
+    ChannelLayout::builder()
+        .channel("events", Channel::Reliable { ordered: true }, 6)
+        .build()
+        .unwrap()
+}
+
+/// What a dedicated server's gate made of one connection with `token`: the account it admitted,
+/// and the refusals by reason.
+fn through_gate(
+    token: ConnectToken,
+    gate: &mut JoinGate,
+    now_s: u64,
+) -> (Option<AccountId>, Vec<JoinError>) {
+    let net = LoopbackNet::new();
+    let mut server = Endpoint::loopback(
+        EndpointDesc::server(SESSION_PROTOCOL, game_layout(), session_token_key()),
+        &net,
+        session_server(),
+    )
+    .unwrap();
+    let mut player = Endpoint::loopback(
+        EndpointDesc::client(SESSION_PROTOCOL, game_layout()),
+        &net,
+        SocketAddr::from(([127, 0, 0, 1], 41_000)),
+    )
+    .unwrap();
+    let mut now = NetInstant::from_secs(now_s);
+    player.connect(now, token).unwrap();
+    let mut events = TransportEvents::default();
+    let mut admitted = None;
+    let mut refused = Vec::new();
+    for _ in 0..60 {
+        now = now.add_millis(10);
+        player.flush(now).unwrap();
+        server.poll(now, &mut events).unwrap();
+        let report = gate.admit_events(&mut server, &mut events, now.as_secs());
+        for reason in JoinError::ALL {
+            for _ in 0..report.refusals(reason) {
+                refused.push(reason);
+            }
+        }
+        for id in &events.connected {
+            admitted = gate.account(*id);
+        }
+        server.flush(now).unwrap();
+        player.poll(now, &mut events).unwrap();
+    }
+    (admitted, refused)
+}
+
+/// A signed-in leader with a party and a private session, and the session's key as the fleet
+/// would hand it to the server hosting it.
+fn leader_with_session(
+    h: &mut Real,
+    name: &str,
+) -> (
+    OnlineClient<GrpcWebTransport>,
+    AccountId,
+    SessionId,
+    SessionJoinKey,
+) {
+    let mut client = h.client();
+    let token = h.token(name);
+    let call = client.login(token).unwrap();
+    let account = contract::wait(h, &mut client, call).unwrap().account;
+    let call = client.create_party().unwrap();
+    contract::wait(h, &mut client, call).unwrap();
+    let call = client.create_private_session(ModeId(1)).unwrap();
+    let session = contract::wait(h, &mut client, call).unwrap().id;
+    let key = h.service.store.session_join_key(session).unwrap();
+    (client, account, session, key)
+}
+
+#[test]
+fn a_dedicated_server_admits_a_good_join_token() {
+    let mut h = real();
+    let (mut lead, account, session, key) = leader_with_session(&mut h, "join-good");
+    let call = lead.join_session(session).unwrap();
+    let allocation = contract::wait(&mut h, &mut lead, call).unwrap();
+    assert_eq!(allocation.endpoint, session_server());
+    let mut gate = JoinGate::new(session, key);
+    let (admitted, refused) = through_gate(allocation.token, &mut gate, h.service.clock.now_s());
+    assert_eq!(admitted, Some(account));
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn a_dedicated_server_rejects_a_bad_join_token() {
+    let mut h = real();
+    let (mut lead, account, session, key) = leader_with_session(&mut h, "join-bad");
+    let now_s = h.service.clock.now_s();
+
+    // A real token, at the gate of another session's server.
+    let call = lead.join_session(session).unwrap();
+    let allocation = contract::wait(&mut h, &mut lead, call).unwrap();
+    let other = SessionId(session.0 ^ 1);
+    let mut other_gate = JoinGate::new(other, h.service.store.session_join_key(other).unwrap());
+    assert_eq!(
+        through_gate(allocation.token, &mut other_gate, now_s),
+        (None, vec![JoinError::Tag])
+    );
+
+    // Connect tokens a holder of transport's key could mint, with join tokens it cannot make.
+    let mint = |client: u64, user_data| {
+        TokenMinter::new(SESSION_PROTOCOL, session_token_key())
+            .mint(TokenParams {
+                client_id: ClientId(client),
+                server_addrs: vec![session_server()],
+                created: now_s,
+                expires: now_s + 30,
+                timeout_s: 10,
+                user_data,
+                client_to_server_key: euc_transport::Key::derive("c2s", &client.to_le_bytes()),
+                server_to_client_key: euc_transport::Key::derive("s2c", &client.to_le_bytes()),
+                nonce: [client as u8; 24],
+            })
+            .unwrap()
+    };
+    let foreign = JoinKey::from_bytes(JOIN_KEY_ID, [0x5b; 32]).session_key(session);
+    let cases = [
+        // An expired join token in a fresh connect token.
+        (
+            mint(1, JoinToken::seal(&key, account, ClientId(1), now_s)),
+            JoinError::Expired,
+        ),
+        // A join token copied into another connect token: it names client 2.
+        (
+            mint(3, JoinToken::seal(&key, account, ClientId(2), now_s + 30)),
+            JoinError::Tag,
+        ),
+        // One sealed with another master key.
+        (
+            mint(
+                4,
+                JoinToken::seal(&foreign, account, ClientId(4), now_s + 30),
+            ),
+            JoinError::Tag,
+        ),
+    ];
+    for (token, reason) in cases {
+        let mut gate = JoinGate::new(session, key.clone());
+        assert_eq!(through_gate(token, &mut gate, now_s), (None, vec![reason]));
+    }
+    // And the same gate admits a good one.
+    let mut gate = JoinGate::new(session, key.clone());
+    let good = mint(5, JoinToken::seal(&key, account, ClientId(5), now_s + 30));
+    assert_eq!(
+        through_gate(good, &mut gate, now_s),
+        (Some(account), vec![])
+    );
 }

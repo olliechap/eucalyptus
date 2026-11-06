@@ -1504,6 +1504,7 @@ dependencies = [
  "blake3",
  "euc_online",
  "euc_telemetry",
+ "euc_transport",
  "getrandom 0.4.3",
  "prost",
  "thiserror 2.0.21",

@@ -1,10 +1,28 @@
-//! `online-accounts`: the `Accounts`, `Parties` and `Social` services, over one store.
+//! `online-accounts`: the `Accounts`, `Parties`, `Social` and `Sessions` services, over one
+//! store.
 //!
 //! ```text
 //! online-accounts [--listen 127.0.0.1:50051] [--health 127.0.0.1:50052] [--party-cap 4]
 //!                 [--residency-region <id>]
+//!                 [--token-key-file <path> --join-key-file <path>]
+//!                 [--protocol-id <u64>] [--session-server 127.0.0.1:40000]
+//!                 [--session-region local] [--token-expiry-s 30]
+//!                 [--mint-per-account 6] [--mint-per-server-s 200]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
 //! ```
+//!
+//! Private sessions (ONLN-04) mint connect tokens with transport's server-shared key from
+//! `--token-key-file` and join tokens under the master join key from `--join-key-file`, each 32
+//! raw bytes in a file only its owner can read. The keys never leave the service: no reply, log
+//! line, audit entry or output holds them. A build without `tools` refuses to start without both
+//! files. A `tools` build listening only on loopback reads or makes dev key files in the user's
+//! own config directory, beside the dev sign-in key, and prints their paths, never their bytes.
+//! `--session-server` is the one dedicated server private sessions name until ONLN-05's fleet
+//! allocates them, `--session-region` its fleet region and `--protocol-id` the game's transport
+//! protocol id. `--token-expiry-s`, `--mint-per-account` and `--mint-per-server-s` feed
+//! `net.token_expiry_s`, `online.mint_per_account` and `online.mint_per_server_s` to
+//! `SessionConfig::from_settings`; the service refuses to start when the per-server rate times
+//! the lifetime, plus the burst, is over 32,768.
 //!
 //! `--party-cap` is for dev runs: it feeds `online.party_cap` (1 to 16, default 4) to
 //! `PartiesConfig::from_settings`. Deployed services take the game's resolved setting from
@@ -30,6 +48,13 @@ struct Args {
     dev_key: Option<std::path::PathBuf>,
     party_cap: Option<i64>,
     residency_region: String,
+    keys: euc_online_svc::KeyArgs,
+    protocol_id: u64,
+    session_server: SocketAddr,
+    session_region: String,
+    token_expiry_s: Option<i64>,
+    mint_per_account: Option<i64>,
+    mint_per_server_s: Option<i64>,
 }
 
 fn args() -> Result<Args, String> {
@@ -40,6 +65,16 @@ fn args() -> Result<Args, String> {
         dev_key: None,
         party_cap: None,
         residency_region: String::new(),
+        keys: euc_online_svc::KeyArgs::default(),
+        protocol_id: 0,
+        session_server: SocketAddr::from(([127, 0, 0, 1], 40000)),
+        session_region: "local".into(),
+        token_expiry_s: None,
+        mint_per_account: None,
+        mint_per_server_s: None,
+    };
+    let int = |name: &str, value: String| -> Result<i64, String> {
+        value.parse().map_err(|e| format!("{name}: {e}"))
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -68,6 +103,40 @@ fn args() -> Result<Args, String> {
                 out.residency_region =
                     euc_online_svc::residency_region_arg(&value("--residency-region")?)?
             }
+            "--token-key-file" => out.keys.token_key_file = Some(value("--token-key-file")?.into()),
+            "--join-key-file" => out.keys.join_key_file = Some(value("--join-key-file")?.into()),
+            "--protocol-id" => {
+                out.protocol_id = value("--protocol-id")?
+                    .parse()
+                    .map_err(|e| format!("--protocol-id: {e}"))?
+            }
+            "--session-server" => {
+                out.session_server = value("--session-server")?
+                    .parse()
+                    .map_err(|e| format!("--session-server: {e}"))?
+            }
+            "--session-region" => out.session_region = value("--session-region")?,
+            "--token-expiry-s" => {
+                let v = int("--token-expiry-s", value("--token-expiry-s")?)?;
+                if !(5..=300).contains(&v) {
+                    return Err("--token-expiry-s is 5 to 300".into());
+                }
+                out.token_expiry_s = Some(v);
+            }
+            "--mint-per-account" => {
+                let v = int("--mint-per-account", value("--mint-per-account")?)?;
+                if !(1..=60).contains(&v) {
+                    return Err("--mint-per-account is 1 to 60".into());
+                }
+                out.mint_per_account = Some(v);
+            }
+            "--mint-per-server-s" => {
+                let v = int("--mint-per-server-s", value("--mint-per-server-s")?)?;
+                if !(1..=1000).contains(&v) {
+                    return Err("--mint-per-server-s is 1 to 1000".into());
+                }
+                out.mint_per_server_s = Some(v);
+            }
             "--dev-auth" => out.dev_auth = true,
             "--dev-key" => out.dev_key = Some(value("--dev-key")?.into()),
             other => return Err(format!("unknown argument {other}")),
@@ -90,6 +159,16 @@ fn platforms(args: &Args) -> Result<Platforms, String> {
     Ok(platforms.with(Arc::new(euc_online_svc::DevAuth::new(key))))
 }
 
+#[cfg(feature = "tools")]
+fn dev_dir() -> Result<std::path::PathBuf, String> {
+    euc_online_svc::sessions::default_dev_key_dir()
+}
+
+#[cfg(not(feature = "tools"))]
+fn dev_dir() -> Result<std::path::PathBuf, String> {
+    Err("no dev keys without the tools feature".into())
+}
+
 #[cfg(not(feature = "tools"))]
 fn platforms(args: &Args) -> Result<Platforms, String> {
     if args.dev_auth || args.dev_key.is_some() {
@@ -104,6 +183,26 @@ fn main() {
         let platforms = platforms(&args)?;
         euc_online_svc::check_dev_binds(&platforms, &[args.listen, args.health])
             .map_err(|e| e.to_string())?;
+        let session_config = euc_online_svc::SessionConfig::from_settings(|key| match key {
+            euc_online_svc::sessions::TOKEN_EXPIRY_KEY => args.token_expiry_s,
+            euc_online_svc::sessions::MINT_PER_ACCOUNT_KEY => args.mint_per_account,
+            euc_online_svc::sessions::MINT_PER_SERVER_KEY => args.mint_per_server_s,
+            _ => None,
+        });
+        session_config.check()?;
+        let keys =
+            euc_online_svc::load_session_keys(&args.keys, &[args.listen, args.health], dev_dir)?;
+        for path in &keys.dev_files {
+            eprintln!("online-accounts: dev session key file {}", path.display());
+        }
+        let host = euc_online_svc::session_host(
+            args.protocol_id,
+            &keys,
+            args.session_server,
+            euc_online::RegionId(args.session_region.clone()),
+            &session_config,
+        );
+        drop(keys);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -115,6 +214,10 @@ fn main() {
             let health = tokio::net::TcpListener::bind(args.health)
                 .await
                 .map_err(|e| format!("{}: {e}", args.health))?;
+            let listening = (
+                grpc.local_addr().map_err(|e| e.to_string())?,
+                health.local_addr().map_err(|e| e.to_string())?,
+            );
             let dev_on = platforms.dev_on();
             let health = tokio::spawn(serve_health(health, dev_on, async {
                 let _ = tokio::signal::ctrl_c().await;
@@ -127,7 +230,12 @@ fn main() {
             let store = Arc::new(
                 MemoryStore::with_party_cap(config.party_cap)
                     .with_residency_region(&args.residency_region)
-                    .map_err(|e| e.to_string())?,
+                    .map_err(|e| e.to_string())?
+                    .with_sessions(host, session_config.mint),
+            );
+            eprintln!(
+                "online-accounts: listening on {}, health on {}",
+                listening.0, listening.1
             );
             let swept = store.clone();
             tokio::spawn(async move {

@@ -20,6 +20,8 @@ tools = ["euc_online/tools"]
 
 [dependencies]
 euc_online = { workspace = true }
+# Connect tokens for private sessions (ONLN-04): `Key` and, through euc_online, `TokenMinter`.
+euc_transport = { workspace = true }
 axum = { workspace = true }
 blake3 = { workspace = true }
 getrandom = { workspace = true }

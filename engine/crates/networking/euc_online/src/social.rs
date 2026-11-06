@@ -269,7 +269,7 @@ struct MemberRec {
     joined_at_s: u64,
     /// The join sequence: handover goes to the lowest. A counter, so it never ties.
     seq: u64,
-    /// The member's last `Parties` or `Social` call.
+    /// The member's last `Parties`, `Social` or `Sessions` call.
     last_call_s: u64,
 }
 
@@ -340,6 +340,8 @@ pub struct Social {
     /// As set, with when it expires.
     presence: BTreeMap<AccountId, (Presence, u64)>,
     buckets: BTreeMap<AccountId, Bucket>,
+    /// Private sessions, by party (ONLN-04): a party's session ends with the party.
+    pub(crate) sessions: crate::session::Sessions,
 }
 
 impl Default for Social {
@@ -366,6 +368,7 @@ impl Social {
             blocks: BTreeMap::new(),
             presence: BTreeMap::new(),
             buckets: BTreeMap::new(),
+            sessions: crate::session::Sessions::default(),
         }
     }
 
@@ -468,7 +471,7 @@ impl Social {
 
     /// Starts a call by `caller`: removes the idle members of the caller's party (the caller
     /// among them, if it was gone that long), then records the call.
-    fn enter(&mut self, caller: AccountId, now_s: u64) {
+    pub(crate) fn enter(&mut self, caller: AccountId, now_s: u64) {
         if let Some(party) = self.member_of.get(&caller).copied() {
             self.expire_party(party, now_s);
         }
@@ -515,7 +518,7 @@ impl Social {
     }
 
     /// The live party `account` is in, after removing its idle members.
-    fn live_party_of(&mut self, account: AccountId, now_s: u64) -> Option<PartyId> {
+    pub(crate) fn live_party_of(&mut self, account: AccountId, now_s: u64) -> Option<PartyId> {
         let party = *self.member_of.get(&account)?;
         self.expire_party(party, now_s);
         self.member_of.get(&account).copied()
@@ -573,6 +576,11 @@ impl Social {
         self.enter(caller, now_s);
         let party = self.member_of.get(&caller).ok_or(SocialError::NoParty)?;
         Ok(self.view(*party).expect("member of a live party"))
+    }
+
+    /// The party `account` is in, as held now (no expiry): for the session rules.
+    pub(crate) fn party_of(&self, account: AccountId) -> Option<PartyId> {
+        self.member_of.get(&account).copied()
     }
 
     /// The leader of `party`, if it exists (for the matchmaker's leader check).
@@ -810,6 +818,8 @@ impl Social {
         rec.revision += 1;
         if rec.members.is_empty() {
             let rec = self.parties.remove(&party).expect("live");
+            // The party's private session ends in the same step (ONLN-04).
+            self.sessions.end(party);
             for i in rec.invites {
                 if self.sent_by.get(&(i.inviter, i.invitee)) == Some(&party) {
                     self.sent_by.remove(&(i.inviter, i.invitee));
@@ -987,6 +997,7 @@ impl Social {
         self.blocks.remove(&account);
         self.presence.remove(&account);
         self.buckets.remove(&account);
+        self.sessions.remove_player(account);
     }
 
     /// Deletes expired invites and presence, idle members (with handover) and full buckets.

@@ -80,6 +80,7 @@ pub(crate) fn store_status(err: StoreError) -> Status {
         StoreError::StaleRevision => Status::aborted("stale revision; read and write again"),
         StoreError::TooLarge => Status::resource_exhausted("profile bytes over the cap"),
         StoreError::Internal => Status::internal("internal error"),
+        StoreError::SessionsOff => Status::unavailable("private sessions are off"),
     }
 }
 
@@ -306,6 +307,7 @@ impl Accounts for AccountsService {
             telemetry_id: export.telemetry_id,
             social: Some((&export.social).into()),
             residency_region: export.residency_region,
+            session: export.session.as_ref().map(Into::into),
         }))
     }
 

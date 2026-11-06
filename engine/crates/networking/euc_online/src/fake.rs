@@ -5,16 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use euc_transport::{ClientId, Key, TokenMinter, USER_DATA_BYTES};
+use euc_transport::{ClientId, Key};
 use prost::Message;
 
 use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode, REPLY_LINGER};
+use crate::join::{JoinKey, JOIN_KEY_ID};
+use crate::session::{MintConfig, MintLimits, SessionError, SessionHost};
 use crate::social::{Social, SocialError, BAD_ID, BAD_PRESENCE};
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
-    wire, AccountId, ImageDigest, MatchRequest, MatchTicket, OnlineError, PartyId, PlatformLink,
-    PlayerProfile, Presence, ProfileBytes, RegionId, ResourceClass, ServerAllocation, SkillRating,
-    TicketId, TicketState, PLATFORMS, PROFILE_BYTES_MAX,
+    wire, AccountId, ImageDigest, MatchRequest, MatchTicket, ModeId, OnlineError, PartyId,
+    PlatformLink, PlayerProfile, Presence, ProfileBytes, RegionId, ResourceClass, ServerAllocation,
+    SessionId, SessionRecord, SkillRating, TicketId, TicketState, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// What the fake's matchmaker and fleet hand out.
@@ -38,6 +40,11 @@ pub struct FakeConfig {
     /// The residency region new accounts get, empty for none (ONLN-13). Never the fleet
     /// `region` above.
     pub residency_region: String,
+    /// The master join key join tokens are derived from (ONLN-04). A test opens a token with
+    /// `join_key.session_key(session)`, as the server hosting it would.
+    pub join_key: JoinKey,
+    /// The mint limits ([`FakeOnline::set_mint_limits`] applies a change).
+    pub mint: MintConfig,
 }
 
 impl FakeConfig {
@@ -54,7 +61,25 @@ impl FakeConfig {
             token_lifetime_s: 30,
             token_timeout_s: 10,
             residency_region: String::new(),
+            join_key: JoinKey::from_bytes(
+                JOIN_KEY_ID,
+                blake3::derive_key("euc_online fake join key", &token_key.0),
+            ),
+            mint: MintConfig::default(),
         }
+    }
+
+    /// What a mint names, from this configuration.
+    fn host(&self) -> SessionHost {
+        SessionHost::new(
+            self.protocol_id,
+            self.token_key,
+            self.join_key.clone(),
+            self.server_addr,
+            self.region.clone(),
+            self.token_lifetime_s,
+            self.token_timeout_s,
+        )
     }
 }
 
@@ -77,6 +102,7 @@ pub struct FakeOnline {
     tickets: BTreeMap<TicketId, (AccountId, MatchTicket)>,
     next_id: u64,
     next_client: u64,
+    limits: MintLimits,
 }
 
 /// What the fake stores for an account.
@@ -116,7 +142,6 @@ impl FakeCall {
 impl FakeOnline {
     pub fn new(config: FakeConfig) -> Self {
         Self {
-            config,
             calls: BTreeMap::new(),
             next_call: 1,
             latency_polls: 0,
@@ -130,7 +155,39 @@ impl FakeOnline {
             tickets: BTreeMap::new(),
             next_id: 1,
             next_client: 1,
+            limits: MintLimits::new(config.mint),
+            config,
         }
+    }
+
+    /// Sets the mint limits, with fresh buckets.
+    pub fn set_mint_limits(&mut self, mint: MintConfig) {
+        self.config.mint = mint;
+        self.limits = MintLimits::new(mint);
+    }
+
+    /// Mints through the one mint function, with the next client id.
+    fn mint(
+        &mut self,
+        account: AccountId,
+        session: SessionId,
+    ) -> Result<ServerAllocation, OnlineError> {
+        // The connection id is per allocation, never the account: the join token is what tells
+        // a server which account a connection is.
+        let client = ClientId(self.next_client);
+        let host = self.config.host();
+        let token = self
+            .limits
+            .mint(&host, account, session, client, self.config.now_s * 1000)
+            .map_err(session_status)?;
+        self.next_client += 1;
+        Ok(ServerAllocation {
+            region: host.region.clone(),
+            endpoint: host.server,
+            token,
+            resource_class: self.config.resource_class.clone(),
+            image: self.config.image,
+        })
     }
 
     pub fn config_mut(&mut self) -> &mut FakeConfig {
@@ -320,6 +377,10 @@ impl FakeOnline {
                     telemetry_id: stored.telemetry_id,
                     social: Some((&self.social.export(account, self.config.now_s)).into()),
                     residency_region: stored.residency_region.clone(),
+                    session: self
+                        .social
+                        .session_export(account, self.config.now_s)
+                        .map(|s| (&SessionRecord::from(&s)).into()),
                 }
                 .encode_to_vec()
             }
@@ -530,30 +591,58 @@ impl FakeOnline {
                     ));
                 }
                 ticket.state = TicketState::Allocated;
-                // The connection id is per allocation, never the account: ONLN-04's join token
-                // is what tells a server which account a connection is.
-                let client = ClientId(self.next_client);
-                self.next_client += 1;
-                let c = &self.config;
-                let token = TokenMinter::new(c.protocol_id, c.token_key)
-                    .mint_random(
-                        client,
-                        &[c.server_addr],
-                        c.now_s,
-                        c.token_lifetime_s,
-                        c.token_timeout_s,
-                        // The join token (ONLN-04) rides here; the fake sends none.
-                        [0; USER_DATA_BYTES],
-                    )
-                    .map_err(|err| status(StatusCode::Internal, err.to_string()))?;
-                let allocation = ServerAllocation {
-                    region: c.region.clone(),
-                    endpoint: c.server_addr,
-                    token,
-                    resource_class: c.resource_class.clone(),
-                    image: c.image,
-                };
+                // A session for the match, through the one mint function (ONLN-04).
+                let session = SessionId(self.fresh_id());
+                let allocation = self.mint(caller, session)?;
                 wire::ServerAllocation::from(&allocation).encode_to_vec()
+            }
+            Method::CreatePrivateSession => {
+                let request =
+                    wire::CreatePrivateSessionRequest::decode(request).map_err(invalid)?;
+                let id = SessionId(self.fresh_id());
+                let session = self
+                    .social
+                    .create_private_session(
+                        caller.expect("needs login"),
+                        id,
+                        ModeId(request.mode),
+                        self.config.region.clone(),
+                        self.config.now_s,
+                    )
+                    .map_err(session_status)?;
+                wire::CreatePrivateSessionResponse {
+                    session: Some((&session).into()),
+                }
+                .encode_to_vec()
+            }
+            Method::JoinSession => {
+                let request = wire::JoinSessionRequest::decode(request).map_err(invalid)?;
+                let id = SessionId(id_arg(&request.session, "session")?);
+                let caller = caller.expect("needs login");
+                self.social
+                    .joinable_session(caller, id, self.config.now_s)
+                    .map_err(session_status)?;
+                let allocation = self.mint(caller, id)?;
+                self.social.add_player(caller, id);
+                wire::ServerAllocation::from(&allocation).encode_to_vec()
+            }
+            Method::GetSession => {
+                wire::GetSessionRequest::decode(request).map_err(invalid)?;
+                wire::GetSessionResponse {
+                    session: self
+                        .social
+                        .session(caller.expect("needs login"), self.config.now_s)
+                        .as_ref()
+                        .map(Into::into),
+                }
+                .encode_to_vec()
+            }
+            Method::EndSession => {
+                wire::EndSessionRequest::decode(request).map_err(invalid)?;
+                self.social
+                    .end_session(caller.expect("needs login"), self.config.now_s)
+                    .map_err(session_status)?;
+                wire::EndSessionResponse {}.encode_to_vec()
             }
         })
     }
@@ -610,6 +699,11 @@ fn dev_token_name(token: &[u8]) -> Option<&[u8]> {
 /// A 16-byte id from a request, or `InvalidArgument` [`BAD_ID`].
 fn id_arg(bytes: &[u8], what: &str) -> Result<u128, OnlineError> {
     id128_from_wire(bytes, what).map_err(|_| status(StatusCode::InvalidArgument, BAD_ID))
+}
+
+/// The status a service answers a session rule or a mint refusal with.
+fn session_status(err: SessionError) -> OnlineError {
+    status(err.code(), err.message())
 }
 
 /// The status a service answers a social rule with.
