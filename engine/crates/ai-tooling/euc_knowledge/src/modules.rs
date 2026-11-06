@@ -23,7 +23,9 @@ pub struct ModuleSpec {
     pub crates: Vec<String>,
     /// From the field table: `P1 (v1), v2 by P4, v3 by P7`.
     pub phase: String,
-    /// The **Done.** paragraph of the implementation status.
+    /// Every **Done** paragraph of the implementation status, in order, separated by a blank
+    /// line: the **Done.** paragraph as it stands, and each labelled one (`**Done (input, NETC-02,
+    /// review).**`) as `input, NETC-02, review: ...`.
     pub done: String,
     /// The **Still to do.** paragraph of the implementation status.
     pub todo: String,
@@ -64,8 +66,11 @@ impl ModuleSpec {
                     _ => {}
                 }
             } else if in_status {
-                if let Some(done) = line.strip_prefix("**Done.**") {
-                    spec.done = done.trim().to_string();
+                if let Some(done) = done_paragraph(line) {
+                    if !spec.done.is_empty() {
+                        spec.done.push_str("\n\n");
+                    }
+                    spec.done.push_str(&done);
                 } else if let Some(todo) = line.strip_prefix("**Still to do.**") {
                     spec.todo = todo.trim().to_string();
                 }
@@ -122,6 +127,17 @@ fn file_name(path: &Path) -> String {
         .to_string()
 }
 
+/// `**Done.** A server.` gives `A server.`; `**Done (input, NETC-02).** A buffer.` gives
+/// `input, NETC-02: A buffer.`. Any other line gives `None`.
+fn done_paragraph(line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("**Done.**") {
+        return Some(rest.trim().to_string());
+    }
+    let rest = line.strip_prefix("**Done (")?;
+    let (label, body) = rest.split_once(").**")?;
+    Some(format!("{}: {}", label.trim(), body.trim()))
+}
+
 /// `| Layer | L6 Tooling |` gives `("Layer", "L6 Tooling")`.
 fn table_row(line: &str) -> Option<(&str, &str)> {
     let cells: Vec<&str> = line
@@ -175,6 +191,18 @@ mod tests {
             "## Implementation status\n**Done.** Not started.\n",
         );
         assert!(!empty.started());
+    }
+
+    #[test]
+    fn reads_every_done_paragraph() {
+        let text = "## Implementation status\n\n**Done.** Clock sync (NETC-01).\n\n**Done (input pipeline, NETC-02, review).** A jitter buffer.\n\nMore about it.\n\n**Done (phase 3).** Rewind.\n\n**Still to do.** Prediction.\n\n## Purpose and scope\n\n**Done (elsewhere).** Not status.\n";
+        let spec = ModuleSpec::parse("networking", "netcode", PathBuf::new(), text);
+        assert_eq!(
+            spec.done,
+            "Clock sync (NETC-01).\n\ninput pipeline, NETC-02, review: A jitter buffer.\n\nphase 3: Rewind."
+        );
+        assert_eq!(spec.todo, "Prediction.");
+        assert!(spec.started());
     }
 
     #[test]
