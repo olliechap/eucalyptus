@@ -48,6 +48,11 @@ message LoginResponse {
   // Telemetry's pseudonym for this account (TELE-13): random, never 0, the same at every
   // login, destroyed with the account. Never derived from the account id; never logged.
   fixed64 telemetry_id = 3;
+  // The account's data residency region: telemetry's region id (1 to 16 of [a-z0-9-], starting
+  // with a letter or digit), set on the account record when the account is made. Never a
+  // match's fleet region. Empty when the account has none. The client passes it unchanged to
+  // telemetry (ONLN-13).
+  string residency_region = 4;
 }
 
 message PlatformLink {
@@ -133,6 +138,8 @@ message AccountExport {
   fixed64 telemetry_id = 3;
   // The caller's block list, party membership, presence and live invites (ONLN-03).
   SocialExport social = 4;
+  // The account's data residency region, as login returns it (ONLN-13).
+  string residency_region = 5;
 }
 
 message DeleteAccountRequest {

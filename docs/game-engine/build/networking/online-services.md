@@ -460,7 +460,7 @@ required; Everything needed to be fully operational (Sanctions, Keys).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-02, TELE-10 | todo |
+| P3b | S | ONLN-02, TELE-10 | review |
 
 **Goal.** Telemetry stores each account's data in that account's residency region, which online
 services owns. `LoginResponse` returns the account's data residency region beside the telemetry
@@ -481,18 +481,45 @@ profile. How an account's region is first chosen, and whether it can ever move (
 data migrated), is the game's region policy, a person's decision. The dev service sets it from
 configuration. Ruling: `reviews/tele10-expansion-review.md`, R1.
 
-**Tests.** The contract suite: login returns the region, and an empty string for an account
-without one; it does not change with the match's fleet region; export includes it and deletion
-removes it; a region that is not a telemetry region id is refused when it is stored.
+The service keeps the region on the account record, set once when the account is made from the
+store's configured value (`MemoryStore::with_residency_region`; the dev binary's
+`--residency-region`, empty by default), and no RPC changes it. `LoginResponse` carries it as
+field 4 and `AccountExport` as field 5. `OnlineClient::residency_region() -> Option<&str>` is
+`None` without a session and `Some("")` for an account with none, returned exactly as received.
+`euc_online::valid_residency_region` mirrors `euc_telemetry::valid_region`, which owns the
+format, and a test in `euc_online_svc` compares the two. The game makes the call documented on
+`OnlineClient::residency_region` after every login, logout and deletion. The first engine crate
+that owns both an `OnlineClient` and a `TelemetryClient` takes the call over. Rulings:
+`reviews/onln13-expansion-review.md`.
 
-**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- proto
---check`; `cargo run -p xtask -- ci`.
+**Tests.** The contract suite against `FakeOnline` and the dev service: login returns the
+configured region, the same at every login, and an empty string for an account without one; the
+region is fixed at creation and no served call changes it; export includes it; after deletion a
+new account for the same identity gets the configured default. The SDK passes an invalid value
+from the wire on unchanged. The store and the binary refuse an invalid region. The two region
+rules agree on every input tried. An integration test goes from login through
+`TelemetryClient::set_account` to a loopback ingest: a valid region is stored under that region,
+not defaulted, and an invalid one pauses uploads and sends nothing.
 
-**Review.** The value is the account's residency region, never a fleet region.
+**Settings.** None. `--residency-region` is a dev-binary flag, as `--party-cap` is.
 
-**Spec.** Online services spec, accounts and `LoginResponse`; the telemetry module spec's
-Integration points and Interface requests ("online-services", the request R1 wrote); TELE-10's
-review `reviews/tele10-expansion-review.md` (R1).
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo test -p euc_online -p euc_online_svc --features euc_online/tools,euc_online_svc/tools`; `cargo run -p xtask -- proto --check`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** The value is the account's residency region, never a fleet region, and no code path
+derives it from a `RegionId` or `online.region`. The SDK never repairs, filters or empties it.
+The documented call passes the telemetry id, never the account id. No audit line or status
+message carries the region. Export and deletion: a person's review (module spec, "Human review
+required"); the design was ruled in reviews/onln13-expansion-review.md under Ollie's delegation,
+open to his override.
+
+**Built.** `account.proto` fields 4 and 5 with the reviewed comments, regenerated; the account
+record keeps the region from `MemoryStore::with_residency_region` (and `set_residency_region` for
+accounts made later), and login, export and deletion carry or clear it; `online-accounts
+--residency-region` reads it through `residency_region_arg`; `OnlineClient::residency_region` with
+the documented call; `FakeConfig::residency_region`; `euc_online::valid_residency_region` with
+`residency_region_rule_matches_telemetry`. Debug output shows only whether a region is set. The
+contract suite gains four checks, run against the fake and the service, and the harness can set
+the region new accounts get.
 
 ### ONLN-14 Friends
 

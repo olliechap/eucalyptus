@@ -35,6 +35,9 @@ pub struct FakeConfig {
     pub token_lifetime_s: u64,
     /// The connection timeout minted into tokens.
     pub token_timeout_s: u16,
+    /// The residency region new accounts get, empty for none (ONLN-13). Never the fleet
+    /// `region` above.
+    pub residency_region: String,
 }
 
 impl FakeConfig {
@@ -50,6 +53,7 @@ impl FakeConfig {
             now_s: 1_700_000_000,
             token_lifetime_s: 30,
             token_timeout_s: 10,
+            residency_region: String::new(),
         }
     }
 }
@@ -80,6 +84,7 @@ struct FakeAccount {
     identity: Vec<u8>,
     name: String,
     telemetry_id: u64,
+    residency_region: String,
     bytes: ProfileBytes,
 }
 
@@ -243,6 +248,7 @@ impl FakeOnline {
                                 identity,
                                 name,
                                 telemetry_id,
+                                residency_region: self.config.residency_region.clone(),
                                 bytes: ProfileBytes::default(),
                             },
                         );
@@ -255,6 +261,7 @@ impl FakeOnline {
                     profile: Some((&self.profile(account)).into()),
                     auth_token,
                     telemetry_id: self.stored[&account].telemetry_id,
+                    residency_region: self.stored[&account].residency_region.clone(),
                 }
                 .encode_to_vec()
             }
@@ -312,6 +319,7 @@ impl FakeOnline {
                     profile_bytes: Some((&stored.bytes).into()),
                     telemetry_id: stored.telemetry_id,
                     social: Some((&self.social.export(account, self.config.now_s)).into()),
+                    residency_region: stored.residency_region.clone(),
                 }
                 .encode_to_vec()
             }

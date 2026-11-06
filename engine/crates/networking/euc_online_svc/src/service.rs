@@ -239,6 +239,7 @@ impl Accounts for AccountsService {
             profile: Some((&login.profile).into()),
             auth_token: login.auth_token.to_vec(),
             telemetry_id: login.telemetry_id,
+            residency_region: login.residency_region,
         }))
     }
 
@@ -304,6 +305,7 @@ impl Accounts for AccountsService {
             profile_bytes: Some((&export.profile_bytes).into()),
             telemetry_id: export.telemetry_id,
             social: Some((&export.social).into()),
+            residency_region: export.residency_region,
         }))
     }
 

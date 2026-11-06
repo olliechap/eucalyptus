@@ -285,7 +285,7 @@ Still open:
 **Scope.** `euc_telemetry_svc`: the ingest service with regional residency, monitoring 60 Hz at 150
 players and 128 Hz for small modes. It applies the ceiling rule in Ingest and privacy; partitions
 the store by game and then region; runs `expire` on a schedule; gives clients an endpoint per
-residency region; moves the local ingest out of shipping builds.
+residency region; moves the local ingest out of shipping builds. When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
 

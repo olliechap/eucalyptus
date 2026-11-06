@@ -33,3 +33,8 @@ tracing = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+# The residency region's rule cross-check and the login-to-upload test (ONLN-13). Loopback
+# transport only: no TLS in the service's test graph.
+euc_telemetry = { workspace = true, default-features = false }

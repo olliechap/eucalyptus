@@ -250,6 +250,8 @@ pub struct AccountExport {
     pub telemetry_id: Option<TelemetryId>,
     /// Block list, party membership, presence and live invites (ONLN-03).
     pub social: SocialExport,
+    /// The account's data residency region, as login returns it; empty for none (ONLN-13).
+    pub residency_region: String,
 }
 
 /// A party member, as its party sees it. `Debug` prints the account, never the name.
@@ -844,6 +846,23 @@ impl From<wire::ProfileBytes> for ProfileBytes {
     }
 }
 
+/// The longest residency region id.
+pub const MAX_RESIDENCY_REGION_LEN: usize = 16;
+
+/// Whether `region` is a residency region id: 1 to [`MAX_RESIDENCY_REGION_LEN`] characters of
+/// `[a-z0-9-]`, starting with a letter or digit.
+///
+/// Telemetry owns this format (`euc_telemetry::valid_region`). This copy lets the services check
+/// a region without a telemetry edge. `residency_region_rule_matches_telemetry` in
+/// `euc_online_svc` compares the two.
+pub fn valid_residency_region(region: &str) -> bool {
+    let b = region.as_bytes();
+    (1..=MAX_RESIDENCY_REGION_LEN).contains(&b.len())
+        && b[0] != b'-'
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
 /// A wire telemetry id: 0 means none was issued, which never fails a login.
 pub(crate) fn telemetry_id_from_wire(id: u64) -> Option<TelemetryId> {
     (id != 0).then_some(TelemetryId(id))
@@ -856,6 +875,7 @@ impl From<&AccountExport> for wire::AccountExport {
             profile_bytes: Some((&e.profile_bytes).into()),
             telemetry_id: e.telemetry_id.map_or(0, |t| t.0),
             social: Some((&e.social).into()),
+            residency_region: e.residency_region.clone(),
         }
     }
 }
@@ -867,6 +887,7 @@ impl TryFrom<wire::AccountExport> for AccountExport {
             profile: required(w.profile, "profile")?.try_into()?,
             profile_bytes: w.profile_bytes.map(Into::into).unwrap_or_default(),
             telemetry_id: telemetry_id_from_wire(w.telemetry_id),
+            residency_region: w.residency_region,
             social: w
                 .social
                 .map(TryInto::try_into)
@@ -1085,5 +1106,29 @@ impl TryFrom<wire::SocialExport> for SocialExport {
             invites_sent: records(&w.invites_sent)?,
             invites_received: records(&w.invites_received)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod residency_tests {
+    use super::*;
+
+    /// The same table as `euc_telemetry`'s `region_ids_are_short_lowercase_tokens`.
+    #[test]
+    fn residency_regions_are_short_lowercase_tokens() {
+        for ok in ["eu", "us-east-1", "a", "0123456789abcdef", "a-"] {
+            assert!(valid_residency_region(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "-eu",
+            "EU",
+            "eu west",
+            "eu/../x",
+            "0123456789abcdefg",
+            "é",
+        ] {
+            assert!(!valid_residency_region(bad), "{bad}");
+        }
     }
 }

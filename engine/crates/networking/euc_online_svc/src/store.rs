@@ -45,6 +45,8 @@ pub struct Login {
     pub profile: PlayerProfile,
     pub auth_token: [u8; AUTH_TOKEN_BYTES],
     pub telemetry_id: u64,
+    /// The account's residency region, empty for none (ONLN-13).
+    pub residency_region: String,
 }
 
 /// What an export returns.
@@ -55,6 +57,8 @@ pub struct Export {
     pub telemetry_id: u64,
     /// Block list, party membership, presence and live invites (ONLN-03).
     pub social: SocialExport,
+    /// The account's residency region, as login returns it (ONLN-13).
+    pub residency_region: String,
 }
 
 /// What the social rules may ask about other accounts, inside the store's lock.
@@ -102,13 +106,16 @@ pub trait AccountStore: SocialStore {
     fn export(&self, account: AccountId, now_s: u64) -> Result<Export, StoreError>;
     /// Deletes an account: profile, profile bytes, identity links and telemetry id go, and
     /// every auth token of it stops working; it leaves its party, and its invites, block list
-    /// and presence go (ONLN-03). Only the id and the time of deletion stay.
+    /// and presence go (ONLN-03), and its residency region goes (ONLN-13). Only the id and the
+    /// time of deletion stay.
     fn delete(&self, account: AccountId, now_s: u64) -> Result<(), StoreError>;
 }
 
 struct Account {
     identity: PlatformIdentity,
     telemetry_id: u64,
+    /// The residency region, set once when the account is made; nothing changes it (ONLN-13).
+    residency_region: String,
     bytes: ProfileBytes,
     /// Hashes of this account's live tokens, oldest first.
     tokens: VecDeque<[u8; 32]>,
@@ -128,7 +135,25 @@ struct State {
     tombstones: BTreeMap<AccountId, u64>,
     telemetry_ids: BTreeSet<u64>,
     tokens: BTreeMap<[u8; 32], TokenEntry>,
+    /// The residency region new accounts get, empty for none (ONLN-13).
+    residency_region: String,
 }
+
+/// A residency region that is not a region id ([`euc_online::valid_residency_region`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadRegion(pub String);
+
+impl std::fmt::Display for BadRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} is not a residency region id (1 to 16 of a-z, 0-9 and -, not starting with -)",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for BadRegion {}
 
 /// The store in memory.
 #[derive(Default)]
@@ -150,6 +175,33 @@ impl MemoryStore {
                 ..State::default()
             }),
         }
+    }
+
+    /// The residency region new accounts get (the dev binary's `--residency-region`). Empty
+    /// means none; anything else must be a region id, or it is refused. Accounts keep the region
+    /// they were made with.
+    pub fn with_residency_region(self, region: &str) -> Result<Self, BadRegion> {
+        if !region.is_empty() && !euc_online::valid_residency_region(region) {
+            return Err(BadRegion(region.to_string()));
+        }
+        let mut state = self.state.into_inner().unwrap_or_else(|p| p.into_inner());
+        state.residency_region = region.to_string();
+        Ok(Self {
+            state: Mutex::new(state),
+        })
+    }
+
+    /// Changes the residency region accounts made from now on get, as
+    /// [`MemoryStore::with_residency_region`]; accounts already made keep theirs. For tests and
+    /// dev runs that model a service restarted with another value.
+    pub fn set_residency_region(&self, region: &str) -> Result<(), BadRegion> {
+        if !region.is_empty() && !euc_online::valid_residency_region(region) {
+            return Err(BadRegion(region.to_string()));
+        }
+        if let Ok(mut state) = self.lock() {
+            state.residency_region = region.to_string();
+        }
+        Ok(())
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, StoreError> {
@@ -227,6 +279,7 @@ impl State {
             Account {
                 identity: identity.clone(),
                 telemetry_id,
+                residency_region: self.residency_region.clone(),
                 bytes: ProfileBytes::default(),
                 tokens: VecDeque::new(),
             },
@@ -259,6 +312,7 @@ impl AccountStore for MemoryStore {
             revoked.extend(stored.tokens.pop_front());
         }
         let telemetry_id = stored.telemetry_id;
+        let residency_region = stored.residency_region.clone();
         for hash in revoked {
             state.tokens.remove(&hash);
         }
@@ -266,6 +320,7 @@ impl AccountStore for MemoryStore {
             profile: state.profile(account)?,
             auth_token,
             telemetry_id,
+            residency_region,
         })
     }
 
@@ -339,6 +394,7 @@ impl AccountStore for MemoryStore {
             profile_bytes: stored.bytes.clone(),
             telemetry_id: stored.telemetry_id,
             social,
+            residency_region: stored.residency_region.clone(),
         })
     }
 
@@ -450,6 +506,42 @@ mod tests {
         // A login reaps every expired token.
         store.login(&dev("b"), 200 + AUTH_TOKEN_LIFE_S).unwrap();
         assert_eq!(store.live_tokens(), 1);
+    }
+
+    #[test]
+    fn an_account_keeps_the_region_it_was_made_with() {
+        let a = MemoryStore::new().with_residency_region("test-a").unwrap();
+        let b = MemoryStore::new().with_residency_region("test-b").unwrap();
+        let la = a.login(&dev("p"), 0).unwrap();
+        let lb = b.login(&dev("p"), 0).unwrap();
+        assert_eq!(
+            (la.residency_region.as_str(), lb.residency_region.as_str()),
+            ("test-a", "test-b")
+        );
+        a.set_residency_region("test-c").unwrap();
+        assert_eq!(a.login(&dev("p"), 1).unwrap().residency_region, "test-a");
+        assert_eq!(a.login(&dev("q"), 1).unwrap().residency_region, "test-c");
+        let account = la.profile.account;
+        assert_eq!(a.export(account, 1).unwrap().residency_region, "test-a");
+        a.delete(account, 2).unwrap();
+        assert_eq!(a.login(&dev("p"), 3).unwrap().residency_region, "test-c");
+    }
+
+    #[test]
+    fn an_invalid_residency_region_is_refused() {
+        for bad in ["EU", "eu west", "-eu", "0123456789abcdefg"] {
+            assert_eq!(
+                MemoryStore::new().with_residency_region(bad).err(),
+                Some(BadRegion(bad.into()))
+            );
+            assert!(MemoryStore::new().set_residency_region(bad).is_err());
+            assert!(crate::residency_region_arg(bad)
+                .unwrap_err()
+                .starts_with("--residency-region"));
+        }
+        assert!(MemoryStore::new().with_residency_region("").is_ok());
+        assert_eq!(crate::residency_region_arg("eu-1").unwrap(), "eu-1");
+        assert_eq!(crate::residency_region_arg("").unwrap(), "");
     }
 
     #[test]

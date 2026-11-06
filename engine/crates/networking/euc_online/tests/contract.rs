@@ -411,6 +411,7 @@ fn bad_replies_are_errors_not_panics() {
                 profile: Some(w),
                 auth_token: vec![1],
                 telemetry_id: 0,
+                residency_region: String::new(),
             }
             .encode_to_vec(),
         ));
@@ -432,6 +433,7 @@ fn bad_replies_are_errors_not_panics() {
             profile: Some((&profile()).into()),
             auth_token: Vec::new(),
             telemetry_id: 0,
+            residency_region: String::new(),
         }
         .encode_to_vec(),
     ));
@@ -445,6 +447,7 @@ fn logged_in(bytes: Vec<u8>) -> OnlineClient<Canned> {
         profile: Some((&profile()).into()),
         auth_token: vec![1],
         telemetry_id: 0,
+        residency_region: String::new(),
     }
     .encode_to_vec();
     let mut client = OnlineClient::new(Canned(login));
@@ -698,6 +701,9 @@ impl euc_online::contract::Harness for FakeHarness {
     fn set_party_cap(&mut self, cap: u32) {
         self.0 .0.borrow_mut().social_mut().set_cap(cap);
     }
+    fn set_residency_region(&mut self, region: &str) {
+        self.0 .0.borrow_mut().config_mut().residency_region = region.into();
+    }
 }
 
 #[test]
@@ -711,6 +717,7 @@ fn debug_redacts_tokens() {
     use euc_online::wire;
     let canaries = [
         "canary-token",
+        "canary-region",
         "canary-name",
         "canary-account",
         "canary-bytes",
@@ -753,6 +760,7 @@ fn debug_redacts_tokens() {
                 profile: Some(profile.clone()),
                 auth_token: b"canary-token".to_vec(),
                 telemetry_id: telemetry,
+                residency_region: "canary-region".into(),
             }
         ),
         format!("{link:?}"),
@@ -772,6 +780,7 @@ fn debug_redacts_tokens() {
                 profile_bytes: Some(bytes.clone()),
                 telemetry_id: telemetry,
                 social: None,
+                residency_region: "canary-region".into(),
             }
         ),
         format!("{token:?}"),
@@ -947,6 +956,7 @@ fn scripted_login(client: &mut OnlineClient<Scripted>, auth: u8) {
         profile: Some((&profile()).into()),
         auth_token: vec![auth],
         telemetry_id: 9,
+        residency_region: String::new(),
     }
     .encode_to_vec();
     let call = client.login(dev("x")).unwrap();
@@ -1005,4 +1015,41 @@ fn a_stale_reply_never_clears_a_newer_session() {
     wait(&mut client, current).unwrap();
     assert!(!client.is_logged_in());
     assert_eq!(client.telemetry_id(), None);
+}
+
+/// The SDK keeps the residency region exactly as the wire carried it, even one that is not a
+/// region id: telemetry's own check pauses uploads on it (ONLN-13).
+#[test]
+fn an_invalid_region_from_the_wire_is_passed_on_unchanged() {
+    let mut client = OnlineClient::new(Canned(
+        euc_online::wire::LoginResponse {
+            profile: Some((&profile()).into()),
+            auth_token: vec![1],
+            telemetry_id: 0,
+            residency_region: "EU West".into(),
+        }
+        .encode_to_vec(),
+    ));
+    run!(client, client.login(dev("x")).unwrap()).unwrap();
+    assert_eq!(client.residency_region(), Some("EU West"));
+}
+
+/// Queueing for a fleet region never changes the residency region. Fake only: this moves into
+/// the contract when ONLN-08 serves `Queue`.
+#[test]
+fn queueing_never_changes_the_region() {
+    let mut fake = fake();
+    fake.config_mut().residency_region = "test-eu".into();
+    let mut client = OnlineClient::new(fake);
+    run!(client, client_login(&mut client, "queue-region")).unwrap();
+    let party = run!(client, client.create_party().unwrap()).unwrap();
+    let request = MatchRequest {
+        party,
+        mode: ModeId(3),
+        regions: vec![RegionId("us-east".into())],
+        crossplay: true,
+    };
+    run!(client, client.queue(&request).unwrap()).unwrap();
+    run!(client, client_login(&mut client, "queue-region")).unwrap();
+    assert_eq!(client.residency_region(), Some("test-eu"));
 }
