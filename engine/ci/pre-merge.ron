@@ -38,6 +38,6 @@
         (name: "build plan check", step: Xtask(["check-plan"])),
         // Every budget row a bench can enforce has its baseline in verify/baselines.
         (name: "budgets check", step: Xtask(["budgets-sync", "--check"])),
-        (name: "cargo deny", step: Cargo(["deny", "check", "licenses", "sources", "bans"]), requires: Some("deny")),
+        (name: "cargo deny", step: Cargo(["deny", "check", "advisories", "licenses", "sources", "bans"]), requires: Some("deny")),
     ],
 )

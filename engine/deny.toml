@@ -9,17 +9,15 @@
 targets = []
 
 [advisories]
-# Unmaintained-crate advisories already in the tree. Each entry names the crate that pulls it in and
-# what replacing it would take. Remove an entry when that crate drops the dependency.
+# Unmaintained-crate advisories already in the tree. Each entry names the crate that pulls it in, what
+# replacing it would take, its approver and a review-by date (cargo-deny has no expiry field). Remove
+# an entry when that crate drops the dependency; cargo-deny's `advisory-not-detected` warning says so.
 ignore = [
-    # paste 1.0.15 (proc macro, build time only) comes in through pulp 0.22.3, which exr 1.74
-    # uses; exr is used only by euc_asset_pipeline's EXR importer. Replacing it means a newer exr
-    # that drops pulp, or another EXR decoder.
-    { id = "RUSTSEC-2024-0436", reason = "paste via pulp <- exr <- euc_asset_pipeline; build-time proc macro, no fix upstream yet" },
-    # ttf-parser 0.25 comes in through owned_ttf_parser <- ab_glyph <- sctk-adwaita <- winit 0.30's
-    # default `wayland-csd-adwaita` feature, which draws Wayland window decorations. Replacing it
-    # means turning that winit feature off in every crate that enables winit's defaults.
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser via ab_glyph <- sctk-adwaita <- winit (wayland-csd-adwaita); Wayland window decorations only" },
+    # paste 1.0.15 is a proc macro: it runs on the build host and is never linked. It comes in
+    # through pulp 0.22.3, which exr 1.74.2 depends on unconditionally; both are the latest
+    # releases. exr is used only by euc_asset_pipeline's EXR importer. Replacing it means a
+    # `[patch]` fork of pulp onto `pastey`, or another EXR decoder.
+    { id = "RUSTSEC-2024-0436", reason = "paste via pulp <- exr <- euc_asset_pipeline; build-time proc macro, no fix upstream (delegated review 2026-11-06; review by 2027-05-06)" },
 ]
 
 [licenses]
