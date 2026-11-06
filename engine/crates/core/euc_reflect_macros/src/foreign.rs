@@ -1,7 +1,8 @@
 //! Foreign attributes (REFL-04): `#[replicated(...)]` and `#[predicted(...)]` on a type, and
 //! `#[net(...)]` and `#[predict(...)]` on a field, stored as opaque attrs for the modules that
-//! own them (replication, transport and netcode; `predicted` and `predict` since NETC-12). Reflection checks only their syntax and
-//! placement; it never knows which keys exist or what a value means.
+//! own them (replication, transport and netcode; `predicted` and `predict` since NETC-12).
+//! Reflection checks only their syntax and placement; it never knows which keys exist or what a
+//! value means.
 //!
 //! A type's `#[replicated(k = v, ...)]` becomes `replicated` (a marker with no value) followed by
 //! `replicated.<k>` for each argument, and `#[predicted(..)]` likewise; a field's

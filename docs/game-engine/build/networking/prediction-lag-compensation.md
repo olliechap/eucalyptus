@@ -886,8 +886,11 @@ namespaces (`euc_reflect_macros/src/foreign.rs`).
   `PredictedPose::pose_body`; the names differ from the trait's so a type implementing both has
   no ambiguous call. Without `pose` both are `None`.
 - Enums compare by `==`, take no `#[predict]`, and refuse a quantised variant field.
-- Tests: the derived pawn equals the hand-written `matches` on 20,000 generated pairs, most at
-  or near the tolerance edges; the pose calls delegate; reflection holds the attributes;
+- The trap, documented: a field whose own type quantises inside its `NetCodec` has no step
+  the derive sees, so it compares by `==` and rolls back every tick until REPL-25.
+- Tests: NETC-03's scene (`tests/prediction.rs`) runs on the derived pawn. The derived pawn
+  equals the hand-written `matches` (kept in `tests/derive.rs`) on 20,000 generated pairs, most
+  at or near the tolerance edges; the pose calls delegate; reflection holds the attributes;
   `compile_fail` doctests for a non-`Copy` type, a tolerance below the step and a field with no
   step; 11 macro tests for every error.
 
@@ -910,6 +913,10 @@ extraction draw `NetVisualOffset::render`.
 > removes the component as offsets come and settle. NETC-13 makes it allocation-free (a scratch
 > buffer) with no insert or remove churn (keep the component on predicted entities and settle it
 > to zero).
+
+> **From NETC-12's review.** "Exactly one predicted component of an entity carries its pose" is
+> per entity, so the derive cannot check it. Reconcile warns once, as a debug check, when two
+> predicted components of one entity both return a `visual_error` or a `body_pose`.
 
 **Tests.** One server and two clients in kernel loops on loopback: the lead settles, predicted
 ticks advance through `Step`, `Resync` and `Hold`, and a pawn is predicted with no added input

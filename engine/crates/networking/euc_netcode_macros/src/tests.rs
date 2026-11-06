@@ -128,13 +128,15 @@ fn a_quantised_field_needs_a_tolerance() {
 
 #[test]
 fn bad_tolerances_are_refused() {
-    for input in [
-        parse_quote! { #[predicted] struct S { #[net(range = 0.0..=1.0, precision = 0.01)] #[predict(tolerance = 0)] x: f32 } },
-        parse_quote! { #[predicted] struct S { #[net(range = 0.0..=1.0, precision = 0.01)] #[predict(tolerance = -0.1)] x: f32 } },
-        parse_quote! { #[predicted] struct S { #[net(range = 0.0..=1.0, precision = 0.01)] #[predict(tolerance = "0.1")] x: f32 } },
-        parse_quote! { #[predicted] struct S { #[net(range = 0.0..=1.0, precision = 0.01)] #[predict(tolerance = big)] x: f32 } },
-        parse_quote! { #[predicted] struct S { #[net(range = 0.0..=1.0, precision = 0.01)] #[predict(tolerance)] x: f32 } },
+    let field: syn::Field = parse_quote!(#[net(range = 0.0..=1.0, precision = 0.01)] x: f32);
+    for predict in [
+        quote!(#[predict(tolerance = 0)]),
+        quote!(#[predict(tolerance = -0.1)]),
+        quote!(#[predict(tolerance = "0.1")]),
+        quote!(#[predict(tolerance = big)]),
+        quote!(#[predict(tolerance)]),
     ] {
+        let input: DeriveInput = parse_quote! { #[predicted] struct S { #predict #field } };
         let e = err(input);
         assert!(e.contains("takes a number above 0"), "{e}");
     }
@@ -169,7 +171,10 @@ fn attribute_mistakes_are_named() {
             "no key `slack`",
         ),
         (
-            parse_quote! { #[predicted] struct S(#[reflect(skip)] #[predict(tolerance = 1.0)] f32); },
+            parse_quote! {
+                #[predicted]
+                struct S(#[reflect(skip)] #[predict(tolerance = 1.0)] f32);
+            },
             "is `skip`",
         ),
     ];

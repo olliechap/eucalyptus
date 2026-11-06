@@ -1927,6 +1927,12 @@ owner, so a corrected client carries no quantisation error and prediction tolera
 below the codec's step. Other clients keep the quantised codec. From the PR #337 review of
 NETC-03.
 
+> **From NETC-12's review.** This relaxes NETC-12's derive rules (a tolerance at least the
+> step; a quantised field needs a tolerance) for owner-lossless predicted fields. Values that
+> can still arrive quantised (a predicted entity the client does not own yet, which NETC-03's
+> sink also routes to the reconciler) keep them. A runtime check of nested quantised fields can
+> use reflection's `net.*` attrs at `Prediction::register`.
+
 **Tests.** An owned predicted component round-trips bit-exact to its owner and quantised to
 everyone else; the wire digests are re-pinned on purpose.
 

@@ -39,6 +39,10 @@ pub struct VisualError {
 ///
 /// `matches` is the reconcile test: its tolerance for each field is at least that field's codec
 /// step, since server state arrives quantised and prediction runs at full precision.
+///
+/// The derive sees only a field's own `#[net]` keys. A field whose type quantises inside its own
+/// `NetCodec` (a nested struct of ranged `f32`s) compares by `==` and so rolls back every tick
+/// until REPL-25; split it into ranged `f32` fields, or write `matches` by hand.
 pub trait PredictedComponent: Replicated + Copy {
     /// Whether `predicted` is close enough to `server` that no rollback is needed.
     fn matches(predicted: &Self, server: &Self) -> bool;

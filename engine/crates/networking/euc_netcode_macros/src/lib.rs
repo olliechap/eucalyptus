@@ -15,9 +15,13 @@
 //! - a tolerance on a field without a step is refused, since that field arrives exact;
 //! - fields reflection skips (`#[reflect(skip)]`) are not sent, so they are not compared.
 //!
+//! A field whose own type quantises inside its `NetCodec` (a nested struct of ranged `f32`s)
+//! has no step this derive can see: it compiles, compares by `==`, and so rolls back every tick
+//! until REPL-25. Split it into ranged `f32` fields, or write `matches` by hand.
+//!
 //! An enum compares by `==` and takes no `#[predict]`. With `pose`, `visual_error` and
-//! `body_pose` come from the type's `PredictedPose` impl (`pose_error` and `pose_body`). The output depends only on the input
-//! tokens.
+//! `body_pose` come from the type's `PredictedPose` impl (`pose_error` and `pose_body`). The
+//! output depends only on the input tokens.
 
 #![forbid(unsafe_code)]
 
@@ -331,6 +335,14 @@ fn step(codec: &FieldCodec) -> Option<f64> {
     }
 }
 
+/// `v` to 4 significant figures, for messages.
+fn sig4(v: f64) -> String {
+    format!("{v:.3e}")
+        .parse::<f64>()
+        .map(|r| r.to_string())
+        .unwrap_or_else(|_| v.to_string())
+}
+
 /// One compared field.
 struct Compare {
     member: syn::Member,
@@ -349,7 +361,10 @@ fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
             if let Some((_, _, span)) = tolerance {
                 return Err(Error::new(
                     span,
-                    format!("field `{name}` is `skip`, so it is not sent or compared; it takes no tolerance"),
+                    format!(
+                        "field `{name}` is `skip`, so it is not sent or compared; it takes no \
+                         tolerance"
+                    ),
                 ));
             }
             continue;
@@ -361,9 +376,10 @@ fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
                 return Err(Error::new(
                     *span,
                     format!(
-                        "field `{name}`: tolerance {text} is below its codec step {step}; a correct \
-                         prediction can be half a step off the server's value, so use at least \
-                         the step"
+                        "field `{name}`: tolerance {text} is below its codec step {}; after a \
+                         correction the client carries up to a step of the server's \
+                         quantisation, so use at least the step",
+                        sig4(step)
                     ),
                 ));
             }
@@ -381,9 +397,10 @@ fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
                 return Err(Error::new_spanned(
                     field,
                     format!(
-                        "field `{name}` is quantised (codec step {step}), so an exact compare \
+                        "field `{name}` is quantised (codec step {}), so an exact compare \
                          always rolls back; give it `#[predict(tolerance = ..)]` of at least \
-                         the step"
+                         the step",
+                        sig4(step)
                     ),
                 ));
             }
@@ -430,8 +447,9 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
                             field,
                             format!(
                                 "an enum compares by `==`, but this field is quantised \
-                                     (codec step {step}), so it would always roll back; put it \
-                                     in a struct with a tolerance"
+                                     (codec step {}), so it would always roll back; put it \
+                                     in a struct with a tolerance",
+                                sig4(step)
                             ),
                         ));
                     }
@@ -448,8 +466,13 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
     };
     let pose_fns = pose.then(|| {
         quote! {
-            fn visual_error(old: &Self, new: &Self) -> ::core::option::Option<::euc_netcode::VisualError> {
-                ::core::option::Option::Some(<Self as ::euc_netcode::PredictedPose>::pose_error(old, new))
+            fn visual_error(
+                old: &Self,
+                new: &Self,
+            ) -> ::core::option::Option<::euc_netcode::VisualError> {
+                ::core::option::Option::Some(
+                    <Self as ::euc_netcode::PredictedPose>::pose_error(old, new),
+                )
             }
             fn body_pose(&self) -> ::core::option::Option<::euc_netcode::BodyPose> {
                 <Self as ::euc_netcode::PredictedPose>::pose_body(self)
@@ -459,7 +482,9 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let ident = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
-        impl #impl_generics ::euc_netcode::PredictedComponent for #ident #ty_generics #where_clause {
+        impl #impl_generics ::euc_netcode::PredictedComponent
+            for #ident #ty_generics #where_clause
+        {
             #[allow(clippy::float_cmp, clippy::nonminimal_bool)]
             fn matches(predicted: &Self, server: &Self) -> bool {
                 #matches

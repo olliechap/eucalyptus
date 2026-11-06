@@ -44,7 +44,10 @@
 //! ```
 //!
 //! The tolerance is at least the field's codec step: an exact compare of quantised state always
-//! rolls back, and a correct prediction can be half a step off.
+//! rolls back, and after a correction the client carries up to a step of the server's
+//! quantisation. A field whose own type quantises inside its `NetCodec` has no step the derive
+//! can see, so it compares by `==` and rolls back every tick until REPL-25: split it into ranged
+//! `f32` fields, or write `matches` by hand.
 //!
 //! ```compile_fail
 //! # use euc_netcode::PredictedComponent;
