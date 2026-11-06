@@ -354,28 +354,24 @@ fn critical_reads_pass_a_full_decode_stage() {
 }
 
 #[test]
-fn a_cancel_right_after_admission_is_kept() {
-    // A cancel once the read is charged must take the in-flight path: before admission marked
-    // the read `InFlight` under its lock, a cancel in that gap saw `Queued`, found nothing to
-    // remove from the queue, and was dropped, and the read's bytes stayed unclaimed for good.
-    let jobs = Arc::new(JobSystem::new(1));
-    let io = io_over(pack(assets()), config(), Some(Arc::clone(&jobs)));
-    let gate = Gate::hold(&jobs);
-    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
-    until("the read's admission", || io.stats().stored_bytes > 0);
-    assert_eq!(read.status(), RequestStatus::InFlight);
-    read.cancel();
-    assert_eq!(read.status(), RequestStatus::Cancelled);
-    gate.open();
-    until("the read to finish", || {
-        let stats = io.stats();
-        stats.in_flight == 0 && stats.stored_bytes == 0
-    });
-    let stats = io.stats();
-    assert_eq!(stats.cancelled, 1);
-    assert_eq!(stats.completed, 0);
-    assert_eq!(stats.unclaimed_bytes, 0, "a cancelled read holds no bytes");
-    assert_eq!(read.take_bytes(), None);
+#[cfg_attr(miri, ignore)]
+fn a_handle_dropped_right_after_admission_leaks_nothing() {
+    // Before admission marked a read `InFlight` under the lock that charges it, a handle dropped
+    // in that gap saw `Queued`, found nothing to remove from the queue and cancelled nothing, and
+    // the finished read's bytes stayed unclaimed for good. No job pool: the IO thread decodes.
+    let io = io_over(pack(assets()), config(), None);
+    for _ in 0..2000 {
+        let read = io.request(IoRequest::asset(ONE, 0, IoPriority::Visible));
+        until("admission", || {
+            io.stats().stored_bytes > 0 || read.status().is_finished()
+        });
+        drop(read);
+        until("the read to finish", || {
+            let stats = io.stats();
+            stats.in_flight == 0 && stats.stored_bytes == 0
+        });
+    }
+    assert_eq!(io.stats().unclaimed_bytes, 0);
 }
 
 /// Recomputes block `index`'s stored hash after its bytes changed.
