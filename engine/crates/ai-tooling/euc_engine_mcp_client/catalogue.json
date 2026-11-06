@@ -3651,7 +3651,7 @@
           },
           "name": "net_channel_layout",
           "permission": "world.read",
-          "summary": "An endpoint's channels in order (id, name, kind, priority, largest message) and the layout hash both ends compare at connect.",
+          "summary": "An endpoint's channels in order (id, name, kind, priority, largest message), the named schemas its layout carries (such as euc.input, sorted by name), and the layout hash both ends compare at connect.",
           "title": "Channel layout",
           "version": 1
         },
