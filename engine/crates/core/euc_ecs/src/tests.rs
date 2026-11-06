@@ -43,6 +43,7 @@ impl Event for Ping {}
 fn spawn_insert_query_and_despawn() {
     let mut world = World::new(WorldDesc {
         kind: WorldKind::Editor,
+        ..WorldDesc::default()
     });
     let entity = world.spawn();
     world.insert(entity, Position(1.0)).unwrap();
@@ -1335,4 +1336,50 @@ fn restore_refuses_bad_childof_column() {
             "the world is unchanged"
         );
     }
+}
+
+#[test]
+fn removal_stamps_past_u32_are_exact() {
+    let mut world = World::new(WorldDesc::default());
+    let pos = world.register_component::<Position>("t::Position", false);
+    let entities: Vec<Entity> = (0..4)
+        .map(|i| {
+            let e = world.spawn();
+            world.insert(e, Position(i as f32)).unwrap();
+            e
+        })
+        .collect();
+    *world.change_tick.get_mut() = (1 << 32) - 2;
+    assert!(world.track_removals(pos));
+    let last = world.advance_change_tick();
+    world.remove::<Position>(entities[0]).unwrap();
+    let mid = world.advance_change_tick();
+    assert_eq!(world.change_tick(), 1 << 32);
+    world.remove::<Position>(entities[1]).unwrap();
+    world.advance_change_tick();
+    let removed = |since| world.removed_since(pos, since).unwrap().collect::<Vec<_>>();
+    assert_eq!(removed(last), [entities[0], entities[1]]);
+    assert_eq!(removed(mid), [entities[1]], "the stamp past 2^32 is exact");
+
+    // A `since` more than 2^31 behind, with the log complete from then.
+    let mut world = World::new(WorldDesc::default());
+    let pos = world.register_component::<Position>("t::Position", false);
+    let e = world.spawn();
+    let kept = world.spawn();
+    world.insert(e, Position(1.0)).unwrap();
+    world.insert(kept, Position(2.0)).unwrap();
+    assert!(world.track_removals(pos));
+    let since = world.advance_change_tick();
+    *world.change_tick.get_mut() = since + (1 << 31) + 10;
+    world.remove::<Position>(e).unwrap();
+    assert_eq!(
+        world.removed_since(pos, since).unwrap().collect::<Vec<_>>(),
+        [e],
+        "exact records, no 2^31 window"
+    );
+    assert_eq!(
+        world.changed_since(pos, since).collect::<Vec<_>>(),
+        [kept],
+        "changed_since reports every holder that far behind"
+    );
 }

@@ -55,6 +55,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_ecs::bench_despawn_tracked",
+      "metric": "Despawn 100k entities (5 components, all tracked for removal records)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0025,
+      "hard_limit": 0.004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_ecs::bench_archetype_move",
       "metric": "Add/remove one table component (archetype move), per op",
       "unit": "s",

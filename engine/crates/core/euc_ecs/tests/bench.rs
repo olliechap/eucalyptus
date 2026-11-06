@@ -161,6 +161,22 @@ fn spawn_batch(count: usize) -> World {
     world
 }
 
+/// `spawn_batch` with all five components tracked for removal records (ECS-19).
+fn spawn_batch_tracked(count: usize) -> World {
+    let mut world = spawn_batch(count);
+    let ids = [
+        world.register_component::<Pos>("bench::Pos", false),
+        world.register_component::<Vel>("bench::Vel", false),
+        world.register_component::<Health>("bench::Health", false),
+        world.register_component::<Facing>("bench::Facing", false),
+        world.register_component::<Team>("bench::Team", false),
+    ];
+    for id in ids {
+        assert!(world.track_removals(id));
+    }
+    world
+}
+
 /// Samples of `run` on a fresh `setup()` each, in ms; setup is not timed.
 fn timed<S>(bench: &str, mut setup: impl FnMut() -> S, mut run: impl FnMut(&mut S)) {
     let mut samples = Vec::new();
@@ -360,6 +376,14 @@ fn fixtures_run_in_smoke_mode() {
     }
     assert_eq!(world.alive_count(), 0);
 
+    let mut world = spawn_batch_tracked(SMOKE);
+    let entities: Vec<Entity> = world.entities().collect();
+    let since = world.advance_change_tick();
+    for entity in entities {
+        world.despawn(entity).unwrap();
+    }
+    assert_eq!(world.removals_since(since).unwrap().count(), 5 * SMOKE);
+
     let mut world = simple(SMOKE);
     let entities: Vec<Entity> = world.entities().collect();
     toggle_moved(&mut world, &entities);
@@ -419,6 +443,24 @@ fn bench_despawn_batch() {
         "euc_ecs::bench_despawn_batch",
         || {
             let world = spawn_batch(100_000);
+            let entities: Vec<Entity> = world.entities().collect();
+            (world, entities)
+        },
+        |(world, entities)| {
+            for entity in entities.iter() {
+                world.despawn(*entity).unwrap();
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_despawn_tracked() {
+    timed(
+        "euc_ecs::bench_despawn_tracked",
+        || {
+            let world = spawn_batch_tracked(100_000);
             let entities: Vec<Entity> = world.entities().collect();
             (world, entities)
         },

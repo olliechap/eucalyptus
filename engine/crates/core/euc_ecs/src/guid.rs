@@ -319,7 +319,7 @@ impl World {
     /// table check reads the location despawn has just read; the sparse map is searched only for
     /// a type stored sparse.
     #[inline]
-    fn holds(&self, entity: Entity, ty: std::any::TypeId) -> bool {
+    pub(crate) fn holds(&self, entity: Entity, ty: std::any::TypeId) -> bool {
         if let Some(loc) = self.location.get(entity.index as usize).copied().flatten()
             && self.archetypes[loc.archetype as usize].contains(ty)
         {
