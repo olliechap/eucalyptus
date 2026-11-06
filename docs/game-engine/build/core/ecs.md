@@ -511,9 +511,11 @@ old `since > u32::MAX` early return is gone. `register_component` panics on a na
 registered twice with a different partner and names both types. Tests are in `src/tests.rs`,
 `tests/changed_alloc.rs` (`harness = false`) and `tests/bench.rs` (`bench_changed_since` with a
 10,000-entity smoke run). On the 4-core build container `bench_changed_since` measured a median of
-0.07 to 0.085 ms in release, inside the 0.1 ms hard limit and above the 0.05 ms target; a bare
-position scan over 100k `AtomicU32`s on the same container measured the same, so the walk is at
-the scan's floor there. The removal-records WP from the ruling is numbered ECS-19, since ECS-16 to
+0.07 to 0.085 ms in release, inside the 0.1 ms hard limit and above the 0.05 ms target. On that
+2.1 GHz container a bare count scan over 100k `AtomicU32`s takes about 0.02 ms and a resuming
+`position` scan about 0.035 ms, so the walk is within about twice its loop's floor; the target is
+judged on the reference machine (ruling in `reviews/ecs11-pr319-review.md`), and skipping
+unchanged blocks is ECS-20. The removal-records WP from the ruling is numbered ECS-19, since ECS-16 to
 ECS-18 were already taken.
 
 Still open:
@@ -649,6 +651,27 @@ read it instead of scanning entities.
 
 **Spec.** Replication spec Interface requests (ecs), wire format (presence mask), event stream
 (item 11); module spec [Change detection](../../modules/core/ecs.md#change-detection); ECS-11.
+
+### ECS-20 Skip unchanged stamp blocks in change iteration
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ECS-11 | todo |
+
+**Scope.** Each table column keeps, per block of rows matching its 16 KB chunk, the newest changed
+stamp in the block; sparse sets keep the same per fixed block of dense slots. A write stores the
+writer's tick with a plain relaxed store (one writer per column at a time, ticks only move on, so it
+is never older than any stamp in the block): one extra store per `get_mut`, one per block a `&mut T`
+query fetch enters. Row moves and restores take the newer of the two; swap-remove never lowers it,
+so it stays an upper bound. `changed_since` (and ECS-19's reader if it scans) skips a block whose
+summary is not newer than `since` under ECS-11's tick window; a wrapped summary only stops a skip.
+Gate: a new dormancy-heavy budget row (500k holders, 1% changed, clustered in 5% of blocks) shows
+the skip, `bench_changed_since` does not regress, and change-detection overhead (`bench_change_ticks`,
+`bench_iter_simple`) stays within the module spec's budgets. Start it when replication's P6 or P7
+fixtures, or the 500k server shard, put the gather near its budget.
+
+**Spec.** Module spec Change detection and Performance budgets; replication spec Performance budgets
+(P6, P7) and Interest management (dormancy); ECS-11 and `reviews/ecs11-pr319-review.md`.
 
 ## Module rules for implementers
 
