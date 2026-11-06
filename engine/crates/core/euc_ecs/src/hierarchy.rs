@@ -124,8 +124,8 @@ impl World {
         if kids.is_empty() {
             // `Children` is present exactly when the parent has a child, a function of
             // `ChildOf`, so a restored world (which rebuilds it from `ChildOf`) matches the live
-            // one. `Children` has no `on_remove`, so this runs no hook.
-            let _ = self.remove::<Children>(parent);
+            // one. `remove_inner` skips the public refusal, and `Children` has no `on_remove`.
+            let _ = self.remove_inner::<Children>(parent);
         } else {
             let _ = self.insert_inner(parent, Children(kids));
         }

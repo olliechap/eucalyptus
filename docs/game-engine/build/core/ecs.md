@@ -686,7 +686,8 @@ order. No new `unsafe`, settings or crates.
 entity index), and the built-in `ChildOf` column: `child_of_column`, `check_child_of_column`
 (alive parent of the right generation, not itself, and a linear walk that finds cycles) and
 `restore_child_of`. `insert`, `insert_hooked` and `despawn` lost their `ChildOf` special cases.
-`EcsError` gains `HierarchyCycle` and `EngineMaintained`. `register_reflect` and
+A public `remove::<Children>` is refused with `EngineMaintained` as well (review C2); the
+engine removes it through a crate-private `remove_inner`. `EcsError` gains `HierarchyCycle` and `EngineMaintained`. `register_reflect` and
 `register_reflected` refuse the name `ChildOf` as they do `EntityGuid`. The no-hierarchy MSNP pin
 (`world_without_hierarchy_snapshots_as_before`) was taken on the pre-ECS-16 code and is
 unchanged. `Children` is removed with the last child, so it is present exactly when a parent

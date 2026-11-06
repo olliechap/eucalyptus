@@ -210,10 +210,10 @@ impl Component for ChildOf {
 }
 
 /// The children of a parent, maintained by the engine from [`ChildOf`] and sorted by entity
-/// index. A parent holds it exactly when it has at least one child. That order exists for determinism only (the despawn cascade follows it); a sibling
-/// order users see belongs in a component of its own. Immutable, a public insert is refused
-/// with [`EcsError::EngineMaintained`], and it must not be removed: change the hierarchy
-/// through `ChildOf`.
+/// index. A parent holds it exactly when it has at least one child. That order exists for
+/// determinism only (the despawn cascade follows it); a sibling order users see belongs in a
+/// component of its own. Immutable, and a public insert or remove is refused with
+/// [`EcsError::EngineMaintained`]: change the hierarchy through `ChildOf`.
 ///
 /// ```compile_fail
 /// # use euc_ecs::{Children, World, WorldDesc};
@@ -906,6 +906,15 @@ impl World {
     }
 
     pub fn remove<T: Component>(&mut self, entity: Entity) -> Result<(), EcsError> {
+        // `Children` is the engine's: the hierarchy changes through `ChildOf` (ECS-16).
+        if !T::MUTABLE && TypeId::of::<T>() == TypeId::of::<Children>() {
+            return Err(EcsError::EngineMaintained("Children"));
+        }
+        self.remove_inner::<T>(entity)
+    }
+
+    /// [`Self::remove`] without the `Children` guard, for the engine's own upkeep.
+    pub(crate) fn remove_inner<T: Component>(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         let ty = TypeId::of::<T>();
         // As in `insert`: a mutable component is never hooked.

@@ -1181,6 +1181,19 @@ fn children_cannot_be_inserted() {
     assert!(world.get::<Children>(parent).is_none());
 }
 
+#[test]
+fn children_cannot_be_removed() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, _, child) = family(&mut world);
+    assert_eq!(
+        world.remove::<Children>(p1),
+        Err(EcsError::EngineMaintained("Children"))
+    );
+    assert_eq!(kids(&world, p1), vec![child], "the hierarchy is unchanged");
+    world.despawn(p1).unwrap();
+    assert!(!world.is_alive(child), "the cascade still finds the child");
+}
+
 /// Three levels, with a re-parent and a remove before the snapshot.
 fn tree(world: &mut World) -> Vec<Entity> {
     let ents: Vec<Entity> = (0..7).map(|_| world.spawn()).collect();
