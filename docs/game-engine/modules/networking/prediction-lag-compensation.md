@@ -23,9 +23,11 @@
 
 ## Implementation status
 
-**Done.** Clock sync (NETC-01, review). `euc_netcode` exists at layer 3 (`crates/networking/euc_netcode`), shared by client and server. `ClockSync` is the client's clock controller. `on_server_report` takes a `ServerTimingReport` and transport's `TransportStats` and returns `Applied` or `Ignored` (a report not newer than the newest one seen). `advance`, once per client kernel tick, returns a `PredictedStep`: `Step { tick }` (exactly the previous tick plus 1), `Resync { tick }` (forward only, at connect and on a hard resync), or `Hold` (predict nothing). `apply` nudges `TickClock::nudge_time_scale` and keeps the scale the clock took, so `time_dilation` reports what the kernel ran. It steers the server-measured arrival margin to the server's reported jitter-buffer target: a median of 3, an EWMA (α 0.25), and `scale = 1 + clamp(0.03 · error, ±max_nudge)`, 1.0 inside ±0.25 ticks. The lead estimate (`srtt/2 + target`, with no rttvar term: the server's adaptive target carries the jitter margin) is used only at connect and when margins go missing or clamp. A hard resync fires on an error past 250 ms on 3 reports in a row; past `max_lead_ticks` the correction is always a hold, and within a tick of the bound the scale never goes above 1.0, so the lead never passes it (at an RTT the mode does not support, inputs arrive late instead). Backwards it holds the predicted tick instead of jumping, so no tick repeats or goes back. After a correction, the filter restarts and nothing is decided for one srtt of server ticks. Only 60 Hz is accepted (`NetcodeError::UnsupportedTickRate`) until the tick-rate handshake. `ServerTimingReport` (server tick, last input tick applied, an optional signed margin, the target, cumulative late and dropped counts) has a bit-packed codec (`to_bytes`, `from_bytes`, `NetCodec`) that refuses malformed input without panicking; see Data formats. `max_lead_ticks(ms, hz)` is the lead bound the server's input window will share. Tests: `tests/clock_sync.rs` over a deterministic link model (connect at 50 to 250 ms, the lead bound at 650 and 700 ms, 100 ms RTT steps at nudges 0.02 and 0.05, client and server stalls, jitter, a late spike, target changes, bounds under hostile stats, determinism). Connect settles at once from 50 to 250 ms at both nudges, and a 100 ms RTT step settles in about 1.1 s at 0.05 and 2.3 s at 0.02. `ServerTimingReport` is not `Reflect`: reflection has no `u64`.
+**Done.** Clock sync (NETC-01, review) and the input pipeline (NETC-02, review: the `input` channel, `InputHistory`, `InputSender` and the server's `ServerInputBuffer`, in the next paragraph). `euc_netcode` exists at layer 3 (`crates/networking/euc_netcode`), shared by client and server. `ClockSync` is the client's clock controller. `on_server_report` takes a `ServerTimingReport` and transport's `TransportStats` and returns `Applied` or `Ignored` (a report not newer than the newest one seen). `advance`, once per client kernel tick, returns a `PredictedStep`: `Step { tick }` (exactly the previous tick plus 1), `Resync { tick }` (forward only, at connect and on a hard resync), or `Hold` (predict nothing). `apply` nudges `TickClock::nudge_time_scale` and keeps the scale the clock took, so `time_dilation` reports what the kernel ran. It steers the server-measured arrival margin to the server's reported jitter-buffer target: a median of 3, an EWMA (α 0.25), and `scale = 1 + clamp(0.03 · error, ±max_nudge)`, 1.0 inside ±0.25 ticks. The lead estimate (`srtt/2 + target`, with no rttvar term: the server's adaptive target carries the jitter margin) is used only at connect and when margins go missing or clamp. A hard resync fires on an error past 250 ms on 3 reports in a row; past `max_lead_ticks` the correction is always a hold, and within a tick of the bound the scale never goes above 1.0, so the lead never passes it (at an RTT the mode does not support, inputs arrive late instead). Backwards it holds the predicted tick instead of jumping, so no tick repeats or goes back. After a correction, the filter restarts and nothing is decided for one srtt of server ticks. Only 60 Hz is accepted (`NetcodeError::UnsupportedTickRate`) until the tick-rate handshake. `ServerTimingReport` (server tick, last input tick applied, an optional signed margin, the target, cumulative late and dropped counts) has a bit-packed codec (`to_bytes`, `from_bytes`, `NetCodec`) that refuses malformed input without panicking; see Data formats. `max_lead_ticks(ms, hz)` is the lead bound the server's input window will share. Tests: `tests/clock_sync.rs` over a deterministic link model (connect at 50 to 250 ms, the lead bound at 650 and 700 ms, 100 ms RTT steps at nudges 0.02 and 0.05, client and server stalls, jitter, a late spike, target changes, bounds under hostile stats, determinism). Connect settles at once from 50 to 250 ms at both nudges, and a 100 ms RTT step settles in about 1.1 s at 0.05 and 2.3 s at 0.02. `ServerTimingReport` is not `Reflect`: reflection has no `u64`.
 
-**Still to do.** Everything else below: inputs and the server's input buffer (NETC-02, which produces the report), the clock wired into replication's owner slot and the frame (NETC-03), prediction, reconciliation, interpolation, lag compensation, hit registration and rollback mode. Clock sync reads no settings yet (callers pass `ClockSyncConfig`), and 128 Hz waits for the tick-rate handshake.
+**Done (input pipeline, NETC-02, review).** `netcode_channels(builder, &schema)` adds the `input` channel (Unreliable, priority 4, `MAX_MESSAGE_BYTES`) with the `euc.input`, `euc.netcode.input` (v1) and `euc.netcode.timing` (v1) schemas, so a build whose input schema or message layout differs fails at connect with `LayoutMismatch`; `NetcodeChannels::from_layout` finds the channel and refuses a layout without them, and `describe_layout` gives the one-line log for a mismatch. The client keeps an `InputHistory` ring (push refuses a tick not above the newest, `ack_through` never moves back) and an `InputSender` that repeats `base + ceil(loss × 20)` frames, clamped to the base and 12, from the frames above the acked tick, always with the newest. The message is newest first (see Data formats), so the server's `ServerInputBuffer::receive` decodes only down to the oldest tick a frame can still change and stops; a malformed part counts `malformed` and changes nothing else, a message past 4 a tick counts `flooded`, frames outside `last_taken + 1 ..= server_tick + max_lead` count out of window, a client-set `SYNTHESIZED` flag is cleared and counted, and repeats count as duplicates. `take(tick)` (consecutive ticks only) returns `TakenInput::Real` or `Synthesized`: the last real frame with edges cleared, aim assist zeroed and axes decayed by 0.75 a tick and flushed to zero once quantisation stops them moving (zero after 16 ticks from full scale), flagged and quantised. The target depth adapts: `0.5 + 2 · J` from the margin's jitter (gain 1/16) plus a late bump of 0.25 a late tick (at most 2.5, halving every 600 takes), held in 0.5 to 3 ticks, rising at once and falling 1/480 tick a tick. `timing_report` builds NETC-01's report. Tests: `tests/input_pipeline.rs` (19 tests: loss, out-of-window and hostile input, dedupe, late frames, synthesis, the adaptive target at σ = 4 ms, the sender's redundancy and acks, the worst-case MTU message of 699 bytes, the layout, and the clock and buffer closing the loop at 80 ms, where 94% of frames run at a scale of 1.0 with no late tick). `bench_input_buffer_150` measures 0.039 ms for 150 clients a tick in release (budget 0.05).
+
+**Still to do.** Everything else below: the clock and input pipeline wired into replication's owner slot and the frame (NETC-03), prediction, reconciliation, interpolation, lag compensation, hit registration and rollback mode. Clock sync and the input buffer read no settings yet (callers pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time waits on TRAN-15, and 128 Hz waits for the tick-rate handshake.
 
 ## Purpose and scope
 
@@ -300,7 +302,7 @@ and deterministic (fighting, arcade, sports, the P1 game if it adds online play)
 - Server: input buffer drain in `PreTick`; lag compensation in `Tick` (gameplay calls it during
   weapon systems); rewind buckets evaluated as parallel jobs.
 - Memory: predicted history ≤ 64 KB per predicted entity group; interpolation buffers ≈ 8 states
-  × ≈ 64 B × 2,000 remote entities ≈ 1 MB; server input buffers ≈ 150 × 16 × 32 B ≈ 77 KB; hitbox
+  × ≈ 64 B × 2,000 remote entities ≈ 1 MB; server input buffers ≈ 150 clients × 32 slots (the 300 ms window at 60 Hz, rounded to a power of two) × one `InputFrame` each; hitbox
   history lives in physics' `RewindBuffer` budget.
 
 ## Public API sketch
@@ -397,25 +399,54 @@ pub fn max_lead_ticks(max_lead_ms: u32, tick_hz: u32) -> u64;
 pub struct TickRate { pub hz: u16 } // 60 or 128
 
 // ---------- Inputs ----------
-/// Client: inputs by tick, kept until acked + max rewind. Server: per-client jitter buffer.
-pub struct InputHistory { /* ring of (tick, InputFrame, flags) */ }
+// As built (NETC-02).
+pub fn netcode_channels(b: ChannelLayoutBuilder, schema: &InputSchema) -> ChannelLayoutBuilder;
+pub struct NetcodeChannels { pub input: ChannelId }
+impl NetcodeChannels {
+    pub fn from_layout(layout: &ChannelLayout, schema: &InputSchema) -> Result<Self, NetcodeError>;
+}
+pub fn describe_layout(layout: &ChannelLayout) -> String;
+
+/// Client: inputs by tick (the frame carries its tick), kept until acked and while the ring has room.
+pub struct InputHistory { /* ring of Option<InputFrame> */ }
 
 impl InputHistory {
-    pub fn push(&mut self, tick: u64, frame: InputFrame);
+    pub fn new(capacity: usize) -> Self;
+    pub fn push(&mut self, frame: InputFrame) -> Result<(), NetcodeError>;
     pub fn get(&self, tick: u64) -> Option<&InputFrame>;
     pub fn ack_through(&mut self, tick: u64);
-    pub fn range(&self, from: u64, to_inclusive: u64) -> impl Iterator<Item = (u64, &InputFrame)>;
+    pub fn range(&self, from: u64, to_inclusive: u64) -> impl Iterator<Item = &InputFrame>;
+    pub fn newest_tick(&self) -> Option<u64>;
+    pub fn acked_through(&self) -> Option<u64>;
 }
 
-#[derive(Component, Default)]
-pub struct ServerInputBuffer { /* per owning connection, adaptive depth */ }
+pub struct InputSender { /* base redundancy */ }
+impl InputSender {
+    pub fn new(base_redundancy: u8) -> Self;
+    pub fn redundancy(&self, stats: &TransportStats) -> usize;
+    pub fn encode(&self, history: &InputHistory, stats: &TransportStats, schema: &InputSchema,
+                  out: &mut Vec<u8>) -> Result<usize, NetcodeError>;
+}
+pub fn decode_input_message(bytes: &[u8], schema: &InputSchema) -> Result<Vec<InputFrame>, NetcodeError>;
+
+/// Server: one per owning connection, adaptive depth.
+pub struct ServerInputBuffer { /* ring of frames, bitmasks, target, stats */ }
 
 impl ServerInputBuffer {
-    pub fn take(&mut self, tick: u64) -> TakenInput;  // Real(frame) or Synthesized(frame)
+    pub fn new(config: InputBufferConfig, schema: &InputSchema) -> Result<Self, NetcodeError>;
+    pub fn receive(&mut self, bytes: &[u8], arrival_tick: f64, server_tick: u64) -> ReceiveOutcome;
+    pub fn take(&mut self, tick: u64) -> Result<TakenInput, NetcodeError>;
+    pub fn timing_report(&mut self, server_tick: u64) -> ServerTimingReport;
+    pub fn target_ticks(&self) -> f32;
     pub fn occupancy_ticks(&self) -> f32;
+    pub fn stats(&self) -> &InputBufferStats;
 }
 
+pub struct InputBufferConfig { pub tick_hz: u32, pub max_lead_ms: u32, pub initial_target_ticks: f32 }
 pub enum TakenInput { Real(InputFrame), Synthesized(InputFrame) }
+pub enum ReceiveOutcome { Accepted { kept: usize }, Malformed, Flooded }
+pub struct InputBufferStats { /* real, synthesized, streaks, late, dropped_out_of_window,
+                                  duplicates, malformed, forged_flags, flooded */ }
 
 // ---------- Reconciliation ----------
 #[derive(Resource)]
@@ -564,10 +595,17 @@ fn move_character(
 
 ## Data formats and schemas
 
-- **Input channel** (declared on the transport endpoint): `input` = `Unreliable`, highest
-  priority. Message: `{first_tick u64 (varint delta vs last acked), count u8, client_interp_delay_ms
-  u8, view_dir QuantizedDir, frames: [InputFrame delta-coded vs previous frame], hit_claims: [HitClaim]}`.
-  Hit claims ride with the fire input so the server has both in the same tick.
+- **Input channel** (added by `netcode_channels`): `input` = `Unreliable`, priority 4, above
+  every replication channel, with `MAX_MESSAGE_BYTES`. The message, `euc.netcode.input` v1, is
+  newest first, written by `BitWriter`: a 4-bit count (1 to 15; the sender writes at most 12),
+  the newest frame whole (`InputFrame::write` against no frame), then each older frame
+  delta-coded against the newer one before it (a negative zig-zag tick delta), then zero padding
+  to a byte. Each message decodes on its own: there is no baseline from earlier packets. The
+  reader refuses a zero count, a malformed frame, ticks that do not decrease, and, when it reads
+  the whole message, more than 7 trailing bits or a set padding bit. A typical 6-frame message is
+  53 bytes; the worst case (12 frames of the largest schema, every field at its widest) is 699.
+  The client's interp delay and hit claims (hit claims ride with the fire input so the server has
+  both in the same tick) come as later versions of the message, with NETC-05 and NETC-06.
 - **`InputFrame` wire layout** is owned by [input](../gameplay/input.md); netcode adds only the
   tick framing and redundancy. Typical encoded frame 50–90 bits, worst case ≤ 200 bits. Input
   implements `InputBitWriter`/`InputBitReader` for `euc_math`'s `BitWriter`/`BitReader`, so
@@ -661,7 +699,7 @@ tick ≤ 3 ms); P6 150 participants at 60 Hz (≤ 12 ms) and 128 Hz for sessions
 | P6: server lag compensation per 60 Hz tick (150 players, ≤ 200 shots, 20 hitboxes each) | ≤ 0.6 ms | 1.0 ms | `bench_rewind_150x60` |
 | P6: server lag compensation per 128 Hz tick, sessions of ≤ 48 (≤ 100 shots) | ≤ 0.25 ms | 0.4 ms | `bench_rewind_48x128` |
 | P7: server lag compensation per 128 Hz tick, densest pockets (150 players, ≤ 120 shots) | ≤ 0.4 ms | 0.7 ms | `bench_rewind_150x128` |
-| Server input buffer handling, 150 clients | ≤ 0.05 ms per tick | 0.1 ms | Server profile |
+| Server input buffer handling, 150 clients | ≤ 0.05 ms per tick | 0.1 ms | `bench_input_buffer_150` |
 | Hit registration agreement (server confirms client claim) at ≤ 150 ms RTT | ≥ 99% (P3, P6, P7) | 98% | Hit-reg accuracy suite (roadmap P3, P6) |
 | Hit verdict latency | ≤ RTT + 1 tick for 99% | RTT + 2 ticks | Server/client timestamp correlation |
 | Misprediction visible snaps (> 5 cm) | ≤ 1% of corrections | 2% | Prediction error telemetry (README §2.4) |

@@ -1,13 +1,33 @@
 //! Prediction and lag compensation (`euc_netcode`).
 //!
-//! Built so far (NETC-01): [`ClockSync`], the client's clock controller, which steers the
-//! predicted lead by time dilation from the server's [`ServerTimingReport`] and owns the predicted
-//! tick, and the report's bit-packed codec. Everything else in the module spec is still to come.
+//! Built so far:
+//! - NETC-01: [`ClockSync`], the client's clock controller, which steers the predicted lead by
+//!   time dilation from the server's [`ServerTimingReport`] and owns the predicted tick, and the
+//!   report's bit-packed codec.
+//! - NETC-02: the `input` channel and its schemas ([`netcode_channels`]), the client's
+//!   [`InputHistory`] and [`InputSender`], the input message codec, and the server's per-client
+//!   jitter buffer [`ServerInputBuffer`], which builds the timing report.
+//!
+//! Everything else in the module spec is still to come.
 
+mod buffer;
+mod channels;
 mod clock;
+mod input;
 mod report;
 
+pub use buffer::{
+    InputBufferConfig, InputBufferStats, ReceiveOutcome, ServerInputBuffer, TakenInput,
+    MAX_MESSAGES_PER_TICK,
+};
+pub use channels::{
+    describe_layout, netcode_channels, NetcodeChannels, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME,
+    INPUT_MESSAGE_SCHEMA_VERSION,
+};
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
+pub use input::{
+    decode_input_message, InputHistory, InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
+};
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
 };
@@ -20,8 +40,23 @@ pub enum NetcodeError {
     #[error("malformed server timing report: {0}")]
     MalformedTimingReport(&'static str),
     /// Only 60 Hz is supported until the tick-rate handshake exists (128 Hz is P6).
-    #[error("unsupported tick rate {0} Hz: clock sync runs at 60 Hz")]
+    #[error("unsupported tick rate {0} Hz: netcode runs at 60 Hz")]
     UnsupportedTickRate(u32),
+    /// An input message that is truncated, malformed or badly padded.
+    #[error("malformed input message: {0}")]
+    MalformedInput(&'static str),
+    /// Frames the client cannot encode (a frame that does not fit the input schema).
+    #[error("cannot encode input: {0}")]
+    EncodeInput(String),
+    /// A frame pushed to the input history whose tick is not above the newest one.
+    #[error("input frame for tick {got} is not above the newest, {newest}")]
+    StaleInput { newest: u64, got: u64 },
+    /// The channel layout lacks netcode's channel or schemas, or declares them differently.
+    #[error("netcode channel layout: {0}")]
+    Layout(&'static str),
+    /// `ServerInputBuffer::take` was called with a tick other than the one after the last.
+    #[error("input buffer take for tick {got}, expected {expected}")]
+    NonConsecutiveTake { expected: u64, got: u64 },
 }
 
 /// The furthest ahead of the server a client's input may be, in whole ticks:

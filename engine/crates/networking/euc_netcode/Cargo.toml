@@ -11,12 +11,15 @@ side = "shared"
 ships = true
 
 [dependencies]
+# Default features off (the workspace entry): frames and schemas, no window or SDL on a server.
+euc_input = { workspace = true }
 euc_kernel = { workspace = true }
 euc_transport = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 euc_math = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
