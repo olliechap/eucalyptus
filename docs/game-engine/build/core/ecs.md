@@ -630,10 +630,11 @@ updated:
 `capture_columns_into` and `restore_columns`.
 - Each set entry keeps its `TypeId`, its bound `ComponentId` and monomorphised capture, restore and
   size functions. A snapshot keeps a `Vec<Option<T>>` per type, one value per captured entity.
-- A capture groups the captured positions by archetype with a counting sort, keeping each one's
-  row. Each type then finds its column once per archetype and reads rows directly, writing every
-  slot once with no clear first. A snapshot holds nothing the size of the world: its bookkeeping
-  is per captured entity, plus one counter per archetype.
+- A capture groups the captured positions by archetype, keeping each one's row: a scoped capture
+  sorts them, an unscoped one counting-sorts over the archetypes. Each type then finds its column
+  once per archetype and reads rows directly, writing every slot once with no clear first. A
+  scoped snapshot holds only per-captured-entity bookkeeping, nothing in proportion to the world's
+  entities or archetypes.
 - A scoped restore, or a sparse type, goes entity by entity in ascending index order through
   `get_mut`, `insert_inner` and `remove_inner`. An unscoped restore of a table type walks the
   type's columns in place (`Archetype::write_each`, which stamps a written row changed and keeps
@@ -647,8 +648,9 @@ updated:
   every entity holding the set's types (`bench_rollback_restore_scoped`) 0.0033 ms.
 - Tests: `tests/rollback.rs` (the list above, plus
   `rollback_removals_follow_component_id_then_index` and
-  `scoped_snapshot_memory_follows_the_capture`, a scoped capture of 16 in a 100k-entity world
-  under 4 KB), `tests/rollback_alloc.rs`, the three `compile_fail` doctests on
+  `scoped_snapshot_memory_follows_the_capture` and `scoped_snapshot_memory_ignores_world_archetypes`,
+  a scoped capture of 16 under 4 KB in a 100k-entity world and in one with over 1,000
+  archetypes), `tests/rollback_alloc.rs`, the three `compile_fail` doctests on
   `RollbackSetBuilder::with`, and the rollback fixtures in `fixtures_run_in_smoke_mode`.
 - `rollback_respawns_same_ids` is not built: a column restore never touches the allocator, so
   `restore_puts_back_values_on_survivors` checks that the next eight `spawn` and `reserve_entity`

@@ -791,3 +791,67 @@ fn scoped_snapshot_memory_follows_the_capture() {
         "an unscoped one follows the world"
     );
 }
+
+/// Ten table tags, combined in 1,024 ways, give the world over 1,000 archetypes.
+macro_rules! tags {
+    ($($tag:ident),*) => {
+        $(
+            #[derive(Clone, Copy)]
+            struct $tag;
+            impl Component for $tag {}
+        )*
+        fn tag_all(world: &mut World, e: Entity, bits: u32) {
+            let mut bit = 0;
+            $(
+                if bits & (1 << bit) != 0 {
+                    world.insert(e, $tag).unwrap();
+                }
+                bit += 1;
+            )*
+            let _ = bit;
+        }
+    };
+}
+tags!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9);
+
+#[test]
+fn scoped_snapshot_memory_ignores_world_archetypes() {
+    let (mut world, _) = world();
+    let entities = populate(&mut world, 2_048);
+    for (i, e) in entities.iter().enumerate() {
+        tag_all(&mut world, *e, (i % 1024) as u32);
+    }
+    assert!(
+        world.archetype_count() > 1_000,
+        "{}",
+        world.archetype_count()
+    );
+    for e in entities.iter().step_by(2_048 / 16) {
+        world.insert(*e, Predicted).unwrap();
+    }
+    let set = RollbackSet::builder()
+        .with::<Pos>()
+        .with::<Vel>()
+        .with::<Stun>()
+        .scope::<Predicted>()
+        .bind(&world)
+        .unwrap();
+    let mut snap = world.capture_columns(&set).unwrap();
+    assert_eq!(snap.entities().len(), 16);
+    let bytes = snap.memory_bytes();
+    assert!(bytes < 4096, "a scoped capture of 16 holds {bytes} bytes");
+    world.capture_columns_into(&set, &mut snap).unwrap();
+    assert_eq!(snap.memory_bytes(), bytes);
+    // The capture reads every archetype's rows right, and the restore puts them back.
+    for e in snap.entities() {
+        assert_eq!(snap.get::<Pos>(*e), world.get::<Pos>(*e));
+        assert_eq!(snap.get::<Stun>(*e), world.get::<Stun>(*e));
+    }
+    for e in snap.entities().to_vec() {
+        world.get_mut::<Pos>(e).unwrap().0 += 1;
+    }
+    world.restore_columns(&snap).unwrap();
+    for e in snap.entities() {
+        assert_eq!(snap.get::<Pos>(*e), world.get::<Pos>(*e));
+    }
+}

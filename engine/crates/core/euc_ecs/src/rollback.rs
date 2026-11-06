@@ -208,8 +208,8 @@ pub struct ColumnSnapshot {
     world: Option<WorldId>,
     scope: Option<TypeId>,
     entities: Vec<Entity>,
-    /// Capture-time bookkeeping, all in proportion to the capture (and the world's archetype
-    /// count for `counts`), never to the world's entities.
+    /// Capture-time bookkeeping, in proportion to the capture. `counts` (one per world
+    /// archetype) is kept by an unscoped snapshot only, which is the size of the world anyway.
     rows: Vec<u32>,
     order: Vec<u32>,
     groups: Vec<(u32, u32)>,
@@ -407,8 +407,8 @@ impl World {
     ///
     /// The captured entities are the live entities holding the set's scope marker, or every
     /// live entity without one. Reserved entities are not alive yet, so they are not captured.
-    /// A scoped capture costs time and memory in proportion to the captured values and the
-    /// world's archetype count, not its entities.
+    /// A scoped capture's memory follows the captured values alone, and its time the captured
+    /// values and the scope's archetypes, not the world's entities.
     pub fn capture_columns_into(
         &self,
         set: &RollbackSet,
@@ -454,35 +454,52 @@ impl World {
                 snap.entities.sort_unstable_by_key(|entity| entity.index);
             }
         }
-        // Group the captured positions by archetype (a counting sort), so each type finds its
-        // column once per archetype and reads rows directly.
+        // Group the captured positions by archetype, so each type finds its column once per
+        // archetype and reads rows directly.
         let location = |entity: &Entity| {
             self.location[entity.index as usize].expect("a live entity has a location")
         };
-        snap.counts.clear();
-        snap.counts.resize(self.archetypes.len(), 0);
         snap.rows.clear();
-        for entity in &snap.entities {
-            let loc = location(entity);
-            snap.rows.push(loc.row);
-            snap.counts[loc.archetype as usize] += 1;
-        }
+        snap.rows
+            .extend(snap.entities.iter().map(|entity| location(entity).row));
         snap.groups.clear();
-        let mut start = 0;
-        for (arch, count) in snap.counts.iter_mut().enumerate() {
-            if *count > 0 {
-                snap.groups.push((arch as u32, start + *count));
-            }
-            let at = start;
-            start += *count;
-            *count = at;
-        }
         snap.order.clear();
-        snap.order.resize(snap.entities.len(), 0);
-        for (pos, entity) in snap.entities.iter().enumerate() {
-            let slot = &mut snap.counts[location(entity).archetype as usize];
-            snap.order[*slot as usize] = pos as u32;
-            *slot += 1;
+        if set.scope.is_some() {
+            // A sort, so the snapshot holds nothing in proportion to the world's archetypes.
+            snap.counts = Vec::new();
+            snap.order.extend(0..snap.entities.len() as u32);
+            let entities = &snap.entities;
+            snap.order
+                .sort_unstable_by_key(|pos| (location(&entities[*pos as usize]).archetype, *pos));
+            for (at, pos) in snap.order.iter().enumerate() {
+                let arch = location(&entities[*pos as usize]).archetype;
+                match snap.groups.last_mut() {
+                    Some((last, end)) if *last == arch => *end = at as u32 + 1,
+                    _ => snap.groups.push((arch, at as u32 + 1)),
+                }
+            }
+        } else {
+            // Every live entity is captured: a counting sort over the archetypes.
+            snap.counts.clear();
+            snap.counts.resize(self.archetypes.len(), 0);
+            for entity in &snap.entities {
+                snap.counts[location(entity).archetype as usize] += 1;
+            }
+            let mut start = 0;
+            for (arch, count) in snap.counts.iter_mut().enumerate() {
+                if *count > 0 {
+                    snap.groups.push((arch as u32, start + *count));
+                }
+                let at = start;
+                start += *count;
+                *count = at;
+            }
+            snap.order.resize(snap.entities.len(), 0);
+            for (pos, entity) in snap.entities.iter().enumerate() {
+                let slot = &mut snap.counts[location(entity).archetype as usize];
+                snap.order[*slot as usize] = pos as u32;
+                *slot += 1;
+            }
         }
         let view = CaptureView {
             entities: &snap.entities,
