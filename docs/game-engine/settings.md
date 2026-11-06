@@ -246,5 +246,7 @@ settings file holds its spec's current value until then.
 
 | Question | Specs | In the files |
 |---|---|---|
-| Time-scale nudge | runtime-kernel says 0.02, which settles in about 2.5 s against a 2 s target; netcode NC-D2 asks for 0.05 | 0.02 |
+| Time-scale nudge | runtime-kernel said 0.02, which settles in about 2.5 s against a 2 s target; netcode NC-D2 asks for 0.05 | 0.05 (see the resolution below) |
 | Frame budgets | navigation, behaviour and population add to 5.7 ms of a 5 ms simulation budget; world-partition's hard limits add to 1.3 ms of 1.0 ms on the critical path | Each spec's own numbers |
+
+Time-scale nudge. Resolution (delegated review, 2026-11-06): 0.05 by the Decision Maker under Ollie's delegation of person-only calls; reasoning in reviews/netc01-expansion-review.md Q1. `kernel.max_time_scale_nudge` and `DEFAULT_MAX_TIME_SCALE_NUDGE` are 0.05 from NETC-01. Ollie may override it.

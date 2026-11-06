@@ -1,0 +1,97 @@
+{
+  "crate": "euc_netcode",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_netcode::bench_resim_window",
+      "metric": "Client reconcile + re-simulate, worst case (owned pawn + vehicle, full window: 15 ticks at 60 Hz, 32 at 128 Hz)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0008,
+      "hard_limit": 0.0015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_netcode::bench_interp_450",
+      "metric": "Client interpolation of 150 remote pawns + 300 vehicles/props per frame",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_netcode::bench_rewind_16x60",
+      "metric": "P3: server lag compensation per 60 Hz tick (16 players, ≤ 40 shots)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0001,
+      "hard_limit": 0.0002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_netcode::bench_rewind_150x60",
+      "metric": "P6: server lag compensation per 60 Hz tick (150 players, ≤ 200 shots, 20 hitboxes each)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0006,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_netcode::bench_rewind_48x128",
+      "metric": "P6: server lag compensation per 128 Hz tick, sessions of ≤ 48 (≤ 100 shots)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00025,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_netcode::bench_rewind_150x128",
+      "metric": "P7: server lag compensation per 128 Hz tick, densest pockets (150 players, ≤ 120 shots)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0004,
+      "hard_limit": 0.0007,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_netcode::bench_rollback_8",
+      "metric": "Rollback mode: 8-frame rollback of a P1-scale world",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
