@@ -878,8 +878,8 @@ impl World {
    `horizon: u64` (0 at creation), `tracked_from` per `ComponentId` (`None` while untracked), the
    latest `tracked_from`, a sorted `(TypeId, ComponentId)` list of tracked types, the tracked
    sparse components in ascending `ComponentId`, and, per archetype, its tracked `ComponentId`s in
-   ascending order (filled lazily, up to the world's archetype count, by the first despawn that
-   needs them, and cleared when `track_removals` adds an id). A
+   ascending order (filled lazily, up to the world's archetype count, on the first despawn that
+   needs one, and cleared when tracking changes or a restore rebuilds the archetypes). A
    world that never tracks allocates none of it. The first `track_removals` reserves
    `removal_log_capacity` records.
 2. Recording pushes `(entity, id, change_tick())`. At capacity it first pops the oldest record and
@@ -1321,16 +1321,23 @@ tools (through `ComponentType::find`), `session_run_until` and UI bindings use i
 `reflected_reg` and `resource_reg` resolve through it and map `NameError` to `UnknownComponent`,
 `UnknownResource` or `AmbiguousName`. `restore_ron` checks every column against the codecs before
 `restore_entity_state` (`check_column_known`), so a short-keyed snapshot changes nothing. UI rows
-keep the parsed name and resolve it on their first extract, caching the path, because
-`instantiate` has no world: `UiTemplate::check` is where an unknown or ambiguous name is reported,
-and a row whose name does not resolve reads nothing, as a missing field does. Tests:
+keep the parsed name and resolve it on an extract, caching the path, because `instantiate` has no
+world. `UiBindings` remembers the world's id and `World::reflected_epoch` (which rises with each
+new reflected registration) the paths were resolved at; a change clears every cached path, so a
+short name that turns ambiguous stops reading the first type. A row whose name does not resolve
+reads nothing and counts in `ExtractStats::unresolved`; `UiTemplate::check` names why. A game's UI
+loader calls `UiTemplate::check(&world)` once the world has its registrations, in development
+builds and in tests. The tools resolve through `ComponentType::find`, which uses `resolve_name`
+over the reflected entries' paths and returns `NameError`; the schema lists an alias exactly when
+`find` resolves it to its own entry. Tests:
 `euc_reflect/tests/type_path.rs` (`derive_emits_path`) and `registry.rs`
 (`type_registry_keys_by_path`, `resolve_name_prefers_an_exact_path`); `euc_ecs/tests/type_paths.rs`
 (`short_name_lookup_unique_and_ambiguous`, `an_exact_path_wins_over_another_types_short_name`,
 `two_modules_settings_resources`, `restore_refuses_short_keyed_columns`); `euc_ecs`'s
 `agent_surface` tests; `euc_replication/tests/registry.rs` (`register_reflect_then_bind`,
 `bind_then_register_reflect`, `two_modules_health_in_one_world`) and `src/registry/tests.rs`
-(`name_mismatch_refused`); `euc_ui/tests/template.rs` (`bindings_name_types_by_path`);
+(`name_mismatch_refused`); `euc_ui/tests/template.rs` (`bindings_name_types_by_path`,
+`cached_paths_follow_new_registrations`);
 `euc_engine_mcp`'s `run_until_refuses_unknown_and_ambiguous_components`; `euc_script`'s
 `pinned_path_survives_module_move`. The only golden that changed is `BEFORE_ECS09`, as approved;
 `repl_schema.json`, `catalogue.json` and `WITHOUT_HIERARCHY_MSNP` are byte-identical.
@@ -1349,6 +1356,11 @@ Downstream changes for the studio and games:
 - `TypeMigration::type_name` and `MigrationMissing` name the path.
 - A world snapshot saved before this change is refused by `restore_ron`; rekey its reflected
   columns by path with a text edit.
+- `ExtractStats` has a new `unresolved` field.
+
+**Still open.** A snapshot row that fails to decode after the name check stops a restore
+part-way, with the entity state already restored (predates ECS-22); it needs a decode pass before
+any change in its own WP.
 
 ## Module rules for implementers
 

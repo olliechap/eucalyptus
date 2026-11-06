@@ -1015,12 +1015,12 @@ impl Condition {
             })?;
         let name = until["component"].as_str().unwrap_or_default();
         let component = match ComponentType::find(components, name) {
-            Ok(Some(kind)) => kind.name.to_string(),
-            Ok(None) => world
+            Ok(kind) => kind.name.to_string(),
+            Err(euc_reflect::NameError::Unknown(_)) => world
                 .reflected_path(name)
                 .map_err(|err| ToolError::invalid("/until/component", err.to_string()))?
                 .to_string(),
-            Err(message) => return Err(ToolError::invalid("/until/component", message)),
+            Err(err) => return Err(ToolError::invalid("/until/component", err.to_string())),
         };
         let condition = Self {
             entity,

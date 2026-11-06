@@ -167,7 +167,7 @@ impl World {
 
     /// Every tracked removal after change tick `since`, in removal order: one pass for a reader of
     /// many components. Allocates nothing and does not move the change tick. A world that tracks
-    /// nothing yields no records and no error.
+    /// nothing yields no records and no error, so a reader checks `track_removals` at bind.
     ///
     /// The order is the order the world applied removals, so the same history gives the same
     /// records. Within one despawn the entity's records are contiguous and in ascending

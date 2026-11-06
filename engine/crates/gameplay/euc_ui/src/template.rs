@@ -34,7 +34,7 @@
 
 use std::collections::BTreeMap;
 
-use euc_ecs::{EcsError, Entity, World};
+use euc_ecs::{EcsError, Entity, World, WorldId};
 use euc_reflect::{Path, PathSeg, TypeKind, Value};
 use serde::{Deserialize, Serialize};
 
@@ -231,7 +231,12 @@ impl UiTemplate {
 
     /// Types every binding against the reflected components and resources of `world`: the type
     /// must be registered, its first field must exist, and a field whose type is known must suit
-    /// the binding's kind. Fields under a nested type are checked when they are read.
+    /// the binding's kind. Fields under a nested type are checked when they are read. A type
+    /// name that is unknown, or a short name more than one reflected type has, is an error
+    /// naming the candidates (ECS-22).
+    ///
+    /// A game's UI loader calls `UiTemplate::check(&world)` once the world has its
+    /// registrations, in development builds and in tests.
     pub fn check(&self, world: &World) -> Result<(), UiError> {
         let mut result = Ok(());
         visit(&self.root, &mut |node| {
@@ -634,6 +639,9 @@ pub struct UiBindings {
     rows: Vec<BindingRow>,
     /// The world tick of the last extract; `None` before the first.
     since: Option<u64>,
+    /// The world and its `reflected_epoch` the rows' cached paths were resolved in. Another
+    /// world, or new reflected registrations, clear every cached path (ECS-22).
+    resolved_in: Option<(WorldId, u64)>,
 }
 
 /// What one [`UiBindings::extract`] did.
@@ -645,6 +653,10 @@ pub struct ExtractStats {
     pub written: usize,
     /// Rows skipped because their component did not change.
     pub skipped: usize,
+    /// Rows whose type name did not resolve in this world: unknown, or a short name more than
+    /// one reflected type has. They read nothing. [`UiTemplate::check`] names them; a caller
+    /// seeing this above 0 runs it.
+    pub unresolved: usize,
 }
 
 impl UiBindings {
@@ -680,6 +692,13 @@ impl UiBindings {
     /// field is read only when its component's change tick moved; a resource field is read every
     /// time. A field that is missing or cannot make the property's kind leaves the property as
     /// it was. Call [`UiTree::update`] after it.
+    ///
+    /// Each row resolves its type name once, by the world's rule (a path, or a unique short
+    /// name), and reads by the path after that. When the world or its `reflected_epoch` changes,
+    /// every row resolves again and is read. A row whose name does not resolve reads nothing
+    /// and counts in [`ExtractStats::unresolved`]; [`UiTemplate::check`] reports why. A game's
+    /// UI loader calls `UiTemplate::check(&world)` once the world has its registrations, in
+    /// development builds and in tests.
     pub fn extract(
         &mut self,
         world: &World,
@@ -687,6 +706,14 @@ impl UiBindings {
         cx: &mut ReactiveCx,
     ) -> ExtractStats {
         let mut stats = ExtractStats::default();
+        let key = (world.id(), world.reflected_epoch());
+        if self.resolved_in != Some(key) {
+            for row in &mut self.rows {
+                row.resolved = None;
+            }
+            self.resolved_in = Some(key);
+            self.since = None;
+        }
         let since = self.since;
         for row in &mut self.rows {
             let resolved = match row.resolved {
@@ -696,8 +723,10 @@ impl UiBindings {
                         RowSource::Entity(_) => world.reflected_path(&row.path.type_name),
                         RowSource::Resource => world.reflected_resource_path(&row.path.type_name),
                     };
-                    // An unknown or ambiguous name reads nothing, as a missing field does.
+                    // An unknown or ambiguous name reads nothing, as a missing field does, and is
+                    // counted.
                     let Ok(path) = found else {
+                        stats.unresolved += 1;
                         continue;
                     };
                     row.resolved = Some(path);

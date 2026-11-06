@@ -62,31 +62,21 @@ impl ComponentType {
     }
 
     /// The entry of `types` that `name` names, as the `ecs_*` tools resolve it: an entry's name
-    /// exactly, else a reflected entry's short name while no other entry has it (ECS-22).
-    /// `Ok(None)` when no entry has the name; `Err` names the entries an ambiguous one has.
+    /// exactly, else [`euc_reflect::resolve_name`] over the reflected entries' paths, so a
+    /// reflected entry's short name works while no other reflected entry has it (ECS-22).
     pub fn find<'a>(
         types: &'a [ComponentType],
         name: &str,
-    ) -> Result<Option<&'a ComponentType>, String> {
+    ) -> Result<&'a ComponentType, euc_reflect::NameError> {
         if let Some(kind) = types.iter().find(|kind| kind.name == name) {
-            return Ok(Some(kind));
+            return Ok(kind);
         }
-        let mut found: Vec<&ComponentType> = types
+        let reflected = types.iter().filter(|kind| kind.alias.is_some());
+        let path = euc_reflect::resolve_name(name, reflected.map(|kind| kind.name))?;
+        Ok(types
             .iter()
-            .filter(|kind| kind.alias == Some(name))
-            .collect();
-        match found.len() {
-            0 => Ok(None),
-            1 => Ok(Some(found[0])),
-            _ => {
-                found.sort_by_key(|kind| kind.name);
-                let paths: Vec<&str> = found.iter().map(|kind| kind.name).collect();
-                Err(format!(
-                    "`{name}` names more than one component: {}; name one by its path",
-                    paths.join(", ")
-                ))
-            }
-        }
+            .find(|kind| kind.name == path)
+            .expect("resolve_name returns an entry's name"))
     }
 }
 
@@ -519,26 +509,25 @@ fn run(
     Ok(value)
 }
 
-/// Each alias no other entry has as its name or alias, with the index of its entry, in entry
-/// order.
+/// Each alias that [`ComponentType::find`] resolves to its own entry, with that entry's index,
+/// in entry order: the schema lists exactly what the handlers accept.
 fn aliases(types: &[ComponentType]) -> Vec<(&'static str, usize)> {
     types
         .iter()
         .enumerate()
         .filter_map(|(at, kind)| kind.alias.map(|alias| (alias, at)))
-        .filter(|(alias, _)| {
-            types
-                .iter()
-                .filter(|kind| kind.name == *alias || kind.alias == Some(*alias))
-                .count()
-                == 1
+        .filter(|(alias, at)| {
+            ComponentType::find(types, alias).is_ok_and(|found| std::ptr::eq(found, &types[*at]))
         })
         .collect()
 }
 
 /// The entry `name` names ([`ComponentType::find`]), or why there is none.
 fn find_kind<'a>(types: &'a [ComponentType], name: &str) -> Result<&'a ComponentType, String> {
-    ComponentType::find(types, name)?.ok_or_else(|| "unknown component".into())
+    ComponentType::find(types, name).map_err(|err| match err {
+        euc_reflect::NameError::Unknown(_) => "unknown component".to_string(),
+        other => format!("{other}; name one by its path"),
+    })
 }
 
 /// `"3v1"`: index 3, generation 1.
@@ -825,7 +814,7 @@ mod tests {
         let message = find_kind(&types, "Health").err().unwrap();
         assert_eq!(
             message,
-            format!("`Health` names more than one component: {A}, {B}; name one by its path")
+            format!("`Health` names more than one reflected type: {A}, {B}; name one by its path")
         );
     }
 }

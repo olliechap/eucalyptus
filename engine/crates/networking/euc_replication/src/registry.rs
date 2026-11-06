@@ -252,10 +252,10 @@ impl ReplicationRegistryBuilder {
     /// Sorts components by [`Replicated::NAME`] and classes by name (byte order), assigns ids,
     /// registers each component in `world` and computes both hashes.
     ///
-    /// Each component is registered under `NAME`, its reflected path, in net id order; one
-    /// `World::register_reflect` already registered keeps its id (ECS-22). A component its owner already registered keeps its id and
-    /// storage, so run `finish` after every plugin that owns a replicated component has
-    /// registered it.
+    /// Each component is registered under `NAME`, its reflected path, in net id order (ECS-22).
+    /// A component its owner already registered, with `World::register_reflect` or otherwise,
+    /// keeps its id and storage, so run `finish` after every plugin that owns a replicated
+    /// component has registered it.
     pub fn finish(self, world: &mut World) -> Result<ReplicationRegistry, RegistryError> {
         let Self {
             mut components,

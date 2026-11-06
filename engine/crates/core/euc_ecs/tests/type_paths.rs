@@ -249,6 +249,7 @@ fn restore_refuses_short_keyed_columns() {
         target.restore_ron(&unknown),
         Err(EcsError::Snapshot("unknown Shield".into()))
     );
+    assert_eq!(target.snapshot_ron().unwrap(), before);
     // `restore_ron_known` skips and names it, as before.
     let (_, skipped) = target.restore_ron_known(&old).unwrap();
     assert_eq!(skipped, ["Health"]);

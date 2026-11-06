@@ -1137,9 +1137,9 @@ impl World {
     }
 
     /// The id registered under exactly `name` in this world, the name given to
-    /// [`Self::register_component`] (not `std::any::type_name`); for a reflected type, its path. Ids are per world (registration
-    /// order), so a consumer resolves them per world by name. A bind-time lookup, not for
-    /// per-tick use.
+    /// [`Self::register_component`] (not `std::any::type_name`); for a reflected type, its
+    /// path. Ids are per world (registration order), so a consumer resolves them per world by
+    /// name. A bind-time lookup, not for per-tick use.
     pub fn component_id(&self, name: &str) -> Option<ComponentId> {
         self.registry
             .iter()
@@ -1580,6 +1580,14 @@ impl World {
             pull: Box::new(|world| world.rows_reflect::<T>()),
             push: Box::new(|world, rows| world.restore_rows_reflect::<T>(rows)),
         });
+    }
+
+    /// Starts at 0 and rises by one each time [`Self::register_reflect`] or
+    /// [`Self::register_reflect_resource`] adds an entry. Registrations are append-only, so a
+    /// reader that caches resolved names (UI bindings) resolves again when this moves: a short
+    /// name unique before may be ambiguous after (ECS-22).
+    pub fn reflected_epoch(&self) -> u64 {
+        (self.reflected.len() + self.reflected_resources.len()) as u64
     }
 
     /// The paths of the components registered with [`Self::register_reflect`], in order.
