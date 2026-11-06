@@ -41,6 +41,9 @@ type BindFn = fn(&mut World) -> ComponentId;
 type DeltaEncodeFn = fn(&[u8], &[u8], &mut BitWriter<'_>) -> Result<(), ReplicationError>;
 type DeltaDecodeFn = fn(&[u8], &mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
 type ReadValueFn = fn(&mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
+type DecodeWithFn =
+    fn(&mut BitReader<'_>, &mut dyn FnMut(&dyn std::any::Any)) -> Result<(), ReplicationError>;
+type HasFn = fn(&World, Entity) -> bool;
 
 /// What [`ReplicationRegistryBuilder`] refuses.
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
@@ -132,6 +135,11 @@ pub struct RegisteredComponent {
     /// Decodes a value and appends its encoding to the arena, zero-padded to whole bytes;
     /// returns its bits. Untrusted input, like `delta_decode`.
     pub(crate) read_value: ReadValueFn,
+    /// Decodes a value on the stack and passes it to `f` (REPL-22 sinks). Untrusted input:
+    /// errors, never panics.
+    pub(crate) decode_with: DecodeWithFn,
+    /// Whether the entity holds the component.
+    pub(crate) has: HasFn,
 }
 
 #[derive(Clone, Debug)]
@@ -218,6 +226,8 @@ impl ReplicationRegistryBuilder {
                 delta_encode: delta_encode::<T>,
                 delta_decode: delta_decode::<T>,
                 read_value: read_value::<T>,
+                decode_with: decode_with::<T>,
+                has: has::<T>,
             },
         });
         Ok(())
@@ -622,6 +632,19 @@ fn read_value<T: Replicated>(
 ) -> Result<u32, ReplicationError> {
     let value = T::decode(r)?;
     append_encoding(&value, arena)
+}
+
+fn decode_with<T: Replicated>(
+    r: &mut BitReader<'_>,
+    f: &mut dyn FnMut(&dyn std::any::Any),
+) -> Result<(), ReplicationError> {
+    let value = T::decode(r)?;
+    f(&value);
+    Ok(())
+}
+
+fn has<T: Replicated>(world: &World, entity: Entity) -> bool {
+    world.get::<T>(entity).is_some()
 }
 
 fn append_encoding<T: Replicated>(value: &T, arena: &mut Vec<u8>) -> Result<u32, ReplicationError> {

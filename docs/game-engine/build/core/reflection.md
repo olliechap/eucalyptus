@@ -246,6 +246,44 @@ crate reads is reported, and one a crate reads passes.
 
 **Review.** No `Session` value is ever written to a file; `settings_set` still refuses `Session` keys.
 
+### REFL-11 Object-safe `Reflect`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-02 | todo |
+
+**Goal.** `Reflect` is object safe, as the module spec's item 1 and API sketch say, so tools can
+hold a `&dyn Reflect` of a live value. Construction moves to `FromReflect`.
+
+```rust
+pub trait Reflect: Any + Send + Sync {
+    fn type_name(&self) -> &'static str;
+    fn reflect_type(&self) -> &'static TypeInfo;
+    fn to_value(&self) -> Value;
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn type_info() -> &'static TypeInfo where Self: Sized { &OPAQUE_INFO }
+}
+pub trait FromReflect: Reflect + Sized {
+    fn from_value(value: &Value) -> Result<Self, ReflectError>;
+}
+```
+
+`derive(Reflect)` emits both; every hand-written impl moves `from_value` to `FromReflect`. If a
+non-`Send` or non-`Sync` impl exists, the implementer reports it and does not drop the bounds.
+
+**Tests.** A `&dyn Reflect` of a derived struct, an enum and a primitive reports its `TypeInfo`
+and `Value`, and downcasts. Every existing test, unchanged in meaning.
+
+**Done when.** `cargo test -p euc_reflect -p euc_reflect_macros`; `cargo build --workspace`;
+`cargo run -p xtask -- ci`.
+
+**Review.** A person reviews: this changes the public `Reflect` trait (module spec, Human review
+required). `Value` stays off the tick (REFL-D4).
+
+> **From REPL-22.** Replication's `SinkValue` gains `reflect(&self) -> &dyn Reflect` once this
+> lands, without changing `ReplicationSink`.
+
 > **From REPL-08.** Reflection has no `u64` (`Value::U64` is in the spec, not built);
 > `OwnerChange { at_tick: u64 }` is therefore not `Reflect` and is registered by name. It becomes
 > `Reflect` when `u64` lands.

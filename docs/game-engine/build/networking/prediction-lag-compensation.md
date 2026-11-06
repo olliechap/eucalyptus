@@ -563,6 +563,19 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 > ownership (no `ConnectionId`) is this WP's to decide. `ownership_late` counts only an
 > `Ownership` behind the server stream; NETC-03 measures lateness against its predicted tick.
 
+> **From REPL-22 (sinks).** The reconciler's sink accepts `#[predicted]` components with
+> `owned: true` and gets every state the client applies for an owned entity, contiguous per
+> state in component id order, so one `on_server_state(entity, tick, ..)` takes them;
+> `value.downcast_ref::<T>()` gives the typed value, and `value.owned()`, not `Owner`, says the
+> route inside the call. On entry it gets the state at `at_tick`, or at the switch the newest
+> held value, which may be older than `at_tick`; on exit `remove(.., Rerouted)`. Replication
+> keeps the component in the world and never writes its value while routed.
+> For this WP's expansion: an owned entity that is unchanged and acked is not sent (REPL-04's
+> empty-delta skip), and under REPL-07's budgets absence would not mean unchanged, so a
+> misprediction the server's state does not reflect is caught only at the next server change.
+> Decide whether owned entities get an entry in every snapshot (a few bits each; the reviewer's
+> lean) or absence is read as unchanged.
+
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 
 **Done when.** `cargo test -p euc_netcode -p euc_physics`; `cargo run -p xtask -- ci`.
@@ -612,6 +625,17 @@ counter.
 
 **Read first.** Interpolation time advances on the render clock and the server estimate, never on
 the dilated tick clock (NETC-01 review).
+
+> **From REPL-22.** NETC-05's sink accepts `#[interpolated]` components with `owned: false` and
+> pushes `value.downcast_ref::<T>()` into `InterpolationBuffer<T>` at the call's tick. It gets
+> every state the client applies (`changed()` says whether the value moved), so a still
+> component still advances its buffer. Replication inserts the component on `Spawn` and removes
+> it on the server's removal; NETC-05 writes the sampled value, and `remove(.., Despawned)` drops
+> the buffer. On a switch to unowned, the reconciler gets `remove(.., Rerouted)` and this sink
+> its first value; the world still holds the last predicted value, ahead of render time.
+> NETC-05 blends from it (NETC-04's `NetVisualOffset`) and counts no starvation for the entity
+> until two states bracket render time; netcode may seed the buffer from the reconciler's
+> server states.
 
 **Tests.** `bench_interp_450`; starvation counter on the `cross_continent` conditioner profile.
 

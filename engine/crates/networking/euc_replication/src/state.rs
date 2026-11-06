@@ -58,6 +58,15 @@ impl ReplicatedState {
         }
     }
 
+    /// Sets `net`'s `id` to `bytes`, keeping id order.
+    pub(crate) fn put(&mut self, net: NetEntity, id: ComponentNetId, bytes: Vec<u8>) {
+        let components = self.entities.entry(net).or_default();
+        match components.binary_search_by_key(&id, |(c, _)| *c) {
+            Ok(i) => components[i].1 = bytes,
+            Err(i) => components.insert(i, (id, bytes)),
+        }
+    }
+
     /// Adds `entity`'s registered components that pass `keep`, under `net`.
     pub(crate) fn add(
         &mut self,
@@ -182,6 +191,10 @@ pub struct ApplyReport {
     pub owner_restored: u32,
     /// Owner slots newer than any handed over, received.
     pub owner_slots: u32,
+    /// Values handed to sinks (REPL-22).
+    pub routed: u32,
+    /// `ReplicationSink::remove` calls.
+    pub routed_removed: u32,
 }
 
 /// What one [`crate::ReplicationServer::send`] did.
