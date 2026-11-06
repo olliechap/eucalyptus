@@ -28,6 +28,11 @@ thiserror = { workspace = true }
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
 
+# A counting-allocator test runs alone in its own binary (`tests/common/alone.rs`).
+[[test]]
+name = "server_alloc"
+harness = false
+
 [lints.rust]
 # Denied, not forbidden: `scope` erases a job's lifetime in one audited block (README §7.3 lists
 # the kernel among the crates that may use `unsafe`).

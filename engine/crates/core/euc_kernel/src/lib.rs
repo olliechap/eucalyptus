@@ -16,6 +16,7 @@ mod agent_surface;
 mod latency;
 pub mod pie;
 mod scope;
+mod server;
 mod states;
 
 #[cfg(feature = "tools")]
@@ -24,6 +25,9 @@ pub use latency::{
     FramePacingHook, LatencyLog, LatencyMarkers, LatencyPoint, GPU_DONE_DEPTH, LATENCY_SPANS,
 };
 pub use scope::Scope;
+pub use server::{
+    LoopClock, ManualLoopClock, ManualTime, ServerRunSummary, SystemLoopClock, TickReport,
+};
 pub use states::{AppStateKind, AppStates};
 
 use std::cell::Cell;
@@ -728,7 +732,8 @@ impl TickClock {
         self.time_scale
     }
 
-    /// Ticks skipped because a frame fell more than [`MAX_TICKS_PER_ADVANCE`] behind.
+    /// Ticks skipped because a frame fell more than [`MAX_TICKS_PER_ADVANCE`] behind, and the
+    /// deadlines [`App::run_server`] dropped after a stall.
     pub fn dropped_ticks(&self) -> u64 {
         self.dropped
     }
@@ -1105,6 +1110,9 @@ pub struct AppDesc {
     pub max_frame_dt: f64,
     pub max_time_scale_nudge: f64,
     pub job_mode: JobMode,
+    /// A server tick's busy-time budget, in milliseconds (`kernel.server_tick_budget_ms`).
+    /// [`App::run_server`] reports ticks over it; it never cuts a tick short.
+    pub server_tick_budget_ms: f64,
 }
 
 impl Default for AppDesc {
@@ -1117,15 +1125,22 @@ impl Default for AppDesc {
             max_frame_dt: 0.25,
             max_time_scale_nudge: DEFAULT_MAX_TIME_SCALE_NUDGE,
             job_mode: JobMode::Normal,
+            server_tick_budget_ms: DEFAULT_SERVER_TICK_BUDGET_MS,
         }
     }
 }
 
+/// `kernel.server_tick_budget_ms`' default: the roadmap's P3 server budget at 60 Hz.
+pub const DEFAULT_SERVER_TICK_BUDGET_MS: f64 = 3.0;
+/// `kernel.server_tick_budget_ms`' range: 100 ms is one tick at 10 Hz, the slowest rate.
+pub const SERVER_TICK_BUDGET_MS_RANGE: std::ops::RangeInclusive<f64> = 0.5..=100.0;
+
 impl AppDesc {
     /// A headless app's description from resolved settings: `kernel.workers`,
     /// `kernel.tick_rate`, `kernel.max_catchup_ticks`, `kernel.max_frame_dt`,
-    /// `kernel.max_time_scale_nudge`, `kernel.deterministic` and `kernel.shuffle_seed`. A key
-    /// that is missing keeps its default; one of the wrong type or out of range is an error.
+    /// `kernel.max_time_scale_nudge`, `kernel.server_tick_budget_ms`, `kernel.deterministic` and
+    /// `kernel.shuffle_seed`. A key that is missing keeps its default; one of the wrong type or
+    /// out of range is an error.
     /// A shuffle seed above 0 picks the shuffle mode, which is a kind of deterministic mode.
     pub fn from_settings(values: &euc_reflect::settings::Resolved) -> Result<Self, KernelError> {
         use euc_reflect::settings::SettingValue;
@@ -1182,6 +1197,13 @@ impl AppDesc {
         )? {
             desc.max_time_scale_nudge = max;
         }
+        if let Some(budget) = float(
+            values,
+            "kernel.server_tick_budget_ms",
+            SERVER_TICK_BUDGET_MS_RANGE,
+        )? {
+            desc.server_tick_budget_ms = budget;
+        }
         let deterministic = match values.get("kernel.deterministic") {
             None => false,
             Some(SettingValue::Bool(on)) => *on,
@@ -1213,6 +1235,7 @@ pub struct App {
     frames: FrameLoop,
     plugins: Vec<&'static str>,
     latency_clock: Option<LatencyClock>,
+    server_tick_budget_ns: u64,
 }
 
 /// Where [`App::step_frames`] gets the time for its sim latency markers.
@@ -1236,6 +1259,7 @@ impl App {
             frames: FrameLoop::new(),
             plugins: Vec::new(),
             latency_clock: None,
+            server_tick_budget_ns: (desc.server_tick_budget_ms.max(0.0) * 1e6) as u64,
         })
     }
 
@@ -1359,22 +1383,105 @@ impl App {
     pub fn step_net_ticks(&mut self, n: u32) {
         self.frames.ran.clear();
         for _ in 0..n {
-            let tick = self.clock.step();
-            self.frames.frame += 1;
-            let frame = FrameTime {
-                frame: self.frames.frame,
-                dt: self.clock.tick_dt(),
-            };
-            for phase in [
-                FramePhase::NetReceive,
-                FramePhase::Tick,
-                FramePhase::PostTick,
-                FramePhase::NetSend,
-                FramePhase::AgentSync,
-            ] {
-                self.frames.run_phase(phase, tick, &frame, &self.clock, 1);
-            }
+            self.net_tick();
         }
+    }
+
+    /// One networked tick: the clock's `step`, `frame += 1`, and the five phases with the
+    /// fixed `dt`. Shared by [`App::step_net_ticks`] and [`App::run_server`].
+    fn net_tick(&mut self) -> Tick {
+        let tick = self.clock.step();
+        self.frames.frame += 1;
+        let frame = FrameTime {
+            frame: self.frames.frame,
+            dt: self.clock.tick_dt(),
+        };
+        for phase in [
+            FramePhase::NetReceive,
+            FramePhase::Tick,
+            FramePhase::PostTick,
+            FramePhase::NetSend,
+            FramePhase::AgentSync,
+        ] {
+            self.frames.run_phase(phase, tick, &frame, &self.clock, 1);
+        }
+        tick
+    }
+
+    /// Runs the server tick loop on `clock` until `stop` returns true (KERN-10).
+    ///
+    /// Tick slot *s* is due at `origin + ⌊s × 10⁹ / hz⌋`, where `origin` is the first clock
+    /// reading, so deadlines never drift. Before each tick the loop sleeps to the next deadline,
+    /// or runs at once when it has passed. After a stall it runs at most
+    /// `kernel.max_catchup_ticks` ticks back to back and drops the older deadlines, staying on
+    /// the original grid; drops count in each [`TickReport`], the summary and
+    /// [`TickClock::dropped_ticks`]. Each tick runs `NetReceive`, `Tick`, `PostTick`, `NetSend`
+    /// and `AgentSync` with the fixed `dt`, at time scale 1 (the nudge bound is set to 0), and
+    /// phase callbacks never see wall time. `on_tick` gets the tick's report after `AgentSync`.
+    /// [`App::last_step_log`] holds the last tick's callbacks, and nothing allocates per tick.
+    ///
+    /// `stop` is checked before the first tick and before every sleep, so stopping takes at
+    /// most one period plus one tick. The kernel installs no signal handler: a server binary
+    /// maps SIGTERM to the flag its `stop` reads, and runs any final flush after this returns.
+    /// A second call continues the tick numbers. Presenting apps (`Windowed`, `Editor`) are
+    /// refused; `Server`, `Headless` and `Test` run.
+    pub fn run_server(
+        &mut self,
+        clock: &mut impl LoopClock,
+        mut stop: impl FnMut() -> bool,
+        mut on_tick: impl FnMut(&TickReport),
+    ) -> Result<ServerRunSummary, KernelError> {
+        if self.mode.presents() {
+            return Err(KernelError::ServerLoopInPresentingApp { mode: self.mode });
+        }
+        self.clock.set_max_time_scale_nudge(0.0);
+        let hz = self.clock.tick_rate();
+        let max_catchup = u64::from(self.clock.max_catchup);
+        let budget_ns = self.server_tick_budget_ns;
+        let mut summary = ServerRunSummary::new();
+        let mut last = clock.now_ns();
+        let origin = last;
+        let mut latch = |reading: u64| {
+            last = last.max(reading);
+            last
+        };
+        let mut next_slot = 0u64;
+        while !stop() {
+            let mut due_at = server::deadline(origin, hz, next_slot);
+            let mut now = latch(clock.now_ns());
+            if now < due_at {
+                clock.sleep_until(due_at);
+                now = latch(clock.now_ns());
+                if now < due_at {
+                    continue;
+                }
+            }
+            let due = server::last_due_slot(origin, hz, now)
+                .saturating_sub(next_slot)
+                .saturating_add(1);
+            let dropped = due.saturating_sub(max_catchup);
+            if dropped > 0 {
+                next_slot = next_slot.saturating_add(dropped);
+                due_at = server::deadline(origin, hz, next_slot);
+                self.clock.dropped = self.clock.dropped.saturating_add(dropped);
+            }
+            self.frames.ran.clear();
+            let tick = self.net_tick();
+            let busy_ns = latch(clock.now_ns()).saturating_sub(now);
+            next_slot = next_slot.saturating_add(1);
+            let report = TickReport {
+                tick,
+                start_ns: now,
+                late_ns: now.saturating_sub(due_at),
+                busy_ns,
+                dropped,
+                overran: server::longer_than_period(busy_ns, hz),
+                over_budget: busy_ns > budget_ns,
+            };
+            summary.record(&report);
+            on_tick(&report);
+        }
+        Ok(summary.finish())
     }
 
     /// The tick clock, for clock sync's time-scale nudges.
@@ -1403,6 +1510,8 @@ pub enum KernelError {
         "plugin {plugin} needs a window, GPU or audio device, which a {mode:?} app does not have"
     )]
     PresentationInHeadless { plugin: &'static str, mode: AppMode },
+    #[error("the server tick loop cannot run in a presenting app ({mode:?})")]
+    ServerLoopInPresentingApp { mode: AppMode },
     #[error("setting {key} = {value} is the wrong type or out of range")]
     BadSetting { key: &'static str, value: String },
 }
@@ -1885,6 +1994,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn app_desc_reads_server_tick_budget() {
+        use euc_reflect::settings::SettingValue::Float;
+        let defaults = AppDesc::from_settings(&kernel_settings(&[])).unwrap();
+        assert_eq!(defaults.server_tick_budget_ms, 3.0);
+        assert_eq!(AppDesc::default().server_tick_budget_ms, 3.0);
+        let desc = AppDesc::from_settings(&kernel_settings(&[(
+            "kernel.server_tick_budget_ms",
+            Float(12.0),
+        )]))
+        .unwrap();
+        assert_eq!(desc.server_tick_budget_ms, 12.0);
+        // Resolving puts an out-of-range value back to its default, so widen the row to reach
+        // `from_settings` with one.
+        for bad in [0.1, 200.0] {
+            let resolved = kernel_settings_with(
+                (
+                    "kind: Float(min: 0.5, max: 100)",
+                    "kind: Float(min: 0, max: 1000)",
+                ),
+                &[("kernel.server_tick_budget_ms", Float(bad))],
+            );
+            assert_eq!(
+                resolved.get("kernel.server_tick_budget_ms"),
+                Some(&Float(bad))
+            );
+            assert!(
+                matches!(
+                    AppDesc::from_settings(&resolved),
+                    Err(KernelError::BadSetting {
+                        key: "kernel.server_tick_budget_ms",
+                        ..
+                    })
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

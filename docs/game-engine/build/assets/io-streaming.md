@@ -599,6 +599,9 @@ after admission; admission itself; and `IoStats`, through the `io_stats` tool an
 `a_handle_dropped_right_after_admission_leaks_nothing`, which drops 2,000 handles right after
 admission; it fails on main's scheduler in every run, leaking 120 to 300 KB.
 
+**Still open.** `Io::drop`'s ready drain marks the requests it drops `Cancelled` without counting
+them in `stats.cancelled` (reviews/ioadmit-pr316-review.md, N3).
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.
