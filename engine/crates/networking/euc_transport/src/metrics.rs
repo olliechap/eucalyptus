@@ -18,6 +18,7 @@ pub const LOSS_PERMILLE: &str = "euc.net.transport.loss_permille";
 pub const SEND_RATE: &str = "euc.net.transport.send_bytes_per_sec";
 pub const RECV_RATE: &str = "euc.net.transport.recv_bytes_per_sec";
 pub const IO_DROPPED: &str = "euc.net.transport.io_dropped";
+pub const TOKEN_CACHE_FULL: &str = "euc.net.transport.token_cache_full";
 pub const IO_THREADS_ALIVE: &str = "euc.net.transport.io_threads_alive";
 
 /// Every metric an endpoint publishes. Gauges average over connected connections, except the
@@ -62,6 +63,11 @@ pub const TRANSPORT_METRICS: &[MetricDesc] = &[
         IO_DROPPED,
         "count",
         "Datagrams a server's network IO threads dropped because an inbox was full.",
+    ),
+    MetricDesc::counter(
+        TOKEN_CACHE_FULL,
+        "count",
+        "Handshakes denied because the used-token cache was full of unexpired ids.",
     ),
     MetricDesc::gauge(
         IO_THREADS_ALIVE,
