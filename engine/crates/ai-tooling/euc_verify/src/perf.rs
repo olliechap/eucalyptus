@@ -184,10 +184,17 @@ impl Quantity {
                 .is_some_and(|c| c.is_alphanumeric())
         };
         let sign = |c: char| matches!(c, '≤' | '≥' | '<' | '>' | '=') || c.is_whitespace();
+        // Alternatives anywhere in the cell: a `/` before a value (`1 ms typical / 5 ms worst`).
+        if cell.match_indices('/').any(|(at, _)| {
+            cell[at + 1..]
+                .trim_start_matches(sign)
+                .starts_with(|c: char| c.is_ascii_digit())
+        }) {
+            return Err("it offers alternatives");
+        }
         let mut out = Vec::new();
         let mut pos = 0;
         let mut range_end = false;
-        let mut saw_range = false;
         while let Some(offset) = cell[pos..].find(|c: char| c.is_ascii_digit()) {
             let start = pos + offset;
             let rest = &cell[start..];
@@ -208,7 +215,11 @@ impl Quantity {
                 continue;
             }
             if dash {
-                saw_range = true;
+                // A range before the cell's first value would let a later number stand in for
+                // it (`2–4 ms at 16 workers`); one after it is context (`≤ 2 ms at 60-120 Hz`).
+                if out.is_empty() {
+                    return Err("it is a range");
+                }
                 continue;
             }
             let number: String = rest[..end].chars().filter(|c| *c != ',').collect();
@@ -226,10 +237,8 @@ impl Quantity {
                 })
                 .max_by_key(|(name, _, _)| name.len())
                 .map(|(name, _, _)| *name);
-            let mut after_value = tail;
             let quantity = match unit {
                 Some(unit) => {
-                    after_value = &after_space[unit.len()..];
                     let past = &after_space[unit.len()..];
                     if let Some(per) = past.strip_prefix('/') {
                         let word: String = per.chars().take_while(|c| c.is_alphabetic()).collect();
@@ -250,7 +259,6 @@ impl Quantity {
                         _ => 1.0,
                     };
                     if scale != 1.0 && !chars.next().is_some_and(|c| c.is_alphabetic()) {
-                        after_value = &tail[1..];
                         Self::new(value * scale, "")
                     } else {
                         Self::new(value, "")
@@ -258,17 +266,6 @@ impl Quantity {
                 }
             };
             out.push(quantity);
-            // Alternatives: a `/` after this value with another value after it.
-            if let Some(next) = after_value.trim_start().strip_prefix('/')
-                && next
-                    .trim_start_matches(sign)
-                    .starts_with(|c: char| c.is_ascii_digit())
-            {
-                return Err("it offers alternatives");
-            }
-        }
-        if out.is_empty() && saw_range {
-            return Err("it is a range");
         }
         Ok(out)
     }
@@ -750,6 +747,23 @@ mod tests {
         assert_eq!(
             Quantity::read_cell("12/25 B"),
             Err("it offers alternatives")
+        );
+        // B3: a `/` before a value anywhere in the cell is alternatives, not only after a value.
+        for cell in [
+            "1 ms typical / 5 ms worst",
+            "1 ms p50 / 2 ms p99",
+            "1–2 ms / 5 ms",
+        ] {
+            assert_eq!(
+                Quantity::read_cell(cell),
+                Err("it offers alternatives"),
+                "{cell}"
+            );
+        }
+        // B4: a range before the first value is refused, so no later number stands in for it.
+        assert_eq!(
+            Quantity::read_cell("2–4 ms at 16 workers"),
+            Err("it is a range")
         );
         assert_eq!(all("—").unwrap(), []);
     }

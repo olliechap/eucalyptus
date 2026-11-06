@@ -351,10 +351,12 @@ commit, `--check` reported exactly the three rows in step 4 and the two `euc_inp
 **Follow-up (2026-11-06).** The shapes the #314 review found the parser guessing at, which no
 landed bench row has (reviews/ver12-pr314-review.md and reviews/ver12b-pr315-review.md), are
 refused or read. `Quantity::read_cell` says why a cell is refused, and `parse_all` and the
-target notes use it. A `/` between two values, after any of `≤ ≥ < > =` and spaces or tabs, is
-alternatives (`<= 1 ms / <= 2 ms`, `12/25 B`). A range (`2–4 ms`, `60-120 Hz`) gives neither
-number, and a cell whose only value is a range is refused as one; a label is never half a range
-(`P3-4`). A unit followed by `/` and a word is that unit per the word (`0.6 ms/tick` is a time,
+target notes use it. A `/` anywhere in the cell before a value, past any of `≤ ≥ < > =` and
+spaces or tabs, is alternatives (`<= 1 ms / <= 2 ms`, `12/25 B`, `1 ms typical / 5 ms worst`).
+A range before the cell's first value refuses the cell (`2–4 ms`, `2–4 ms at 16 workers`), so no
+later number stands in for it; a range after it is context and gives neither number (`≤ 2 ms at
+60-120 Hz` reads as 2 ms); a label is never half a range (`P3-4`). When in doubt, the parser
+refuses with a reason. A unit followed by `/` and a word is that unit per the word (`0.6 ms/tick` is a time,
 where it was a count before VER-12 too), but a unit per a time word (`1 GB/sec`, `2 ms/s`) and a
 unit before `/` and a space are refused. `budgets-sync` prints a note for every bench row whose
 hard limit is not read (`SyncReport::limit_notes`), without changing the exit code. No landed
