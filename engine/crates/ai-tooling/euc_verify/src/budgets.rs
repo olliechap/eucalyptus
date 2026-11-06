@@ -7,6 +7,15 @@
 //! differ from its row, or when a baseline has no row. `--write` brings the files in line and
 //! keeps recorded samples. Rows measured another way (a trace, CI wall time) or whose limit is
 //! not a single number are listed, not enforced here.
+//!
+//! The target is read by unit (VER-12), from the numbers [`Quantity::parse_all`] finds in the
+//! cell (`16k`, `25k/s` and `50k` are counts scaled by `k` or `M`). Against a hard limit that is
+//! a count with no unit (`3×`, `8,000`), the target is the cell's only number, and it must have
+//! no unit. Against a hard limit with a unit, it is the first number in a comparable unit, so
+//! `16k at ≤ 0.6 ms per tick` against `1.0 ms` is 0.6 ms. A number without a unit never takes
+//! the hard limit's. A target that cannot be read is `None`, the row is still enforced on its
+//! hard limit, and the reason is a note in [`SyncReport::target_notes`] that never fails the
+//! check.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -36,39 +45,73 @@ pub struct BudgetRow {
 impl BudgetRow {
     /// The baseline this row asks for, or why it has none.
     pub fn baseline(&self, tolerance_pct: f64) -> Result<PerfBaseline, String> {
+        self.baseline_and_note(tolerance_pct)
+            .map(|(baseline, _)| baseline)
+    }
+
+    /// The baseline, and why its target was not read when it was refused.
+    fn baseline_and_note(
+        &self,
+        tolerance_pct: f64,
+    ) -> Result<(PerfBaseline, Option<String>), String> {
         let bench = self
             .bench
             .clone()
             .ok_or_else(|| "measured without a benchmark".to_string())?;
         let hard = Quantity::parse_cell(&self.hard_limit)
             .ok_or_else(|| format!("hard limit {:?} is not a single number", self.hard_limit))?;
-        let target = Quantity::parse_cell(&self.target);
-        // A target without a unit takes the hard limit's (`30 / 60` style cells aside).
-        let target = target.map(|t| {
-            if t.dimension == Dimension::Count && t.unit.is_empty() && hard.unit != t.unit {
-                Quantity::new(t.value, &hard.unit)
-            } else {
-                t
-            }
-        });
+        let (target, note) = match read_target(&self.target, &hard) {
+            Ok(target) => (Some(target.value), None),
+            Err(why) => (None, Some(why)),
+        };
         let higher_is_better = {
             let t = self.target.trim_start();
             t.starts_with('≥') || t.starts_with(">=")
         };
-        Ok(PerfBaseline {
-            bench,
-            metric: self.metric.clone(),
-            unit: base_unit(&hard),
-            dimension: hard.dimension.clone(),
-            target: target.filter(|t| t.comparable(&hard)).map(|t| t.value),
-            hard_limit: hard.value,
-            higher_is_better,
-            samples: Vec::new(),
-            tolerance_pct,
-            source_doc: format!("{}#performance-budgets", self.doc),
-            updated_from: String::new(),
-        })
+        Ok((
+            PerfBaseline {
+                bench,
+                metric: self.metric.clone(),
+                unit: base_unit(&hard),
+                dimension: hard.dimension.clone(),
+                target,
+                hard_limit: hard.value,
+                higher_is_better,
+                samples: Vec::new(),
+                tolerance_pct,
+                source_doc: format!("{}#performance-budgets", self.doc),
+                updated_from: String::new(),
+            },
+            note,
+        ))
     }
+}
+
+/// The target rule (VER-12). When the hard limit is a count with no unit (`3×`, `8,000`,
+/// `25k/s`), the target is the cell's only number, and it must have no unit. When the hard
+/// limit has a unit, the target is the first number whose unit is comparable to it. A number
+/// without a unit never takes the hard limit's unit. Anything else is refused, with why.
+fn read_target(cell: &str, hard: &Quantity) -> Result<Quantity, String> {
+    let numbers = Quantity::parse_all(cell).ok_or("it offers alternatives")?;
+    if hard.dimension == Dimension::Count && hard.unit.is_empty() {
+        return match numbers.as_slice() {
+            [only] if only.dimension == Dimension::Count && only.unit.is_empty() => {
+                Ok(only.clone())
+            }
+            [] => Err("it holds no number".into()),
+            [_] => Err("its number has a unit and the hard limit has none".into()),
+            _ => Err("it holds several numbers and the hard limit has no unit".into()),
+        };
+    }
+    numbers
+        .into_iter()
+        .find(|q| q.comparable(hard))
+        .ok_or_else(|| {
+            format!(
+                "no number in it is in the hard limit's unit ({})",
+                hard.unit
+            )
+        })
 }
 
 fn base_unit(q: &Quantity) -> String {
@@ -197,6 +240,10 @@ pub struct SyncReport {
     pub problems: Vec<String>,
     /// Files written by `--write`.
     pub written: Vec<String>,
+    /// Targets not read, as `doc: bench: target "cell" not read: reason`. They never fail
+    /// the check.
+    #[serde(default)]
+    pub target_notes: Vec<String>,
 }
 
 /// Compares the baseline files of `runner_class` with the budget rows; with `write`, rewrites
@@ -211,8 +258,14 @@ pub fn budgets_sync(
     let mut report = SyncReport::default();
     let mut wanted: BTreeMap<String, Vec<PerfBaseline>> = BTreeMap::new();
     for row in rows {
-        match row.baseline(tolerance_pct) {
-            Ok(baseline) => {
+        match row.baseline_and_note(tolerance_pct) {
+            Ok((baseline, note)) => {
+                if let Some(why) = note {
+                    report.target_notes.push(format!(
+                        "{}: {}: target {:?} not read: {why}",
+                        row.doc, baseline.bench, row.target
+                    ));
+                }
                 report.enforced += 1;
                 wanted.entry(row.krate.clone()).or_default().push(baseline);
             }
@@ -391,6 +444,106 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// One budgets table of `(target, hard limit)` rows, each measured by its own bench.
+    fn fixture(rows: &[(&str, &str)]) -> Vec<BudgetRow> {
+        let mut spec = String::from(
+            "# X\n\n## Performance budgets\n\n| Metric | Target | Hard limit | How measured |\n|---|---|---|---|\n",
+        );
+        for (i, (target, hard)) in rows.iter().enumerate() {
+            spec.push_str(&format!("| Row {i} | {target} | {hard} | `bench_{i}` |\n"));
+        }
+        parse_budget_table("docs/x.md", "euc_x", &spec)
+    }
+
+    #[test]
+    fn targets_take_the_hard_limits_unit() {
+        let cases: &[(&str, &str, Option<f64>)] = &[
+            ("16k at ≤ 0.6 ms per tick", "1.0 ms", Some(0.6e-3)),
+            ("≤ 4,096/tick within ≤ 0.35 ms", "0.5 ms", Some(0.35e-3)),
+            ("≤ 0.35 ms for ≤ 4,096 rays/tick", "0.5 ms", Some(0.35e-3)),
+            ("≤ 2× platform cost", "3×", Some(2.0)),
+            ("≤ 1.6× slower", "2.5×", Some(1.6)),
+            ("≤ 20× slower", "40×", Some(20.0)),
+            ("4,000", "8,000", Some(4000.0)),
+            ("2,000", "4,000", Some(2000.0)),
+            ("≥ 50k queries/s", "25k/s", Some(50_000.0)),
+            ("4 at 16", "1 ms", None),
+            ("≤ 2 MB", "1 ms", None),
+            ("≤ 3", "6 ms", None),
+            ("≥ 60 fps", "30 fps", Some(60.0)),
+        ];
+        let pairs: Vec<(&str, &str)> = cases.iter().map(|(t, h, _)| (*t, *h)).collect();
+        let rows = fixture(&pairs);
+        assert_eq!(rows.len(), cases.len());
+        for (row, (target, hard, want)) in rows.iter().zip(cases) {
+            let baseline = row.baseline(5.0).unwrap();
+            let hard_limit = Quantity::parse_cell(hard).unwrap().value;
+            assert!(
+                (baseline.hard_limit - hard_limit).abs() <= 1e-12 * hard_limit,
+                "{target}"
+            );
+            match (baseline.target, want) {
+                (Some(got), Some(want)) => {
+                    assert!((got - want).abs() <= 1e-12 * want, "{target}: {got}")
+                }
+                (None, None) => {}
+                (got, want) => panic!("{target} against {hard}: {got:?}, wanted {want:?}"),
+            }
+        }
+        assert_eq!(rows[8].baseline(5.0).unwrap().hard_limit, 25_000.0);
+        assert!(rows[12].baseline(5.0).unwrap().higher_is_better);
+
+        let root = temp("targets");
+        budgets_sync(&root, &rows, "reference", 5.0, true).unwrap();
+        let report = budgets_sync(&root, &rows, "reference", 5.0, false).unwrap();
+        assert!(
+            report.problems.is_empty(),
+            "notes alone are no problem: {report:?}"
+        );
+        assert_eq!(
+            report.enforced,
+            cases.len(),
+            "a refused target keeps its hard limit"
+        );
+        assert_eq!(
+            report.target_notes,
+            [
+                "docs/x.md: euc_x::bench_9: target \"4 at 16\" not read: no number in it is in the hard limit's unit (ms)",
+                "docs/x.md: euc_x::bench_10: target \"≤ 2 MB\" not read: no number in it is in the hard limit's unit (ms)",
+                "docs/x.md: euc_x::bench_11: target \"≤ 3\" not read: no number in it is in the hard limit's unit (ms)",
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn no_landed_target_is_past_its_hard_limit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        for row in landed_rows(&root).unwrap() {
+            let Ok(baseline) = row.baseline(5.0) else {
+                continue;
+            };
+            let Some(target) = baseline.target else {
+                continue;
+            };
+            let within = if baseline.higher_is_better {
+                target >= baseline.hard_limit
+            } else {
+                target <= baseline.hard_limit
+            };
+            assert!(
+                within,
+                "{}: {}: target {:?} reads {target} {}, past the hard limit {:?} ({})",
+                row.doc,
+                baseline.bench,
+                row.target,
+                baseline.unit,
+                row.hard_limit,
+                baseline.hard_limit
+            );
+        }
+    }
+
     #[test]
     fn the_project_specs_parse() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
@@ -403,5 +556,22 @@ mod tests {
         let baseline = flip.baseline(5.0).unwrap();
         assert!((baseline.hard_limit - 0.4).abs() < 1e-12);
         assert!((baseline.target.unwrap() - 0.15).abs() < 1e-12);
+        let read = |bench: &str| {
+            rows.iter()
+                .find(|row| row.bench.as_deref() == Some(bench))
+                .unwrap_or_else(|| panic!("{bench}"))
+                .baseline(5.0)
+                .unwrap()
+        };
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b;
+        let projectiles = read("euc_gameplay::bench_projectiles");
+        assert!(
+            close(projectiles.target.unwrap(), 0.6e-3),
+            "{projectiles:?}"
+        );
+        let nav = read("euc_nav::bench_path_throughput");
+        assert_eq!((nav.target, nav.hard_limit), (Some(50_000.0), 25_000.0));
+        let weather = read("euc_weather::bench_regions");
+        assert!(close(weather.target.unwrap(), 0.05e-3), "{weather:?}");
     }
 }

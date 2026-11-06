@@ -33,7 +33,7 @@
       "metric": "Region update, 256 near regions, sliced across the 1 Hz bucket",
       "unit": "s",
       "dimension": "time",
-      "target": null,
+      "target": 0.00005,
       "hard_limit": 0.00015,
       "higher_is_better": false,
       "samples": [],

@@ -59,7 +59,7 @@
       "metric": "Active projectiles server",
       "unit": "s",
       "dimension": "time",
-      "target": 0.016,
+      "target": 0.0006,
       "hard_limit": 0.001,
       "higher_is_better": false,
       "samples": [],

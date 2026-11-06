@@ -28,6 +28,8 @@
   `bench_bot_act`.
 - VER-04 (review): `euc_verify_bots::hitreg`, hit-registration cases played offline through the
   player path, 22 with hand-worked outcomes.
+- VER-12 (review): `budgets-sync` reads budget targets by unit and scales `k`/`M` counts; an
+  unread target is a printed note and the hard limit stays enforced.
 - **Missing:** the HUD in the bot observation, the net soak driver, fuzz and mutation workers, hidden variants,
   a command to lift a quarantine. Settings: 40 keys, 22 live.
 
@@ -213,14 +215,142 @@ textures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
-**Scope.** `budgets-sync` reads a target cell such as "16k at ≤ 0.6 ms per tick" or
-"≤ 4,096/tick within ≤ 0.35 ms" as the first number with the hard limit's unit, so a count
-becomes a time (`euc_gameplay::bench_projectiles` has a 16,000 s target on main). Make the parser
-take the number that carries a unit, refuse a cell with none, and add a test in `euc_verify` for
-both shapes. Rerun `budgets-sync --write`; only the affected targets change, in a reviewed commit
-(`verify/baselines` is protected). Found in reviews/budgets-pr305-review.md.
+**Goal.** `budgets-sync` reads each budget row's target as the number that carries the hard
+limit's unit, scales `k` and `M` on counts, and never turns a count into a time. A target it
+cannot read becomes `None` with a printed note, and the row's hard limit is still enforced.
+Today `16k at ≤ 0.6 ms per tick` against `1.0 ms` gives `euc_gameplay::bench_projectiles` a
+target of 0.016 s (16 ms), and `25k/s` gives `euc_nav::bench_path_throughput` a hard limit of 25.
+
+**Read first.** reviews/ver12-expansion-review.md; the verification spec's perf gate section and
+Performance budgets; `euc_verify/src/perf.rs` (`Quantity`, `UNITS`, `Quantity::parse_cell`,
+`Quantity::comparable`); `euc_verify/src/budgets.rs` (`BudgetRow::baseline`, `budgets_sync`,
+`SyncReport`); the `budgets-sync` arm of `euc_verify/src/bin/euc-verify.rs`.
+
+**Change.** `perf.rs`: one tokenizer for budget cells, which `parse_cell` uses. `budgets.rs`: the
+target rule, the target notes and the module doc comment. `euc-verify.rs`: print the notes. Then
+a separate commit to `verify/baselines/reference/` (step 4).
+
+**API.**
+
+    impl Quantity {
+        /// Every number in a budget cell with the unit written after it, in order; `None` when
+        /// the cell offers alternatives.
+        pub fn parse_all(cell: &str) -> Option<Vec<Quantity>>;
+    }
+
+    pub struct SyncReport {
+        // existing fields, and:
+        /// Targets not read, as `doc: bench: target "cell" not read: reason`. They never fail
+        /// the check.
+        pub target_notes: Vec<String>,
+    }
+
+`Quantity::parse_cell` keeps its signature and returns the first element of `parse_all`. The
+target rule is private to `budgets.rs`.
+
+**Steps.**
+1. Tokenizer (`parse_all`), keeping `parse_cell`'s rules:
+   - `**` is removed. A cell holding ` or `, or ` / ` followed (after optional `≤`, `≥` and
+     spaces) by a digit, offers alternatives and gives `None`. A ` / ` followed by anything else
+     (`≤ 0.05 ms / tick`) means "per".
+   - `,` inside a number separates thousands. A number straight after a letter (`p99`, `L2`) is
+     a label and is skipped.
+   - The unit is the longest `UNITS` name right after the number that is not followed by a
+     letter, a digit or `/`. Failing that, a `k` or `M` straight after the number and not
+     followed by a letter multiplies a count by 1,000 or 1,000,000 (`16k`, `25k/s`,
+     `50k queries/s`). Units are tried first, so `kB`, `kbps`, `kHz`, `MB`, `Mbps` and `MiB` are
+     unchanged.
+2. Target rule, in `budgets.rs`:
+   - When the hard limit is a count with no unit (`3×`, `8,000`, `25k/s`), the target is the
+     cell's only number, and that number must have no unit.
+   - When the hard limit has a unit, the target is the first number whose unit is comparable to
+     it (`Quantity::comparable`).
+   - A number without a unit never takes the hard limit's unit. This removes today's fill-in.
+   - Anything else is refused: the target is `None`, the row is still enforced on its hard limit
+     (module rule 3), and the reason goes to `target_notes`.
+   - `≥` or `>=` at the start of the cell still marks higher-is-better.
+3. `budgets-sync --check` and `--write` print each note after the problems as
+   `note: <doc>: <bench>: target "<cell>" not read: <reason>`, with project-relative paths, in row
+   order. Notes never change the exit code.
+4. In a commit of its own, titled
+   `verify: budget targets and the nav throughput limit as their tables state them (VER-12)`,
+   run `cargo run -p xtask -- budgets-sync --write`. Exactly these values change:
+   - `euc_gameplay::bench_projectiles` `target` 0.016 to 0.0006
+   - `euc_nav::bench_path_throughput` `target` 50 to 50000 and `hard_limit` 25 to 25000
+   - `euc_weather::bench_regions` `target` null to 0.05 ms (5e-5, as serde writes it)
+
+   If the diff holds anything else, do not commit it; report it in the PR. Quote the commit's
+   `git diff --stat` in the PR.
+5. Docs: the module doc comment in `budgets.rs` states the target rule. The verification spec's
+   Implementation status and its row in `progress.md` say that budget targets are read by unit
+   and that `k`/`M` counts are scaled.
+
+**Tests.**
+- `perf.rs` `budget_cells_tokenize`:
+  - `16k at ≤ 0.6 ms per tick` gives 16000 (a count) and 0.6 ms;
+  - `≤ 4,096/tick within ≤ 0.35 ms` gives 4096 and 0.35 ms;
+  - `25k/s` gives 25000, a count;
+  - `≤ 2 kB` gives 2000 B, and `≤ 1 MB` gives 1,000,000 B;
+  - `p99 ≤ 2 ms` gives 2 ms only;
+  - `≤ 0.05 ms / tick` gives 0.05 ms;
+  - `≤ 150 ns / ≤ 200 ns`, `30 / 8 ns` and `1 ms or 2 ms` give `None`.
+
+  The existing `parse_cell` tests pass unchanged.
+- `budgets.rs` `targets_take_the_hard_limits_unit`. This is a fixture table holding:
+  - both shapes in the Goal;
+  - `≤ 0.35 ms for ≤ 4,096 rays/tick`;
+  - the six count cells (`≤ 2× platform cost` against `3×`, `≤ 1.6× slower` against `2.5×`,
+    `≤ 20× slower` against `40×`, `4,000` against `8,000`, `2,000` against `4,000`,
+    `≥ 50k queries/s` against `25k/s`);
+  - `4 at 16` against `1 ms`;
+  - `≤ 2 MB` against `1 ms`;
+  - `≤ 3` against `6 ms`;
+  - `≥ 60 fps` against `30 fps`.
+
+  `4 at 16`, `≤ 2 MB` and `≤ 3`, each against a ms limit, are refused, keep their hard limits and
+  appear in `target_notes`. Every other cell reads as Steps 1 and 2 say, and `≥ 60 fps` is
+  higher-is-better. A sync whose only findings are notes has no problems.
+- `the_project_specs_parse` also asserts these values:
+  - `euc_gameplay::bench_projectiles` target 0.6 ms;
+  - `euc_nav::bench_path_throughput` hard limit 25,000 and target 50,000;
+  - `euc_weather::bench_regions` target 0.05 ms.
+- `no_landed_target_is_past_its_hard_limit`: for every landed bench row, the target is at most
+  the hard limit (at least, when higher is better), unless it is refused. A failure names the
+  doc, the bench and the cell.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_verify` passes.
+- `cargo run -p xtask -- budgets-sync --check` passes and prints exactly two notes, for
+  `euc_input::bench_inputframe_codec` and `euc_input::bench_inputframe_encode`.
+- The baseline commit's `git diff --stat` names only `euc_gameplay.json`, `euc_nav.json` and
+  `euc_weather.json`.
+- `cargo run -p xtask -- check-plan` and `cargo run -p xtask -- ci` pass.
+
+**Review.**
+- The baseline commit is separate and holds only the values in step 4 (module rule 1).
+- `compare_perf` and `judge_benches` are unchanged.
+- Every bench row that gave a baseline before still gives one, with the same hard limit, except
+  the nav row.
+
+Resolution (delegated review, 2026-11-06): reviews/ver12-expansion-review.md. A refused target is
+a printed note, never a failure, and the row's hard limit stays enforced. `k` and `M` count
+suffixes are in scope; the navigation throughput row is the only landed row they change. The
+cell tokenizer lives in `perf.rs` beside `parse_cell`; the target rule lives in `budgets.rs`.
+
+**Built.** `Quantity::parse_all` beside `parse_cell` in `perf.rs`, and `parse_cell` returns its
+first element; the existing `parse_cell` tests pass unchanged. The target rule is the private
+`read_target` in `budgets.rs`, and `BudgetRow::baseline` keeps its signature. `SyncReport` gains
+`target_notes`, and `euc-verify budgets-sync` prints them after the problems. Before the baseline
+commit, `--check` reported exactly the three rows in step 4 and the two `euc_input` notes, with
+245 rows enforced and 278 not, as before. The baseline commit changes only the four values in step 4.
+
+Still open:
+- Person check: qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
+  against step 4.
 
 ## Module rules for implementers
 

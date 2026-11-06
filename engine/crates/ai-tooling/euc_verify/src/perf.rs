@@ -136,41 +136,91 @@ impl Quantity {
     /// The first number in a budget cell and the unit right after it: `"≤ 0.35 ms on 1 core"`
     /// is 0.35 ms, `"2,000"` is 2000, `"4.5 ms (triggers debris LOD)"` is 4.5 ms. Cells that
     /// offer alternatives (`"30 / 8 ns"`) or hold no number (`"—"`, `"Exact"`) give `None`.
+    /// The first element of [`Quantity::parse_all`].
     pub fn parse_cell(cell: &str) -> Option<Self> {
+        Self::parse_all(cell)?.into_iter().next()
+    }
+
+    /// Every number in a budget cell with the unit written after it, in order; `None` when
+    /// the cell offers alternatives.
+    ///
+    /// - `**` is removed. A cell holding ` or `, or ` / ` followed (after optional `≤`, `≥` and
+    ///   spaces) by a digit, offers alternatives. A ` / ` followed by anything else
+    ///   (`≤ 0.05 ms / tick`) means "per".
+    /// - `,` inside a number separates thousands. A number straight after a letter (`p99`,
+    ///   `L2`) is a label and is skipped.
+    /// - The unit is the longest `UNITS` name after the number that is not followed by a
+    ///   letter, a digit or `/`. Failing that, a `k` or `M` straight after the number and not
+    ///   followed by a letter multiplies a count by 1,000 or 1,000,000 (`16k`, `25k/s`). Units
+    ///   are tried first, so `kB`, `kHz` and `MB` are units.
+    pub fn parse_all(cell: &str) -> Option<Vec<Self>> {
         let cell = cell.replace("**", "");
         let cell = cell.trim();
-        if cell.contains(" / ") || cell.contains(" or ") {
+        if cell.contains(" or ") {
             return None;
         }
-        let start = cell.find(|c: char| c.is_ascii_digit())?;
-        // A number directly after a letter (`p99`, `L2`) is a label, not the value.
-        if cell[..start]
-            .chars()
-            .last()
-            .is_some_and(|c| c.is_alphanumeric())
-        {
-            return None;
+        for (at, _) in cell.match_indices(" / ") {
+            let next = cell[at + 3..]
+                .trim_start_matches(|c: char| c == '≤' || c == '≥' || c.is_whitespace())
+                .chars()
+                .next();
+            if next.is_some_and(|c| c.is_ascii_digit()) {
+                return None;
+            }
         }
-        let rest = &cell[start..];
-        let end = rest
-            .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
-            .unwrap_or(rest.len());
-        let number: String = rest[..end].chars().filter(|c| *c != ',').collect();
-        let value: f64 = number.trim_end_matches('.').parse().ok()?;
-        let after = rest[end..].trim_start();
-        let unit = UNITS
-            .iter()
-            .filter(|(name, _, _)| {
-                after.starts_with(name)
-                    && !after[name.len()..]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_alphanumeric() || c == '/')
-            })
-            .max_by_key(|(name, _, _)| name.len())
-            .map(|(name, _, _)| *name)
-            .unwrap_or("");
-        Some(Self::new(value, unit))
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while let Some(offset) = cell[pos..].find(|c: char| c.is_ascii_digit()) {
+            let start = pos + offset;
+            let rest = &cell[start..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+                .unwrap_or(rest.len());
+            pos = start + end;
+            // A number directly after a letter (`p99`, `L2`) is a label, not a value.
+            if cell[..start]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric())
+            {
+                continue;
+            }
+            let number: String = rest[..end].chars().filter(|c| *c != ',').collect();
+            let Ok(value) = number.trim_end_matches('.').parse::<f64>() else {
+                continue;
+            };
+            let tail = &rest[end..];
+            let after = tail.trim_start();
+            let unit = UNITS
+                .iter()
+                .filter(|(name, _, _)| {
+                    after.starts_with(name)
+                        && !after[name.len()..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_alphanumeric() || c == '/')
+                })
+                .max_by_key(|(name, _, _)| name.len())
+                .map(|(name, _, _)| *name);
+            let quantity = match unit {
+                Some(unit) => Self::new(value, unit),
+                None => {
+                    let mut chars = tail.chars();
+                    let scale = match chars.next() {
+                        Some('k') => 1e3,
+                        Some('M') => 1e6,
+                        _ => 1.0,
+                    };
+                    if scale != 1.0 && !chars.next().is_some_and(|c| c.is_alphabetic()) {
+                        Self::new(value * scale, "")
+                    } else {
+                        Self::new(value, "")
+                    }
+                }
+            };
+            out.push(quantity);
+        }
+        Some(out)
     }
 
     /// Whether `other` measures the same thing in the same base unit.
@@ -595,6 +645,43 @@ mod tests {
         assert!(q("—").is_none());
         assert!(q("p99 only").is_none());
         assert!(q("Exact").is_none());
+    }
+
+    #[test]
+    fn budget_cells_tokenize() {
+        let all = |cell: &str| Quantity::parse_all(cell);
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1e-30);
+        let shape = |cell: &str, want: &[(f64, Dimension)]| {
+            let got = all(cell).unwrap_or_else(|| panic!("{cell}: alternatives"));
+            assert_eq!(got.len(), want.len(), "{cell}: {got:?}");
+            for (q, (value, dimension)) in got.iter().zip(want) {
+                assert!(close(q.value, *value), "{cell}: {got:?}");
+                assert_eq!(&q.dimension, dimension, "{cell}: {got:?}");
+            }
+        };
+        shape(
+            "16k at ≤ 0.6 ms per tick",
+            &[(16_000.0, Dimension::Count), (0.6e-3, Dimension::Time)],
+        );
+        shape(
+            "≤ 4,096/tick within ≤ 0.35 ms",
+            &[(4096.0, Dimension::Count), (0.35e-3, Dimension::Time)],
+        );
+        shape("25k/s", &[(25_000.0, Dimension::Count)]);
+        assert_eq!(all("25k/s").unwrap()[0].unit, "");
+        shape("≤ 2 kB", &[(2000.0, Dimension::Bytes)]);
+        shape("≤ 1 MB", &[(1e6, Dimension::Bytes)]);
+        shape("≥ 50k queries/s", &[(50_000.0, Dimension::Count)]);
+        shape("≤ 20 kHz", &[(20e3, Dimension::Hertz)]);
+        shape("2 Mbps", &[(2e6, Dimension::BitRate)]);
+        shape("p99 ≤ 2 ms", &[(2e-3, Dimension::Time)]);
+        shape("≤ 0.05 ms / tick", &[(0.05e-3, Dimension::Time)]);
+        // A letter after `k` or `M` is a word, not a scale.
+        shape("3 kittens", &[(3.0, Dimension::Count)]);
+        assert!(all("≤ 150 ns / ≤ 200 ns").is_none());
+        assert!(all("30 / 8 ns").is_none());
+        assert!(all("1 ms or 2 ms").is_none());
+        assert_eq!(all("—").unwrap(), []);
     }
 
     #[test]

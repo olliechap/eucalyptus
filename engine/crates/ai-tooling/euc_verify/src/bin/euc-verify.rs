@@ -268,6 +268,9 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
             for problem in &report.problems {
                 println!("{problem}");
             }
+            for note in &report.target_notes {
+                println!("note: {note}");
+            }
             println!(
                 "{} budget rows enforced by baselines in {}/{class}, {} measured another way \
                  or not a single number",
