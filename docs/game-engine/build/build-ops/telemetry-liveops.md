@@ -331,10 +331,15 @@ online services spec's Resolution note on `AccountId`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TELE-10 | todo |
+| P3b | S | TELE-10 | review |
 
 **Goal.** Lowering consent removes at once what the spool holds that the new level does not cover,
-so nothing spooled before a withdrawal is sent after the player consents again.
+so nothing spooled before a withdrawal is sent after the player consents again. Rules and tests:
+reviews/tele15-expansion-review.md.
+
+**Read first.** That review; `upload.rs` (`forget`, `Spool::forget`, `Uploader::set_consent`,
+`flush`, `spool_body`, `upload_crash`); `lib.rs` (`set_consent`, `set_uploader`, `tick`,
+`upload_crash_reports`); reviews/tele14-expansion-review.md RC2 and RC5.
 
 **Scope.** Today `Spool::forget` runs only inside `Uploader::flush`, and `TelemetryClient::tick`
 skips the flush at consent `none`, so a file spooled before the withdrawal survives it and is sent
@@ -344,14 +349,30 @@ uploader's spool rule at once: crash files need crash consent, event files are k
 consent deletes what the new level does not cover" then holds for the spool too. Pre-existing,
 found in the TELE-10 review (`reviews/tele10-pr300-review.md`, note 3).
 
-**Tests.** `withdrawing_consent_purges_the_spool_at_once`: spool an events file and a crash file at
-`full`, lower consent to `none` with no flush, check the spool is empty, consent to `full` again
-and flush, and check ingest stored nothing from before the withdrawal; the same at `crashes` keeps
-only crash events.
+**Tests.** `tests/consent_purge.rs`: `withdrawing_consent_purges_the_spool_at_once` (and ingest's
+region store is empty after re-consent), `lowering_to_crashes_keeps_only_crash_events_in_the_spool`,
+`the_kill_switch_purges_the_spool`, `a_failure_after_withdrawal_is_not_spooled`,
+`attaching_an_uploader_purges_an_old_spool`, `a_quick_full_crashes_full_sends_no_old_perf_events`,
+`unchanged_consent_does_not_touch_the_spool`, `withdrawing_removes_tmp_files`,
+`a_flush_stops_when_consent_drops_mid_flush`,
+`a_crash_not_kept_after_withdrawal_keeps_its_local_report`.
 
 **Done when.** `cargo test -p euc_telemetry`; `cargo run -p xtask -- ci`.
 
-**Review.** Nothing older than a withdrawal is sent after re-consent.
+**Review.** Nothing in the ring, held events or spool from before a withdrawal is sent after
+re-consent; nothing is sent after `set_consent` returns beyond the one request already on the wire.
+
+**Built.** `TelemetryClient` keeps the consent it last applied and runs the purge only when the
+level changes, and on `set_uploader`; the kill switch calls `set_consent`. The rule lives in one
+function in `upload.rs`, written with `Consent`'s methods (`allows_every_class`,
+`allows_no_class` and `allows_nothing` are new), and removes `*.tmp` files on every run and on
+`Spool::open`. `Uploader::attach` gives the uploader the client's sink, whose consent `flush`,
+`spool_body` and `upload_crash` read again before each request and write. `upload_crash` returns
+`NoConsent` when consent dropped before it could spool, and `Io` when the spool write failed, so
+`upload_crash_reports` removes a local report only after a send or a confirmed spool write.
+
+Still open: none for the engine. The person-only review of this consent change was ruled under
+Ollie's delegation in reviews/tele15-expansion-review.md.
 
 ## Module rules for implementers
 

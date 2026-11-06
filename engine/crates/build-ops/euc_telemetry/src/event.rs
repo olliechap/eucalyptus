@@ -57,6 +57,15 @@ pub enum EventClass {
 }
 
 impl EventClass {
+    /// Every class.
+    pub const ALL: [EventClass; 5] = [
+        EventClass::Perf,
+        EventClass::Session,
+        EventClass::Gameplay,
+        EventClass::Crash,
+        EventClass::Economy,
+    ];
+
     /// True for classes the ring may drop on overflow.
     pub fn droppable(self) -> bool {
         matches!(
