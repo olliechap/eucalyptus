@@ -481,3 +481,48 @@ fn hostile_snapshots_are_refused_whole() {
     );
     assert!(refused(&add_held), "an addition the baseline holds");
 }
+
+/// A full state of one `Spot`.
+fn spot_body(spot: ComponentNetId, x: f32) -> BodyFn<'static> {
+    Box::new(move |w: &mut BitWriter<'_>| {
+        w.write_varuint(1).unwrap();
+        w.write_varuint(u64::from(spot.index())).unwrap();
+        Spot { x, tag: 1 }.encode(w).unwrap();
+    })
+}
+
+#[test]
+fn an_entity_keeps_only_the_ring() {
+    let (mut world, mut client, spot, _) = setup();
+    let ring = usize::from(client.ring_ticks);
+    for tick in 1..=200u64 {
+        let m = snapshot(
+            tick,
+            vec![(0, vec![(0, spot_body(spot, tick as f32 * 0.25))])],
+        );
+        feed(&mut world, &mut client, &m);
+        let held = &client.history[&NetEntity::new(0, 0).unwrap()];
+        assert!(held.len() <= ring, "{} states at tick {tick}", held.len());
+        assert_eq!(held.last_key_value().map(|(at, _)| *at), Some(tick));
+    }
+}
+
+#[test]
+fn at_most_1024_entities_are_buffered() {
+    let (mut world, mut client, spot, _) = setup();
+    let extra = 76;
+    for index in 100..100 + MAX_BUFFERED as u32 + extra {
+        let m = snapshot(10, vec![(0, vec![(index, spot_body(spot, 1.0))])]);
+        feed(&mut world, &mut client, &m);
+    }
+    let mut report = ApplyReport::default();
+    client.prune(&mut report);
+    assert_eq!(report.buffer_dropped, extra);
+    assert_eq!(client.buffered.len(), MAX_BUFFERED);
+    let unmapped = client
+        .history
+        .keys()
+        .filter(|n| !client.map.contains(**n))
+        .count();
+    assert_eq!(unmapped, MAX_BUFFERED);
+}

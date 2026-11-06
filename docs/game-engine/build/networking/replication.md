@@ -1249,7 +1249,7 @@ templates and how authored data spells a class moved to REPL-19.
   tick, each a `Vec` of `(id, bits, Vec<u8>)`. REPL-08 moves it to per-tick arenas before it
   gates client allocations. An entity's states leave the ring when it gets a new one, and the
   buffered (unmapped) entities are kept in order of their newest tick, so a receive's pruning
-  costs what it removes.
+  costs what it removes (`an_entity_keeps_only_the_ring`, `at_most_1024_entities_are_buffered`).
 - `tests/alloc.rs` also reports a steady client receive (R9): 145 allocations per receive, 7.6
   per applied delta (4 clients, 200 entities, 20 changes a tick, 800 receives), mostly the
   decoded states' `Vec`s.
