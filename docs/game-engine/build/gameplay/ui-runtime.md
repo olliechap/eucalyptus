@@ -144,6 +144,12 @@ components and resources to widget properties.
 
 **Review.** Templates are data; game screens are game content.
 
+**Note (ECS-22).** A binding names its type by path (`game::Health.current`) or by a short name
+only one reflected type has. A game's UI loader calls `UiTemplate::check(&world)` once the world
+has its registrations, in development builds and in tests: it names an unknown or ambiguous type.
+At runtime such a row reads nothing and counts in `ExtractStats::unresolved`, and rows resolve
+again when the world or its reflected registrations change.
+
 ### UI-08 Transitions and HDR output
 
 | Milestone | Size | Depends on | Status |

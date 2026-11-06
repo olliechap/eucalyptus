@@ -50,10 +50,10 @@ pub enum RegistryError {
          marker; derive it with `#[derive(Replicated)]` and `#[replicated(..)]`"
     )]
     NotReplicated { name: &'static str },
-    /// `NAME` is not `::`-separated segments ending in the type's reflected name.
+    /// `NAME` is not the type's reflected path, `TypeInfo::path` (ECS-22).
     #[error(
-        "`{name}` is not a replicated component name: write `::`-separated module path \
-         segments ending in the type's own name, as `derive(Replicated)` does"
+        "`{name}` is not a replicated component name: `NAME` must be the type's reflected path \
+         (`TypeInfo::path`), as `derive(Replicated)` writes it"
     )]
     BadName { name: &'static str },
     /// `DESC.condition` is `Custom`, which cannot be registered until REPL-17.
@@ -144,8 +144,8 @@ impl ReplicationRegistryBuilder {
     /// Checks `T` and records it. Registering the same type again does nothing.
     ///
     /// The checks, in order: the `replicated` marker comes first in `TypeInfo::attrs`
-    /// ([`RegistryError::NotReplicated`]); `NAME` ends in `TypeInfo::name`
-    /// ([`RegistryError::BadName`]); the condition is built in
+    /// ([`RegistryError::NotReplicated`]); `NAME` is non-empty `::`-separated segments equal to
+    /// `TypeInfo::path` ([`RegistryError::BadName`]); the condition is built in
     /// ([`RegistryError::CustomCondition`]); the stored keys parse ([`RegistryError::Attr`]);
     /// `DESC` equals the parse ([`RegistryError::DescMismatch`]); the derived codec matches
     /// reflection ([`RegistryError::Codec`]); and no other type has `NAME`
@@ -160,9 +160,8 @@ impl ReplicationRegistryBuilder {
         if !matches!(info.attrs.first(), Some(a) if a.key == "replicated" && a.value.is_none()) {
             return Err(RegistryError::NotReplicated { name });
         }
-        let bare = info.name.strip_prefix("r#").unwrap_or(info.name);
         let segments_ok = name.split("::").all(|s| !s.is_empty());
-        if !segments_ok || name.rsplit("::").next() != Some(bare) {
+        if !segments_ok || name != info.path {
             return Err(RegistryError::BadName { name });
         }
         if T::DESC.condition.builtin().is_none() {
@@ -253,10 +252,10 @@ impl ReplicationRegistryBuilder {
     /// Sorts components by [`Replicated::NAME`] and classes by name (byte order), assigns ids,
     /// registers each component in `world` and computes both hashes.
     ///
-    /// Each component is registered with `world.register_component::<T>(TypeInfo::name,
-    /// false)`, in net id order. A component its owner already registered keeps its id and
-    /// storage, so run `finish` after every plugin that owns a replicated component has
-    /// registered it.
+    /// Each component is registered under `NAME`, its reflected path, in net id order (ECS-22).
+    /// A component its owner already registered, with `World::register_reflect` or otherwise,
+    /// keeps its id and storage, so run `finish` after every plugin that owns a replicated
+    /// component has registered it.
     pub fn finish(self, world: &mut World) -> Result<ReplicationRegistry, RegistryError> {
         let Self {
             mut components,
@@ -497,8 +496,8 @@ impl ReplicationRegistry {
 /// [`Replicated::NAME`], which is unique per registry where the reflected name is not (a world
 /// refuses one name for two types, ECS-11).
 ///
-/// Until ECS-22, a type bound by replication before `World::register_reflect` makes
-/// `register_reflect` panic on the rename; register reflection first.
+/// `NAME` is the reflected path, the name `World::register_reflect` uses, so the two can run in
+/// either order and give one id and one name (ECS-22).
 fn bind<T: Replicated>(world: &mut World) -> ComponentId {
     world
         .component_id_of::<T>()

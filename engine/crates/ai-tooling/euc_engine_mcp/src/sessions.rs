@@ -859,7 +859,7 @@ impl AgentSurface for SessionSurface {
                 let until = args.0.get("until").cloned().unwrap_or_default();
                 let components = sessions.components.clone();
                 let session = sessions.session(id)?;
-                let condition = Condition::parse(&until, &session.world)?;
+                let condition = Condition::parse(&until, &components, &session.world)?;
                 let start = session.tick;
                 let mut value = condition.read(&components, &session.world);
                 let mut met = false;
@@ -996,7 +996,14 @@ struct Condition {
 }
 
 impl Condition {
-    fn parse(until: &Value, world: &World) -> Result<Self, ToolError> {
+    /// Reads `until`, resolving its component before anything runs (ECS-22): a sandbox
+    /// component's name or unique alias, else a reflected component's path or unique short
+    /// name. An unknown or ambiguous name is refused.
+    fn parse(
+        until: &Value,
+        components: &[ComponentType],
+        world: &World,
+    ) -> Result<Self, ToolError> {
         let id = until["entity"].as_str().unwrap_or_default();
         let entity = euc_ecs::Entity::from_agent_id(id)
             .filter(|entity| world.is_alive(*entity))
@@ -1006,9 +1013,18 @@ impl Condition {
                     "Call ecs_query to list the session's entities.",
                 )
             })?;
+        let name = until["component"].as_str().unwrap_or_default();
+        let component = match ComponentType::find(components, name) {
+            Ok(kind) => kind.name.to_string(),
+            Err(euc_reflect::NameError::Unknown(_)) => world
+                .reflected_path(name)
+                .map_err(|err| ToolError::invalid("/until/component", err.to_string()))?
+                .to_string(),
+            Err(err) => return Err(ToolError::invalid("/until/component", err.to_string())),
+        };
         let condition = Self {
             entity,
-            component: until["component"].as_str().unwrap_or_default().to_string(),
+            component,
             pointer: until["pointer"].as_str().unwrap_or_default().to_string(),
             equals: until.get("equals").cloned(),
             above: until["above"].as_f64(),
@@ -1027,7 +1043,12 @@ impl Condition {
     fn read(&self, components: &[ComponentType], world: &World) -> Option<Value> {
         let whole = match components.iter().find(|c| c.name == self.component) {
             Some(kind) => kind.get_json(world, self.entity)?,
-            None => euc_reflect::patch::to_json(&world.get_value(self.entity, &self.component)?),
+            None => euc_reflect::patch::to_json(
+                &world
+                    .get_value(self.entity, &self.component)
+                    .ok()
+                    .flatten()?,
+            ),
         };
         whole.pointer(&self.pointer).cloned()
     }
@@ -1146,8 +1167,9 @@ mod tests {
         )
         .unwrap();
         let entity = spawned["entity"].as_str().unwrap().to_string();
+        // Results key the type by its path; `Health` is its unique alias (ECS-22).
         assert_eq!(
-            spawned["components"]["Health"],
+            spawned["components"][HEALTH],
             json!({ "current": 3, "regen": 0.5 })
         );
         let set = call(
@@ -1157,7 +1179,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            set["components"]["Health"],
+            set["components"][HEALTH],
             json!({ "current": 7, "regen": 0.5 })
         );
         let wrong = call(
@@ -1173,7 +1195,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found["total"], 1);
-        assert_eq!(found["entities"][0]["components"]["Health"]["current"], 7);
+        assert_eq!(found["entities"][0]["components"][HEALTH]["current"], 7);
+        // `session_run_until` takes the alias or the path.
+        for component in ["Health", HEALTH] {
+            let until = call(
+                &mut registry,
+                "session_run_until",
+                json!({ "session": "s1", "max_ticks": 2, "until": {
+                    "entity": entity, "component": component, "pointer": "/current", "equals": 7
+                }}),
+            )
+            .unwrap();
+            assert_eq!(until["value"], 7, "{until}");
+        }
+    }
+
+    const HEALTH: &str = "euc_engine_mcp::sessions::tests::Health";
+
+    mod other {
+        #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+        pub struct Health {
+            pub current: i32,
+        }
+        impl euc_ecs::Component for Health {}
+    }
+
+    #[test]
+    fn run_until_refuses_unknown_and_ambiguous_components() {
+        let sessions = Sessions::new(
+            vec![
+                ComponentType::reflect::<Health>(),
+                ComponentType::reflect::<other::Health>(),
+            ],
+            Vec::new(),
+        );
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        registry.register(EcsSurface(sessions)).unwrap();
+        call(&mut registry, "session_open", json!({})).unwrap();
+        let spawned = call(&mut registry, "ecs_spawn", json!({ "session": "s1" })).unwrap();
+        let entity = spawned["entity"].as_str().unwrap().to_string();
+        let run = |registry: &mut Registry, component: &str| {
+            call(
+                registry,
+                "session_run_until",
+                json!({ "session": "s1", "max_ticks": 50, "until": {
+                    "entity": entity, "component": component, "pointer": "/current", "equals": 1
+                }}),
+            )
+        };
+        let unknown = run(&mut registry, "Mana").unwrap_err().to_string();
+        assert!(unknown.contains("Mana"), "{unknown}");
+        let ambiguous = run(&mut registry, "Health").unwrap_err().to_string();
+        assert!(
+            ambiguous.contains(HEALTH)
+                && ambiguous.contains("euc_engine_mcp::sessions::tests::other::Health"),
+            "{ambiguous}"
+        );
+        // Refused before running: the tick did not move.
+        let ok = run(&mut registry, HEALTH).unwrap();
+        assert_eq!(ok["ticks_run"], 50);
+        assert_eq!(ok["tick"], 50);
     }
 
     #[test]

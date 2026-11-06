@@ -190,7 +190,7 @@ fn same_guid_same_entity_is_a_no_op() {
         .set_value(e, "EntityGuid", &EntityGuid(3).to_value())
         .unwrap();
     assert!(!world.changed::<EntityGuid>(e, since));
-    assert!(!world.value_changed(e, "EntityGuid", since));
+    assert!(!world.value_changed(e, "EntityGuid", since).unwrap());
     // A mutable component stored again does count, so the check above means something.
     world.insert(e, Hit(1)).unwrap();
     assert!(world.changed::<Hit>(e, since));
@@ -329,8 +329,9 @@ fn guid_index_matches_scan() {
     }
 }
 
-/// The snapshot of this fixture before ECS-09, from `main` at the REFL-04 merge.
-const BEFORE_ECS09: &str = r#"(generations:[1,1,1],alive:[true,false,true],columns:[(type_name:"Hit",rows:[Some("(1)"),None,Some("(-3)")]),(type_name:"Hp",rows:[None,None,Some("06020000004870010000000500000076616c75650228000000")])])"#;
+/// The snapshot of this fixture before ECS-09, from `main` at the REFL-04 merge, with the
+/// reflected column keyed by its path since ECS-22.
+const BEFORE_ECS09: &str = r#"(generations:[1,1,1],alive:[true,false,true],columns:[(type_name:"Hit",rows:[Some("(1)"),None,Some("(-3)")]),(type_name:"guid::Hp",rows:[None,None,Some("06020000004870010000000500000076616c75650228000000")])])"#;
 
 fn fixture(guids: bool) -> World {
     let mut world = game_world();
@@ -426,11 +427,11 @@ fn entity_guid_by_name_in_any_world() {
     let e = world.spawn();
     let guid = EntityGuid(0xff);
     world.set_value(e, "EntityGuid", &guid.to_value()).unwrap();
-    assert_eq!(world.get_value(e, "EntityGuid"), Some(guid.to_value()));
+    assert_eq!(world.get_value(e, "EntityGuid"), Ok(Some(guid.to_value())));
     assert_eq!(world.guid_entity(guid), Some(e));
     assert_eq!(
         world.reflected_info("EntityGuid").map(|info| info.name),
-        Some("EntityGuid")
+        Ok("EntityGuid")
     );
     assert!(!world.reflected_names().any(|name| name == "EntityGuid"));
     // Registering it adds no column: it is built in.

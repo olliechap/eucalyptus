@@ -34,7 +34,7 @@
 
 use std::collections::BTreeMap;
 
-use euc_ecs::{Entity, World};
+use euc_ecs::{EcsError, Entity, World, WorldId};
 use euc_reflect::{Path, PathSeg, TypeKind, Value};
 use serde::{Deserialize, Serialize};
 
@@ -147,16 +147,19 @@ impl BindKind {
 /// A bound path, split into the reflected type's name and the path inside its value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundPath {
+    /// A type path (`game::Health`) or a short name (`Health`), as written.
     pub type_name: String,
     pub path: Path,
 }
 
 impl BoundPath {
-    /// Reads `Health.current` or `Inventory.slots.0.count`.
+    /// Reads `Health.current`, `Inventory.slots.0.count` or, naming the type by its path,
+    /// `game::Health.current` (ECS-22). A path segment may start `r#`, as `module_path!` writes
+    /// a raw module.
     pub fn parse(text: &str) -> Result<Self, UiError> {
         let mut parts = text.split('.');
         let type_name = parts.next().unwrap_or_default();
-        if type_name.is_empty() || !is_name(type_name) {
+        if !is_type_name(type_name) {
             return Err(UiError::Template(format!(
                 "binding path `{text}` must start with a type name"
             )));
@@ -192,6 +195,15 @@ fn is_name(text: &str) -> bool {
     text.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
+/// A short name, or `::`-separated non-empty segments that are names, each maybe `r#`.
+fn is_type_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.split("::").all(|segment| {
+            let segment = segment.strip_prefix("r#").unwrap_or(segment);
+            !segment.is_empty() && is_name(segment)
+        })
+}
+
 impl UiTemplate {
     /// Reads a `.mui` document and checks its version and shape.
     pub fn from_ron(text: &str) -> Result<Self, UiError> {
@@ -219,7 +231,12 @@ impl UiTemplate {
 
     /// Types every binding against the reflected components and resources of `world`: the type
     /// must be registered, its first field must exist, and a field whose type is known must suit
-    /// the binding's kind. Fields under a nested type are checked when they are read.
+    /// the binding's kind. Fields under a nested type are checked when they are read. A type
+    /// name that is unknown, or a short name more than one reflected type has, is an error
+    /// naming the candidates (ECS-22).
+    ///
+    /// A game's UI loader calls `UiTemplate::check(&world)` once the world has its
+    /// registrations, in development builds and in tests.
     pub fn check(&self, world: &World) -> Result<(), UiError> {
         let mut result = Ok(());
         visit(&self.root, &mut |node| {
@@ -349,24 +366,16 @@ fn check_binding(world: &World, binding: &TemplateBinding) -> Result<(), UiError
     let (text, info) = match &binding.source {
         BindSource::Component { path, .. } => {
             let bound = BoundPath::parse(path)?;
-            let info = world.reflected_info(&bound.type_name).ok_or_else(|| {
-                UiError::Template(format!(
-                    "`{path}`: no reflected component is called {}",
-                    bound.type_name
-                ))
-            })?;
+            let info = world
+                .reflected_info(&bound.type_name)
+                .map_err(|err| name_error(path, &bound.type_name, "component", err))?;
             (path, info)
         }
         BindSource::Resource { path } => {
             let bound = BoundPath::parse(path)?;
             let info = world
                 .reflected_resource_info(&bound.type_name)
-                .ok_or_else(|| {
-                    UiError::Template(format!(
-                        "`{path}`: no reflected resource is called {}",
-                        bound.type_name
-                    ))
-                })?;
+                .map_err(|err| name_error(path, &bound.type_name, "resource", err))?;
             (path, info)
         }
     };
@@ -402,6 +411,20 @@ fn check_binding(world: &World, binding: &TemplateBinding) -> Result<(), UiError
         }
     }
     Ok(())
+}
+
+/// A binding's type name the world does not resolve: unknown, or a short name more than one
+/// reflected type has, naming their paths (ECS-22).
+fn name_error(path: &str, type_name: &str, what: &str, err: EcsError) -> UiError {
+    match err {
+        EcsError::AmbiguousName { candidates, .. } => UiError::Template(format!(
+            "`{path}`: {type_name} names more than one reflected {what}: {}; name one by its path",
+            candidates.join(", ")
+        )),
+        _ => UiError::Template(format!(
+            "`{path}`: no reflected {what} is called {type_name}"
+        )),
+    }
 }
 
 const NUMBERS: &[&str] = &[
@@ -474,6 +497,7 @@ fn build(
             source,
             path: BoundPath::parse(path)?,
             over: binding.over.as_deref().map(BoundPath::parse).transpose()?,
+            resolved: None,
             kind: binding.kind,
             node: id,
             prop: binding.prop.clone(),
@@ -596,6 +620,10 @@ struct BindingRow {
     source: RowSource,
     path: BoundPath,
     over: Option<BoundPath>,
+    /// The type's path, resolved from `path.type_name` by the first extract, so later extracts
+    /// look up by exact path (ECS-22). [`UiTemplate::check`] reports a name that does not
+    /// resolve.
+    resolved: Option<&'static str>,
     kind: Option<BindKind>,
     node: UiNodeId,
     prop: String,
@@ -611,6 +639,9 @@ pub struct UiBindings {
     rows: Vec<BindingRow>,
     /// The world tick of the last extract; `None` before the first.
     since: Option<u64>,
+    /// The world and its `reflected_epoch` the rows' cached paths were resolved in. Another
+    /// world, or new reflected registrations, clear every cached path (ECS-22).
+    resolved_in: Option<(WorldId, u64)>,
 }
 
 /// What one [`UiBindings::extract`] did.
@@ -622,6 +653,10 @@ pub struct ExtractStats {
     pub written: usize,
     /// Rows skipped because their component did not change.
     pub skipped: usize,
+    /// Rows whose type name did not resolve in this world: unknown, or a short name more than
+    /// one reflected type has. They read nothing. [`UiTemplate::check`] names them; a caller
+    /// seeing this above 0 runs it.
+    pub unresolved: usize,
 }
 
 impl UiBindings {
@@ -657,6 +692,13 @@ impl UiBindings {
     /// field is read only when its component's change tick moved; a resource field is read every
     /// time. A field that is missing or cannot make the property's kind leaves the property as
     /// it was. Call [`UiTree::update`] after it.
+    ///
+    /// Each row resolves its type name once, by the world's rule (a path, or a unique short
+    /// name), and reads by the path after that. When the world or its `reflected_epoch` changes,
+    /// every row resolves again and is read. A row whose name does not resolve reads nothing
+    /// and counts in [`ExtractStats::unresolved`]; [`UiTemplate::check`] reports why. A game's
+    /// UI loader calls `UiTemplate::check(&world)` once the world has its registrations, in
+    /// development builds and in tests.
     pub fn extract(
         &mut self,
         world: &World,
@@ -664,25 +706,56 @@ impl UiBindings {
         cx: &mut ReactiveCx,
     ) -> ExtractStats {
         let mut stats = ExtractStats::default();
+        let key = (world.id(), world.reflected_epoch());
+        if self.resolved_in != Some(key) {
+            for row in &mut self.rows {
+                row.resolved = None;
+            }
+            self.resolved_in = Some(key);
+            self.since = None;
+        }
         let since = self.since;
         for row in &mut self.rows {
+            let resolved = match row.resolved {
+                Some(path) => path,
+                None => {
+                    let found = match &row.source {
+                        RowSource::Entity(_) => world.reflected_path(&row.path.type_name),
+                        RowSource::Resource => world.reflected_resource_path(&row.path.type_name),
+                    };
+                    // An unknown or ambiguous name reads nothing, as a missing field does, and is
+                    // counted.
+                    let Ok(path) = found else {
+                        stats.unresolved += 1;
+                        continue;
+                    };
+                    row.resolved = Some(path);
+                    path
+                }
+            };
             let whole = match &row.source {
                 RowSource::Entity(name) => {
                     let Some(&entity) = self.entities.get(name) else {
                         continue;
                     };
                     if let Some(since) = since
-                        && !world.value_changed(entity, &row.path.type_name, since)
+                        && !world
+                            .value_changed(entity, resolved, since)
+                            .unwrap_or(false)
                     {
                         stats.skipped += 1;
                         continue;
                     }
-                    world.get_value(entity, &row.path.type_name)
+                    world.get_value(entity, resolved)
                 }
-                RowSource::Resource => world.resource_value(&row.path.type_name),
+                RowSource::Resource => world.resource_value(resolved),
             };
             stats.read += 1;
-            let Some(value) = whole.and_then(|whole| row_value(row, &whole)) else {
+            let Some(value) = whole
+                .ok()
+                .flatten()
+                .and_then(|whole| row_value(row, &whole))
+            else {
                 continue;
             };
             match row.signal {

@@ -119,6 +119,23 @@ Long sounds then cook to IMA ADPCM instead of Opus. A game that names `euc_audio
 `device` feature. Opus media in such a build fails with an error that names the feature, and a
 cook that would write Opus fails with one that names the feature and the setting.
 
+## Type paths
+
+The engine names a reflected type by its path, `TypeInfo::path`: the world, snapshots,
+replication and the agent tools key it that way (ECS-22). By default the path is
+`my_game::module::Type`, so renaming the crate or the lib target, or moving or renaming a module,
+changes it. Pin the types that your saves, level files or replicated builds depend on:
+
+```rust
+#[derive(Reflect)]
+#[reflect(path = "my_game::Health")]
+struct Health { current: u32 }
+```
+
+A pin is two or more `::`-separated identifiers ending in the type's name. Tools and lookups still
+accept the short name (`Health`) while no other reflected type has it. The rules are in the
+reflection spec's "Type paths" section.
+
 ## Engine changes a game needs
 
 A game records the engine changes it needs in its own `docs/engine-improvements.md`. Each note

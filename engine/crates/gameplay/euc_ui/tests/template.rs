@@ -323,3 +323,132 @@ fn binding_updates_on_component_change() {
     let signal = bindings.signal(ammo, "text").unwrap();
     assert_eq!(signal.get_untracked(&cx), PropValue::Text(raw("12")));
 }
+
+mod a {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    pub struct Shield {
+        pub value: f32,
+    }
+    impl euc_ecs::Component for Shield {}
+}
+
+mod b {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    pub struct Shield {
+        pub value: f32,
+    }
+    impl euc_ecs::Component for Shield {}
+}
+
+fn shield_template(path: &str) -> UiTemplate {
+    UiTemplate::from_ron(&format!(
+        r#"UiTemplate(root: (widget: "Text", id: Some("shield"), bind: [(prop: "text", source: Component(entity: "pawn", path: "{path}"), kind: Some(Text))]))"#
+    ))
+    .unwrap()
+}
+
+/// ECS-22: a binding names its type by path or by a unique short name; an ambiguous short name
+/// is refused when the template is checked, naming both paths.
+#[test]
+fn bindings_name_types_by_path() {
+    let mut world = world();
+    world.register_reflect::<a::Shield>();
+    world.register_reflect::<b::Shield>();
+    let pawn = world.spawn();
+    world.insert(pawn, a::Shield { value: 3.0 }).unwrap();
+    world.insert(pawn, b::Shield { value: 4.0 }).unwrap();
+
+    // The path grammar: segments, a raw segment, and the field path after the type.
+    for good in [
+        "template::a::Shield.value",
+        "r#mod::x::T.f",
+        "Health.current",
+    ] {
+        shield_template(good);
+    }
+    for bad in [
+        "::Shield.value",
+        "a::::Shield.value",
+        "a::Shi-eld.value",
+        "r#.value",
+    ] {
+        let text = format!(
+            r#"UiTemplate(root: (widget: "Text", bind: [(prop: "text", source: Component(entity: "pawn", path: "{bad}"))]))"#
+        );
+        assert!(
+            matches!(UiTemplate::from_ron(&text), Err(UiError::Template(_))),
+            "{bad}"
+        );
+    }
+
+    let refused = shield_template("Shield.value").check(&world).unwrap_err();
+    let message = refused.to_string();
+    assert!(
+        message.contains("template::a::Shield, template::b::Shield"),
+        "{message}"
+    );
+
+    let template = shield_template("template::b::Shield.value");
+    template.check(&world).unwrap();
+    let mut ui = tree();
+    let mut cx = ReactiveCx::new();
+    let (_, screen) = ui.push_screen(ScreenLayer::Hud);
+    let props = TemplateProps::default().entity("pawn", pawn);
+    let (_, mut bindings) = template
+        .instantiate(&mut ui, screen, &WidgetFactory::standard(), &props)
+        .unwrap();
+    let stats = bindings.extract(&world, &mut ui, &mut cx);
+    assert_eq!(stats.written, 1);
+    ui.update(&mut cx, &UiFrameInput::default());
+    assert_eq!(text_of(&ui, "#shield"), raw("4"));
+}
+
+/// ECS-22 (U1, U2): a row's cached path follows the world. A short name that becomes ambiguous
+/// reads nothing and counts as unresolved, as `check` refuses it; another world resolves again.
+#[test]
+fn cached_paths_follow_new_registrations() {
+    let template = shield_template("Shield.value");
+    let mut world = world();
+    world.register_reflect::<a::Shield>();
+    let pawn = world.spawn();
+    world.insert(pawn, a::Shield { value: 3.0 }).unwrap();
+    world.insert(pawn, b::Shield { value: 4.0 }).unwrap();
+    template.check(&world).unwrap();
+
+    let mut ui = tree();
+    let mut cx = ReactiveCx::new();
+    let (_, screen) = ui.push_screen(ScreenLayer::Hud);
+    let props = TemplateProps::default().entity("pawn", pawn);
+    let (_, mut bindings) = template
+        .instantiate(&mut ui, screen, &WidgetFactory::standard(), &props)
+        .unwrap();
+    let stats = bindings.extract(&world, &mut ui, &mut cx);
+    assert_eq!((stats.read, stats.unresolved), (1, 0));
+    ui.update(&mut cx, &UiFrameInput::default());
+    assert_eq!(text_of(&ui, "#shield"), raw("3"));
+
+    // A second `Shield` makes the short name ambiguous: the runtime and `check` agree.
+    world.register_reflect::<b::Shield>();
+    assert!(template.check(&world).is_err());
+    let stats = bindings.extract(&world, &mut ui, &mut cx);
+    assert_eq!((stats.read, stats.unresolved), (0, 1));
+
+    // A world that has only `b::Shield` resolves the same bindings to it.
+    let mut other = World::new(WorldDesc::default());
+    other.register_reflect::<b::Shield>();
+    let moved = other.spawn();
+    other.insert(moved, b::Shield { value: 9.0 }).unwrap();
+    bindings.set_entity("pawn", moved);
+    let stats = bindings.extract(&other, &mut ui, &mut cx);
+    assert_eq!((stats.read, stats.unresolved, stats.written), (1, 0, 1));
+    ui.update(&mut cx, &UiFrameInput::default());
+    assert_eq!(text_of(&ui, "#shield"), raw("9"));
+
+    // An unknown name is counted every extract.
+    let unknown = shield_template("Armour.value");
+    let (_, mut rows) = unknown
+        .instantiate(&mut ui, screen, &WidgetFactory::standard(), &props)
+        .unwrap();
+    assert_eq!(rows.extract(&world, &mut ui, &mut cx).unresolved, 1);
+    assert_eq!(rows.extract(&world, &mut ui, &mut cx).unresolved, 1);
+}
