@@ -306,7 +306,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 
 **To do**
 - **P1 debt:** iteration, spawn and snapshot are past their hard limits in the perf-gate benchmarks (ECS-08); a parallel query iterator; benchmarks proven on the console-baseline machine; Miri (not published for toolchain 1.99.0).
-- **P3:** rollback-grade snapshots, with compression through `euc_compress`; `ChildOf` on the hook table (ECS-16); guid minting and derivation (ECS-18).
+- **P3:** rollback-grade snapshots, with compression through `euc_compress`; guid minting and derivation (ECS-18); world snapshots carry entity references and allocator order (ECS-21).
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.
 

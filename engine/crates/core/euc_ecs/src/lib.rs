@@ -210,7 +210,7 @@ impl Component for ChildOf {
 }
 
 /// The children of a parent, maintained by the engine from [`ChildOf`] and sorted by entity
-/// index. That order exists for determinism only (the despawn cascade follows it); a sibling
+/// index. A parent holds it exactly when it has at least one child. That order exists for determinism only (the despawn cascade follows it); a sibling
 /// order users see belongs in a component of its own. Immutable, a public insert is refused
 /// with [`EcsError::EngineMaintained`], and it must not be removed: change the hierarchy
 /// through `ChildOf`.

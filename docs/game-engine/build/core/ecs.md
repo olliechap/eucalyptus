@@ -689,8 +689,11 @@ entity index), and the built-in `ChildOf` column: `child_of_column`, `check_chil
 `EcsError` gains `HierarchyCycle` and `EngineMaintained`. `register_reflect` and
 `register_reflected` refuse the name `ChildOf` as they do `EntityGuid`. The no-hierarchy MSNP pin
 (`world_without_hierarchy_snapshots_as_before`) was taken on the pre-ECS-16 code and is
-unchanged. The two `compile_fail` doctests are written like `EntityGuid`'s (a bare call, not
-`let _ =`), because with `CARGO_PROFILE_DEV_DEBUG=0` the `let _ =` form compiled.
+unchanged. `Children` is removed with the last child, so it is present exactly when a parent
+has a child, in a live world and a restored one alike. The two `compile_fail` doctests are
+written like `EntityGuid`'s (a bare call, not `let _ =`) for consistency with `EntityGuid`'s;
+both forms fail with `E0080` ("this component is immutable") under the default profile and
+`debug=0` (checked in review).
 
 ### ECS-17 Public component hooks
 

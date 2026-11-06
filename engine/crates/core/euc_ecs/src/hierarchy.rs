@@ -102,8 +102,8 @@ impl World {
         let _ = self.insert_inner(parent, Children(kids));
     }
 
-    /// Takes `child` out of `parent`'s `Children`. Returns at once when the parent is dead, as
-    /// during a despawn cascade.
+    /// Takes `child` out of `parent`'s `Children`, removing `Children` with the last child.
+    /// Returns at once when the parent is dead, as during a despawn cascade.
     pub(crate) fn unlink(&mut self, parent: Entity, child: Entity) {
         if !self.is_alive(parent) {
             return;
@@ -121,7 +121,14 @@ impl World {
             return;
         }
         kids.remove(at);
-        let _ = self.insert_inner(parent, Children(kids));
+        if kids.is_empty() {
+            // `Children` is present exactly when the parent has a child, a function of
+            // `ChildOf`, so a restored world (which rebuilds it from `ChildOf`) matches the live
+            // one. `Children` has no `on_remove`, so this runs no hook.
+            let _ = self.remove::<Children>(parent);
+        } else {
+            let _ = self.insert_inner(parent, Children(kids));
+        }
     }
 
     /// The built-in snapshot column, present exactly when a live entity holds a `ChildOf`. Each

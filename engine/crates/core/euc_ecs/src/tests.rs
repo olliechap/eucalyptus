@@ -1097,6 +1097,23 @@ fn same_parent_again_is_a_no_op() {
 }
 
 #[test]
+fn last_child_leaving_removes_children() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, p2, child) = family(&mut world);
+    world.remove::<ChildOf>(child).unwrap();
+    assert!(world.get::<Children>(p1).is_none(), "removed");
+    world.insert(child, ChildOf(p1)).unwrap();
+    world.insert(child, ChildOf(p2)).unwrap();
+    assert!(world.get::<Children>(p1).is_none(), "re-parented away");
+    let second = world.spawn();
+    world.insert(second, ChildOf(p2)).unwrap();
+    world.despawn(child).unwrap();
+    assert_eq!(kids(&world, p2), vec![second]);
+    world.despawn(second).unwrap();
+    assert!(world.get::<Children>(p2).is_none(), "despawned");
+}
+
+#[test]
 fn children_are_sorted_by_index() {
     let mut world = World::new(WorldDesc::default());
     let parent = world.spawn();
@@ -1203,9 +1220,20 @@ fn hierarchy_survives_snapshot_round_trip() {
                 restored.get::<ChildOf>(*entity),
                 world.get::<ChildOf>(*entity)
             );
+            assert_eq!(
+                restored.get::<Children>(*entity).is_some(),
+                world.get::<Children>(*entity).is_some()
+            );
         }
         assert_eq!(restored.snapshot_ron().unwrap(), ron);
         assert_eq!(restored.snapshot_binary().unwrap(), binary);
+        // After the byte checks: a query moves the change tick, which MSNP records.
+        let count = |w: &mut World| w.query::<&Children>().iter(w).count();
+        assert_eq!(
+            count(&mut restored),
+            count(&mut world),
+            "live and restored agree"
+        );
         restored.despawn(ents[1]).unwrap();
         assert!(!restored.is_alive(ents[3]) && !restored.is_alive(ents[5]));
         assert!(
@@ -1250,7 +1278,6 @@ fn world_without_hierarchy_snapshots_as_before() {
         WITHOUT_HIERARCHY_MSNP,
         "a world without a hierarchy snapshots byte for byte as before"
     );
-    // `Children` stays behind on the former parent, but it is never written.
     assert_eq!(
         build(true),
         plain,
