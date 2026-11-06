@@ -351,11 +351,13 @@ commit, `--check` reported exactly the three rows in step 4 and the two `euc_inp
 Still open:
 - Person check: qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
   against step 4.
-- Shapes no spec cell has today, which the parser guesses at instead of refusing
-  (reviews/ver12-pr314-review.md, not blocking): ASCII `<=` or `>=`, or tabs, around ` / ` read
-  as "per", not as alternatives; `12/25 B` reads as 25 B; `2–4 ms` reads as 4 ms; a time hard
-  limit written as `ms/tick` is enforced as a count (before VER-12 too). The parser should
-  refuse a shape it does not know; a small follow-up fixes these.
+
+**Follow-up (2026-11-06).** The shapes the PR review found the parser guessing at, none of which a
+spec cell has today (reviews/ver12-pr314-review.md, not blocking), are refused or read: a `/`
+followed by a digit after any of `≤ ≥ < > =` and spaces or tabs is alternatives (`<= 1 ms / <= 2
+ms`, `12/25 B`); a range (`2–4 ms`, `2 - 4 ms`) is refused; a unit followed by `/` and a word is
+that unit per the word (`0.6 ms/tick` is a time, where it was a count before VER-12 too). No
+landed row's baseline changes; `budgets-sync --check` still prints the two `euc_input` notes.
 
 ## Module rules for implementers
 

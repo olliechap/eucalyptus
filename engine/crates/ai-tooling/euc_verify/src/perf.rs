@@ -144,27 +144,38 @@ impl Quantity {
     /// Every number in a budget cell with the unit written after it, in order; `None` when
     /// the cell offers alternatives.
     ///
-    /// - `**` is removed. A cell holding ` or `, or ` / ` followed (after optional `≤`, `≥` and
-    ///   spaces) by a digit, offers alternatives. A ` / ` followed by anything else
-    ///   (`≤ 0.05 ms / tick`) means "per".
+    /// - `**` is removed and tabs are spaces. A cell holding ` or `, or a `/` followed (after
+    ///   optional `≤`, `≥`, `<`, `>`, `=` and spaces) by a digit (`1 ms / 2 ms`, `12/25 B`),
+    ///   offers alternatives. A `/` followed by anything else (`≤ 0.05 ms / tick`) means "per".
+    ///   A range (`2–4 ms`) is refused too.
     /// - `,` inside a number separates thousands. A number straight after a letter (`p99`,
     ///   `L2`) is a label and is skipped.
     /// - The unit is the longest `UNITS` name after the number that is not followed by a
-    ///   letter, a digit or `/`. Failing that, a `k` or `M` straight after the number and not
+    ///   letter or a digit, or by `/` and a digit (`0.6 ms/tick` is ms per tick). Failing that, a `k` or `M` straight after the number and not
     ///   followed by a letter multiplies a count by 1,000 or 1,000,000 (`16k`, `25k/s`). Units
     ///   are tried first, so `kB`, `kHz` and `MB` are units.
     pub fn parse_all(cell: &str) -> Option<Vec<Self>> {
-        let cell = cell.replace("**", "");
+        let cell = cell.replace("**", "").replace('\t', " ");
         let cell = cell.trim();
         if cell.contains(" or ") {
             return None;
         }
-        for (at, _) in cell.match_indices(" / ") {
-            let next = cell[at + 3..]
-                .trim_start_matches(|c: char| c == '≤' || c == '≥' || c.is_whitespace())
-                .chars()
-                .next();
+        // Alternatives: a `/` with a number after it (`1 ms / 2 ms`, `≤ 12 B / ≤ 25 B`,
+        // `12/25 B`). A `/` before a word is "per" (`≤ 0.05 ms / tick`, `4,096/tick`).
+        let sign = |c: char| matches!(c, '≤' | '≥' | '<' | '>' | '=') || c.is_whitespace();
+        for (at, _) in cell.match_indices('/') {
+            let next = cell[at + 1..].trim_start_matches(sign).chars().next();
             if next.is_some_and(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        // A range (`2–4 ms`, `2-4 ms`) is not one number.
+        for (at, dash) in cell.match_indices(['–', '-', '—']) {
+            let before = cell[..at].trim_end().chars().last();
+            let after = cell[at + dash.len()..].trim_start().chars().next();
+            if before.is_some_and(|c| c.is_ascii_digit())
+                && after.is_some_and(|c| c.is_ascii_digit())
+            {
                 return None;
             }
         }
@@ -194,11 +205,16 @@ impl Quantity {
             let unit = UNITS
                 .iter()
                 .filter(|(name, _, _)| {
-                    after.starts_with(name)
-                        && !after[name.len()..]
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_alphanumeric() || c == '/')
+                    after.starts_with(name) && {
+                        // A unit ends at a space or a sign, or at `/` before a word, which is
+                        // "per" (`0.6 ms/tick`); longer names (`KB/s`) are tried too.
+                        let mut next = after[name.len()..].chars();
+                        match next.next() {
+                            Some('/') => next.next().is_some_and(char::is_alphabetic),
+                            Some(c) => !c.is_alphanumeric(),
+                            None => true,
+                        }
+                    }
                 })
                 .max_by_key(|(name, _, _)| name.len())
                 .map(|(name, _, _)| *name);
@@ -681,6 +697,15 @@ mod tests {
         assert!(all("≤ 150 ns / ≤ 200 ns").is_none());
         assert!(all("30 / 8 ns").is_none());
         assert!(all("1 ms or 2 ms").is_none());
+        // Shapes the parser refuses rather than guesses at (reviews/ver12-pr314-review.md).
+        assert!(all("<= 150 ns / <= 200 ns").is_none());
+        assert!(all("≤ 150 ns\t/\t≤ 200 ns").is_none());
+        assert!(all("12/25 B").is_none());
+        assert!(all("2–4 ms").is_none());
+        assert!(all("2 - 4 ms").is_none());
+        shape("≤ 0.6 ms/tick", &[(0.6e-3, Dimension::Time)]);
+        shape("40 KiB/s", &[(40.0 * 1024.0, Dimension::Rate)]);
+        shape("-5 dB", &[(5.0, Dimension::Count)]);
         assert_eq!(all("—").unwrap(), []);
     }
 
