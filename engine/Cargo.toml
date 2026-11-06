@@ -184,7 +184,11 @@ socket2 = { version = "0.6", features = ["all"] }
 mimalloc = { version = "0.1", default-features = false }
 # Virtual memory on Windows for euc_memory (MIT OR Apache-2.0).
 windows-sys = "0.61"
-winit = "0.30.13"
+# Every winit default but one: `wayland-csd-adwaita-notitle` draws Wayland decorations without a
+# title, so ab_glyph and the unmaintained ttf-parser (RUSTSEC-2026-0192) and its embedded OFL font
+# are not linked. A game or the studio that wants titled decorations turns `wayland-csd-adwaita`
+# on itself and carries the advisory in its own deny.toml.
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 wgpu = "30"
 raw-window-handle = "0.6"
 pollster = "1"

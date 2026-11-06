@@ -513,6 +513,25 @@ narrows and that target is checked like any other.
 **Spec.** `reviews/onln01-pr282-review.md` (ruling 1, follow-up F3) on the project mount;
 `NO_ASYNC_RUNTIME` in `xtask/src/server.rs`.
 
+### BUILD-19 Fail ci when cargo-deny is missing
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | BUILD-08 | todo |
+
+**Scope.** `xtask ci` fails when a step's `requires` tool is missing, unless the run passes
+`--allow-missing deny` (or a like opt-out, which also covers a machine that cannot reach the
+advisory database). An opted-out step is recorded as `skipped` in `target/ci/report.json`, and the
+last line names every skipped step, for example `ci ok (skipped: cargo deny, not installed)`.
+cargo-deny below 0.20 (the schema `deny.toml` is written against) counts as missing.
+`CONTRIBUTING.md` "Setting up" lists `cargo install cargo-deny --locked --version 0.20.2` as a
+required step. Optional: fail on a passed `review by` date in a `deny.toml` ignore reason.
+`.github/workflows/engine.yml` moves from cargo-deny 0.18.9 to 0.20.2 when its owners next touch it.
+
+**Spec.** `reviews/denyadv-pr322-review.md` (process gap) on the project mount; module spec
+Implementation status (CI graph as data) and the tool table's `cargo-deny` row;
+`engine/ci/pre-merge.ron`.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
