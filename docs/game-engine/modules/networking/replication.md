@@ -150,7 +150,34 @@
   reordered), full-state requests, and client claims. Server `tests/alloc.rs` stays at 0 with
   owned entities and slots set.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), dense per-client records (REPL-21), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), netcode sinks (REPL-22), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (netcode sinks, REPL-22, review).** `ReplicationSink` (`accepts(&RegisteredComponent,
+owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) and
+`ReplicationClient::add_sink`:
+- **Routes.** Each component has an owned and an unowned route, built at `add_sink`. The first
+  sink that accepts wins, and unrouted components go to the world. `add_sink` is closed at the
+  first `receive` and after 255 sinks (`SinksClosed`).
+- **Ownership at the value's tick.** A value at `T` routes by ownership at `T`, counting an
+  announced change from its `at_tick`. Both streams route, including an oversize entity's
+  snapshot-stream components on `events`.
+- **What a sink gets.** Every applied state hands each routed component as a `SinkValue`:
+  - `downcast_ref::<T>()`;
+  - `component()`;
+  - the full `encoding()`;
+  - `changed()` and `owned()`.
+
+  It is decoded on the stack, with no allocation per value.
+- **Presence.** Replication keeps routed components present in the world: it inserts them on
+  `Spawn` or when they appear, and removes them on the server's removal (`Server`). The sink owns
+  the value.
+- **The switch.** When ownership switches, the old sink gets `Rerouted` and the new route the
+  newest value held.
+- **The proxy going.** A despawn or a lost connection gives `Despawned`.
+- **The record.** Each (proxy, component) has a record of the newest value. It keeps a sink's
+  ticks from going backwards and feeds `state()`, so the oracle covers routed components.
+- **Sinks cannot fail.** One that despawns its proxy skips the rest of that proxy's state.
+- **Counts:** `routed` and `routed_removed`.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), dense per-client records (REPL-21), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -942,6 +969,14 @@ pub enum ReplicationError {
 > under the hashes they came from: `NetClass` reflects as its index for inspection and
 > in-session snapshots, and authored data names a class by `NetClassDesc::name`, resolved with
 > `ReplicationRegistry::class`.
+
+> **Resolution (delegated review, 2026-11-06, REPL-22).** `euc_reflect::Reflect` is not object
+> safe, so the sink takes a `SinkValue<'_>`: a typed `downcast_ref::<T>()`, the component's
+> `RegisteredComponent`, its full encoding, `changed()` and `owned()`, with no allocation.
+> `accepts(&RegisteredComponent, owned)` builds an owned and an unowned route per component.
+> `remove(.., SinkRemoval)` covers the server's removal, despawn and an ownership reroute.
+> Every applied state is handed over. Replication keeps routed components present in the world;
+> the sink owns their value. `SinkValue` gains a `&dyn Reflect` view when REFL-11 lands.
 
 Example: declaring a replicated component and an RPC in gameplay code.
 

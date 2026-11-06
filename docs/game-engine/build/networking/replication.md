@@ -1704,29 +1704,142 @@ REPL-08: both edit `server.rs`, and the second to merge rebases.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-08 | todo |
+| P3b | M | REPL-08 | review |
 
 **Goal.** Netcode takes decoded server state for chosen components, by ownership, instead of the
-world: predicted components of owned entities to the reconciler, interpolated components of the
-others to interpolation buffers.
+world: predicted components of owned entities go to the reconciler, and interpolated components
+of the others go to interpolation buffers. Replication keeps every replicated component present
+in the world. A sink owns a routed component's value.
 
 **Steps.**
-- `ReplicationSink { accepts(component, owned), receive(world, entity, tick, component, &dyn
-  Reflect), remove(world, entity, tick, component) }` (`remove` is a deviation from the sketch).
-  `ReplicationClient::add_sink` builds two routes per component (owned, not owned) by asking
-  `accepts`; the first sink that accepts wins; unrouted components go to the world. Refused after
-  the first `receive`.
-- A state at tick `T` routes by whether the client owns the entity at `T`. A routed value is
-  decoded on the stack by a new erased `decode_with` and handed over only when its encoding
-  changed, always on `Spawn`, and wholly on the first state after an ownership switch.
+- `src/sink.rs`:
 
-**Tests.** `sinks_receive_routed_components` (values with ticks, removals, `Spawn`, unrouted
-components in the world, `add_sink` after `receive` refused); `routes_follow_ownership` (owned and
-unowned sinks for one component; a vehicle-entry switch hands the new sink the full state at `t`).
+  ```rust
+  pub trait ReplicationSink: Send + Sync + 'static {
+      /// Asked once per registered component and per ownership at `add_sink`.
+      fn accepts(&self, component: &RegisteredComponent, owned: bool) -> bool;
+      fn receive(&mut self, world: &mut World, entity: Entity, tick: u64, value: SinkValue<'_>);
+      fn remove(&mut self, world: &mut World, entity: Entity, tick: u64,
+                component: ComponentNetId, why: SinkRemoval);
+  }
+  /// One decoded server value, borrowed for the call. Built only by replication.
+  pub struct SinkValue<'a> { /* private */ }
+  impl SinkValue<'_> {
+      pub fn downcast_ref<T: Replicated>(&self) -> Option<&T>;
+      pub fn component(&self) -> &RegisteredComponent;
+      /// The full value's encoding, as the client history holds it; never the wire delta.
+      pub fn encoding(&self) -> (u32, &[u8]);
+      /// Differs from the last value handed for this (entity, component); true on a route's first.
+      pub fn changed(&self) -> bool;
+      /// The ownership the route used (read this, not `Owner`, inside the call).
+      pub fn owned(&self) -> bool;
+  }
+  #[non_exhaustive]
+  pub enum SinkRemoval { Server, Despawned, Rerouted }
+  ```
+
+- **`add_sink`.** `ReplicationClient::add_sink(Box<dyn ReplicationSink>) -> Result<SinkId,
+  ReplicationError>` builds two routes per component (owned and not owned) by asking `accepts`.
+  - The first sink that accepts wins, and unrouted components go to the world.
+  - It is refused after the first `receive`, and past 255 sinks, with
+    `ReplicationError::SinksClosed`.
+- **Routing.**
+  - A value at tick `T` uses the owned route when the client owns the entity at `T`: a pending
+    `(o, at)` with `at <= T` gives `o`, otherwise the current ownership.
+  - Snapshot-stream and event-stream components both route. A snapshot-stream component that
+    arrives on `events` (oversize) keeps the snapshot rules.
+- **Handover.**
+  - A routed value is decoded on the stack by a new erased `decode_with`.
+  - Every applied state hands each routed component present in it, as do every `EventState` of
+    a routed component and every `Spawn` value.
+  - One proxy's values from one state are contiguous, in component id order.
+  - For one (entity, component), a value or removal older than the last one handed is not
+    handed (`dropped_stale`).
+- **The switch.** When an ownership switch applies, each component whose two routes differ
+  changes route:
+  - the old sink gets `remove(.., at_tick, .., Rerouted)`;
+  - the new route gets the newest value the client holds, at that value's tick: a sink through
+    `receive`, the world through `apply`.
+
+  This happens unless the new route already received a value at or after `at_tick`.
+- **Presence.**
+  - On `Spawn`, and when a routed component appears, replication inserts the component into
+    the world with the server's value, then hands it over.
+  - While routed, replication never writes its value.
+  - The server's removal calls `remove(.., Server)`, then removes the component from the world.
+  - When the proxy goes (the server's `Despawn`, `reset`, or client code despawned it), every
+    component a sink holds gets `remove(.., Despawned)`. When replication despawns the proxy,
+    this comes before the despawn.
+- **The record.** One record per (proxy, component) that any sink accepts in either table:
+  `{ route, tick, bits, bytes }`, with its bytes reused in place.
+  - It is created with the component's first value, and dropped on removal, despawn, unmap and
+    `reset`.
+  - `state(world)` reports a sink-routed component from its record, so `check_all` covers it.
+- **Sinks cannot fail.** If a sink despawns its proxy, the rest of that proxy's state in this
+  receive is skipped and the proxy is unmapped on the next one; the receive does not fail.
+- **Counts:** `ApplyReport::routed` and `routed_removed`.
+
+**Tests** (`tests/sinks.rs`).
+- `sinks_receive_routed_components`: a test sink records `(entity, tick, component, value,
+  changed)` and its removals with their reasons. It covers:
+  - every applied state, including an unchanged routed component while another component of the
+    entity changes;
+  - `Spawn` values, with the component present in the world;
+  - a server removal (`Server`, and the component leaves the world);
+  - despawn and `reset` (`Despawned`);
+  - unrouted components in the world;
+  - a value the sink wrote to the world surviving later states;
+  - `add_sink` refused after `receive`;
+  - `check_all` every tick.
+- `routes_follow_ownership`: owned and unowned sinks for one component, through a vehicle entry
+  and exit, clean and at 10% loss with a clean settle.
+  - The owned sink gets the state at `t`, and nothing before it.
+  - The old sink gets `Rerouted` at `t`.
+  - On exit with the entity still (no state after the switch), the unowned sink gets the newest
+    value at the switch.
+- `late_ownership_hands_over_at_switch`: the `Ownership` message is held until snapshots past
+  `at_tick` have been handed to the old route. At the switch, the new sink gets the newest value
+  and the old sink gets `Rerouted`.
+- `sink_ticks_never_go_backwards`: reordered snapshots, and a switch with a late older state.
+- `event_stream_components_route`: an event-stream component, and an oversize entity's
+  snapshot-stream component on `events`.
+- `routed_world_switch`: a component routed only when owned returns to the world on exit with
+  the newest value, with no further state needed.
+- A counting-allocator check: a steady receive with one routed component allocates no more than
+  without it.
+- Every existing test.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
-**Review.** The sink path allocates nothing per value.
+**Review.**
+- The sink path allocates nothing per value for a component whose decode does not allocate.
+- A sink never sees a tick go backwards for one (entity, component).
+- Replication never writes a routed component's value while it is routed.
+
+**Built.** As specified, in `euc_replication`'s new `sink` module and `client`, with
+`tests/sinks.rs` (new). `RegisteredComponent` gains two crate-private functions, `decode_with` and
+`has`. These choices:
+- A value equal to the record's, at the record's tick and on the same route, is not handed
+  again. This happens for a `Spawn` and the snapshot of its tick in one receive, so the sink sees
+  that state once.
+- A state on the new route before the switch applies (the snapshot at `at_tick`, routed by
+  ownership at its tick) tells the old sink `Rerouted`, stamped with the pending change's
+  `at_tick` even when the state at it was lost and a later one came first. The switch then finds
+  the record already on the new route and hands nothing (#335 review, M3).
+- An `events` message for a mapped proxy a sink despawned earlier in the same receive is skipped,
+  like the rest of a snapshot state, so it cannot fail the receive (#335 review, M4).
+- The record's tick guard sits under the per-entity state tick and the ordered `events`, so no
+  wire sequence reaches it. `a_sink_never_sees_an_older_tick` drives it directly.
+- `tests/common/raw.rs` now holds the hand-made-message client (`RawServer`, with `ready_with`
+  for adding sinks before the first receive) and the message builders. It moved out of
+  `handshake.rs`, which `sinks.rs` shares it with.
+- `tests/alloc.rs` runs the routed and world fixtures. Both allocate the same per receive
+  (14,680 over 200 receives of 2 clients), and an extra copy per routed value fails it.
+- `a_sink_that_despawns_its_proxy_cannot_fail_the_receive` and
+  `a_sink_despawn_before_an_event_state_cannot_fail_the_receive` cover the sink rule;
+  `event_states_route_by_ownership_at_their_tick`, `rerouted_is_stamped_with_the_switch_tick`,
+  `a_proxy_client_code_despawns_is_despawned_for_its_sink` and
+  `the_first_sink_that_accepts_wins_and_sinks_are_capped` pin the rest (13 tests in all).
 
 ### REPL-23 Client history arenas, change events and the client allocation gate
 
@@ -1740,6 +1853,9 @@ unowned sinks for one component; a vehicle-entry switch hands the new sink the f
 **Steps.**
 - The client history becomes a ring of `ring_ticks` per-tick arenas with a reused per-entity
   index, reclaimed as ticks leave the ring; `Staged` decodes into a reused scratch arena (R4).
+- The sink record (REPL-22) moves into the reused per-entity index, and its bytes into the
+  arenas. For snapshot-stream components it may refer to the newest held state instead of
+  copying it.
 - `ReplicationClient::notify::<T>()` (before the first `receive`) turns on `Replicated<T> {
   entity, net, tick }` for `T`, and `NetRemoved` for it; with none registered, no change event is
   sent. Events go after the whole message applies.

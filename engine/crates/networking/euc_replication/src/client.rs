@@ -1,5 +1,6 @@
 //! The client core: the handshake, applying the server's messages (REPL-03), the snapshot
-//! history deltas decode against (REPL-04), and ownership and the owner slot (REPL-08).
+//! history deltas decode against (REPL-04), ownership and the owner slot (REPL-08), and the
+//! netcode sinks (REPL-22).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use euc_asset_db::AssetId;
 use euc_ecs::{ComponentId, Entity, World};
 use euc_transport::{BitReader, ConnectionId, DisconnectReason, Endpoint, TransportEvents};
 
+use crate::sink::{Record, ReplicationSink, SinkId, SinkRemoval, SinkValue, Sinks};
 use crate::state::{
     ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState,
 };
@@ -17,8 +19,8 @@ use crate::wire::{
     MAX_NACK, RING_TICKS, WIRE_VERSION,
 };
 use crate::{
-    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, ReplicationChannels,
-    ReplicationError, ReplicationRegistry, StreamKind,
+    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, RegisteredComponent,
+    ReplicationChannels, ReplicationError, ReplicationRegistry, StreamKind,
 };
 
 /// Entities without a proxy whose snapshot state the client buffers until their `Spawn`.
@@ -106,6 +108,10 @@ pub struct ReplicationClient {
     slot_tick: Option<u64>,
     slot_handed: Option<u64>,
     slot_in: Vec<u8>,
+    // Netcode sinks (REPL-22).
+    sinks: Sinks,
+    /// A value read from an `events` message, re-encoded for a sink's record.
+    value_buf: Vec<u8>,
 }
 
 impl std::fmt::Debug for ReplicationClient {
@@ -122,6 +128,7 @@ impl std::fmt::Debug for ReplicationClient {
 impl ReplicationClient {
     pub fn new(registry: Arc<ReplicationRegistry>, channels: ReplicationChannels) -> Self {
         let streams = registry.components().map(|c| c.desc.stream).collect();
+        let sinks = Sinks::new(registry.components().len());
         Self {
             registry,
             channels,
@@ -150,7 +157,18 @@ impl ReplicationClient {
             slot_tick: None,
             slot_handed: None,
             slot_in: Vec::new(),
+            sinks,
+            value_buf: Vec::new(),
         }
+    }
+
+    /// Adds a sink: for each registered component, and for owned and unowned entities, the first
+    /// sink that [`ReplicationSink::accepts`] it takes its decoded values instead of the world.
+    /// Refused with [`ReplicationError::SinksClosed`] after the first `receive` and past 255
+    /// sinks.
+    pub fn add_sink(&mut self, sink: Box<dyn ReplicationSink>) -> Result<SinkId, ReplicationError> {
+        let registry = Arc::clone(&self.registry);
+        self.sinks.add(registry.components(), sink)
     }
 
     /// Sends the `Hello` once connected; applies `events` messages in order, then each
@@ -165,6 +183,7 @@ impl ReplicationClient {
         events: &TransportEvents,
     ) -> Result<ApplyReport, ReplicationError> {
         self.registry.check_world(world)?;
+        self.sinks.closed = true;
         let mut report = ApplyReport::default();
         let current = endpoint
             .connections()
@@ -249,7 +268,7 @@ impl ReplicationClient {
             }
         }
         self.slot_in = slot;
-        self.apply_due_owners(world, id);
+        self.apply_due_owners(world, id, &mut report)?;
         self.prune(&mut report);
         if !nacks.is_empty() && self.hello_ok {
             nacks.sort_unstable();
@@ -358,9 +377,14 @@ impl ReplicationClient {
     }
 
     /// Applies announced ownership changes whose `at_tick` the server ticks heard have reached.
-    fn apply_due_owners(&mut self, world: &mut World, conn: ConnectionId) {
+    fn apply_due_owners(
+        &mut self,
+        world: &mut World,
+        conn: ConnectionId,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
         let Some(heard) = self.server_tick else {
-            return;
+            return Ok(());
         };
         while let Some(&(at, net)) = self.owner_due.first() {
             if at > heard {
@@ -385,8 +409,239 @@ impl ReplicationClient {
                 && world.is_alive(e)
             {
                 set_owner(world, e, owned.then_some(Owner(conn)));
+                self.reroute(world, net, e, owned, at, report)?;
             }
         }
+        Ok(())
+    }
+
+    /// Whether the client owns `net` at server tick `tick`: an announced change counts from its
+    /// `at_tick`, before it applies.
+    fn owned_at(&self, net: NetEntity, tick: u64) -> bool {
+        self.ownership
+            .get(&net)
+            .is_some_and(|o| match o.state.pending {
+                Some((owned, at)) if at <= tick => owned,
+                _ => o.state.owned,
+            })
+    }
+
+    /// The tick of the switch a value at `tick` is routed past: a pending change's `at_tick`
+    /// when it applies to `tick`, else `tick`.
+    fn switch_tick(&self, net: NetEntity, tick: u64) -> u64 {
+        match self.ownership.get(&net).and_then(|o| o.state.pending) {
+            Some((_, at)) if at <= tick => at,
+            _ => tick,
+        }
+    }
+
+    /// At an ownership switch, moves each of the proxy's components whose two routes differ to
+    /// its new route: the old sink gets `Rerouted`, the new route the newest value held, at its
+    /// tick. A component the new route already took (a state at or after `at` came first) stays.
+    fn reroute(
+        &mut self,
+        world: &mut World,
+        net: NetEntity,
+        entity: Entity,
+        owned: bool,
+        at: u64,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        let registry = Arc::clone(&self.registry);
+        for c in registry.components() {
+            let id = c.net_id;
+            if !self.sinks.tracked(id) || !self.sinks.switches(id) {
+                continue;
+            }
+            if !world.is_alive(entity) {
+                break;
+            }
+            let new = self.sinks.route(id, owned);
+            let Some(record) = self.sinks.records.get_mut(&(net, id)) else {
+                continue;
+            };
+            if record.route == new {
+                continue;
+            }
+            let old = std::mem::replace(&mut record.route, new);
+            let (tick, bits) = (record.tick, record.bits);
+            let bytes = std::mem::take(&mut record.bytes);
+            if let Some(s) = old {
+                self.sinks.sinks[usize::from(s)].remove(
+                    world,
+                    entity,
+                    at,
+                    id,
+                    SinkRemoval::Rerouted,
+                );
+                report.routed_removed += 1;
+            }
+            let handed = if !world.is_alive(entity) {
+                Ok(())
+            } else {
+                self.hand(
+                    world, entity, tick, c, bits, &bytes, new, true, owned, report,
+                )
+            };
+            if let Some(record) = self.sinks.records.get_mut(&(net, id)) {
+                record.bytes = bytes;
+            }
+            handed?;
+        }
+        Ok(())
+    }
+
+    /// Hands a tracked component's value at `tick` to its route, keeping the record: the newest
+    /// value, never an older one (`dropped_stale`). A changed route tells the old sink
+    /// `Rerouted`.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver(
+        &mut self,
+        world: &mut World,
+        net: NetEntity,
+        entity: Entity,
+        tick: u64,
+        c: &RegisteredComponent,
+        bits: u32,
+        bytes: &[u8],
+        owned: bool,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        if !world.is_alive(entity) {
+            return Ok(());
+        }
+        let id = c.net_id;
+        let route = self.sinks.route(id, owned);
+        let (changed, rerouted) = match self.sinks.records.get_mut(&(net, id)) {
+            Some(record) => {
+                if tick < record.tick {
+                    report.dropped_stale += 1;
+                    return Ok(());
+                }
+                let first = record.route != route;
+                let changed = first || record.bits != bits || record.bytes != bytes;
+                if !changed && tick == record.tick {
+                    // The same state again (a `Spawn` and the snapshot of its tick): handed once.
+                    return Ok(());
+                }
+                let old = std::mem::replace(&mut record.route, route);
+                record.tick = tick;
+                if changed {
+                    record.bits = bits;
+                    record.bytes.clear();
+                    record.bytes.extend_from_slice(bytes);
+                }
+                (changed, if first { old } else { None })
+            }
+            None => {
+                self.sinks.records.insert(
+                    (net, id),
+                    Record {
+                        route,
+                        tick,
+                        bits,
+                        bytes: bytes.to_vec(),
+                    },
+                );
+                (true, None)
+            }
+        };
+        if let Some(s) = rerouted {
+            // Routed through a pending change from its `at_tick`: the switch is at that tick,
+            // even when the state at it was lost and this one is later.
+            let at = self.switch_tick(net, tick);
+            self.sinks.sinks[usize::from(s)].remove(world, entity, at, id, SinkRemoval::Rerouted);
+            report.routed_removed += 1;
+            if !world.is_alive(entity) {
+                return Ok(());
+            }
+        }
+        self.hand(
+            world, entity, tick, c, bits, bytes, route, changed, owned, report,
+        )
+    }
+
+    /// Writes a value to the world (`route` `None`), or makes sure the component is present and
+    /// hands the value to the sink.
+    #[allow(clippy::too_many_arguments)]
+    fn hand(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        tick: u64,
+        c: &RegisteredComponent,
+        bits: u32,
+        bytes: &[u8],
+        route: Option<u8>,
+        changed: bool,
+        owned: bool,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        match route {
+            None => {
+                if (c.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
+                    report.updated += 1;
+                }
+            }
+            Some(s) => {
+                // Presence is replication's; the value is the sink's.
+                if !(c.has)(world, entity) {
+                    (c.decode_insert)(world, entity, &mut BitReader::new(bytes))?;
+                    report.updated += 1;
+                }
+                let sink = &mut self.sinks.sinks[usize::from(s)];
+                (c.decode_with)(&mut BitReader::new(bytes), &mut |value| {
+                    sink.receive(
+                        world,
+                        entity,
+                        tick,
+                        SinkValue::new(value, c, bits, bytes, changed, owned),
+                    );
+                })?;
+                report.routed += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The server removed a tracked component: its sink gets `Server`, then the world loses it.
+    fn remove_tracked(
+        &mut self,
+        world: &mut World,
+        net: NetEntity,
+        entity: Entity,
+        tick: u64,
+        c: &RegisteredComponent,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        if !world.is_alive(entity) {
+            return Ok(());
+        }
+        if let Some(record) = self.sinks.records.get(&(net, c.net_id)) {
+            if tick < record.tick {
+                report.dropped_stale += 1;
+                return Ok(());
+            }
+            let route = record.route;
+            self.sinks.records.remove(&(net, c.net_id));
+            if let Some(s) = route {
+                self.sinks.sinks[usize::from(s)].remove(
+                    world,
+                    entity,
+                    tick,
+                    c.net_id,
+                    SinkRemoval::Server,
+                );
+                report.routed_removed += 1;
+                if !world.is_alive(entity) {
+                    return Ok(());
+                }
+            }
+        }
+        if (c.remove)(world, entity)? {
+            report.removed += 1;
+        }
+        Ok(())
     }
 
     /// Forgets the snapshot states held for `net`, as if they were lost: the next delta against
@@ -426,7 +681,20 @@ impl ReplicationClient {
         let mut state = ReplicatedState::default();
         for (net, entity) in self.map.iter() {
             if world.is_alive(entity) {
-                state.add(&self.registry, world, net, entity, |_| true);
+                // A sink-routed component's value is the sink's: report the server's, held in
+                // its record.
+                let sunk = |id| {
+                    self.sinks
+                        .records
+                        .get(&(net, id))
+                        .is_some_and(|r| r.route.is_some())
+                };
+                state.add(&self.registry, world, net, entity, |id| !sunk(id));
+                for (id, record) in self.sinks.of(net) {
+                    if record.route.is_some() {
+                        state.put(net, id, record.bytes.clone());
+                    }
+                }
             }
         }
         state
@@ -435,7 +703,9 @@ impl ReplicationClient {
     /// Despawns every proxy and forgets the handshake.
     fn reset(&mut self, world: &mut World, report: &mut ApplyReport) {
         let mapped: Vec<(NetEntity, Entity)> = self.map.iter().collect();
+        let tick = self.server_tick.unwrap_or(0);
         for (net, entity) in mapped {
+            report.routed_removed += self.sinks.despawned(world, net, entity, tick);
             if world.is_alive(entity) {
                 let _ = world.despawn(entity);
             }
@@ -443,6 +713,7 @@ impl ReplicationClient {
             report.despawned += 1;
         }
         self.map.clear();
+        self.sinks.records.clear();
         self.gone.clear();
         self.hello_sent = false;
         self.hello_ok = false;
@@ -473,7 +744,10 @@ impl ReplicationClient {
                 net = net.to_bits(),
                 "client code despawned a replication proxy; its later server messages are ignored"
             );
-            self.map.remove(net);
+            if let Some(entity) = self.map.remove(net) {
+                let tick = self.server_tick.unwrap_or(0);
+                report.routed_removed += self.sinks.despawned(world, net, entity, tick);
+            }
             self.drop_history(net);
             self.ownership.remove(&net);
             self.gone.insert(net);
@@ -627,17 +901,32 @@ impl ReplicationClient {
                         world.insert(entity, Owner(c))?;
                     }
                     let n = r.read_varuint()?;
+                    let registry = Arc::clone(&self.registry);
                     for _ in 0..n {
                         let id = ComponentNetId::new(r.read_varuint()? as u16);
-                        let c = self
-                            .registry
+                        let c = registry
                             .component(id)
                             .ok_or(protocol("an unknown component id"))?;
-                        (c.apply)(world, entity, &mut r, &mut self.scratch)?;
+                        if !world.is_alive(entity) {
+                            // A sink despawned it: unmapped on the next receive.
+                            break;
+                        }
+                        if self.sinks.tracked(id) {
+                            let mut buf = std::mem::take(&mut self.value_buf);
+                            buf.clear();
+                            let delivered = (c.read_value)(&mut r, &mut buf).and_then(|bits| {
+                                self.deliver(world, net, entity, tick, c, bits, &buf, owned, report)
+                            });
+                            self.value_buf = buf;
+                            delivered?;
+                        } else {
+                            (c.apply)(world, entity, &mut r, &mut self.scratch)?;
+                        }
                     }
                     Ok(())
                 })();
                 if let Err(e) = inserted {
+                    self.sinks.despawned(world, net, entity, tick);
                     self.map.remove(net);
                     let _ = world.despawn(entity);
                     return Err(e);
@@ -719,6 +1008,7 @@ impl ReplicationClient {
                     return Ok(());
                 }
                 if let Some(entity) = self.map.remove(net) {
+                    report.routed_removed += self.sinks.despawned(world, net, entity, tick);
                     if world.is_alive(entity) {
                         world.despawn(entity)?;
                     }
@@ -734,6 +1024,10 @@ impl ReplicationClient {
                     // A proxy client code despawned: nothing to apply.
                     return Ok(());
                 };
+                if !world.is_alive(entity) {
+                    // Despawned in this receive (by a sink): unmapped on the next one.
+                    return Ok(());
+                }
                 if self.streams[usize::from(id.index())] == StreamKind::Snapshot {
                     if self.map.state_tick(net).is_some_and(|t| tick < t) {
                         report.dropped_stale += 1;
@@ -741,7 +1035,24 @@ impl ReplicationClient {
                     }
                     self.map.set_state_tick(net, tick);
                 }
-                if present {
+                if self.sinks.tracked(id) {
+                    let registry = Arc::clone(&self.registry);
+                    let c = registry
+                        .component(id)
+                        .ok_or(protocol("an unknown component id"))?;
+                    let owned = self.owned_at(net, tick);
+                    if present {
+                        let mut buf = std::mem::take(&mut self.value_buf);
+                        buf.clear();
+                        let delivered = (c.read_value)(&mut r, &mut buf).and_then(|bits| {
+                            self.deliver(world, net, entity, tick, c, bits, &buf, owned, report)
+                        });
+                        self.value_buf = buf;
+                        delivered?;
+                    } else {
+                        self.remove_tracked(world, net, entity, tick, c, report)?;
+                    }
+                } else if present {
                     if (c.apply)(world, entity, &mut r, &mut self.scratch)? {
                         report.updated += 1;
                     }
@@ -981,11 +1292,27 @@ impl ReplicationClient {
         report: &mut ApplyReport,
     ) -> Result<(), ReplicationError> {
         self.map.set_state_tick(net, tick);
-        for c in self.registry.components() {
+        let owned = self.owned_at(net, tick);
+        let registry = Arc::clone(&self.registry);
+        for c in registry.components() {
             if self.streams[usize::from(c.net_id.index())] != StreamKind::Snapshot {
                 continue;
             }
-            match state.iter().find(|(id, _, _)| *id == c.net_id) {
+            if !world.is_alive(entity) {
+                // A sink despawned it: the rest is skipped, and it is unmapped next receive.
+                break;
+            }
+            let held = state.iter().find(|(id, _, _)| *id == c.net_id);
+            if self.sinks.tracked(c.net_id) {
+                match held {
+                    Some((_, bits, bytes)) => {
+                        self.deliver(world, net, entity, tick, c, *bits, bytes, owned, report)?
+                    }
+                    None => self.remove_tracked(world, net, entity, tick, c, report)?,
+                }
+                continue;
+            }
+            match held {
                 Some((_, _, bytes)) => {
                     if (c.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
                         report.updated += 1;

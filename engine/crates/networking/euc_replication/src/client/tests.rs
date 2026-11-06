@@ -584,3 +584,61 @@ fn at_most_1024_entities_are_buffered() {
         .count();
     assert_eq!(unmapped, MAX_BUFFERED);
 }
+
+/// Counts what it is handed, by tick.
+struct Ticks(Arc<std::sync::Mutex<Vec<u64>>>);
+
+impl ReplicationSink for Ticks {
+    fn accepts(&self, component: &RegisteredComponent, _owned: bool) -> bool {
+        component.name.ends_with("::Spot")
+    }
+
+    fn receive(&mut self, _: &mut World, _: Entity, tick: u64, _: SinkValue<'_>) {
+        self.0.lock().unwrap().push(tick);
+    }
+
+    fn remove(&mut self, _: &mut World, _: Entity, tick: u64, _: ComponentNetId, _: SinkRemoval) {
+        self.0.lock().unwrap().push(tick);
+    }
+}
+
+#[test]
+fn a_sink_never_sees_an_older_tick() {
+    // The guard under the per-entity state tick and the ordered `events`: the record alone
+    // refuses a value or removal older than the last handed.
+    let (mut world, mut client, spot, _mood) = setup();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    client.add_sink(Box::new(Ticks(Arc::clone(&seen)))).unwrap();
+    let registry = Arc::clone(&client.registry);
+    let c = registry.component(spot).unwrap();
+    let net = NetEntity::new(0, 0).unwrap();
+    let entity = client.map.entity(net).unwrap();
+    let value = Spot { x: 1.0, tag: 1 };
+    let bytes = msg(|w| value.encode(w).unwrap());
+    let bits = body_bits(|w| value.encode(w).unwrap());
+    let mut report = ApplyReport::default();
+    for tick in [10, 9, 11] {
+        client
+            .deliver(
+                &mut world,
+                net,
+                entity,
+                tick,
+                c,
+                bits,
+                &bytes,
+                false,
+                &mut report,
+            )
+            .unwrap();
+    }
+    client
+        .remove_tracked(&mut world, net, entity, 10, c, &mut report)
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![10, 11]);
+    assert_eq!((report.routed, report.dropped_stale), (2, 2));
+    assert!(
+        world.get::<Spot>(entity).is_some(),
+        "the stale removal removed nothing"
+    );
+}

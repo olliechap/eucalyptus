@@ -111,10 +111,13 @@
 //!   stable ids, a game that loads a level on the client must not instantiate that level's
 //!   replicated entities there, or the client holds both its copy and the server's proxy.
 //!
-//! Not built yet: baselines and deltas (REPL-04), sending and validating RPCs (REPL-05),
-//! interest management and teams (REPL-06), sinks (REPL-22), replays
-//! (REPL-09), the shard map (REPL-15), shard handoff (REPL-16), custom conditions (REPL-17) and
-//! stable ids for level-placed entities (REPL-18).
+//! - **Sinks (REPL-22).** A client can route chosen components' decoded values to a
+//!   [`ReplicationSink`] (netcode's reconciler and interpolation buffers) by whether it owns the
+//!   entity at the value's tick; the components stay present in the world.
+//!
+//! Not built yet: sending and validating RPCs (REPL-05), interest management and teams
+//! (REPL-06), replays (REPL-09), the shard map (REPL-15), shard handoff (REPL-16), custom
+//! conditions (REPL-17) and stable ids for level-placed entities (REPL-18).
 
 #![forbid(unsafe_code)]
 
@@ -133,6 +136,7 @@ mod plugin;
 mod registry;
 mod rpc;
 mod server;
+mod sink;
 mod state;
 mod wire;
 
@@ -160,6 +164,7 @@ pub use registry::{
 };
 pub use rpc::{Rpc, RpcDirection};
 pub use server::{EncodedComponent, ReplicationServer, SendMode, Snapshot};
+pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{
     ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState, SendReport,
 };
@@ -213,6 +218,9 @@ pub enum ReplicationError {
     /// The registry's component ids belong to another world.
     #[error("the replication registry was finished in another world")]
     WrongWorld,
+    /// [`ReplicationClient::add_sink`] after the first `receive`, or past 255 sinks.
+    #[error("replication sinks are added before the first receive, at most 255")]
+    SinksClosed,
     /// A [`NetRole`] whose replication is not built yet.
     #[error("replication does not run as {0:?} yet")]
     UnsupportedRole(NetRole),

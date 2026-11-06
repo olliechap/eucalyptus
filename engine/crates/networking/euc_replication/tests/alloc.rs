@@ -4,8 +4,15 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use common::*;
+use euc_ecs::{Entity, World};
 use euc_memory::CountingAllocator;
+use euc_replication::{
+    ComponentNetId, RegisteredComponent, ReplicationSink, SinkRemoval, SinkValue,
+};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -48,6 +55,78 @@ fn step_counting(s: &mut Session) -> (u64, u64) {
 fn main() {
     steady_send_allocates_nothing();
     println!("steady_send_allocates_nothing ... ok");
+    a_routed_component_allocates_no_more();
+    println!("a_routed_component_allocates_no_more ... ok");
+}
+
+/// A sink that takes `Position` and allocates nothing.
+struct Quiet(Arc<AtomicU64>);
+
+impl ReplicationSink for Quiet {
+    fn accepts(&self, component: &RegisteredComponent, _owned: bool) -> bool {
+        component.name.ends_with("::Position")
+    }
+
+    fn receive(&mut self, _: &mut World, _: Entity, _: u64, value: SinkValue<'_>) {
+        if value.downcast_ref::<Position>().is_some() {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn remove(&mut self, _: &mut World, _: Entity, _: u64, _: ComponentNetId, _: SinkRemoval) {}
+}
+
+/// A steady receive with `Position` routed to a sink allocates no more than with it in the
+/// world (REPL-22; REPL-23 gates the total at 0).
+fn a_routed_component_allocates_no_more() {
+    let run = |routed: bool| {
+        let handed = Arc::new(AtomicU64::new(0));
+        let mut s = Session::new(2);
+        if routed {
+            for c in &mut s.clients {
+                c.core
+                    .add_sink(Box::new(Quiet(Arc::clone(&handed))))
+                    .unwrap();
+            }
+        }
+        s.connect_all();
+        let entities: Vec<_> = (0..100)
+            .map(|k| {
+                let e = s.spawn();
+                let p = Position {
+                    x: k as f32,
+                    y: 0.0,
+                };
+                s.server.world.insert(e, p).unwrap();
+                s.server.world.insert(e, Pose { lean: 0.25 }).unwrap();
+                e
+            })
+            .collect();
+        let mut rng = Rng(23);
+        let mut tick = |s: &mut Session| {
+            for _ in 0..10 {
+                let e = entities[rng.below(entities.len() as u64) as usize];
+                let p = Position {
+                    x: rng.unit() * 500.0,
+                    y: rng.unit() * 500.0,
+                };
+                s.server.world.insert(e, p).unwrap();
+            }
+            step_counting(s).1
+        };
+        for _ in 0..300 {
+            tick(&mut s);
+        }
+        let counted: u64 = (0..100).map(|_| tick(&mut s)).sum();
+        s.check_all().unwrap();
+        (counted, handed.load(Ordering::Relaxed))
+    };
+    let (plain, none) = run(false);
+    let (routed, handed) = run(true);
+    assert_eq!(none, 0);
+    assert!(handed > 1000, "{handed}");
+    assert!(routed <= plain, "routed {routed} > in the world {plain}");
+    println!("client receive allocations: {plain} in the world, {routed} routed");
 }
 
 fn steady_send_allocates_nothing() {
@@ -119,7 +198,7 @@ fn steady_send_allocates_nothing() {
     }
     assert!(sent > 1000, "{sent}");
     assert_eq!(total, 0, "allocations in 200 steady sends");
-    // Reported, not gated: the client history moves to arenas before REPL-22 gates it.
+    // Reported, not gated: the client history moves to arenas before REPL-23 gates it.
     let receives = 200 * s.clients.len() as u64;
     println!(
         "steady client receive: {} allocations per receive, {:.1} per applied delta \
