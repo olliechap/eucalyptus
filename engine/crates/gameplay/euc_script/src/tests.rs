@@ -827,6 +827,28 @@ fn swap_migrates_renamed_added_and_removed_fields() {
 }
 
 #[test]
+fn swap_keeps_parent_links() {
+    use euc_ecs::{ChildOf, Children};
+    let mut host = ScriptHost::new();
+    let (mut world, e) = scored(&mut host);
+    let parent = world.spawn();
+    let other = world.spawn();
+    world.insert(e, ChildOf(parent)).unwrap();
+    world.insert(other, ChildOf(parent)).unwrap();
+    host.add_plugin(Box::new(ScoreGame(2)), &mut world).unwrap();
+    assert_eq!(world.get::<ChildOf>(e), Some(&ChildOf(parent)));
+    assert_eq!(
+        world.get::<Children>(parent).map(|kids| kids.0.clone()),
+        Some(vec![e, other])
+    );
+    world.despawn(parent).unwrap();
+    assert!(
+        !world.is_alive(e) && !world.is_alive(other),
+        "the cascade survives the swap"
+    );
+}
+
+#[test]
 fn missing_migration_refuses_the_swap_or_resets_by_policy() {
     let mut host = ScriptHost::new();
     let (mut world, e) = scored(&mut host);

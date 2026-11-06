@@ -369,7 +369,7 @@ Provisional on: ECS-07 (review), REFL-02 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ECS-09 | todo |
+| P3b | L | ECS-09, ECS-16, ECS-21 | todo |
 
 **Goal.** Capture and restore chosen columns fast enough for prediction's resimulation (module spec
 budget), without going through `Value`.
@@ -394,6 +394,12 @@ test over random edits; a budget row for 10k entities × 8 components.
 **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
 **Review.** No compression (compression comes through `euc_compress` in its own WP). Restore never leaves a half-applied world on error.
+
+> **Resolution (delegated review, 2026-11-06).** `ChildOf` and `Children` never go in a
+> `RollbackSet` (they are immutable). Restoring columns that spawns or despawns entities must leave
+> `Children` equal to a rebuild from `ChildOf`, and must give later spawns the ids the captured world
+> would have given (ECS-21). Add the tests `rollback_keeps_hierarchy` and
+> `rollback_respawns_same_ids`.
 
 **Resolution (delegated review, 2026-10-29).** `EntityGuid` never goes in a `RollbackSet` (it is immutable). Restoring columns that spawns or despawns entities must leave the guid index equal to a scan of live holders, either by running the hooks or by running the hook table's `reset` and rebuilding. Add the test `rollback_keeps_guid_index`.
 
@@ -584,22 +590,111 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09 | todo |
+| P3b | M | ECS-09 | review |
 
-**Scope.** Move `ChildOf`/`Children` upkeep out of the special cases in `World::insert` and
-`World::despawn` onto the ECS-09 hook table: `on_insert` links the new parent and `on_remove`
-unlinks the old one, on replace, remove and despawn. This fixes two bugs on `main`: re-parenting
-leaves the child in the old parent's `Children`, so despawning the old parent despawns it, and
-removing `ChildOf` does the same. `despawn` keeps its cascade; restores rebuild links through the
-hooks without duplicating them. Tests: `reparent_moves_child_between_parents`,
-`removing_childof_unlinks_parent`, `despawning_old_parent_after_reparent_keeps_child`,
-`hierarchy_survives_snapshot_round_trip`, and the existing cascade tests unchanged. Only an
-immutable component can be hooked (ECS-09 review: `insert` and `remove` read the table only when
-`!T::MUTABLE`, so mutable components pay nothing), so `ChildOf` sets `MUTABLE = false` and
-re-parenting goes through `insert`; an in-place write would skip the hooks anyway. Callers that
-take `&mut ChildOf` change with it.
+**Goal.** `ChildOf`/`Children` upkeep runs on the ECS-09 hook table, so re-parenting and removing
+`ChildOf` unlink the old parent, the hierarchy can never hold a dead, self or cyclic parent, and
+world snapshots (RON, MSNP, hot swap) carry it.
 
-**Spec.** What to build item 13; `reviews/ecs09-design-decision.md` 3.4.
+**Read first.** `reviews/ecs09-design-decision.md` 3.2, 3.4 and 6.2; `reviews/ecs16-expansion-review.md`;
+module spec What to build items 13 and 15; `src/lib.rs` (`insert`, `insert_hooked`, `remove`,
+`despawn`, `link_child`, `unlink`, `snapshot_ron`, `restore_ron`, `restore_ron_known`,
+`restore_entity_state`, `schema_hash`); `src/guid.rs` (`ComponentHooks`, `GUID_HOOKS`,
+`guid_column`, `check_guid_column`); `euc_vfx/tests/attach.rs`; `euc_script/src/plugin.rs`
+(`swap_to`).
+
+**Change.** `src/lib.rs`, `src/guid.rs` (or a new `src/hierarchy.rs` beside it), `src/tests.rs`,
+`euc_script/src/tests.rs` (one test); docs below.
+
+**API.**
+
+```rust
+/// Parent link. Immutable: re-parent with `World::insert`, unparent with `World::remove`.
+/// Despawning the parent despawns the child. A dead parent, the entity itself or one of its
+/// descendants is refused.
+pub struct ChildOf(pub Entity);            // Component, MUTABLE = false
+/// Maintained by the engine from `ChildOf`, sorted by entity index (an order for determinism
+/// only). Immutable; a public insert is refused; do not remove it.
+pub struct Children(pub Vec<Entity>);      // Component, MUTABLE = false
+pub enum EcsError {
+    // …
+    HierarchyCycle { child: u64, parent: u64 },
+    EngineMaintained(&'static str),
+}
+```
+
+**Steps.**
+1. `ChildOf` and `Children` set `MUTABLE = false`.
+2. `CHILD_OF_HOOKS`, registered by `TypeId` in `World::new` after `EntityGuid`'s:
+   - `check`: a dead parent gives `Dead(parent bits)`; the entity itself or any `ChildOf`
+     ancestor of the new parent equal to the entity gives `HierarchyCycle`; an equal `ChildOf`
+     already held gives `Skip`; otherwise `Store`.
+   - `on_insert`: `link_child`; `on_remove`: `unlink` (returns at once when the parent is dead,
+     as during a cascade); no `reset`.
+3. `CHILDREN_HOOKS`, third: `check` always gives `EngineMaintained("Children")`. `link_child` and
+   `unlink` keep writing through `insert_inner`.
+4. `link_child` inserts by binary search on entity index; `unlink` removes by search.
+5. Remove the `downcast_ref::<ChildOf>` from `insert`, the `parent` argument from
+   `insert_hooked`, and the parent read and trailing `unlink` from `despawn`. `despawn` keeps
+   its cascade: read `Children`, run remove hooks, mark dead, despawn children in order, then
+   `remove_from_storage`.
+6. Snapshot column, as ECS-09 6.2 does for guids: a built-in `"ChildOf"` column, second after
+   `EntityGuid`'s, written exactly when a live entity holds a `ChildOf`; rows are the parent's
+   `to_bits` as 16 lowercase hex digits; `schema_hash` includes `"ChildOf"` at that position
+   exactly when written; not a codec; the name is reserved (`register_reflect`/
+   `register_reflected` of another type under it is refused as `EntityGuid`'s is).
+7. Restore (`restore_ron`, `restore_ron_known`, `restore_binary`): decode and validate the
+   column before anything changes (parent alive in the snapshot header, not itself, no cycle;
+   else `EcsError::Snapshot`, world unchanged); after the guid restore, insert each row through
+   the hooked `insert` in entity index order. `restore_ron_known` never skips it and counts it.
+   MSNP stays version 1.
+
+**Tests.**
+- `reparent_moves_child_between_parents`, `removing_childof_unlinks_parent`.
+- `despawning_old_parent_after_reparent_keeps_child`, and the same after a remove (both fail on
+  `eb5352c`).
+- `same_parent_again_is_a_no_op`: no change tick, `Children` untouched.
+- `children_are_sorted_by_index`: linked in reverse order.
+- `dead_self_and_cyclic_parents_are_refused`: `Dead`, `HierarchyCycle` for self and for a
+  grandchild; the world unchanged after each.
+- `children_cannot_be_inserted`: `EngineMaintained`; `get_mut::<Children>` and
+  `get_mut::<ChildOf>` are `compile_fail` doctests.
+- `hierarchy_survives_snapshot_round_trip`: RON and MSNP, three levels, a re-parent and a
+  remove before the snapshot, restored into a fresh world: equal `Children`, the cascade works,
+  and snapshotting again gives identical bytes.
+- `hierarchy_survives_restore_ron_known`: the hot-swap path keeps the links.
+- `world_without_hierarchy_snapshots_as_before`: the `blake3` of a no-hierarchy world's MSNP is
+  pinned and unchanged; a world whose links were all removed snapshots like one that never had
+  any.
+- `restore_refuses_bad_childof_column`: a dead parent, a self parent and a two-entity cycle each
+  give `EcsError::Snapshot` with the world unchanged.
+- `euc_script`: `swap_keeps_parent_links`: a plugin swap over a world with a hierarchy keeps it.
+- Unchanged and passing: `child_despawn_cascades`, `tests/guid.rs`, `euc_vfx` `tests/attach.rs`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs -p euc_script -p euc_vfx`; `cargo run -p xtask -- ci`; the
+module spec's Implementation status, Snapshots item and `ChildOf`/`Children` sketch notes, and the
+ECS row in `progress.md`, are updated.
+
+**Review.** No `ChildOf` special case remains outside the hook table. A live world can always
+restore its own snapshot. No guid remapping in world snapshots. `Children` order is entity index
+order. No new `unsafe`, settings or crates.
+
+**Built (2026-11-06).** `src/hierarchy.rs` holds `CHILD_OF_HOOKS` and `CHILDREN_HOOKS`
+(registered after `EntityGuid`'s in `World::new`), `link_child` and `unlink` (binary search on
+entity index), and the built-in `ChildOf` column: `child_of_column`, `check_child_of_column`
+(alive parent of the right generation, not itself, and a linear walk that finds cycles) and
+`restore_child_of`. `insert`, `insert_hooked` and `despawn` lost their `ChildOf` special cases.
+A public `remove::<Children>` is refused with `EngineMaintained` as well (review C2); the
+engine removes it through a crate-private `remove_inner`. `EcsError` gains `HierarchyCycle` and `EngineMaintained`. `register_reflect` and
+`register_reflected` refuse the name `ChildOf` as they do `EntityGuid`. The no-hierarchy MSNP pin
+(`world_without_hierarchy_snapshots_as_before`) was taken on the pre-ECS-16 code and is
+unchanged. `Children` is removed with the last child, so it is present exactly when a parent
+has a child, in a live world and a restored one alike. The two `compile_fail` doctests are
+written like `EntityGuid`'s (a bare call, not `let _ =`) for consistency with `EntityGuid`'s;
+both forms fail with `E0080` ("this component is immutable") under the default profile and
+`debug=0` (checked in review).
 
 ### ECS-17 Public component hooks
 
@@ -677,6 +772,31 @@ fixtures, or the 500k server shard, put the gather near its budget.
 
 **Spec.** Module spec Change detection and Performance budgets; replication spec Performance budgets
 (P6, P7) and Interest management (dormancy); ECS-11 and `reviews/ecs11-pr319-review.md`.
+
+### ECS-21 World snapshots carry entity references and allocator order
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ECS-16 | todo |
+
+**Scope.** Make a world snapshot a complete in-session state. (1) `Entity` gets
+`Serialize`/`Deserialize` as its raw `to_bits` and a hand-written `Reflect` whose `TypeInfo`
+name is `"Entity"`, so components holding `Entity`, `Option<Entity>` or `Vec<Entity>` register
+with `register_reflected`/`register_reflect` and round-trip through world snapshots unchanged:
+world snapshots keep entity ids exactly, so they never remap, and a reference to a dead entity
+stays legal data (a stale handle). The agent surface's JSON form uses `agent_id`. (2) Snapshots
+carry the free list when it differs from the order a restore derives (ascending), written only
+then, so worlds that never despawned keep their bytes; after any restore, `spawn` and
+`EntityReserver` give the same ids as the live world would. (3) Persistent formats (saves,
+level source files, prefabs, clipboard) are not world snapshots: they map `Entity` to
+`EntityGuid` at their own boundary by finding `"Entity"` values through reflection, and each
+decides in its own WP what a reference to an entity without a guid does; replication maps to
+`NetEntity` in its codec. (3) is recorded in the spec, not built here. Tests: a component with
+`Option<Entity>` survives RON, MSNP and a hot swap; spawns after a restore match the live
+world's ids after mixed despawns; a never-despawned world's MSNP bytes are unchanged.
+
+**Spec.** Module spec What to build items 15 and 20 and Entity lifecycle;
+`reviews/ecs16-expansion-review.md`; GAME-31; replication What to build item 2.
 
 ### ECS-22 One canonical name per reflected component
 
