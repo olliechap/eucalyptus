@@ -163,6 +163,31 @@ const CONNECTED_BODY: usize = 4 + 8 + 2 + 8 + 2;
 const LIMITER_BUCKETS: usize = 256;
 const LIMITER_RATE: f64 = 20.0;
 const LIMITER_BURST: f64 = 40.0;
+
+/// The source the handshake limiter keys on (TRAN-14): a family byte and the address bytes it
+/// counts. IPv4 is the whole address. IPv6 is its /64 prefix, so one host, which owns a whole
+/// /64, cannot spread its handshakes over every bucket by changing its interface id. An
+/// IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, which a dual-stack socket reports for IPv4
+/// peers) is keyed as the IPv4 address it carries, or every IPv4 client would share the one
+/// `::/64` bucket.
+fn limiter_source(ip: IpAddr) -> (u8, [u8; 8]) {
+    let v4 = |v: std::net::Ipv4Addr| {
+        let mut out = [0; 8];
+        out[..4].copy_from_slice(&v.octets());
+        (4, out)
+    };
+    match ip {
+        IpAddr::V4(v) => v4(v),
+        IpAddr::V6(v) => match v.to_ipv4_mapped() {
+            Some(m) => v4(m),
+            None => {
+                let mut out = [0; 8];
+                out.copy_from_slice(&v.octets()[..8]);
+                (6, out)
+            }
+        },
+    }
+}
 const MAX_DATAGRAMS_PER_POLL: usize = 8192;
 /// Outgoing datagram buffers per endpoint: one connection's flush, at most
 /// [`MAX_PACKETS_PER_FLUSH`] packets and a probe, or three disconnect copies.
@@ -581,11 +606,9 @@ impl Endpoint {
     }
 
     fn rate_ok(&mut self, ip: IpAddr, now: NetInstant) -> bool {
-        let bytes = match ip {
-            IpAddr::V4(v) => v.octets().to_vec(),
-            IpAddr::V6(v) => v.octets().to_vec(),
-        };
-        let i = (keyed_hash64(&self.limiter_key, &[&bytes]) % LIMITER_BUCKETS as u64) as usize;
+        let (family, prefix) = limiter_source(ip);
+        let i = (keyed_hash64(&self.limiter_key, &[&[family], &prefix]) % LIMITER_BUCKETS as u64)
+            as usize;
         let (tokens, last) = &mut self.limiter[i];
         let dt = now.since(*last) as f64 / 1e6;
         *tokens = (*tokens + dt * LIMITER_RATE).min(LIMITER_BURST);
@@ -1523,6 +1546,106 @@ pub fn loopback_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server endpoint for the limiter tests (TRAN-14), and a time.
+    fn limiter_server() -> (Endpoint, NetInstant) {
+        let net = LoopbackNet::new();
+        let server = Endpoint::loopback(
+            EndpointDesc::server(PROTOCOL, layout(), Key::derive("tran-14", b"server")),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40000)),
+        )
+        .unwrap();
+        (server, NetInstant::from_secs(1_000))
+    }
+
+    /// How many handshakes from `ips`, taken in turn at one instant, the limiter lets through.
+    fn admitted(server: &mut Endpoint, now: NetInstant, ips: &[IpAddr], tries: usize) -> usize {
+        (0..tries)
+            .filter(|i| server.rate_ok(ips[i % ips.len()], now))
+            .count()
+    }
+
+    fn v6(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn ipv6_sources_in_one_64_share_a_bucket() {
+        let (mut server, now) = limiter_server();
+        // 200 interface ids in one /64: the whole /64 gets one burst, not 200.
+        let ips: Vec<IpAddr> = (0..200u16)
+            .map(|i| v6(&format!("2001:db8:1:2:{i:x}:{i:x}:{i:x}:1")))
+            .collect();
+        assert_eq!(
+            admitted(&mut server, now, &ips, 400),
+            LIMITER_BURST as usize
+        );
+    }
+
+    #[test]
+    fn ipv6_sources_in_two_64s_are_limited_apart() {
+        let (mut server, now) = limiter_server();
+        let a = v6("2001:db8:1:2::1");
+        // Find a /64 whose bucket is not `a`'s: the hash is keyed, so pick by bucket.
+        let bucket = |s: &Endpoint, ip| {
+            let (family, prefix) = limiter_source(ip);
+            keyed_hash64(&s.limiter_key, &[&[family], &prefix]) % LIMITER_BUCKETS as u64
+        };
+        let b = (3..1000u16)
+            .map(|n| v6(&format!("2001:db8:1:{n:x}::1")))
+            .find(|ip| bucket(&server, *ip) != bucket(&server, a))
+            .unwrap();
+        assert_eq!(
+            admitted(&mut server, now, &[a], 100),
+            LIMITER_BURST as usize
+        );
+        assert_eq!(
+            admitted(&mut server, now, &[b], 100),
+            LIMITER_BURST as usize
+        );
+    }
+
+    #[test]
+    fn ipv4_is_keyed_by_the_whole_address() {
+        let (family, prefix) = limiter_source(IpAddr::from([198, 51, 100, 7]));
+        assert_eq!((family, prefix), (4, [198, 51, 100, 7, 0, 0, 0, 0]));
+        assert_ne!(
+            limiter_source(IpAddr::from([198, 51, 100, 7])),
+            limiter_source(IpAddr::from([198, 51, 100, 8]))
+        );
+        // A dual-stack socket's mapped form is the same IPv4 source, not the `::/64` bucket.
+        assert_eq!(
+            limiter_source(v6("::ffff:198.51.100.7")),
+            limiter_source(IpAddr::from([198, 51, 100, 7]))
+        );
+        assert_ne!(
+            limiter_source(v6("::ffff:198.51.100.7")),
+            limiter_source(v6("::ffff:198.51.100.8"))
+        );
+        // The family byte keeps an IPv6 /64 apart from an IPv4 address with the same bytes.
+        let same_bytes = v6("c633:6407::1");
+        assert_eq!(
+            limiter_source(same_bytes).1,
+            limiter_source(IpAddr::from([198, 51, 100, 7])).1
+        );
+        assert_ne!(
+            limiter_source(same_bytes),
+            limiter_source(IpAddr::from([198, 51, 100, 7]))
+        );
+        // One IPv4 address keeps its own burst and refill.
+        let (mut server, now) = limiter_server();
+        let ip = IpAddr::from([198, 51, 100, 7]);
+        assert_eq!(
+            admitted(&mut server, now, &[ip], 100),
+            LIMITER_BURST as usize
+        );
+        let later = now.add_millis(1000);
+        assert_eq!(
+            admitted(&mut server, later, &[ip], 100),
+            LIMITER_RATE as usize
+        );
+    }
     use crate::channel::{Channel, ChannelId};
     use crate::token::{TokenMinter, TokenParams};
     use crate::wire::ACK_HEADER_BYTES;

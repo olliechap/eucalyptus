@@ -32,7 +32,8 @@
   proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
   allocates nothing after warm-up, through free lists of datagrams, bodies and payloads
   (TRAN-12, review). The used-token cache refuses new connections with `ServerFull` when it is
-  full of unexpired ids and never evicts one (TRAN-13, review).
+  full of unexpired ids and never evicts one (TRAN-13, review). The handshake limiter keys an
+  IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address (TRAN-14, review).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
   data (TRAN-10, done).
@@ -605,14 +606,14 @@ tests are unchanged.
 
 **Still open.**
 - Per-connection packet keys, so a token used on two servers or across a restart never repeats a key and nonce (spec, Risks; a wire and crypto change for a person).
-- The handshake limiter keys IPv6 by the full address; keying by /64 would stop one host from spreading over every bucket (TRAN-14).
+- The handshake limiter now keys IPv6 by /64 (TRAN-14, review); bans still match the exact address.
 - Online services' per-account and per-server token mint limits (ONLN-04).
 
 ### TRAN-14 Handshake limiter keys IPv6 by /64
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Goal.** The per-address handshake limiter and its keyed hash key an IPv6 source by its /64
 prefix, not the full 128-bit address, so one host cannot spread its handshakes over all 256
@@ -628,6 +629,20 @@ cap, which keys the same way.
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 
 **Review.** A handshake change (module rule 3): a person reviews it, or delegates the review.
+
+**Built.** `endpoint.rs`'s `limiter_source` gives `rate_ok` a family byte and the bytes it keys:
+the whole IPv4 address, or an IPv6 address's first 8 bytes. An IPv4-mapped IPv6 address
+(`::ffff:a.b.c.d`, which a dual-stack socket reports for IPv4 peers) is keyed as its IPv4 address;
+keyed by /64 it would have put every such client in the one `::/64` bucket. The family byte keeps
+an IPv6 /64 apart from an IPv4 address with the same leading bytes. Bucket count, rate and burst
+are unchanged (256, 20/s, 40), and bans still match the exact address. Unit
+tests in `endpoint.rs`: `ipv6_sources_in_one_64_share_a_bucket` (200 interface ids in one /64 get
+one burst of 40), `ipv6_sources_in_two_64s_are_limited_apart` and
+`ipv4_is_keyed_by_the_whole_address` (mapped addresses included, burst then refill).
+
+**Still open.**
+- Bans keyed like the limiter (IPv4-mapped as IPv4, IPv6 by /64), so a banned IPv6 host cannot step aside by changing its interface id; it changes who a ban hits, so it is a handshake change for a person.
+- Servers behind an IPv6-only translator (SIIT-DC, NAT46) see every IPv4 client inside `64:ff9b::/96` or an operator prefix; key those by their last 4 bytes when the fleet runs that way (ONLN-05).
 
 ## Module rules for implementers
 
