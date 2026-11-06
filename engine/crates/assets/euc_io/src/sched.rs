@@ -727,13 +727,19 @@ fn io_thread(shared: &Arc<Shared>) {
                         let mut group = state
                             .ready
                             .take_neighbours(&lead, config.coalesce_gap_bytes);
-                        // Charged in the critical section that admitted them, so another IO
-                        // thread sees the charge before it decides.
+                        // Charged and marked in flight in the critical section that admitted
+                        // them, so another IO thread sees the charge before it decides, and no
+                        // reader sees a charged request still `Queued`: `cancel` keys on
+                        // `InFlight` once a request has left the queue.
                         for item in std::iter::once(&mut lead).chain(group.iter_mut()) {
                             if let Some((stored, decoded)) = item.sizes {
                                 state.stored += stored;
                                 state.unclaimed += decoded;
                                 item.charged = (stored, decoded);
+                            }
+                            let mut cell = item.cell.lock();
+                            if cell.status == RequestStatus::Queued {
+                                cell.status = RequestStatus::InFlight;
                             }
                         }
                         let contended = state.in_flight_urgent > 0;
@@ -765,12 +771,6 @@ fn io_thread(shared: &Arc<Shared>) {
         let level = lead.level;
         let mut items = vec![lead];
         items.append(&mut group);
-        for item in &items {
-            let mut cell = item.cell.lock();
-            if cell.status == RequestStatus::Queued {
-                cell.status = RequestStatus::InFlight;
-            }
-        }
         let backend = Arc::clone(
             &shared
                 .backend

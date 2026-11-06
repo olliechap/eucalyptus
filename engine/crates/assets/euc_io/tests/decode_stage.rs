@@ -336,6 +336,8 @@ fn critical_reads_pass_a_full_decode_stage() {
     until("the critical read's admission", || {
         io.stats().stored_bytes > 0
     });
+    // Admission charges and marks a read in flight under one lock, so once the charge shows,
+    // so does `InFlight`.
     assert_eq!(visible.status(), RequestStatus::Queued);
     assert_eq!(critical.status(), RequestStatus::InFlight);
 
@@ -349,6 +351,31 @@ fn critical_reads_pass_a_full_decode_stage() {
     drop(held);
     assert_eq!(wait(&visible).unwrap().len(), 20_000);
     assert!(critical.completion_index() < visible.completion_index());
+}
+
+#[test]
+fn a_cancel_right_after_admission_is_kept() {
+    // A cancel once the read is charged must take the in-flight path: before admission marked
+    // the read `InFlight` under its lock, a cancel in that gap saw `Queued`, found nothing to
+    // remove from the queue, and was dropped, and the read's bytes stayed unclaimed for good.
+    let jobs = Arc::new(JobSystem::new(1));
+    let io = io_over(pack(assets()), config(), Some(Arc::clone(&jobs)));
+    let gate = Gate::hold(&jobs);
+    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    until("the read's admission", || io.stats().stored_bytes > 0);
+    assert_eq!(read.status(), RequestStatus::InFlight);
+    read.cancel();
+    assert_eq!(read.status(), RequestStatus::Cancelled);
+    gate.open();
+    until("the read to finish", || {
+        let stats = io.stats();
+        stats.in_flight == 0 && stats.stored_bytes == 0
+    });
+    let stats = io.stats();
+    assert_eq!(stats.cancelled, 1);
+    assert_eq!(stats.completed, 0);
+    assert_eq!(stats.unclaimed_bytes, 0, "a cancelled read holds no bytes");
+    assert_eq!(read.take_bytes(), None);
 }
 
 /// Recomputes block `index`'s stored hash after its bytes changed.
