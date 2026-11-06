@@ -186,6 +186,8 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Pinned bytes.** `every_payload_sent_is_pinned` asserts a digest of every payload a seeded session sends (both modes, loss, spawns, despawns, index reuse, ownership, oversize), generated on `main` before REPL-21. REPL-20 and REPL-07 reuse it.
 - **Budget.** `bench_repl_16x60`: 0.7 ms a tick, from 2.6 ms on the same container (gather 0.10 ms, `Spawn`/`EventState` checks 0.20 ms, snapshot selection and writing 0.36 ms). REPL-20 and REPL-07 take on the rest of the 0.4 ms limit.
 
+**Done (owned entities in every snapshot, REPL-24, review).** Each entity a client owns is a candidate in every snapshot to that client, sent as an empty delta entry when unchanged, so its sink (prediction) gets a server state every tick. Up to 8 a client a tick go, in round-robin order; the rest count in `owned_resends_deferred`. No wire change; unowned entities keep the empty-delta skip.
+
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope

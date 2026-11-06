@@ -365,10 +365,34 @@ fn late_loss_notice_converges() {
     }
     s.run(90);
     s.check_all().unwrap();
-    // Once converged and quiet, nothing is resent.
+    // Once converged and quiet, nothing is resent but each owned entity's entry to its owner
+    // (REPL-24).
     s.run(30);
     s.step();
-    assert_eq!(s.last_send.deltas + s.last_send.full_states, 0);
+    assert_eq!(
+        s.last_send.deltas + s.last_send.full_states,
+        owned_entries(&s)
+    );
+}
+
+/// Snapshot entries the owners get each tick (REPL-24): each client's owned entities that fit a
+/// snapshot, at most the owned cap of 8.
+fn owned_entries(s: &Session) -> u32 {
+    (0..s.clients.len())
+        .map(|k| {
+            let conn = s.server_conn(k).unwrap();
+            let n = s
+                .server
+                .world
+                .entities()
+                .filter(|e| s.server.world.get::<Owner>(*e).is_some_and(|o| o.0 == conn))
+                .filter(|e| s.server.core.net_entity(*e).is_some())
+                // Oversize entities (ten bulk components) go as `EventState`s instead.
+                .filter(|e| s.server.world.get::<Bulk9>(*e).is_none())
+                .count() as u32;
+            n.min(8)
+        })
+        .sum()
 }
 
 #[test]
@@ -436,7 +460,10 @@ fn a_quiet_tick_encodes_nothing() {
     s.check_all().unwrap();
     s.step();
     let r = &s.last_send;
-    assert_eq!((r.encoded, r.candidates, r.bytes), (0, 0, 0), "{r:?}");
+    // Only the owned entities' entries to their owners go (REPL-24).
+    let owned = owned_entries(&s);
+    assert!(owned > 0);
+    assert_eq!((r.encoded, r.deltas + r.full_states), (0, owned), "{r:?}");
 }
 
 #[test]
@@ -887,7 +914,8 @@ fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
 }
 
 /// REPL-21: every byte sent is pinned, in both modes, under loss, with spawns, despawns, index
-/// reuse, ownership and oversize entities. The digests were generated on `main` at cbcacbc3,
+/// reuse, ownership and oversize entities. The digests were generated on `main` at cbcacbc3 (see
+/// `PINNED` for the deliberate REPL-24 change),
 /// before REPL-21; a rewrite of the send path that changes no behaviour keeps them (REPL-20 and
 /// REPL-07 reuse this pin, and a deliberate change updates it with a note why).
 #[test]
@@ -901,11 +929,15 @@ fn every_payload_sent_is_pinned() {
     assert_eq!(got, PINNED);
 }
 
+/// Generated on `main` at cbcacbc3 (before REPL-21, which kept them). REPL-24 changed the two
+/// delta-mode digests on purpose: owned entities now go to their owner every tick. The full-state
+/// digest is unchanged.
 const PINNED: [u64; 3] = [
-    0x56a1_d313_b2c0_6bc3,
+    0xb49b_6ccb_fd01_122f,
     0x09bc_197a_4a8a_5cc6,
-    0xb901_efcf_82b2_19c3,
+    0x5704_5eb6_827f_4d0c,
 ];
+// Before REPL-24: [0x56a1_d313_b2c0_6bc3, 0x09bc_197a_4a8a_5cc6, 0xb901_efcf_82b2_19c3].
 
 /// REPL-21: a client's records hold ticks as their low 32 bits. An entity sent at t0 that idles
 /// until a jump puts its next change at exactly t0 + 2^32 (or t0 + 2^32 + 5) still reaches every

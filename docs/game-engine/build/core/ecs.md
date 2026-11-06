@@ -30,6 +30,10 @@
 > queue per type. Replication's change events are opt-in because of it (REPL-23). A note for the
 > ECS owner, not a Decided item.
 
+> **From NETC-03.** Netcode keeps an ordered `PredictionSystems` list until system sets and a
+> set-restricted run exist. When they land, `PredictionSet` moves onto them behind
+> `Prediction::add_system`. A note for the ECS owner, not a Decided item.
+
 ## Work packages
 
 ### ECS-01 Headless 10,000-tick determinism test

@@ -1,0 +1,311 @@
+//! Declaring predicted state and the shared prediction systems (NETC-03).
+//!
+//! A [`PredictedComponent`] is a replicated component the owning client predicts. The game
+//! registers its predicted components and its prediction systems once, in a [`Prediction`], and
+//! the same list runs on the client (each predicted tick and in re-simulation) and on the server
+//! (each tick, for owned pawns), so the server moves a pawn by the code the client predicts with.
+//! Systems act on entities carrying [`Predicted`]: on the client the entities it predicts, on the
+//! server those with an `Owner` or [`HostOwned`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use euc_ecs::{ColumnSnapshot, Component, Entity, RollbackSetBuilder, World};
+use euc_input::InputFrame;
+use euc_math::{Quat, Vec3, WorldPos};
+use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
+use euc_transport::ConnectionId;
+
+/// Where a predicted component puts its entity's physics body after a correction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyPose {
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub linear: Vec3,
+    pub angular: Vec3,
+}
+
+/// How far a correction moved what the player sees (NETC-04 smooths it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VisualError {
+    pub translation: Vec3,
+}
+
+/// A replicated component the owning client predicts. Hand-written until the `#[predicted]`
+/// derive (NETC-12). `Copy`, because prediction history is ECS column snapshots.
+///
+/// `matches` is the reconcile test: its tolerance for each field is at least that field's codec
+/// step, since server state arrives quantised and prediction runs at full precision.
+pub trait PredictedComponent: Replicated + Copy {
+    /// Whether `predicted` is close enough to `server` that no rollback is needed.
+    fn matches(predicted: &Self, server: &Self) -> bool;
+
+    /// What a correction from `old` to `new` moved on screen, if this component carries a pose.
+    fn visual_error(old: &Self, new: &Self) -> Option<VisualError> {
+        let _ = (old, new);
+        None
+    }
+
+    /// The entity's body pose this value sets on a correction, if it carries one.
+    fn body_pose(&self) -> Option<BodyPose> {
+        None
+    }
+}
+
+/// Marks the entities prediction systems act on: on a client, the ones it predicts; on the
+/// server, owned pawns. Netcode adds and removes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Predicted;
+
+impl Component for Predicted {}
+
+/// The listen-server host's pawn: the host's own input drives it, at zero lead. The host does
+/// not predict; it has no `ConnectionId`, so no `Owner`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostOwned;
+
+impl Component for HostOwned {}
+
+/// What a prediction system sees of the tick it runs.
+pub struct PredictionContext<'a> {
+    /// The tick being simulated.
+    pub tick: u64,
+    /// False while re-simulating: one-shot effects (sounds, particles) play only the first time.
+    pub first_time: bool,
+    pub(crate) inputs: Inputs<'a>,
+}
+
+pub(crate) enum Inputs<'a> {
+    /// The client's own input for this tick; it drives every predicted entity.
+    Client(Option<&'a InputFrame>),
+    /// The server's input per connection this tick, and the host's.
+    Server {
+        by_connection: &'a BTreeMap<ConnectionId, InputFrame>,
+        host: Option<&'a InputFrame>,
+    },
+}
+
+impl<'a> PredictionContext<'a> {
+    /// The input driving `entity` this tick: on a client its own; on the server the owner's, or
+    /// the host's for a [`HostOwned`] pawn.
+    pub fn input(&self, world: &World, entity: Entity) -> Option<&'a InputFrame> {
+        match self.inputs {
+            Inputs::Client(frame) => frame,
+            Inputs::Server {
+                by_connection,
+                host,
+            } => {
+                if world.get::<HostOwned>(entity).is_some() {
+                    host
+                } else {
+                    by_connection.get(&world.get::<Owner>(entity)?.0)
+                }
+            }
+        }
+    }
+}
+
+/// A prediction system: deterministic, no wall clock, no unseeded randomness, and no result that
+/// depends on `Changed`, `Added` or iteration order across entities.
+pub type PredictionSystem = Box<dyn FnMut(&mut World, &PredictionContext<'_>) + Send + Sync>;
+
+/// One registered predicted component, type-erased.
+pub(crate) trait Erased: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn add_to(&self, set: RollbackSetBuilder) -> RollbackSetBuilder;
+    /// Keeps `value` as the entity's newest server value, at `tick`.
+    fn on_server(&mut self, entity: Entity, tick: u64, value: &SinkValue<'_>);
+    fn forget(&mut self, entity: Entity);
+    /// The entity left prediction: its pending values go, and its next value is written to the
+    /// world whether or not it changed.
+    fn release(&mut self, entity: Entity);
+    /// Writes `value` into the world for an entity not predicted, as replication would: only a
+    /// changed value, or the first one since the entity left prediction.
+    fn insert(&mut self, world: &mut World, entity: Entity, value: &SinkValue<'_>);
+    /// The newest server value's tick for `entity`.
+    fn pending_tick(&self, entity: Entity) -> Option<u64>;
+    /// Whether the history value at the pending tick matches the server's.
+    fn matches(&self, entity: Entity, history: &ColumnSnapshot) -> bool;
+    /// Writes the pending server value into the world; returns its body pose.
+    fn write(&self, world: &mut World, entity: Entity) -> Option<BodyPose>;
+    /// The visual error between `before` (a snapshot) and the world's value now.
+    fn visual_error(
+        &self,
+        world: &World,
+        entity: Entity,
+        before: &ColumnSnapshot,
+    ) -> Option<VisualError>;
+    fn clear(&mut self);
+    fn entities(&self, out: &mut Vec<Entity>);
+}
+
+struct Typed<T: PredictedComponent> {
+    /// Per entity: the newest server value and its tick.
+    pending: BTreeMap<u64, (Entity, u64, T)>,
+    /// Entities that left prediction and have had no value written since.
+    released: BTreeSet<u64>,
+}
+
+impl<T: PredictedComponent> Erased for Typed<T> {
+    fn name(&self) -> &'static str {
+        T::NAME
+    }
+
+    fn add_to(&self, set: RollbackSetBuilder) -> RollbackSetBuilder {
+        set.with::<T>()
+    }
+
+    fn on_server(&mut self, entity: Entity, tick: u64, value: &SinkValue<'_>) {
+        if let Some(v) = value.downcast_ref::<T>() {
+            let slot = self
+                .pending
+                .entry(entity.to_bits())
+                .or_insert((entity, tick, *v));
+            if tick >= slot.1 {
+                *slot = (entity, tick, *v);
+            }
+        }
+    }
+
+    fn forget(&mut self, entity: Entity) {
+        self.pending.remove(&entity.to_bits());
+        self.released.remove(&entity.to_bits());
+    }
+
+    fn release(&mut self, entity: Entity) {
+        self.pending.remove(&entity.to_bits());
+        self.released.insert(entity.to_bits());
+    }
+
+    fn insert(&mut self, world: &mut World, entity: Entity, value: &SinkValue<'_>) {
+        let released = self.released.remove(&entity.to_bits());
+        if (value.changed() || released)
+            && let Some(v) = value.downcast_ref::<T>()
+        {
+            let _ = world.insert(entity, *v);
+        }
+    }
+
+    fn pending_tick(&self, entity: Entity) -> Option<u64> {
+        self.pending.get(&entity.to_bits()).map(|p| p.1)
+    }
+
+    fn matches(&self, entity: Entity, history: &ColumnSnapshot) -> bool {
+        match (
+            self.pending.get(&entity.to_bits()),
+            history.get::<T>(entity),
+        ) {
+            (Some((_, _, server)), Some(predicted)) => T::matches(predicted, server),
+            // No server value, or a tick from before the entity was predicted: nothing to
+            // compare.
+            (None, _) | (Some(_), None) => true,
+        }
+    }
+
+    fn write(&self, world: &mut World, entity: Entity) -> Option<BodyPose> {
+        let (_, _, v) = self.pending.get(&entity.to_bits())?;
+        if world.insert(entity, *v).is_err() {
+            return None;
+        }
+        v.body_pose()
+    }
+
+    fn visual_error(
+        &self,
+        world: &World,
+        entity: Entity,
+        before: &ColumnSnapshot,
+    ) -> Option<VisualError> {
+        T::visual_error(before.get::<T>(entity)?, world.get::<T>(entity)?)
+    }
+
+    fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    fn entities(&self, out: &mut Vec<Entity>) {
+        out.extend(self.pending.values().map(|p| p.0));
+    }
+}
+
+/// The game's predicted components and prediction systems, registered once and shared by the
+/// client and the server. When ECS system sets land, the list becomes a set-restricted run
+/// behind the same calls.
+#[derive(Default)]
+pub struct Prediction {
+    pub(crate) before_physics: Vec<(&'static str, PredictionSystem)>,
+    pub(crate) after_physics: Vec<(&'static str, PredictionSystem)>,
+    pub(crate) components: Vec<Box<dyn Erased>>,
+    pub(crate) names: Vec<&'static str>,
+}
+
+impl std::fmt::Debug for Prediction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prediction")
+            .field("components", &self.names)
+            .field(
+                "before_physics",
+                &self.before_physics.iter().map(|s| s.0).collect::<Vec<_>>(),
+            )
+            .field(
+                "after_physics",
+                &self.after_physics.iter().map(|s| s.0).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Prediction {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a system that runs, in the order added, before the tick's physics step.
+    pub fn add_system(
+        &mut self,
+        name: &'static str,
+        system: impl FnMut(&mut World, &PredictionContext<'_>) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.before_physics.push((name, Box::new(system)));
+        self
+    }
+
+    /// Adds a system that runs, in the order added, after the tick's physics step (reading body
+    /// poses back into predicted components).
+    pub fn add_after_physics(
+        &mut self,
+        name: &'static str,
+        system: impl FnMut(&mut World, &PredictionContext<'_>) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.after_physics.push((name, Box::new(system)));
+        self
+    }
+
+    /// Registers a predicted component. Registering one twice does nothing.
+    pub fn register<T: PredictedComponent>(&mut self) -> &mut Self {
+        if !self.names.contains(&T::NAME) {
+            self.names.push(T::NAME);
+            self.components.push(Box::new(Typed::<T> {
+                pending: BTreeMap::new(),
+                released: BTreeSet::new(),
+            }));
+        }
+        self
+    }
+
+    /// Whether `component` is a registered predicted component.
+    pub fn predicts(&self, component: &RegisteredComponent) -> bool {
+        self.names.contains(&component.name)
+    }
+
+    pub(crate) fn run_before(&mut self, world: &mut World, cx: &PredictionContext<'_>) {
+        for (_, system) in &mut self.before_physics {
+            system(world, cx);
+        }
+    }
+
+    pub(crate) fn run_after(&mut self, world: &mut World, cx: &PredictionContext<'_>) {
+        for (_, system) in &mut self.after_physics {
+            system(world, cx);
+        }
+    }
+}

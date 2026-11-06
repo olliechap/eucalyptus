@@ -12,13 +12,18 @@ ships = true
 
 [dependencies]
 # Default features off (the workspace entry): frames and schemas, no window or SDL on a server.
+euc_ecs = { workspace = true }
 euc_input = { workspace = true }
 euc_kernel = { workspace = true }
+euc_math = { workspace = true }
+euc_physics = { workspace = true }
+euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
-euc_math = { workspace = true }
+euc_reflect = { workspace = true }
 euc_verify_harness = { workspace = true }
 
 [lints.rust]

@@ -1352,6 +1352,8 @@ ruling.
 
 **Review.** No entity starves indefinitely.
 
+**From REPL-24.** Budgets never drop an owned entity's entry to its owner.
+
 ### REPL-08 Ownership and the owner slot
 
 | Milestone | Size | Depends on | Status |
@@ -1887,6 +1889,50 @@ reports, without gating, a structural-change fixture and a `notify` fixture.
 bench -- --ignored` with the client receive mean in the Built note; `cargo run -p xtask -- ci`.
 
 **Review.** The client gate counts everything; nothing is exempted by category.
+
+### REPL-24 Owned entities in every snapshot
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-08 | review |
+
+**Goal.** Each entity a client owns is a candidate in every snapshot to that client, written as an
+empty delta when unchanged, so prediction gets a server state every tick (NETC-03). No wire change.
+
+**Steps.** The owned-candidate rule replaces "while `covered != acked`" for owned entities, under
+REPL-08's cap of 8 a client a tick in round-robin order (`owned_resends_deferred` counts the rest).
+
+**Tests.** `owned_entities_are_in_every_snapshot` (an unchanged owned entity reaches its owner's
+sink each tick, and no other client sees an entry); every existing test; the server alloc gate
+stays at 0.
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** Unowned entities keep the empty-delta skip.
+
+**Built (review).**
+- Each view keeps a sorted `owned` list: an entity joins on its `Spawn` with the owned bit or on an owner change to the client, and leaves on its `Despawn` or an owner change away. Its entities are candidates every tick in delta mode.
+- In `send_deltas` an owned entity is never skipped as unneeded or as an empty body: it goes as an empty delta entry (or full state when no baseline is in the ring) every tick. Up to 8 owned entries go a client a tick; an owned entity that needs nothing is deferred past that (`owned_resends_deferred`) and comes round again by the round-robin cursor. Owned entities with a change still go past the cap, as before. Unowned entities keep the empty-delta skip. The full-state mode is unchanged.
+- Tests: `owned_entities_are_in_every_snapshot` (2 clients: the owner's sink gets the unchanged value every tick, `owned: true`; the other client gets no entry and its sink nothing); `owned_entities_beyond_the_cap_take_turns` (12 owned entities: 8 entries a tick, each entity at least twice in 6 ticks; fails without the owned list). Mutation: without the owned rule, `owned_entities_are_in_every_snapshot` fails.
+- Existing tests changed on purpose: `late_loss_notice_converges` and `a_quiet_tick_encodes_nothing` expected nothing on a quiet tick; they now expect exactly the owned entries (each client's owned entities that fit a snapshot, at most 8). REPL-21's byte pin changes its two delta-mode digests (the full-state digest is unchanged), with the old values kept in a comment. `tests/alloc.rs` still counts 0.
+
+### REPL-25 Owner precision profile
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REPL-24, NETC-12 | todo |
+
+**Goal.** Predicted fields (marked by NETC-12's `predicted` attribute) go lossless to their
+owner, so a corrected client carries no quantisation error and prediction tolerances can drop
+below the codec's step. Other clients keep the quantised codec. From the PR #337 review of
+NETC-03.
+
+**Tests.** An owned predicted component round-trips bit-exact to its owner and quantised to
+everyone else; the wire digests are re-pinned on purpose.
+
+**Done when.** `cargo test -p euc_replication -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** No owner-only precision reaches a client that does not own the entity.
 
 ## Module rules for implementers
 

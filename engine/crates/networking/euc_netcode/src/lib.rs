@@ -7,6 +7,11 @@
 //! - NETC-02: the `input` channel and its schemas ([`netcode_channels`]), the client's
 //!   [`InputHistory`] and [`InputSender`], the input message codec, and the server's per-client
 //!   jitter buffer [`ServerInputBuffer`], which builds the timing report.
+//! - NETC-03: prediction and reconciliation. A game declares [`PredictedComponent`]s and its
+//!   prediction systems in a [`Prediction`]; [`PredictionClient`] predicts, keeps the history
+//!   ring and reconciles with server state, and [`PredictionServer`] runs the same systems on
+//!   owned pawns. [`send_timing_report`] and [`take_timing_report`] carry the timing report in
+//!   replication's owner slot.
 //!
 //! Everything else in the module spec is still to come.
 
@@ -14,6 +19,8 @@ mod buffer;
 mod channels;
 mod clock;
 mod input;
+mod predict;
+mod reconcile;
 mod report;
 
 pub use buffer::{
@@ -27,6 +34,14 @@ pub use channels::{
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
 pub use input::{
     decode_input_message, InputHistory, InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
+};
+pub use predict::{
+    BodyPose, HostOwned, Predicted, PredictedComponent, Prediction, PredictionContext,
+    PredictionSystem, VisualError,
+};
+pub use reconcile::{
+    send_timing_report, take_timing_report, PredictionClient, PredictionConfig, PredictionServer,
+    PredictionStats, ReconcileReport,
 };
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,

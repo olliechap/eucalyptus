@@ -808,3 +808,73 @@ fn a_sink_despawn_before_an_event_state_cannot_fail_the_receive() {
     assert_eq!(r.despawned, 1);
     assert!(raw.proxy(n).is_none());
 }
+
+/// REPL-24: an unchanged owned entity reaches its owner's sink every tick, as an empty delta
+/// entry; the other client gets no entry for it.
+#[test]
+fn owned_entities_are_in_every_snapshot() {
+    let mut s = Session::new(2);
+    let (sink, log, _) = recorder(named(&["Position"], None));
+    s.clients[0].core.add_sink(sink).unwrap();
+    let (other_sink, other_log, _) = recorder(named(&["Position"], None));
+    s.clients[1].core.add_sink(other_sink).unwrap();
+    s.connect_all();
+    let e = s.spawn();
+    set_x(&mut s, e, 4.0);
+    s.own(e, 0);
+    s.run(30);
+    s.check_all().unwrap();
+    drain(&log);
+    drain(&other_log);
+    for _ in 0..20 {
+        s.step();
+        let got = drain(&log);
+        assert!(
+            matches!(
+                got.as_slice(),
+                [Ev::Value { tick, v: Some(4), changed: false, owned: true, .. }] if *tick == s.tick
+            ),
+            "{got:?}"
+        );
+        assert!(drain(&other_log).is_empty());
+        let other = s.clients[1].last.as_ref().unwrap();
+        assert_eq!(other.deltas + other.full_states, 0, "{other:?}");
+    }
+    s.check_all().unwrap();
+}
+
+/// REPL-24: past the owned cap of 8 a tick, a client's unchanged owned entities take turns, so
+/// each reaches its sink every couple of ticks.
+#[test]
+fn owned_entities_beyond_the_cap_take_turns() {
+    let mut s = Session::new(1);
+    let (sink, log, _) = recorder(named(&["Position"], None));
+    s.clients[0].core.add_sink(sink).unwrap();
+    s.connect_all();
+    let owned: Vec<Entity> = (0..12)
+        .map(|k| {
+            let e = s.spawn();
+            set_x(&mut s, e, k as f32);
+            s.own(e, 0);
+            e
+        })
+        .collect();
+    s.run(40);
+    s.check_all().unwrap();
+    drain(&log);
+    let mut seen = std::collections::BTreeMap::new();
+    for _ in 0..6 {
+        s.step();
+        let got = drain(&log);
+        assert_eq!(got.len(), 8, "{got:?}");
+        assert!(s.last_send.owned_resends_deferred >= 4, "{:?}", s.last_send);
+        for ev in got {
+            if let Ev::Value { entity, .. } = ev {
+                *seen.entry(entity.to_bits()).or_insert(0) += 1;
+            }
+        }
+    }
+    // 48 entries over 12 entities: each one at least twice.
+    assert_eq!(seen.len(), owned.len());
+    assert!(seen.values().all(|&n| n >= 2), "{seen:?}");
+}
