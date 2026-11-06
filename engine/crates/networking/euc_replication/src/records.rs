@@ -156,7 +156,7 @@ const FLAGS: u32 = (1 << COLD_SHIFT) - 1;
 
 /// One spawned entity's hot fields in a client's view. A tick is held as its low 32 bits and
 /// read back as the newest tick at or before `now` with those bits, so it is exact while it is
-/// within 2^32 ticks (over two years at 60 Hz) of the newest tick sent, as in the state history.
+/// within 2^32 ticks of the newest tick sent; [`Views::raise_older`] keeps it there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hot {
     net: NetEntity,
@@ -164,6 +164,10 @@ pub(crate) struct Hot {
     covered: u32,
     flags: u32,
 }
+
+/// How far the send tick moves between [`Views::raise_older`] sweeps, and how old a raised tick
+/// is: stored ticks then stay within 2^31 of the newest tick sent.
+pub(crate) const SWEEP_TICKS: u64 = 1 << 30;
 
 fn widen(now: u64, lo: u32) -> u64 {
     now - u64::from((now as u32).wrapping_sub(lo))
@@ -286,11 +290,16 @@ impl Hot {
 }
 
 const EMPTY: u32 = 0;
+/// The index's maximum load, 3/4: a miss reads about 8.5 buckets (about 32 at 7/8), and misses
+/// are common once interest management walks the server table (REPL-06).
+pub(crate) const LOAD_NUM: usize = 3;
+pub(crate) const LOAD_DEN: usize = 4;
 /// Cold slots fit the 24 bits above the flags.
 const MAX_COLD: usize = (1 << (32 - COLD_SHIFT)) - 2;
 
 /// One client's spawned entities: hot records in a compact list, an open-addressed index from
-/// NetEntity index to slot (linear probing, at most 7/8 full), and the cold side table.
+/// NetEntity index to slot (linear probing, at most [`LOAD_NUM`]/[`LOAD_DEN`] full), and the cold
+/// side table.
 #[derive(Debug, Default)]
 pub(crate) struct Views {
     hot: Vec<Hot>,
@@ -358,6 +367,26 @@ impl Views {
         self.hot.iter_mut()
     }
 
+    /// Raises every `acked` and `covered` older than `floor` to `floor`, reading them against
+    /// `prev`, which is at or after each and within 2^32 ticks of it. Keeps a stored tick from
+    /// aliasing: the server calls it whenever the send tick moves [`SWEEP_TICKS`] past the last
+    /// call. Raising, not clearing, keeps an idle entity covered, and keeps the raised tick far
+    /// outside the ring, so it is never a delta's baseline.
+    pub fn raise_older(&mut self, prev: u64, floor: u64) {
+        for h in &mut self.hot {
+            if let Some(a) = h.acked(prev)
+                && a.tick < floor
+            {
+                h.set_acked(Some(Base { tick: floor, ..a }));
+            }
+            if let Some(c) = h.covered(prev)
+                && c.tick < floor
+            {
+                h.set_covered(Some(Base { tick: floor, ..c }));
+            }
+        }
+    }
+
     /// Every NetEntity held, in NetEntity (`Ord`) order, into `out`.
     pub fn sorted_into(&self, out: &mut Vec<NetEntity>) {
         out.extend(self.hot.iter().map(|h| h.net));
@@ -368,8 +397,8 @@ impl Views {
     pub fn reserve(&mut self, more: usize) {
         let want = self.hot.len() + more;
         self.hot.reserve(more);
-        if want * 8 > self.index.len() * 7 {
-            self.rebuild((want * 8).div_ceil(7).max(16));
+        if want * LOAD_DEN > self.index.len() * LOAD_NUM {
+            self.rebuild((want * LOAD_DEN).div_ceil(LOAD_NUM).max(16));
         }
     }
 
@@ -394,9 +423,9 @@ impl Views {
         {
             self.remove(old);
         }
-        if (self.hot.len() + 1) * 8 > self.index.len() * 7 {
+        if (self.hot.len() + 1) * LOAD_DEN > self.index.len() * LOAD_NUM {
             let grown = (self.index.len() + self.index.len() / 2).max(16);
-            self.rebuild(grown.max((self.hot.len() + 1) * 8 / 7 + 1));
+            self.rebuild(grown.max((self.hot.len() + 1) * LOAD_DEN / LOAD_NUM + 1));
         }
         let s = self.hot.len();
         let mut hot = Hot {
@@ -672,10 +701,21 @@ mod tests {
         );
         assert_eq!(t.remove(&net(4, 0)), Some(1));
         assert_eq!(t.len(), 1);
+
+        let entity =
+            |index: u64, generation: u64| Entity::from_bits(generation << 32 | index).unwrap();
+        let mut m = ByEntity::default();
+        m.insert(entity(5, 2), net(1, 0));
+        assert_eq!(m.get(entity(5, 1)), None);
+        assert!(!m.contains(entity(5, 3)));
+        m.remove(entity(5, 1));
+        assert_eq!(m.get(entity(5, 2)), Some(net(1, 0)));
+        m.remove(entity(5, 2));
+        assert_eq!(m.get(entity(5, 2)), None);
     }
 
     /// 150 clients each holding 8,000 of 60,000 indices: the hot records are 16 bytes each, and
-    /// the lookup table adds at most 8/7 × 4 bytes per entity after a reserve.
+    /// the lookup table adds at most 4/3 × 4 bytes per entity after a reserve (3/4 load).
     #[test]
     fn client_records_memory_at_p6_shape() {
         let mut rng = Lcg(150);
@@ -703,7 +743,7 @@ mod tests {
             total as f64 / 1e6
         );
         assert!(
-            per <= 16.0 + 4.0 * 8.0 / 7.0 + 0.01,
+            per <= 16.0 + 4.0 * (4.0 / 3.0) + 0.01,
             "{per} bytes per entity"
         );
     }

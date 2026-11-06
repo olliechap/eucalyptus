@@ -13,7 +13,7 @@ use euc_transport::{
 
 use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
-use crate::records::{key, Base, ByEntity, Facts, Hot, Reliable, Table, Views};
+use crate::records::{key, Base, ByEntity, Facts, Hot, Reliable, Table, Views, SWEEP_TICKS};
 use crate::state::{ReplicatedState, SendReport};
 use crate::wire::{
     self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_NACK, KIND_SNAPSHOT,
@@ -233,6 +233,8 @@ pub struct ReplicationServer {
     retired: BTreeSet<NetEntity>,
     clients: BTreeMap<ConnectionId, ClientView>,
     last_sent: Option<u64>,
+    /// The send tick of the last `raise_older` sweep over the views' ticks (REPL-21).
+    swept: u64,
     dropped_messages: u64,
     /// Entities a failure was logged for, so each is logged once.
     logged: BTreeSet<u64>,
@@ -324,6 +326,7 @@ impl ReplicationServer {
             retired: BTreeSet::new(),
             clients: BTreeMap::new(),
             last_sent: None,
+            swept: 0,
             dropped_messages: 0,
             logged: BTreeSet::new(),
             parked: Vec::new(),
@@ -600,6 +603,16 @@ impl ReplicationServer {
         let mut report = SendReport::default();
         if self.last_sent.is_some_and(|t| tick <= t) {
             return Ok(report);
+        }
+        // The views hold ticks as their low 32 bits: raise old ones before they can alias,
+        // reading them against the last send, before this tick moves `now`.
+        if let Some(prev) = self.last_sent
+            && tick - self.swept >= SWEEP_TICKS
+        {
+            for view in self.clients.values_mut() {
+                view.spawned.raise_older(prev, tick - SWEEP_TICKS);
+            }
+            self.swept = tick;
         }
         self.last_sent = Some(tick);
         self.reconcile(endpoint, tick);
