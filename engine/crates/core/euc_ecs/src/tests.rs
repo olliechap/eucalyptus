@@ -651,3 +651,363 @@ fn agent_ids_round_trip_and_refuse_junk() {
         assert_eq!(Entity::from_agent_id(junk), None, "{junk}");
     }
 }
+
+// ---------- change iteration by component id (ECS-11) ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Hp(i32);
+impl Component for Hp {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Armor(i32);
+impl Component for Armor {}
+
+fn hp_world(sparse: bool) -> (World, ComponentId) {
+    let mut world = World::new(WorldDesc::default());
+    let hp = world.register_component::<Hp>("test::Hp", sparse);
+    (world, hp)
+}
+
+fn changed_list(world: &World, id: ComponentId, since: u64) -> Vec<Entity> {
+    world.changed_since(id, since).collect()
+}
+
+#[test]
+fn changed_since_reports_only_changed() {
+    let (mut world, hp) = hp_world(false);
+    let entities: Vec<Entity> = (0..100)
+        .map(|i| {
+            let entity = world.spawn();
+            world.insert(entity, Hp(i)).unwrap();
+            entity
+        })
+        .collect();
+    // A third of the even entities go through a `&mut Hp` query: they carry `Tag`, which also
+    // puts them in a second archetype.
+    for entity in entities.iter().step_by(6) {
+        world.insert(*entity, Tag(0)).unwrap();
+    }
+    let since = world.advance_change_tick();
+    for (i, entity) in entities.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
+        match i % 6 {
+            0 => {}
+            2 => world.get_mut::<Hp>(*entity).unwrap().0 += 1,
+            _ => world.insert(*entity, Hp(-1)).unwrap(),
+        }
+    }
+    let mut tagged = world.query_filtered::<&mut Hp, query::With<Tag>>();
+    for value in tagged.iter_mut(&mut world) {
+        value.0 += 1;
+    }
+    let mut got: Vec<u32> = changed_list(&world, hp, since)
+        .iter()
+        .map(|entity| entity.index())
+        .collect();
+    got.sort_unstable();
+    let even: Vec<u32> = entities
+        .iter()
+        .step_by(2)
+        .map(|entity| entity.index())
+        .collect();
+    assert_eq!(got, even);
+    let last = world.advance_change_tick();
+    assert!(changed_list(&world, hp, last).is_empty());
+}
+
+#[test]
+fn changed_since_survives_archetype_move() {
+    let (mut world, hp) = hp_world(false);
+    let entity = world.spawn();
+    world.insert(entity, Hp(1)).unwrap();
+    let before_write = world.advance_change_tick();
+    world.get_mut::<Hp>(entity).unwrap().0 = 2;
+    let after_write = world.advance_change_tick();
+    world.insert(entity, Armor(1)).unwrap();
+    world.remove::<Armor>(entity).unwrap();
+    world.insert(entity, Tag(1)).unwrap();
+    assert_eq!(changed_list(&world, hp, before_write), vec![entity]);
+    assert!(changed_list(&world, hp, after_write).is_empty());
+}
+
+#[test]
+fn changed_since_covers_sparse_components() {
+    let (mut world, hp) = hp_world(true);
+    let entities: Vec<Entity> = (0..10)
+        .map(|i| {
+            let entity = world.spawn();
+            world.insert(entity, Hp(i)).unwrap();
+            entity
+        })
+        .collect();
+    let since = world.advance_change_tick();
+    world.get_mut::<Hp>(entities[3]).unwrap().0 = 30;
+    world.insert(entities[7], Hp(70)).unwrap();
+    world.insert(entities[5], Tag(0)).unwrap();
+    let mut got = changed_list(&world, hp, since);
+    got.sort_unstable_by_key(|entity| entity.index());
+    assert_eq!(got, vec![entities[3], entities[7]]);
+    assert_eq!(
+        changed_list(&world, hp, 0).len(),
+        10,
+        "every insert is a change"
+    );
+}
+
+/// Seeded writes, inserts, removes and despawns over a table and a sparse component. Returns
+/// what `changed_since` yields for each component and each `since`, after checking each set
+/// against `changed::<T>`.
+fn churned(seed: u64) -> Vec<Vec<Entity>> {
+    use euc_math::{Rng, StreamId};
+    let mut rng = Rng::stream(seed, StreamId::from_name("changed_since"));
+    let mut world = World::new(WorldDesc::default());
+    let hp = world.register_component::<Hp>("test::Hp", false);
+    let armor = world.register_component::<Armor>("test::Armor", true);
+    let mut live: Vec<Entity> = Vec::new();
+    let mut marks = Vec::new();
+    for _ in 0..400 {
+        if rng.range_u32(0..8) == 0 {
+            marks.push(world.advance_change_tick());
+        }
+        let pick = |rng: &mut Rng, len: usize| rng.range_u32(0..len as u32) as usize;
+        match rng.range_u32(0..8) {
+            0 | 1 => {
+                let entity = world.spawn();
+                world.insert(entity, Hp(0)).unwrap();
+                live.push(entity);
+            }
+            _ if live.is_empty() => {}
+            2 => {
+                let entity = live.swap_remove(pick(&mut rng, live.len()));
+                world.despawn(entity).unwrap();
+            }
+            3 => {
+                let entity = live[pick(&mut rng, live.len())];
+                world.insert(entity, Armor(1)).unwrap();
+            }
+            4 => {
+                let entity = live[pick(&mut rng, live.len())];
+                let _ = world.remove::<Armor>(entity);
+            }
+            5 => {
+                let entity = live[pick(&mut rng, live.len())];
+                if let Some(value) = world.get_mut::<Armor>(entity) {
+                    value.0 += 1;
+                }
+            }
+            6 => {
+                let entity = live[pick(&mut rng, live.len())];
+                let _ = world.remove::<Hp>(entity);
+                world.insert(entity, Tag(0)).unwrap();
+            }
+            _ => {
+                let entity = live[pick(&mut rng, live.len())];
+                if let Some(value) = world.get_mut::<Hp>(entity) {
+                    value.0 += 1;
+                } else {
+                    world.insert(entity, Hp(1)).unwrap();
+                }
+            }
+        }
+    }
+    marks.insert(0, 0);
+    let mut out = Vec::new();
+    for since in marks {
+        let hp_set: BTreeSet<u64> = world
+            .changed_since(hp, since)
+            .map(Entity::to_bits)
+            .collect();
+        let armor_set: BTreeSet<u64> = world
+            .changed_since(armor, since)
+            .map(Entity::to_bits)
+            .collect();
+        let hp_typed: BTreeSet<u64> = live
+            .iter()
+            .filter(|entity| world.changed::<Hp>(**entity, since))
+            .map(|entity| entity.to_bits())
+            .collect();
+        let armor_typed: BTreeSet<u64> = live
+            .iter()
+            .filter(|entity| world.changed::<Armor>(**entity, since))
+            .map(|entity| entity.to_bits())
+            .collect();
+        assert_eq!(hp_set, hp_typed, "table, since {since}");
+        assert_eq!(armor_set, armor_typed, "sparse, since {since}");
+        out.push(world.changed_since(hp, since).collect());
+        out.push(world.changed_since(armor, since).collect());
+    }
+    out
+}
+
+#[test]
+fn changed_since_matches_typed_changed() {
+    for seed in [1, 2, 3] {
+        let first = churned(seed);
+        assert!(first.iter().any(|list| !list.is_empty()));
+        assert_eq!(first, churned(seed), "same history, same order");
+    }
+}
+
+#[test]
+fn changed_since_reports_new_and_reused_entities() {
+    for sparse in [false, true] {
+        let (mut world, hp) = hp_world(sparse);
+        let old = world.spawn();
+        world.insert(old, Hp(1)).unwrap();
+        let doomed = world.spawn();
+        world.insert(doomed, Hp(2)).unwrap();
+        let since = world.advance_change_tick();
+        let fresh = world.spawn();
+        world.insert(fresh, Hp(3)).unwrap();
+        world.get_mut::<Hp>(doomed).unwrap().0 = 4;
+        world.despawn(doomed).unwrap();
+        assert_eq!(changed_list(&world, hp, since), vec![fresh]);
+        let reused = world.spawn();
+        world.insert(reused, Hp(5)).unwrap();
+        assert_eq!(reused.index(), doomed.index(), "the index is reused");
+        let got = changed_list(&world, hp, since);
+        assert!(got.contains(&reused));
+        assert!(!got.contains(&doomed), "the stale handle is not reported");
+        assert_eq!(got.len(), 2);
+    }
+}
+
+#[test]
+fn changed_since_works_past_u32_ticks() {
+    for sparse in [false, true] {
+        let (mut world, hp) = hp_world(sparse);
+        world
+            .change_tick
+            .store(u64::from(u32::MAX) - 2, Ordering::Relaxed);
+        let a = world.spawn();
+        world.insert(a, Hp(1)).unwrap();
+        let b = world.spawn();
+        world.insert(b, Hp(2)).unwrap();
+        let since = world.advance_change_tick();
+        world.get_mut::<Hp>(a).unwrap().0 = 10;
+        while world.change_tick() <= u64::from(u32::MAX) + 2 {
+            world.advance_change_tick();
+        }
+        let crossed = world.advance_change_tick();
+        assert!(crossed > u64::from(u32::MAX));
+        world.get_mut::<Hp>(b).unwrap().0 = 20;
+        let mut got = changed_list(&world, hp, since);
+        got.sort_unstable_by_key(|entity| entity.index());
+        assert_eq!(got, vec![a, b], "writes on both sides of 2^32");
+        assert!(world.changed::<Hp>(a, since) && world.changed::<Hp>(b, since));
+        assert_eq!(changed_list(&world, hp, crossed), vec![b]);
+        assert!(world.changed::<Hp>(b, crossed) && !world.changed::<Hp>(a, crossed));
+    }
+}
+
+#[test]
+fn changed_since_stale_since_reports_every_holder() {
+    let (mut world, hp) = hp_world(false);
+    let holders: Vec<Entity> = (0..3)
+        .map(|i| {
+            let entity = world.spawn();
+            world.insert(entity, Hp(i)).unwrap();
+            entity
+        })
+        .collect();
+    let bare = world.spawn();
+    world.insert(bare, Tag(0)).unwrap();
+    world.change_tick.store(1 << 40, Ordering::Relaxed);
+    let stale = (1 << 40) - (1 << 31);
+    assert_eq!(changed_list(&world, hp, stale), holders);
+    assert!(holders
+        .iter()
+        .all(|entity| world.changed::<Hp>(*entity, stale)));
+    assert!(changed_list(&world, hp, stale + 1).is_empty());
+    assert!(
+        changed_list(&world, hp, 1 << 41).is_empty(),
+        "a future since"
+    );
+    assert!(!world.changed::<Hp>(holders[0], 1 << 41));
+}
+
+#[test]
+fn reader_protocol_reports_each_write_once() {
+    let (mut world, hp) = hp_world(false);
+    let entities: Vec<Entity> = (0..8)
+        .map(|i| {
+            let entity = world.spawn();
+            world.insert(entity, Hp(i)).unwrap();
+            entity
+        })
+        .collect();
+    let mut last = world.advance_change_tick();
+    let mut seen = Vec::new();
+    for round in 0..20usize {
+        let written = entities[round % entities.len()];
+        world.get_mut::<Hp>(written).unwrap().0 += 1;
+        // Some rounds also run a query, which moves the change tick too.
+        if round % 3 == 0 {
+            let _ = world.query::<&Hp>().iter(&world).count();
+        }
+        let now = world.advance_change_tick();
+        let tick = world.change_tick();
+        let got: Vec<Entity> = world.changed_since(hp, last).collect();
+        assert_eq!(
+            world.change_tick(),
+            tick,
+            "changed_since does not move the tick"
+        );
+        last = now;
+        seen.push(got);
+        // A write right after the read lands in the next pass, not this one.
+        if round % 4 == 1 {
+            world.get_mut::<Hp>(written).unwrap().0 += 1;
+            let now = world.advance_change_tick();
+            assert_eq!(
+                world.changed_since(hp, last).collect::<Vec<_>>(),
+                vec![written]
+            );
+            last = now;
+        }
+    }
+    for (round, got) in seen.iter().enumerate() {
+        assert_eq!(
+            got,
+            &vec![entities[round % entities.len()]],
+            "round {round}"
+        );
+    }
+    world.advance_change_tick();
+    assert!(world.changed_since(hp, last).next().is_none());
+}
+
+#[test]
+fn component_id_finds_the_registered_name() {
+    let (mut world, hp) = hp_world(false);
+    let tag = world.register_component::<Tag>("test::Tag", true);
+    assert_eq!(world.component_id("test::Hp"), Some(hp));
+    assert_eq!(world.component_id("test::Tag"), Some(tag));
+    assert_eq!(world.component_id("Hp"), None);
+    assert_eq!(world.component_id_of::<Hp>(), Some(hp));
+    assert_eq!(world.component_id_of::<Armor>(), None);
+    let entity = world.spawn();
+    world.insert(entity, Hp(1)).unwrap();
+    assert_eq!(world.changed_since(ComponentId(999), 0).count(), 0);
+}
+
+#[test]
+#[should_panic(expected = "component name `test::Hp` is registered for")]
+fn duplicate_component_name_panics() {
+    let (mut world, _) = hp_world(false);
+    world.register_component::<Armor>("test::Hp", false);
+}
+
+#[test]
+#[should_panic(expected = "it cannot also be registered as `test::Health`")]
+fn component_renamed_panics() {
+    let (mut world, _) = hp_world(false);
+    world.register_component::<Hp>("test::Health", false);
+}
+
+#[test]
+fn same_type_same_name_is_idempotent() {
+    let (mut world, hp) = hp_world(false);
+    assert_eq!(world.register_component::<Hp>("test::Hp", false), hp);
+    assert_eq!(world.register_component::<Hp>("test::Hp", true), hp);
+    assert_eq!(world.component_id("test::Hp"), Some(hp));
+}

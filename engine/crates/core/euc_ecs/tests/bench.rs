@@ -6,6 +6,9 @@
 //! item 19 of the spec (simple entities, characters, high churn) also run in a smoke mode at
 //! 10,000 entities inside `cargo test`, so they keep building and working.
 //!
+//! `bench_changed_since` (ECS-11) times change iteration by `ComponentId` over 100k entities
+//! in 8 archetypes with 1% changed.
+//!
 //! Not measured yet: `bench_change_ticks` (there is no untracked mutable path to compare with)
 //! and the memory-per-entity metric (an `ecs.memory` metric, not a benchmark).
 
@@ -306,6 +309,36 @@ shards!(
     A7 B7 s7, A8 B8 s8, A9 B9 s9, A10 B10 s10, A11 B11 s11, A12 B12 s12, A13 B13 s13
 );
 
+/// `count` entities with `Health` spread over 8 archetypes (every mix of `Pos`, `Vel` and
+/// `Facing`), 1% of them written after the returned change tick (ECS-11).
+fn changed_world(count: usize) -> (World, euc_ecs::ComponentId, u64) {
+    let mut world = World::new(WorldDesc::default());
+    let health = world.register_component::<Health>("bench::Health", false);
+    for i in 0..count {
+        let entity = world.spawn();
+        world.insert(entity, Health(1, 1)).unwrap();
+        if i & 1 != 0 {
+            world.insert(entity, Pos::default()).unwrap();
+        }
+        if i & 2 != 0 {
+            world.insert(entity, Vel::default()).unwrap();
+        }
+        if i & 4 != 0 {
+            world.insert(entity, Facing::default()).unwrap();
+        }
+    }
+    let since = world.advance_change_tick();
+    let entities: Vec<Entity> = world.entities().collect();
+    for entity in entities.iter().step_by(100) {
+        world.get_mut::<Health>(*entity).unwrap().0 -= 1;
+    }
+    (world, health, since)
+}
+
+fn count_changed(world: &World, id: euc_ecs::ComponentId, since: u64) -> usize {
+    world.changed_since(id, since).count()
+}
+
 // ---------- smoke ----------
 
 #[test]
@@ -349,6 +382,9 @@ fn fixtures_run_in_smoke_mode() {
     let mut world = churning(SMOKE);
     world.run_fixed_ticks(3);
     assert_eq!(world.alive_count(), SMOKE, "churn replaces what it removes");
+
+    let (world, health, since) = changed_world(SMOKE);
+    assert_eq!(count_changed(&world, health, since), SMOKE / 100);
 }
 
 // ---------- benchmarks ----------
@@ -439,6 +475,15 @@ fn bench_snapshot() {
     let world = characters(100_000);
     measure("euc_ecs::bench_snapshot", || {
         world.snapshot_binary().unwrap()
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_changed_since() {
+    let (world, health, since) = changed_world(100_000);
+    measure("euc_ecs::bench_changed_since", || {
+        count_changed(&world, health, since)
     });
 }
 

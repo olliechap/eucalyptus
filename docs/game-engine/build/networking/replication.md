@@ -883,7 +883,7 @@ Provisional on: REPL-02, REPL-01, ECS-09, REFL-04, REFL-02 and TRAN-01 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-03, ECS-11 | todo |
+| P3b | L | REPL-03, ECS-11, ECS-19 | todo |
 
 **Goal.** Delta encoding against acked baselines with a state cache ring.
 
@@ -900,7 +900,11 @@ the tick the send recorded. The delta snapshot takes a new message kind and bump
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
-**Review.** No state change is lost when baselines are dropped.
+**Review.** No state change is lost when baselines are dropped. Change gathering uses
+`World::changed_since` and removals `World::removed_since` by `ComponentId`, resolved per world with
+`World::component_id`; `since` is a change tick from `World::advance_change_tick`, not a server tick
+number. Wire order does not depend on ECS storage order: the gatherer orders its change list by
+`NetEntity`.
 
 ### REPL-05 RPCs and validators
 

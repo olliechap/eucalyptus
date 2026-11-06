@@ -120,6 +120,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_ecs::bench_changed_since",
+      "metric": "Change iteration by `ComponentId` (`changed_since`), one component on 100k entities in 8 archetypes, 1% changed",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_ecs::bench_snapshot",
       "metric": "Snapshot 100k entities × 6 components (binary, uncompressed)",
       "unit": "s",

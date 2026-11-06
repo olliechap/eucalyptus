@@ -55,6 +55,69 @@ pub fn tick_changed(stamp: u32, since: u32) -> bool {
     delta > 0 && delta < 0x8000_0000
 }
 
+/// A reader's `since` against the current change tick, decided once per read: one rule for
+/// [`World::changed`], [`World::value_changed`] and [`World::changed_since`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ChangeWindow {
+    /// `since` is at or after the current tick: nothing is newer.
+    Nothing,
+    /// `since` is at least 2^31 ticks behind, older than the comparison window: every holder
+    /// counts as changed, since over-reporting is safe and losing a change is not.
+    Everything,
+    /// Compare stamps as queries do, by [`tick_changed`] against the truncated `since`.
+    Since(u32),
+}
+
+impl ChangeWindow {
+    fn admits(self, stamp: u32) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Everything => true,
+            Self::Since(since) => tick_changed(stamp, since),
+        }
+    }
+}
+
+/// The rows of one stamp column that a [`ChangeWindow`] admits, in row order. The scan is a
+/// tight loop over the `u32`s with the window's case fixed outside it.
+struct StampScan<'a> {
+    stamps: &'a [AtomicU32],
+    row: usize,
+    window: ChangeWindow,
+}
+
+impl<'a> StampScan<'a> {
+    fn new(stamps: &'a [AtomicU32], window: ChangeWindow) -> Self {
+        Self {
+            stamps,
+            row: 0,
+            window,
+        }
+    }
+}
+
+impl Iterator for StampScan<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let rest = self.stamps.get(self.row..)?;
+        let found = match self.window {
+            ChangeWindow::Nothing => None,
+            ChangeWindow::Everything => (!rest.is_empty()).then_some(0),
+            ChangeWindow::Since(since) => rest
+                .iter()
+                .position(|stamp| tick_changed(stamp.load(Ordering::Relaxed), since)),
+        };
+        let Some(offset) = found else {
+            self.row = self.stamps.len();
+            return None;
+        };
+        let row = self.row + offset;
+        self.row = row + 1;
+        Some(row)
+    }
+}
+
 pub fn column_chunk_capacity<T>() -> usize {
     storage::chunk_capacity::<T>()
 }
@@ -259,6 +322,8 @@ struct CompReg {
     id: ComponentId,
     name: &'static str,
     type_id: TypeId,
+    /// `std::any::type_name`, for registration panic messages only.
+    type_name: &'static str,
     sparse: bool,
     size: usize,
     align: usize,
@@ -635,7 +700,20 @@ impl World {
     ) -> ComponentId {
         let ty = TypeId::of::<T>();
         if let Some(found) = self.registry.iter().find(|reg| reg.type_id == ty) {
+            assert!(
+                found.name == name,
+                "component `{}` is registered as `{}`; it cannot also be registered as `{name}`",
+                std::any::type_name::<T>(),
+                found.name,
+            );
             return found.id;
+        }
+        if let Some(found) = self.registry.iter().find(|reg| reg.name == name) {
+            panic!(
+                "component name `{name}` is registered for `{}`; `{}` cannot also use it",
+                found.type_name,
+                std::any::type_name::<T>(),
+            );
         }
         let sparse = sparse && !self.archetypes.iter().any(|arch| arch.contains(ty));
         let id = ComponentId(self.registry.len() as u16);
@@ -646,6 +724,7 @@ impl World {
             id,
             name,
             type_id: TypeId::of::<T>(),
+            type_name: std::any::type_name::<T>(),
             sparse,
             size: std::mem::size_of::<T>(),
             align: std::mem::align_of::<T>(),
@@ -885,19 +964,119 @@ impl World {
         self.change_tick.load(Ordering::Relaxed)
     }
 
-    /// Moves the change tick on by one and returns the tick it was at.
-    pub(crate) fn advance_tick(&self) -> u64 {
+    /// Returns the change tick it was at and moves it on by one, as a query iteration does.
+    ///
+    /// A reader that polls for changes calls it before each pass and keeps the result as its next
+    /// `since`, so every write is reported exactly once, by the pass after it:
+    ///
+    /// ```ignore
+    /// let now = world.advance_change_tick();
+    /// for entity in world.changed_since(id, last) { /* … */ }
+    /// last = now;
+    /// ```
+    pub fn advance_change_tick(&self) -> u64 {
         self.change_tick.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn changed<T: Component>(&self, entity: Entity, since: u64) -> bool {
-        if since > u64::from(u32::MAX) {
-            return false;
+    /// How a stamp compares with a reader's `since`, decided once per read (ECS-11).
+    fn change_window(&self, since: u64) -> ChangeWindow {
+        let now = self.change_tick();
+        if since >= now {
+            ChangeWindow::Nothing
+        } else if now - since >= 1 << 31 {
+            ChangeWindow::Everything
+        } else {
+            ChangeWindow::Since(since as u32)
         }
-        let Some(stamp) = self.component_stamp::<T>(entity) else {
-            return false;
-        };
-        tick_changed(stamp, since as u32)
+    }
+
+    /// Whether `entity`'s `T` was inserted or written after change tick `since`.
+    ///
+    /// A `since` at least 2^31 change ticks behind [`Self::change_tick`] is older than the
+    /// comparison window, so every holder counts as changed; a `since` at or after it matches
+    /// nothing.
+    pub fn changed<T: Component>(&self, entity: Entity, since: u64) -> bool {
+        let window = self.change_window(since);
+        self.component_stamp::<T>(entity)
+            .is_some_and(|stamp| window.admits(stamp))
+    }
+
+    /// The id registered under `name` in this world, the name given to
+    /// [`Self::register_component`] (not `std::any::type_name`). Ids are per world (registration
+    /// order), so a consumer resolves them per world by name. A bind-time lookup, not for
+    /// per-tick use.
+    pub fn component_id(&self, name: &str) -> Option<ComponentId> {
+        self.registry
+            .iter()
+            .find(|reg| reg.name == name)
+            .map(|reg| reg.id)
+    }
+
+    /// The id `T` is registered under in this world, whatever its name. For a consumer that
+    /// binds a type it knows and keeps the world's existing registration when there is one.
+    pub fn component_id_of<T: Component>(&self) -> Option<ComponentId> {
+        let ty = TypeId::of::<T>();
+        self.registry
+            .iter()
+            .find(|reg| reg.type_id == ty)
+            .map(|reg| reg.id)
+    }
+
+    /// The live entities whose `component` was inserted or written after change tick `since`.
+    ///
+    /// Order is storage order, the module spec's deterministic iteration order: archetypes in
+    /// creation order and rows in table order, or a sparse component's dense order. The same
+    /// world history gives the same order; it is not stable across a snapshot restore, so a
+    /// consumer that needs a canonical order sorts by its own key. An unknown id yields nothing.
+    ///
+    /// The walk visits only the entities holding the component and reads one stamp each. It
+    /// allocates nothing and does not move the change tick; see [`Self::advance_change_tick`]
+    /// for the reader loop. The tick rule is [`Self::changed`]'s. A stamp untouched for more
+    /// than 2^31 change ticks can wrap and be reported again, since the clamp pass is not built.
+    /// Removals are not changes: a removed value has no row.
+    pub fn changed_since(
+        &self,
+        component: ComponentId,
+        since: u64,
+    ) -> impl Iterator<Item = Entity> + '_ {
+        let window = self.change_window(since);
+        let reg = self
+            .registry
+            .get(usize::from(component.0))
+            .filter(|reg| reg.id == component);
+        let ty = reg.map(|reg| reg.type_id);
+        let sparse = ty.filter(|ty| self.sparse_types.contains(ty));
+        let table = ty.filter(|_| sparse.is_none() && window != ChangeWindow::Nothing);
+        let set = sparse
+            .filter(|_| window != ChangeWindow::Nothing)
+            .and_then(|ty| self.sparse.get(&ty));
+        let tables = self
+            .archetypes
+            .iter()
+            .filter_map(move |arch| {
+                let ty = table?;
+                if !arch.contains(ty) {
+                    return None;
+                }
+                arch.changed_column(ty)
+                    .map(|changed| (arch.entities.as_slice(), changed))
+            })
+            .flat_map(move |(entities, changed)| {
+                StampScan::new(changed, window).map(move |row| entities[row])
+            });
+        let sparse = set.into_iter().flat_map(move |set| {
+            let (dense, changed) = set.dense_and_changed();
+            StampScan::new(changed, window).map(move |slot| {
+                let index = dense[slot];
+                Entity {
+                    index,
+                    generation: self.generations[index as usize],
+                }
+            })
+        });
+        tables.chain(sparse).inspect(move |entity| {
+            debug_assert!(self.is_alive(*entity), "storage holds only live entities");
+        })
     }
 
     pub fn defer(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
@@ -1124,7 +1303,7 @@ impl World {
 
     pub fn run_label(&mut self, label: ScheduleLabel) {
         if label == ScheduleLabel::Tick {
-            self.advance_tick();
+            self.advance_change_tick();
         }
         let mode = self.executor;
         self.execute(label, mode);
@@ -1317,13 +1496,11 @@ impl World {
     /// [`Self::changed`] answers for a type: by name, for readers that only know the name (UI
     /// bindings). False when the entity has none or no reflected component has that name.
     pub fn value_changed(&self, entity: Entity, component: &str, since: u64) -> bool {
-        if since > u64::from(u32::MAX) {
-            return false;
-        }
+        let window = self.change_window(since);
         let Some(reg) = self.reflected_reg(component) else {
             return false;
         };
-        (reg.stamp)(self, entity).is_some_and(|stamp| tick_changed(stamp, since as u32))
+        (reg.stamp)(self, entity).is_some_and(|stamp| window.admits(stamp))
     }
 
     /// Registers a resource that derives `Reflect` under its type name, so
@@ -1644,7 +1821,7 @@ impl World {
             }
             // Ticks go out in wave order, as one after another would give them.
             let tick = self.stamp_now();
-            self.advance_tick();
+            self.advance_change_tick();
             let body = std::mem::replace(
                 &mut self.systems[index].body,
                 Body::Legacy(Box::new(|_| {})),
@@ -1729,7 +1906,7 @@ impl World {
                 // Each function system run writes at its own tick, so a later run's `Changed`
                 // sees it.
                 let tick = self.stamp_now();
-                self.advance_tick();
+                self.advance_change_tick();
                 system.run(self, tick);
             }
         });

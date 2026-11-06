@@ -260,7 +260,7 @@ fn finish_binds_in_any_world() {
         assert_ne!(x.component, y.component, "{}", x.name);
         assert_eq!(in_first.net_id_of(x.component), Some(x.net_id));
         assert_eq!(in_second.net_id_of(y.component), Some(y.net_id));
-        assert_eq!(first.component_name(x.component), Some(x.type_info.name));
+        assert_eq!(first.component_name(x.component), Some(x.name));
     }
     let local = second.register_component::<Local>("Local", false);
     assert_eq!(in_second.net_id_of(local), None);

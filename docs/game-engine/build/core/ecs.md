@@ -401,27 +401,131 @@ test over random edits; a budget row for 10k entities × 8 components.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-07 | todo |
+| P3b | M | ECS-07 | review |
 
-**Goal.** Replication can ask "which entities changed component C since tick T" for a component known
-only by id at run time.
+**Goal.** A caller that knows a component only by its registered name or `ComponentId` can list the
+entities whose value of it changed since a change tick, in deterministic order, with no allocation
+and at a cost proportional to the entities holding it. Replication's gatherer is the first user.
 
-**Read first.** Replication spec [Everything needed to be fully operational](../../modules/networking/replication.md#everything-needed-to-be-fully-operational) (ECS hooks).
+**Read first.** Replication spec [Integration points](../../modules/networking/replication.md#integration-points), Interface requests
+(ecs), "What to build" item 4 and the Server tick pipeline step 1; module spec
+[Change detection](../../modules/core/ecs.md#change-detection) and Scheduling's deterministic mode;
+`src/lib.rs` (`register_component`, `changed`, `value_changed`, `component_stamp`, `stamp_now`,
+`advance_tick`, `register_reflect`, `register_reflected`); `src/storage.rs` (`Slot`, `take_row`,
+`push_parts`, `SparseSet`); `src/query.rs` (`Changed` filter); `tests/bench.rs`;
+`euc_audio/tests/rt_alloc.rs` (counting-allocator test pattern); review
+`reviews/ecs11-expansion-review.md`.
+
+**Change.** `src/lib.rs`, `src/tests.rs`, `tests/bench.rs`, a new `tests/changed_alloc.rs`
+(`harness = false`, a `[[test]]` entry in `Cargo.toml`); docs below.
 
 **API.**
 
 ```rust
 impl World {
+    /// The id registered under `name` in this world. Ids are per world (registration order), so a
+    /// consumer resolves them per world by name. Bind-time lookup; not for per-tick use.
+    pub fn component_id(&self, name: &str) -> Option<ComponentId>;
+    /// Live entities whose `component` was inserted or written after change tick `since`, in
+    /// storage order (archetypes in creation order, rows in table order; a sparse component's
+    /// dense order). Same world history, same order; not stable across a snapshot restore.
+    /// Allocates nothing and does not move the change tick. Unknown id: empty.
     pub fn changed_since(&self, component: ComponentId, since: u64) -> impl Iterator<Item = Entity> + '_;
-    pub fn component_id(&self, type_name: &str) -> Option<ComponentId>;
+    /// Returns the change tick it was at and moves it on, as a query iteration does. A reader
+    /// calls it before `changed_since` and keeps the result as its next `since`.
+    pub fn advance_change_tick(&self) -> u64;
 }
 ```
 
-**Tests.** `changed_since_reports_only_changed`, `changed_since_survives_archetype_move`.
+**Steps.**
+1. Registration: `register_component` panics, naming the name and both types, when a different
+   type asks for a name already registered, or a registered type asks for a different name. The
+   same type under the same name returns its id as before. Grep the workspace for clashes and list
+   any in the PR.
+2. `component_id`: a linear search of the registry by name.
+3. One private tick helper used by `changed`, `value_changed` and `changed_since`: with
+   `now = change_tick()`, a `since >= now` matches nothing; `now - since >= 2^31` matches every
+   holder (the baseline is older than the comparison window; over-reporting is safe); otherwise
+   `tick_changed(stamp, since as u32)`, as queries compare. `changed_since` decides the case once
+   per call.
+4. `changed_since`: for a table component, walk `archetypes` in index order, skip those whose
+   signature lacks the type, find the slot once, and stream its `changed` stamps, yielding
+   `entities[row]`; for a sparse component, stream the set's `changed` and yield the dense entry
+   with its generation. No per-entity location lookup, no collection, no sort.
+5. `advance_change_tick`: make the existing `advance_tick` public under this name. Its doc comment
+   gives the reader loop: `let now = world.advance_change_tick(); for e in world.changed_since(id,
+   last) { … } last = now;`.
+6. Doc comment on `changed_since`: a stamp untouched for over 2^31 change ticks can wrap and be
+   reported (the clamp pass is not built); removals are not changes (ECS-19).
+7. Bench and docs.
 
-**Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+**Tests.**
+- `changed_since_reports_only_changed`: 100 entities with `Hp`; even indices written through
+  `get_mut`, a `&mut Hp` query and `insert` (one third each), ticks read around the writes. The
+  iterator yields exactly the even indices; with `since` at the last write's tick it yields none.
+- `changed_since_survives_archetype_move`: a write, then two archetype moves; still reported for
+  the earlier `since`, not for the later.
+- `changed_since_covers_sparse_components`.
+- `changed_since_matches_typed_changed`: seeded `euc_math` RNG writes, inserts, removes and
+  despawns over table and sparse storage; the iterator's set equals the entities where
+  `changed::<T>(e, since)` holds, and two worlds built from the same seed yield identical sequences.
+- `changed_since_reports_new_and_reused_entities`: an entity spawned after `since` is reported; a
+  despawned one is not; a reused index is reported with the new generation, unequal to the stale
+  handle.
+- `changed_since_works_past_u32_ticks`: change tick set just below 2^32 (in-crate test); writes on
+  both sides of the boundary are reported, and `changed::<T>` agrees.
+- `changed_since_stale_since_reports_every_holder`: `since` 2^31 or more behind `now` yields every
+  holder; a `since` ahead of `now` yields none.
+- `reader_protocol_reports_each_write_once`: alternating writes and reads with
+  `advance_change_tick`; every write is reported exactly once, and `changed_since` leaves
+  `change_tick()` unchanged.
+- `component_id_finds_the_registered_name`: an unknown name gives `None`; an unknown id gives an
+  empty iterator.
+- `duplicate_component_name_panics`, `component_renamed_panics` (`should_panic` with the message),
+  `same_type_same_name_is_idempotent`.
+- `changed_alloc` (`tests/changed_alloc.rs`, `harness = false`): after warm-up, iterating
+  `changed_since` over table and sparse components allocates and frees nothing.
+- `bench_changed_since` (ignored; 100k entities in 8 archetypes, 1% changed) with a 10,000-entity
+  smoke run in `cargo test`.
 
-**Review.** Iteration order is stable (entity index order), so packets are deterministic.
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs`; `cargo test -p euc_script -p euc_engine_mcp` unchanged;
+`cargo run -p xtask -- ci`. The module spec's Implementation status, Performance budgets (new
+`bench_changed_since` row) and Still to do (tick clamp pass not built; `ComponentId` is per world,
+unlike the Multiple worlds paragraph), and the ECS row in `progress.md`, are updated. Replication's
+spec notes change iteration as met under "ECS hooks", with removals pending ECS-19.
+
+**Review.** Order is storage order as defined above, not index order, and consumers needing a
+canonical order sort by their own key. No per-entity location lookup in the walk. One tick helper
+serves `changed`, `value_changed` and `changed_since`. No new `unsafe`, no untyped pointer: callers
+get `Entity` and read values through typed bindings or `get_value`. Registration panics only on a
+real clash.
+
+**Built (2026-11-06).** `World::component_id`, `World::changed_since` and a public
+`World::advance_change_tick` (the old `advance_tick`) in `src/lib.rs`. `changed_since` walks
+`archetypes` and the sparse set's dense arrays and scans each stamp column in a tight loop
+(`StampScan`), so it allocates nothing and does no per-entity location lookup. One private
+`ChangeWindow`, decided once per call, serves `changed`, `value_changed` and `changed_since`; the
+old `since > u32::MAX` early return is gone. `register_component` panics on a name or type
+registered twice with a different partner and names both types. Tests are in `src/tests.rs`,
+`tests/changed_alloc.rs` (`harness = false`) and `tests/bench.rs` (`bench_changed_since` with a
+10,000-entity smoke run). On the 4-core build container `bench_changed_since` measured a median of
+0.07 to 0.085 ms in release, inside the 0.1 ms hard limit and above the 0.05 ms target. On that
+2.1 GHz container a bare count scan over 100k `AtomicU32`s takes about 0.02 ms and a resuming
+`position` scan about 0.035 ms, so the walk is within about twice its loop's floor; the target is
+judged on the reference machine (ruling in `reviews/ecs11-pr319-review.md`), and skipping
+unchanged blocks is ECS-20. The removal-records WP from the ruling is numbered ECS-19, since ECS-16 to
+ECS-18 were already taken. The registration rule caught one real clash: `euc_replication` bound each
+replicated type under its bare `TypeInfo::name`, so two modules' `Health` collided. A typed
+`World::component_id_of::<T>()` was added, and replication's `bind` now keeps a registration the
+world already has and otherwise registers under `Replicated::NAME`.
+
+Still open:
+- Person check: record `bench_changed_since` on the reference runner and approve its baseline in
+  `verify/baselines/`.
+- Until ECS-22, a type bound by replication before `World::register_reflect` makes
+  `register_reflect` panic on the rename; register reflection first.
 
 ### ECS-12 v2 scheduler
 
@@ -533,6 +637,74 @@ from OS entropy stays in tools. Tests: `derive_golden_vectors`,
 `minted_guids_never_collide_with_authored`.
 
 **Spec.** What to build item 20; `reviews/ecs09-design-decision.md` 7.1.
+
+### ECS-19 Removal records by component id
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ECS-11 | todo |
+
+**Scope.** `World::removed_since(component: ComponentId, since: u64) -> impl Iterator<Item = Entity> + '_`
+yields the entities, with the generation they had, that lost a tracked component through `remove`
+or `despawn` after `since`, by ECS-11's tick helper and reader protocol. Tracking is opt-in per
+component id (`World::track_removals`), so untracked components pay nothing. A tracked removal
+appends `(Entity, stamp)` to that component's log; order is removal order; no allocation per tick
+after warm-up; the log is bounded (reader trim or a bounded ring, chosen at expansion). An entity
+that loses a component and regains it after `since` appears in both `removed_since` and
+`changed_since`; the reader checks presence. Replication's despawn events and delta presence masks
+read it instead of scanning entities.
+
+**Spec.** Replication spec Interface requests (ecs), wire format (presence mask), event stream
+(item 11); module spec [Change detection](../../modules/core/ecs.md#change-detection); ECS-11.
+
+### ECS-20 Skip unchanged stamp blocks in change iteration
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ECS-11 | todo |
+
+**Scope.** Each table column keeps, per block of rows matching its 16 KB chunk, the newest changed
+stamp in the block; sparse sets keep the same per fixed block of dense slots. A write stores the
+writer's tick with a plain relaxed store (one writer per column at a time, ticks only move on, so it
+is never older than any stamp in the block): one extra store per `get_mut`, one per block a `&mut T`
+query fetch enters. Row moves and restores take the newer of the two; swap-remove never lowers it,
+so it stays an upper bound. `changed_since` (and ECS-19's reader if it scans) skips a block whose
+summary is not newer than `since` under ECS-11's tick window; a wrapped summary only stops a skip.
+Gate: a new dormancy-heavy budget row (500k holders, 1% changed, clustered in 5% of blocks) shows
+the skip, `bench_changed_since` does not regress, and change-detection overhead (`bench_change_ticks`,
+`bench_iter_simple`) stays within the module spec's budgets. Start it when replication's P6 or P7
+fixtures, or the 500k server shard, put the gather near its budget.
+
+**Spec.** Module spec Change detection and Performance budgets; replication spec Performance budgets
+(P6, P7) and Interest management (dormancy); ECS-11 and `reviews/ecs11-pr319-review.md`.
+
+### ECS-22 One canonical name per reflected component
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ECS-11 | todo |
+
+**Scope.** A reflected component has exactly one stable name, its path, so the world, snapshots,
+reflection lookups and replication agree whatever the init order. `derive(Reflect)` emits
+`TypeInfo::path`: `module_path!()::Ident` by default, pinned with `#[reflect(path = "...")]` on the
+type; `TypeInfo::name` stays the short display name. `World::register_reflect` registers the
+component, its snapshot column and its reflected entry under the path. `derive(Replicated)` sets
+`Replicated::NAME` to the same path (honouring the pin), the registry refuses a `NAME` that is not
+`TypeInfo::path`, and `bind` registers under it, so either order gives one id and one name.
+`get_value`, `set_value`, `value_changed`, `reflected_info`, UI template bindings and the `ecs_*`
+tools accept the path, and the short name when exactly one registered reflected type has it; an
+ambiguous short name is refused with an error naming the candidates (`EcsError::AmbiguousName`).
+`register_reflected` and `register_component` keep explicit names for unreflected types. Snapshot
+columns of reflected types change key from the short name to the path; a hot swap whose type moved
+module drops that column through `restore_ron_known`'s skipped list unless the type pins its path,
+which the reflection spec documents. Tests: `register_reflect_then_bind` and
+`bind_then_register_reflect` give the same id and name; two modules' `Health` both reflected and
+replicated in one world; short-name lookup unique and ambiguous; a pinned path survives a module
+move across a hot swap; `NAME` mismatch refused.
+
+**Spec.** Reflection spec (`TypeInfo`, derive attributes); module spec Component registry (item 2)
+and the ECS-11 registration rules; replication spec What to build item 1;
+`reviews/ecs11-pr319-review.md` (Recheck at 41edb1c).
 
 ## Module rules for implementers
 

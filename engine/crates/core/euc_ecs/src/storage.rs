@@ -187,6 +187,11 @@ impl Archetype {
         self.slots.iter().find(|slot| slot.ty == ty)
     }
 
+    /// The changed stamps of `ty`'s column, one per row.
+    pub(crate) fn changed_column(&self, ty: TypeId) -> Option<&[AtomicU32]> {
+        self.slot(ty).map(|slot| slot.changed.as_slice())
+    }
+
     fn slot_mut(&mut self, ty: TypeId) -> Option<&mut Slot> {
         self.slots.iter_mut().find(|slot| slot.ty == ty)
     }
@@ -408,6 +413,11 @@ impl SparseSet {
         }
         self.dense.pop();
         self.sparse[entity_index as usize] = SPARSE_EMPTY;
+    }
+
+    /// The dense entity indices and their changed stamps, in dense order.
+    pub(crate) fn dense_and_changed(&self) -> (&[u32], &[AtomicU32]) {
+        (&self.dense, &self.changed)
     }
 
     pub(crate) fn dense_indices(&self) -> &[u32] {

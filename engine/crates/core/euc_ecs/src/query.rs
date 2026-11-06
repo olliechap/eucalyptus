@@ -1102,7 +1102,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     {
         self.update(world);
         let tick = world.stamp_now();
-        world.advance_tick();
+        world.advance_change_tick();
         let (archetypes, sparse, types) = world.query_parts();
         self.begin(
             Archs::Shared(archetypes),
@@ -1115,7 +1115,7 @@ impl<D: QueryData, F: QueryFilter> QueryState<D, F> {
     pub fn iter_mut<'w>(&'w mut self, world: &'w mut World) -> QueryIter<'w, D, F> {
         self.update(world);
         let tick = world.stamp_now();
-        world.advance_tick();
+        world.advance_change_tick();
         let (archetypes, sparse, types) = world.query_parts_mut();
         self.begin(
             Archs::Unique {
