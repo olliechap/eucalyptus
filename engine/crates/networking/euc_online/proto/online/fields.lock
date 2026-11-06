@@ -26,6 +26,7 @@ message euc.online.v1.AccountExport 1 profile euc.online.v1.PlayerProfile
 message euc.online.v1.AccountExport 2 profile_bytes euc.online.v1.ProfileBytes
 message euc.online.v1.AccountExport 3 telemetry_id TYPE_FIXED64
 message euc.online.v1.AccountExport 4 social euc.online.v1.SocialExport
+message euc.online.v1.AccountExport 5 residency_region TYPE_STRING
 message euc.online.v1.AccountPresence 1 account TYPE_BYTES
 message euc.online.v1.AccountPresence 2 presence euc.online.v1.Presence
 message euc.online.v1.AppendResponse 1 seq TYPE_UINT64
@@ -70,6 +71,7 @@ message euc.online.v1.LoginRequest 2 token TYPE_BYTES
 message euc.online.v1.LoginResponse 1 profile euc.online.v1.PlayerProfile
 message euc.online.v1.LoginResponse 2 auth_token TYPE_BYTES
 message euc.online.v1.LoginResponse 3 telemetry_id TYPE_FIXED64
+message euc.online.v1.LoginResponse 4 residency_region TYPE_STRING
 message euc.online.v1.MatchConfig 1 session euc.online.v1.Session
 message euc.online.v1.MatchConfig 2 tick_hz TYPE_UINT32
 message euc.online.v1.MatchConfig 3 map TYPE_BYTES

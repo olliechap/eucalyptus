@@ -172,6 +172,12 @@ pub struct LoginResponse {
     /// login, destroyed with the account. Never derived from the account id; never logged.
     #[prost(fixed64, tag = "3")]
     pub telemetry_id: u64,
+    /// The account's data residency region: telemetry's region id (1 to 16 of \[a-z0-9-\], starting
+    /// with a letter or digit), set on the account record when the account is made. Never a
+    /// match's fleet region. Empty when the account has none. The client passes it unchanged to
+    /// telemetry (ONLN-13).
+    #[prost(string, tag = "4")]
+    pub residency_region: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
@@ -282,6 +288,9 @@ pub struct AccountExport {
     /// The caller's block list, party membership, presence and live invites (ONLN-03).
     #[prost(message, optional, tag = "4")]
     pub social: ::core::option::Option<SocialExport>,
+    /// The account's data residency region, as login returns it (ONLN-13).
+    #[prost(string, tag = "5")]
+    pub residency_region: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteAccountRequest {

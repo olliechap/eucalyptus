@@ -33,6 +33,9 @@ pub trait Harness {
     fn advance(&mut self, secs: u64);
     /// Sets the service's party cap (`online.party_cap`, clamped to its range).
     fn set_party_cap(&mut self, cap: u32);
+    /// Sets the residency region accounts made from now on get (ONLN-13): a region id, or empty
+    /// for none. Accounts already made keep theirs.
+    fn set_residency_region(&mut self, region: &str);
 }
 
 /// How long [`wait`] pumps before it gives up.
@@ -97,6 +100,11 @@ pub fn run_all<H: Harness>(h: &mut H) {
     deleting_an_invitee_changes_nothing_the_inviter_sees(h);
     export_holds_the_social_record(h);
     block_entries_naming_a_deleted_account_stay_unchanged(h);
+    login_returns_the_residency_region(h);
+    an_account_without_a_region_logs_in_with_an_empty_one(h);
+    the_region_is_fixed_at_creation(h);
+    export_includes_the_region_and_deletion_removes_it(h);
+    h.set_residency_region("");
 }
 
 /// A first login makes an account; the next login of the same identity finds it, with the same
@@ -1233,4 +1241,60 @@ pub fn block_entries_naming_a_deleted_account_stay_unchanged<H: Harness>(h: &mut
     call!(h, b, delete_account(bid)).unwrap();
     assert_eq!(call!(h, a, blocked()).unwrap(), before);
     assert_eq!(before.len(), 2);
+}
+
+/// Login returns the residency region the account was made with, the same at every login, and
+/// the SDK keeps it until logout (ONLN-13).
+pub fn login_returns_the_residency_region<H: Harness>(h: &mut H) {
+    h.set_residency_region("contract-eu");
+    let mut client = h.client();
+    assert_eq!(client.residency_region(), None, "no session yet");
+    let call = client.login(h.token("region-login")).unwrap();
+    wait(h, &mut client, call).unwrap();
+    assert_eq!(client.residency_region(), Some("contract-eu"));
+    let mut again = h.client();
+    let call = again.login(h.token("region-login")).unwrap();
+    wait(h, &mut again, call).unwrap();
+    assert_eq!(again.residency_region(), Some("contract-eu"));
+}
+
+/// An account made while the service had no region logs in with an empty one, `Some("")`.
+pub fn an_account_without_a_region_logs_in_with_an_empty_one<H: Harness>(h: &mut H) {
+    h.set_residency_region("");
+    let (client, _) = signed_in(h, "region-none");
+    assert_eq!(client.residency_region(), Some(""));
+}
+
+/// The region is fixed when the account is made: no served call that names anything changes it,
+/// and neither does the service's default changing later.
+pub fn the_region_is_fixed_at_creation<H: Harness>(h: &mut H) {
+    h.set_residency_region("contract-a");
+    let (mut a, _) = signed_in(h, "region-fixed-a");
+    let (_, bid) = signed_in(h, "region-fixed-b");
+    call!(h, a, create_party()).unwrap();
+    call!(h, a, set_presence(online(3))).unwrap();
+    call!(h, a, block(bid)).unwrap();
+    call!(h, a, put_profile_bytes(b"region".to_vec(), 0)).unwrap();
+    call!(h, a, leave_party()).unwrap();
+    h.set_residency_region("contract-b");
+    let (again, _) = signed_in(h, "region-fixed-a");
+    assert_eq!(again.residency_region(), Some("contract-a"));
+    let (other, _) = signed_in(h, "region-fixed-c");
+    assert_eq!(other.residency_region(), Some("contract-b"));
+}
+
+/// Export holds the region as login returns it. Deletion removes it: a later login of the same
+/// identity makes a new account with the service's default, not the old value.
+pub fn export_includes_the_region_and_deletion_removes_it<H: Harness>(h: &mut H) {
+    h.set_residency_region("contract-old");
+    let (mut client, account) = signed_in(h, "region-delete");
+    let export = call!(h, client, export_account()).unwrap();
+    assert_eq!(export.residency_region, "contract-old");
+    h.set_residency_region("contract-new");
+    call!(h, client, delete_account(account)).unwrap();
+    assert_eq!(client.residency_region(), None, "deletion logs out");
+    let (mut fresh, _) = signed_in(h, "region-delete");
+    assert_eq!(fresh.residency_region(), Some("contract-new"));
+    let export = call!(h, fresh, export_account()).unwrap();
+    assert_eq!(export.residency_region, "contract-new");
 }

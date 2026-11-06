@@ -23,7 +23,22 @@ pub use serve::{
 };
 pub use service::{AccountsService, Authenticator, Clock, ManualClock, RequireAuth, SystemClock};
 pub use social::{PartiesConfig, SocialService, PARTY_CAP_KEY, SWEEP_S};
-pub use store::{AccountStore, Directory, MemoryStore, PlatformIdentity, SocialStore, StoreError};
+pub use store::{
+    AccountStore, BadRegion, Directory, MemoryStore, PlatformIdentity, SocialStore, StoreError,
+};
+
+/// Reads the dev binary's `--residency-region` value: empty for none, otherwise a residency
+/// region id ([`euc_online::valid_residency_region`]), or an error that names the flag.
+pub fn residency_region_arg(value: &str) -> Result<String, String> {
+    if value.is_empty() || euc_online::valid_residency_region(value) {
+        Ok(value.to_string())
+    } else {
+        Err(format!(
+            "--residency-region: {}",
+            BadRegion(value.to_string())
+        ))
+    }
+}
 
 #[cfg(feature = "tools")]
 pub use auth::DevAuth;

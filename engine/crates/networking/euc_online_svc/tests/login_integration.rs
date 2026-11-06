@@ -127,6 +127,10 @@ impl Harness for Real {
     fn set_party_cap(&mut self, cap: u32) {
         self.service.store.set_party_cap(cap).unwrap();
     }
+
+    fn set_residency_region(&mut self, region: &str) {
+        self.service.store.set_residency_region(region).unwrap();
+    }
 }
 
 fn real() -> Real {
@@ -318,4 +322,94 @@ fn the_methods_not_yet_served_are_unimplemented() {
             "{method:?}"
         );
     }
+}
+
+/// From login through `TelemetryClient::set_account` to a loopback ingest (ONLN-13): the region
+/// the service gave the account is the one its uploads are stored under, not defaulted; an
+/// invalid region pauses uploads and sends nothing.
+#[test]
+fn the_login_region_reaches_telemetry_uploads() {
+    use euc_telemetry::{
+        BuildId, Consent, EventRegistry, HttpTransport, IngestConfig, IngestServer, Prop,
+        RegionPolicies, RegionPolicy, SessionId, SymbolIndex, TelemetryClient, TelemetryError,
+        TelemetrySettings, Uploader,
+    };
+    let entry = |region: &str| RegionPolicy {
+        region: region.into(),
+        crash_retention_days: 1,
+        event_retention_days: 1,
+        approved_by: "test fixture".into(),
+        approved_on: "2026-11-06".into(),
+        document: "test fixture".into(),
+    };
+    let policies =
+        RegionPolicies::new("test-game", vec![entry("test-home"), entry("test-eu")]).unwrap();
+    let ingest = IngestServer::start_with(IngestConfig::new(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+        policies,
+        "test-game",
+        &["test-home", "test-eu"],
+        "test-home",
+    ))
+    .unwrap();
+    let telemetry_client = || {
+        let mut t = TelemetryClient::new(
+            EventRegistry::engine().unwrap(),
+            TelemetrySettings {
+                consent: Consent::Full,
+                upload: true,
+                ..TelemetrySettings::default()
+            },
+            BuildId(0xb1),
+            SessionId(1),
+        );
+        t.set_uploader(Uploader::new(
+            Box::new(HttpTransport::loopback(ingest.addr()).unwrap()),
+            None,
+        ));
+        t
+    };
+    let start = |t: &TelemetryClient| {
+        assert!(t
+            .emit(
+                "session.start",
+                0.0,
+                &[("mode", Prop::Str("mission".into()))]
+            )
+            .unwrap());
+    };
+
+    let mut h = real();
+    h.set_residency_region("test-eu");
+    let mut online = h.client();
+    let token = h.token("region-upload");
+    let call = online.login(token).unwrap();
+    contract::wait(&mut h, &mut online, call).unwrap();
+
+    // The documented call on `OnlineClient::residency_region`.
+    let mut telemetry = telemetry_client();
+    let account = online.telemetry_id().map(|t| euc_telemetry::AccountId(t.0));
+    let region = online.residency_region().unwrap_or("");
+    telemetry.set_account(account, region).unwrap();
+    start(&telemetry);
+    let report = telemetry.tick(100.0, |_, _| Ok(())).upload.unwrap();
+    assert_eq!(report.batches_sent, 1);
+    let store = ingest.store();
+    let eu = store.region("test-eu");
+    assert_eq!(eu.events.len(), 1);
+    assert_eq!(eu.defaulted, 0);
+    assert!(store.region("test-home").events.is_empty());
+
+    // An invalid region, as a broken service could send: uploads pause and nothing is sent.
+    let mut paused = telemetry_client();
+    assert!(matches!(
+        paused.set_account(account, "EU West"),
+        Err(TelemetryError::BadRegion(_))
+    ));
+    start(&paused);
+    assert!(paused.tick(100.0, |_, _| Ok(())).upload.is_none());
+    let store = ingest.store();
+    assert_eq!(store.region("test-eu").events.len(), 1);
+    assert!(store.region("test-home").events.is_empty());
 }

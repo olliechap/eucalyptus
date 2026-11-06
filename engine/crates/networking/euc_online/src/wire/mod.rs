@@ -47,6 +47,7 @@ impl fmt::Debug for LoginResponse {
             .field("profile", &self.profile)
             .field("auth_token", &Len(self.auth_token.len()))
             .field("telemetry_id", &Set(self.telemetry_id != 0))
+            .field("residency_region", &Set(!self.residency_region.is_empty()))
             .finish()
     }
 }
@@ -98,6 +99,7 @@ impl fmt::Debug for AccountExport {
             .field("profile_bytes", &self.profile_bytes)
             .field("telemetry_id", &Set(self.telemetry_id != 0))
             .field("social", &self.social)
+            .field("residency_region", &Set(!self.residency_region.is_empty()))
             .finish()
     }
 }

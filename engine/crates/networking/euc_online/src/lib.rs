@@ -85,6 +85,7 @@ pub use grpc_web_transport::{
 pub use social::{BlockedAccount, Presence, PresenceState, SocialExport};
 #[doc(hidden)]
 pub use types::{id128_from_wire, id128_to_wire};
+pub use types::{valid_residency_region, MAX_RESIDENCY_REGION_LEN};
 pub use types::{
     AccountExport, AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest,
     MatchResult, MatchTicket, ModeId, Party, PartyId, PartyInvite, PartyMember, Placement,

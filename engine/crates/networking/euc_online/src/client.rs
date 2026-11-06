@@ -246,6 +246,8 @@ struct SessionState {
     auth: Option<Vec<u8>>,
     account: Option<AccountId>,
     telemetry_id: Option<TelemetryId>,
+    /// The account's residency region from the last login, exactly as received (ONLN-13).
+    residency_region: Option<String>,
     generation: u64,
 }
 
@@ -351,6 +353,27 @@ impl<T: OnlineTransport> OnlineClient<T> {
         self.session.telemetry_id
     }
 
+    /// The account's data residency region from the last login: `None` without a session, and
+    /// `Some("")` for an account with none. Returned exactly as the service sent it: the SDK never
+    /// trims, checks or replaces it, so telemetry's own check can pause uploads on a bad one.
+    ///
+    /// After every successful login, and again after a logout or a deletion, the owner tells
+    /// telemetry:
+    ///
+    /// ```ignore
+    /// let account = online.telemetry_id().map(|t| euc_telemetry::AccountId(t.0));
+    /// let region = online.residency_region().unwrap_or("");
+    /// // Err(BadRegion) pauses uploads until a valid or empty region is set. That is the intended
+    /// // effect: never retry it with "" or any other region.
+    /// let _ = telemetry.set_account(account, region);
+    /// ```
+    ///
+    /// Pass the telemetry id, never [`OnlineClient::account`]: the account id never enters
+    /// telemetry.
+    pub fn residency_region(&self) -> Option<&str> {
+        self.session.residency_region.as_deref()
+    }
+
     /// The signed-in account, from the last login.
     pub fn account(&self) -> Option<AccountId> {
         self.session.account
@@ -384,6 +407,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
                 auth: Some(reply.auth_token),
                 account: Some(profile.account),
                 telemetry_id: telemetry_id_from_wire(reply.telemetry_id),
+                residency_region: Some(reply.residency_region),
                 generation: session.generation + 1,
             };
             Ok(profile)

@@ -2,12 +2,15 @@
 //!
 //! ```text
 //! online-accounts [--listen 127.0.0.1:50051] [--health 127.0.0.1:50052] [--party-cap 4]
+//!                 [--residency-region <id>]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
 //! ```
 //!
 //! `--party-cap` is for dev runs: it feeds `online.party_cap` (1 to 16, default 4) to
 //! `PartiesConfig::from_settings`. Deployed services take the game's resolved setting from
-//! ONLN-05 on. Expired invites, presence and idle party members are swept every `SWEEP_S`.
+//! ONLN-05 on. `--residency-region` is the data residency region new accounts get, a telemetry
+//! region id, empty (none) by default; an invalid one is refused at startup (ONLN-13). Expired
+//! invites, presence and idle party members are swept every `SWEEP_S`.
 //!
 //! `--dev-auth` turns on the `dev` platform with the key at `--dev-key` (default: the user's
 //! own config directory), created on first use. It is refused unless both ports are loopback.
@@ -26,6 +29,7 @@ struct Args {
     dev_auth: bool,
     dev_key: Option<std::path::PathBuf>,
     party_cap: Option<i64>,
+    residency_region: String,
 }
 
 fn args() -> Result<Args, String> {
@@ -35,6 +39,7 @@ fn args() -> Result<Args, String> {
         dev_auth: false,
         dev_key: None,
         party_cap: None,
+        residency_region: String::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -58,6 +63,10 @@ fn args() -> Result<Args, String> {
                     return Err("--party-cap is 1 to 16".into());
                 }
                 out.party_cap = Some(i64::from(cap));
+            }
+            "--residency-region" => {
+                out.residency_region =
+                    euc_online_svc::residency_region_arg(&value("--residency-region")?)?
             }
             "--dev-auth" => out.dev_auth = true,
             "--dev-key" => out.dev_key = Some(value("--dev-key")?.into()),
@@ -115,7 +124,11 @@ fn main() {
                     .then_some(args.party_cap)
                     .flatten()
             });
-            let store = Arc::new(MemoryStore::with_party_cap(config.party_cap));
+            let store = Arc::new(
+                MemoryStore::with_party_cap(config.party_cap)
+                    .with_residency_region(&args.residency_region)
+                    .map_err(|e| e.to_string())?,
+            );
             let swept = store.clone();
             tokio::spawn(async move {
                 let mut every = tokio::time::interval(std::time::Duration::from_secs(SWEEP_S));
