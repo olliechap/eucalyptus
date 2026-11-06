@@ -1,6 +1,8 @@
 //! Derived `NetCodec`s allocate nothing (TRAN-01): encode, decode and both delta directions of
-//! every fixture shape, under a counting allocator. One test in its own binary, so nothing else
-//! allocates while it counts.
+//! every fixture shape, under a counting allocator. One test in its own binary with
+//! `harness = false`, so nothing else allocates while it counts (`common::alone`).
+
+mod common;
 
 use euc_memory::CountingAllocator;
 use euc_transport::{BitReader, BitWriter, NetCodec};
@@ -49,7 +51,13 @@ fn exercise<T: NetCodec>(value: &T, base: &T, buf: &mut [u8]) {
     assert!(T::decode_delta(base, &mut r).is_ok());
 }
 
-#[test]
+fn main() {
+    common::alone::run(
+        "derived_codecs_allocate_nothing",
+        derived_codecs_allocate_nothing,
+    );
+}
+
 fn derived_codecs_allocate_nothing() {
     let pawn = Pawn {
         health: 90,
@@ -79,6 +87,7 @@ fn derived_codecs_allocate_nothing() {
     ];
     let acts = [Act::Idle, Act::Walk(1.0), Act::Shoot { slot: 1, target: 2 }];
     let mut buf = [0u8; 256];
+    common::alone::assert_threads(1, "before counting");
     let before = GLOBAL.report().allocations;
     for _ in 0..100 {
         exercise(&pawn, &other, &mut buf);
@@ -90,5 +99,6 @@ fn derived_codecs_allocate_nothing() {
         }
     }
     let after = GLOBAL.report().allocations;
+    common::alone::assert_threads(1, "after counting");
     assert_eq!(after - before, 0, "derived codecs allocated");
 }

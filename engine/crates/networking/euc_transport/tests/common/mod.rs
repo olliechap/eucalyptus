@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use euc_transport::*;
 
+pub mod alone;
 pub mod mem;
 
 pub const PROTOCOL: u64 = 0x4555_435f_5445_5354;

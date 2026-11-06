@@ -44,6 +44,19 @@ euc_input = { workspace = true }
 euc_memory = { workspace = true }
 euc_verify_harness = { workspace = true }
 
+# The allocation-counting tests run alone, without libtest's threads (tests/common/alone.rs).
+[[test]]
+name = "hot_path_alloc"
+harness = false
+
+[[test]]
+name = "net_codec_alloc"
+harness = false
+
+[[test]]
+name = "batched_io_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

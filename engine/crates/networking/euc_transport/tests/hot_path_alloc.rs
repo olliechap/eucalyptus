@@ -1,7 +1,7 @@
 //! The send and receive hot path allocates nothing after warm-up (TRAN-12; the module spec's
 //! "Allocations on send/receive hot path: 0" row), on the server and on clients. Exactly one
-//! test in its own binary: the counting allocator counts every thread, and the harness runs a
-//! binary's tests in parallel (reviews/tran12-expansion-review.md, R5).
+//! test in its own binary with `harness = false`: the counting allocator counts every thread, and
+//! libtest's own main thread could allocate inside the counted window (`common::alone`).
 //!
 //! `Endpoint`s are driven directly over `MemNet`, whose sockets copy into preallocated slots;
 //! no plugin, job system or tracing subscriber. Each endpoint keeps its own `TransportEvents`
@@ -63,7 +63,13 @@ fn tick(
     (server_ev.messages.len(), got)
 }
 
-#[test]
+fn main() {
+    common::alone::run(
+        "steady_tick_allocates_nothing",
+        steady_tick_allocates_nothing,
+    );
+}
+
 fn steady_tick_allocates_nothing() {
     // Warm anything lazy in std and the crate once, then measure a fresh world.
     drop(MemWorld::new(1));
@@ -76,6 +82,7 @@ fn steady_tick_allocates_nothing() {
     for _ in 0..WARM_UP {
         tick(&mut w, &mut server_ev, &mut client_ev);
     }
+    common::alone::assert_threads(1, "before counting");
     let before = GLOBAL.report().allocations;
     let mut delivered = (0, 0);
     for _ in 0..COUNTED {
@@ -84,6 +91,7 @@ fn steady_tick_allocates_nothing() {
         delivered.1 += c;
     }
     let allocations = GLOBAL.report().allocations - before;
+    common::alone::assert_threads(1, "after counting");
     assert_eq!(allocations, 0, "allocations in {COUNTED} steady ticks");
     assert!(
         delivered.0 >= 2 * CLIENTS * COUNTED,
