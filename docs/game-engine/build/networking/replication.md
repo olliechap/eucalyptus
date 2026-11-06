@@ -1296,6 +1296,8 @@ form of `#[rpc]`, and a refusal of two RPCs with the same `NAME`. It may add a `
 `#[rpc]` alone. RPCs register in `ReplicationRegistryBuilder`, sorted by `Rpc::NAME`, and join the
 schema hash as a new section under encoding version 2.
 
+**From REPL-08.** When REPL-05 decodes client `events` messages, a server-to-client kind from a client (`Spawn`, `Despawn`, `EventState`, `Ownership`) is a `ProtocolError`.
+
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Every client-to-server RPC has a validator and a rate limit above 0, hand-written `Rpc`
@@ -1338,7 +1340,7 @@ facts, the team input included, is read through both `changed_since` and removal
 
 **From REPL-04.** The accumulator replaces REPL-04's round-robin selection function. It resets when
 a send is acked, or is restored on loss, not zeroed on send, because REPL-04 resends only on
-loss. REPL-07 may give near pawns resend-until-acked (REPL-08's rule for owned entities). Done
+loss. REPL-07 may give near pawns resend-until-acked (REPL-08's rule for owned entities, capped at 8 per client per tick in REPL-08; the accumulator replaces the cap). Done
 when gains: `bench_repl_16x60` passes its 0.4 ms hard limit at P3b, measured on REPL-04's
 fixture (every client holding every entity, so relevancy does not count toward it), with the
 target (0.2 ms) reported. The accumulator reads REPL-21's records in O(1) per candidate, and
@@ -1350,34 +1352,97 @@ ruling.
 
 **Review.** No entity starves indefinitely.
 
-### REPL-08 Ownership and netcode sinks
+### REPL-08 Ownership and the owner slot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | todo |
+| P3b | M | REPL-04 | review |
 
-**Goal.** Ownership and authority, with sinks that hand predicted and interpolated components to
-netcode.
+**Goal.** The server changes ownership at a stamped tick, the client knows what it owns and from
+when, owned entities resend until acked, the owner slot carries netcode's report both ways, and a
+client can ask for full state. Wire version 3. Rulings: `reviews/repl08-expansion-review.md`.
 
-**Tests.** The vehicle-entry style ownership transfer test (on a generic prop).
+**Steps.**
+1. **`set_owner`** (`src/commands.rs`) on the sealed `ReplicationCommandsExt`, for `Commands` and
+   `World`. `at_tick: None` writes `Owner` at the sync point and removes a pending change;
+   `Some(t)` inserts the server-only immutable `OwnerChange { owner, at_tick }`, which a later
+   call replaces. The server core's `receive` applies it in `NetReceive` of the first tick ≥ `t`,
+   before that tick's simulation, so the tick's inputs and its snapshot both use the new owner.
+   A `t` the server can no longer meet applies next tick. Pending changes are read through
+   `OwnerChange`'s change stamps and removals into a schedule by tick.
+2. **Wire version 3.** `Spawn` gains `owned: bool` after the template. `Ownership { kind 7, tick
+   u64, NetEntity 32, owned: bool, at_tick u64 }`, server to client, carries the effective tick
+   (`at_tick ≥ tick`, else malformed). It goes from the tick's owner changes and the schedule to
+   the old and new owner when they hold the entity, as soon as a change is scheduled, retried
+   through the dirty queue on `WouldBlock`; a pending change for a just-spawned entity follows its
+   `Spawn` in the same tick. A v2 `Hello` is refused.
+3. **Client ownership.** The proxy gets `Owner(c)`, `c` being the client endpoint's own id for
+   its server connection, at the first server tick heard ≥ `at_tick`, and loses it the same way.
+   `NetOwnership { entity, net, owned, at_tick }` fires on receipt (and on a `Spawn` with the owned
+   bit). `ReplicationClient::ownership(net)` gives the current and pending state. Replication owns
+   `Owner` on proxies: client writes are restored (`owner_restored`). An `Ownership` whose
+   `at_tick` is at or before the newest server tick heard counts `ownership_late`.
+4. **Resend until acked.** An owned entity is a candidate every tick while `covered != acked`,
+   each send setting `covered` back to `acked`, for at most 8 owned entities per client per tick
+   (`owned_resends_deferred` counts the rest, which resend on loss). REPL-07 replaces the cap.
+5. **The owner slot.** `ReplicationServer::set_owner_slot(conn, &[u8])` (at most 64 bytes, else
+   `Protocol`) goes in that client's first `SnapshotMsg` of the next send, then clears; with
+   nothing else to send, an empty `SnapshotMsg` carries it. `ReplicationClient::take_owner_slot()
+   -> Option<(u64, &[u8])>` gives the newest slot received since the last take, only when its tick
+   is newer than any handed over (`owner_slots`). Server `tests/alloc.rs` stays at 0 with it set.
+6. **`ReplicationClient::request_full_state(&[NetEntity])`** queues entities for the next
+   `receive`'s `SnapshotNack`, before the missing-baseline nacks, under the same cap and throttle.
 
-**From REPL-01.** REPL-08 owns `ReplicationSink` and `set_owner` on the sealed
-`ReplicationCommandsExt`. It tells a client which entities it owns, and fires the spec's
-`Replicated<T>` change events (item 14), which REPL-03 does not.
-
-**From REPL-04.** REPL-08 fills the `SnapshotMsg` owner slot (at most 64 bytes, only in a tick's
-first message). When its slot is set and nothing else needs sending, it sends an empty
-`SnapshotMsg`, so the report travels every send tick. The client hands the slot on only from a
-message newer than any it has handed over, since `snapshot` is `Unreliable`. Owned entities resend
-every tick until acked: each send sets `covered` back to `acked` for them. `SnapshotNack` is how a
-client asks for full state of entities (NETC-03's "request full owned state"). REPL-08 gates
-client-side allocation in apply. Before that gate, the client history moves from REPL-04's
-per-entity `BTreeMap` of `Vec` states to per-tick arenas (R4); `tests/alloc.rs` reports 145
-allocations per steady receive at REPL-04.
+**Tests.**
+- `vehicle_entry_transfers_ownership` (`tests/ownership.rs`): a pawn owned by client 1 and a
+  generic prop with an `OwnerOnly` and a `SkipOwner` component. `set_owner(prop, Some(c1),
+  Some(t))`: a `Tick` system on the server sees `Owner(c1)` at tick `t` and not at `t − 1`;
+  snapshot `t` is the first with owner-only data for client 1 and is full state; client 1 gets
+  `NetOwnership` before `t` (`ownership_late` 0 on a clean link) and `Owner` from `t`; client 2
+  sees only the `SkipOwner` change. Exit with `None` at `t2`. Clean and at 10% loss with jitter,
+  `check_all` every tick.
+- `late_scheduled_change_applies_next_tick`, `scheduled_owner_can_be_replaced_and_cancelled`,
+  `direct_owner_writes_still_work`, `client_owner_writes_are_restored`.
+- `owned_entities_resend_until_acked` (blackout: owned resent next tick, unowned after loss
+  detection) and `owned_resends_are_capped` (12 owned entities: 8 resent, 4 deferred).
+- `owner_slot_round_trips`: set every tick, handed over once per newer tick, survives reordering,
+  empty `SnapshotMsg` when nothing else changes, none before the `Hello` is acked, 65 bytes
+  refused.
+- `request_full_state_sends_full_states`.
+- `client_cannot_claim_ownership`: hand-made kinds 7, 2 and 4 on `events` and a kind 5 with a slot
+  on `snapshot` from a client change no `Owner`, facts or view, are counted, and do not disconnect.
+- Hostile: malformed `Ownership` (`at_tick < tick`, length, padding) is a protocol error; one for
+  an unknown or gone entity is counted; `ProtocolVersion { local: 3, remote: 2 }`; decoder seeds
+  and the never-panic fuzz cover kind 7 and the `Spawn` bit.
+- Every REPL-03 and REPL-04 test, in both modes.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
-**Review.** Authority changes only on the server.
+**Review.** Authority changes only on the server, at the stamped tick, before that tick's
+simulation. No client message changes ownership. The wire matches the signed-off v3 layout.
+
+**Docs.** Module spec Implementation status and a Resolution note for wire v3 (layout above);
+progress.md; NETC-03's From REPL-08 note.
+
+**Built.** As specified, in `euc_replication`'s `commands` (new), `wire`, `server`, `client`,
+`ids` and `state` modules, with `tests/ownership.rs` (new). These choices:
+- A scheduled change takes effect at `max(at_tick, tick)` of the `receive` that first reads it,
+  so a tick already past applies on the next tick the server runs, and the `Ownership` carries
+  that tick. A replacement or cancellation (removing `OwnerChange`, or `set_owner` with
+  `at_tick: None`) tells the client whose pending change it withdrew, with `owned: false`.
+- `OwnerChange` holds a `u64`, which reflection cannot hold yet, so it is not `Reflect` and is
+  registered by name (`euc_replication::OwnerChange`); it never goes on the wire.
+- Owned resend: a resent entity's empty delta is never skipped as covered, and an owned send
+  puts `covered` back to `acked`. An ack newer than `covered` raises `covered` to it, so a facts
+  change compares against the state the client really holds (convergence at 30% loss found it).
+- The client drops a snapshot state for an unmapped entity older than the newest `events` tick
+  (the `Hello`'s included), since no `Spawn` can still come for it, instead of buffering it.
+- Client messages of kinds 7, 2 and 4 on `events` are counted in `dropped_client_messages`, and
+  a kind 5 on `snapshot` fails the nack decode (`nacks_dropped`); none disconnects.
+- `tests/common` gains `Session::simulate`, which runs each world's `Tick` schedule per step, so
+  a server system sees the owner a tick's simulation sees and client events flip.
+- Server `tests/alloc.rs` stays at 0 with 12 owned entities and every client's slot set every
+  tick; the client receive is still reported (144 allocations), for REPL-23 to gate.
 
 ### REPL-09 Replay log
 
@@ -1631,6 +1696,61 @@ Built note; `cargo run -p xtask -- ci`.
 
 **Review.** No per-candidate tree or map search remains on the snapshot path. It does not delay
 REPL-08: both edit `server.rs`, and the second to merge rebases.
+
+### REPL-22 Netcode sinks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-08 | todo |
+
+**Goal.** Netcode takes decoded server state for chosen components, by ownership, instead of the
+world: predicted components of owned entities to the reconciler, interpolated components of the
+others to interpolation buffers.
+
+**Steps.**
+- `ReplicationSink { accepts(component, owned), receive(world, entity, tick, component, &dyn
+  Reflect), remove(world, entity, tick, component) }` (`remove` is a deviation from the sketch).
+  `ReplicationClient::add_sink` builds two routes per component (owned, not owned) by asking
+  `accepts`; the first sink that accepts wins; unrouted components go to the world. Refused after
+  the first `receive`.
+- A state at tick `T` routes by whether the client owns the entity at `T`. A routed value is
+  decoded on the stack by a new erased `decode_with` and handed over only when its encoding
+  changed, always on `Spawn`, and wholly on the first state after an ownership switch.
+
+**Tests.** `sinks_receive_routed_components` (values with ticks, removals, `Spawn`, unrouted
+components in the world, `add_sink` after `receive` refused); `routes_follow_ownership` (owned and
+unowned sinks for one component; a vehicle-entry switch hands the new sink the full state at `t`).
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** The sink path allocates nothing per value.
+
+### REPL-23 Client history arenas, change events and the client allocation gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | REPL-22 | todo |
+
+**Goal.** A steady client receive allocates nothing. The spec's `Replicated<T>` change events
+(item 14) exist for the types that ask for them.
+
+**Steps.**
+- The client history becomes a ring of `ring_ticks` per-tick arenas with a reused per-entity
+  index, reclaimed as ticks leave the ring; `Staged` decodes into a reused scratch arena (R4).
+- `ReplicationClient::notify::<T>()` (before the first `receive`) turns on `Replicated<T> {
+  entity, net, tick }` for `T`, and `NetRemoved` for it; with none registered, no change event is
+  sent. Events go after the whole message applies.
+
+**Tests.** `tests/alloc.rs` gates a steady client receive at **0 allocations in total** (world and
+event queues included): 4 clients, 200 entities, 20 value changes a tick, no structural change, no
+`notify`, one component routed to a test sink, 400 warm then 200 counted receives a client. It
+reports, without gating, a structural-change fixture and a `notify` fixture.
+`replicated_events_fire_on_change_only`. Every existing test.
+
+**Done when.** `cargo test -p euc_replication`; `cargo test -p euc_replication --release --test
+bench -- --ignored` with the client receive mean in the Built note; `cargo run -p xtask -- ci`.
+
+**Review.** The client gate counts everything; nothing is exempted by category.
 
 ## Module rules for implementers
 

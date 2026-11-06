@@ -1,22 +1,25 @@
-//! Replication's wire format, version 2 (REPL-04).
+//! Replication's wire format, version 3 (REPL-04; REPL-08 adds ownership).
 //!
 //! Every message starts with a `u8` kind, then the tick. Fields use `BitWriter`; the writer pads
 //! to a byte with zeros, and a reader refuses more than 7 trailing bits or any set padding bit.
 //! `NetEntity` is 32 bits except in a `SnapshotMsg`, `ComponentNetId` a varuint below the
 //! registry's count, ticks `u64`. Kinds are append-only: kind 1 (version 1's `SnapshotChunk`) is
-//! retired and never reused, and kinds 7 to 255 are reserved.
+//! retired and never reused, and kinds 8 to 255 are reserved.
 //!
 //! ```text
 //! events (Reliable ordered):
-//!   Hello      { kind 0, version u16 = 2, schema_hash u64, class_table_hash u64, tick_rate u16,
+//!   Hello      { kind 0, version u16 = 3, schema_hash u64, class_table_hash u64, tick_rate u16,
 //!                server_tick u64, ring_ticks u16 (0 from a client) }          // 31 bytes
 //!   Spawn      { kind 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
-//!                components: count varuint, [ ComponentNetId, encode(T) ] }  // full, filtered
+//!                owned: bool, components: count varuint, [ ComponentNetId, encode(T) ] }
+//!                                                          // full, filtered; owned: by this client
 //!   Despawn    { kind 3, tick u64, NetEntity }
 //!   EventState { kind 4, tick u64, NetEntity, ComponentNetId, present: bool [+ encode(T)] }
+//!   Ownership  { kind 7, tick u64, NetEntity, owned: bool, at_tick u64 }  // server to client;
+//!                at_tick >= tick, the tick the change takes effect; newest by tick wins
 //! snapshot (Unreliable), server to client:
 //!   SnapshotMsg { kind 5, tick u64,
-//!     owner_slot: len varuint (0..=64), bytes,          // empty until REPL-08
+//!     owner_slot: len varuint (0..=64), bytes,          // netcode's, opaque (REPL-08)
 //!     groups: count varuint,                            // offsets strictly decreasing
 //!       [ baseline: varuint (0 = full state, else T − b in 1..ring_ticks),
 //!         entities: count varuint,
@@ -46,7 +49,7 @@ use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 2;
+pub const WIRE_VERSION: u16 = 3;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
@@ -60,8 +63,9 @@ pub(crate) const KIND_DESPAWN: u8 = 3;
 pub(crate) const KIND_EVENT_STATE: u8 = 4;
 pub(crate) const KIND_SNAPSHOT: u8 = 5;
 pub(crate) const KIND_NACK: u8 = 6;
+pub(crate) const KIND_OWNERSHIP: u8 = 7;
 
-/// `Hello`'s length in version 2.
+/// `Hello`'s length since version 2.
 pub(crate) const HELLO_BYTES: usize = 31;
 /// The server `ring_ticks` a client accepts.
 pub(crate) const RING_TICKS: std::ops::RangeInclusive<u16> = 32..=512;
@@ -190,10 +194,12 @@ pub(crate) struct SnapshotEntity {
 /// [`skip_bits`]). Refuses an offset of `ring_ticks` or more or past the tick, groups out of
 /// order, indices past 22 bits, a body that does not consume `len` bits, a `len` over the bits
 /// left, an owner slot over 64 bytes, counts the bits left cannot hold and set padding. Duplicate
-/// entities are the caller's to refuse. Returns the tick.
+/// entities are the caller's to refuse. Returns the tick; the owner slot goes into `slot`
+/// (cleared first).
 pub(crate) fn read_snapshot(
     bytes: &[u8],
     ring_ticks: u16,
+    slot_out: &mut Vec<u8>,
     mut body: impl FnMut(u64, SnapshotEntity, &mut BitReader<'_>) -> Result<(), ReplicationError>,
 ) -> Result<u64, ReplicationError> {
     let mut r = BitReader::new(bytes);
@@ -211,7 +217,10 @@ pub(crate) fn read_snapshot(
     if slot > MAX_OWNER_SLOT as u64 || slot * 8 > r.bits_remaining() {
         return Err(protocol("an owner slot over 64 bytes"));
     }
-    skip_bits(&mut r, slot * 8)?;
+    slot_out.clear();
+    for _ in 0..slot {
+        slot_out.push(r.read_bits(8)? as u8);
+    }
     let groups = read_count(&mut r, MIN_GROUP_BITS, usize::MAX)?;
     let mut prev_offset: Option<u64> = None;
     for _ in 0..groups {
@@ -324,7 +333,7 @@ pub(crate) fn spawn_bits(template: Option<AssetId>, components: &[(ComponentNetI
         .iter()
         .map(|(id, e)| component_bits(*id, e))
         .sum();
-    8 + 64 + 32 + 16 + template + varuint_bits(components.len() as u64) + body
+    8 + 64 + 32 + 16 + template + 1 + varuint_bits(components.len() as u64) + body
 }
 
 pub(crate) fn spawn(
@@ -332,6 +341,7 @@ pub(crate) fn spawn(
     net: NetEntity,
     class: NetClass,
     template: Option<AssetId>,
+    owned: bool,
     components: &[(ComponentNetId, &Enc)],
 ) -> Result<Vec<u8>, BitError> {
     message(spawn_bits(template, components), |w| {
@@ -344,7 +354,24 @@ pub(crate) fn spawn(
             w.write_bits(id as u64, 64)?;
             w.write_bits((id >> 64) as u64, 64)?;
         }
+        w.write_bool(owned)?;
         write_components(w, components)
+    })
+}
+
+/// `Ownership`: `owned` from `at_tick` (at or after `tick`).
+pub(crate) fn ownership(
+    tick: u64,
+    net: NetEntity,
+    owned: bool,
+    at_tick: u64,
+) -> Result<Vec<u8>, BitError> {
+    message(8 + 64 + 32 + 1 + 64, |w| {
+        w.write_bits(u64::from(KIND_OWNERSHIP), 8)?;
+        w.write_bits(tick, 64)?;
+        w.write_bits(u64::from(net.to_bits()), 32)?;
+        w.write_bool(owned)?;
+        w.write_bits(at_tick, 64)
     })
 }
 
@@ -540,14 +567,24 @@ mod tests {
         let bytes = hello.encode();
         assert_eq!(bytes.len(), HELLO_BYTES);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
+        // A version 2 `Hello` (the same length) and a version 4 one.
         let mut v2 = bytes.clone();
-        v2[1] = 3;
-        v2.push(0);
+        v2[1] = 2;
         assert!(matches!(
             Hello::decode(&v2),
             Err(ReplicationError::ProtocolVersion {
-                local: 2,
-                remote: 3
+                local: 3,
+                remote: 2
+            })
+        ));
+        let mut v4 = bytes.clone();
+        v4[1] = 4;
+        v4.push(0);
+        assert!(matches!(
+            Hello::decode(&v4),
+            Err(ReplicationError::ProtocolVersion {
+                local: 3,
+                remote: 4
             })
         ));
         assert!(matches!(

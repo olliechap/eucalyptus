@@ -174,6 +174,21 @@ impl Component for Owner {
     const MUTABLE: bool = false;
 }
 
+/// A scheduled ownership change, server-side: [`crate::ReplicationCommandsExt::set_owner`]
+/// inserts it, and the server core applies it in `receive` of the first tick at or after
+/// `at_tick`, before that tick's simulation, then removes it. Immutable; a later `set_owner`
+/// replaces it. A raw `Owner` write leaves it in place. Not reflected (reflection has no `u64`);
+/// registered as `euc_replication::OwnerChange`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnerChange {
+    pub owner: Option<ConnectionId>,
+    pub at_tick: u64,
+}
+
+impl Component for OwnerChange {
+    const MUTABLE: bool = false;
+}
+
 /// Bytes sent for one class or component, by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Reflect)]
 pub struct ByteCount {

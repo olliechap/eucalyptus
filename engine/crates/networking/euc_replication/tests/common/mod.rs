@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
-use euc_ecs::{Component, Entity, World, WorldDesc};
+use euc_ecs::{Component, Entity, Resource, World, WorldDesc};
 use euc_reflect::Reflect;
 use euc_replication::{
     replication_channels, ApplyReport, NetClass, NetClassDesc, NetReplicate, Owner, Replicated,
@@ -206,7 +206,14 @@ pub struct Session {
     pub last_send: SendReport,
     pub channels: ReplicationChannels,
     pub record: bool,
+    /// Runs every world's `Tick` schedule each step: the server's between `receive` and
+    /// `send` (with [`SessionTick`] set), each client's after `receive`, so events flip.
+    pub simulate: bool,
 }
+
+/// The tick being simulated, while [`Session::simulate`] is on.
+pub struct SessionTick(pub u64);
+impl Resource for SessionTick {}
 
 impl Session {
     pub fn new(clients: usize) -> Self {
@@ -269,6 +276,7 @@ impl Session {
             last_send: SendReport::default(),
             channels,
             record: false,
+            simulate: false,
         };
         for i in 0..clients {
             session.add_client_with(conditioner(i), &builder());
@@ -328,6 +336,10 @@ impl Session {
         s.core
             .receive(&mut s.world, &mut s.endpoint, &s.events, self.tick)
             .unwrap();
+        if self.simulate {
+            s.world.insert_resource(SessionTick(self.tick));
+            s.world.run_schedule();
+        }
         self.last_send = s
             .core
             .send(&mut s.world, &mut s.endpoint, self.tick)
@@ -346,6 +358,9 @@ impl Session {
                 );
             }
             c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
+            if self.simulate {
+                c.world.run_schedule();
+            }
         }
     }
 

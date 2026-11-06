@@ -27,14 +27,14 @@
 **Done (baselines and deltas, REPL-04, review).** Wire version 2, a change-driven gather into a shared state history, per-client acked baselines and the client's history:
 - **Wire v2.** `snapshot` is `Unreliable`. `Hello` is 31 bytes: it adds the server's
   `ring_ticks` (0 from a client), which a client refuses outside 32 to 512. A v1 `Hello` is
-  refused as `ProtocolVersion { local: 2, remote: 1 }`. `SnapshotMsg` (kind 5) carries groups
-  ordered oldest baseline first (offset 0 is full state); each entity is an index delta, a 10-bit
-  generation and its body's length in bits. A full body lists components by id gap; a delta body
-  is a changed mask over the baseline's components, then presence and `encode_delta` for each
-  changed one, then additions. The owner slot and despawn hints are written empty. `SnapshotNack`
-  (kind 6, client to server) names 1 to 64 entities. Kind 1 is refused. The decoder refuses
-  every case the build spec lists without panicking or allocating from a decoded count, and
-  applies nothing from a refused message.
+  refused as `ProtocolVersion { local: 2, remote: 1 }` (`local: 3` since wire v3). `SnapshotMsg`
+  (kind 5) carries groups ordered oldest baseline first (offset 0 is full state); each entity is
+  an index delta, a 10-bit generation and its body's length in bits. A full body lists components
+  by id gap; a delta body is a changed mask over the baseline's components, then presence and
+  `encode_delta` for each changed one, then additions. Despawn hints are written empty, and so
+  was the owner slot until REPL-08. `SnapshotNack` (kind 6, client to server) names 1 to 64
+  entities. Kind 1 is refused. The decoder refuses every case the build spec lists without
+  panicking or allocating from a decoded count, and applies nothing from a refused message.
 - **Erased delta functions.** Each `RegisteredComponent` has crate-private `delta_encode(base,
   target, w)`, `delta_decode(base, r, arena)` and `read_value(r, arena)`. They decode `T`, use
   its `encode_delta`, `decode_delta` or `decode`, and return errors, never panic; the decoders
@@ -93,8 +93,8 @@
   Its history keeps, per NetEntity, mapped or not, each received tick's full state for the
   server's `ring_ticks` behind the newest `SnapshotMsg`, always keeping each entity's newest;
   an entity's older states go when it gets a new one. It is a `BTreeMap` per entity of `Vec`
-  states, not arenas (R4): REPL-08 moves it to per-tick arenas before it gates client
-  allocations, and `tests/alloc.rs` reports 145 allocations per steady receive. It
+  states, not arenas (R4): REPL-23 moves it to per-tick arenas before it gates client
+  allocations, and `tests/alloc.rs` reports 144 allocations per steady receive. It
   applies a state only when it is not older than the entity's state tick. An unmapped entity's
   states are the 1 s buffer, kept in order of their newest tick: dropped 1 s after their
   newest, at most 1,024 entities, oldest dropped first, so pruning costs what it removes; a `Spawn` applies the newest buffered state newer than it. A missing baseline
@@ -119,7 +119,36 @@
   checks shared across clients) and REPL-07 (the budget, which gates 0.4 ms at P3b) take it on.
   One client's receive of 200 changed entities of 2,000 held is 0.61 ms.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), dense per-client records (REPL-21), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (ownership and the owner slot, REPL-08, review).** Wire version 3:
+- **`set_owner`.** `ReplicationCommandsExt` (sealed, for `World` and `Commands`) has
+  `set_owner(e, owner, at_tick)`. `at_tick: None` writes or removes `Owner` and cancels a pending
+  change. `Some(t)` inserts the server-only `OwnerChange { owner, at_tick }`, which a later call
+  replaces and removing it cancels. The server core reads it through change stamps and removals
+  in `receive` and applies it in `NetReceive` of tick `max(t, now)`, before that tick's
+  simulation. Writing `Owner` directly still works.
+- **Telling the client.** `Spawn` carries an `owned` bit; `Ownership` (kind 7: tick, NetEntity,
+  `owned`, `at_tick ≥ tick`) goes to the old and new owner as soon as a change is scheduled, and
+  for a direct write on the tick it is gathered, retried on `WouldBlock`. The client sets the
+  proxy's `Owner(c)` (its own connection id) at the first server tick heard at or after
+  `at_tick`, fires `NetOwnership` on receipt, gives `ownership(net)` (current and pending), and
+  restores `Owner` where client code changed it (`owner_restored`). Counts: `ownership`,
+  `ownership_late`. An `Ownership` for an entity it does not hold is `dropped_unknown`.
+- **Owned resend.** An owned entity is sent every tick until acked, at most 8 per client per tick
+  (`owned_resends_deferred`); the rest resend on loss.
+- **The owner slot.** `ReplicationServer::set_owner_slot(conn, bytes)` (at most 64 bytes, else
+  `Protocol`) goes in that client's first `SnapshotMsg` of the next send, or an empty one, never
+  before the `Hello` is acked; `ReplicationClient::take_owner_slot()` hands over the newest slot
+  once, only when newer than any handed over (`owner_slots`).
+- **`request_full_state(&[NetEntity])`** puts entities in the next `SnapshotNack`, ahead of
+  missing baselines, under the same cap and throttle.
+- No client message changes ownership: kinds 7, 2 and 4 from a client are counted and dropped.
+- **Tests.** `tests/ownership.rs`: vehicle entry and exit on a generic prop (clean and at 10%
+  loss, both modes, a server `Tick` system checking the switch tick), late, replaced, cancelled
+  and direct changes, restored client writes, owned resend and its cap, the slot (clean and
+  reordered), full-state requests, and client claims. Server `tests/alloc.rs` stays at 0 with
+  owned entities and slots set.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), dense per-client records (REPL-21), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), netcode sinks (REPL-22), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -979,6 +1008,16 @@ SnapshotMsg {
 > - Kind 1 is retired and never reused.
 > - A baseline records the client's condition facts. When they change, the update is full state.
 > - Templates are REPL-19's: until then, "against the template" is full state.
+
+> **Resolution (delegated review, 2026-11-06, REPL-08).** Wire version 3.
+> - `Spawn` gains `owned: bool` after the template: the receiving client's facts at the spawn's
+>   tick.
+> - `Ownership` is `events` kind 7, server to client: `{tick u64, NetEntity 32, owned bool,
+>   at_tick u64}`, with `at_tick ≥ tick` (else malformed). The newest by `tick` wins on the
+>   client.
+> - The `SnapshotMsg` owner slot carries up to 64 bytes from `set_owner_slot`; the client reads
+>   it through `take_owner_slot`. Despawn hints stay empty.
+> - `Hello` stays 31 bytes; a v2 `Hello` is refused as `ProtocolVersion { local: 3, remote: 2 }`.
 - **ReplayLog file** (`.mreplay`): header `{magic "MRPL", version u16, registry_schema_hash u64,
   tick_rate u16, map AssetId, start_tick u64, build_id}`, then chunks of 10 s: `{keyframe: full
   Snapshot, ticks: [delta Snapshot + events], index}` each zstd-compressed (level 3 live, level 19

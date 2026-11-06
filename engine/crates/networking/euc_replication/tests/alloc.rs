@@ -1,5 +1,5 @@
 //! A steady send allocates nothing, and what a steady client receive allocates is reported
-//! (REPL-04; REPL-08 gates the client). Its own test binary without libtest's harness, so nothing
+//! (REPL-04; REPL-22 gates the client). Its own test binary without libtest's harness, so nothing
 //! else allocates on another thread while the counting allocator counts.
 
 mod common;
@@ -70,8 +70,18 @@ fn steady_send_allocates_nothing() {
             e
         })
         .collect();
+    // Owned entities take the resend path; every client's owner slot is set every tick.
+    for (k, e) in entities.iter().take(12).enumerate() {
+        s.own(*e, k % 4);
+    }
+    let conns: Vec<_> = (0..4).map(|i| s.server_conn(i).unwrap()).collect();
+    let mut slot = [0u8; 64];
     let mut rng = Rng(17);
     let mut tick = |s: &mut Session| {
+        slot[..8].copy_from_slice(&s.tick.to_le_bytes());
+        for c in &conns {
+            s.server.core.set_owner_slot(*c, &slot[..24]).unwrap();
+        }
         // 10% of the entities change a tick.
         for _ in 0..20 {
             let e = entities[rng.below(entities.len() as u64) as usize];
@@ -109,7 +119,7 @@ fn steady_send_allocates_nothing() {
     }
     assert!(sent > 1000, "{sent}");
     assert_eq!(total, 0, "allocations in 200 steady sends");
-    // Reported, not gated: the client history moves to arenas before REPL-08 gates it.
+    // Reported, not gated: the client history moves to arenas before REPL-22 gates it.
     let receives = 200 * s.clients.len() as u64;
     println!(
         "steady client receive: {} allocations per receive, {:.1} per applied delta \

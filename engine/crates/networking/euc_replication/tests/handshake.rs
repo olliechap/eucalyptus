@@ -153,6 +153,8 @@ fn spawn(tick: u64, n: NetEntity, components: impl FnOnce(&mut BitWriter<'_>)) -
         w.write_bits(u64::from(n.to_bits()), 32).unwrap();
         w.write_bits(0, 16).unwrap();
         w.write_bool(false).unwrap();
+        // Not owned by this client.
+        w.write_bool(false).unwrap();
         components(w);
     })
 }
@@ -264,8 +266,8 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 2,
-                    remote: 3
+                    local: 3,
+                    remote: 4
                 }
             )
         }),
@@ -274,7 +276,7 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 2,
+                    local: 3,
                     remote: 1
                 }
             )
@@ -473,22 +475,22 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(3, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(4, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 2,
-            remote: 3
+            local: 3,
+            remote: 4
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 3 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v2 = hello(3, r.schema_hash(), r.class_table_hash(), 0, 0);
-    v2.extend_from_slice(&[0; 8]);
-    c.send(s.channels.events, &v2);
+    // A version 4 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v4 = hello(4, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v4.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v4);
     c.run(&mut s, 4);
     assert!(!c.connected());
 }
@@ -575,10 +577,14 @@ fn absence_is_judged_per_listed_entity() {
     assert_eq!(w.get::<Label>(pa), Some(&Label(9)));
     assert!(w.get::<Position>(pb).is_some() && w.get::<Pose>(pb).is_some());
     // A full state for an entity not spawned yet is buffered until its `Spawn`, which then
-    // applies it when it is newer.
-    let early = raw.snapshot(chunk(6, vec![(net(7, 0), Box::new(position(pos, 2.0)))]));
+    // applies it when it is newer. It must be newer than every event tick so far (the
+    // `Hello`'s is 10): an older one cannot precede a `Spawn` still to come, and is dropped.
+    let old = raw.snapshot(chunk(9, vec![(net(7, 0), Box::new(position(pos, 2.0)))]));
+    let r = raw.step(&[old]).as_ref().unwrap().clone();
+    assert_eq!((r.buffered, r.dropped_unknown), (0, 1));
+    let early = raw.snapshot(chunk(16, vec![(net(7, 0), Box::new(position(pos, 2.0)))]));
     assert_eq!(raw.step(&[early]).as_ref().unwrap().buffered, 1);
-    let late_spawn = raw.events(spawn(5, net(7, 0), position(pos, 1.0)));
+    let late_spawn = raw.events(spawn(15, net(7, 0), position(pos, 1.0)));
     raw.step(&[late_spawn]).as_ref().unwrap();
     let p7 = raw.proxy(net(7, 0)).unwrap();
     let x7 = raw.client.world.get::<Position>(p7).unwrap().x;
