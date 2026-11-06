@@ -170,6 +170,32 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_ecs::bench_rollback_capture_10k_x8",
+      "metric": "Capture a rollback set, 10k entities × 8 components, into a reused snapshot",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00025,
+      "hard_limit": 0.0005,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ecs::bench_rollback_restore_10k_x8",
+      "metric": "Restore a rollback set, 10k entities × 8 components, every value changed and 1% gaining or losing one",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

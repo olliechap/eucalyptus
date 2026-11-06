@@ -75,7 +75,7 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 5. **Missing-input policy**: if a client's input for tick T is absent when T is simulated, repeat the last input with decaying analogue values, mark the tick `InputSynthesized`, and accept the real input late only for non-competitive cosmetic fields. Counted for anti-cheat (lag switch detection).
 6. **`#[predicted]` attribute and `PredictedComponent`**: marks components that the client predicts for entities it owns (or that are predicted spawns), with comparison tolerances per field (`#[predict(tolerance = 0.01)]`).
 7. **Prediction schedule**: a `PredictionSet` system set in `Tick` that contains every system allowed to run during prediction and re-simulation (movement, abilities, weapon state machines, vehicle dynamics for the owned vehicle). Systems outside the set never run in re-simulation.
-8. **Predicted-state history**: ring buffer of predicted component values per predicted entity per tick (column snapshots via ECS `SnapshotFilter`), length = max rewind ticks (32 at 128 Hz ≈ 250 ms).
+8. **Predicted-state history**: ring buffer of predicted component values per predicted entity per tick (column snapshots through an ECS `RollbackSet` scoped to predicted entities, captured into a preallocated ring, ECS-10), length = max rewind ticks (32 at 128 Hz ≈ 250 ms).
 9. **`Reconciler`**: on receiving server state for tick T on a predicted entity, compares against history at T with tolerances; on mismatch restores all predicted components at T, re-simulates T+1…now with `InputHistory` (only `PredictionSet` systems, only predicted entities and their physics proxies), and records the error vector for smoothing.
 10. **Misprediction smoothing**: visual offset component (`NetVisualOffset`) for position/rotation that decays exponentially (half-life 50 ms for small errors, snap for > 2 m or teleports); camera-attached weapons never smooth (instant).
 11. **Predicted spawns**: client-predicted projectiles, grenades and effects with temporary local ids matched to server `NetEntity` by `(owner, input tick, spawn index)`; unmatched predicted spawns are destroyed after 1 RTT + 2 ticks.
@@ -181,7 +181,7 @@ flowchart TB
 
 - **What is predicted**: entities the client owns (`Owner` from replication) and predicted spawns.
   Components with `#[predicted]` are snapshotted into history after each predicted tick (column
-  copy via ECS snapshot filter; ≈ 200–600 bytes per tick for a pawn plus weapon state).
+  copy through an ECS `RollbackSet` scoped to predicted entities; ≈ 200–600 bytes per tick for a pawn plus weapon state).
 - **Re-simulation scope**: only `PredictionSet` systems run, only on predicted entities. Other
   entities are treated as kinematic obstacles at their interpolated (or latest server) poses
   because the client cannot know their future. The physics world steps the predicted bodies only

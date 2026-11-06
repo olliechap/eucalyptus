@@ -68,6 +68,23 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 
 **Review.** Re-simulation has no side effects outside predicted state.
 
+> **ECS-10 contract (delegated review, 2026-11-06).** `restore_columns` puts the set's values
+> back on the captured entities that are still alive, and changes nothing else. It never
+> spawns, despawns, revives or re-parents, and never moves ids. So NETC-03 owns predicted
+> spawns and despawns, and its expansion decides how they work. The expected design:
+> - A predicted despawn is deferred. The entity leaves `PredictionSet` queries through a marker,
+>   and it is despawned when the server confirms the despawn or the window passes.
+> - A predicted spawn newer than the rollback tick is despawned before re-simulation, or it is
+>   matched by its prediction key. It is never matched by its `Entity`.
+>
+> Rules for `PredictionSet` systems:
+> - They do not insert or remove `ChildOf`.
+> - Their results do not depend on `Changed` or `Added` of rolled-back components.
+> - Their results do not depend on iteration order across entities.
+>
+> Re-simulation captures every tick again, so a rollback over N ticks costs one restore and N
+> captures.
+
 ### NETC-04 Visual smoothing and first-time events
 
 | Milestone | Size | Depends on | Status |
@@ -147,7 +164,7 @@ counter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NETC-03 | todo |
+| P4 | M | NETC-03, ECS-23 | todo |
 
 **Scope.** `RollbackSession` for small deterministic games, separate from the shooter path. Gate:
 checksum test; a person reviews the determinism requirement.

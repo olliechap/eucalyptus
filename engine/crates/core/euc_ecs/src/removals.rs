@@ -194,7 +194,8 @@ impl World {
     /// - A record of another generation is another entity, and a record for an entity the reader
     ///   never saw is ignored.
     /// - A whole-world restore clears the log, so a world that restores every frame and tracks
-    ///   removals makes its readers resync every frame. Rollback's `restore_column` does not.
+    ///   removals makes its readers resync every frame. A column restore (`restore_columns`,
+    ///   ECS-10) does not.
     /// - Every tracked component shares one ring, so a tool tracking a hot component shortens the
     ///   window for every reader; overflow is reported, never silent.
     pub fn removals_since(

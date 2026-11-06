@@ -38,6 +38,8 @@
 
 **Done (ECS-22, review).** One canonical name per reflected component: its `TypeInfo::path` (`module_path!()::Ident`, or a `#[reflect(path = "...")]` pin). `register_reflect` and `register_reflect_resource` register under the path, and the snapshot column is keyed by it; replication's `bind` registers under `Replicated::NAME`, the same path, so either order gives one id and one name, and two modules' `Health` live in one world. `get_value`, `value_changed`, `reflected_info`, `resource_value` and `reflected_resource_info` return `Result` and, with `set_value`, `reflected_path` and `reflected_resource_path`, accept the path or a short name only one reflected type has: an ambiguous one is `EcsError::AmbiguousName` naming the sorted paths, an unknown one `UnknownComponent` or `UnknownResource`, and no lookup answers "absent" for a wrong name. The reserved names `EntityGuid` and `ChildOf` are checked on the short name. `restore_ron` (and so `restore_binary`) checks every column against the codecs before changing anything, and refuses a short-keyed snapshot naming the path it should have; `restore_ron_known` still skips and names unknown columns. `ComponentType::reflect` names a type by its path, and the `ecs_*` tools accept a unique short name as an alias (`ComponentType::find`); `catalogue.json` is unchanged.
 
+**Done (ECS-10, review).** Rollback column snapshots: `RollbackSet::builder().with::<T>()` (a `Copy`, mutable component; an immutable one fails to build), an optional `scope::<M>()` marker, and `bind(&World)`, which resolves each type's `ComponentId`, refuses an unregistered type or two scopes, and orders the set by `ComponentId`. `World::capture_columns` and `capture_columns_into` copy the set's values on the live entities holding the marker (or every live entity) into a `ColumnSnapshot`, typed and with no `Value`, serde or new `unsafe`; `capture_columns_into` reuses a snapshot's buffers, so a prediction ring allocates nothing in steady state, and a scoped capture costs time and memory in proportion to what it captures (`ColumnSnapshot::memory_bytes`), as does a scoped restore. `World::restore_columns` puts the values back on the captured entities still alive with the captured generation and changes nothing else: no spawn, despawn or revive, and no change to the allocator, the hierarchy, the guid index, components outside the set or entities outside the capture. It returns `ColumnRestore { restored, dead }`, refuses another world's or an unfilled snapshot before any change, and runs with reservations pending. Its writes are changes, its removals are recorded, and a value-only restore allocates nothing. `snapshot_column` and `restore_column` stay for RON tools. Whole-world rollback is ECS-23.
+
 **Still to do.** A query parameter allocates its claimed column lists each run and each iteration. `Relation<R>`. Public component hooks (ECS-17); `ecs.removal_log_capacity` is not live: worlds take it through `WorldDesc`, and nothing builds worlds from a game's resolved settings yet; generations wrap after 2^32 reuses of one slot (`wrapping_add(1).max(1)` reuses generation 1), which breaks "never reused with the same generation" for a slot reused at a high rate over long uptime; the pass that clamps very old change stamps (Change detection) is not built, so a stamp untouched for more than 2^31 change ticks can wrap and be reported as changed; `ComponentId` is per world (registration order), not process-wide as the Multiple worlds paragraph says, so consumers resolve ids per world by name; the cook-time guid uniqueness check (world cook). The binary snapshot is uncompressed; zstd is now decided (IO-05) and reachable through `euc_compress` if snapshots need it. The benchmarks (ECS-08) are in `tests/bench.rs` rather than `benches/`: the nightly perf gate runs the ignored `bench_*` tests in release and judges them against `verify/baselines/`, and their fixtures (1M simple entities, characters, high churn) run at 10,000 entities in `cargo test`. They have not run on the console-baseline machine. On a cloud container, iteration, spawn and snapshot are well past their hard limits (1M-entity iteration about 17 ms against 0.6 ms, spawning 100k about 600 ms against 6 ms, a 100k snapshot about 215 ms against 8 ms, because the snapshot is RON). `bench_change_ticks` is not measured, because there is no untracked mutable path to compare with, and parallel iteration is measured as 14 systems in one wave, because queries have no parallel iterator yet. Miri is not published for toolchain 1.99.0, so it was not run.
 
 ## Purpose and scope
@@ -86,7 +88,7 @@ through one uniform, reflectable model.
 12. **Standard schedules**: `Startup`, `PreTick`, `Tick` (fixed), `PostTick`, `Extract` (copy to render/audio/UI), `Frame` (variable), `Shutdown`.
 13. **Relations and hierarchy**: `ChildOf(Entity)` relation with maintained `Children` component, typed relations (`Relation<R>`), cascading despawn rules.
 14. **Multiple worlds**: independent `World` instances (client, server, editor, preview) with a `WorldId`; cross-world entity mapping helper for PIE and listen servers.
-15. **Snapshots**: `WorldSnapshot` capture/restore of chosen components via reflection, fast binary path for tests, replays and editor PIE. A world snapshot restores entity ids exactly, so an `Entity` inside it is never remapped. Persistent formats (saves, level sources, prefabs) map entity references through `EntityGuid` at their own boundary (ECS-21). A snapshot also carries the free list when it is not ascending. The built-in `ChildOf` column keeps its rows as 16 hex digits of the parent's bits; components holding `Entity` use its agent id.
+15. **Snapshots**: `WorldSnapshot` capture/restore of chosen components via reflection, fast binary path for tests, replays and editor PIE. Rollback column snapshots (`RollbackSet`, `ColumnSnapshot`, ECS-10) restore values only, on the captured entities still alive, and whole-world rollback is ECS-23. A world snapshot restores entity ids exactly, so an `Entity` inside it is never remapped. Persistent formats (saves, level sources, prefabs) map entity references through `EntityGuid` at their own boundary (ECS-21). A snapshot also carries the free list when it is not ascending. The built-in `ChildOf` column keeps its rows as 16 hex digits of the parent's bits; components holding `Entity` use its agent id.
 16. **Deterministic mode**: stable system order, stable entity iteration order, no work stealing across order-sensitive boundaries, seeded RNG resources.
 17. **Diagnostics**: per-system timing spans, archetype/entity counts metrics, system graph export (DOT/JSON), conflict explanations.
 18. **Agent surface**: query entities, read/write components through reflection, spawn from templates, step schedules, dump the system graph.
@@ -177,6 +179,9 @@ apply. `removed_since(id, since)` and `removals_since(since)` share the reader l
 Nothing is lost silently: an untracked id is `RemovalsUntracked`, and a `since` older than the
 overflow horizon, a whole-world restore (which clears the log) or the component's tracking start is
 `RemovalsLost`, after which the reader resyncs from the world and continues with its `now`.
+
+A column restore (`restore_columns`, ECS-10) is a write like any other: its in-place writes and
+inserts are changes, its removals are recorded, and it does not clear the log.
 
 ### Scheduling
 
@@ -304,8 +309,11 @@ impl World {
     pub fn reflect_component(&self, entity: Entity, type_id: ComponentId) -> Option<&dyn Reflect>;
     pub fn apply_patch(&mut self, entity: Entity, patch: &Patch) -> Result<(), EcsError>;
 
-    pub fn snapshot(&self, filter: &SnapshotFilter) -> WorldSnapshot;
-    pub fn restore(&mut self, snapshot: &WorldSnapshot) -> Result<(), EcsError>;
+    /// Rollback column snapshots (ECS-10); whole-world rollback is ECS-23.
+    pub fn capture_columns(&self, set: &RollbackSet) -> Result<ColumnSnapshot, EcsError>;
+    pub fn capture_columns_into(&self, set: &RollbackSet, snap: &mut ColumnSnapshot)
+        -> Result<(), EcsError>;
+    pub fn restore_columns(&mut self, snap: &ColumnSnapshot) -> Result<ColumnRestore, EcsError>;
     pub fn shrink_to_fit(&mut self);
 }
 
@@ -457,7 +465,7 @@ fn integrate_velocity(
 | [reflection](reflection.md) | `Reflect`, `TypeRegistry`, `Patch`, binary serializer | `ComponentId` ↔ `TypeInfo` mapping; component registration feeds the type registry |
 | [diagnostics](diagnostics.md) | `tracing` spans, `Metrics`, `BudgetMonitor` | Per-system timings, entity/archetype counts |
 | [replication](../networking/replication.md) | — | `Changed<T>` ticks, `Replicated` component metadata via reflection, deterministic entity mapping hooks |
-| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — | Fast component snapshot/restore of selected columns (`SnapshotFilter`) for rollback |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — | Fast component snapshot/restore of selected columns (a `RollbackSet` with a scope marker, ECS-10) for rollback |
 | [renderer](../rendering/renderer.md), [audio-engine](../audio/audio-engine.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `Extract` schedule with read-only main-world access |
 | [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`); `EntityGuid` for cell source files and patch logs |
 | [scripting](../gameplay/scripting.md) | — | Dynamic (reflection-based) queries and component access; state preservation across hot reload via snapshots |
@@ -489,6 +497,8 @@ in `euc_ecs/benches` and run as perf gates in CI on a fixed runner class.
 | Change iteration by `ComponentId` (`changed_since`), one component on 100k entities in 8 archetypes, 1% changed | ≤ 0.05 ms on 1 core | 0.1 ms | `bench_changed_since` |
 | Snapshot 100k entities × 6 components (binary, uncompressed) | ≤ 4 ms | 8 ms | `bench_snapshot` |
 | Restore selected predicted columns (2k entities × 4 comps) for rollback | ≤ 0.1 ms | 0.2 ms | `bench_rollback_restore` |
+| Capture a rollback set, 10k entities × 8 components, into a reused snapshot | ≤ 0.25 ms | 0.5 ms | `bench_rollback_capture_10k_x8` |
+| Restore a rollback set, 10k entities × 8 components, every value changed and 1% gaining or losing one | ≤ 1.0 ms | 2.0 ms | `bench_rollback_restore_10k_x8` |
 | Memory overhead per entity (excluding component data) | ≤ 24 B | 32 B | `ecs.memory` metric |
 | Flagship world scale | 2M live entities client-side, 500k server shard | — | soak test |
 

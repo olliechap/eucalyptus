@@ -52,3 +52,7 @@ harness = false
 [[test]]
 name = "removals_alloc"
 harness = false
+
+[[test]]
+name = "rollback_alloc"
+harness = false

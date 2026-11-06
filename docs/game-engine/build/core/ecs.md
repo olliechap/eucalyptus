@@ -369,31 +369,241 @@ Provisional on: ECS-07 (review), REFL-02 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ECS-09, ECS-16, ECS-21 | todo |
+| P3b | M | ECS-09, ECS-16, ECS-19 | review |
 
-**Goal.** Capture and restore chosen columns fast enough for prediction's resimulation (module spec
-budget), without going through `Value`.
+**Goal.** Prediction captures the predicted components of the entities it predicts every tick,
+and puts them back on a misprediction, within the module spec's budgets. The copies are typed:
+no `Value`, no serde and no new `unsafe`. A restore never changes which entities exist, their
+ids, the hierarchy, or anything outside the set.
 
-**Read first.** Module spec [Snapshots](../../modules/core/ecs.md#what-to-build) and its budget row;
-prediction spec's resimulation section.
+**Read first.**
+- `reviews/ecs10-expansion-review.md` and `reviews/ecs10-expansion.md`.
+- Module spec: What to build items 15 and 16, Entity lifecycle, Change detection (removal records)
+  and Performance budgets.
+- Prediction spec: What to build items 8, 9 and 11, Reconciliation and the Determinism
+  requirement.
+- Replication spec: What to build item 14 (the client apply path).
+- `src/lib.rs`: `insert_inner`, `remove_inner`, `get_mut`, `mark`, `stamp_now`,
+  `component_id_of`, `register_component`, `snapshot_column`, `restore_column` and
+  `changed_since`.
+- `src/storage.rs`: `Archetype::for_each`, `get`, `get_mut`, `set_stamp` and `SparseSet`.
+- `src/removals.rs`, `tests/removals_alloc.rs` and `tests/bench.rs` (`bench_rollback_restore`).
+
+**Change.**
+- `src/lib.rs`, or a new `src/rollback.rs`, and `src/tests.rs`.
+- A new `tests/rollback.rs`.
+- A new `tests/rollback_alloc.rs` (`harness = false`, with a `[[test]]` entry in `Cargo.toml`).
+- `tests/bench.rs`.
+- `verify/baselines/`, in its own commit.
+- The docs below.
 
 **API.**
 
 ```rust
-pub struct ColumnSnapshot { /* raw column bytes for registered Copy components, entity map */ }
-impl World {
-    pub fn capture_columns(&self, set: &RollbackSet) -> ColumnSnapshot;
-    pub fn restore_columns(&mut self, snap: &ColumnSnapshot) -> Result<(), EcsError>;
+/// Components a rollback captures and restores, bound to one world. `Copy`, mutable and
+/// unhooked only; ordered by `ComponentId`.
+pub struct RollbackSet { /* world id, scope, (ComponentId, typed fns) in ComponentId order */ }
+pub struct RollbackSetBuilder { /* … */ }
+impl RollbackSet {
+    pub fn builder() -> RollbackSetBuilder;
+    pub fn len(&self) -> usize;
+    pub fn contains<T: Component>(&self) -> bool;
 }
-pub struct RollbackSet { /* component ids; only `Copy + 'static` components allowed */ }
+impl RollbackSetBuilder {
+    /// An immutable `T` (`EntityGuid`, `ChildOf`, `Children`) fails to build.
+    pub fn with<T: Component + Copy>(self) -> Self;
+    /// Capture only live entities holding `M`. Without it, every live entity.
+    pub fn scope<M: Component>(self) -> Self;
+    /// Resolves each type's `ComponentId`; refuses an unregistered type or two scopes.
+    pub fn bind(self, world: &World) -> Result<RollbackSet, EcsError>;
+}
+
+/// One capture: the captured entities (with generations, ascending index) and, per set type,
+/// the values they held. Owned, `Send + Sync`, cheap to keep in a ring.
+#[derive(Default)]
+pub struct ColumnSnapshot { /* world id, set fingerprint, entities, typed copies */ }
+impl ColumnSnapshot {
+    pub fn new() -> Self; // empty, for a preallocated ring
+    pub fn entities(&self) -> &[Entity];
+    /// The captured value; `None` for an entity not captured, another generation, or no `T`.
+    pub fn get<T: Component + Copy>(&self, entity: Entity) -> Option<&T>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ColumnRestore {
+    /// Captured entities alive now with the captured generation, written.
+    pub restored: u32,
+    /// Captured entities dead now, or whose slot holds another generation, skipped.
+    pub dead: u32,
+}
+
+impl World {
+    pub fn capture_columns(&self, set: &RollbackSet) -> Result<ColumnSnapshot, EcsError>;
+    /// Reuses `snap`'s buffers when it was last filled from `set`.
+    pub fn capture_columns_into(&self, set: &RollbackSet, snap: &mut ColumnSnapshot)
+        -> Result<(), EcsError>;
+    pub fn restore_columns(&mut self, snap: &ColumnSnapshot) -> Result<ColumnRestore, EcsError>;
+}
 ```
 
-**Tests.** `restore_after_spawns_and_despawns_matches_capture`; `restore_is_idempotent`; a property
-test over random edits; a budget row for 10k entities × 8 components.
+**Steps.**
+1. **Building a set.**
+   - `with::<T>()` asserts `T::MUTABLE` in a `const` block, as `get_mut` does.
+   - `bind`:
+     - resolves each type with `component_id_of`;
+     - refuses a type the world has not registered, naming it (`EcsError::Snapshot`);
+     - refuses two `scope` calls;
+     - drops duplicates and orders the set by `ComponentId`;
+     - records the `WorldId`.
+   - Each entry keeps monomorphised capture, restore and get functions over the typed accessors.
+2. **Capture.**
+   - A set from another world is refused, and nothing changes.
+   - The captured entities are the live entities holding the scope marker, or every live entity
+     when there is no scope, as of the last flush. Capture takes `&self` and flushes nothing.
+     Reserved entities are not alive, so they are not captured.
+   - The snapshot keeps each captured `Entity`, with its generation, in ascending index order.
+     For each set type it keeps the values the captured entities hold: a `Copy` value is
+     copied.
+   - `capture_columns_into` reuses `snap`'s buffers when `snap` was last filled from the same
+     set, and replaces them otherwise.
+   - A scoped capture costs time in proportion to the captured values and the matching
+     archetypes, not the world.
+3. **Restore checks first.**
+   - The checks: the snapshot comes from this world, and it has been filled.
+   - A refusal changes nothing, and nothing after the checks can fail.
+   - Pending reservations are allowed, because a column restore changes no allocator state and
+     flushes nothing.
+4. **Restore writes.** The set's types go in `ComponentId` order. Within each type, the captured
+   entities that are alive now with the captured generation go in ascending index order:
+   - **Captured with `T` and holding `T` now:** the captured value is written in place, with a
+     changed stamp at the current change tick. The added tick is kept.
+   - **Captured with `T` and not holding it now:** the value is inserted, with both stamps at the
+     current change tick.
+   - **Captured without `T` and holding it now:** `T` is removed, with a removal record when `T`
+     is tracked (ECS-19).
+   - **Dead now, or the slot holds another generation:** skipped and counted in
+     `ColumnRestore::dead`.
+5. **Nothing else changes.**
+   - No entity is spawned, despawned or revived.
+   - Generations, alive bits, the free list and reservations are untouched, so module rule 3
+     holds.
+   - These are untouched too:
+     - entities outside the capture;
+     - components outside the set;
+     - `ChildOf` and `Children`;
+     - the guid index;
+     - resources.
+   - The removal log is not cleared.
+   - Set types are never hooked, so no hook runs.
+6. **Idempotent.** A restore is idempotent, apart from the change stamps of the second write.
+7. **Doc comment.**
+   - Every written row is a change for `Changed`, `Added` and `changed_since`.
+   - Change stamps are not simulation state and are not rolled back. A re-simulated system does
+     not base a simulation result on `Changed` or `Added` of a set component.
+   - An in-place write moves no row. An insert or a remove moves rows as any insert or remove
+     does. Row order, which is iteration order, is not rolled back.
+   - A world whose changes are replicated out does not call `restore_columns`.
+   - A rollback over N ticks costs one restore and N captures.
+8. **Benches.**
+   - `bench_rollback_restore` moves to the new API. The fixture stays 2k characters × 4
+     components, with every value changed and no structural change.
+   - Add `bench_rollback_capture_10k_x8`.
+   - Add `bench_rollback_restore_10k_x8`: every value changed, and 1% of entities gain or lose
+     one set component.
+   - The PR reports a scoped capture of 16 entities × 6 components in a 100k-entity world.
+   - `budgets-sync --write` commits the baselines in their own commit.
+   - Smoke runs in `fixtures_run_in_smoke_mode`.
+9. **What stays.** `snapshot_column` and `restore_column` stay, for RON tools.
 
-**Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+**Tests.** In `tests/rollback.rs` unless noted:
+- `restore_puts_back_values_on_survivors`. After a capture, the window:
+  - edits set values;
+  - inserts and removes set components on captured entities;
+  - edits components outside the set;
+  - spawns and despawns other entities.
 
-**Review.** No compression (compression comes through `euc_compress` in its own WP). Restore never leaves a half-applied world on error.
+  After the restore:
+  - the set's columns on the captured live entities equal the capture;
+  - components outside the set, and the entities spawned after the capture, are unchanged;
+  - generations, alive bits, the free list, `alive_count` and the next eight `spawn` and
+    `reserve_entity` ids are unchanged by the restore.
+- `restore_after_spawns_and_despawns_matches_capture`:
+  - a captured entity despawned in the window stays dead and is counted in `dead`;
+  - a slot reused by a new entity is not written;
+  - entities spawned after the capture keep every component.
+- `restore_is_idempotent`.
+- `scope_limits_capture_and_restore`:
+  - entities without the marker are neither captured nor written, including one that gains the
+    marker after the capture;
+  - a captured entity that loses the marker is still restored.
+- `restore_refuses_and_changes_nothing`: another world's snapshot, and an unfilled one, each leave
+  the world's `snapshot_ron` and its removal records as they were. A capture with another world's
+  set is refused.
+- `bind_orders_by_component_id`:
+  - `with` in any order gives the same set and the same restore effects;
+  - an unregistered type is refused, naming it;
+  - two scopes are refused.
+- `rollback_keeps_guid_index` and `rollback_keeps_hierarchy`. In the window, guids are assigned
+  and removed, children are spawned, re-parented and despawned, and the restore runs. Afterwards:
+  - the guid index equals a scan of live holders;
+  - `Children` equals a rebuild from `ChildOf`;
+  - neither changed in the restore;
+  - no captured entity was despawned.
+- `restore_with_reservations_pending`: the reserved ids come alive as reserved at the next flush.
+- `restored_values_are_changes`:
+  - `changed_since` and `Changed<T>` report every written row;
+  - a re-inserted value is `Added`;
+  - an overwritten value keeps its added tick.
+- `rollback_removals_are_recorded`:
+  - a tracked set component removed by the restore is in `removals_since`, in `ComponentId` then
+    ascending index order;
+  - a reader from before the restore gets no `RemovalsLost`.
+- `snapshot_get_reads_captured_values`: `get` gives `None` for an entity that was not captured,
+  for another generation and for an absent type.
+- `value_only_window_round_trips_bytes`: when the window held only value edits, `snapshot_binary`
+  after the restore equals its bytes at capture, and no row moved.
+- `restore_matches_a_model`:
+  - seeded `euc_math` RNG, 200 cases of up to 64 random operations: spawns, despawns, inserts and
+    removes in and out of the set, edits, re-parentings and scope-marker toggles;
+  - the restored world equals a model of the rules above;
+  - two worlds from the same seed give identical `snapshot_binary` bytes and removal sequences.
+- `rollback_alloc` (`tests/rollback_alloc.rs`, `harness = false`): a steady-state
+  `capture_columns_into`, and a restore after a value-only window, allocate nothing (a counting
+  allocator, as in `removals_alloc.rs`).
+- `compile_fail` doctests: `with::<EntityGuid>()`, `with::<ChildOf>()`, and `with::<T>()` for a
+  non-`Copy` `T`.
+- Benches: `bench_rollback_restore`, `bench_rollback_capture_10k_x8` and
+  `bench_rollback_restore_10k_x8`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs` and `cargo run -p xtask -- ci` pass, and these docs are
+updated:
+- **Module spec:**
+  - Implementation status.
+  - What to build item 15: rollback column snapshots (`RollbackSet`, `ColumnSnapshot`) restore
+    values only, and whole-world rollback is ECS-23.
+  - Change detection gains one line: a column restore's writes are changes, its removals are
+    recorded, and it does not clear the log.
+  - Public API sketch: `snapshot(&SnapshotFilter)` and `WorldSnapshot` are replaced by
+    `capture_columns`, `capture_columns_into` and `restore_columns`.
+  - The prediction Integration row names `RollbackSet` with a scope.
+  - The two new budget rows, and the re-measured 2k × 4 row.
+- **Prediction spec:** item 8 and the "What is predicted" bullet name a `RollbackSet` scoped to
+  predicted entities. Text only.
+- **`progress.md`:** the ECS row.
+
+**Review.**
+- `restore_columns` never spawns, despawns, revives or touches allocator state.
+- Every check runs before any change, and nothing after the checks can fail.
+- No entity outside the capture, and no component outside the set, changes.
+- Archetype moves and removal records come in `ComponentId` order, then ascending index. No
+  `TypeId` order reaches a result.
+- A steady-state `capture_columns_into`, and a value-only restore, allocate nothing.
+- A scoped capture's cost does not grow with unscoped entities.
+- A scoped restore's cost does not grow with entities outside the capture.
+- No `Value`, serde, new `unsafe`, settings or crates.
 
 > **Resolution (delegated review, 2026-11-06).** `ChildOf` and `Children` never go in a
 > `RollbackSet` (they are immutable). Restoring columns that spawns or despawns entities must leave
@@ -402,6 +612,54 @@ test over random edits; a budget row for 10k entities × 8 components.
 > `rollback_respawns_same_ids`.
 
 **Resolution (delegated review, 2026-10-29).** `EntityGuid` never goes in a `RollbackSet` (it is immutable). Restoring columns that spawns or despawns entities must leave the guid index equal to a scan of live holders, either by running the hooks or by running the hook table's `reset` and rebuilding. Add the test `rollback_keeps_guid_index`.
+
+> **Resolution (delegated review, 2026-11-06, ECS-10 expansion).** A column restore puts the
+> set's values back on the captured entities that are still alive with the captured generation.
+> It changes nothing else:
+> - no spawn, despawn, revive or re-parent;
+> - no change to generations, the free list or reservations;
+> - nothing outside the capture or the set.
+>
+> So module rule 3 holds unconditionally, and the two Resolutions above hold trivially. Their
+> conditions apply in full to whole-world rollback (ECS-23). A capture is scoped to the entities
+> holding a marker, because the client world also holds replicated proxies of the same types.
+> See `reviews/ecs10-expansion-review.md`.
+
+**Built (2026-11-06).** `src/rollback.rs` holds `RollbackSet`, `RollbackSetBuilder`,
+`ColumnSnapshot` (with `memory_bytes`) and `ColumnRestore`, and `World::capture_columns`,
+`capture_columns_into` and `restore_columns`.
+- Each set entry keeps its `TypeId`, its bound `ComponentId` and monomorphised capture, restore and
+  size functions. A snapshot keeps a `Vec<Option<T>>` per type, one value per captured entity.
+- A capture groups the captured positions by archetype, keeping each one's row: a scoped capture
+  sorts them, an unscoped one counting-sorts over the archetypes. Each type then finds its column
+  once per archetype and reads rows directly, writing every slot once with no clear first. A
+  scoped snapshot holds only per-captured-entity bookkeeping, nothing in proportion to the world's
+  entities or archetypes.
+- A scoped restore, or a sparse type, goes entity by entity in ascending index order through
+  `get_mut`, `insert_inner` and `remove_inner`. An unscoped restore of a table type walks the
+  type's columns in place (`Archetype::write_each`, which stamps a written row changed and keeps
+  its added tick), then makes the inserts and removals in ascending index order, type by type in
+  `ComponentId` order. Its index-to-position map lives in the world's scratch
+  (`World::rollback_scratch`) with the restore's other buffers, filled and reset entry by entry,
+  so a value-only restore allocates nothing after the first.
+- On this container, release: `bench_rollback_restore` 0.048 ms, `bench_rollback_capture_10k_x8`
+  0.32 ms, `bench_rollback_restore_10k_x8` 0.55 ms. With no budget row: the scoped capture of
+  16 × 6 in a 100k-entity world (`bench_rollback_capture_scoped`) 0.0005 ms, and its restore with
+  every entity holding the set's types (`bench_rollback_restore_scoped`) 0.0033 ms.
+- Tests: `tests/rollback.rs` (the list above, plus
+  `rollback_removals_follow_component_id_then_index` and
+  `scoped_snapshot_memory_follows_the_capture` and `scoped_snapshot_memory_ignores_world_archetypes`,
+  a scoped capture of 16 under 4 KB in a 100k-entity world and in one with over 1,000
+  archetypes), `tests/rollback_alloc.rs`, the three `compile_fail` doctests on
+  `RollbackSetBuilder::with`, and the rollback fixtures in `fixtures_run_in_smoke_mode`.
+- `rollback_respawns_same_ids` is not built: a column restore never touches the allocator, so
+  `restore_puts_back_values_on_survivors` checks that the next eight `spawn` and `reserve_entity`
+  ids are unchanged instead; the id rule belongs to ECS-23.
+
+**Still open:**
+- Person check: `bench_rollback_restore`, `bench_rollback_capture_10k_x8` and
+  `bench_rollback_restore_10k_x8` on the reference machine against their rows. The container
+  measured capture at 0.32 to 0.38 ms against the 0.25 ms target.
 
 ### ECS-11 Change iteration for replication
 
@@ -711,6 +969,8 @@ derive sets (for example a `HOOKED` const) so unhooked types still pay nothing. 
 of scope. A person reviews the public
 API. Tests: hook order across replace and despawn cascades; hooks under both executors give the
 same snapshot; a `compile_fail` for structural changes made directly in a hook.
+A hooked mutable type cannot go in a `RollbackSet`: `RollbackSetBuilder::with` adds
+`!T::HOOKED` to its `const` assert, because a column restore runs no hooks (ECS-10).
 
 **Spec.** Public API sketch (`Component`); `reviews/ecs09-design-decision.md` 3.
 
@@ -1361,6 +1621,45 @@ Downstream changes for the studio and games:
 **Still open.** A snapshot row that fails to decode after the name check stops a restore
 part-way, with the entity state already restored (predates ECS-22); it needs a decode pass before
 any change in its own WP.
+
+### ECS-23 Whole-world rollback for `RollbackSession`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ECS-10, ECS-21 | todo |
+
+**Scope.** NETC-09's full-world snapshot every frame, and its restore over at most 8 frames. It is
+for a world that holds only the deterministic simulation: no replication sink, and no netcode map
+into it.
+- **What it restores.** It extends ECS-10's typed copies to the whole world, and restores:
+  - the allocator: generations, alive bits and the free list, so ids are re-issued exactly, as
+    ECS-21's restores do;
+  - every simulation component. Non-`Copy` ones are copied with `Clone`, through `clone_from`
+    into reused buffers;
+  - the built-in `EntityGuid` and `ChildOf` state, with the guid index and `Children` rebuilt
+    through the hooks' `reset`.
+- **What must hold.** The ECS-10 Resolutions of 2026-10-29 and 2026-11-06 apply: the guid index
+  equals a scan, `Children` equals a rebuild, and later spawns give the captured world's ids. The
+  removal log is handled as a whole-world restore handles it.
+- **Decide and document:**
+  - Module rule 3 holds within one timeline: an id from a rolled-back future can be issued again.
+    That is already true of every whole-world restore since ECS-21.
+  - A `World` timeline counter, bumped by every restore that changes the allocator, so external
+    holders (UI, scripts, tools) can drop cached `Entity`s.
+  - Whether `GuidMinter::state()` is restored beside the snapshot, under ECS-18's rewind rule.
+  - Whether resources are in the snapshot.
+  - Canonical row order after a restore, so that peers with different histories iterate in the
+    same order (module spec item 16). The alternative is a checksum that ignores row order,
+    together with systems that do not depend on it.
+
+  Generation wraparound stays ECS-21's open item.
+- **Gate:**
+  - `bench_rollback_8` (the prediction spec's row);
+  - a checksum test of two worlds that took different mispredicted histories;
+  - a whole-world budget row.
+
+**Spec.** Prediction spec Rollback mode and item 19; module spec items 15, 16 and 20; ECS-21;
+`reviews/ecs10-expansion-review.md`.
 
 ## Module rules for implementers
 

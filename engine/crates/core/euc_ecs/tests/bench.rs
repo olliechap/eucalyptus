@@ -12,7 +12,10 @@
 //! Not measured yet: `bench_change_ticks` (there is no untracked mutable path to compare with)
 //! and the memory-per-entity metric (an `ecs.memory` metric, not a benchmark).
 
-use euc_ecs::{Commands, Component, Entity, ExecutorMode, QueryState, Res, World, WorldDesc};
+use euc_ecs::{
+    ColumnSnapshot, Commands, Component, Entity, ExecutorMode, QueryState, Res, RollbackSet, World,
+    WorldDesc,
+};
 use euc_kernel::{JobSystem, Stopwatch};
 use euc_math::{Rng, StreamId};
 use euc_verify_harness::bench::{measure, record, sample_count};
@@ -260,23 +263,136 @@ fn schedule_world(systems: usize) -> World {
     world
 }
 
-/// The rows a rollback restores: the predicted columns of 2,000 characters, as RON.
-fn predicted_columns(count: usize) -> (World, Vec<String>) {
+/// A marker for the entities a scoped rollback set captures.
+#[derive(Clone, Copy)]
+struct Predicted;
+impl Component for Predicted {}
+
+/// `count` characters, the four predicted columns a rollback restores, and their capture.
+fn predicted_columns(count: usize) -> (World, ColumnSnapshot, Vec<Entity>) {
     let world = characters(count);
-    let columns = vec![
-        world.snapshot_column::<Pos>("Pos").unwrap(),
-        world.snapshot_column::<Vel>("Vel").unwrap(),
-        world.snapshot_column::<Facing>("Facing").unwrap(),
-        world.snapshot_column::<Anim>("Anim").unwrap(),
-    ];
-    (world, columns)
+    let set = RollbackSet::builder()
+        .with::<Pos>()
+        .with::<Vel>()
+        .with::<Facing>()
+        .with::<Anim>()
+        .bind(&world)
+        .unwrap();
+    let snap = world.capture_columns(&set).unwrap();
+    let entities = world.entities().collect();
+    (world, snap, entities)
 }
 
-fn restore_predicted(world: &mut World, columns: &[String]) {
-    world.restore_column::<Pos>(&columns[0]).unwrap();
-    world.restore_column::<Vel>(&columns[1]).unwrap();
-    world.restore_column::<Facing>(&columns[2]).unwrap();
-    world.restore_column::<Anim>(&columns[3]).unwrap();
+/// Changes every predicted value, as a mispredicted window does.
+fn mispredict(world: &mut World, entities: &[Entity], step: f32) {
+    for entity in entities {
+        world.get_mut::<Pos>(*entity).unwrap().0[0] += step;
+        world.get_mut::<Vel>(*entity).unwrap().0[1] += step;
+        world.get_mut::<Facing>(*entity).unwrap().0 += step;
+        world.get_mut::<Anim>(*entity).unwrap().1 += step;
+    }
+}
+
+/// `count` characters with eight `Copy` components each, and the set of all eight. One entity in
+/// 200 lacks `B` at capture and one in 200 more lacks `A` after it, so a window can make 1% of
+/// the entities gain or lose a set component.
+fn rollback_world(count: usize) -> (World, RollbackSet, Vec<Entity>) {
+    let mut world = characters(count);
+    world.register_component::<A>("bench::A", false);
+    world.register_component::<B>("bench::B", false);
+    let entities: Vec<Entity> = world.entities().collect();
+    for (index, entity) in entities.iter().enumerate() {
+        world.insert(*entity, A([index as u64; 4])).unwrap();
+        if index % 200 != 100 {
+            world.insert(*entity, B::default()).unwrap();
+        }
+    }
+    let set = RollbackSet::builder()
+        .with::<Pos>()
+        .with::<Vel>()
+        .with::<Health>()
+        .with::<Facing>()
+        .with::<Team>()
+        .with::<Anim>()
+        .with::<A>()
+        .with::<B>()
+        .bind(&world)
+        .unwrap();
+    (world, set, entities)
+}
+
+/// Every value of the eight changed, and 1% of the entities gain or lose one set component.
+fn mispredict_all(world: &mut World, entities: &[Entity]) {
+    for (index, entity) in entities.iter().enumerate() {
+        world.get_mut::<Pos>(*entity).unwrap().0[0] += 1.0;
+        world.get_mut::<Vel>(*entity).unwrap().0[1] += 1.0;
+        world.get_mut::<Health>(*entity).unwrap().0 -= 1;
+        world.get_mut::<Facing>(*entity).unwrap().0 += 1.0;
+        world.get_mut::<Team>(*entity).unwrap().0 ^= 1;
+        world.get_mut::<Anim>(*entity).unwrap().1 += 1.0;
+        match index % 200 {
+            0 => world.remove::<A>(*entity).unwrap(),
+            100 => world.insert(*entity, B([1; 4])).unwrap(),
+            _ => {
+                world.get_mut::<A>(*entity).unwrap().0[0] += 1;
+                world.get_mut::<B>(*entity).unwrap().0[0] += 1;
+            }
+        }
+    }
+}
+
+/// `count` characters, 16 of them `Predicted`, and a six-component set scoped to them.
+fn scoped_world(count: usize) -> (World, RollbackSet) {
+    let mut world = characters(count);
+    world.register_component::<Predicted>("bench::Predicted", false);
+    let entities: Vec<Entity> = world.entities().collect();
+    for entity in entities.iter().step_by(count / 16).take(16) {
+        world.insert(*entity, Predicted).unwrap();
+    }
+    let set = RollbackSet::builder()
+        .with::<Pos>()
+        .with::<Vel>()
+        .with::<Health>()
+        .with::<Facing>()
+        .with::<Team>()
+        .with::<Anim>()
+        .scope::<Predicted>()
+        .bind(&world)
+        .unwrap();
+    (world, set)
+}
+
+/// Every value of the scoped set's six changed on `entities`.
+fn mispredict_scoped(world: &mut World, entities: &[Entity]) {
+    for entity in entities {
+        world.get_mut::<Pos>(*entity).unwrap().0[0] += 1.0;
+        world.get_mut::<Vel>(*entity).unwrap().0[1] += 1.0;
+        world.get_mut::<Health>(*entity).unwrap().0 -= 1;
+        world.get_mut::<Facing>(*entity).unwrap().0 += 1.0;
+        world.get_mut::<Team>(*entity).unwrap().0 ^= 1;
+        world.get_mut::<Anim>(*entity).unwrap().1 += 1.0;
+    }
+}
+
+/// Samples of `run` on `state`, in ms, after an untimed `prepare` each.
+fn timed_on<S>(
+    bench: &str,
+    state: &mut S,
+    mut prepare: impl FnMut(&mut S),
+    mut run: impl FnMut(&mut S),
+) {
+    let mut samples = Vec::new();
+    for warm in std::iter::once(true).chain(std::iter::repeat_n(false, sample_count())) {
+        prepare(state);
+        let clock = Stopwatch::start();
+        run(state);
+        let ms = clock.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(&mut *state);
+        if !warm {
+            samples.push(ms);
+        }
+    }
+    record(bench, "ms", &samples);
 }
 
 // ---------- the parallel iteration fixture ----------
@@ -400,8 +516,28 @@ fn fixtures_run_in_smoke_mode() {
 
     let world = characters(SMOKE);
     assert!(!world.snapshot_binary().unwrap().is_empty());
-    let (mut world, columns) = predicted_columns(2_000);
-    restore_predicted(&mut world, &columns);
+    let (mut world, snap, entities) = predicted_columns(2_000);
+    mispredict(&mut world, &entities, 1.0);
+    let report = world.restore_columns(&snap).unwrap();
+    assert_eq!(report.restored, 2_000);
+    assert_eq!(world.get::<Pos>(entities[7]).unwrap().0[0], 7.0);
+
+    let (mut world, set, entities) = rollback_world(SMOKE);
+    let mut snap = world.capture_columns(&set).unwrap();
+    mispredict_all(&mut world, &entities);
+    assert_eq!(
+        world.restore_columns(&snap).unwrap().restored as usize,
+        SMOKE
+    );
+    world.capture_columns_into(&set, &mut snap).unwrap();
+    assert_eq!(snap.entities().len(), SMOKE);
+
+    let (mut world, set) = scoped_world(SMOKE);
+    let snap = world.capture_columns(&set).unwrap();
+    assert_eq!(snap.entities().len(), 16);
+    let scoped = snap.entities().to_vec();
+    mispredict_scoped(&mut world, &scoped);
+    assert_eq!(world.restore_columns(&snap).unwrap().restored, 16);
 
     let mut world = churning(SMOKE);
     world.run_fixed_ticks(3);
@@ -532,8 +668,73 @@ fn bench_changed_since() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rollback_restore() {
-    let (mut world, columns) = predicted_columns(2_000);
-    measure("euc_ecs::bench_rollback_restore", || {
-        restore_predicted(&mut world, &columns)
+    let (world, snap, entities) = predicted_columns(2_000);
+    let mut state = (world, 0.0f32);
+    timed_on(
+        "euc_ecs::bench_rollback_restore",
+        &mut state,
+        |(world, step)| {
+            *step += 1.0;
+            mispredict(world, &entities, *step);
+        },
+        |(world, _)| {
+            world.restore_columns(&snap).unwrap();
+        },
+    );
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rollback_capture_10k_x8() {
+    let (world, set, _) = rollback_world(10_000);
+    let mut snap = world.capture_columns(&set).unwrap();
+    measure("euc_ecs::bench_rollback_capture_10k_x8", || {
+        world.capture_columns_into(&set, &mut snap).unwrap()
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rollback_restore_10k_x8() {
+    let (world, set, entities) = rollback_world(10_000);
+    let snap = world.capture_columns(&set).unwrap();
+    let mut world = world;
+    timed_on(
+        "euc_ecs::bench_rollback_restore_10k_x8",
+        &mut world,
+        |world| mispredict_all(world, &entities),
+        |world| {
+            world.restore_columns(&snap).unwrap();
+        },
+    );
+}
+
+/// Reported in the ECS-10 PR; no budget row names it. Every entity holds the set's types, so a
+/// restore that walked their holders would grow with the world.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rollback_restore_scoped() {
+    let (world, set) = scoped_world(100_000);
+    let snap = world.capture_columns(&set).unwrap();
+    let entities = snap.entities().to_vec();
+    let mut world = world;
+    timed_on(
+        "euc_ecs::bench_rollback_restore_scoped",
+        &mut world,
+        |world| mispredict_scoped(world, &entities),
+        |world| {
+            world.restore_columns(&snap).unwrap();
+        },
+    );
+}
+
+/// Reported in the ECS-10 PR; no budget row names it.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rollback_capture_scoped() {
+    let (world, set) = scoped_world(100_000);
+    let mut snap = world.capture_columns(&set).unwrap();
+    measure("euc_ecs::bench_rollback_capture_scoped", || {
+        world.capture_columns_into(&set, &mut snap).unwrap()
     });
 }
