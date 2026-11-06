@@ -323,7 +323,9 @@ fn replayed_call_log_gives_same_hash() {
     assert_eq!(log["calls"][2]["tick"], 7);
 
     // A fresh server replays it to the same tick and hash.
-    let mut fresh = engine_registry(&project("replay_fresh"), Grants::all()).unwrap();
+    // Bound, so the folder lives until the test ends.
+    let fresh_root = project("replay_fresh");
+    let mut fresh = engine_registry(&fresh_root, Grants::all()).unwrap();
     let report = replay_calls(&mut fresh, &log, &json!({})).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
     assert_eq!(report["same_ticks"], true, "{report}");
@@ -356,7 +358,9 @@ fn a_process_session_call_log_replays_in_process() {
     .unwrap();
     let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
     assert_eq!(log["calls"].as_array().unwrap().len(), 2, "{log}");
-    let mut local = engine_registry(&project("process_replay_local"), Grants::all()).unwrap();
+    // Bound, so the folder lives until the test ends.
+    let local_root = project("process_replay_local");
+    let mut local = engine_registry(&local_root, Grants::all()).unwrap();
     let report = replay_calls(&mut local, &log, &json!({})).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
 }
