@@ -48,3 +48,7 @@ disallowed_types = "deny"
 [[test]]
 name = "changed_alloc"
 harness = false
+
+[[test]]
+name = "removals_alloc"
+harness = false

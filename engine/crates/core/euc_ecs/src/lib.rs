@@ -18,6 +18,7 @@ mod guid;
 mod guid_mint;
 mod hierarchy;
 mod query;
+mod removals;
 mod storage;
 mod system;
 
@@ -30,6 +31,7 @@ pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
 };
+pub use removals::Removal;
 pub use system::{
     Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Query, Res, ResMut, RunInfo,
     System, SystemParam,
@@ -319,17 +321,22 @@ pub const SCHEDULES: [ScheduleLabel; 7] = [
 
 pub struct WorldDesc {
     pub kind: WorldKind,
+    /// Removal records the world keeps, shared by every tracked component
+    /// (`ecs.removal_log_capacity`). Clamped to 64..=1_048_576. Default 65_536 (ECS-19).
+    pub removal_log_capacity: u32,
 }
 
 impl Default for WorldDesc {
     fn default() -> Self {
         Self {
             kind: WorldKind::Headless,
+            removal_log_capacity: removals::DEFAULT_CAPACITY,
         }
     }
 }
 
 #[derive(Error, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EcsError {
     #[error("entity {0} is not alive")]
     Dead(u64),
@@ -369,6 +376,18 @@ pub enum EcsError {
     /// A minter id above `GuidMinter::MAX_MINTER_ID` or a counter past `GuidMinter::COUNTER_END`.
     #[error("guid minter {minter_id} with next {next} is out of range")]
     InvalidGuidMinter { minter_id: u32, next: u64 },
+    /// Records after `since` may have been dropped: the log overflowed, the world was restored,
+    /// or tracking started after `since`. Records are complete from change tick `horizon`. The
+    /// reader resyncs from the world and continues with its `now`, not with `horizon` (ECS-19).
+    #[error(
+        "removal records are complete only after change tick {horizon}; resync from the world and continue from now"
+    )]
+    RemovalsLost { horizon: u64 },
+    /// This world does not track removals of the component, or does not know the id.
+    #[error(
+        "removals of component {0:?} are not tracked; call World::track_removals at bind time"
+    )]
+    RemovalsUntracked(ComponentId),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -689,6 +708,10 @@ pub struct World {
     /// The component hook table, in registration order. Only immutable types are hooked, so
     /// `insert` and `remove` of a mutable component never read it.
     hooks: Vec<(TypeId, ComponentHooks)>,
+    /// Removal records (ECS-19), from the first `track_removals`; `None` costs one branch per
+    /// remove and despawn.
+    removals: Option<Box<removals::RemovalLog>>,
+    removal_capacity: usize,
 }
 
 impl World {
@@ -723,6 +746,8 @@ impl World {
             archetype_epoch: 0,
             guids: BTreeMap::new(),
             hooks: Vec::new(),
+            removals: None,
+            removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
         world.hook::<EntityGuid>(guid::GUID_HOOKS);
@@ -917,6 +942,10 @@ impl World {
             .unwrap_or_default();
         // While the entity is alive and still holds its components, so a hook can read them.
         self.run_remove_hooks(entity);
+        // After the hooks, before the entity is marked dead and before the cascade (ECS-19).
+        if self.removals.is_some() {
+            self.record_despawn(entity);
+        }
         self.alive[entity.index as usize] = false;
         self.live -= 1;
         for kid in kids {
@@ -986,6 +1015,10 @@ impl World {
             && self.get::<T>(entity).is_some()
         {
             on_remove(self, entity);
+        }
+        // After the hook and before storage, only when the entity holds `T` (ECS-19).
+        if self.removals.is_some() && self.holds(entity, ty) {
+            self.record_removal(entity, ty);
         }
         if self.is_sparse::<T>() {
             if let Some(set) = self.sparse.get_mut(&ty) {
@@ -2495,6 +2528,8 @@ impl World {
         if let Some(free) = &free {
             check_free_list(free, &alive)?;
         }
+        // The checks passed: removal records from before the restore describe another world.
+        self.reset_removals();
         *self.reserved.get_mut() = 0;
         // Every hook forgets its state; the restore's own inserts rebuild it.
         for at in 0..self.hooks.len() {

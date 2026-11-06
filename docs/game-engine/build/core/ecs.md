@@ -806,20 +806,230 @@ variants) is for a person's review. Provisional on: ECS-09 (review), ECS-07 (rev
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-11 | todo |
+| P3b | M | ECS-11 | review |
 
-**Scope.** `World::removed_since(component: ComponentId, since: u64) -> impl Iterator<Item = Entity> + '_`
-yields the entities, with the generation they had, that lost a tracked component through `remove`
-or `despawn` after `since`, by ECS-11's tick helper and reader protocol. Tracking is opt-in per
-component id (`World::track_removals`), so untracked components pay nothing. A tracked removal
-appends `(Entity, stamp)` to that component's log; order is removal order; no allocation per tick
-after warm-up; the log is bounded (reader trim or a bounded ring, chosen at expansion). An entity
-that loses a component and regains it after `since` appears in both `removed_since` and
-`changed_since`; the reader checks presence. Replication's despawn events and delta presence masks
-read it instead of scanning entities.
+**Goal.** A caller that knows components only by `ComponentId` can list the entities that lost them
+since a change tick, in removal order, without scanning entities and with a fixed memory cost, and
+is told, never silently, when records it needs are gone. Replication's gatherer is the first user.
 
-**Spec.** Replication spec Interface requests (ecs), wire format (presence mask), event stream
-(item 11); module spec [Change detection](../../modules/core/ecs.md#change-detection); ECS-11.
+**Read first.** `reviews/ecs19-expansion-review.md`; `reviews/ecs11-expansion-review.md` Q3;
+replication spec Interface requests (ecs), Delta encoding (presence mask), Events, RPCs and
+ordering (event stream) and Server tick pipeline step 1; module spec
+[Change detection](../../modules/core/ecs.md#change-detection); ECS-11's Built note; `src/lib.rs`
+(`WorldDesc`, `EcsError`, `remove`, `remove_inner`, `insert_hooked`, `despawn`,
+`remove_from_storage`, `change_window`, `changed_since`, `advance_change_tick`,
+`restore_entity_state`, `restore_column`, `ensure_existing`); `src/guid.rs` (`run_remove_hooks`,
+`holds`); `src/hierarchy.rs` (`unlink`); `src/storage.rs` (`SparseSet::remove`,
+`Archetype::contains`); `tests/changed_alloc.rs`; `tests/bench.rs` (`bench_despawn_batch`).
+
+**Change.** `src/lib.rs` (or a new `src/removals.rs`), `src/tests.rs`, a new `tests/removals.rs`, a
+new `tests/removals_alloc.rs` (`harness = false`, a `[[test]]` entry in `Cargo.toml`),
+`tests/bench.rs`, `ecs.settings.ron`; docs below.
+
+**API.**
+
+```rust
+pub struct WorldDesc {
+    pub kind: WorldKind,
+    /// Removal records the world keeps, shared by every tracked component
+    /// (`ecs.removal_log_capacity`). Clamped to 64..=1_048_576. Default 65_536.
+    pub removal_log_capacity: u32,
+}
+
+/// One record from [`World::removals_since`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Removal {
+    pub entity: Entity,          // with the generation it had
+    pub component: ComponentId,
+}
+
+#[non_exhaustive]
+pub enum EcsError {
+    // …
+    /// Records after `since` may have been dropped: the log overflowed, the world was restored,
+    /// or tracking started after `since`. Records are complete from change tick `horizon`.
+    #[error("removal records are complete only after change tick {horizon}; resync from the world")]
+    RemovalsLost { horizon: u64 },
+    /// This world does not track removals of the component, or does not know the id.
+    #[error("removals of component {0:?} are not tracked; call World::track_removals at bind time")]
+    RemovalsUntracked(ComponentId),
+}
+
+impl World {
+    /// Starts recording removals of `component` from the current change tick. Idempotent. An id
+    /// this world has not registered changes nothing and returns false. The first call reserves
+    /// the whole log.
+    pub fn track_removals(&mut self, component: ComponentId) -> bool;
+    /// The entities, with the generation they had, that lost `component` through `remove` or
+    /// `despawn` after change tick `since`, in removal order. Allocates nothing and does not move
+    /// the change tick.
+    pub fn removed_since(&self, component: ComponentId, since: u64)
+        -> Result<impl Iterator<Item = Entity> + '_, EcsError>;
+    /// Every tracked removal after `since`, in removal order: one pass for a reader of many
+    /// components.
+    pub fn removals_since(&self, since: u64)
+        -> Result<impl Iterator<Item = Removal> + '_, EcsError>;
+    /// Whether the live `entity` holds `component`. False for a dead entity or an unknown id.
+    pub fn has_component(&self, entity: Entity, component: ComponentId) -> bool;
+}
+```
+
+**Steps.**
+1. The log is one ring per world: a `VecDeque` of `{ entity, component, stamp: u64 }` (24 B), a
+   `horizon: u64` (0 at creation), `tracked_from` per `ComponentId` (`None` while untracked), the
+   latest `tracked_from`, a sorted `(TypeId, ComponentId)` list of tracked types, the tracked
+   sparse components in ascending `ComponentId`, and, per archetype, its tracked `ComponentId`s in
+   ascending order (built when the archetype is created and when `track_removals` adds an id). A
+   world that never tracks allocates none of it. The first `track_removals` reserves
+   `removal_log_capacity` records.
+2. Recording pushes `(entity, id, change_tick())`. At capacity it first pops the oldest record and
+   sets `horizon` to its stamp. Recording never moves the change tick and never allocates.
+3. Where it records, always after the component's remove hook and before its storage is dropped:
+   - `remove_inner`, only when the entity held the component. With nothing tracked this costs one
+     branch. Otherwise it searches the tracked-type list.
+   - `despawn`, after `run_remove_hooks` and before the entity is marked dead and before the
+     cascade: one record per tracked component the entity holds, in ascending `ComponentId`,
+     from its archetype's list merged with the tracked sparse components it holds. One entity's
+     records are contiguous, and a cascade is pre-order (parent, then each child's subtree in
+     `Children` order). A removal a hook triggers (a parent's `Children`) comes before the removal
+     that triggered it.
+   - Nothing else records: not an `insert` that replaces a value (re-parenting included), not the
+     remove of an absent component, not a `remove` or `despawn` of a dead entity, not a restore,
+     and not `restore_column`.
+4. Reads. `removed_since` on an untracked or unknown id gives `RemovalsUntracked`. The effective
+   horizon is `max(horizon, tracked_from[id])` for `removed_since` and `max(horizon, latest
+   tracked_from)` for `removals_since`. A `since` below it gives `RemovalsLost { horizon:
+   effective }`. Otherwise the reads yield the records with `stamp > since`, found by
+   `partition_point` (stamps never decrease in the log), in log order, and `removed_since`
+   filters by id. Stamps are `u64` and compared exactly. ECS-11's 2^31 window is for truncated
+   `u32` column stamps and does not apply. A `since` at or after `change_tick()` yields nothing.
+5. `restore_entity_state`, once its checks pass, clears the log and sets `horizon =
+   change_tick()`. Tracking is kept, and the archetype lists are rebuilt with the archetypes.
+   `restore_column` leaves the log alone. The log is not in snapshots, and `euc_verify` does not
+   hash it.
+6. `has_component`: the registry entry's `TypeId`, then `holds`.
+7. `EcsError` becomes `#[non_exhaustive]`. The `WorldDesc` field defaults to 65,536 and `World::new`
+   clamps it into range.
+8. The doc comment on `removals_since` gives the reader loop and its rules:
+
+   ```ignore
+   let now = world.advance_change_tick();
+   match world.removals_since(last) {
+       Ok(records) => for r in records { /* presence decides: world.has_component(r.entity, r.component) */ }
+       Err(EcsError::RemovalsLost { .. }) => resync_from_world(),
+       Err(other) => return Err(other),
+   }
+   for e in world.changed_since(id, last) { /* … */ }
+   last = now; // also after a resync: never `horizon`
+   ```
+
+   - One `last` serves `changed_since` and both removal reads.
+   - An entity that loses a component and regains it after `since` appears in both reads, and
+     presence decides.
+   - A record of another generation is another entity, and a record for an entity the reader never
+     saw is ignored.
+   - A world that restores every frame and tracks removals makes its readers resync every frame.
+     Rollback's column restores do not.
+9. Bench and docs.
+
+**Tests.** In `tests/removals.rs` unless noted:
+- `removed_since_reports_remove_and_despawn`: a table and a sparse component; entities come back
+  with the generation they had, in removal order, including removals applied from `Commands` at a
+  sync point.
+- `despawn_records_in_id_order_and_cascade_pre_order`: tracking a table component, a sparse one,
+  `ChildOf` and `Children`; despawning a parent with two children and a grandchild gives the exact
+  sequence. The parent's `Children` is recorded once, each child's `ChildOf` once.
+- `root_despawn_records_parents_children_first`: despawning the last child of a live parent records
+  the parent's `Children` before the child's own records.
+- `reparent_is_not_a_childof_removal`: re-parenting records no `ChildOf`. The old parent's `Children`
+  is recorded when that was its last child.
+- `untracked_or_unknown_is_an_error`: `RemovalsUntracked` for both. `track_removals` returns false for
+  an unknown id and true, idempotently, for a known one.
+- `reader_loop_sees_each_removal_once`: several passes of the loop above; every removal is reported
+  exactly once, and the reads leave `change_tick()` unchanged.
+- `remove_then_reinsert_shows_in_both`: in `removed_since` and in `changed_since`, and
+  `has_component` is true.
+- `nothing_is_recorded_for_absent_dead_or_replaced`: removing an absent component, removing from and
+  despawning a dead entity, and an `insert` over a value.
+- `reused_index_is_another_entity`: despawn, reuse of the index, insert and remove: two records,
+  unequal, and `has_component` is false for the old generation.
+- `overflow_reports_lost_then_resync_continues`: capacity 64; the error carries the stamp of the last
+  dropped record; after a resync and `last = now`, later reads are complete.
+- `late_tracking_starts_at_its_tick`: a `since` before the call is `RemovalsLost` for that component
+  and for `removals_since`. Another component's `removed_since` is unaffected, and a `since` at or
+  after the call is complete.
+- `restore_clears_the_log`: for `restore_ron`, `restore_ron_known`, `restore_binary` and
+  `restore_entities`, a reader from before the restore gets `RemovalsLost`, tracking is kept, and
+  later removals are recorded. A refused restore leaves the log intact. `restore_column` leaves it
+  intact. A world that tracks snapshots byte for byte as one that does not.
+- `removals_since_matches_a_model`: seeded `euc_math` RNG removes, inserts and despawns over table
+  and sparse storage with a hierarchy. The records equal a model built from the same operations,
+  `removed_since` equals the filtered `removals_since`, and two worlds from the same seed give
+  identical sequences.
+- `removal_stamps_past_u32_are_exact` (in `src/tests.rs`): the change tick set just below 2^32;
+  removals on both sides are reported exactly. A `since` more than 2^31 behind with a complete log
+  gives exact records, while `changed_since` reports every holder.
+- `removals_alloc` (`tests/removals_alloc.rs`, `harness = false`): the same remove and despawn
+  workload, including overflow of a 64-record ring, makes the same number of allocations in a world
+  that tracks every component as in one that tracks none, and iterating both reads allocates
+  nothing.
+- `bench_despawn_tracked` (ignored): `bench_despawn_batch`'s fixture with all five components
+  tracked, with a 10,000-entity smoke run in `cargo test`.
+
+**Settings.** `ecs.removal_log_capacity` (new, not live):
+
+```ron
+        (
+            key: "ecs.removal_log_capacity",
+            name: "Removal log size",
+            help: "How many removal records a world keeps for readers such as replication, shared by every tracked component. A reader that falls further behind resyncs; each record takes 24 bytes.",
+            section: "Change detection",
+            kind: Int(min: 64, max: 1048576),
+            default: 65536,
+            unit: "records",
+            scope: Game,
+            restart: true,
+            phase: 3,
+            spec: "Change detection",
+        ),
+```
+
+**Done when.** `cargo test -p euc_ecs`; `cargo test -p euc_script -p euc_verify -p euc_replication`
+unchanged; `cargo run -p xtask -- ci`. The module spec is updated:
+- Implementation status;
+- Change detection gains the removal-log rules (one ring per world, opt-in tracking, records after
+  the hook, ascending `ComponentId` within a despawn, pre-order cascade, exact `u64` stamps,
+  `RemovalsLost` and the resync, cleared by whole-world restores);
+- Performance budgets gain the `bench_despawn_tracked` row;
+- Still to do drops ECS-19 and adds that `ecs.removal_log_capacity` is not live until worlds are
+  built from a game's resolved settings.
+
+The ECS row in `progress.md` and replication's ECS hooks line are updated too.
+
+**Review.** Checks for the reviewer:
+- One ring per world, bounded by the setting, and nothing lost silently: overflow, restore and late
+  tracking all give `RemovalsLost`.
+- An untracked id is an error.
+- A world that tracks nothing pays one branch per remove and despawn and allocates nothing.
+  Recording allocates nothing (differential test).
+- Order is removal order and the same history gives the same records.
+- Stamps are `u64` and compared exactly.
+- No `TypeId` order reaches a result.
+- No new `unsafe` or crates, and one new setting, not live.
+
+**Built (2026-11-06).** `src/removals.rs` holds the log (`RemovalLog`, boxed in `World::removals`,
+`None` until the first `track_removals`), `Removal`, `track_removals`, `removed_since`,
+`removals_since`, `has_component` and the crate-private record points. `remove_inner` and `despawn`
+each test `self.removals.is_some()` and nothing more when nothing is tracked. The per-archetype
+tracked lists fill lazily, up to the world's archetype count, on the first despawn that needs one,
+and are cleared when tracking changes or a restore rebuilds the archetypes; so the differential
+allocation test runs its workload once to warm up and counts the second run (3,951 allocations in
+both worlds). `removals_since` on a world that tracks nothing yields nothing: it takes no id to name
+in `RemovalsUntracked`. `holds` in `src/guid.rs` became `pub(crate)` for `has_component`. Tests:
+`tests/removals.rs` (13), `tests/removals_alloc.rs`, `removal_stamps_past_u32_are_exact` in
+`src/tests.rs`, and `bench_despawn_tracked` with a 10,000-entity smoke run in
+`fixtures_run_in_smoke_mode`.
 
 ### ECS-20 Skip unchanged stamp blocks in change iteration
 

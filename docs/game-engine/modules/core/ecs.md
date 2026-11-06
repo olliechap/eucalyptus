@@ -34,7 +34,9 @@
 
 **Done (ECS-21, review).** World snapshots are a complete in-session state. `Entity` serializes and reflects as its canonical agent id (`"3v1"`) in every form: serde (RON and JSON), `Reflect` (`Value::Str`, `TypeInfo` name `"Entity"`) and the agent tools, and both decoders accept only the text `agent_id` writes, so `"+3v1"`, `"03v1"` and generation 0 are refused. So components holding `Entity`, `Option<Entity>` or `Vec<Entity>` register with `register_reflect` or `register_reflected` and round-trip through RON, MSNP and a plugin swap unchanged; a dead entity's id stays legal data. `WorldSnap` and `EntitySnap` carry the free list as an optional `free` field, written only when it is not the dead indices in ascending order (what a restore derives), so worlds that never needed it keep their bytes and MSNP stays version 1. Every restore checks it is a permutation of the dead indices before anything changes, then takes it, so after any restore `spawn`, `reserve_entity` and `EntityReserver` give the ids the live world would. A snapshot is the world as of the last flush; every restore refuses a target world with reservations pending. `euc_verify`'s `SimState` folds the free list into `(entities)`, so the determinism checker sees allocator order.
 
-**Still to do.** A query parameter allocates its claimed column lists each run and each iteration. `Relation<R>`. Public component hooks (ECS-17); removal records by component id for replication (ECS-19); generations wrap after 2^32 reuses of one slot (`wrapping_add(1).max(1)` reuses generation 1), which breaks "never reused with the same generation" for a slot reused at a high rate over long uptime; the pass that clamps very old change stamps (Change detection) is not built, so a stamp untouched for more than 2^31 change ticks can wrap and be reported as changed; `ComponentId` is per world (registration order), not process-wide as the Multiple worlds paragraph says, so consumers resolve ids per world by name; the cook-time guid uniqueness check (world cook). The binary snapshot is uncompressed; zstd is now decided (IO-05) and reachable through `euc_compress` if snapshots need it. The benchmarks (ECS-08) are in `tests/bench.rs` rather than `benches/`: the nightly perf gate runs the ignored `bench_*` tests in release and judges them against `verify/baselines/`, and their fixtures (1M simple entities, characters, high churn) run at 10,000 entities in `cargo test`. They have not run on the console-baseline machine. On a cloud container, iteration, spawn and snapshot are well past their hard limits (1M-entity iteration about 17 ms against 0.6 ms, spawning 100k about 600 ms against 6 ms, a 100k snapshot about 215 ms against 8 ms, because the snapshot is RON). `bench_change_ticks` is not measured, because there is no untracked mutable path to compare with, and parallel iteration is measured as 14 systems in one wave, because queries have no parallel iterator yet. Miri is not published for toolchain 1.99.0, so it was not run.
+**Done (ECS-19, review).** Removal records by component id: `World::track_removals`, `removed_since`, `removals_since` (`Removal { entity, component }`) and `has_component`, over one bounded ring per world (`WorldDesc::removal_log_capacity`, default 65,536 records), with `EcsError::RemovalsLost` and `RemovalsUntracked`; `EcsError` is `#[non_exhaustive]`. The rules are under Change detection. A world that tracks nothing pays one branch per remove and despawn, and recording allocates nothing (a differential allocation test). `bench_despawn_tracked` has its budget row.
+
+**Still to do.** A query parameter allocates its claimed column lists each run and each iteration. `Relation<R>`. Public component hooks (ECS-17); `ecs.removal_log_capacity` is not live: worlds take it through `WorldDesc`, and nothing builds worlds from a game's resolved settings yet; generations wrap after 2^32 reuses of one slot (`wrapping_add(1).max(1)` reuses generation 1), which breaks "never reused with the same generation" for a slot reused at a high rate over long uptime; the pass that clamps very old change stamps (Change detection) is not built, so a stamp untouched for more than 2^31 change ticks can wrap and be reported as changed; `ComponentId` is per world (registration order), not process-wide as the Multiple worlds paragraph says, so consumers resolve ids per world by name; the cook-time guid uniqueness check (world cook). The binary snapshot is uncompressed; zstd is now decided (IO-05) and reachable through `euc_compress` if snapshots need it. The benchmarks (ECS-08) are in `tests/bench.rs` rather than `benches/`: the nightly perf gate runs the ignored `bench_*` tests in release and judges them against `verify/baselines/`, and their fixtures (1M simple entities, characters, high churn) run at 10,000 entities in `cargo test`. They have not run on the console-baseline machine. On a cloud container, iteration, spawn and snapshot are well past their hard limits (1M-entity iteration about 17 ms against 0.6 ms, spawning 100k about 600 ms against 6 ms, a 100k snapshot about 215 ms against 8 ms, because the snapshot is RON). `bench_change_ticks` is not measured, because there is no untracked mutable path to compare with, and parallel iteration is measured as 14 systems in one wave, because queries have no parallel iterator yet. Miri is not published for toolchain 1.99.0, so it was not run.
 
 ## Purpose and scope
 
@@ -157,6 +159,22 @@ clamps very old ticks every 2^30 ticks to avoid false positives after wraparound
 
 This feeds replication (send only changed replicated components), render extraction (upload only
 changed instances to the GPU scene), and editor live views.
+
+**Removal records (ECS-19).** A removal leaves no row to stamp, so a reader that knows components
+only by `ComponentId` reads removals from a log instead. Tracking is opt-in per component
+(`World::track_removals`, at bind time), and the log is one bounded ring per world, shared by every
+tracked component (`ecs.removal_log_capacity` records of 24 bytes, through
+`WorldDesc::removal_log_capacity`). A record is written after the component's remove hook and
+before its storage is dropped, by `remove` (only when the entity held it) and by `despawn`, which
+records every tracked component the entity holds in ascending `ComponentId`, before the entity is
+marked dead and before the cascade, so a cascade is pre-order and a removal a hook triggers (a
+parent's `Children`) comes first. An `insert` over a value, re-parenting included, is not a removal.
+Stamps are full `u64` change ticks compared exactly (`stamp > since`); ECS-11's 2^31 window does not
+apply. `removed_since(id, since)` and `removals_since(since)` share the reader loop's `last` with
+`changed_since`, and presence (`World::has_component`) settles a remove followed by a re-insert.
+Nothing is lost silently: an untracked id is `RemovalsUntracked`, and a `since` older than the
+overflow horizon, a whole-world restore (which clears the log) or the component's tracking start is
+`RemovalsLost`, after which the reader resyncs from the world and continues with its `now`.
 
 ### Scheduling
 
@@ -459,6 +477,7 @@ in `euc_ecs/benches` and run as perf gates in CI on a fixed runner class.
 | Parallel iteration, same, 14 workers | ≤ 0.06 ms | 0.12 ms | `bench_par_iter_simple` |
 | Spawn 100k entities (5 components) via batched commands | ≤ 3 ms | 6 ms | `bench_spawn_batch` |
 | Despawn 100k entities | ≤ 2 ms | 4 ms | `bench_despawn_batch` |
+| Despawn 100k entities (5 components, all tracked for removal records) | ≤ 2.5 ms | 4 ms | `bench_despawn_tracked` |
 | Add/remove one table component (archetype move), per op | ≤ 60 ns | 120 ns | `bench_archetype_move` |
 | Sparse tag add/remove, per op | ≤ 15 ns | 30 ns | `bench_sparse_toggle` |
 | Random `get` by Entity (cache-cold), per op | ≤ 25 ns | 50 ns | `bench_random_get` |

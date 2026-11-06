@@ -898,6 +898,22 @@ ECS-11 must catch a write made after a send and before the next schedule run, wh
 the tick the send recorded. The delta snapshot takes a new message kind and bumps
 `WIRE_VERSION`.
 
+**Removals (from ECS-19).** At bind the gatherer calls `World::track_removals` for every bound
+component and for `NetReplicate`. Each gather reads `World::removals_since(last)` once, with the
+same `last` as `changed_since`, and ignores records for components it did not bind.
+- A `NetReplicate` record is a despawn when the entity is dead. When the entity is alive without
+  `NetReplicate`, the entity has left replication and clients despawn the proxy.
+- Any other record on an entity still replicated clears that component's presence bit, unless the
+  entity holds the component again (`World::has_component`), in which case it is a change.
+- A record for an entity not in the NetEntity table is ignored.
+
+On `EcsError::RemovalsLost` the gatherer resyncs with REPL-03's view diff. For every NetEntity
+entry it checks that the entity is alive with the same generation, and compares the components it
+holds with the presence last gathered, emitting the despawns and removals the records would have
+given. It then continues with `last = now`. `SendReport` counts resyncs, and the `bench_repl_*`
+fixtures assert none. Test: with `WorldDesc::removal_log_capacity` at 64 and a burst of removals,
+convergence against REPL-03 holds through the resync.
+
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** No state change is lost when baselines are dropped. Change gathering uses
