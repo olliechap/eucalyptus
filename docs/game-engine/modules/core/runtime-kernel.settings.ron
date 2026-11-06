@@ -126,6 +126,22 @@
             spec: "Data formats and schemas",
         ),
         (
+            // The roadmap's P3 server budget is 3 ms a tick at 60 Hz; the spec gives no range.
+            // 0.5 to 100 ms covers every allowed tick rate (100 ms is one tick at 10 Hz).
+            key: "kernel.server_tick_budget_ms",
+            name: "Server tick budget",
+            help: "Busy time a server tick may take before it counts as over budget. It only reports; the loop never cuts a tick short.",
+            section: "Time",
+            kind: Float(min: 0.5, max: 100),
+            default: 3.0,
+            unit: "ms",
+            scope: Game,
+            restart: true,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "kernel.frames_in_flight",
             name: "Frames in flight",
             help: "Frames the CPU may prepare while the GPU draws earlier ones. Fewer lowers latency, and competitive modes use 1.",

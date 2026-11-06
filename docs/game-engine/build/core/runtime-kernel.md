@@ -306,26 +306,190 @@ step a headless session, through `kernel.*` tools.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-01, KERN-05 | todo |
+| P3b | M | KERN-01, KERN-05 | review |
 
-**Goal.** A server app sleeps to each tick deadline, runs `NetReceive`/`Tick`/`PostTick`/`NetSend`,
-and records CPU time per tick against the server budget.
+**Goal.** A server or headless app sleeps to each tick deadline on an injected clock, runs
+`NetReceive`, `Tick`, `PostTick`, `NetSend` and `AgentSync`, drops deadlines instead of spiralling
+after a stall, and reports each tick's busy time against `kernel.server_tick_budget_ms`, with
+nothing allocated per tick.
 
-**Read first.** Module spec item 18; task slicing step 10; roadmap P3 server budget (≤ 3 ms at 60 Hz).
+**Read first.** Module spec item 18, task slicing step 10, "Fixed-step accumulator", "Performance
+budgets" (the server jitter row) and "Data formats and schemas"; roadmap P3 server budget (≤ 3 ms
+at 60 Hz); `docs/game-engine/settings.md`; `App::step_net_ticks`, `TickClock`, `FrameLoop::run_phase`
+and `AppDesc::from_settings` in `lib.rs`; `euc_transport/tests/common/alone.rs` and
+`hot_path_alloc.rs` (the counting-allocator pattern).
+
+**Change.** New `euc_kernel/src/server.rs` (the clock trait and its two clocks, `TickReport`,
+`ServerRunSummary` and its histogram). `lib.rs`: `App::run_server`, a private `net_tick()` shared
+with `step_net_ticks`, `AppDesc::server_tick_budget_ms`, `KernelError::ServerLoopInPresentingApp`.
+`runtime-kernel.settings.ron`, the module spec and `progress.md` as below. No new crate dependency.
 
 **API.**
 
 ```rust
-pub struct TickReport { pub tick: Tick, pub cpu_ns: u64, pub overran: bool }
-impl App { pub fn run_server(&mut self, stop: impl Fn() -> bool, now_ns: impl Fn() -> u64) -> Vec<TickReport>; }
+/// A monotonic clock a loop reads and sleeps on. Time never decreases.
+pub trait LoopClock {
+    fn now_ns(&self) -> u64;
+    /// Returns once `now_ns() >= deadline_ns`; at once if it already is.
+    fn sleep_until(&mut self, deadline_ns: u64);
+}
+/// Real time: reads the given clock (a server passes `euc_platform::now_ns`) and sleeps with
+/// `std::thread::sleep` until the deadline. No spin.
+pub struct SystemLoopClock { /* … */ }
+impl SystemLoopClock { pub fn new(now_ns: impl Fn() -> u64 + Send + 'static) -> Self; }
+/// Time that moves only when told: `sleep_until` jumps to the deadline. For tests, and for
+/// sessions that run a server faster than real time.
+pub struct ManualLoopClock { /* … */ }
+impl ManualLoopClock { pub fn new(start_ns: u64) -> Self; pub fn handle(&self) -> ManualTime; }
+#[derive(Clone)] pub struct ManualTime { /* … */ } // Send + Sync
+impl ManualTime { pub fn now_ns(&self) -> u64; pub fn advance(&self, ns: u64); }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickReport {
+    pub tick: Tick,
+    pub start_ns: u64,    // clock reading as NetReceive began
+    pub late_ns: u64,     // start_ns minus this tick's deadline
+    pub busy_ns: u64,     // NetReceive start to AgentSync end: wall time, not thread CPU time
+    pub dropped: u64,     // deadlines dropped just before this tick
+    pub overran: bool,    // busy_ns > one period
+    pub over_budget: bool, // busy_ns > kernel.server_tick_budget_ms
+}
+#[derive(Clone, Debug)]
+pub struct ServerRunSummary {
+    pub ticks: u64, pub dropped: u64, pub overruns: u64, pub over_budget: u64,
+    pub max_busy_ns: u64, pub p99_busy_ns: u64, pub max_late_ns: u64,
+    /* private: fixed busy-time histogram over the whole run */
+}
+impl ServerRunSummary { pub fn busy_percentile(&self, q: f64) -> u64; }
+
+impl App {
+    pub fn run_server(
+        &mut self,
+        clock: &mut impl LoopClock,
+        stop: impl FnMut() -> bool,
+        on_tick: impl FnMut(&TickReport),
+    ) -> Result<ServerRunSummary, KernelError>;
+}
+pub struct AppDesc { /* existing */ pub server_tick_budget_ms: f64 } // default 3.0
+pub enum KernelError { /* existing */ ServerLoopInPresentingApp { mode: AppMode } }
 ```
 
-**Tests.** `server_loop_runs_phases_in_order`; `overrun_reported` (a tick that takes longer than its
-period, with an injected clock).
+**Steps.**
+1. `run_server` returns `ServerLoopInPresentingApp` when `self.mode().presents()`; Server,
+   Headless and Test run. It sets the tick clock's nudge bound to 0 (servers tick at scale 1.0)
+   and reads the rate once; the rate is fixed for the run.
+2. `origin` is the first clock reading. Slot *s* is due at
+   `origin + ⌊s × 1_000_000_000 / hz⌋`, computed in `u128` with saturating adds, never by adding
+   a truncated period. Every clock reading is latched: `now = max(now, last_now)`.
+3. Each iteration: if `stop()` is true, return. If `now` is before the next deadline, call
+   `sleep_until(deadline)` and read the clock again. Otherwise count the slots due,
+   `due = ⌊(now − origin) × hz / 10⁹⌋ − next_slot + 1` (in `u128`); if it is over
+   `max_catchup_ticks`, drop `due − max_catchup_ticks` slots: the deadline moves on by whole slots and stays on the grid, and the count goes to
+   `TickReport::dropped`, the summary and `TickClock`'s dropped counter (`dropped_ticks()`, which
+   `kernel_status` reports). The reading that made the decision is `start_ns`.
+4. The tick: clear `frames.ran` (keeping its capacity), then `net_tick()` (the clock's `step`,
+   `frame += 1`, the five phases with the fixed `dt`), which `step_net_ticks` also uses; read the
+   clock for `busy_ns`; update the summary; call `on_tick`. Phase callbacks never see wall time.
+5. The summary's busy histogram is log-linear, with 16 sub-buckets per power of two (≤ 6.25%
+   error); values under 1 µs share the first bucket and values over 2³⁶ ns the last. It is held
+   inline, so its size does not depend on the run's length, and nothing allocates. A percentile
+   is the upper edge of the bucket holding that rank, clamped to `max_busy_ns`, so it never
+   under-reports.
+6. `AppDesc::from_settings` reads `kernel.server_tick_budget_ms` (0.5 to 100) like the other keys.
+7. Doc comments: `stop` is checked before the first tick and before every sleep, so stopping
+   takes at most one period plus one tick; the kernel installs no signal handler (a server binary
+   maps SIGTERM to its stop flag); after `run_server` returns, the caller runs any final flush;
+   a second call continues the tick numbers.
 
-**Done when.** `cargo test -p euc_kernel`; `cargo run -p xtask -- ci`.
+**Tests** (an injected clock; nothing sleeps).
+- `server_loop_runs_phases_in_order`: three ticks log the five phases in order each tick, tick
+  numbers rise by one, and `last_step_log` holds only the last tick's callbacks.
+- `server_loop_sleeps_to_each_deadline`: at 60, 120 and 128 Hz, over 1,000 ticks, every deadline
+  `sleep_until` receives is `origin + ⌊k × 10⁹ / hz⌋` (tick 60 at 60 Hz is due at exactly
+  `origin + 1 s`), rising strictly.
+- `overrun_reported`: a `Tick` callback advances the clock by 1.5 periods; that tick has `overran`,
+  the next starts at once with `late_ns > 0`, and no sleep goes backwards.
+- `a_long_stall_drops_ticks_instead_of_spiralling`: at 128 Hz, where the period is a whole
+  7,812,500 ns, a 20-period stall with `max_catchup_ticks` 8
+  runs 8 catch-up ticks back to back and drops 12; the first of them reports `dropped == 12`,
+  `clock().dropped_ticks()` is 12, and the next deadline is on the original grid.
+- `every_slot_is_run_or_dropped_once`: a property test with busy times and stalls drawn from a
+  seeded `euc_math` RNG: `ticks + dropped` equals the slots elapsed, `late_ns` stays under
+  `max_catchup_ticks × period`, and deadlines stay on the grid.
+- `a_clock_that_goes_backwards_is_latched`: a clock that steps back gives no panic, no negative
+  `late_ns` or `busy_ns`, and no earlier deadline.
+- `a_clock_near_u64_max_does_not_panic`: start a few periods below `u64::MAX`; stop after 10 ticks.
+- `stop_is_checked_every_tick`: `stop` true at once runs no tick and no sleep; `stop` after 5
+  runs exactly 5.
+- `run_server_twice_continues_ticks`.
+- `run_server_refuses_a_presenting_app`: Windowed and Editor refused; Server, Headless and Test run.
+- `server_sim_does_not_see_wall_time`: two runs with different busy times, stalls and a prior
+  `nudge_time_scale(1.02)` give the same per-tick `(tick, frame, dt)` log in the phases, with `dt`
+  equal to `1 / hz`.
+- `p99_covers_the_whole_run`: 10,000 ticks at 1 ms, with 2% of them at 10 ms in the first second,
+  report p99 within 10 ms plus 6.25% and never above `max_busy_ns`; with 0.5% at 10 ms, p99 is
+  within 1 ms plus 6.25%.
+- `over_budget_follows_the_setting` and `app_desc_reads_server_tick_budget` (it rejects 0.1 and 200).
+- `system_clock_returns_at_once_past_the_deadline`: with a fake `now` past the deadline,
+  `sleep_until` returns without sleeping.
+- `server_loop_allocates_nothing_per_tick`: one test in its own `harness = false` binary
+  (`euc_memory::CountingAllocator`, the `alone` helper copied in): a run of 4,096 ticks allocates
+  exactly as much as a run of 16.
 
-**Review.** The clock is injected; tests never sleep.
+**Settings.** Add to `runtime-kernel.settings.ron`, section `Time`, after `kernel.max_time_scale_nudge`:
+
+```ron
+        (
+            // The roadmap's P3 server budget is 3 ms a tick at 60 Hz; the spec gives no range.
+            // 0.5 to 100 ms covers every allowed tick rate (100 ms is one tick at 10 Hz).
+            key: "kernel.server_tick_budget_ms",
+            name: "Server tick budget",
+            help: "Busy time a server tick may take before it counts as over budget. It only reports; the loop never cuts a tick short.",
+            section: "Time",
+            kind: Float(min: 0.5, max: 100),
+            default: 3.0,
+            unit: "ms",
+            scope: Game,
+            restart: true,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+```
+
+Add its row to the spec's "Data formats and schemas" table:
+`| kernel.server_tick_budget_ms | 3 ms | Server tick busy-time budget (roadmap P3: ≤ 3 ms at 60 Hz). 0.5–100. Reported per tick; never enforced |`.
+No other key changes; `kernel.spin_before_park_us` stays the idle worker spin.
+
+**Docs.** The spec's Implementation status gets a "Done (server loop, KERN-10, review)" paragraph
+(busy wall time, not thread CPU time; the kernel still reads no clock of its own); the kernel row
+in `progress.md` notes the server tick loop at review.
+
+**Done when.** `cargo test -p euc_kernel`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The clock is injected and tests never sleep; nothing allocates per tick; no phase sees
+wall time; no new crate edge; only `kernel.server_tick_budget_ms` gains `live: true`.
+
+**Built (2026-11-06).** As written. `server.rs` holds the clocks, `TickReport`, `ServerRunSummary`
+and the histogram; `lib.rs` has `App::run_server`, `net_tick`, `AppDesc::server_tick_budget_ms`
+and `KernelError::ServerLoopInPresentingApp`. The slots due are counted exactly as the last slot
+whose deadline has passed, `⌊((now − origin + 1) × hz − 1) / 10⁹⌋`, so the count agrees with the
+deadlines when the period is not a whole number of nanoseconds (`last_due_slot_matches_the_deadlines`).
+The allocation test runs one tick before counting, so the callback log has its capacity, then
+compares 16 ticks with 4,096. Tests: `tests/server_loop.rs` (the fourteen above),
+`tests/server_alloc.rs`, `app_desc_reads_server_tick_budget` in `lib.rs`, and two histogram and
+slot tests in `server.rs`.
+
+**Still open.**
+- Thread CPU time per tick, which needs a thread CPU clock in `euc_platform`; `busy_ns` is wall
+  time until then.
+- The spec's server jitter row (≤ 0.2 ms p99, `server_tick_soak` at 128 Hz) needs a real-time
+  soak, which is not a unit test. If plain sleep misses it, a spin margin arrives with its own
+  setting in that WP.
+- Publishing `euc.kernel.server.*` metrics from `TickReport`, in diagnostics, as
+  `publish_latency` does for latency.
+- The spec's open question on a kernel → platform edge stays open; this WP does not need it.
 
 ### KERN-11 v2 job pool
 
