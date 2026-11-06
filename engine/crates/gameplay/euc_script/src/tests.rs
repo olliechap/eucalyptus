@@ -848,6 +848,55 @@ fn swap_keeps_parent_links() {
     );
 }
 
+/// A component holding entity references, the same in every version of [`AimGame`].
+#[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+struct Aim {
+    at: Option<Entity>,
+}
+impl Component for Aim {}
+
+struct AimGame(u32);
+
+impl GamePlugin for AimGame {
+    fn name(&self) -> &'static str {
+        "aim_game"
+    }
+    fn version(&self) -> u32 {
+        self.0
+    }
+    fn register(&self, world: &mut World) {
+        world.register_reflect::<Aim>();
+    }
+}
+
+#[test]
+fn swap_keeps_entity_refs() {
+    let mut host = ScriptHost::new();
+    let mut world = World::new(WorldDesc::default());
+    host.add_plugin(Box::new(AimGame(1)), &mut world).unwrap();
+    let ents: Vec<Entity> = (0..4).map(|_| world.spawn()).collect();
+    world.insert(ents[0], Aim { at: Some(ents[1]) }).unwrap();
+    world.insert(ents[1], Aim { at: None }).unwrap();
+    world.insert(ents[2], Aim { at: Some(ents[3]) }).unwrap();
+    // Out of index order, so the live world reuses slot 1 before slot 3.
+    world.despawn(ents[3]).unwrap();
+    world.despawn(ents[1]).unwrap();
+    host.add_plugin(Box::new(AimGame(2)), &mut world).unwrap();
+    assert_eq!(host.plugin(), Some(("aim_game", 2)));
+    assert_eq!(world.get::<Aim>(ents[0]), Some(&Aim { at: Some(ents[1]) }));
+    assert_eq!(
+        world.get::<Aim>(ents[2]),
+        Some(&Aim { at: Some(ents[3]) }),
+        "a stale handle survives the swap"
+    );
+    let next = world.spawn();
+    assert_eq!(
+        (next.index(), next.generation()),
+        (1, 2),
+        "spawns after the swap match the live world"
+    );
+}
+
 #[test]
 fn missing_migration_refuses_the_swap_or_resets_by_policy() {
     let mut host = ScriptHost::new();

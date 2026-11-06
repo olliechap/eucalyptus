@@ -28,7 +28,7 @@
 
 **Done (settings files reader, REFL-09).** `settings::files`, behind the non-default `project-files` feature, finds every `<module>.settings.ron` under `docs/game-engine/modules/` (`load_catalogue`), reads and writes saved values in a `config/` folder (`load_values`, `save_value`, `config_dir`) and lists the games (`games`). It is for tools: a packaged game has no `docs/` folder. `euc_knowledge` re-exports it under its old paths and keeps the project check, which needs the module specs.
 
-**Still to do.** The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
+**Still to do.** Container `TypeInfo` (`Option<T>`, `Vec<T>`, arrays) is a leaf that does not name its element type, so a persistent format cannot find an `Entity` inside one from `TypeInfo` alone (ECS-21). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
 
 
 ## Purpose and scope
