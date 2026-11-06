@@ -166,6 +166,61 @@ impl Entity {
         let (index, generation) = (index.parse::<u32>().ok()?, generation.parse::<u32>().ok()?);
         Self::from_bits((u64::from(generation) << 32) | u64::from(index))
     }
+
+    /// Reads an [`agent_id`](Self::agent_id) only in its canonical form, the one `agent_id`
+    /// writes: `"+3v1"` and `"03v1"` are refused, as is generation 0. Serde and `Reflect` decode
+    /// through this, so a round trip is exact (ECS-21).
+    fn from_canonical_agent_id(id: &str) -> Option<Self> {
+        Self::from_agent_id(id).filter(|entity| entity.agent_id() == id)
+    }
+}
+
+/// The form serde and `Reflect` give a malformed `Entity`.
+const ENTITY_FORM: &str = "\"<index>v<generation>\", such as \"3v1\"";
+
+/// An `Entity` is its canonical [`agent_id`](Entity::agent_id) text in every serde format, the
+/// same form `Reflect` and the agent tools use (ECS-21). A dead entity's id stays legal data: a
+/// stale handle that `World::is_alive` tells apart.
+impl Serialize for Entity {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.agent_id())
+    }
+}
+
+impl<'de> Deserialize<'de> for Entity {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Entity::from_canonical_agent_id(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!("Entity: expected {ENTITY_FORM}, found {text:?}"))
+        })
+    }
+}
+
+/// `Value::Str` of the canonical agent id, under the type name `"Entity"`, which persistent
+/// formats look for to map entity references to `EntityGuid` (ECS-21).
+impl euc_reflect::Reflect for Entity {
+    fn type_name(&self) -> &'static str {
+        "Entity"
+    }
+    fn type_info() -> &'static euc_reflect::TypeInfo {
+        static INFO: euc_reflect::TypeInfo =
+            euc_reflect::TypeInfo::leaf("Entity", euc_reflect::TypeKind::Primitive);
+        &INFO
+    }
+    fn to_value(&self) -> euc_reflect::Value {
+        euc_reflect::Value::Str(self.agent_id())
+    }
+    fn from_value(value: &euc_reflect::Value) -> Result<Self, euc_reflect::ReflectError> {
+        match value {
+            euc_reflect::Value::Str(text) => Entity::from_canonical_agent_id(text),
+            _ => None,
+        }
+        .ok_or_else(|| euc_reflect::ReflectError::Type {
+            name: "Entity".to_string(),
+            expected: ENTITY_FORM.to_string(),
+            found: format!("{value:?}"),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1373,10 +1428,15 @@ impl World {
         }
     }
 
+    /// A snapshot is the world as of the last flush: reservations not yet flushed, deferred
+    /// operations and queued events are not in it, so take it at a sync point. It keeps entity
+    /// ids exactly (an `Entity` inside a component is stored as its id and never remapped) and
+    /// the free list's order, so a restored world hands out the ids the live one would (ECS-21).
     pub fn snapshot_entities(&self) -> Result<String, EcsError> {
         ron::to_string(&EntitySnap {
             generations: self.generations.clone(),
             alive: self.alive.clone(),
+            free: self.free_for_snapshot(),
         })
         .map_err(|err| EcsError::Snapshot(err.to_string()))
     }
@@ -1384,7 +1444,7 @@ impl World {
     pub fn restore_entities(&mut self, text: &str) -> Result<(), EcsError> {
         let snap: EntitySnap =
             ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
-        self.restore_entity_state(snap.generations, snap.alive)
+        self.restore_entity_state(snap.generations, snap.alive, snap.free)
     }
 
     pub fn snapshot_column<T: Component + Serialize>(
@@ -1598,6 +1658,10 @@ impl World {
         set(self, entity, value)
     }
 
+    /// A snapshot is the world as of the last flush: reservations not yet flushed, deferred
+    /// operations and queued events are not in it, so take it at a sync point. It keeps entity
+    /// ids exactly (an `Entity` inside a component is stored as its id and never remapped) and
+    /// the free list's order, so a restored world hands out the ids the live one would (ECS-21).
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
         // The built-in guid column comes first, and only while a live entity holds a guid, so
         // the bytes depend on the world's state and not on when its first guid arrived. The
@@ -1614,6 +1678,7 @@ impl World {
         ron::to_string(&WorldSnap {
             generations: self.generations.clone(),
             alive: self.alive.clone(),
+            free: self.free_for_snapshot(),
             columns,
         })
         .map_err(|err| EcsError::Snapshot(err.to_string()))
@@ -1626,7 +1691,7 @@ impl World {
         // it was.
         let guids = self.check_guid_column(&snap)?;
         let links = Self::check_child_of_column(&snap)?;
-        self.restore_entity_state(snap.generations, snap.alive)?;
+        self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         self.restore_guids(guids)?;
         self.restore_child_of(links)?;
         for column in snap.columns {
@@ -1655,7 +1720,7 @@ impl World {
             .columns
             .iter()
             .any(|column| column.type_name == hierarchy::CHILD_OF_COLUMN);
-        self.restore_entity_state(snap.generations, snap.alive)?;
+        self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         let mut restored = 0;
         if !guids.is_empty() {
             self.restore_guids(guids)?;
@@ -2402,13 +2467,33 @@ impl World {
         Ok(())
     }
 
+    /// The free list a snapshot writes: `None` when it is the dead indices in ascending order,
+    /// which is what a restore derives, so worlds that never needed it keep their bytes (ECS-21).
+    /// The free list is always a permutation of the dead indices, so ascending is the test.
+    fn free_for_snapshot(&self) -> Option<Vec<u32>> {
+        (!self.free.windows(2).all(|pair| pair[0] < pair[1])).then(|| self.free.clone())
+    }
+
+    /// Every restore's first change. It checks first, so a refusal leaves the world as it was:
+    /// no reservations may be pending here, because the commands holding them would write into
+    /// whichever entity the restored world later gives those ids; and a snapshot's free list
+    /// must be a permutation of its dead indices.
     fn restore_entity_state(
         &mut self,
         generations: Vec<u32>,
         alive: Vec<bool>,
+        free: Option<Vec<u32>>,
     ) -> Result<(), EcsError> {
+        if *self.reserved.get_mut() != 0 {
+            return Err(EcsError::Snapshot(
+                "reservations pending: flush or drop them before restoring".into(),
+            ));
+        }
         if generations.len() != alive.len() {
             return Err(EcsError::Snapshot("entity header mismatch".into()));
+        }
+        if let Some(free) = &free {
+            check_free_list(free, &alive)?;
         }
         *self.reserved.get_mut() = 0;
         // Every hook forgets its state; the restore's own inserts rebuild it.
@@ -2420,12 +2505,13 @@ impl World {
         self.generations = generations;
         self.alive = alive;
         self.live = self.alive.iter().filter(|alive| **alive).count();
-        self.free = self
-            .alive
-            .iter()
-            .enumerate()
-            .filter_map(|(index, alive)| if *alive { None } else { Some(index as u32) })
-            .collect();
+        self.free = free.unwrap_or_else(|| {
+            self.alive
+                .iter()
+                .enumerate()
+                .filter_map(|(index, alive)| if *alive { None } else { Some(index as u32) })
+                .collect()
+        });
         self.archetypes.clear();
         self.archetype_epoch += 1;
         self.archetypes.push(Archetype::empty());
@@ -2494,6 +2580,31 @@ impl World {
 struct EntitySnap {
     generations: Vec<u32>,
     alive: Vec<bool>,
+    /// The free list, written only when it is not the dead indices in ascending order (ECS-21).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free: Option<Vec<u32>>,
+}
+
+/// A snapshot's free list must hold each of its dead indices exactly once (ECS-21).
+fn check_free_list(free: &[u32], alive: &[bool]) -> Result<(), EcsError> {
+    let bad = |what: String| EcsError::Snapshot(format!("free list: {what}"));
+    let dead = alive.iter().filter(|alive| !**alive).count();
+    if free.len() != dead {
+        return Err(bad(format!(
+            "{} entries for {dead} dead entities",
+            free.len()
+        )));
+    }
+    let mut seen = vec![false; alive.len()];
+    for &index in free {
+        match alive.get(index as usize) {
+            None => return Err(bad(format!("index {index} past the entities"))),
+            Some(true) => return Err(bad(format!("index {index} is alive"))),
+            Some(false) if seen[index as usize] => return Err(bad(format!("index {index} twice"))),
+            Some(false) => seen[index as usize] = true,
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2516,6 +2627,9 @@ fn decode_hex(hex: &str) -> Option<Vec<u8>> {
 struct WorldSnap {
     generations: Vec<u32>,
     alive: Vec<bool>,
+    /// As [`EntitySnap::free`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    free: Option<Vec<u32>>,
     columns: Vec<ColumnSnap>,
 }
 

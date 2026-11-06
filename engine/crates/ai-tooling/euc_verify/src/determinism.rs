@@ -24,6 +24,11 @@ const ENTITIES_PER_COMPONENT: usize = 16;
 pub struct SimState {
     pub generations: Vec<u32>,
     pub alive: Vec<bool>,
+    /// The world's free list, when its snapshot carries one: the order dead slots are reused in,
+    /// and so every id the world hands out next (ECS-21). `None` is the ascending order a
+    /// restore derives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<Vec<u32>>,
     /// Component name to one row per entity index: its value as text, or `None`.
     pub components: BTreeMap<String, Vec<Option<String>>>,
 }
@@ -33,6 +38,8 @@ pub struct SimState {
 struct WorldSnap {
     generations: Vec<u32>,
     alive: Vec<bool>,
+    #[serde(default)]
+    free: Option<Vec<u32>>,
     columns: Vec<ColumnSnap>,
 }
 
@@ -53,6 +60,7 @@ impl SimState {
         Ok(Self {
             generations: snap.generations,
             alive: snap.alive,
+            free: snap.free,
             components: snap
                 .columns
                 .into_iter()
@@ -68,6 +76,13 @@ impl SimState {
         for (generation, alive) in self.generations.iter().zip(&self.alive) {
             entities.write(&generation.to_le_bytes());
             entities.write(&[u8::from(*alive)]);
+        }
+        // Absent, the hash is as before ECS-21, so stored hashes stay valid.
+        if let Some(free) = &self.free {
+            entities.write(b"free");
+            for index in free {
+                entities.write(&index.to_le_bytes());
+            }
         }
         out.insert(ENTITIES.to_string(), entities.finish());
         for (name, rows) in &self.components {
@@ -87,6 +102,31 @@ impl SimState {
         out
     }
 
+    /// The first place the two free lists differ, as the entity slot at that position: two runs
+    /// with the same live entities can still differ in which ids they hand out next.
+    fn free_diff(&self, other: &SimState) -> Option<EntityDiff> {
+        if self.free == other.free {
+            return None;
+        }
+        let (left, right) = (self.free_order(), other.free_order());
+        let at = (0..left.len().max(right.len())).find(|&i| left.get(i) != right.get(i))?;
+        let show = |slot: Option<&u32>| Some(format!("free list position {at}: slot {slot:?}"));
+        Some(EntityDiff {
+            entity: *left.get(at).or(right.get(at))?,
+            workers_1: show(left.get(at)),
+            workers_n: show(right.get(at)),
+        })
+    }
+
+    /// The free list, derived ascending when the snapshot carries none.
+    fn free_order(&self) -> Vec<u32> {
+        self.free.clone().unwrap_or_else(|| {
+            (0..self.alive.len() as u32)
+                .filter(|&i| !self.alive[i as usize])
+                .collect()
+        })
+    }
+
     /// The entities whose `component` differs between `self` and `other`, as
     /// `(index, self's value, other's value)`.
     fn entity_diff(&self, other: &SimState, component: &str) -> Vec<EntityDiff> {
@@ -102,6 +142,7 @@ impl SimState {
                         workers_n: Some(format!("alive {:?} generation {:?}", right.0, right.1)),
                     })
                 })
+                .chain(self.free_diff(other))
                 .collect();
         }
         let empty = Vec::new();
@@ -447,5 +488,33 @@ mod tests {
         assert_eq!(diff.len(), 1);
         assert_eq!(diff[0].entity, 0);
         assert!(SimState::from_snapshot_ron("not ron").is_err());
+    }
+
+    #[test]
+    fn free_list_order_changes_the_entities_hash() {
+        let text = |free: &str| {
+            format!(r#"(generations:[1,1,1],alive:[false,true,false],{free}columns:[])"#)
+        };
+        let plain = SimState::from_snapshot_ron(&text("")).unwrap();
+        assert_eq!(plain.free, None);
+        // The hash of a snapshot without `free`, as before ECS-21.
+        let mut before = Fnv::new();
+        for (generation, alive) in [(1u32, false), (1, true), (1, false)] {
+            before.write(&generation.to_le_bytes());
+            before.write(&[u8::from(alive)]);
+        }
+        assert_eq!(plain.component_hashes(&[])[ENTITIES], before.finish());
+
+        let reordered = SimState::from_snapshot_ron(&text("free:Some([2,0]),")).unwrap();
+        assert_eq!(reordered.free, Some(vec![2, 0]));
+        assert_ne!(
+            reordered.component_hashes(&[])[ENTITIES],
+            plain.component_hashes(&[])[ENTITIES]
+        );
+        let diff = plain.entity_diff(&reordered, ENTITIES);
+        assert_eq!(diff.len(), 1, "{diff:?}");
+        assert_eq!(diff[0].entity, 0);
+        assert!(diff[0].workers_1.as_deref().unwrap().contains("position 0"));
+        assert!(plain.entity_diff(&plain.clone(), ENTITIES).is_empty());
     }
 }

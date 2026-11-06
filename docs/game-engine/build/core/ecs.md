@@ -846,26 +846,103 @@ fixtures, or the 500k server shard, put the gather near its budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-16 | todo |
+| P3b | M | ECS-16 | review |
 
-**Scope.** Make a world snapshot a complete in-session state. (1) `Entity` gets
-`Serialize`/`Deserialize` as its raw `to_bits` and a hand-written `Reflect` whose `TypeInfo`
-name is `"Entity"`, so components holding `Entity`, `Option<Entity>` or `Vec<Entity>` register
-with `register_reflected`/`register_reflect` and round-trip through world snapshots unchanged:
-world snapshots keep entity ids exactly, so they never remap, and a reference to a dead entity
-stays legal data (a stale handle). The agent surface's JSON form uses `agent_id`. (2) Snapshots
-carry the free list when it differs from the order a restore derives (ascending), written only
-then, so worlds that never despawned keep their bytes; after any restore, `spawn` and
-`EntityReserver` give the same ids as the live world would. (3) Persistent formats (saves,
-level source files, prefabs, clipboard) are not world snapshots: they map `Entity` to
-`EntityGuid` at their own boundary by finding `"Entity"` values through reflection, and each
-decides in its own WP what a reference to an entity without a guid does; replication maps to
-`NetEntity` in its codec. (3) is recorded in the spec, not built here. Tests: a component with
-`Option<Entity>` survives RON, MSNP and a hot swap; spawns after a restore match the live
-world's ids after mixed despawns; a never-despawned world's MSNP bytes are unchanged.
+**Goal.** A world snapshot is a complete in-session state: components holding `Entity` round-trip
+through it, and after any restore the world hands out exactly the ids the live world would.
 
-**Spec.** Module spec What to build items 15 and 20 and Entity lifecycle;
-`reviews/ecs16-expansion-review.md`; GAME-31; replication What to build item 2.
+**Read first.** `reviews/ecs21-expansion-review.md`; `reviews/ecs16-expansion-review.md`
+(facts 1 to 3); module spec What to build items 15 and 20 and Entity lifecycle; `src/lib.rs`
+(`Entity`, `spawn_now`, `flush_reserved`, `EntityReserver`, `despawn`, `remove_from_storage`,
+`restore_entity_state`, `snapshot_ron`, `restore_ron`, `restore_ron_known`, `restore_binary`,
+`snapshot_entities`, `restore_entities`); `src/guid.rs` (`EntityGuid`'s `Reflect`);
+`euc_verify/src/determinism.rs` (`SimState`); `euc_script/src/plugin.rs` (`swap_to`).
+
+**Change.** `euc_ecs/src/lib.rs`, `euc_ecs/src/tests.rs`, `euc_verify/src/determinism.rs`,
+`euc_script/src/tests.rs` (one test); docs below.
+
+**API.**
+
+```rust
+// Entity: Serialize/Deserialize as its canonical agent id, "<index>v<generation>" ("3v1").
+impl serde::Serialize for Entity { /* … */ }
+impl<'de> serde::Deserialize<'de> for Entity { /* canonical text only; generation 0 refused */ }
+// Entity: Reflect as Value::Str(agent_id()), TypeInfo::leaf("Entity", TypeKind::Primitive).
+impl euc_reflect::Reflect for Entity { /* … */ }
+```
+
+**Steps.**
+1. `Entity` serde and `Reflect` as above. A decoder accepts a string only when
+   `Entity::from_agent_id(s)` exists and its `agent_id()` equals `s` (so `"+3v1"`, `"03v1"` and
+   generation 0 are refused); serde errors and `ReflectError::Type` name `"Entity"` and the form
+   `"<index>v<generation>"`. A dead entity's id stays legal data (a stale handle).
+2. `WorldSnap` and `EntitySnap` gain `free: Option<Vec<u32>>` with
+   `#[serde(default, skip_serializing_if = "Option::is_none")]`. Snapshots write
+   `Some(free)` only when the free list is not the dead indices in ascending order.
+3. Every restore path decodes and checks `free` before anything changes: a permutation of the
+   snapshot's dead indices (length equal to the dead count, each below `generations.len()`, each
+   dead, no repeats), else `EcsError::Snapshot`. `restore_entity_state` takes it when present and
+   derives ascending when absent. MSNP stays version 1; `schema_hash` is unchanged.
+4. Every restore path refuses, before any change, a target world with pending reservations
+   (`EcsError::Snapshot("reservations pending: flush or drop them before restoring")`). The
+   `snapshot_ron` and `snapshot_entities` docs say a snapshot is the world as of the last flush:
+   unflushed reservations, deferred operations and queued events are not in it.
+5. `euc_verify`'s `SimState` reads the optional `free` and folds it into the `(entities)`
+   pseudo-component's hash and diff; absent, the hash is as before.
+6. Docs: ECS spec Implementation status; Entity lifecycle gains the rules (world snapshots keep
+   ids exactly and never remap; persistent formats map `Entity` to `EntityGuid` at their own
+   boundary and each decides in its own WP what a reference to an entity without a guid does;
+   replication maps to `NetEntity`; container `TypeInfo` does not expose its element type yet);
+   Snapshots item notes the free list and that the built-in `ChildOf` column keeps its hex-bits
+   rows; reflection spec Still to do gains the container element-type line; `progress.md`.
+
+**Tests.**
+- `entity_serde_is_the_agent_id`: RON and `serde_json` give `"3v1"`; non-canonical strings,
+  generation 0 and numbers are refused.
+- `entity_reflects_as_agent_id`: `Value::Str("3v1")`, `TypeInfo` name `"Entity"`; the same
+  refusals as serde.
+- `entity_refs_survive_ron_and_msnp`: a `register_reflect` component with `Option<Entity>` and
+  `Vec<Entity>` and a `register_reflected` component with `Entity`, including a stale handle and
+  `None`; equal after RON and MSNP round trips, identical bytes on a second snapshot.
+- `agent_json_matches_for_serde_and_reflect`: the same `Entity` shows as `"3v1"` through
+  `ComponentType::of` and `ComponentType::reflect`.
+- `spawns_after_restore_match_live_world`: despawns out of index order interleaved with spawns;
+  the next eight `spawn`s and `reserve_entity` ids are equal in the live world and after
+  `restore_ron`, `restore_binary` and `restore_entities`.
+- `ascending_or_no_despawns_writes_no_free_list`: no `free` field; `WITHOUT_HIERARCHY_MSNP`
+  unchanged.
+- `restore_refuses_a_bad_free_list`: a repeat, an alive index, a missing dead index and one past
+  the end, each leaving the world unchanged.
+- `snapshot_is_as_of_the_last_flush`: a snapshot taken with a reservation pending restores into a
+  fresh world that hands out the reserved id again; `restore_refuses_pending_reservations`: a
+  target with a pending reservation is refused and unchanged.
+- `euc_verify`: `free_list_order_changes_the_entities_hash`; a snapshot without `free` hashes as
+  before.
+- `euc_script`: `swap_keeps_entity_refs`: a plugin component with `Option<Entity>` survives
+  `swap_to`, and spawns after the swap match the live world.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs -p euc_verify -p euc_script`; `cargo run -p xtask -- ci`; the
+docs in step 6 are updated.
+
+**Review.** One text form for `Entity` everywhere (serde, `Reflect`, JSON), canonical only. Worlds
+that never needed the free list keep their bytes. A bad free list or pending reservations change
+nothing. The determinism checker sees allocator order. No new `unsafe`, settings or crates.
+
+**Built (2026-11-06).** `Entity` has hand-written serde and `Reflect` impls in `src/lib.rs` over a
+private `from_canonical_agent_id`; `WorldSnap` and `EntitySnap` carry `free`, written by
+`free_for_snapshot` (an ascending list is the derived one, since the free list is always a
+permutation of the dead indices) and checked by `check_free_list`. `restore_entity_state` is every
+restore's first change, so it refuses pending reservations and a bad free list before touching
+anything. `map_reflected_snapshot` reads and writes the same `WorldSnap`, so a plugin swap keeps
+the field. The tests are in `tests/entity_refs.rs` (`agent_json_matches_for_serde_and_reflect`
+needs the `tools` feature), `euc_verify`'s `determinism.rs` and `euc_script`'s `tests.rs`.
+`WITHOUT_HIERARCHY_MSNP` is unchanged.
+
+**Still open.** Generations wrap after 2^32 reuses of one slot: `wrapping_add(1).max(1)` reuses
+generation 1, which breaks module rule 3 for a slot reused at a high rate over long uptime. Not
+this WP's; it needs its own.
 
 ### ECS-22 One canonical name per reflected component
 
