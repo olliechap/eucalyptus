@@ -883,7 +883,7 @@ Provisional on: REPL-02, REPL-01, ECS-09, REFL-04, REFL-02 and TRAN-01 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-03, ECS-11, ECS-19 | doing |
+| P3b | L | REPL-03, ECS-11, ECS-19 | review |
 
 **Goal.** The server gathers only what changed (ECS-11 changes, ECS-19 removals), keeps each
 entity's recent encoded states in a state history shared by all clients, and sends each client
@@ -1217,9 +1217,66 @@ templates and how authored data spells a class moved to REPL-19.
 
 **Removals (from ECS-19)** (kept as Step 3).
 
+**Built.** In two PRs: the state history, erased delta functions and change-driven gather
+(#332), then wire version 2, per-client baselines, selection, the client's history and nacks, and
+`SendMode` (this PR). As specified, with these choices:
+- An empty delta counts as covered only when nothing newer is in flight (`covered == acked`);
+  otherwise it is sent, so a client whose in-flight state later toggled back still ends on the
+  newest state.
+- An entity that becomes oversize drops its baselines, its in-flight full states included: its
+  `EventState`s move the client past them, and an empty delta against one would leave stale
+  bulk components on the client (`oversize_drops_a_full_state_in_flight`, which loses the first
+  message after the entity fits again).
+- On the client, a delta whose baseline is gone is counted as `dropped_stale` when the client
+  already holds newer state for the entity, and `dropped_unknown` when it is older than the
+  newest server tick heard and the entity is neither mapped nor buffered (its `Despawn`
+  overtook it). Only the rest is `missing_baseline`, so reordering and loss leave it at 0.
+- The reliable path is still a walk of the whole view, but as one ordered pass over the view
+  and the table, skipped while the table's epoch and the view are unchanged. In delta mode the
+  `EventState` and oversize checks look only at entities whose snapshot state, event state,
+  owner or snapshot limit changed, new ones, and ones a refused write skipped
+  (`a_refused_event_write_is_resent`).
+- `Snapshot::entities` lists the table's entities born by the tick. `RegisteredComponent` gains
+  a third crate-private function, `read_value`, which the client's full-body decode uses.
+- `client_states_existed_on_the_server` runs inside `convergence_under_loss` and
+  `late_loss_notice_converges`, and skips oversize entities, whose `EventState`s apply one at a
+  time (REPL-20). `state_before_spawn_is_buffered`, the owner-slot refusal,
+  `no_snapshot_before_the_hello_is_acked` (the server's first `Hello` is lost, then the client's
+  ack of the resent one is held) and `hostile_nacks_are_bounded` are in `tests/handshake.rs`,
+  which has the hand-made server and client. The decoder hardening is in `client/tests.rs`
+  (including bodies that under- or over-fill their `len`) and `tests/handshake.rs`.
+- The client history is not in arenas (R4, Step 8): it is a `BTreeMap` per entity of states by
+  tick, each a `Vec` of `(id, bits, Vec<u8>)`. REPL-08 moves it to per-tick arenas before it
+  gates client allocations. An entity's states leave the ring when it gets a new one, and the
+  buffered (unmapped) entities are kept in order of their newest tick, so a receive's pruning
+  costs what it removes (`an_entity_keeps_only_the_ring`, `at_most_1024_entities_are_buffered`).
+- `tests/alloc.rs` also reports a steady client receive (R9): 145 allocations per receive, 7.6
+  per applied delta (4 clients, 200 entities, 20 changes a tick, 800 receives), mostly the
+  decoded states' `Vec`s.
+- `convergence_under_loss` runs 64 seeded cases (32 at 10% loss, 32 at 30%) in CI; the spec's
+  10,000 per CI run are not met (nightly runner).
+- `tests/alloc.rs` runs without libtest's harness: 4 clients, 200 entities, 20 changes a tick,
+  400 warm ticks, then 200 counted sends with 0 allocations.
+- `cargo test -p euc_replication --release --test bench -- --ignored`: `bench_repl_16x60`
+  median 2.4 to 2.6 ms a tick over 15 samples (each the mean of 60 ticks), against the 0.2 ms
+  target and 0.4 ms hard limit. Measured in a shared cloud container, whose medians vary about
+  30% from run to run (the reviewer measured 3.3 ms there). A first version measured 13.9 ms;
+  the ordered view pass and the changed-only `EventState` checks brought it to 2.5 ms.
+- Where the time goes (the reviewer's callgrind profile at the first push, timed ticks only):
+  `send_client` is 96% of `ReplicationServer::send`. Of that, `send_deltas` is about 62%
+  (message writing in `flush_plan` about 27%, the candidate loop's map lookups about 25%,
+  `encode_entity` about 10% with about 15 cache hits per encode), and the `EventState` and
+  oversize checks about 35%. Gather and history are about 4%, transport about 0.1%. All of it
+  is REPL-04's own selection and checks: REPL-21, REPL-20 and REPL-07 take it on, in that order.
+- The bench also prints the mean client receive (200 changed entities of 2,000 held): 0.61 ms,
+  from 1.07 ms before the prune change above.
+
 Still open:
 - Person check: networking code review (module rule 4).
-- Person check: `bench_repl_16x60` on the reference runner, reported, not gated (REPL-07 gates it).
+- Person check: merging with `bench_repl_16x60` at 2.5 ms against the 0.4 ms hard limit (module
+  spec Testing: hard limits block merge), on the delegated report-not-gate ruling (Q5). Accepted
+  for REPL-04 by the delegated Decision Maker (2026-11-06); REPL-07 gates it at P3b, after
+  REPL-21 and REPL-20 (`reviews/repl04b-pr333-review.md`, "Ruling: REPL-07 scope").
 
 ### REPL-05 RPCs and validators
 
@@ -1282,7 +1339,12 @@ facts, the team input included, is read through both `changed_since` and removal
 **From REPL-04.** The accumulator replaces REPL-04's round-robin selection function. It resets when
 a send is acked, or is restored on loss, not zeroed on send, because REPL-04 resends only on
 loss. REPL-07 may give near pawns resend-until-acked (REPL-08's rule for owned entities). Done
-when gains: `bench_repl_16x60` passes its hard limit.
+when gains: `bench_repl_16x60` passes its 0.4 ms hard limit at P3b, measured on REPL-04's
+fixture (every client holding every entity, so relevancy does not count toward it), with the
+target (0.2 ms) reported. The accumulator reads REPL-21's records in O(1) per candidate, and
+the budget limits what is written, not only what is sent. If the gate cannot be met, the WP
+stops and brings the profile to review: the gate does not move to a later milestone without a
+ruling.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -1309,7 +1371,9 @@ first message). When its slot is set and nothing else needs sending, it sends an
 message newer than any it has handed over, since `snapshot` is `Unreliable`. Owned entities resend
 every tick until acked: each send sets `covered` back to `acked` for them. `SnapshotNack` is how a
 client asks for full state of entities (NETC-03's "request full owned state"). REPL-08 gates
-client-side allocation in apply.
+client-side allocation in apply. Before that gate, the client history moves from REPL-04's
+per-entity `BTreeMap` of `Vec` states to per-tick arenas (R4); `tests/alloc.rs` reports 145
+allocations per steady receive at REPL-04.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -1395,13 +1459,15 @@ policy drops.
 |---|---|---|---|
 | P6 | L | REPL-07 | todo |
 
-**Scope.** Serialise each component once per tick and build packets in parallel. Gate:
+**Scope.** Build packets in parallel, sharing REPL-04's per-tick serialise-once cache across workers. Gate:
 `bench_repl_150x60`, `bench_repl_48x128`.
 
-**From REPL-04.** Make per-client records dense (REPL-04 keeps them in the view's per-entity map).
+**From REPL-04.** Per-client records are dense since REPL-21; keep them within the views memory budget at 150
+clients.
 Compacting ticks to `u32` needs a clamp pass that turns baselines older than the ring into none.
 If delta encodes dominate `bench_repl_150x60`, coalesce baselines: delta against an acked tick
-other clients share, which means keeping more than the newest acked tick per entry.
+other clients share, which means keeping more than the newest acked tick per entry. A spawn wave
+allocates twice per component per entity in the state history; size an entity's buffers once.
 
 **Spec.** Task slicing step 10.
 
@@ -1504,12 +1570,15 @@ a game spawns its replicated level entities on the server only, and clients rece
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | todo |
+| P3b | M | REPL-21 | todo |
 
 **Goal.** A server send does per-client work in proportion to what changed, on the reliable path too.
 - `Despawn`s come from the tick's retired list, `Spawn`s from the tick's new entities, and
   `EventState`s from the tick's changed event-stream components (and the changed snapshot
   components of oversize entities).
+- Each changed entity's filtered size, oversize verdict and event-stream diff are computed once
+  per entity, per facts value, per tick, and shared by every client, like REPL-04's serialise-once
+  cache. Per client only the filter and the record update remain.
 - Each of these is filtered per client, plus a per-client pending queue for what `WouldBlock`
   held back.
 - This replaces REPL-03's walk over every spawned entity and every registered component per
@@ -1521,12 +1590,47 @@ a game spawns its replicated level entities on the server only, and clients rece
   `event_stream_removal_and_condition_change_arrive`, `oversize_entity_goes_on_events`).
 - `a_quiet_tick_visits_no_entity`: with no change, the reliable path visits no entity (a counter
   in `SendReport`).
-- `bench_repl_16x60` reported again.
+- `bench_repl_16x60` reported again, with the profile split. This is a checkpoint, not a gate:
+  above 1.0 ms, the reviewer re-plans REPL-07's scope before REPL-07 starts.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Nothing reliable is lost or reordered under `WouldBlock`. A new client still gets every
 spawned entity.
+
+### REPL-21 Dense per-client records and the snapshot send path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | REPL-04 | todo |
+
+**Goal.** The per-client snapshot path costs a few array or hash-slot reads per candidate, never a
+tree search, in the layout P6 keeps, so REPL-07 can gate `bench_repl_16x60` at P3b.
+- Each client's records (`acked`, `covered`, pending, oversize, flags) sit in a compact list, at
+  most 16 bytes of hot fields each, found from a NetEntity index in O(1) (for example an
+  open-addressed index → slot table sized to the client's entities), with the generation checked
+  on every lookup. A cold side table may hold what the hot record does not.
+- The server table and the state history's per-entity lookups (`born`, `changed_tick`, owner) are
+  O(1) by index.
+- `write_snapshot` copies a cached body word-wise, not per byte.
+- A message's plan is built in wire order (groups by offset, then index), with no sort per flush.
+- No behaviour change: wire version 2 is unchanged, every REPL-03 and REPL-04 test passes
+  unchanged, and `tests/alloc.rs` still counts 0.
+
+**Tests.**
+- Every existing `euc_replication` test, unchanged.
+- `reused_index_never_reads_the_old_record`: a despawned index reused with a new generation
+  starts with no baseline on every client.
+- `client_records_memory_at_p6_shape`: 150 clients with 8,000 entities each over 60,000 indices
+  fit the spec's per-client views estimate (about 19 MB, 16 bytes per relevant entity), with the
+  lookup table counted.
+
+**Done when.** `cargo test -p euc_replication`; `cargo test -p euc_replication --release --test
+bench -- --ignored` with its result and a profile split (send path, reliable checks, gather) in the
+Built note; `cargo run -p xtask -- ci`.
+
+**Review.** No per-candidate tree or map search remains on the snapshot path. It does not delay
+REPL-08: both edit `server.rs`, and the second to merge rebases.
 
 ## Module rules for implementers
 

@@ -47,7 +47,7 @@ enum Core {
 #[non_exhaustive]
 pub struct ReplicationPlugin {
     pub role: NetRole,
-    /// Held for REPL-04 onwards; REPL-03 reads none of it.
+    /// The server reads `ring_ticks` (REPL-04); the rest is held for later WPs.
     pub config: ReplicationConfig,
     host: ReplicationHost,
     core: Core,
@@ -85,7 +85,15 @@ impl ReplicationPlugin {
         })
     }
 
+    /// Sets the config; a server core is rebuilt with it, so call this before adding the plugin.
     pub fn with_config(mut self, config: ReplicationConfig) -> Self {
+        if matches!(self.core, Core::Server(_)) {
+            self.core = Core::Server(Arc::new(Mutex::new(ReplicationServer::with_config(
+                Arc::clone(&self.host.registry),
+                self.host.channels,
+                &config,
+            ))));
+        }
         self.config = config;
         self
     }

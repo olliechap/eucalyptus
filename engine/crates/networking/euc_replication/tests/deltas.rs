@@ -1,0 +1,816 @@
+//! Baselines and deltas end to end over loopback (REPL-04): convergence under loss, the
+//! baseline rules, nack recovery, owner filtering through the serialise-once cache, resyncs and
+//! `snapshot()`.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::*;
+use euc_ecs::{Entity, WorldDesc};
+use euc_replication::{
+    ApplyReport, NetEntity, Owner, Replicated, ReplicatedState, ReplicationConfig, StreamKind,
+};
+use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
+
+fn link(seed: u64, loss: f32, latency_ms: f32) -> NetConditioner {
+    NetConditioner::symmetric(
+        LinkModel {
+            latency_ms,
+            jitter: JitterModel::Normal { sigma_ms: 8.0 },
+            loss: LossModel::Random { p: loss },
+            duplicate_p: 0.02,
+            reorder_p: 0.05,
+            ..LinkModel::default()
+        },
+        seed,
+    )
+}
+
+fn clean(seed: u64) -> NetConditioner {
+    NetConditioner::symmetric(LinkModel::default(), seed)
+}
+
+fn blackout(seed: u64) -> NetConditioner {
+    NetConditioner::symmetric(
+        LinkModel {
+            loss: LossModel::Random { p: 1.0 },
+            ..LinkModel::default()
+        },
+        seed,
+    )
+}
+
+/// Adds every client's last report into `into`.
+fn add_reports(s: &Session, into: &mut [ApplyReport]) {
+    for (c, total) in s.clients.iter().zip(into.iter_mut()) {
+        let r = c.last.as_ref().unwrap();
+        total.missing_baseline += r.missing_baseline;
+        total.nacks_sent += r.nacks_sent;
+        total.deltas += r.deltas;
+        total.full_states += r.full_states;
+        total.buffered += r.buffered;
+    }
+}
+
+/// Seeded churn: spawns, writes, removals and re-adds, owner moves, oversize transitions and
+/// despawns (which free indices for reuse).
+struct Churn {
+    rng: Rng,
+    live: Vec<Entity>,
+}
+
+impl Churn {
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng(seed),
+            live: Vec::new(),
+        }
+    }
+
+    fn tick(&mut self, s: &mut Session) {
+        let clients = s.clients.len();
+        if self.live.len() < 20 && self.rng.chance(40) {
+            let e = s.spawn();
+            let x = self.rng.unit() * 500.0;
+            s.server.world.insert(e, Position { x, y: -x }).unwrap();
+            self.live.push(e);
+        }
+        let n = self.live.len();
+        for _ in 0..3 {
+            if n == 0 {
+                break;
+            }
+            let e = self.live[self.rng.below(n as u64) as usize];
+            let owner = self.rng.below(clients as u64 + 1) as usize;
+            let conn = if owner < clients {
+                s.server_conn(owner)
+            } else {
+                None
+            };
+            let v = self.rng.next();
+            let w = &mut s.server.world;
+            match self.rng.below(12) {
+                0 | 1 => w
+                    .insert(
+                        e,
+                        Position {
+                            x: self.rng.unit() * 500.0,
+                            y: self.rng.unit(),
+                        },
+                    )
+                    .unwrap(),
+                2 => w
+                    .insert(
+                        e,
+                        Ammo {
+                            rounds: (v % 1000) as u16,
+                        },
+                    )
+                    .unwrap(),
+                3 => w.remove::<Ammo>(e).unwrap(),
+                4 => w
+                    .insert(
+                        e,
+                        Pose {
+                            lean: self.rng.unit(),
+                        },
+                    )
+                    .unwrap(),
+                5 => w.remove::<Pose>(e).unwrap(),
+                6 => w.insert(e, Label(v as u32)).unwrap(),
+                7 => w.insert(e, Secret { code: v as u32 }).unwrap(),
+                8 => match conn {
+                    Some(conn) => w.insert(e, Owner(conn)).unwrap(),
+                    None => w.remove::<Owner>(e).unwrap(),
+                },
+                9 => w.remove::<Position>(e).unwrap(),
+                // Oversize and back.
+                10 => insert_bulk(w, e, if v.is_multiple_of(3) { 10 } else { 1 }, v as i64),
+                _ => insert_bulk(w, e, 0, 0),
+            }
+        }
+        if n > 4 && self.rng.chance(6) {
+            let at = self.rng.below(n as u64) as usize;
+            let e = self.live.swap_remove(at);
+            s.server.world.despawn(e).unwrap();
+        }
+    }
+}
+
+/// Each client's view per tick, kept for the last 600 ticks.
+#[derive(Default)]
+struct Views {
+    by_tick: BTreeMap<u64, Vec<Option<ReplicatedState>>>,
+}
+
+impl Views {
+    fn record(&mut self, s: &Session) {
+        let views = (0..s.clients.len())
+            .map(|i| {
+                s.server_conn(i)
+                    .and_then(|c| s.server.core.view(&s.server.world, c))
+            })
+            .collect();
+        self.by_tick.insert(s.tick, views);
+        while self.by_tick.len() > 600 {
+            self.by_tick.pop_first();
+        }
+    }
+
+    /// Each entity's snapshot-stream state on each client equals that client's view at the
+    /// entity's state tick.
+    fn check(&self, s: &Session) {
+        for (i, c) in s.clients.iter().enumerate() {
+            let state = c.core.state(&c.world);
+            for (net, components) in state.iter() {
+                let Some(at) = c.core.map().state_tick(net) else {
+                    continue;
+                };
+                let Some(Some(view)) = self.by_tick.get(&at).map(|v| &v[i]) else {
+                    continue;
+                };
+                let Some((_, held)) = view.iter().find(|(n, _)| *n == net) else {
+                    panic!("client {i}: {net:?} at tick {at} was not in the view");
+                };
+                let snapshot = |list: &[(euc_replication::ComponentNetId, Vec<u8>)]| {
+                    list.iter()
+                        .filter(|(id, _)| {
+                            c.registry.component(*id).unwrap().desc.stream == StreamKind::Snapshot
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let (got, want) = (snapshot(components), snapshot(held));
+                // An oversize entity's state comes as one `EventState` per component, which
+                // REPL-03's path applies as each arrives: skipped until REPL-20.
+                let bulk1 = c.registry.net_id::<Bulk1>().unwrap();
+                if got.iter().chain(&want).any(|(id, _)| *id == bulk1) {
+                    continue;
+                }
+                if got != want {
+                    let ids = |l: &[(euc_replication::ComponentNetId, Vec<u8>)]| {
+                        l.iter()
+                            .map(|(id, b)| (id.index(), b.iter().map(|x| *x as u64).sum::<u64>()))
+                            .collect::<Vec<_>>()
+                    };
+                    let around: Vec<_> = (at.saturating_sub(3)..=at + 3)
+                        .filter_map(|t| {
+                            let v = self.by_tick.get(&t)?[i].as_ref()?;
+                            let (_, h) = v.iter().find(|(n, _)| *n == net)?;
+                            Some((t, ids(&snapshot(h))))
+                        })
+                        .collect();
+                    panic!(
+                        "client {i}: {net:?} at state tick {at}, now {}: held {:?}, view {:?}, around {around:?}",
+                        s.tick,
+                        ids(&got),
+                        ids(&want)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// One seeded run: churn on a lossy link, then a clean second. Returns the clients' totals.
+fn lossy_run(seed: u64, loss: f32) -> Vec<ApplyReport> {
+    let mut s = Session::with(2, |i| Some(link(seed * 10 + i as u64, loss, 30.0)), |_| {});
+    let mut churn = Churn::new(seed);
+    let mut views = Views::default();
+    let mut totals = vec![ApplyReport::default(); 2];
+    for _ in 0..150 {
+        churn.tick(&mut s);
+        s.step();
+        add_reports(&s, &mut totals);
+        views.record(&s);
+        views.check(&s);
+    }
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        assert!(c.endpoint.set_conditioner(&clean(seed * 10 + 5 + i as u64)));
+    }
+    for _ in 0..60 {
+        s.step();
+        add_reports(&s, &mut totals);
+        views.record(&s);
+        views.check(&s);
+    }
+    s.check_all()
+        .unwrap_or_else(|e| panic!("seed {seed}, loss {loss}: {e}"));
+    totals
+}
+
+#[test]
+fn convergence_under_loss() {
+    // 64 seeded cases (32 at 10% loss, 32 at 30%), which also check
+    // `client_states_existed_on_the_server` every tick.
+    let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
+    let cases: Vec<(u64, f32)> = (0..32)
+        .flat_map(|seed| [(seed, 0.1), (1000 + seed, 0.3)])
+        .filter(|(seed, _)| only.is_none_or(|o| o == *seed))
+        .collect();
+    std::thread::scope(|scope| {
+        for chunk in cases.chunks(8) {
+            scope.spawn(move || {
+                for &(seed, loss) in chunk {
+                    for total in lossy_run(seed, loss) {
+                        assert_eq!(total.missing_baseline, 0, "seed {seed}");
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn reordering_keeps_baselines() {
+    let reorder = |seed| {
+        NetConditioner::symmetric(
+            LinkModel {
+                latency_ms: 20.0,
+                jitter: JitterModel::Normal { sigma_ms: 15.0 },
+                reorder_p: 0.3,
+                ..LinkModel::default()
+            },
+            seed,
+        )
+    };
+    let mut s = Session::with(2, |i| Some(reorder(70 + i as u64)), |_| {});
+    let mut churn = Churn::new(3);
+    let mut totals = vec![ApplyReport::default(); 2];
+    for _ in 0..200 {
+        churn.tick(&mut s);
+        s.step();
+        add_reports(&s, &mut totals);
+    }
+    s.run(60);
+    s.check_all().unwrap();
+    for t in totals {
+        assert_eq!((t.missing_baseline, t.nacks_sent), (0, 0));
+        assert!(t.deltas > 0);
+    }
+}
+
+#[test]
+fn missing_baseline_recovers_by_nack() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    let f = s.spawn();
+    for k in 0..10 {
+        s.server
+            .world
+            .insert(
+                e,
+                Position {
+                    x: k as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.server
+            .world
+            .insert(
+                f,
+                Position {
+                    x: -k as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.step();
+    }
+    s.run(5);
+    s.check_all().unwrap();
+    let net = s.server.core.net_entity(e).unwrap();
+    s.clients[0].core.forget_history(net);
+    s.server
+        .world
+        .insert(e, Position { x: 50.0, y: 1.0 })
+        .unwrap();
+    s.server
+        .world
+        .insert(f, Position { x: 51.0, y: 1.0 })
+        .unwrap();
+    s.step();
+    let r = s.clients[0].last.as_ref().unwrap().clone();
+    // The delta for `e` is skipped and nacked; `f`'s in the same message applies.
+    assert_eq!((r.missing_baseline, r.nacks_sent, r.deltas), (1, 1, 1));
+    let pf = s.proxy(0, f).unwrap();
+    assert!((s.clients[0].world.get::<Position>(pf).unwrap().x - 51.0).abs() < 0.01);
+    // Loopback's RTT is a tick or two: converged within 2 RTT plus a tick.
+    let mut ticks = 0;
+    while s.check_all().is_err() {
+        s.step();
+        ticks += 1;
+        assert!(ticks <= 5, "not converged after {ticks} ticks");
+    }
+    assert!(s.server.core.mode() == euc_replication::SendMode::Delta);
+}
+
+#[test]
+fn late_loss_notice_converges() {
+    // 150 ms each way: `lost` arrives several sends after the loss.
+    let mut s = Session::with(2, |i| Some(link(40 + i as u64, 0.15, 150.0)), |_| {});
+    let mut churn = Churn::new(21);
+    let mut views = Views::default();
+    for _ in 0..200 {
+        churn.tick(&mut s);
+        s.step();
+        views.record(&s);
+        views.check(&s);
+    }
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        assert!(c.endpoint.set_conditioner(&clean(90 + i as u64)));
+    }
+    s.run(90);
+    s.check_all().unwrap();
+    // Once converged and quiet, nothing is resent.
+    s.run(30);
+    s.step();
+    assert_eq!(s.last_send.deltas + s.last_send.full_states, 0);
+}
+
+#[test]
+fn static_entities_are_sent_once() {
+    let mut s = Session::with(1, |_| Some(clean(1)), |_| {});
+    s.connect_all();
+    s.run(5);
+    let n = 12;
+    for k in 0..n {
+        let e = s.spawn();
+        s.server
+            .world
+            .insert(
+                e,
+                Position {
+                    x: k as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+    }
+    let mut sent = 0;
+    for _ in 0..60 {
+        s.step();
+        sent += s.last_send.deltas + s.last_send.full_states;
+    }
+    s.check_all().unwrap();
+    assert_eq!(sent, n);
+    // One blackout tick while new statics go: each is resent once, after its loss.
+    for k in 0..n {
+        let e = s.spawn();
+        s.server
+            .world
+            .insert(
+                e,
+                Position {
+                    x: k as f32,
+                    y: 9.0,
+                },
+            )
+            .unwrap();
+    }
+    assert!(s.clients[0].endpoint.set_conditioner(&blackout(1)));
+    s.step();
+    let mut sent = s.last_send.deltas + s.last_send.full_states;
+    assert!(s.clients[0].endpoint.set_conditioner(&clean(2)));
+    for _ in 0..120 {
+        s.step();
+        sent += s.last_send.deltas + s.last_send.full_states;
+    }
+    s.check_all().unwrap();
+    assert_eq!(sent, 2 * n);
+}
+
+#[test]
+fn a_quiet_tick_encodes_nothing() {
+    let mut s = Session::new(2);
+    s.connect_all();
+    let mut churn = Churn::new(5);
+    for _ in 0..40 {
+        churn.tick(&mut s);
+        s.step();
+    }
+    s.run(30);
+    s.check_all().unwrap();
+    s.step();
+    let r = &s.last_send;
+    assert_eq!((r.encoded, r.candidates, r.bytes), (0, 0, 0), "{r:?}");
+}
+
+#[test]
+fn owner_change_across_a_baseline() {
+    let mut s = Session::new(3);
+    s.connect_all();
+    let e = s.spawn();
+    s.server.world.insert(e, Ammo { rounds: 5 }).unwrap();
+    s.server.world.insert(e, Pose { lean: 0.5 }).unwrap();
+    s.own(e, 0);
+    let never_owner = |s: &Session| {
+        if let Some(p) = s.proxy(2, e) {
+            assert!(s.clients[2].world.get::<Ammo>(p).is_none());
+        }
+    };
+    for k in 0..20 {
+        s.server.world.insert(e, Ammo { rounds: k }).unwrap();
+        s.step();
+        never_owner(&s);
+    }
+    s.check_all().unwrap();
+    // Move ownership while every client's baseline predates it, changing nothing else.
+    s.own(e, 1);
+    for _ in 0..10 {
+        s.step();
+        never_owner(&s);
+    }
+    s.check_all().unwrap();
+    let (p0, p1) = (s.proxy(0, e).unwrap(), s.proxy(1, e).unwrap());
+    assert!(s.clients[0].world.get::<Ammo>(p0).is_none());
+    assert!(s.clients[0].world.get::<Pose>(p0).is_some());
+    assert_eq!(
+        s.clients[1].world.get::<Ammo>(p1),
+        Some(&Ammo { rounds: 19 })
+    );
+    assert!(s.clients[1].world.get::<Pose>(p1).is_none());
+    for k in 0..10 {
+        s.server.world.insert(e, Ammo { rounds: 100 + k }).unwrap();
+        s.step();
+        never_owner(&s);
+    }
+    s.check_all().unwrap();
+}
+
+#[test]
+fn serialise_once_never_crosses_owners() {
+    let mut s = Session::new(2);
+    s.connect_all();
+    let owned = s.spawn();
+    s.server.world.insert(owned, Ammo { rounds: 1 }).unwrap();
+    s.own(owned, 0);
+    s.run(10);
+    s.check_all().unwrap();
+    // Only the owned entity changes: the two clients' facts differ, so nothing is shared.
+    let mut hits = 0;
+    for k in 0..10 {
+        s.server
+            .world
+            .insert(owned, Ammo { rounds: 10 + k })
+            .unwrap();
+        s.server
+            .world
+            .insert(
+                owned,
+                Position {
+                    x: k as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.step();
+        hits += s.last_send.cache_hits;
+        s.check_all().unwrap();
+    }
+    assert_eq!(hits, 0);
+    // An unowned entity changing: both clients hold one baseline tick, so one encode serves both.
+    let shared = s.spawn();
+    s.run(10);
+    let mut hits = 0;
+    for k in 0..10 {
+        s.server
+            .world
+            .insert(
+                shared,
+                Position {
+                    x: k as f32,
+                    y: 1.0,
+                },
+            )
+            .unwrap();
+        s.step();
+        hits += s.last_send.cache_hits;
+    }
+    assert!(hits >= 5, "{hits}");
+    s.check_all().unwrap();
+    let p1 = s.proxy(1, owned).unwrap();
+    assert!(s.clients[1].world.get::<Ammo>(p1).is_none());
+}
+
+#[test]
+fn baseline_older_than_the_ring_sends_full_state() {
+    let mut config = ReplicationConfig::default();
+    config.ring_ticks = 32;
+    let mut s = Session::configured(1, |_| Some(clean(1)), WorldDesc::default(), &config);
+    s.connect_all();
+    let e = s.spawn();
+    s.run(10);
+    s.check_all().unwrap();
+    // The client hears nothing for longer than the ring while the entity changes.
+    assert!(s.clients[0].endpoint.set_conditioner(&blackout(3)));
+    for k in 0..40 {
+        s.server
+            .world
+            .insert(
+                e,
+                Position {
+                    x: k as f32,
+                    y: 2.0,
+                },
+            )
+            .unwrap();
+        s.step();
+    }
+    assert!(s.clients[0].endpoint.set_conditioner(&clean(4)));
+    let mut full = 0;
+    for _ in 0..60 {
+        s.step();
+        full += s.last_send.full_states;
+    }
+    assert!(full >= 1);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn removal_burst_resyncs() {
+    let desc = WorldDesc {
+        removal_log_capacity: 64,
+        ..WorldDesc::default()
+    };
+    let mut s = Session::configured(2, |_| None, desc, &ReplicationConfig::default());
+    s.connect_all();
+    let entities: Vec<Entity> = (0..40)
+        .map(|k| {
+            let e = s.spawn();
+            s.server
+                .world
+                .insert(
+                    e,
+                    Position {
+                        x: k as f32,
+                        y: 0.0,
+                    },
+                )
+                .unwrap();
+            s.server.world.insert(e, Pose { lean: 0.1 }).unwrap();
+            e
+        })
+        .collect();
+    s.run(10);
+    s.check_all().unwrap();
+    let mut resyncs = 0;
+    // 80 removals in one tick overflow the 64-entry log.
+    for e in &entities {
+        s.server.world.remove::<Position>(*e).unwrap();
+        s.server.world.remove::<Pose>(*e).unwrap();
+    }
+    s.step();
+    resyncs += s.last_send.resyncs;
+    for (k, e) in entities.iter().enumerate().take(10) {
+        s.server
+            .world
+            .insert(
+                *e,
+                Position {
+                    x: k as f32,
+                    y: 5.0,
+                },
+            )
+            .unwrap();
+    }
+    for _ in 0..20 {
+        s.step();
+        resyncs += s.last_send.resyncs;
+        for c in &s.clients {
+            assert_eq!(c.last.as_ref().unwrap().missing_baseline, 0);
+        }
+    }
+    assert!(resyncs >= 1);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_write_after_a_send_is_caught() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.run(5);
+    // Written after this tick's gather, before the next.
+    s.step();
+    s.server
+        .world
+        .insert(e, Position { x: 7.0, y: 7.0 })
+        .unwrap();
+    s.run(5);
+    s.check_all().unwrap();
+    let p = s.proxy(0, e).unwrap();
+    assert!((s.clients[0].world.get::<Position>(p).unwrap().x - 7.0).abs() < 0.01);
+}
+
+#[test]
+fn snapshot_view_matches_the_gather() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let mut churn = Churn::new(8);
+    for _ in 0..60 {
+        churn.tick(&mut s);
+        s.step();
+    }
+    let snapshot = s.server.core.snapshot().unwrap();
+    assert_eq!(snapshot.tick(), s.tick);
+    let registry = &s.server.registry;
+    let mut count = 0;
+    for net in snapshot.entities() {
+        let entity = s
+            .server
+            .world
+            .entities()
+            .find(|e| s.server.core.net_entity(*e) == Some(net))
+            .unwrap();
+        // The full gather: every snapshot-stream component's encoding, unfiltered.
+        let mut want = Vec::new();
+        for c in registry.components() {
+            if c.desc.stream != StreamKind::Snapshot {
+                continue;
+            }
+            if let Some(bytes) = encode_component(&s, entity, c.net_id) {
+                want.push((c.net_id, bytes));
+            }
+        }
+        let got: Vec<_> = snapshot
+            .components(net)
+            .map(|c| (c.id, c.bytes.to_vec()))
+            .collect();
+        assert_eq!(got, want, "{net:?}");
+        count += 1;
+    }
+    assert!(count > 3);
+}
+
+/// A component's encoding on a server entity, through its codec.
+fn encode_component(
+    s: &Session,
+    e: Entity,
+    id: euc_replication::ComponentNetId,
+) -> Option<Vec<u8>> {
+    fn enc<T: Replicated>(s: &Session, e: Entity) -> Option<Vec<u8>> {
+        let v = s.server.world.get::<T>(e)?;
+        let mut buf = vec![0u8; (T::MAX_BITS as usize).div_ceil(8) + 1];
+        let mut w = euc_transport::BitWriter::new(&mut buf);
+        v.encode(&mut w).unwrap();
+        let n = w.finish();
+        buf.truncate(n);
+        Some(buf)
+    }
+    let r = &s.server.registry;
+    macro_rules! by_id {
+        ($($t:ty),*) => {$(
+            if r.net_id::<$t>() == Some(id) {
+                return enc::<$t>(s, e);
+            }
+        )*};
+    }
+    by_id!(
+        Position, Ammo, Pose, Plan, Bulk0, Bulk1, Bulk2, Bulk3, Bulk4, Bulk5, Bulk6, Bulk7, Bulk8,
+        Bulk9
+    );
+    None
+}
+
+#[test]
+fn net_entities_in_a_snapshot_are_held() {
+    // Every NetEntity `snapshot()` lists is one the server table holds.
+    let mut s = Session::new(1);
+    s.connect_all();
+    let mut churn = Churn::new(13);
+    for _ in 0..80 {
+        churn.tick(&mut s);
+        s.step();
+        let nets: Vec<NetEntity> = s.server.core.snapshot().unwrap().entities().collect();
+        for net in nets {
+            assert!(s
+                .server
+                .world
+                .entities()
+                .any(|e| s.server.core.net_entity(e) == Some(net)));
+        }
+    }
+}
+
+#[test]
+fn oversize_drops_a_full_state_in_flight() {
+    // 50 ms each way, so a full state is still in flight when its entity grows oversize.
+    let slow = LinkModel {
+        latency_ms: 50.0,
+        ..LinkModel::default()
+    };
+    let mut s = Session::with(
+        1,
+        |_| Some(NetConditioner::symmetric(slow.clone(), 21)),
+        |_| {},
+    );
+    s.connect_all();
+    s.run(30);
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 1.0 })
+        .unwrap();
+    let mut sent = false;
+    for _ in 0..10 {
+        s.step();
+        if s.last_send.full_states > 0 {
+            sent = true;
+            break;
+        }
+    }
+    assert!(sent);
+    // Oversize before that full state is acked: its components go as `EventState`s and move
+    // the client past it.
+    insert_bulk(&mut s.server.world, e, 10, i64::MIN);
+    // Inside the ring, so the full state stays a usable baseline.
+    s.run(20);
+    s.check_all().unwrap();
+    let p = s.proxy(0, e).unwrap();
+    assert!(s.clients[0].world.get::<Bulk9>(p).is_some());
+    // It fits again with the in-flight full state's values, and the first message after is
+    // lost. Had that full state become the baseline, the delta against it would be empty, the
+    // entity covered after the loss, and the bulk components left on the client.
+    insert_bulk(&mut s.server.world, e, 0, 0);
+    assert!(s.clients[0].endpoint.set_conditioner(&blackout(22)));
+    s.step();
+    assert!(s.clients[0]
+        .endpoint
+        .set_conditioner(&NetConditioner::symmetric(slow, 23)));
+    s.run(60);
+    s.check_all().unwrap();
+    assert!(s.clients[0].world.get::<Bulk0>(p).is_none());
+}
+
+#[test]
+fn a_refused_event_write_is_resent() {
+    // A 2 KiB unacked cap: one tick's labels pass it.
+    let mut s = Session::with(1, |_| None, |d| d.config.reliable_unacked_cap = 2 * 1024);
+    s.connect_all();
+    let entities: Vec<Entity> = (0..200)
+        .map(|k| {
+            let e = s.spawn();
+            s.server.world.insert(e, Label(k)).unwrap();
+            e
+        })
+        .collect();
+    for _ in 0..300 {
+        s.step();
+        if s.check_all().is_ok() && s.clients[0].core.map().len() == entities.len() {
+            break;
+        }
+    }
+    s.check_all().unwrap();
+    // Every label changes once; the writes past the cap are refused, and nothing changes after.
+    for (k, e) in entities.iter().enumerate() {
+        s.server.world.insert(*e, Label(1000 + k as u32)).unwrap();
+    }
+    s.step();
+    assert!(s.last_send.blocked > 0, "{:?}", s.last_send);
+    s.run(120);
+    s.check_all().unwrap();
+}

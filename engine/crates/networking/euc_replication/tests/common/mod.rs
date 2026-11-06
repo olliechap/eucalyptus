@@ -11,8 +11,8 @@ use euc_ecs::{Component, Entity, World, WorldDesc};
 use euc_reflect::Reflect;
 use euc_replication::{
     replication_channels, ApplyReport, NetClass, NetClassDesc, NetReplicate, Owner, Replicated,
-    ReplicationChannels, ReplicationClient, ReplicationError, ReplicationRegistry,
-    ReplicationRegistryBuilder, ReplicationServer, SendReport,
+    ReplicationChannels, ReplicationClient, ReplicationConfig, ReplicationError,
+    ReplicationRegistry, ReplicationRegistryBuilder, ReplicationServer, SendMode, SendReport,
 };
 use euc_transport::{
     BitWriter, Channel, ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint,
@@ -218,15 +218,42 @@ impl Session {
         conditioner: impl Fn(usize) -> Option<NetConditioner>,
         tweak_server: impl FnOnce(&mut EndpointDesc),
     ) -> Self {
+        Self::build(
+            clients,
+            conditioner,
+            tweak_server,
+            WorldDesc::default(),
+            &ReplicationConfig::default(),
+        )
+    }
+
+    /// A session whose server world and replication config are given.
+    pub fn configured(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        world: WorldDesc,
+        config: &ReplicationConfig,
+    ) -> Self {
+        Self::build(clients, conditioner, |_| {}, world, config)
+    }
+
+    fn build(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        tweak_server: impl FnOnce(&mut EndpointDesc),
+        world_desc: WorldDesc,
+        config: &ReplicationConfig,
+    ) -> Self {
         let net = LoopbackNet::new();
         let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
         desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
         desc.server_info = 60;
         tweak_server(&mut desc);
         let endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap();
-        let (world, registry) = world_with(&builder());
+        let mut world = World::new(world_desc);
+        let registry = Arc::new(builder().finish(&mut world).unwrap());
         let channels = ReplicationChannels::from_layout(endpoint.layout()).unwrap();
-        let core = ReplicationServer::new(Arc::clone(&registry), channels);
+        let core = ReplicationServer::with_config(Arc::clone(&registry), channels, config);
         let mut session = Self {
             net,
             server: Server {
@@ -276,6 +303,11 @@ impl Session {
             received: Vec::new(),
         });
         i
+    }
+
+    /// Picks the server's send mode; call before the first step.
+    pub fn set_mode(&mut self, mode: SendMode) {
+        self.server.core.set_mode(mode);
     }
 
     pub fn add_client(&mut self) -> usize {
@@ -444,12 +476,25 @@ pub fn message(write: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
 
 /// The `Hello` both ends send, with fields given.
 pub fn hello(version: u16, schema: u64, classes: u64, tick_rate: u16, server_tick: u64) -> Vec<u8> {
+    hello_ring(version, schema, classes, tick_rate, server_tick, 128)
+}
+
+/// A version 2 `Hello` with `ring_ticks`.
+pub fn hello_ring(
+    version: u16,
+    schema: u64,
+    classes: u64,
+    tick_rate: u16,
+    server_tick: u64,
+    ring_ticks: u16,
+) -> Vec<u8> {
     let mut out = vec![0u8];
     out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&schema.to_le_bytes());
     out.extend_from_slice(&classes.to_le_bytes());
     out.extend_from_slice(&tick_rate.to_le_bytes());
     out.extend_from_slice(&server_tick.to_le_bytes());
+    out.extend_from_slice(&ring_ticks.to_le_bytes());
     out
 }
 

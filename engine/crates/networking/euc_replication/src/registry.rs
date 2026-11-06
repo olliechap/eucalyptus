@@ -40,6 +40,7 @@ type ApplyFn =
 type BindFn = fn(&mut World) -> ComponentId;
 type DeltaEncodeFn = fn(&[u8], &[u8], &mut BitWriter<'_>) -> Result<(), ReplicationError>;
 type DeltaDecodeFn = fn(&[u8], &mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
+type ReadValueFn = fn(&mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
 
 /// What [`ReplicationRegistryBuilder`] refuses.
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
@@ -123,13 +124,14 @@ pub struct RegisteredComponent {
     pub(crate) apply: ApplyFn,
     /// Writes `target`'s delta against `base`, both encodings of the value (REPL-04). Decodes
     /// both and calls `NetCodec::encode_delta`.
-    #[allow(dead_code)]
     pub(crate) delta_encode: DeltaEncodeFn,
     /// Reads a delta against the encoding `base` and appends the new value's encoding to the
     /// arena, zero-padded to whole bytes; returns its bits. Untrusted input: errors, never panics,
     /// and validation is the decode.
-    #[allow(dead_code)]
     pub(crate) delta_decode: DeltaDecodeFn,
+    /// Decodes a value and appends its encoding to the arena, zero-padded to whole bytes;
+    /// returns its bits. Untrusted input, like `delta_decode`.
+    pub(crate) read_value: ReadValueFn,
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +217,7 @@ impl ReplicationRegistryBuilder {
                 apply: apply::<T>,
                 delta_encode: delta_encode::<T>,
                 delta_decode: delta_decode::<T>,
+                read_value: read_value::<T>,
             },
         });
         Ok(())
@@ -610,6 +613,18 @@ fn delta_decode<T: Replicated>(
 ) -> Result<u32, ReplicationError> {
     let base = T::decode(&mut BitReader::new(base))?;
     let value = T::decode_delta(&base, r)?;
+    append_encoding(&value, arena)
+}
+
+fn read_value<T: Replicated>(
+    r: &mut BitReader<'_>,
+    arena: &mut Vec<u8>,
+) -> Result<u32, ReplicationError> {
+    let value = T::decode(r)?;
+    append_encoding(&value, arena)
+}
+
+fn append_encoding<T: Replicated>(value: &T, arena: &mut Vec<u8>) -> Result<u32, ReplicationError> {
     let at = arena.len();
     let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
     arena.resize(at + len, 0);

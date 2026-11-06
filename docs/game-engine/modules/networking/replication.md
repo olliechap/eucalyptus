@@ -22,14 +22,24 @@
 
 ## Implementation status
 
-**Done.** The API skeleton and macros (REPL-01, review), the registry and schema hashes (REPL-02, review), and full-state replication, the oracle (REPL-03, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationConfig` reads the 14 `repl.*` settings, none live. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples. The registry (REPL-02): `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes, and `finish(&mut World)` consumes it and returns an immutable `ReplicationRegistry`. `derive(Replicated)` also writes `Replicated::NAME`: since ECS-22 it is `<Self as TypePath>::PATH`, the type's reflected path, which is `concat!(module_path!(), "::", "<Type>")` unless the type pins `#[reflect(path)]`. `register` checks, in order, the `replicated` marker, that `NAME` is non-empty segments equal to `TypeInfo::path`, a built-in condition, the runtime parse of the stored keys, `DESC` against that parse (an exhaustive destructure, `priority` by bits), the derived `NetCodec` plan against reflection (a hand-written codec is refused), and that no other type has `NAME`; registering a type twice does nothing. `register_class` refuses a bad or duplicate name and any radius, priority or rate that is not finite and above 0, `max_hz` above 128, `min_hz` above `max_hz`, and a negative or non-finite dormancy. `finish` sorts components by `NAME` and classes by name in byte order, binds each component, keeping a registration the world already has (`World::component_id_of`) and otherwise registering it under `NAME` (ECS-11: a world refuses one name for two types, and the bare `TypeInfo::name` is not unique; since ECS-22 `World::register_reflect` uses the same path, so the two run in either order), keeping storage its owner chose, and computes `schema_hash` and `class_table_hash`: the first 8 bytes of blake3 (`ContentHash`) over a versioned (`SCHEMA_ENCODING` 1), domain-separated, fixed-width encoding that covers every `DESC` value, `MAX_BITS`, `MAX_DELTA_BITS` and the reflected codec plan, but not field or variant names. **Gap:** a nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's spelled type name, so a nested range change of the same width is not detected until the encoding recurses (version 2). `check_remote` gives `SchemaMismatch` or the new `ClassTableMismatch`. `export_schema` writes the JSON `net.repl.registry` will return, hashes as `{:#018x}` strings, pinned by a golden file. Each `RegisteredComponent` carries crate-private `encode` and `decode_insert` functions for REPL-03, which use `World::get` and `World::insert` only and return errors (`Decode`, or the new `ReplicationError::World`) on bad input. `NetClassDesc` and `AttrError` are `#[non_exhaustive]`; `NetClassDesc::new` and `with_*` build a class. `finish` checks both counts before binding anything, and records its world's `WorldId` (`ReplicationRegistry::world_id`). The oracle (REPL-03): the game's setup finishes each world's registry, adds `replication_channels` (`snapshot`, `events`, `rpc_unreliable`, `blob`, each at `MAX_MESSAGE_BYTES`) to both ends' layouts, and builds a `ReplicationHost` from the world, endpoint, transport events and registry; the host refuses a registry from another world (`WrongWorld`) or a layout without replication's channels (`Layout`). `ReplicationPlugin::new(role, host)` is `#[non_exhaustive]`: `DedicatedServer` and `ListenServer` run `ReplicationServer`, `Client` runs `ReplicationClient`, and the other roles are `UnsupportedRole`; the cores run in `NetReceive` (order 10) and the server's send in `NetSend` (order −10), at most once per tick, and tests drive them directly. Both ends send a 29-byte `Hello` first (`WIRE_VERSION` 1, both hashes, the server's tick rate and tick) and refuse a mismatch (`ProtocolVersion`, `SchemaMismatch`, `ClassTableMismatch`, `Protocol`), the server by disconnecting with `ProtocolError`. The server gives every entity with `NetReplicate` a `NetEntity` (lowest free index below 2^21, generation bumped on reuse, index freed once every client's view has accepted its `Despawn`), mirrors it in `NetId`, and keeps per client the entities it has spawned there and the encoded event-stream values it has sent. Each tick it diffs that view against the condition-filtered world and sends `Despawn`s, `Spawn`s (full state) and `EventState`s on `events`, recording each only when transport accepts it, then each spawned entity's whole snapshot-stream state in chunks on `snapshot`, packed in NetEntity order and queued from chunk `tick % n`; an entity too large for a chunk sends its snapshot components as `EventState`s. `All`, `OwnerOnly` and `SkipOwner` are checked per client on every path; `TeamOnly` reaches no client until REPL-06 (the host warns). The client validates each message whole before applying it, keeps a state tick per entity so it never applies older state, spawns proxies with `NetId` and `NetReplicate` and sends `NetSpawned` and `NetDespawned`, removes snapshot components a listed entity no longer has, and inserts a component only when its encoding changed. A malformed chunk is dropped; a malformed `events` message disconnects. `ReplicatedState` (encoded bytes per NetEntity and component) is what `ReplicationServer::view` and `ReplicationClient::state` give, and the tests compare them every tick on loopback, under loss and for late joiners. `ApplyReport` and `SendReport` count what each call did.
+**Done.** The API skeleton and macros (REPL-01, review), the registry and schema hashes (REPL-02, review), and full-state replication, the oracle (REPL-03, review). Three crates at L3: `euc_replication`, `euc_replication_macros` and `euc_replication_attrs` (no dependencies). `#[derive(Replicated)]` requires exactly one `#[replicated(..)]` and writes `Replicated::DESC` from its keys: `stream` (`snapshot` or `event`), `condition` (`All`, `OwnerOnly`, `SkipOwner` or `TeamOnly`), `priority` (0.01 to 100), `max_hz` (1 to 128) and `profile` (a string holding `[a-z][a-z0-9_]*`, at most 32 bytes). `channel` and custom conditions are refused. Values go through REFL-04 canonical text and `euc_replication_attrs::parse_replicated`, the parser REPL-02 uses over `TypeInfo::attrs`, and a test shows `DESC` equals that runtime parse for every fixture. `#[rpc(to_server | to_client | multicast, reliable | unreliable, max_per_second = n)]` on a struct or enum implements `Rpc`, with `NAME` from `module_path!()`; `max_per_second` is required for `to_server`. Every key error is a compile error naming the key and what it accepts. `ReplicatedDesc` is `#[non_exhaustive]` with `DEFAULT` and const `with_*` builders. `NetEntity` is 22 index and 10 generation bits (`generation << 22 | index`). `NetReplicate` (with `template: Option<AssetId>`), `NetId`, `Authority` and `Owner` are immutable components. `ConditionId`, `ComponentNetId` and `NetClass` are opaque. `ReplicationConfig` reads the 14 `repl.*` settings; `repl.ring_ticks` is live (REPL-04), the rest are not. `ClientReplicationStats` lists bytes as `ByteCount { name, bytes }`, since reflection has no tuples. The registry (REPL-02): `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes, and `finish(&mut World)` consumes it and returns an immutable `ReplicationRegistry`. `derive(Replicated)` also writes `Replicated::NAME`: since ECS-22 it is `<Self as TypePath>::PATH`, the type's reflected path, which is `concat!(module_path!(), "::", "<Type>")` unless the type pins `#[reflect(path)]`. `register` checks, in order, the `replicated` marker, that `NAME` is non-empty segments equal to `TypeInfo::path`, a built-in condition, the runtime parse of the stored keys, `DESC` against that parse (an exhaustive destructure, `priority` by bits), the derived `NetCodec` plan against reflection (a hand-written codec is refused), and that no other type has `NAME`; registering a type twice does nothing. `register_class` refuses a bad or duplicate name and any radius, priority or rate that is not finite and above 0, `max_hz` above 128, `min_hz` above `max_hz`, and a negative or non-finite dormancy. `finish` sorts components by `NAME` and classes by name in byte order, binds each component, keeping a registration the world already has (`World::component_id_of`) and otherwise registering it under `NAME` (ECS-11: a world refuses one name for two types, and the bare `TypeInfo::name` is not unique; since ECS-22 `World::register_reflect` uses the same path, so the two run in either order), keeping storage its owner chose, and computes `schema_hash` and `class_table_hash`: the first 8 bytes of blake3 (`ContentHash`) over a versioned (`SCHEMA_ENCODING` 1), domain-separated, fixed-width encoding that covers every `DESC` value, `MAX_BITS`, `MAX_DELTA_BITS` and the reflected codec plan, but not field or variant names. **Gap:** a nested type's own codec reaches the hash only through the outer `MAX_BITS` and the field's spelled type name, so a nested range change of the same width is not detected until the encoding recurses (version 2). `check_remote` gives `SchemaMismatch` or the new `ClassTableMismatch`. `export_schema` writes the JSON `net.repl.registry` will return, hashes as `{:#018x}` strings, pinned by a golden file. Each `RegisteredComponent` carries crate-private `encode` and `decode_insert` functions for REPL-03, which use `World::get` and `World::insert` only and return errors (`Decode`, or the new `ReplicationError::World`) on bad input. `NetClassDesc` and `AttrError` are `#[non_exhaustive]`; `NetClassDesc::new` and `with_*` build a class. `finish` checks both counts before binding anything, and records its world's `WorldId` (`ReplicationRegistry::world_id`). The oracle (REPL-03): the game's setup finishes each world's registry, adds `replication_channels` (`snapshot`, `events`, `rpc_unreliable`, `blob`, each at `MAX_MESSAGE_BYTES`) to both ends' layouts, and builds a `ReplicationHost` from the world, endpoint, transport events and registry; the host refuses a registry from another world (`WrongWorld`) or a layout without replication's channels (`Layout`). `ReplicationPlugin::new(role, host)` is `#[non_exhaustive]`: `DedicatedServer` and `ListenServer` run `ReplicationServer`, `Client` runs `ReplicationClient`, and the other roles are `UnsupportedRole`; the cores run in `NetReceive` (order 10) and the server's send in `NetSend` (order −10), at most once per tick, and tests drive them directly. At wire version 1, superseded by REPL-04's version 2 below, both ends sent a 29-byte `Hello` first (`WIRE_VERSION` 1, both hashes, the server's tick rate and tick); both still refuse a mismatch (`ProtocolVersion`, `SchemaMismatch`, `ClassTableMismatch`, `Protocol`), the server by disconnecting with `ProtocolError`. The server gives every entity with `NetReplicate` a `NetEntity` (lowest free index below 2^21, generation bumped on reuse, index freed once every client's view has accepted its `Despawn`), mirrors it in `NetId`, and keeps per client the entities it has spawned there and the encoded event-stream values it has sent. Each tick it diffs that view against the condition-filtered world and sends `Despawn`s, `Spawn`s (full state) and `EventState`s on `events`, recording each only when transport accepts it, then, at wire version 1, each spawned entity's whole snapshot-stream state in chunks (kind 1, retired by REPL-04, whose `SendMode::FullState` keeps this behaviour in `SnapshotMsg`s) on `snapshot`, packed in NetEntity order and queued from chunk `tick % n`; an entity too large for a chunk sends its snapshot components as `EventState`s. `All`, `OwnerOnly` and `SkipOwner` are checked per client on every path; `TeamOnly` reaches no client until REPL-06 (the host warns). The client validates each message whole before applying it, keeps a state tick per entity so it never applies older state, spawns proxies with `NetId` and `NetReplicate` and sends `NetSpawned` and `NetDespawned`, removes snapshot components a listed entity no longer has, and inserts a component only when its encoding changed. A malformed chunk is dropped; a malformed `events` message disconnects. `ReplicatedState` (encoded bytes per NetEntity and component) is what `ReplicationServer::view` and `ReplicationClient::state` give, and the tests compare them every tick on loopback, under loss and for late joiners. `ApplyReport` and `SendReport` count what each call did.
 
-**In progress (baselines and deltas, REPL-04).** Built and tested, not yet wired into sending:
-- Each `RegisteredComponent` has crate-private `delta_encode(base, target, w)` and
-  `delta_decode(base, r, arena)`. Both decode `T` and use its `encode_delta` or `decode_delta`,
-  and return errors, never panic. `delta_decode` appends the new value's encoding to a reused
-  arena and leaves it unchanged on an error.
-- The state history (`history.rs`):
+**Done (baselines and deltas, REPL-04, review).** Wire version 2, a change-driven gather into a shared state history, per-client acked baselines and the client's history:
+- **Wire v2.** `snapshot` is `Unreliable`. `Hello` is 31 bytes: it adds the server's
+  `ring_ticks` (0 from a client), which a client refuses outside 32 to 512. A v1 `Hello` is
+  refused as `ProtocolVersion { local: 2, remote: 1 }`. `SnapshotMsg` (kind 5) carries groups
+  ordered oldest baseline first (offset 0 is full state); each entity is an index delta, a 10-bit
+  generation and its body's length in bits. A full body lists components by id gap; a delta body
+  is a changed mask over the baseline's components, then presence and `encode_delta` for each
+  changed one, then additions. The owner slot and despawn hints are written empty. `SnapshotNack`
+  (kind 6, client to server) names 1 to 64 entities. Kind 1 is refused. The decoder refuses
+  every case the build spec lists without panicking or allocating from a decoded count, and
+  applies nothing from a refused message.
+- **Erased delta functions.** Each `RegisteredComponent` has crate-private `delta_encode(base,
+  target, w)`, `delta_decode(base, r, arena)` and `read_value(r, arena)`. They decode `T`, use
+  its `encode_delta`, `decode_delta` or `decode`, and return errors, never panic; the decoders
+  append the value's encoding to a reused arena and leave it unchanged on an error.
+- **The state history** (`history.rs`):
   - Per entity, it keeps a floor of every component's encoding plus per-component change
     records, linked newest first. Their payloads sit in a ring of `repl.ring_ticks` per-tick
     arenas.
@@ -37,28 +47,79 @@
     is reused.
   - An arena is kept while its capacity is at most twice the ring's peak use, so steady and
     periodic loads allocate nothing per change once the ring is warm. A one-off burst is freed
-    once nothing in the ring comes near it.
+    once nothing in the ring comes near it. A load whose period is longer than the ring
+    reallocates once per period.
   - `state_at(e, b)` is exact for every `b` in the ring and `None` outside it.
-  - Encodings over 65,535 bytes, and entity floors that would pass it, are refused and counted.
+  - Encodings over 65,535 bytes, and entity floors that would pass it, are refused and counted
+    (`SendReport::history_refused`).
   - At the P6 shape (60,000 entities, 4 components of 8 bytes, 3,000 changes a tick, 128 ticks)
-    it holds 22,774,800 bytes of capacity, against the test's 24 MiB limit.
-  - A spawn wave allocates twice per component per entity. Sizing an entity's buffers once is
-    left for REPL-12.
-- The change-driven gather (`gather.rs`):
+    it holds 22,774,808 bytes of capacity, against the test's 24 MiB limit.
+- **The change-driven gather** (`gather.rs`):
   - At bind it tracks removals for every bound component and for `NetReplicate`, `NetId` and
     `Owner`. Every input to the per-client facts is read through both changes and removals.
   - Each gather advances the change tick once, reads `removals_since` once and `changed_since`
     per component.
-  - It reports `NetReplicate` or `NetId` changes for `assign` and `Owner` changes and removals for
-    the facts.
+  - `assign` and the `NetId` restore run from its `NetReplicate` and `NetId` records, plus the
+    entities waiting for an index; `Owner` changes and removals recompute the facts.
   - It encodes the changed components once, sorted by NetEntity, plus every component of the
     entities `assign` created this tick. A same-value write records nothing.
-  - On `RemovalsLost`, and at the first gather, it resyncs from the whole table. The identity and
-    facts inputs are then incomplete, so `assign` and the facts must use their full scans.
-  - Its tests compare the history with REPL-03's full gather at every tick in the ring, through
-    spawns, late joins, class changes, despawns, removals and re-adds, and removal-log overflow.
+  - On `RemovalsLost`, and at the first send, it resyncs from the whole table, and `assign` and
+    the facts use their full scans (`SendReport::resyncs`). Baselines are untouched.
+- **Per-client baselines** (`server.rs`). Each spawned entity in a client's view has `acked` and
+  `covered`, each a tick with the client's facts (whether it owns the entity), and a pending
+  flag. In-flight snapshot messages are kept per client in send order with their entities;
+  transport's ack raises `acked`, a loss (or a flight older than the ring) puts `covered` back to
+  `acked` and queues the entity. No `SnapshotMsg` goes before transport acks the server's
+  `Hello`. A `SnapshotNack` drops the named entities' baselines and their delta flights and
+  queues them, at most 64 a client a tick (`nacks`, `nacks_dropped`).
+- **Selection and encoding.** The candidates are the tick's changed entities the client holds
+  and its queue, taken round-robin from a cursor after the last entity sent, until
+  `MAX_PACKETS_PER_FLUSH` messages are queued. An entity goes as a delta against `acked` when
+  that is inside the ring and has the same facts, else as full state; base and target are
+  filtered by the facts. An empty delta is skipped and counts as covered when nothing newer is in
+  flight, and is sent otherwise. Bodies are shared between clients through a serialise-once
+  cache keyed by (NetEntity, baseline tick or full, facts), cleared each tick
+  (`cache_hits`). A steady send allocates nothing (`tests/alloc.rs`).
+- **The reliable path.** `Despawn`, `Spawn` and `EventState` stay REPL-03's walk of the whole
+  view, as one ordered pass over the view and the table, skipped while neither changed. In delta
+  mode the `EventState` and oversize checks look only at entities whose state, owner or limit
+  changed, new ones, and ones a refused write skipped. An entity whose full state does not fit
+  one message keeps the `EventState` path; becoming oversize drops its baselines, so it starts
+  over with full state once it fits.
+- **The oracle.** `SendMode::FullState` sends every spawned entity's full filtered state every
+  tick, packed in index order and rotated by `tick % n`, from REPL-03's full gather.
+- **Client.** It handles `events` first, then each `SnapshotMsg`, which it decodes whole
+  (duplicates, ranges, lengths, padding, deltas against its history) before applying any of it.
+  Its history keeps, per NetEntity, mapped or not, each received tick's full state for the
+  server's `ring_ticks` behind the newest `SnapshotMsg`, always keeping each entity's newest;
+  an entity's older states go when it gets a new one. It is a `BTreeMap` per entity of `Vec`
+  states, not arenas (R4): REPL-08 moves it to per-tick arenas before it gates client
+  allocations, and `tests/alloc.rs` reports 145 allocations per steady receive. It
+  applies a state only when it is not older than the entity's state tick. An unmapped entity's
+  states are the 1 s buffer, kept in order of their newest tick: dropped 1 s after their
+  newest, at most 1,024 entities, oldest dropped first, so pruning costs what it removes; a `Spawn` applies the newest buffered state newer than it. A missing baseline
+  skips the entity (`missing_baseline`) and, in the newest message, nacks it, at most once per
+  entity every 250 ms; an older message for an entity already holding newer state, or one whose
+  `Despawn` overtook it, is dropped as stale or unknown. `Spawn` maps before inserting and
+  despawns on a world error (N4). `Despawn` drops the history.
+- **Snapshot.** `ReplicationServer::snapshot()` is a borrowed view of the newest sent tick's
+  unfiltered snapshot-stream state in the history (`None` in `FullState`).
+- **Tests.** `tests/deltas.rs` runs 64 seeded cases at 10% and 30% loss with jitter,
+  reordering and duplication through spawns, despawns, index reuse, owner and condition changes,
+  removals, re-adds and oversize transitions, and checks every tick that each client's
+  snapshot-stream state equals the server's view at its state tick (oversize entities, whose
+  `EventState`s apply one at a time, are skipped); `missing_baseline` stays 0. The spec's 10,000
+  cases per CI run are not met; they are for the nightly runner. `tests/oracle.rs` runs in both
+  modes.
+- **Budget.** `bench_repl_16x60` (16 clients, 2,000 entities, 10% changing a tick, every client
+  holding every entity, release, a shared cloud container that varies about 30% run to run):
+  2.5 ms a tick against the 0.2 ms target and 0.4 ms hard limit, merged as a delegated person
+  check. About 62% is selection and message writing and 35% the `EventState` and oversize
+  checks, all per client and single-threaded: REPL-21 (dense records), REPL-20 (per-entity
+  checks shared across clients) and REPL-07 (the budget, which gates 0.4 ms at P3b) take it on.
+  One client's receive of 200 changed entities of 2,000 held is 0.61 ms.
 
-**Still to do.** Everything else in this module: the rest of baselines and deltas (REPL-04: wire version 2, per-client baselines, the client's history and nacks), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), dense per-client records (REPL-21), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -230,14 +291,16 @@ State cache ring (128 ticks; one arena per tick, freed when the tick leaves the 
 Per client (ClientView)
   relevant: bitset over NetEntity index + list for iteration
   per relevant entity: { baseline_tick, accumulator f32, last_sent_tick, flags }
-  in-flight: MessageId -> [(NetEntity, tick)]   (ring, freed on ack or loss)
+  in-flight: [(MessageId, tick, [(NetEntity, full, facts)])] in send order
+             (freed on ack, loss, nack or leaving the ring)
 ```
 
 - **Baseline resolution**: to encode entity `e` for a client whose baseline is tick `b`, the
   encoder needs `e`'s state at `b`. States are stored only on change, so the ring keeps for each
   entity a short list of `(tick, offset)` of its recent states; lookup is "latest state at or
-  before `b`". If `b` has left the ring (client lagging > 1 s), the entity is sent against its
-  template (full state), which is always valid.
+  before `b`". If `b` has left the ring (client lagging more than `ring_ticks`), the entity is sent
+  as full state (REPL-19 adds templates). Records that leave the ring become the entity's floor, so
+  a lookup inside the ring is always exact.
 - **Memory**: at 150-participant scale, 60k entities with most dormant; ~3k changes per tick × ~24 B ≈ 72 KB
   per tick × 128 ticks ≈ 9 MB state cache, plus per-client views ≈ 150 × 8k relevant × 16 B ≈
   19 MB. Total replication server memory budget: 64 MB.
@@ -597,18 +660,16 @@ impl ClientView<'_> {
 }
 
 // ---------- Snapshots and baselines ----------
-/// One encoded server state for a set of entities at a tick (state cache entry, replay keyframe,
-/// or a client-received snapshot).
-pub struct Snapshot {
-    pub tick: u64,
-    /* encoded entity states, borrowed from tick arena */
+/// One encoded server state for every replicated entity at a tick (snapshot stream, unfiltered):
+/// a view into the state history. `decode_into` comes with REPL-09/REPL-10.
+pub struct Snapshot<'a> { /* private */ }
+impl<'a> Snapshot<'a> {
+    pub fn tick(&self) -> u64;
+    pub fn entities(&self) -> impl Iterator<Item = NetEntity> + 'a;                 // NetEntity order
+    pub fn components(&self, net: NetEntity) -> impl Iterator<Item = EncodedComponent<'a>> + 'a; // id order
 }
-
-impl Snapshot {
-    pub fn entities(&self) -> impl Iterator<Item = NetEntity> + '_;
-    pub fn decode_into(&self, registry: &ReplicationRegistry, world: &mut World,
-                       map: &mut NetEntityMap) -> Result<ApplyReport, ReplicationError>;
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodedComponent<'a> { pub id: ComponentNetId, pub bits: u32, pub bytes: &'a [u8] }
 
 /// The state a client has acknowledged for one entity; deltas are encoded against it.
 #[derive(Clone, Copy, Debug)]
@@ -902,6 +963,22 @@ SnapshotMsg {
 > `EventState` (with a presence bit) travel on `events`. `SnapshotMsg` with groups, baselines,
 > the owner slot and despawn hints arrives with REPL-04 under a new kind. A snapshot that
 > arrives before its spawn is dropped in REPL-03; the 1 s buffer is REPL-04's.
+
+> **Resolution (delegated review, 2026-11-06, REPL-04).** Wire version 2.
+> - `snapshot` is `Unreliable`, not `Sequenced`: transport acks a packet whose `Sequenced` message
+>   the receiver dropped as stale, so a baseline could be a message the client never saw.
+>   Replication orders snapshot state by tick itself.
+> - `SnapshotMsg` is kind 5. Its groups are ordered oldest baseline first, and offset 0 means full
+>   state. Each entity is coded as an index delta, a 10-bit generation and its body's length in
+>   bits, so a client that lacks the baseline skips exactly that entity.
+> - A delta body is a changed mask over the components present in the baseline state, then
+>   presence and `encode_delta` for each changed component, then additions. This replaces "1 bit
+>   per component the class has", since classes do not declare components (deviation).
+> - `SnapshotNack` (kind 6, client to server on `snapshot`) asks for full state of named entities.
+> - `Hello` gains `ring_ticks` (31 bytes).
+> - Kind 1 is retired and never reused.
+> - A baseline records the client's condition facts. When they change, the update is full state.
+> - Templates are REPL-19's: until then, "against the template" is full state.
 - **ReplayLog file** (`.mreplay`): header `{magic "MRPL", version u16, registry_schema_hash u64,
   tick_rate u16, map AssetId, start_tick u64, build_id}`, then chunks of 10 s: `{keyframe: full
   Snapshot, ticks: [delta Snapshot + events], index}` each zstd-compressed (level 3 live, level 19
@@ -1043,7 +1120,7 @@ Bootstrap crates must never leak into public types (`xtask check-deps` enforces)
 
 ### Definition of done (v1, P3)
 
-- [ ] Items 1–14 (7 without the serialise-once cache, which is v2), 16, 17, 19–21 (P3 mission fixture) exist behind the API in this doc; 15 for P4.
+- [ ] Items 1–14 (7 without the serialise-once cache, which is v2), 16, 17, 19–21 (P3 mission fixture) exist behind the API in this doc; 15 for P4; 3 from P4 (REPL-19).
 - [ ] P3b mission: 16 clients at 60 Hz, `cross_continent` profile, 1-hour soak with zero desyncs reported by the desync detector.
 - [ ] Downstream ≤ 24 KB/s average and ≤ 48 KB/s peak per client in the P3 mission; server tick ≤ 3 ms at 60 Hz (roadmap P3).
 - [ ] Replays of a full P3 mission session play back with state hashes matching the live server at every keyframe.

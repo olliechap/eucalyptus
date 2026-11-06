@@ -74,6 +74,11 @@ pub(crate) struct Gatherer {
     /// This gather's changes resolved, sorted and deduplicated by `(NetEntity, id)`.
     pending: Vec<(NetEntity, ComponentNetId, Entity)>,
     pub changes: Changes,
+    /// The NetEntities whose snapshot-stream state [`Self::encode`] changed, sorted and
+    /// deduplicated.
+    pub changed: Vec<NetEntity>,
+    /// The same for event-stream state.
+    pub event_changed: Vec<NetEntity>,
 }
 
 impl Gatherer {
@@ -88,6 +93,8 @@ impl Gatherer {
             scratch: vec![0; (max as usize).div_ceil(8) + 1],
             pending: Vec::new(),
             changes: Changes::default(),
+            changed: Vec::new(),
+            event_changed: Vec::new(),
         }
     }
 
@@ -160,6 +167,8 @@ impl Gatherer {
         mut on_error: impl FnMut(Entity, &'static str, &crate::ReplicationError),
     ) -> Encoded {
         let mut out = Encoded::default();
+        self.changed.clear();
+        self.event_changed.clear();
         debug_assert!(new.windows(2).all(|w| w[0].0 < w[1].0));
         if !self.changes.resync {
             for &(net, entity) in new {
@@ -192,6 +201,7 @@ impl Gatherer {
                     );
                 }
             }
+            self.finish_changed();
             return out;
         }
         self.pending.clear();
@@ -218,7 +228,15 @@ impl Gatherer {
             );
         }
         self.pending = pending;
+        self.finish_changed();
         out
+    }
+
+    fn finish_changed(&mut self) {
+        self.changed.sort_unstable();
+        self.changed.dedup();
+        self.event_changed.sort_unstable();
+        self.event_changed.dedup();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -260,6 +278,11 @@ impl Gatherer {
         let value = value.map(|bits| (bits, &self.scratch[..(bits as usize).div_ceil(8)]));
         if history.set(net, id, value) {
             out.changed += 1;
+            if c.desc.stream == crate::StreamKind::Snapshot {
+                self.changed.push(net);
+            } else {
+                self.event_changed.push(net);
+            }
         }
     }
 

@@ -1,11 +1,11 @@
 //! The full-state oracle end to end over loopback: convergence, conditions, the per-client
-//! view, ids and determinism (REPL-03).
+//! view, ids and determinism (REPL-03), in both send modes (REPL-04).
 
 mod common;
 
 use common::*;
 use euc_ecs::Entity;
-use euc_replication::{NetEntity, NetId, NetReplicate, Owner};
+use euc_replication::{NetEntity, NetId, NetReplicate, Owner, SendMode};
 use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
 
 /// Seeded churn on the server: spawns, writes, removals, owner moves and despawns, over every
@@ -132,7 +132,17 @@ fn clean(seed: u64) -> NetConditioner {
 
 #[test]
 fn four_clients_converge_on_loopback() {
+    four_clients_converge_on_loopback_in(SendMode::Delta);
+}
+
+#[test]
+fn four_clients_converge_on_loopback_full_state() {
+    four_clients_converge_on_loopback_in(SendMode::FullState);
+}
+
+fn four_clients_converge_on_loopback_in(mode: SendMode) {
     let mut s = Session::new(4);
+    s.set_mode(mode);
     let mut churn = Churn::new(7);
     let mut owner_moves = 0;
     for _ in 0..300 {
@@ -173,7 +183,17 @@ fn four_clients_converge_on_loopback() {
 
 #[test]
 fn converges_under_loss() {
+    converges_under_loss_in(SendMode::Delta);
+}
+
+#[test]
+fn converges_under_loss_full_state() {
+    converges_under_loss_in(SendMode::FullState);
+}
+
+fn converges_under_loss_in(mode: SendMode) {
     let mut s = Session::with(3, |i| Some(lossy(100 + i as u64)), |_| {});
+    s.set_mode(mode);
     let mut churn = Churn::new(11);
     for _ in 0..400 {
         churn.tick(&mut s);
@@ -199,7 +219,17 @@ fn converges_under_loss() {
 
 #[test]
 fn late_joiner_gets_everything() {
+    late_joiner_gets_everything_in(SendMode::Delta);
+}
+
+#[test]
+fn late_joiner_gets_everything_full_state() {
+    late_joiner_gets_everything_in(SendMode::FullState);
+}
+
+fn late_joiner_gets_everything_in(mode: SendMode) {
     let mut s = Session::new(1);
+    s.set_mode(mode);
     s.connect_all();
     for i in 0..700 {
         let e = s.spawn();
@@ -278,6 +308,7 @@ fn oversize_entity_goes_on_events() {
 #[test]
 fn tail_entities_are_not_starved() {
     let mut s = Session::new(1);
+    s.set_mode(SendMode::FullState);
     s.connect_all();
     let entities: Vec<Entity> = (0..80).map(|_| s.spawn()).collect();
     for (round, _) in (0..30).enumerate() {
@@ -299,7 +330,17 @@ fn tail_entities_are_not_starved() {
 
 #[test]
 fn owner_change_moves_owner_only_state() {
+    owner_change_moves_owner_only_state_in(SendMode::Delta);
+}
+
+#[test]
+fn owner_change_moves_owner_only_state_full_state() {
+    owner_change_moves_owner_only_state_in(SendMode::FullState);
+}
+
+fn owner_change_moves_owner_only_state_in(mode: SendMode) {
     let mut s = Session::new(2);
+    s.set_mode(mode);
     s.connect_all();
     let e = s.spawn();
     s.server.world.insert(e, Ammo { rounds: 30 }).unwrap();
@@ -335,7 +376,17 @@ fn owner_change_moves_owner_only_state() {
 
 #[test]
 fn event_stream_removal_and_condition_change_arrive() {
+    event_stream_removal_and_condition_change_arrive_in(SendMode::Delta);
+}
+
+#[test]
+fn event_stream_removal_and_condition_change_arrive_full_state() {
+    event_stream_removal_and_condition_change_arrive_in(SendMode::FullState);
+}
+
+fn event_stream_removal_and_condition_change_arrive_in(mode: SendMode) {
     let mut s = Session::new(1);
+    s.set_mode(mode);
     s.connect_all();
     let e = s.spawn();
     s.server.world.insert(e, Label(5)).unwrap();
@@ -367,12 +418,22 @@ fn event_stream_removal_and_condition_change_arrive() {
 
 #[test]
 fn index_reuse_orders_despawn_before_spawn() {
+    index_reuse_orders_despawn_before_spawn_in(SendMode::Delta);
+}
+
+#[test]
+fn index_reuse_orders_despawn_before_spawn_full_state() {
+    index_reuse_orders_despawn_before_spawn_in(SendMode::FullState);
+}
+
+fn index_reuse_orders_despawn_before_spawn_in(mode: SendMode) {
     // A tiny unacked cap and a lossy link make `WouldBlock` common.
     let mut s = Session::with(
         2,
         |i| Some(lossy(300 + i as u64)),
         |d| d.config.reliable_unacked_cap = 2 * 1024,
     );
+    s.set_mode(mode);
     s.connect_all();
     let mut rng = Rng(5);
     let mut live: Vec<Entity> = Vec::new();
@@ -480,7 +541,17 @@ fn net_id_follows_an_unknown_class() {
 
 #[test]
 fn class_change_respawns() {
+    class_change_respawns_in(SendMode::Delta);
+}
+
+#[test]
+fn class_change_respawns_full_state() {
+    class_change_respawns_in(SendMode::FullState);
+}
+
+fn class_change_respawns_in(mode: SendMode) {
     let mut s = Session::new(1);
+    s.set_mode(mode);
     s.connect_all();
     let e = s.spawn();
     s.server
@@ -547,6 +618,7 @@ fn net_entity_ids() {
 #[test]
 fn send_runs_once_per_tick() {
     let mut s = Session::new(1);
+    s.set_mode(SendMode::FullState);
     s.connect_all();
     let e = s.spawn();
     s.server
@@ -570,8 +642,18 @@ fn send_runs_once_per_tick() {
 
 #[test]
 fn same_seed_same_bytes() {
+    same_seed_same_bytes_in(SendMode::Delta);
+}
+
+#[test]
+fn same_seed_same_bytes_full_state() {
+    same_seed_same_bytes_in(SendMode::FullState);
+}
+
+fn same_seed_same_bytes_in(mode: SendMode) {
     let run = || {
         let mut s = Session::new(2);
+        s.set_mode(mode);
         s.record = true;
         let mut churn = Churn::new(99);
         for _ in 0..150 {
@@ -597,5 +679,47 @@ fn team_only_never_arrives() {
     s.step();
     let p = s.proxy(0, e).unwrap();
     assert!(s.clients[0].world.get::<Plan>(p).is_none());
+    s.check_all().unwrap();
+}
+
+#[test]
+fn tail_entities_take_turns_in_delta_mode() {
+    // Every entity changes every tick, against four messages a tick: the round-robin cursor
+    // reaches each, and the client converges once the changes stop.
+    let mut s = Session::new(1);
+    s.connect_all();
+    let entities: Vec<Entity> = (0..80).map(|_| s.spawn()).collect();
+    // The `Spawn`s go on `events` first.
+    s.step();
+    for round in 0..30 {
+        for e in &entities {
+            insert_bulk(&mut s.server.world, *e, 1, i64::MIN + round);
+        }
+        s.step();
+        assert!(s.last_send.messages <= 4, "{:?}", s.last_send);
+    }
+    s.run(40);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_quiet_tick_sends_nothing_in_delta_mode() {
+    let mut s = Session::new(1);
+    s.connect_all();
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 1.0 })
+        .unwrap();
+    s.run(10);
+    s.check_all().unwrap();
+    s.step();
+    assert_eq!(s.last_send.messages, 0, "{:?}", s.last_send);
+    s.server
+        .world
+        .insert(e, Position { x: 2.0, y: 1.0 })
+        .unwrap();
+    s.step();
+    assert_eq!((s.last_send.messages, s.last_send.deltas), (1, 1));
     s.check_all().unwrap();
 }

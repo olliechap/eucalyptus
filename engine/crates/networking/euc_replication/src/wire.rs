@@ -1,24 +1,43 @@
-//! Replication's wire format, version 1 (REPL-03): the full-state oracle's messages.
+//! Replication's wire format, version 2 (REPL-04).
 //!
-//! Every message starts with a `u8` kind. Fields use `BitWriter`; the writer pads to a byte with
-//! zeros, and a reader refuses more than 7 trailing bits or any set padding bit. `NetEntity` is
-//! 32 bits, `ComponentNetId` a varuint below the registry's count, ticks `u64`. Lists are
-//! strictly increasing by NetEntity, and within an entity by ComponentNetId. Kinds 5 to 255 are
-//! reserved.
+//! Every message starts with a `u8` kind, then the tick. Fields use `BitWriter`; the writer pads
+//! to a byte with zeros, and a reader refuses more than 7 trailing bits or any set padding bit.
+//! `NetEntity` is 32 bits except in a `SnapshotMsg`, `ComponentNetId` a varuint below the
+//! registry's count, ticks `u64`. Kinds are append-only: kind 1 (version 1's `SnapshotChunk`) is
+//! retired and never reused, and kinds 7 to 255 are reserved.
 //!
 //! ```text
-//! snapshot (Sequenced):
-//!   SnapshotChunk { kind = 1, tick u64,
-//!                   entities: count varuint, [ NetEntity, components: count varuint,
-//!                                              [ ComponentNetId, encode(T) ] ] }
 //! events (Reliable ordered):
-//!   Hello      { kind = 0, version u16, schema_hash u64, class_table_hash u64,
-//!                tick_rate u16, server_tick u64 (0 from a client) }          // 29 bytes
-//!   Spawn      { kind = 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
+//!   Hello      { kind 0, version u16 = 2, schema_hash u64, class_table_hash u64, tick_rate u16,
+//!                server_tick u64, ring_ticks u16 (0 from a client) }          // 31 bytes
+//!   Spawn      { kind 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
 //!                components: count varuint, [ ComponentNetId, encode(T) ] }  // full, filtered
-//!   Despawn    { kind = 3, tick u64, NetEntity }
-//!   EventState { kind = 4, tick u64, NetEntity, ComponentNetId, present: bool [+ encode(T)] }
+//!   Despawn    { kind 3, tick u64, NetEntity }
+//!   EventState { kind 4, tick u64, NetEntity, ComponentNetId, present: bool [+ encode(T)] }
+//! snapshot (Unreliable), server to client:
+//!   SnapshotMsg { kind 5, tick u64,
+//!     owner_slot: len varuint (0..=64), bytes,          // empty until REPL-08
+//!     groups: count varuint,                            // offsets strictly decreasing
+//!       [ baseline: varuint (0 = full state, else T − b in 1..ring_ticks),
+//!         entities: count varuint,
+//!           [ index: varuint (first: the index; then index − previous − 1),
+//!             generation: 10 bits,
+//!             len: varuint (bits of the body that follows),
+//!             body ] ],
+//!     despawn_hints: count varuint (0 until REPL-06), [ NetEntity 32 bits ] }
+//!   full body:  count varuint, [ id-gap varuint (first: the id; then id − previous − 1),
+//!               encode(T) ]
+//!   delta body: changed mask (1 bit per component present in the baseline state, id order),
+//!               for each set bit: present bool [ encode_delta(T, base) ],
+//!               additions bool [ count varuint, [ id-gap varuint, encode(T) ] ]
+//! snapshot (Unreliable), client to server:
+//!   SnapshotNack { kind 6, tick u64, entities: count varuint (1..=64),
+//!                  [ NetEntity 32, increasing ] }
 //! ```
+//!
+//! A full-state entity is authoritative about absence for its snapshot-stream components. A
+//! delta reconstructs the whole state: the base, then changes, removals and additions. A
+//! NetEntity appears at most once per message.
 
 use euc_asset_db::AssetId;
 use euc_transport::{BitError, BitReader, BitWriter};
@@ -27,27 +46,39 @@ use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 1;
+pub const WIRE_VERSION: u16 = 2;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
 pub(crate) const DYNAMIC_INDEX_LIMIT: u32 = 1 << 21;
 
 pub(crate) const KIND_HELLO: u8 = 0;
-pub(crate) const KIND_CHUNK: u8 = 1;
+/// Version 1's `SnapshotChunk`: retired, never reused, refused.
+pub(crate) const KIND_RETIRED_CHUNK: u8 = 1;
 pub(crate) const KIND_SPAWN: u8 = 2;
 pub(crate) const KIND_DESPAWN: u8 = 3;
 pub(crate) const KIND_EVENT_STATE: u8 = 4;
+pub(crate) const KIND_SNAPSHOT: u8 = 5;
+pub(crate) const KIND_NACK: u8 = 6;
 
-/// `Hello`'s length in version 1.
-pub(crate) const HELLO_BYTES: usize = 29;
+/// `Hello`'s length in version 2.
+pub(crate) const HELLO_BYTES: usize = 31;
+/// The server `ring_ticks` a client accepts.
+pub(crate) const RING_TICKS: std::ops::RangeInclusive<u16> = 32..=512;
+/// The most owner-slot bytes a `SnapshotMsg` carries.
+pub(crate) const MAX_OWNER_SLOT: usize = 64;
+/// The most entities one `SnapshotNack` names, and a server honours per client per tick.
+pub(crate) const MAX_NACK: usize = 64;
 
-/// Bits a chunk's header takes before its entity count.
-const CHUNK_HEADER_BITS: u64 = 8 + 64;
-/// The fewest bits one listed entity can take: its id and a one-group count.
-const MIN_ENTITY_BITS: u64 = 32 + 8;
 /// The fewest bits one listed component can take: a one-group id.
 const MIN_COMPONENT_BITS: u64 = 8;
+/// The fewest bits a group can take: its baseline and count.
+const MIN_GROUP_BITS: u64 = 16;
+/// The fewest bits an entity in a `SnapshotMsg` can take: index, generation and length.
+const MIN_SNAPSHOT_ENTITY_BITS: u64 = 8 + 10 + 8;
+/// Bits a `SnapshotMsg` takes besides its groups, at most, with an empty owner slot and no
+/// despawn hints: kind, tick, slot length, group count (up to 127 groups), hint count.
+pub(crate) const SNAPSHOT_FIXED_BITS: u64 = 8 + 64 + 8 + 8 + 8;
 
 pub(crate) fn protocol(detail: &'static str) -> ReplicationError {
     ReplicationError::Protocol { detail }
@@ -102,20 +133,163 @@ pub(crate) fn component_bits(id: ComponentNetId, enc: &Enc) -> u64 {
     varuint_bits(u64::from(id.index())) + u64::from(enc.bits)
 }
 
-/// Bits one listed entity takes in a chunk.
-pub(crate) fn entity_bits<'a>(components: impl Iterator<Item = (ComponentNetId, &'a Enc)>) -> u64 {
-    let mut count = 0u64;
-    let mut bits = 32;
-    for (id, enc) in components {
-        count += 1;
-        bits += component_bits(id, enc);
-    }
-    bits + varuint_bits(count)
+/// Bits one entity takes in a `SnapshotMsg` group, at most: its index (a varuint of up to 22
+/// bits), generation, length and body.
+pub(crate) fn snapshot_entity_bits(body: u64) -> u64 {
+    32 + 10 + varuint_bits(body) + body
 }
 
-/// Bits a chunk takes around entities of `body` bits.
-pub(crate) fn chunk_bits(entities: usize, body: u64) -> u64 {
-    CHUNK_HEADER_BITS + varuint_bits(entities as u64) + body
+/// Bits a group header takes, at most.
+pub(crate) fn group_bits(offset: u64) -> u64 {
+    varuint_bits(offset) + 24
+}
+
+/// Copies `bits` bits of `bytes` into `w`.
+pub(crate) fn write_raw(w: &mut BitWriter<'_>, bytes: &[u8], bits: u32) -> Result<(), BitError> {
+    let mut r = BitReader::new(bytes);
+    let mut left = bits;
+    while left > 0 {
+        let n = left.min(32);
+        w.write_bits(r.read_bits(n)?, n)?;
+        left -= n;
+    }
+    Ok(())
+}
+
+/// Bits of a message of `total` bytes consumed so far.
+pub(crate) fn position(r: &BitReader<'_>, total: usize) -> u64 {
+    total as u64 * 8 - r.bits_remaining()
+}
+
+/// Skips `bits` bits.
+pub(crate) fn skip_bits(r: &mut BitReader<'_>, bits: u64) -> Result<(), BitError> {
+    if bits > r.bits_remaining() {
+        return Err(BitError::Overrun);
+    }
+    let mut left = bits;
+    while left > 0 {
+        let n = left.min(64) as u32;
+        r.read_bits(n)?;
+        left -= u64::from(n);
+    }
+    Ok(())
+}
+
+/// One entity of a `SnapshotMsg`, as [`read_snapshot`] hands it over.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SnapshotEntity {
+    /// 0 for full state, else the baseline's distance back.
+    pub offset: u64,
+    pub net: NetEntity,
+    /// Bits of the body.
+    pub len: u64,
+}
+
+/// Reads a `SnapshotMsg`'s structure and hands each entity's body to `body` with the message's
+/// tick. `body` must consume exactly `len` bits (decoding the body, or skipping it with
+/// [`skip_bits`]). Refuses an offset of `ring_ticks` or more or past the tick, groups out of
+/// order, indices past 22 bits, a body that does not consume `len` bits, a `len` over the bits
+/// left, an owner slot over 64 bytes, counts the bits left cannot hold and set padding. Duplicate
+/// entities are the caller's to refuse. Returns the tick.
+pub(crate) fn read_snapshot(
+    bytes: &[u8],
+    ring_ticks: u16,
+    mut body: impl FnMut(u64, SnapshotEntity, &mut BitReader<'_>) -> Result<(), ReplicationError>,
+) -> Result<u64, ReplicationError> {
+    let mut r = BitReader::new(bytes);
+    match r.read_bits(8)? as u8 {
+        KIND_SNAPSHOT => {}
+        KIND_RETIRED_CHUNK => return Err(protocol("a retired `SnapshotChunk` (kind 1)")),
+        _ => {
+            return Err(protocol(
+                "a message on `snapshot` that is not a `SnapshotMsg`",
+            ))
+        }
+    }
+    let tick = r.read_bits(64)?;
+    let slot = r.read_varuint()?;
+    if slot > MAX_OWNER_SLOT as u64 || slot * 8 > r.bits_remaining() {
+        return Err(protocol("an owner slot over 64 bytes"));
+    }
+    skip_bits(&mut r, slot * 8)?;
+    let groups = read_count(&mut r, MIN_GROUP_BITS, usize::MAX)?;
+    let mut prev_offset: Option<u64> = None;
+    for _ in 0..groups {
+        let offset = r.read_varuint()?;
+        if offset != 0 && (offset >= u64::from(ring_ticks) || offset > tick) {
+            return Err(protocol("a baseline outside the ring"));
+        }
+        if prev_offset.is_some_and(|p| offset >= p) {
+            return Err(protocol("groups out of order"));
+        }
+        prev_offset = Some(offset);
+        let n = read_count(&mut r, MIN_SNAPSHOT_ENTITY_BITS, usize::MAX)?;
+        let mut prev_index: Option<u64> = None;
+        for _ in 0..n {
+            let step = r.read_varuint()?;
+            let index = match prev_index {
+                None => Some(step),
+                Some(p) => p.checked_add(step).and_then(|i| i.checked_add(1)),
+            };
+            let Some(index) = index.filter(|i| i >> NetEntity::INDEX_BITS == 0) else {
+                return Err(protocol("an entity index past 22 bits"));
+            };
+            let generation = r.read_bits(NetEntity::GENERATION_BITS)? as u16;
+            let net = NetEntity::new(index as u32, generation)
+                .ok_or(protocol("an entity index past 22 bits"))?;
+            prev_index = Some(index);
+            let len = r.read_varuint()?;
+            if len > r.bits_remaining() {
+                return Err(protocol("a body longer than the message"));
+            }
+            let before = position(&r, bytes.len());
+            body(tick, SnapshotEntity { offset, net, len }, &mut r)?;
+            if position(&r, bytes.len()) - before != len {
+                return Err(protocol("a body that does not fill its length"));
+            }
+        }
+    }
+    let hints = read_count(&mut r, 32, usize::MAX)?;
+    skip_bits(&mut r, hints as u64 * 32)?;
+    check_padding(&mut r)?;
+    Ok(tick)
+}
+
+/// `SnapshotNack`: `entities` increasing, 1 to 64 of them.
+pub(crate) fn nack(tick: u64, entities: &[NetEntity]) -> Result<Vec<u8>, BitError> {
+    message(8 + 64 + 8 + 32 * entities.len() as u64, |w| {
+        w.write_bits(u64::from(KIND_NACK), 8)?;
+        w.write_bits(tick, 64)?;
+        w.write_varuint(entities.len() as u64)?;
+        for net in entities {
+            w.write_bits(u64::from(net.to_bits()), 32)?;
+        }
+        Ok(())
+    })
+}
+
+/// Reads a `SnapshotNack` into `out` (cleared first): 1 to 64 entities, strictly increasing.
+pub(crate) fn read_nack(bytes: &[u8], out: &mut Vec<NetEntity>) -> Result<u64, ReplicationError> {
+    out.clear();
+    let mut r = BitReader::new(bytes);
+    if r.read_bits(8)? as u8 != KIND_NACK {
+        return Err(protocol(
+            "a client message on `snapshot` that is not a `SnapshotNack`",
+        ));
+    }
+    let tick = r.read_bits(64)?;
+    let n = read_count(&mut r, 32, MAX_NACK)?;
+    if n == 0 {
+        return Err(protocol("an empty `SnapshotNack`"));
+    }
+    let mut prev = None;
+    for _ in 0..n {
+        let net = read_net_entity(&mut r, prev)?;
+        out.push(net);
+        prev = Some(net);
+    }
+    check_padding(&mut r)?;
+    Ok(tick)
 }
 
 /// Writes a message of at most `bits` bits with `write`; returns its bytes.
@@ -141,24 +315,6 @@ pub(crate) fn write_components(
         enc.write(w)?;
     }
     Ok(())
-}
-
-/// `SnapshotChunk`.
-pub(crate) fn chunk(
-    tick: u64,
-    entities: &[(NetEntity, Vec<(ComponentNetId, &Enc)>)],
-    bits: u64,
-) -> Result<Vec<u8>, BitError> {
-    message(bits, |w| {
-        w.write_bits(u64::from(KIND_CHUNK), 8)?;
-        w.write_bits(tick, 64)?;
-        w.write_varuint(entities.len() as u64)?;
-        for (net, components) in entities {
-            w.write_bits(u64::from(net.to_bits()), 32)?;
-            write_components(w, components)?;
-        }
-        Ok(())
-    })
 }
 
 /// Bits a `Spawn` takes.
@@ -232,6 +388,8 @@ pub(crate) struct Hello {
     pub class_table_hash: u64,
     pub tick_rate: u16,
     pub server_tick: u64,
+    /// The server's `repl.ring_ticks`; 0 from a client.
+    pub ring_ticks: u16,
 }
 
 impl Hello {
@@ -243,11 +401,12 @@ impl Hello {
         out.extend_from_slice(&self.class_table_hash.to_le_bytes());
         out.extend_from_slice(&self.tick_rate.to_le_bytes());
         out.extend_from_slice(&self.server_tick.to_le_bytes());
+        out.extend_from_slice(&self.ring_ticks.to_le_bytes());
         out
     }
 
     /// Checks, in order: kind 0; the version (its position never changes, so a later version's
-    /// `Hello` is refused as `ProtocolVersion`, not as a length error); the v1 length.
+    /// `Hello` is refused as `ProtocolVersion`, not as a length error); the v2 length.
     pub fn decode(bytes: &[u8]) -> Result<Hello, ReplicationError> {
         if bytes.first() != Some(&KIND_HELLO) {
             return Err(protocol("the first `events` message is not a `Hello`"));
@@ -280,6 +439,7 @@ impl Hello {
             class_table_hash: u64_at(11).ok_or_else(missing)?,
             tick_rate: u16_at(19).ok_or_else(missing)?,
             server_tick: u64_at(21).ok_or_else(missing)?,
+            ring_ticks: u16_at(29).ok_or_else(missing)?,
         })
     }
 }
@@ -307,10 +467,6 @@ pub(crate) fn read_count(
         return Err(protocol("a count larger than the message can hold"));
     }
     Ok(n as usize)
-}
-
-pub(crate) fn read_entity_count(r: &mut BitReader<'_>) -> Result<usize, ReplicationError> {
-    read_count(r, MIN_ENTITY_BITS, usize::MAX)
 }
 
 pub(crate) fn read_component_count(
@@ -379,18 +535,19 @@ mod tests {
             class_table_hash: 9,
             tick_rate: 60,
             server_tick: 77,
+            ring_ticks: 128,
         };
         let bytes = hello.encode();
         assert_eq!(bytes.len(), HELLO_BYTES);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
         let mut v2 = bytes.clone();
-        v2[1] = 2;
+        v2[1] = 3;
         v2.push(0);
         assert!(matches!(
             Hello::decode(&v2),
             Err(ReplicationError::ProtocolVersion {
-                local: 1,
-                remote: 2
+                local: 2,
+                remote: 3
             })
         ));
         assert!(matches!(

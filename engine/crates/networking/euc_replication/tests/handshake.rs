@@ -1,5 +1,5 @@
 //! The `Hello`, hand-made server messages against a real client, the host's checks and the
-//! plugin in kernel apps (REPL-03).
+//! plugin in kernel apps (REPL-03, REPL-04).
 
 mod common;
 
@@ -14,8 +14,8 @@ use euc_replication::{
 };
 use euc_transport::{
     BitWriter, Channel, ChannelDesc, ChannelId, ChannelLayout, ConnectionId, Endpoint,
-    EndpointDesc, Key, LoopbackNet, NetClock, NetCodec, NetInstant, TransportEvents,
-    TransportPlugin, MAX_MESSAGE_BYTES, TRANSPORT_PLUGIN,
+    EndpointDesc, Key, LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner,
+    NetInstant, TransportEvents, TransportPlugin, MAX_MESSAGE_BYTES, TRANSPORT_PLUGIN,
 };
 
 /// What a refused `Hello` must return.
@@ -178,22 +178,36 @@ fn event_state<T: NetCodec>(tick: u64, n: NetEntity, cid: u64, value: Option<&T>
     })
 }
 
-/// A chunk of entities, each written by its closure (count and components).
-type Entry<'a> = (NetEntity, Box<dyn FnOnce(&mut BitWriter<'_>) + 'a>);
+/// A `SnapshotMsg` of full states, each entity's body written by its closure (count and
+/// components). Entities must be in index order.
+type Entry<'a> = (NetEntity, Box<dyn Fn(&mut BitWriter<'_>) + 'a>);
 
 fn chunk(tick: u64, entries: Vec<Entry<'_>>) -> Vec<u8> {
     message(|w| {
-        w.write_bits(1, 8).unwrap();
+        w.write_bits(5, 8).unwrap();
         w.write_bits(tick, 64).unwrap();
+        w.write_varuint(0).unwrap();
+        w.write_varuint(1).unwrap();
+        w.write_varuint(0).unwrap();
         w.write_varuint(entries.len() as u64).unwrap();
-        for (n, write) in entries {
-            w.write_bits(u64::from(n.to_bits()), 32).unwrap();
+        let mut prev: Option<u32> = None;
+        for (n, write) in &entries {
+            let index = n.index();
+            w.write_varuint(u64::from(prev.map_or(index, |p| index - p - 1)))
+                .unwrap();
+            w.write_bits(u64::from(n.generation()), 10).unwrap();
+            let mut buf = vec![0u8; 1024];
+            let mut body = BitWriter::new(&mut buf);
+            write(&mut body);
+            w.write_varuint(body.bits_written()).unwrap();
             write(w);
+            prev = Some(index);
         }
+        w.write_varuint(0).unwrap();
     })
 }
 
-fn position(cid: u64, x: f32) -> impl FnOnce(&mut BitWriter<'_>) {
+fn position(cid: u64, x: f32) -> impl Fn(&mut BitWriter<'_>) {
     move |w: &mut BitWriter<'_>| {
         w.write_varuint(1).unwrap();
         w.write_varuint(cid).unwrap();
@@ -250,10 +264,26 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 1,
-                    remote: 2
+                    local: 2,
+                    remote: 3
                 }
             )
+        }),
+        // A version 1 `Hello` (29 bytes, no ring) is refused for its version.
+        (hello(1, schema, classes, 60, 0)[..29].to_vec(), |e| {
+            matches!(
+                e,
+                ReplicationError::ProtocolVersion {
+                    local: 2,
+                    remote: 1
+                }
+            )
+        }),
+        (hello_ring(WIRE_VERSION, schema, classes, 60, 0, 31), |e| {
+            matches!(e, ReplicationError::Protocol { .. })
+        }),
+        (hello_ring(WIRE_VERSION, schema, classes, 60, 0, 513), |e| {
+            matches!(e, ReplicationError::Protocol { .. })
         }),
         (hello(WIRE_VERSION, schema ^ 1, classes, 60, 0), |e| {
             matches!(e, ReplicationError::SchemaMismatch { .. })
@@ -443,20 +473,20 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(2, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(3, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 1,
-            remote: 2
+            local: 2,
+            remote: 3
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 2 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v2 = hello(2, r.schema_hash(), r.class_table_hash(), 0, 0);
+    // A version 3 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v2 = hello(3, r.schema_hash(), r.class_table_hash(), 0, 0);
     v2.extend_from_slice(&[0; 8]);
     c.send(s.channels.events, &v2);
     c.run(&mut s, 4);
@@ -527,7 +557,10 @@ fn absence_is_judged_per_listed_entity() {
     ];
     raw.step(&msgs).as_ref().unwrap();
     let (pa, pb) = (raw.proxy(a).unwrap(), raw.proxy(b).unwrap());
-    // A malformed chunk (a set padding bit) is dropped whole and removes nothing.
+    // A retired version 1 chunk (kind 1) is dropped as malformed.
+    let retired = raw.snapshot(vec![1, 0, 0, 0, 0, 0, 0, 0, 3, 0]);
+    assert_eq!(raw.step(&[retired]).as_ref().unwrap().malformed, 1);
+    // A malformed `SnapshotMsg` (a set padding bit) is dropped whole and removes nothing.
     let mut bad = chunk(2, vec![(b, Box::new(none))]);
     *bad.last_mut().unwrap() |= 1;
     let bad = raw.snapshot(bad);
@@ -541,9 +574,15 @@ fn absence_is_judged_per_listed_entity() {
     assert!(w.get::<Position>(pa).is_none() && w.get::<Pose>(pa).is_none());
     assert_eq!(w.get::<Label>(pa), Some(&Label(9)));
     assert!(w.get::<Position>(pb).is_some() && w.get::<Pose>(pb).is_some());
-    // A chunk for an unknown entity is counted and skipped.
-    let unknown = raw.snapshot(chunk(4, vec![(net(7, 0), Box::new(position(pos, 1.0)))]));
-    assert_eq!(raw.step(&[unknown]).as_ref().unwrap().dropped_unknown, 1);
+    // A full state for an entity not spawned yet is buffered until its `Spawn`, which then
+    // applies it when it is newer.
+    let early = raw.snapshot(chunk(6, vec![(net(7, 0), Box::new(position(pos, 2.0)))]));
+    assert_eq!(raw.step(&[early]).as_ref().unwrap().buffered, 1);
+    let late_spawn = raw.events(spawn(5, net(7, 0), position(pos, 1.0)));
+    raw.step(&[late_spawn]).as_ref().unwrap();
+    let p7 = raw.proxy(net(7, 0)).unwrap();
+    let x7 = raw.client.world.get::<Position>(p7).unwrap().x;
+    assert!((x7 - 2.0).abs() < 0.01, "{x7}");
 }
 
 #[test]
@@ -601,7 +640,7 @@ fn host_parts(role_server: bool, net: &LoopbackNet, port: u16) -> Parts {
 fn layout_is_checked() {
     let build = |b: euc_transport::ChannelLayoutBuilder| b.build().unwrap();
     assert!(ReplicationChannels::from_layout(&layout()).is_ok());
-    let missing = build(ChannelLayout::builder().channel("snapshot", Channel::Sequenced, 2));
+    let missing = build(ChannelLayout::builder().channel("snapshot", Channel::Unreliable, 2));
     assert!(matches!(
         ReplicationChannels::from_layout(&missing),
         Err(ReplicationError::Layout { .. })
@@ -616,7 +655,7 @@ fn layout_is_checked() {
     let full = |events: ChannelDesc| {
         build(
             ChannelLayout::builder()
-                .desc(desc("snapshot", Channel::Sequenced, MAX_MESSAGE_BYTES))
+                .desc(desc("snapshot", Channel::Unreliable, MAX_MESSAGE_BYTES))
                 .desc(events)
                 .desc(desc(
                     "rpc_unreliable",
@@ -805,4 +844,235 @@ fn plugins_run_in_apps() {
         (held.x - 4.0).abs() < 0.01 && (held.y + 4.0).abs() < 0.01,
         "{held:?}"
     );
+}
+
+/// A `SnapshotMsg` group of deltas against `tick − offset`, each body written by its closure.
+fn deltas(tick: u64, offset: u64, entries: Vec<Entry<'_>>) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(5, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_varuint(0).unwrap();
+        w.write_varuint(1).unwrap();
+        w.write_varuint(offset).unwrap();
+        w.write_varuint(entries.len() as u64).unwrap();
+        let mut prev: Option<u32> = None;
+        for (n, write) in &entries {
+            let index = n.index();
+            w.write_varuint(u64::from(prev.map_or(index, |p| index - p - 1)))
+                .unwrap();
+            w.write_bits(u64::from(n.generation()), 10).unwrap();
+            let mut buf = vec![0u8; 1024];
+            let mut body = BitWriter::new(&mut buf);
+            write(&mut body);
+            w.write_varuint(body.bits_written()).unwrap();
+            write(w);
+            prev = Some(index);
+        }
+        w.write_varuint(0).unwrap();
+    })
+}
+
+#[test]
+fn state_before_spawn_is_buffered() {
+    let mut raw = RawServer::ready();
+    let pos = raw.cid::<Position>();
+    let (a, b, c) = (net(5, 0), net(6, 0), net(1, 0));
+    let x = |raw: &RawServer, n| {
+        let p = raw.proxy(n).unwrap();
+        raw.client.world.get::<Position>(p).unwrap().x
+    };
+    // A full state, then a delta on it, both before the `Spawn`.
+    let full = raw.snapshot(chunk(20, vec![(a, Box::new(position(pos, 2.0)))]));
+    assert_eq!(raw.step(&[full]).as_ref().unwrap().buffered, 1);
+    let delta = raw.snapshot(deltas(
+        21,
+        1,
+        vec![(
+            a,
+            Box::new(|w: &mut BitWriter<'_>| {
+                // One component in the base, changed and present; no additions.
+                w.write_bool(true).unwrap();
+                w.write_bool(true).unwrap();
+                Position { x: 3.0, y: 0.0 }
+                    .encode_delta(&Position { x: 2.0, y: 0.0 }, w)
+                    .unwrap();
+                w.write_bool(false).unwrap();
+            }),
+        )],
+    ));
+    let r = raw.step(&[delta]).as_ref().unwrap().clone();
+    assert_eq!((r.buffered, r.deltas, r.missing_baseline), (1, 1, 0));
+    let spawn_a = raw.events(spawn(15, a, position(pos, 1.0)));
+    raw.step(&[spawn_a]).as_ref().unwrap();
+    assert!((x(&raw, a) - 3.0).abs() < 0.01);
+    // Buffered more than a second (60 ticks) before newer state arrives: dropped.
+    let early = raw.snapshot(chunk(30, vec![(b, Box::new(position(pos, 9.0)))]));
+    raw.step(&[early]).as_ref().unwrap();
+    let spawn_c = raw.events(spawn(31, c, none));
+    raw.step(&[spawn_c]).as_ref().unwrap();
+    let later = raw.snapshot(chunk(100, vec![(c, Box::new(position(pos, 4.0)))]));
+    assert_eq!(raw.step(&[later]).as_ref().unwrap().buffer_dropped, 1);
+    let spawn_b = raw.events(spawn(25, b, position(pos, 5.0)));
+    raw.step(&[spawn_b]).as_ref().unwrap();
+    assert!((x(&raw, b) - 5.0).abs() < 0.01);
+}
+
+#[test]
+fn an_owner_slot_over_64_bytes_is_refused() {
+    let mut raw = RawServer::ready();
+    let m = message(|w| {
+        w.write_bits(5, 8).unwrap();
+        w.write_bits(3, 64).unwrap();
+        w.write_varuint(65).unwrap();
+        for _ in 0..65 {
+            w.write_bits(0, 8).unwrap();
+        }
+        w.write_varuint(0).unwrap();
+        w.write_varuint(0).unwrap();
+    });
+    let m = raw.snapshot(m);
+    assert_eq!(raw.step(&[m]).as_ref().unwrap().malformed, 1);
+}
+
+#[test]
+fn no_snapshot_before_the_hello_is_acked() {
+    let link = |lose_up: bool, lose_down: bool| {
+        let side = |lose: bool| LinkModel {
+            loss: if lose {
+                LossModel::Random { p: 1.0 }
+            } else {
+                LossModel::None
+            },
+            ..LinkModel::default()
+        };
+        NetConditioner {
+            upstream: side(lose_up),
+            downstream: side(lose_down),
+            seed: 1,
+        }
+    };
+    let mut s = Session::with(1, |_| Some(link(false, false)), |_| {});
+    s.record = true;
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 2.0 })
+        .unwrap();
+    let snapshots = |s: &Session| {
+        s.clients[0]
+            .received
+            .iter()
+            .flatten()
+            .filter(|(ch, _)| *ch == s.channels.snapshot.0)
+            .count()
+    };
+    // The server's first flush to the connection, which carries its `Hello`, is lost.
+    let mut lost = false;
+    for _ in 0..60 {
+        s.now = s.now.add_micros(TICK_US);
+        s.tick += 1;
+        let now = s.now;
+        s.clients[0].endpoint.flush(now).unwrap();
+        let srv = &mut s.server;
+        srv.endpoint.poll(now, &mut srv.events).unwrap();
+        srv.core
+            .receive(&mut srv.world, &mut srv.endpoint, &srv.events, s.tick)
+            .unwrap();
+        s.last_send = srv
+            .core
+            .send(&mut srv.world, &mut srv.endpoint, s.tick)
+            .unwrap();
+        srv.endpoint.flush(now).unwrap();
+        let first = !lost && s.server_conn(0).is_some();
+        let c = &mut s.clients[0];
+        if first {
+            assert!(c.endpoint.set_conditioner(&link(false, true)));
+        }
+        c.endpoint.poll(now, &mut c.events).unwrap();
+        c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
+        if first {
+            assert!(c.endpoint.set_conditioner(&link(false, false)));
+            lost = true;
+            break;
+        }
+    }
+    assert!(lost);
+    // Until the client's `Hello` has passed on the server, before the server's resent one
+    // arrives.
+    for _ in 0..60 {
+        s.step();
+        if s.server.core.clients().count() == 1 {
+            break;
+        }
+    }
+    assert_eq!(s.server.core.clients().count(), 1);
+    assert!(s.clients[0].core.server_tick().is_none());
+    // The server's `Hello` arrives, and the client's acks are lost.
+    assert!(s.clients[0].endpoint.set_conditioner(&link(true, false)));
+    s.run(60);
+    assert!(s.clients[0].core.server_tick().is_some());
+    assert!(s.server_conn(0).is_some());
+    assert_eq!(snapshots(&s), 0);
+    assert!(s.clients[0].endpoint.set_conditioner(&link(false, false)));
+    s.run(60);
+    assert!(snapshots(&s) > 0);
+    s.check_all().unwrap();
+}
+
+#[test]
+fn hostile_nacks_are_bounded() {
+    let mut s = Session::new(0);
+    let entities: Vec<_> = (0..100).map(|_| s.spawn()).collect();
+    let mut raw = RawClient::new(&mut s);
+    raw.until_connected(&mut s);
+    let r = &s.server.registry;
+    let h = hello(WIRE_VERSION, r.schema_hash(), r.class_table_hash(), 0, 0);
+    raw.send(s.channels.events, &h);
+    raw.run(&mut s, 10);
+    assert_eq!(s.server.core.clients().count(), 1);
+    let nets: Vec<NetEntity> = {
+        let mut v: Vec<_> = entities
+            .iter()
+            .map(|e| s.server.core.net_entity(*e).unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    let nack = |tick: u64, list: &[NetEntity], count: u64| {
+        message(|w| {
+            w.write_bits(6, 8).unwrap();
+            w.write_bits(tick, 64).unwrap();
+            w.write_varuint(count).unwrap();
+            for n in list {
+                w.write_bits(u64::from(n.to_bits()), 32).unwrap();
+            }
+        })
+    };
+    let mut rng = Rng(9);
+    let mut honoured = 0;
+    let mut dropped = 0;
+    for round in 0..20 {
+        // A flood: every entity, in 64-entity nacks, twice.
+        for _ in 0..2 {
+            for part in nets.chunks(64) {
+                raw.send(s.channels.snapshot, &nack(round, part, part.len() as u64));
+            }
+        }
+        // Outside the view, oversized, truncated, empty and random.
+        raw.send(s.channels.snapshot, &nack(round, &[net(2_000_000, 0)], 1));
+        let big: Vec<NetEntity> = (0..65).map(|i| net(i, 0)).collect();
+        raw.send(s.channels.snapshot, &nack(round, &big, 65));
+        let mut cut = nack(round, &nets[..10], 10);
+        cut.truncate(cut.len() - 3);
+        raw.send(s.channels.snapshot, &cut);
+        raw.send(s.channels.snapshot, &nack(round, &[], 0));
+        let noise: Vec<u8> = (0..(rng.below(60) + 1)).map(|_| rng.next() as u8).collect();
+        raw.send(s.channels.snapshot, &noise);
+        raw.run(&mut s, 1);
+        assert!(s.last_send.nacks <= 64, "{:?}", s.last_send);
+        honoured += s.last_send.nacks;
+        dropped += s.last_send.nacks_dropped;
+    }
+    assert!(raw.connected());
+    assert!(honoured > 0 && dropped > honoured, "{honoured} {dropped}");
 }

@@ -208,6 +208,10 @@ mod tests {
             );
         }
         assert_eq!(text.matches("key: \"repl.").count(), 14);
-        assert!(!text.contains("live: true"), "nothing reads the config yet");
+        // The server reads `ring_ticks` (REPL-04); nothing else is read yet.
+        assert_eq!(text.matches("live: true").count(), 1);
+        let at = text.find("key: \"repl.ring_ticks\"").unwrap();
+        let end = text[at..].find("\n        ),").unwrap();
+        assert!(text[at..at + end].contains("live: true"));
     }
 }
