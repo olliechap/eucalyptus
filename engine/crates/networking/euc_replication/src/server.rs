@@ -89,6 +89,9 @@ struct ClientView {
     /// Owned entities sent last tick whose `covered` went back to `acked`: candidates again
     /// until acked (at most [`OWNED_RESEND_CAP`]).
     resend: Vec<NetEntity>,
+    /// The spawned entities this client owns, sorted: a candidate in every snapshot to it
+    /// (REPL-24).
+    owned: Vec<NetEntity>,
     /// Entities whose `Ownership` a refused write held back, or a `Spawn` owes. Unordered,
     /// possibly repeated.
     ownership: Vec<NetEntity>,
@@ -1103,6 +1106,17 @@ fn reset_baselines(view: &mut ClientView) {
     }
 }
 
+/// Adds `net` to, or removes it from, a view's sorted owned list.
+fn set_owned(owned: &mut Vec<NetEntity>, net: NetEntity, on: bool) {
+    match (owned.binary_search(&net), on) {
+        (Err(at), true) => owned.insert(at, net),
+        (Ok(at), false) => {
+            owned.remove(at);
+        }
+        _ => {}
+    }
+}
+
 /// Queues `net` for the next send.
 fn enqueue(view_queue: &mut Vec<NetEntity>, sp: &mut Hot, net: NetEntity) {
     if !sp.pending() {
@@ -1414,6 +1428,7 @@ fn send_client(
         match put(conn, events, &msg, report) {
             Put::Sent(_) => {
                 view.spawned.remove(net);
+                set_owned(&mut view.owned, net, false);
             }
             Put::Blocked => {
                 block(report, &mut reliable);
@@ -1464,6 +1479,7 @@ fn send_client(
                     let reliable: Reliable =
                         comps.into_iter().map(|(id, enc)| (id, Some(enc))).collect();
                     let slot = view.spawned.insert(*net, reliable, true);
+                    set_owned(&mut view.owned, *net, owned);
                     enqueue(&mut view.queue, view.spawned.hot_mut(slot), *net);
                     view.dirty.push(*net);
                     // A scheduled change that concerns this client follows its `Spawn`.
@@ -1495,6 +1511,13 @@ fn send_client(
                 .all(|h| cx.table.get(&h.net()).is_some());
         if all {
             view.synced = Some(cx.epoch);
+        }
+    }
+
+    // Which spawned entities the client owns, as of this send's owner changes (REPL-24).
+    for &net in cx.owner_changes {
+        if view.spawned.contains(net) {
+            set_owned(&mut view.owned, net, cx.owner(net) == Some(cx.id));
         }
     }
 
@@ -2015,6 +2038,7 @@ fn send_deltas(
         candidates.extend(cx.changes.iter().filter(|n| view.spawned.contains(**n)));
         candidates.append(&mut view.queue);
         candidates.extend(view.resend.iter().filter(|n| view.spawned.contains(**n)));
+        candidates.extend_from_slice(&view.owned);
     }
     candidates.sort_unstable_by_key(|n| key(*n));
     candidates.dedup();
@@ -2037,6 +2061,7 @@ fn send_deltas(
     plan.clear();
     let mut sent = 0usize;
     let mut stopped = false;
+    let mut owned_planned = 0usize;
     // The last entity planned, in round-robin order: the cursor once its message goes.
     let mut last: Option<NetEntity> = None;
     // The plan's size as a message, at most, and its group offsets, largest first. The first
@@ -2062,7 +2087,15 @@ fn send_deltas(
             None => true,
             Some(c) => latest > c.tick || c.facts != facts,
         };
-        if !needs {
+        // An owned entity goes to its owner every tick, unchanged or not (REPL-24), up to the
+        // owned cap a tick; the rest wait for the next tick's round robin.
+        if facts {
+            if owned_planned >= OWNED_RESEND_CAP && !needs {
+                report.owned_resends_deferred += 1;
+                continue;
+            }
+            owned_planned += 1;
+        } else if !needs {
             continue;
         }
         if stopped || sent >= MAX_PACKETS_PER_FLUSH {
@@ -2080,7 +2113,7 @@ fn send_deltas(
             // Nothing the client lacks. With nothing newer in flight it is covered as it is;
             // otherwise it goes, so the client ends on this tick's state.
             let sp = view.spawned.hot_mut(slot);
-            if sp.covered_is_acked() && !sp.resent() {
+            if !facts && sp.covered_is_acked() && !sp.resent() {
                 sp.set_covered(Some(Base { tick, facts }));
                 continue;
             }
