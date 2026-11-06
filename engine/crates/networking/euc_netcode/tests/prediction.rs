@@ -19,9 +19,9 @@ use euc_input::{InputFrame, InputSchema};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
     decay_visual_offsets, send_timing_report, take_timing_report, HostOwned, InputHistory,
-    NetVisualOffset, NoVisualSmoothing, Predicted, PredictedComponent, PredictedStep, Prediction,
-    PredictionClient, PredictionConfig, PredictionContext, PredictionServer, ServerTimingReport,
-    SmoothingConfig, VisualError,
+    NetVisualOffset, NoVisualSmoothing, Predicted, PredictedComponent, PredictedPose,
+    PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionContext,
+    PredictionServer, ServerTimingReport, SmoothingConfig, VisualError,
 };
 use euc_physics::{BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
 use euc_reflect::Reflect;
@@ -44,42 +44,39 @@ const DT: f64 = 1.0 / 60.0;
 const LEAD: u64 = 6;
 /// The pawn's speed at full input, m/s.
 const SPEED: f32 = 4.0;
-const POS_STEP: f32 = 0.001;
-const VEL_STEP: f32 = 0.01;
 
-#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq)]
+/// The pawn, derived (NETC-12); `tests/derive.rs` keeps the hand-written impl as the reference.
+/// Tolerances are two codec steps: server state arrives quantised and prediction runs at full
+/// precision, so a correct prediction is up to half a step off, and after a correction the
+/// client carries the server's quantisation error too.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
 #[replicated(stream = snapshot, condition = All)]
+#[predicted(pose)]
 struct PawnState {
     #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
     x: f32,
     #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
     z: f32,
     #[net(range = -64.0..=64.0, precision = 0.01)]
+    #[predict(tolerance = 0.02)]
     vx: f32,
     #[net(range = -64.0..=64.0, precision = 0.01)]
+    #[predict(tolerance = 0.02)]
     vz: f32,
 }
 impl Component for PawnState {}
 
-impl PredictedComponent for PawnState {
-    /// Within two codec steps: server state arrives quantised and prediction runs at full
-    /// precision, so a correct prediction is up to half a step off, and after a correction the
-    /// client carries the server's quantisation error too.
-    fn matches(p: &Self, s: &Self) -> bool {
-        (p.x - s.x).abs() <= 2.0 * POS_STEP
-            && (p.z - s.z).abs() <= 2.0 * POS_STEP
-            && (p.vx - s.vx).abs() <= 2.0 * VEL_STEP
-            && (p.vz - s.vz).abs() <= 2.0 * VEL_STEP
-    }
-
-    fn visual_error(old: &Self, new: &Self) -> Option<VisualError> {
-        Some(VisualError {
+impl PredictedPose for PawnState {
+    fn pose_error(old: &Self, new: &Self) -> VisualError {
+        VisualError {
             translation: Vec3::new(new.x - old.x, 0.0, new.z - old.z),
             rotation: Quat::IDENTITY,
-        })
+        }
     }
 
-    fn body_pose(&self) -> Option<euc_netcode::BodyPose> {
+    fn pose_body(&self) -> Option<euc_netcode::BodyPose> {
         Some(euc_netcode::BodyPose {
             position: WorldPos(DVec3::new(f64::from(self.x), 0.0, f64::from(self.z))),
             rotation: Quat::IDENTITY,

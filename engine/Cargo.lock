@@ -1472,6 +1472,7 @@ dependencies = [
  "euc_input",
  "euc_kernel",
  "euc_math",
+ "euc_netcode_macros",
  "euc_physics",
  "euc_reflect",
  "euc_replication",
@@ -1479,6 +1480,16 @@ dependencies = [
  "euc_verify_harness",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "euc_netcode_macros"
+version = "0.1.0"
+dependencies = [
+ "euc_transport_attrs",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

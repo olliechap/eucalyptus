@@ -15,6 +15,90 @@
 //! - NETC-04: corrections are drawn through a decaying [`NetVisualOffset`] while the simulation
 //!   snaps, and [`PredictionContext::first_time_predicted`] keeps one-shot effects out of
 //!   re-simulation.
+//! - NETC-12: `#[derive(PredictedComponent)]`, below.
+//!
+//! # Deriving `PredictedComponent`
+//!
+//! The type carries `#[predicted]` (with `pose`, its [`PredictedPose`] impl gives
+//! `visual_error` and `body_pose`), and each quantised field `#[predict(tolerance = ..)]`. A
+//! field with a tolerance matches within it; every other field by `==`, and fields reflection
+//! skips are not compared. `derive(Reflect)` stores `predicted` and `predict.tolerance`, which
+//! replication reads.
+//!
+//! ```
+//! use euc_netcode::PredictedComponent;
+//! use euc_reflect::Reflect;
+//! use euc_replication::Replicated;
+//! use euc_transport::NetCodec;
+//!
+//! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! #[predicted]
+//! struct Walker {
+//!     #[net(range = -512.0..=512.0, precision = 0.001)]
+//!     #[predict(tolerance = 0.002)]
+//!     x: f32,
+//!     grounded: bool,
+//! }
+//! # impl euc_ecs::Component for Walker {}
+//! ```
+//!
+//! The tolerance is at least the field's codec step: an exact compare of quantised state always
+//! rolls back, and after a correction the client carries up to a step of the server's
+//! quantisation. A field whose own type quantises inside its `NetCodec` has no step the derive
+//! can see, so it compares by `==` and rolls back every tick until REPL-25: split it into ranged
+//! `f32` fields, or write `matches` by hand.
+//!
+//! ```compile_fail
+//! # use euc_netcode::PredictedComponent;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! #[predicted]
+//! struct Walker {
+//!     #[net(range = -64.0..=64.0, precision = 0.01)]
+//!     #[predict(tolerance = 0.001)] // the step is 128 / (2^14 - 1), about 0.0078
+//!     vx: f32,
+//! }
+//! # impl euc_ecs::Component for Walker {}
+//! ```
+//!
+//! A field without a codec step arrives exact, so it takes no tolerance:
+//!
+//! ```compile_fail
+//! # use euc_netcode::PredictedComponent;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! #[predicted]
+//! struct Walker {
+//!     #[predict(tolerance = 0.01)]
+//!     x: f32,
+//! }
+//! # impl euc_ecs::Component for Walker {}
+//! ```
+//!
+//! Prediction history is column snapshots, so the type is `Copy`:
+//!
+//! ```compile_fail
+//! # use euc_netcode::PredictedComponent;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! #[predicted]
+//! struct Walker {
+//!     #[net(range = -512.0..=512.0, precision = 0.001)]
+//!     #[predict(tolerance = 0.002)]
+//!     x: f32,
+//! }
+//! # impl euc_ecs::Component for Walker {}
+//! ```
 //!
 //! Everything else in the module spec is still to come.
 
@@ -36,12 +120,13 @@ pub use channels::{
     INPUT_MESSAGE_SCHEMA_VERSION,
 };
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
+pub use euc_netcode_macros::PredictedComponent;
 pub use input::{
     decode_input_message, InputHistory, InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
 };
 pub use predict::{
-    BodyPose, HostOwned, Predicted, PredictedComponent, Prediction, PredictionContext,
-    PredictionSystem, VisualError,
+    BodyPose, HostOwned, Predicted, PredictedComponent, PredictedPose, Prediction,
+    PredictionContext, PredictionSystem, VisualError,
 };
 pub use reconcile::{
     send_timing_report, take_timing_report, PredictionClient, PredictionConfig, PredictionServer,

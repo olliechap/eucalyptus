@@ -1,9 +1,12 @@
-//! Foreign attributes (REFL-04): `#[replicated(...)]` on a type and `#[net(...)]` on a field,
-//! stored as opaque attrs for the modules that own them. Reflection checks only their syntax and
-//! placement; it never knows which keys exist or what a value means.
+//! Foreign attributes (REFL-04): `#[replicated(...)]` and `#[predicted(...)]` on a type, and
+//! `#[net(...)]` and `#[predict(...)]` on a field, stored as opaque attrs for the modules that
+//! own them (replication, transport and netcode; `predicted` and `predict` since NETC-12).
+//! Reflection checks only their syntax and placement; it never knows which keys exist or what a
+//! value means.
 //!
 //! A type's `#[replicated(k = v, ...)]` becomes `replicated` (a marker with no value) followed by
-//! `replicated.<k>` for each argument; a field's `#[net(k = v, ...)]` becomes `net.<k>`. Values
+//! `replicated.<k>` for each argument, and `#[predicted(..)]` likewise; a field's
+//! `#[net(k = v, ...)]` becomes `net.<k>`, and `#[predict(..)]` `predict.<k>`. Values
 //! are canonical text in the attribute value grammar of the reflection spec:
 //!
 //! ```text
@@ -19,6 +22,7 @@
 //!
 //! `derive(Reflect)` declares `net` as a helper but not `replicated`: replication's
 //! `derive(Replicated)` declares that one, so `#[replicated]` without it does not compile.
+//! Netcode's `derive(PredictedComponent)` declares `predicted` and `predict` the same way.
 
 use proc_macro2::Span;
 use syn::ext::IdentExt;
@@ -47,8 +51,17 @@ impl Place<'_> {
 }
 
 /// The foreign namespaces reflection stores, and where each may be written.
-pub(crate) const NAMESPACES: &[(&str, &str)] =
-    &[("replicated", "a struct or enum"), ("net", "a field")];
+pub(crate) const NAMESPACES: &[(&str, &str)] = &[
+    ("replicated", "a struct or enum"),
+    ("predicted", "a struct or enum"),
+    ("net", "a field"),
+    ("predict", "a field"),
+];
+
+/// The type namespaces: a marker entry, at most once per type, and keys optional.
+fn is_marker(ns: &str) -> bool {
+    matches!(ns, "replicated" | "predicted")
+}
 
 /// The namespace `attr` belongs to, if it is a foreign one.
 fn namespace(attr: &Attribute) -> Option<&'static str> {
@@ -61,7 +74,7 @@ fn namespace(attr: &Attribute) -> Option<&'static str> {
 fn allowed(ns: &str, place: Place) -> bool {
     matches!(
         (ns, place),
-        ("replicated", Place::Type(_)) | ("net", Place::Field(_))
+        ("replicated" | "predicted", Place::Type(_)) | ("net" | "predict", Place::Field(_))
     )
 }
 
@@ -69,11 +82,12 @@ fn allowed(ns: &str, place: Place) -> bool {
 pub(crate) type Entry = (String, Option<String>);
 
 /// Reads the foreign attributes at one place in one pass, keeping state across them: at most
-/// one `#[replicated]` per type, and a key at most once per type or field.
+/// one `#[replicated]` and one `#[predicted]` per type, and a key at most once per namespace at a
+/// type or field.
 pub(crate) struct Reader<'a> {
     place: Place<'a>,
     keys: Vec<String>,
-    replicated_seen: bool,
+    markers_seen: Vec<&'static str>,
 }
 
 impl<'a> Reader<'a> {
@@ -81,7 +95,7 @@ impl<'a> Reader<'a> {
         Self {
             place,
             keys: Vec::new(),
-            replicated_seen: false,
+            markers_seen: Vec::new(),
         }
     }
 
@@ -106,35 +120,35 @@ impl<'a> Reader<'a> {
             ));
         }
         let mut out = Vec::new();
-        if ns == "replicated" {
-            if self.replicated_seen {
+        if is_marker(ns) {
+            if self.markers_seen.contains(&ns) {
                 return Err(Error::new_spanned(
                     attr,
                     format!(
-                        "{} has more than one `#[replicated]`; put every key in one",
+                        "{} has more than one `#[{ns}]`; put every key in one",
                         self.place.describe()
                     ),
                 ));
             }
-            self.replicated_seen = true;
+            self.markers_seen.push(ns);
             out.push((ns.to_string(), None));
         }
         let args = match &attr.meta {
-            syn::Meta::Path(_) if ns == "replicated" => Vec::new(),
+            syn::Meta::Path(_) if is_marker(ns) => Vec::new(),
             syn::Meta::List(list) => {
                 let args =
                     (|input: ParseStream| parse_args(input, ns)).parse2(list.tokens.clone())?;
-                if args.is_empty() && ns == "replicated" {
+                if args.is_empty() && is_marker(ns) {
                     return Err(Error::new_spanned(
                         attr,
-                        "`#[replicated()]` is empty; write `#[replicated]` for no keys",
+                        format!("`#[{ns}()]` is empty; write `#[{ns}]` for no keys"),
                     ));
                 }
-                if args.is_empty() && ns == "net" {
+                if args.is_empty() {
                     return Err(Error::new_spanned(
                         attr,
                         format!(
-                            "`#[net()]` on {} is empty; give it a key",
+                            "`#[{ns}()]` on {} is empty; give it a key",
                             self.place.describe()
                         ),
                     ));
@@ -149,7 +163,8 @@ impl<'a> Reader<'a> {
             }
         };
         for (key, span, value) in args {
-            if self.keys.contains(&key) {
+            let key_in_ns = format!("{ns}.{key}");
+            if self.keys.contains(&key_in_ns) {
                 return Err(Error::new(
                     span,
                     format!(
@@ -158,8 +173,8 @@ impl<'a> Reader<'a> {
                     ),
                 ));
             }
-            self.keys.push(key.clone());
-            out.push((format!("{ns}.{key}"), value));
+            self.keys.push(key_in_ns.clone());
+            out.push((key_in_ns, value));
         }
         Ok(Some(out))
     }
@@ -402,6 +417,47 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(message.contains("variant `Idle`"), "{message}");
+    }
+
+    /// Netcode's namespaces (NETC-12): `predicted` beside `replicated` on a type, each a marker
+    /// once, and `predict` beside `net` on a field, keys checked per namespace.
+    #[test]
+    fn predicted_and_predict_are_stored_beside_replication() {
+        let ty: Vec<Attribute> = vec![
+            parse_quote!(#[replicated(condition = All)]),
+            parse_quote!(#[predicted(pose)]),
+        ];
+        assert_eq!(
+            read_all(&ty, Place::Type("Pawn")).unwrap(),
+            entries(&[
+                ("replicated", None),
+                ("replicated.condition", Some("All")),
+                ("predicted", None),
+                ("predicted.pose", None),
+            ])
+        );
+        let field: Vec<Attribute> = vec![
+            parse_quote!(#[net(range = -1.0..=1.0, precision = 0.01)]),
+            parse_quote!(#[predict(tolerance = 0.02f32)]),
+        ];
+        assert_eq!(
+            read_all(&field, Place::Field("x")).unwrap(),
+            entries(&[
+                ("net.range", Some("-1.0..=1.0")),
+                ("net.precision", Some("0.01")),
+                ("predict.tolerance", Some("0.02")),
+            ])
+        );
+        let twice: Vec<Attribute> = vec![parse_quote!(#[predicted]), parse_quote!(#[predicted])];
+        assert!(error(&twice, Place::Type("Pawn")).contains("more than one `#[predicted]`"));
+        let misplaced: Vec<Attribute> = vec![parse_quote!(#[predict(tolerance = 1.0)])];
+        let message = error(&misplaced, Place::Type("Pawn"));
+        assert!(message.contains("it goes on a field"), "{message}");
+        let misplaced: Vec<Attribute> = vec![parse_quote!(#[predicted])];
+        let message = error(&misplaced, Place::Field("x"));
+        assert!(message.contains("it goes on a struct or enum"), "{message}");
+        let empty: Vec<Attribute> = vec![parse_quote!(#[predict()])];
+        assert!(error(&empty, Place::Field("x")).contains("is empty"));
     }
 
     #[test]
