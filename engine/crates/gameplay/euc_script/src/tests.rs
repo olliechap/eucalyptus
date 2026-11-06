@@ -736,8 +736,11 @@ fn panicking_register_keeps_the_old_plugin_running() {
     assert_eq!(fresh_host.plugin(), None);
 }
 
+// Each version lives in its own module, as a moved type does: the pin keeps one path, so the
+// swap migrates the column instead of dropping it (ECS-22).
 mod score_v1 {
     #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "euc_script::tests::Score")]
     pub struct Score {
         pub points: i64,
         pub label: String,
@@ -748,6 +751,7 @@ mod score_v1 {
 mod score_v2 {
     /// v1 with `points` renamed, `bonus` added with a default and `label` dropped on purpose.
     #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "euc_script::tests::Score")]
     #[reflect(attr(removed = "label"))]
     pub struct Score {
         #[reflect(attr(renamed_from = "points"))]
@@ -761,6 +765,7 @@ mod score_v2 {
 mod score_v3 {
     /// v1 with a field added and no migration for it.
     #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "euc_script::tests::Score")]
     pub struct Score {
         pub points: i64,
         pub label: String,
@@ -819,11 +824,81 @@ fn swap_migrates_renamed_added_and_removed_fields() {
     let [m] = report.migrations.as_slice() else {
         panic!("one migration: {:?}", report.migrations);
     };
-    assert_eq!(m.type_name, "Score");
+    assert_eq!(m.type_name, "euc_script::tests::Score");
     assert_eq!(m.renamed, [("points".to_string(), "total".to_string())]);
     assert_eq!(m.added, ["bonus"]);
     assert_eq!(m.removed, ["label"]);
     assert!(m.lossy(), "dropping `label` is reported");
+}
+
+mod moved_a {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    pub struct Lap {
+        pub n: u32,
+    }
+    impl euc_ecs::Component for Lap {}
+
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "euc_script::tests::Pinned")]
+    pub struct Pinned {
+        pub n: u32,
+    }
+    impl euc_ecs::Component for Pinned {}
+}
+
+mod moved_b {
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    pub struct Lap {
+        pub n: u32,
+    }
+    impl euc_ecs::Component for Lap {}
+
+    #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+    #[reflect(path = "euc_script::tests::Pinned")]
+    pub struct Pinned {
+        pub n: u32,
+    }
+    impl euc_ecs::Component for Pinned {}
+}
+
+/// Version 1 keeps `Lap` and `Pinned` in `moved_a`; version 2 moves both to `moved_b`.
+struct MovedGame(u32);
+
+impl GamePlugin for MovedGame {
+    fn name(&self) -> &'static str {
+        "moved_game"
+    }
+    fn version(&self) -> u32 {
+        self.0
+    }
+    fn register(&self, world: &mut World) {
+        if self.0 == 1 {
+            world.register_reflect::<moved_a::Lap>();
+            world.register_reflect::<moved_a::Pinned>();
+        } else {
+            world.register_reflect::<moved_b::Lap>();
+            world.register_reflect::<moved_b::Pinned>();
+        }
+    }
+}
+
+#[test]
+fn pinned_path_survives_module_move() {
+    let mut host = ScriptHost::new();
+    let mut world = World::new(WorldDesc::default());
+    host.add_plugin(Box::new(MovedGame(1)), &mut world).unwrap();
+    let e = world.spawn();
+    world.insert(e, moved_a::Lap { n: 3 }).unwrap();
+    world.insert(e, moved_a::Pinned { n: 4 }).unwrap();
+    let report = host.add_plugin(Box::new(MovedGame(2)), &mut world).unwrap();
+    // The pinned type keeps its path, so its column is restored.
+    assert_eq!(
+        world.get::<moved_b::Pinned>(e),
+        Some(&moved_b::Pinned { n: 4 })
+    );
+    // The unpinned one moved path: its column is dropped and named.
+    assert_eq!(report.types_dropped, ["euc_script::tests::moved_a::Lap"]);
+    assert_eq!(world.get::<moved_b::Lap>(e), None);
 }
 
 #[test]

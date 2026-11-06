@@ -709,14 +709,7 @@ fn a_mismatched_plan_fails_the_check() {
 // ---------- 15. Runtime parser on data-defined input ----------
 
 fn field(name: &'static str, type_name: &'static str, attrs: &'static [Attr]) -> FieldInfo {
-    FieldInfo {
-        name,
-        type_name,
-        attrs,
-        editor_hints: &[],
-        optional: false,
-        doc: "",
-    }
+    FieldInfo::new(name, type_name).with_attrs(attrs)
 }
 
 #[test]
@@ -785,13 +778,7 @@ fn the_runtime_parser_reads_data_defined_fields() {
         key: "net.bits",
         value: Some("8"),
     }];
-    let info = euc_reflect::TypeInfo {
-        name: "Data",
-        kind: euc_reflect::TypeKind::Struct,
-        fields: &[],
-        variants: &[],
-        attrs: &[],
-    };
+    let info = euc_reflect::TypeInfo::leaf("Data", euc_reflect::TypeKind::Struct);
     for (attrs, ty, expected) in [
         (UNKNOWN, "u8", KeyError::UnknownKey("anything".into())),
         (BAD, "u8", KeyError::RangeInverted),
@@ -804,7 +791,7 @@ fn the_runtime_parser_reads_data_defined_fields() {
         ),
     ] {
         let fields: &'static [FieldInfo] = Box::leak(Box::new([field("hp", ty, attrs)]));
-        let info = euc_reflect::TypeInfo { fields, ..info };
+        let info = info.with_fields(fields);
         let error = net_plan(&info).unwrap_err();
         assert_eq!(
             error,

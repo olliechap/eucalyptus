@@ -163,8 +163,11 @@ use euc_transport::{BitError, NetCodec, SendError};
 /// A component replication sends. Implement it with `#[derive(Replicated)]` and one
 /// `#[replicated(..)]`; see the crate docs for the keys.
 pub trait Replicated: Component + Reflect + NetCodec {
-    /// `concat!(module_path!(), "::", "<Type>")`, as `Rpc::NAME`: the registry's sort key and the
-    /// name the schema hash, `export_schema` and tools use. The derive writes it, without `r#`.
+    /// The type's reflected path, `TypeInfo::path` (ECS-22): `concat!(module_path!(), "::",
+    /// "<Type>")` without `r#`, as `Rpc::NAME`, or the type's `#[reflect(path = "...")]` pin. The
+    /// registry's sort key, the world's component name, and the name the schema hash,
+    /// `export_schema` and tools use. The derive writes it from `derive(Reflect)`'s `TypePath`, so
+    /// pinning a replicated type changes its name and the schema hash, like any rename.
     const NAME: &'static str;
     const DESC: ReplicatedDesc;
 }

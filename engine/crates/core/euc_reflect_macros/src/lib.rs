@@ -212,9 +212,73 @@ fn push_foreign(entries: Vec<foreign::Entry>, out: &mut Vec<AttrArg>) {
     );
 }
 
-/// The `#[reflect(...)]` and `#[replicated(...)]` on the type itself, in source order.
-fn type_attrs(attrs: &[Attribute], type_name: &str) -> Result<Vec<AttrArg>> {
+/// Whether `segment` is an ASCII Rust identifier without `r#`: a letter or `_` then letters,
+/// digits and `_`, and not `_` alone.
+fn is_path_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+        _ => return false,
+    }
+    segment != "_" && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Checks a `#[reflect(path = "...")]` pin (ECS-22) against the type's unraw ident.
+fn check_path(pin: &LitStr, ident: &str) -> Result<()> {
+    let text = pin.value();
+    let segments: Vec<&str> = text.split("::").collect();
+    if segments.len() < 2 {
+        return Err(Error::new_spanned(
+            pin,
+            format!(
+                "the reflect path `{text}` needs two or more `::`-separated segments, such as \
+                 `my_game::{ident}`"
+            ),
+        ));
+    }
+    if let Some(at) = segments.iter().position(|s| s.is_empty()) {
+        return Err(Error::new_spanned(
+            pin,
+            format!(
+                "the reflect path `{text}` has an empty segment at position {}",
+                at + 1
+            ),
+        ));
+    }
+    if let Some(bad) = segments.iter().find(|s| !is_path_segment(s)) {
+        return Err(Error::new_spanned(
+            pin,
+            format!(
+                "the reflect path `{text}` has segment `{bad}`, which is not an ASCII Rust \
+                 identifier (without `r#`)"
+            ),
+        ));
+    }
+    let last = segments[segments.len() - 1];
+    if last != ident {
+        return Err(Error::new_spanned(
+            pin,
+            format!(
+                "the reflect path `{text}` must end in the type's name `{ident}`, not `{last}`"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// What `#[reflect(...)]` and `#[replicated(...)]` say on the type itself.
+struct TypeAttrs {
+    /// In source order.
+    attrs: Vec<AttrArg>,
+    /// `path = "..."`, checked.
+    path: Option<LitStr>,
+}
+
+/// The `#[reflect(...)]` and `#[replicated(...)]` on the type itself, in source order. `ident` is
+/// the unraw type ident a `path` pin must end in.
+fn type_attrs(attrs: &[Attribute], type_name: &str, ident: &str) -> Result<TypeAttrs> {
     let mut out = Vec::new();
+    let mut path: Option<LitStr> = None;
     let mut foreign = foreign::Reader::new(Place::Type(type_name));
     for attr in attrs {
         if let Some(entries) = foreign.read(attr)? {
@@ -227,15 +291,27 @@ fn type_attrs(attrs: &[Attribute], type_name: &str) -> Result<Vec<AttrArg>> {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("attr") {
                 parse_attr_list(&meta, &mut out)
+            } else if meta.path.is_ident("path") {
+                let pin = meta.value()?.parse::<LitStr>()?;
+                if path.is_some() {
+                    return Err(Error::new_spanned(
+                        &pin,
+                        format!("`{type_name}` has `path` twice; a type takes one reflect path"),
+                    ));
+                }
+                check_path(&pin, ident)?;
+                path = Some(pin);
+                Ok(())
             } else {
                 Err(meta.error(format!(
-                    "unknown reflect attribute `{}` on a type; a type takes `attr(...)`",
+                    "unknown reflect attribute `{}` on a type; a type takes `attr(...)` and \
+                     `path = \"...\"`",
                     path_text(&meta.path)
                 )))
             }
         })?;
     }
-    Ok(out)
+    Ok(TypeAttrs { attrs: out, path })
 }
 
 fn path_text(path: &syn::Path) -> String {
@@ -315,6 +391,10 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
                     parse_attr_list(&meta, &mut parsed.attrs)?;
                 } else if meta.path.is_ident("hint") {
                     parse_hints(&meta, &field_name, &mut parsed.hints)?;
+                } else if meta.path.is_ident("path") {
+                    return Err(meta.error(format!(
+                        "`path` goes on the type, not on field `{field_name}`"
+                    )));
                 } else {
                     return Err(meta.error(format!(
                         "unknown reflect attribute `{}` on field `{field_name}`; a field takes \
@@ -349,14 +429,11 @@ fn field_infos(fields: &[Field]) -> TokenStream {
         let optional = field.default;
         let doc = &field.doc;
         quote! {
-            ::euc_reflect::FieldInfo {
-                name: #name,
-                type_name: #type_name,
-                attrs: #attrs,
-                editor_hints: &[#(#hints),*],
-                optional: #optional,
-                doc: #doc,
-            }
+            ::euc_reflect::FieldInfo::new(#name, #type_name)
+                .with_attrs(#attrs)
+                .with_hints(&[#(#hints),*])
+                .with_optional(#optional)
+                .with_doc(#doc)
         }
     });
     quote!(&[#(#items),*])
@@ -416,6 +493,11 @@ fn variant_name(variant: &syn::Variant) -> Result<String> {
             if meta.path.is_ident("rename") {
                 name = meta.value()?.parse::<LitStr>()?.value();
                 Ok(())
+            } else if meta.path.is_ident("path") {
+                Err(meta.error(format!(
+                    "`path` goes on the type, not on variant `{}`",
+                    variant.ident
+                )))
             } else {
                 Err(meta.error(format!(
                     "unknown reflect attribute `{}` on variant `{}`; a variant takes \
@@ -432,7 +514,15 @@ fn variant_name(variant: &syn::Variant) -> Result<String> {
 fn expand(input: DeriveInput) -> Result<TokenStream> {
     let ident = &input.ident;
     let type_name = ident.to_string();
-    let attrs = attr_tokens(&type_attrs(&input.attrs, &type_name)?);
+    let unraw = syn::ext::IdentExt::unraw(ident).to_string();
+    let type_attrs = type_attrs(&input.attrs, &type_name, &unraw)?;
+    let attrs = attr_tokens(&type_attrs.attrs);
+    // The one path (ECS-22): the pin, or the module path and the unraw ident. `TypeInfo::path`
+    // and `TypePath::PATH` are these same tokens.
+    let path = match &type_attrs.path {
+        Some(pin) => quote!(#pin),
+        None => quote!(::core::concat!(::core::module_path!(), "::", #unraw)),
+    };
 
     let mut generics = input.generics.clone();
     for param in &mut generics.params {
@@ -479,7 +569,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 let v_name = variant_name(variant)?;
                 let parsed = fields(&variant.fields)?;
                 let v_fields = field_infos(&parsed);
-                infos.push(quote!(::euc_reflect::VariantInfo { name: #v_name, fields: #v_fields }));
+                infos.push(quote!(::euc_reflect::VariantInfo::new(#v_name, #v_fields)));
                 let binding = |field: &Field| match &field.member {
                     syn::Member::Named(ident) => format_ident!("__{}", ident),
                     syn::Member::Unnamed(index) => format_ident!("__{}", index.index),
@@ -577,13 +667,12 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             }
 
             fn type_info() -> &'static ::euc_reflect::TypeInfo {
-                static INFO: ::euc_reflect::TypeInfo = ::euc_reflect::TypeInfo {
-                    name: #type_name,
-                    kind: ::euc_reflect::TypeKind::#kind,
-                    fields: #info_fields,
-                    variants: #info_variants,
-                    attrs: #attrs,
-                };
+                static INFO: ::euc_reflect::TypeInfo =
+                    ::euc_reflect::TypeInfo::leaf(#type_name, ::euc_reflect::TypeKind::#kind)
+                        .with_path(#path)
+                        .with_fields(#info_fields)
+                        .with_variants(#info_variants)
+                        .with_attrs(#attrs);
                 &INFO
             }
 
@@ -597,6 +686,10 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             ) -> ::core::result::Result<Self, ::euc_reflect::ReflectError> {
                 #from_value
             }
+        }
+
+        impl #impl_generics ::euc_reflect::__derive::TypePath for #ident #ty_generics #where_clause {
+            const PATH: &'static str = #path;
         }
     })
 }
@@ -620,7 +713,7 @@ mod tests {
             parse_quote!(#[replicated(channel = snapshot)]),
             parse_quote!(#[reflect(attr(b = "x"))]),
         ];
-        let out = type_attrs(&attrs, "Health").unwrap();
+        let out = type_attrs(&attrs, "Health", "Health").unwrap().attrs;
         assert_eq!(
             keys(&out),
             vec![
@@ -639,7 +732,7 @@ mod tests {
             ("net", parse_quote!(#[reflect(attr(net = "x"))])),
         ] {
             let attr: Attribute = attr;
-            let message = type_attrs(&[attr], "Health")
+            let message = type_attrs(&[attr], "Health", "Health")
                 .err()
                 .expect("reserved key accepted")
                 .to_string();
@@ -648,6 +741,53 @@ mod tests {
                 format!("`{ns}` is reserved for `#[{ns}]`; reflect `attr` keys cannot use it")
             );
         }
+    }
+
+    #[test]
+    fn path_pins_say_which_rule_failed() {
+        for (input, expected) in [
+            (
+                parse_quote! { #[reflect(path = "Health")] struct Health; },
+                "needs two or more `::`-separated segments",
+            ),
+            (
+                parse_quote! { #[reflect(path = "my_game::Hp")] struct Health; },
+                "must end in the type's name `Health`, not `Hp`",
+            ),
+            (
+                parse_quote! { #[reflect(path = "my_game::::Health")] struct Health; },
+                "has an empty segment at position 2",
+            ),
+            (
+                parse_quote! { #[reflect(path = "my-game::Health")] struct Health; },
+                "has segment `my-game`, which is not an ASCII Rust identifier",
+            ),
+            (
+                parse_quote! { #[reflect(path = "r#a::Health")] struct Health; },
+                "has segment `r#a`, which is not an ASCII Rust identifier",
+            ),
+            (
+                parse_quote! { #[reflect(path = "a::Health", path = "b::Health")] struct Health; },
+                "`Health` has `path` twice",
+            ),
+            (
+                parse_quote! { struct Health { #[reflect(path = "a::Health")] x: u32 } },
+                "`path` goes on the type, not on field `x`",
+            ),
+            (
+                parse_quote! { enum E { #[reflect(path = "a::E")] A } },
+                "`path` goes on the type, not on variant `A`",
+            ),
+        ] {
+            let input: DeriveInput = input;
+            let message = expand(input).expect_err("bad pin accepted").to_string();
+            assert!(message.contains(expected), "{message:?} lacks {expected:?}");
+        }
+        // A raw ident pins its unraw name.
+        let input: DeriveInput = parse_quote! { #[reflect(path = "a::r#loop")] struct r#loop; };
+        assert!(expand(input).is_err());
+        let input: DeriveInput = parse_quote! { #[reflect(path = "a::loop")] struct r#loop; };
+        assert!(expand(input).is_ok());
     }
 
     #[test]

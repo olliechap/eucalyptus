@@ -349,9 +349,20 @@ pub enum EcsError {
         ty: String,
         how: String,
     },
-    /// No component registered with [`World::register_reflect`] has this name.
+    /// No component registered with [`World::register_reflect`] has this path or short name.
     #[error("no reflected component is named {0}")]
     UnknownComponent(String),
+    /// No resource registered with [`World::register_reflect_resource`] has this path or short
+    /// name.
+    #[error("no reflected resource is named {0}")]
+    UnknownResource(String),
+    /// A short name that more than one reflected type has; `candidates` are their paths, sorted.
+    /// Name one by its path (ECS-22).
+    #[error("`{name}` names more than one reflected type: {}", candidates.join(", "))]
+    AmbiguousName {
+        name: String,
+        candidates: Vec<String>,
+    },
     /// A value that does not fit the component it was given for.
     #[error("{component}: {message}")]
     Reflect { component: String, message: String },
@@ -1125,8 +1136,8 @@ impl World {
             .is_some_and(|stamp| window.admits(stamp))
     }
 
-    /// The id registered under `name` in this world, the name given to
-    /// [`Self::register_component`] (not `std::any::type_name`). Ids are per world (registration
+    /// The id registered under exactly `name` in this world, the name given to
+    /// [`Self::register_component`] (not `std::any::type_name`); for a reflected type, its path. Ids are per world (registration
     /// order), so a consumer resolves them per world by name. A bind-time lookup, not for
     /// per-tick use.
     pub fn component_id(&self, name: &str) -> Option<ComponentId> {
@@ -1519,21 +1530,28 @@ impl World {
         });
     }
 
-    /// Registers a component that derives `Reflect` under its type name, so
+    /// Registers a component that derives `Reflect` under its type path, `TypeInfo::path`, so
     /// [`Self::get_value`], [`Self::set_value`], the agent surface and snapshots read and write
-    /// it by name (ECS-07). Its snapshot rows hold the reflection binary codec as hex.
+    /// it by path, or by its short name while no other reflected type has it (ECS-07, ECS-22).
+    /// Its snapshot rows hold the reflection binary codec as hex, in a column keyed by the path.
+    ///
+    /// Replication's `bind` registers a type under `Replicated::NAME`, the same path, so the two
+    /// run in either order and give one id and one name: after a `bind` this adds only the
+    /// snapshot codec and the reflected entry.
     pub fn register_reflect<T: Component + euc_reflect::Reflect>(&mut self) {
-        let name = T::type_info().name;
+        let info = T::type_info();
+        let name = info.path;
         // `EntityGuid` is built in: every world reads it by name and snapshots it as a fixed
-        // column, so registering it changes nothing. Its name is reserved for it.
-        if name == guid::GUID_COLUMN {
+        // column, so registering it changes nothing. Its short name is reserved for it, and
+        // `ChildOf`'s for the hierarchy.
+        if info.short_name() == guid::GUID_COLUMN {
             debug_assert!(
                 TypeId::of::<T>() == TypeId::of::<EntityGuid>(),
                 "the component name `EntityGuid` is reserved"
             );
             return;
         }
-        if name == hierarchy::CHILD_OF_COLUMN {
+        if info.short_name() == hierarchy::CHILD_OF_COLUMN {
             debug_assert!(false, "the component name `ChildOf` is reserved");
             return;
         }
@@ -1547,7 +1565,7 @@ impl World {
             get: |world, entity| world.get::<T>(entity).map(euc_reflect::Reflect::to_value),
             set: |world, entity, value| {
                 let component = T::from_value(value).map_err(|err| EcsError::Reflect {
-                    component: T::type_info().name.to_string(),
+                    component: T::type_info().path.to_string(),
                     message: err.to_string(),
                 })?;
                 world.insert(entity, component)
@@ -1564,23 +1582,47 @@ impl World {
         });
     }
 
-    /// The names of the components registered with [`Self::register_reflect`], in order.
+    /// The paths of the components registered with [`Self::register_reflect`], in order.
     pub fn reflected_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.reflected.iter().map(|reg| reg.name)
     }
 
-    /// The type info of the reflected component registered as `name`.
-    pub fn reflected_info(&self, name: &str) -> Option<&'static euc_reflect::TypeInfo> {
+    /// The type info of the reflected component `name` names: its path, or its short name while
+    /// no other reflected component has it. `UnknownComponent` or `AmbiguousName` otherwise.
+    pub fn reflected_info(&self, name: &str) -> Result<&'static euc_reflect::TypeInfo, EcsError> {
         self.reflected_reg(name).map(|reg| (reg.info)())
     }
 
-    /// The reflected component registered as `name`, or the built-in `EntityGuid`, which every
-    /// world reads and writes by name without registering it.
-    fn reflected_reg(&self, name: &str) -> Option<&ReflectReg> {
+    /// The path of the reflected component `name` names, by the rule of
+    /// [`Self::reflected_info`]. A caller on a hot path resolves once and looks up by the path.
+    pub fn reflected_path(&self, name: &str) -> Result<&'static str, EcsError> {
+        self.reflected_reg(name).map(|reg| reg.name)
+    }
+
+    /// The reflected component `name` names ([`euc_reflect::resolve_name`]), or the built-in
+    /// `EntityGuid`, which every world reads and writes by name without registering it.
+    fn reflected_reg(&self, name: &str) -> Result<&ReflectReg, EcsError> {
         if name == guid::GUID_COLUMN {
-            return Some(&guid::GUID_REFLECT);
+            return Ok(&guid::GUID_REFLECT);
         }
-        self.reflected.iter().find(|reg| reg.name == name)
+        let path = euc_reflect::resolve_name(name, self.reflected.iter().map(|reg| reg.name))
+            .map_err(|err| name_error(err, EcsError::UnknownComponent))?;
+        Ok(self
+            .reflected
+            .iter()
+            .find(|reg| reg.name == path)
+            .expect("resolve_name returns a registered path"))
+    }
+
+    fn resource_reg(&self, name: &str) -> Result<&ResourceReg, EcsError> {
+        let path =
+            euc_reflect::resolve_name(name, self.reflected_resources.iter().map(|reg| reg.name))
+                .map_err(|err| name_error(err, EcsError::UnknownResource))?;
+        Ok(self
+            .reflected_resources
+            .iter()
+            .find(|reg| reg.name == path)
+            .expect("resolve_name returns a registered path"))
     }
 
     /// Rewrites the reflected rows of a [`Self::snapshot_ron`] snapshot: `f` gets each column
@@ -1627,20 +1669,24 @@ impl World {
 
     /// Whether `entity`'s reflected `component` was written after tick `since`, as
     /// [`Self::changed`] answers for a type: by name, for readers that only know the name (UI
-    /// bindings). False when the entity has none or no reflected component has that name.
-    pub fn value_changed(&self, entity: Entity, component: &str, since: u64) -> bool {
+    /// bindings). `Ok(false)` when the entity has none; an error when the name is unknown or
+    /// ambiguous, as for [`Self::reflected_info`].
+    pub fn value_changed(
+        &self,
+        entity: Entity,
+        component: &str,
+        since: u64,
+    ) -> Result<bool, EcsError> {
         let window = self.change_window(since);
-        let Some(reg) = self.reflected_reg(component) else {
-            return false;
-        };
-        (reg.stamp)(self, entity).is_some_and(|stamp| window.admits(stamp))
+        let reg = self.reflected_reg(component)?;
+        Ok((reg.stamp)(self, entity).is_some_and(|stamp| window.admits(stamp)))
     }
 
-    /// Registers a resource that derives `Reflect` under its type name, so
-    /// [`Self::resource_value`] reads it by name. Resources carry no change ticks, so a reader
-    /// compares values.
+    /// Registers a resource that derives `Reflect` under its type path, so
+    /// [`Self::resource_value`] reads it by path, or by short name while no other reflected
+    /// resource has it (ECS-22). Resources carry no change ticks, so a reader compares values.
     pub fn register_reflect_resource<R: Resource + euc_reflect::Reflect>(&mut self) {
-        let name = R::type_info().name;
+        let name = R::type_info().path;
         if self.reflected_resources.iter().any(|reg| reg.name == name) {
             return;
         }
@@ -1651,29 +1697,37 @@ impl World {
         });
     }
 
-    /// The reflected resource registered as `name`, as a value; `None` when it is not in the
-    /// world or no reflected resource has that name.
-    pub fn resource_value(&self, name: &str) -> Option<euc_reflect::Value> {
-        let reg = self
-            .reflected_resources
-            .iter()
-            .find(|reg| reg.name == name)?;
-        (reg.get)(self)
+    /// The reflected resource `name` names, as a value: its path, or its short name while no
+    /// other reflected resource has it. `Ok(None)` when it is not in the world;
+    /// `UnknownResource` or `AmbiguousName` when the name is wrong.
+    pub fn resource_value(&self, name: &str) -> Result<Option<euc_reflect::Value>, EcsError> {
+        let reg = self.resource_reg(name)?;
+        Ok((reg.get)(self))
     }
 
-    /// The type info of the reflected resource registered as `name`.
-    pub fn reflected_resource_info(&self, name: &str) -> Option<&'static euc_reflect::TypeInfo> {
-        self.reflected_resources
-            .iter()
-            .find(|reg| reg.name == name)
-            .map(|reg| (reg.info)())
+    /// The type info of the reflected resource `name` names, by the rule of
+    /// [`Self::resource_value`].
+    pub fn reflected_resource_info(
+        &self,
+        name: &str,
+    ) -> Result<&'static euc_reflect::TypeInfo, EcsError> {
+        self.resource_reg(name).map(|reg| (reg.info)())
     }
 
-    /// `entity`'s `component` as a reflected value; `None` when the entity has none or no
-    /// reflected component has that name.
-    pub fn get_value(&self, entity: Entity, component: &str) -> Option<euc_reflect::Value> {
+    /// The path of the reflected resource `name` names, by the rule of [`Self::resource_value`].
+    pub fn reflected_resource_path(&self, name: &str) -> Result<&'static str, EcsError> {
+        self.resource_reg(name).map(|reg| reg.name)
+    }
+
+    /// `entity`'s `component` as a reflected value. `Ok(None)` when the entity has none; an
+    /// error when the name is unknown or ambiguous, as for [`Self::reflected_info`].
+    pub fn get_value(
+        &self,
+        entity: Entity,
+        component: &str,
+    ) -> Result<Option<euc_reflect::Value>, EcsError> {
         let reg = self.reflected_reg(component)?;
-        (reg.get)(self, entity)
+        Ok((reg.get)(self, entity))
     }
 
     /// Sets `entity`'s `component` from a reflected value, inserting it if the entity has none.
@@ -1683,10 +1737,7 @@ impl World {
         component: &str,
         value: &euc_reflect::Value,
     ) -> Result<(), EcsError> {
-        let set = self
-            .reflected_reg(component)
-            .ok_or_else(|| EcsError::UnknownComponent(component.to_string()))?
-            .set;
+        let set = self.reflected_reg(component)?.set;
         self.ensure_alive(entity)?;
         set(self, entity, value)
     }
@@ -1724,6 +1775,10 @@ impl World {
         // it was.
         let guids = self.check_guid_column(&snap)?;
         let links = Self::check_child_of_column(&snap)?;
+        // Every column has a codec, checked before anything changes too (ECS-22).
+        for column in &snap.columns {
+            self.check_column_known(&column.type_name)?;
+        }
         self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         self.restore_guids(guids)?;
         self.restore_child_of(links)?;
@@ -2573,12 +2628,42 @@ impl World {
     }
 
     fn push_named(&mut self, name: &str, rows: &[Option<String>]) -> Result<(), EcsError> {
+        self.check_column_known(name)?;
         let index = self
             .codecs
             .iter()
             .position(|codec| codec.name == name)
-            .ok_or_else(|| EcsError::Snapshot(format!("unknown {name}")))?;
+            .expect("checked above");
         self.push_codec(index, rows)
+    }
+
+    /// A column `restore_ron` can restore: a built-in one, or one a registered codec has. An
+    /// unknown name that ends registered paths (a snapshot keyed by short name, from before
+    /// ECS-22) is refused naming them; there is no fallback.
+    fn check_column_known(&self, name: &str) -> Result<(), EcsError> {
+        if name == guid::GUID_COLUMN
+            || name == hierarchy::CHILD_OF_COLUMN
+            || self.codecs.iter().any(|codec| codec.name == name)
+        {
+            return Ok(());
+        }
+        let suffix = format!("::{name}");
+        let mut paths: Vec<&str> = self
+            .codecs
+            .iter()
+            .map(|codec| codec.name)
+            .filter(|path| path.ends_with(&suffix))
+            .collect();
+        if paths.is_empty() {
+            return Err(EcsError::Snapshot(format!("unknown {name}")));
+        }
+        paths.sort_unstable();
+        let has: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
+        Err(EcsError::Snapshot(format!(
+            "unknown column `{name}`: reflected columns are keyed by type path (ECS-22); this \
+             world has {}",
+            has.join(", ")
+        )))
     }
 
     fn push_codec(&mut self, index: usize, rows: &[Option<String>]) -> Result<(), EcsError> {
@@ -2710,6 +2795,18 @@ fn json_list(items: &[&str]) -> String {
     }
     out.push(']');
     out
+}
+
+/// A reflected-name lookup's error as the world reports it: `unknown` for a name no type has.
+fn name_error(err: euc_reflect::NameError, unknown: fn(String) -> EcsError) -> EcsError {
+    match err {
+        euc_reflect::NameError::Ambiguous { name, candidates } => {
+            EcsError::AmbiguousName { name, candidates }
+        }
+        euc_reflect::NameError::Unknown(name) => unknown(name),
+        // `NameError` is non-exhaustive; a new kind reads as the name being unknown.
+        other => unknown(other.to_string()),
+    }
 }
 
 #[cfg(test)]

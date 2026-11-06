@@ -25,6 +25,7 @@ use crate::{MigrationPolicy, ScriptError};
 /// What a swap did to one component type's saved values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypeMigration {
+    /// The type's path, as `PluginReport::types_dropped` names types (ECS-22).
     pub type_name: String,
     /// `(old, new)` field names.
     pub renamed: Vec<(String, String)>,
@@ -106,7 +107,7 @@ pub fn migrate_values(
         .filter_map(|a| a.value)
         .collect();
     let mut plan = TypeMigration {
-        type_name: info.name.to_string(),
+        type_name: info.path.to_string(),
         ..TypeMigration::default()
     };
     // New field name, and where its value comes from.
@@ -138,7 +139,7 @@ pub fn migrate_values(
         match policy {
             MigrationPolicy::Reject => {
                 return Err(missing(
-                    info.name,
+                    info.path,
                     field.name,
                     "added without #[reflect(default)]",
                 ))
@@ -146,7 +147,7 @@ pub fn migrate_values(
             MigrationPolicy::DefaultInit => {
                 let value = zero(field.type_name).ok_or_else(|| {
                     missing(
-                        info.name,
+                        info.path,
                         field.name,
                         "added, and its type has no zero to reset to",
                     )
@@ -164,7 +165,7 @@ pub fn migrate_values(
         }
         if !declared_removed.contains(&name.as_str()) && policy == MigrationPolicy::Reject {
             return Err(missing(
-                info.name,
+                info.path,
                 name,
                 "removed without #[reflect(attr(removed = ...))]",
             ));
@@ -212,7 +213,7 @@ pub(crate) fn migrate_snapshot(
     let mut migrations = Vec::new();
     let mut failure = None;
     let text = World::map_reflected_snapshot(snapshot, &names, |name, values| {
-        let Some(info) = world.reflected_info(name) else {
+        let Ok(info) = world.reflected_info(name) else {
             return Ok(());
         };
         match migrate_values(info, values, policy) {

@@ -219,6 +219,92 @@ fn one_bare_name_in_two_modules() {
     assert_ne!(only(reg::<a::Health>), only(reg::<b::Health>));
 }
 
+/// ECS-22: `register_reflect` and replication's `bind` name a type by one path, so either order
+/// gives one id and one name.
+#[test]
+fn register_reflect_then_bind() {
+    let mut world = world();
+    world.register_reflect::<a::Health>();
+    let id = world.component_id_of::<a::Health>().unwrap();
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<a::Health>().unwrap();
+    let registry = builder.finish(&mut world).unwrap();
+    let entry = registry
+        .component(registry.net_id::<a::Health>().unwrap())
+        .unwrap();
+    assert_eq!(entry.component, id);
+    assert_eq!(
+        world.component_name(id),
+        Some(<a::Health as Replicated>::NAME)
+    );
+    assert_eq!(
+        world.reflected_path("Health"),
+        Ok(<a::Health as Replicated>::NAME)
+    );
+}
+
+#[test]
+fn bind_then_register_reflect() {
+    let mut world = world();
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<a::Health>().unwrap();
+    let registry = builder.finish(&mut world).unwrap();
+    let bound = registry
+        .component(registry.net_id::<a::Health>().unwrap())
+        .unwrap()
+        .component;
+    // No panic, the same id, and now readable and snapshotted by path.
+    world.register_reflect::<a::Health>();
+    assert_eq!(world.component_id_of::<a::Health>(), Some(bound));
+    assert_eq!(
+        world.component_name(bound),
+        Some(<a::Health as Replicated>::NAME)
+    );
+    let e = world.spawn();
+    world.insert(e, a::Health { value: 9 }).unwrap();
+    assert_eq!(
+        world.get_value(e, <a::Health as Replicated>::NAME),
+        Ok(Some(a::Health { value: 9 }.to_value()))
+    );
+    let text = world.snapshot_ron().unwrap();
+    assert!(
+        text.contains(&format!("\"{}\"", <a::Health as Replicated>::NAME)),
+        "{text}"
+    );
+}
+
+#[test]
+fn two_modules_health_in_one_world() {
+    let mut world = world();
+    world.register_reflect::<a::Health>();
+    world.register_reflect::<b::Health>();
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<b::Health>().unwrap();
+    builder.register::<a::Health>().unwrap();
+    let registry = builder.finish(&mut world).unwrap();
+    let (na, nb) = (
+        <a::Health as Replicated>::NAME,
+        <b::Health as Replicated>::NAME,
+    );
+    let ca = registry
+        .component(registry.net_id::<a::Health>().unwrap())
+        .unwrap()
+        .component;
+    let cb = registry
+        .component(registry.net_id::<b::Health>().unwrap())
+        .unwrap()
+        .component;
+    assert_ne!(ca, cb);
+    assert_eq!(world.component_name(ca), Some(na));
+    assert_eq!(world.component_name(cb), Some(nb));
+    assert_eq!(world.reflected_path(na), Ok(na));
+    assert_eq!(world.reflected_path(nb), Ok(nb));
+    assert!(matches!(
+        world.reflected_path("Health"),
+        Err(euc_ecs::EcsError::AmbiguousName { candidates, .. }) if candidates == [na, nb]
+    ));
+}
+
 #[test]
 fn registering_a_type_twice_does_nothing() {
     let mut once = ReplicationRegistry::builder();

@@ -206,7 +206,7 @@ const MARKER: Attr = Attr {
 macro_rules! hand_written {
     (
         $ty:ident: $shape:ty, name = $name:expr, info = $info:expr, attrs = $attrs:expr,
-        desc = $desc:expr $(, plan = $plan:expr)? $(,)?
+        desc = $desc:expr $(, plan = $plan:expr)? $(, path = $path:expr)? $(,)?
     ) => {
         #[derive(Clone, Debug, PartialEq)]
         pub struct $ty(pub $shape);
@@ -228,10 +228,13 @@ macro_rules! hand_written {
 
             fn type_info() -> &'static TypeInfo {
                 static INFO: std::sync::OnceLock<TypeInfo> = std::sync::OnceLock::new();
-                INFO.get_or_init(|| TypeInfo {
-                    name: $info,
-                    attrs: $attrs,
-                    ..*<$shape as Reflect>::type_info()
+                INFO.get_or_init(|| {
+                    let shape = <$shape as Reflect>::type_info();
+                    TypeInfo::leaf($info, shape.kind)
+                        .with_path(hand_written!(@path $name $(, $path)?))
+                        .with_fields(shape.fields)
+                        .with_variants(shape.variants)
+                        .with_attrs($attrs)
                 })
             }
         }
@@ -257,6 +260,9 @@ macro_rules! hand_written {
     };
     (@plan $shape:ty) => { <$shape as NetCodec>::NET_PLAN };
     (@plan $shape:ty, $plan:expr) => { $plan };
+    // `TypeInfo::path` is `NAME` unless a test says otherwise.
+    (@path $name:expr) => { $name };
+    (@path $name:expr, $path:expr) => { $path };
 }
 
 const D: ReplicatedDesc = ReplicatedDesc::DEFAULT;
@@ -497,12 +503,33 @@ mod copies {
 }
 
 hand_written!(WrongLast: shapes::A, name = "game::Other", info = "Comp", attrs = &[MARKER],
-    desc = D);
+    desc = D, path = "game::Comp");
+// ECS-22: a hand-written `NAME` must equal the reflected path, not just end in the name.
+hand_written!(OtherModule: shapes::A, name = "game::a::Comp", info = "Comp", attrs = &[MARKER],
+    desc = D, path = "game::b::Comp");
 hand_written!(Empty: shapes::A, name = "", info = "Comp", attrs = &[MARKER], desc = D);
 hand_written!(EmptySegment: shapes::A, name = "game::::Comp", info = "Comp", attrs = &[MARKER],
     desc = D);
 hand_written!(Bare: shapes::A, name = "Comp", info = "Comp", attrs = &[MARKER], desc = D);
 hand_written!(Raw: shapes::A, name = "game::match", info = "r#match", attrs = &[MARKER], desc = D);
+
+/// ECS-22: a hand-written `Replicated` whose `NAME` is not its `TypeInfo::path` is refused,
+/// even when the last segments agree.
+#[test]
+fn name_mismatch_refused() {
+    assert_eq!(
+        refusal::<OtherModule>(),
+        RegistryError::BadName {
+            name: "game::a::Comp"
+        }
+    );
+    assert_eq!(
+        refusal::<WrongLast>(),
+        RegistryError::BadName {
+            name: "game::Other"
+        }
+    );
+}
 
 #[test]
 fn same_name_twice_is_refused() {
@@ -521,6 +548,7 @@ fn same_name_twice_is_refused() {
 
     for (refused, name) in [
         (refusal::<WrongLast>(), "game::Other"),
+        (refusal::<OtherModule>(), "game::a::Comp"),
         (refusal::<Empty>(), ""),
         (refusal::<EmptySegment>(), "game::::Comp"),
     ] {

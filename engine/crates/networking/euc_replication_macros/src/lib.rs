@@ -414,10 +414,11 @@ fn expand_replicated(input: &DeriveInput) -> Result<TokenStream> {
     if let Some(profile) = spec.profile {
         calls.extend(quote!(.with_profile(#profile)));
     }
-    let name = ident.unraw().to_string();
     Ok(quote! {
         impl ::euc_replication::Replicated for #ident {
-            const NAME: &'static str = ::core::concat!(::core::module_path!(), "::", #name);
+            // The reflected path, from the same tokens as `TypeInfo::path` (ECS-22): a
+            // `#[reflect(path = "...")]` pin is read once, by `derive(Reflect)`.
+            const NAME: &'static str = <Self as ::euc_reflect::__derive::TypePath>::PATH;
             const DESC: ::euc_replication::ReplicatedDesc =
                 ::euc_replication::ReplicatedDesc::DEFAULT #calls;
         }

@@ -530,8 +530,6 @@ world already has and otherwise registers under `Replicated::NAME`.
 Still open:
 - Person check: record `bench_changed_since` on the reference runner and approve its baseline in
   `verify/baselines/`.
-- Until ECS-22, a type bound by replication before `World::register_reflect` makes
-  `register_reflect` panic on the rename; register reflection first.
 
 ### ECS-12 v2 scheduler
 
@@ -880,7 +878,8 @@ impl World {
    `horizon: u64` (0 at creation), `tracked_from` per `ComponentId` (`None` while untracked), the
    latest `tracked_from`, a sorted `(TypeId, ComponentId)` list of tracked types, the tracked
    sparse components in ascending `ComponentId`, and, per archetype, its tracked `ComponentId`s in
-   ascending order (built when the archetype is created and when `track_removals` adds an id). A
+   ascending order (filled lazily, up to the world's archetype count, by the first despawn that
+   needs them, and cleared when `track_removals` adds an id). A
    world that never tracks allocates none of it. The first `track_removals` reserves
    `removal_log_capacity` records.
 2. Recording pushes `(entity, id, change_tick())`. At capacity it first pops the oldest record and
@@ -1158,29 +1157,198 @@ this WP's; it needs its own.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-11 | todo |
+| P3b | L | ECS-11 | review |
 
-**Scope.** A reflected component has exactly one stable name, its path, so the world, snapshots,
-reflection lookups and replication agree whatever the init order. `derive(Reflect)` emits
-`TypeInfo::path`: `module_path!()::Ident` by default, pinned with `#[reflect(path = "...")]` on the
-type; `TypeInfo::name` stays the short display name. `World::register_reflect` registers the
-component, its snapshot column and its reflected entry under the path. `derive(Replicated)` sets
-`Replicated::NAME` to the same path (honouring the pin), the registry refuses a `NAME` that is not
-`TypeInfo::path`, and `bind` registers under it, so either order gives one id and one name.
-`get_value`, `set_value`, `value_changed`, `reflected_info`, UI template bindings and the `ecs_*`
-tools accept the path, and the short name when exactly one registered reflected type has it; an
-ambiguous short name is refused with an error naming the candidates (`EcsError::AmbiguousName`).
-`register_reflected` and `register_component` keep explicit names for unreflected types. Snapshot
-columns of reflected types change key from the short name to the path; a hot swap whose type moved
-module drops that column through `restore_ron_known`'s skipped list unless the type pins its path,
-which the reflection spec documents. Tests: `register_reflect_then_bind` and
-`bind_then_register_reflect` give the same id and name; two modules' `Health` both reflected and
-replicated in one world; short-name lookup unique and ambiguous; a pinned path survives a module
-move across a hot swap; `NAME` mismatch refused.
+**Goal.** A reflected type has exactly one stable name, its path, so the world, snapshots,
+reflection lookups, UI bindings, the agent tools and replication agree whatever the init order. A
+short name still works where it is unambiguous, and an ambiguous one is refused, naming the
+candidates, everywhere and never silently.
 
-**Spec.** Reflection spec (`TypeInfo`, derive attributes); module spec Component registry (item 2)
-and the ECS-11 registration rules; replication spec What to build item 1;
-`reviews/ecs11-pr319-review.md` (Recheck at 41edb1c).
+**Read first.** `reviews/ecs22-expansion-review.md`; `reviews/ecs22-expansion.md`;
+`reviews/ecs11-pr319-review.md` (Recheck at 41edb1c); reflection spec (`TypeInfo`, derive
+attributes, item 3); module spec What to build item 2 and Entity lifecycle rule 5; replication
+spec What to build item 1; `euc_reflect/src/registry.rs`; `euc_reflect_macros/src/lib.rs`
+(`expand`, `type_attrs`); `euc_ecs/src/lib.rs` (`register_component`, `register_reflect`,
+`reflected_reg`, the value and resource lookups, `restore_ron`, `restore_ron_known`, `push_named`);
+`euc_ecs/src/agent_surface.rs`; `euc_replication/src/registry.rs` (`register`, `finish`, `bind`);
+`euc_replication_macros/src/lib.rs`; `euc_ui/src/template.rs` (`BoundPath`, `check_binding`,
+`extract`); `euc_engine_mcp/src/sessions.rs` (`Condition`); `euc_script/src/migrate.rs`.
+
+**Change.** `euc_reflect` (`registry.rs`, `lib.rs`), `euc_reflect_macros`, `euc_ecs` (`lib.rs`,
+`agent_surface.rs`, tests), `euc_replication` (`registry.rs`, `lib.rs`, tests),
+`euc_replication_macros`, `euc_transport/tests/net_codec_derive.rs`, `euc_ui` (`template.rs`),
+`euc_engine_mcp` (`sessions.rs`), `euc_script` (`migrate.rs`, `tests.rs`); docs below.
+
+**API.**
+
+```rust
+// euc_reflect
+#[non_exhaustive]
+pub struct TypeInfo { pub name, pub path: &'static str, pub kind, pub fields, pub variants, pub attrs }
+impl TypeInfo {
+    pub const fn leaf(name: &'static str, kind: TypeKind) -> Self; // path = name
+    pub const fn with_path(self, path: &'static str) -> Self;
+    pub const fn with_fields(self, fields: &'static [FieldInfo]) -> Self;
+    pub const fn with_variants(self, variants: &'static [VariantInfo]) -> Self;
+    pub const fn with_attrs(self, attrs: &'static [Attr]) -> Self;
+    pub fn short_name(&self) -> &'static str; // the path's last segment
+}
+#[non_exhaustive] pub struct FieldInfo { /* fields as now */ }
+impl FieldInfo {
+    pub const fn new(name: &'static str, type_name: &'static str) -> Self;
+    pub const fn with_attrs(self, attrs: &'static [Attr]) -> Self;
+    pub const fn with_hints(self, hints: &'static [EditorHint]) -> Self;
+    pub const fn with_optional(self, optional: bool) -> Self;
+    pub const fn with_doc(self, doc: &'static str) -> Self;
+}
+#[non_exhaustive] pub struct VariantInfo { /* fields as now */ }
+impl VariantInfo { pub const fn new(name: &'static str, fields: &'static [FieldInfo]) -> Self; }
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum NameError { Unknown(String), Ambiguous { name: String, candidates: Vec<String> } }
+pub fn resolve_name<'a>(name: &str, paths: impl IntoIterator<Item = &'a str>)
+    -> Result<&'a str, NameError>;
+impl TypeRegistry { /* keyed by path */ pub fn resolve(&self, name: &str)
+    -> Result<&'static TypeInfo, NameError>; }
+#[doc(hidden)] pub mod __derive { pub trait TypePath { const PATH: &'static str; } }
+
+// euc_ecs::World
+pub fn get_value(&self, entity: Entity, component: &str) -> Result<Option<Value>, EcsError>;
+pub fn value_changed(&self, entity: Entity, component: &str, since: u64) -> Result<bool, EcsError>;
+pub fn reflected_info(&self, name: &str) -> Result<&'static TypeInfo, EcsError>;
+pub fn reflected_path(&self, name: &str) -> Result<&'static str, EcsError>;
+pub fn resource_value(&self, name: &str) -> Result<Option<Value>, EcsError>;
+pub fn reflected_resource_info(&self, name: &str) -> Result<&'static TypeInfo, EcsError>;
+pub fn reflected_resource_path(&self, name: &str) -> Result<&'static str, EcsError>;
+// EcsError gains:
+AmbiguousName { name: String, candidates: Vec<String> }, // "`{name}` names more than one reflected type: …"
+UnknownResource(String),
+```
+
+**Steps.**
+1. `euc_reflect`: the constructors and `#[non_exhaustive]` above; `Attr` stays exhaustive.
+   `TypeRegistry` keys by `path` (`get` is an exact path, `resolve` follows `resolve_name`).
+   `resolve_name`: an exact path first; otherwise the paths whose last segment equals `name`: one is
+   the answer, more is `Ambiguous` with the candidates sorted, none is `Unknown`.
+2. The derive builds `TypeInfo` with the constructors. `path` is `#[reflect(path = "...")]` when
+   given, else `concat!(module_path!(), "::", <unraw ident>)`; it emits `__derive::TypePath` with the
+   same tokens. A pin is type-level only, at most once, two or more `::`-separated ASCII identifier
+   segments without `r#`, the last equal to the unraw ident; anything else is a compile error that
+   says which rule failed. `TypeInfo::name` is unchanged.
+3. `derive(Replicated)`: `NAME = <Self as TypePath>::PATH`. `register` refuses
+   `NAME != TypeInfo::path` (`BadName`, message and doc updated).
+4. The world: `register_reflect` registers the component, codec and `ReflectReg` under `info.path`;
+   after a `bind` it finds the same name and adds only the codec and reflected entry.
+   `register_reflect_resource` uses the path too. The reserved-name check reads the short name. Every
+   name lookup goes through `resolve_name` and maps `NameError` to `UnknownComponent`,
+   `UnknownResource` or `AmbiguousName`. Errors and snapshot messages name the path.
+   `register_reflected`, `register_component` and `component_id` keep exact explicit names.
+5. Restores: `restore_ron` (and so `restore_binary`) checks every column name against the codecs
+   before any change; an unknown one is `EcsError::Snapshot`, and when registered paths end in that
+   name the message names them ("unknown column `Health`: reflected columns are keyed by type path
+   (ECS-22); this world has `game::Health`"). No fallback. `restore_ron_known` is unchanged.
+6. Tools: `ComponentType::reflect` takes the path as `name` and calls the world by path. A surface
+   accepts every `ComponentType::name` and, as an alias, each reflected type's short name when no
+   other entry has that name or short name; the `ecs_set` `component` enum, `ecs_query` `with`
+   items and `ecs_spawn` `components` properties list names then aliases (aliases with the same
+   schema); ambiguous short names are left out. Handlers resolve aliases; results key by `name`. No
+   tool version changes. `session_run_until` resolves its component at parse (`ComponentType` names
+   and aliases, else `reflected_path`) and refuses unknown or ambiguous names.
+7. UI: `BoundPath::parse` accepts `::`-separated type segments (a segment may start `r#`).
+   `check_binding` resolves with `reflected_path` or `reflected_resource_path` and the row keeps the
+   path; `extract` looks up by it.
+8. Scripting: `TypeMigration::type_name` and `MigrationMissing` name the path; the `score_v1..3`
+   fixtures pin `#[reflect(path = "euc_script::tests::Score")]`.
+9. Re-pin `BEFORE_ECS09` exactly as the review's Golden sign-off says; nothing else.
+10. Docs: ECS spec Implementation status, What to build item 2 and the ECS-11 rules (remove the
+    "Until ECS-22, register reflection first" lines from ECS-11's Still open and `bind`'s doc; fix
+    `finish`'s doc); reflection spec (`path`, the pin grammar, what moves a default path and what
+    does not, the engine rule that a type pins `euc_<crate>::<Type>` in the WP that first makes it a
+    reflected component, a replicated type or persisted, and the sketch's `type_name` is `path`);
+    replication spec What to build item 1 (`NAME` is the path; pinning changes the schema hash);
+    a "Type paths" section in `docs/games.md`; `progress.md` ECS and reflection rows.
+
+**Tests.**
+- `derive_emits_path`: default nested, crate root, pinned, `r#loop` (path ends `::loop`, name
+  `r#loop`), a raw module segment, and a type declared in a function body (its module's path).
+- Compile-fail doctests: a one-segment pin, a last segment that is not the ident, an empty segment,
+  a non-identifier segment, `path` twice, `path` on a field.
+- `register_reflect_then_bind`, `bind_then_register_reflect` (in `euc_replication`): one id, one
+  name, either order.
+- `two_modules_health_in_one_world`: both reflected and replicated; distinct ids and paths.
+- `name_mismatch_refused`: a hand-written `Replicated` whose `NAME` is not the path is `BadName`.
+- `short_name_lookup_unique_and_ambiguous`: each of the five lookups and `set_value` by a unique
+  short name; the ambiguous case is `AmbiguousName` with both paths sorted; an unknown name is
+  `UnknownComponent` or `UnknownResource`; an exact path wins over another type's short name.
+- `two_modules_settings_resources`: both reflected resources are readable by path.
+- `type_registry_keys_by_path`: two `Health`s both kept; `get` by path; `resolve` unique and
+  ambiguous.
+- `restore_refuses_short_keyed_columns`: an old short-keyed snapshot is refused, the message names
+  the path, and the world is unchanged (entities, guids, columns).
+- `pinned_path_survives_module_move`: a hot swap from `mod a` to `mod b` with a pin restores the
+  column; without one it is in `types_dropped`.
+- Tools: `ecs_spawn`, `ecs_set` and `ecs_query` with a reflected type by path and by unique alias,
+  results keyed by path; with two `Health`s the short name is refused and the error lists both
+  paths; `session_run_until` refuses an unknown and an ambiguous component.
+- UI: a binding by path; an ambiguous short name refused at bind naming both paths; existing
+  short-name template tests pass unchanged.
+- Unchanged bytes: `repl_schema.json`, `catalogue.json` (`euc_engine_mcp_client`'s catalogue test)
+  and `WITHOUT_HIERARCHY_MSNP`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_reflect -p euc_reflect_macros -p euc_ecs -p euc_replication
+-p euc_transport -p euc_ui -p euc_script -p euc_engine_mcp -p euc_engine_mcp_client`;
+`cargo run -p xtask -- ci`; the docs in step 10 are updated; the only changed golden is
+`BEFORE_ECS09`, as approved.
+
+**Review.** One path per type from one constant, used by the world, snapshots, replication and
+tools; init order cannot change a name. No lookup answers "absent" for an ambiguous name. Unpinned
+replication is byte-identical on the wire and in its golden. A short-keyed snapshot is refused
+before anything changes, naming the path. `TypeInfo`, `FieldInfo` and `VariantInfo` can grow
+without breaking downstream. The Built note lists the downstream changes for the studio and games
+(constructors, `Result` lookups, `TypeRegistry` keys, tool output names). No new crates, `unsafe`
+or settings.
+
+**Built (2026-11-06).** `euc_reflect`'s `TypeInfo`, `FieldInfo` and `VariantInfo` are
+`#[non_exhaustive]` with `const fn` constructors and `with_*` builders, and `TypeInfo::path` is
+new. `derive(Reflect)` builds them through those, checks a `#[reflect(path = "...")]` pin at
+expansion (each rule has its own message, unit-tested in `euc_reflect_macros` and doctested as
+`compile_fail` in `euc_reflect`), and emits `__derive::TypePath` from the same path tokens.
+`derive(Replicated)` sets `NAME = <Self as TypePath>::PATH`, and `register` refuses `NAME !=
+TypeInfo::path`. `resolve_name` is the one name rule; `TypeRegistry`, the world, the `ecs_*`
+tools (through `ComponentType::find`), `session_run_until` and UI bindings use it. In the world,
+`reflected_reg` and `resource_reg` resolve through it and map `NameError` to `UnknownComponent`,
+`UnknownResource` or `AmbiguousName`. `restore_ron` checks every column against the codecs before
+`restore_entity_state` (`check_column_known`), so a short-keyed snapshot changes nothing. UI rows
+keep the parsed name and resolve it on their first extract, caching the path, because
+`instantiate` has no world: `UiTemplate::check` is where an unknown or ambiguous name is reported,
+and a row whose name does not resolve reads nothing, as a missing field does. Tests:
+`euc_reflect/tests/type_path.rs` (`derive_emits_path`) and `registry.rs`
+(`type_registry_keys_by_path`, `resolve_name_prefers_an_exact_path`); `euc_ecs/tests/type_paths.rs`
+(`short_name_lookup_unique_and_ambiguous`, `an_exact_path_wins_over_another_types_short_name`,
+`two_modules_settings_resources`, `restore_refuses_short_keyed_columns`); `euc_ecs`'s
+`agent_surface` tests; `euc_replication/tests/registry.rs` (`register_reflect_then_bind`,
+`bind_then_register_reflect`, `two_modules_health_in_one_world`) and `src/registry/tests.rs`
+(`name_mismatch_refused`); `euc_ui/tests/template.rs` (`bindings_name_types_by_path`);
+`euc_engine_mcp`'s `run_until_refuses_unknown_and_ambiguous_components`; `euc_script`'s
+`pinned_path_survives_module_move`. The only golden that changed is `BEFORE_ECS09`, as approved;
+`repl_schema.json`, `catalogue.json` and `WITHOUT_HIERARCHY_MSNP` are byte-identical.
+
+Downstream changes for the studio and games:
+- A `TypeInfo`, `FieldInfo` or `VariantInfo` struct literal becomes `TypeInfo::leaf(..)` with
+  `with_*`, `FieldInfo::new(..)` or `VariantInfo::new(..)`; `..info` becomes `with_fields` and the
+  like.
+- `get_value`, `value_changed`, `reflected_info`, `resource_value` and `reflected_resource_info`
+  return `Result`; `Ok(None)` or `Ok(false)` is the old `None` or `false` for a known name.
+- `TypeRegistry::get` takes the exact path; `resolve` takes a path or a unique short name.
+  `reflected_names` and `snapshot_names` list paths.
+- `ecs_*` results and `ComponentType::reflect`'s `name` are paths; short names still work as input
+  while unique.
+- A hand-written `Replicated` sets `NAME` to its `TypeInfo::path`.
+- `TypeMigration::type_name` and `MigrationMissing` name the path.
+- A world snapshot saved before this change is refused by `restore_ron`; rekey its reflected
+  columns by path with a text edit.
 
 ## Module rules for implementers
 

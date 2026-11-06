@@ -22,11 +22,13 @@
 
 ## Implementation status
 
-**Done.** `#[derive(Reflect)]` in `euc_reflect_macros` (named, tuple and unit structs and enums; `skip`, `default`, `rename`, opaque `attr(...)` and typed `hint(...)` field attributes; `Reflect` bounds on type parameters), with `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` from REFL-01 and a `TypeRegistry` in name order. `EditorHint` covers range, step, unit, tooltip, hidden and read-only, and `TypeInfo::json_schema` writes the range as `minimum` and `maximum`. A range may give one end (`range(min = 0)`); the open end is infinite and the schema leaves it out. `u8`, `u16` and `u32` are stored as `I64`; `Vec<T>` is a list, a fixed-size array `[T; N]` a list of exactly `N` items, and `Option<T>` an enum of `Some` and `None`. The older `derive_reflect!` is a deprecated alias. RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`. `Value` also has `I64`, `F64` and `Enum`. The `patch` module diffs two values into a `Patch` of set, replace, insert and remove operations by `Path`, applies it, inverts it, and converts it to and from a `Value` and JSON; editor transactions store their undo as these patches. `FieldInfo::optional` says whether a field has `#[reflect(default)]`, so a migration knows which new fields load without a value (SCRIPT-02). `FieldInfo::doc` holds the field's doc comment, lines joined by spaces, which agent tool schemas use as the field's description (MCP-01); a type that does not implement `Reflect` where one is needed gets the error "`T` is not a reflected type" with a note to derive it.
+**Done.** `#[derive(Reflect)]` in `euc_reflect_macros` (named, tuple and unit structs and enums; `skip`, `default`, `rename`, opaque `attr(...)` and typed `hint(...)` field attributes; `Reflect` bounds on type parameters), with `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` from REFL-01 and a `TypeRegistry` in path order (ECS-22; name order before). `EditorHint` covers range, step, unit, tooltip, hidden and read-only, and `TypeInfo::json_schema` writes the range as `minimum` and `maximum`. A range may give one end (`range(min = 0)`); the open end is infinite and the schema leaves it out. `u8`, `u16` and `u32` are stored as `I64`; `Vec<T>` is a list, a fixed-size array `[T; N]` a list of exactly `N` items, and `Option<T>` an enum of `Some` and `None`. The older `derive_reflect!` is a deprecated alias. RON, a binary `Value` codec that rejects hostile input (bounded nesting, bounded preallocation), typed cvars (a cvar keeps the type it was first set with), and JSON Schema export built with `serde_json`. `Value` also has `I64`, `F64` and `Enum`. The `patch` module diffs two values into a `Patch` of set, replace, insert and remove operations by `Path`, applies it, inverts it, and converts it to and from a `Value` and JSON; editor transactions store their undo as these patches. `FieldInfo::optional` says whether a field has `#[reflect(default)]`, so a migration knows which new fields load without a value (SCRIPT-02). `FieldInfo::doc` holds the field's doc comment, lines joined by spaces, which agent tool schemas use as the field's description (MCP-01); a type that does not implement `Reflect` where one is needed gets the error "`T` is not a reflected type" with a note to derive it.
 
 **Done (replication attributes, REFL-04, review).** `#[net(k = v, ..)]` on fields (named, tuple and enum variant fields) and `#[replicated(..)]` on types are stored as `net.<k>` and `replicated`/`replicated.<k>` attrs with canonical text values, in one pass in source order alongside `#[reflect(attr(..))]`. `derive(Reflect)` declares only `net`; `#[replicated]` resolves once replication's `derive(Replicated)` declares it (REPL-01), so its end-to-end fixture moves to REPL-02 and the reading is unit-tested in `euc_reflect_macros`. Misplaced attributes, empty `#[net()]`, duplicate keys, non-word keys and values outside the grammar are compile errors with spans (`compile_fail` doctests on `euc_reflect::Reflect`); key names and meanings are left to the owners.
 
 **Done (settings files reader, REFL-09).** `settings::files`, behind the non-default `project-files` feature, finds every `<module>.settings.ron` under `docs/game-engine/modules/` (`load_catalogue`), reads and writes saved values in a `config/` folder (`load_values`, `save_value`, `config_dir`) and lists the games (`games`). It is for tools: a packaged game has no `docs/` folder. `euc_knowledge` re-exports it under its old paths and keeps the project check, which needs the module specs.
+
+**Done (type paths, ECS-22, review).** `TypeInfo::path` is a type's one stable name: `derive(Reflect)` writes `concat!(module_path!(), "::", <unraw ident>)`, or the `#[reflect(path = "...")]` pin, and emits the doc-hidden `__derive::TypePath` from the same tokens, which `derive(Replicated)` uses for `NAME`. A pin goes on the type, once, with two or more `::`-separated ASCII identifier segments without `r#`, the last equal to the unraw ident; each broken rule is its own compile error. `TypeInfo::leaf` sets `path = name`, so hand-written impls (`Entity`, `EntityGuid`, primitives, containers) keep one-segment paths; `short_name()` is the path's last segment, and `name` keeps the source text (`r#loop`). `TypeInfo`, `FieldInfo` and `VariantInfo` are `#[non_exhaustive]`, built with `TypeInfo::leaf`, `FieldInfo::new` and `VariantInfo::new` and `const fn with_*` builders; `Attr` stays exhaustive. `resolve_name` is the one name rule (an exact path, else the paths whose short name it is: one answers, more is `NameError::Ambiguous` with the candidates sorted, none is `Unknown`). `TypeRegistry` is keyed by path: `get` is exact, `resolve` follows `resolve_name`, and `iter` runs in path order.
 
 **Still to do.** Container `TypeInfo` (`Option<T>`, `Vec<T>`, arrays) is a leaf that does not name its element type, so a persistent format cannot find an `Entity` inside one from `TypeInfo` alone (ECS-21). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
 
@@ -70,8 +72,8 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 ## What to build
 
 1. **`Reflect`**: object-safe trait with `type_info()`, `get_field`, `set_field`, `as_value`, `apply_patch`. Implemented for primitives, `String`, `Vec<T>`, `Option<T>`, fixed arrays, and every [math](math.md) type in this crate.
-2. **Derive**: `#[derive(Reflect)]` emits a `'static` `TypeInfo` and a registration function. Compile errors name the field. `#[reflect(skip)]` excludes a field from all formats.
-3. **`TypeRegistry`**: process-wide map from stable type name (`euc_physics::RigidBody`) to `TypeInfo`. `seal()` after plugin startup makes reads lock-free. Hot reload builds a new registry, runs migrations, then swaps.
+2. **Derive**: `#[derive(Reflect)]` emits a `'static` `TypeInfo` and a registration function. Compile errors name the field. `#[reflect(skip)]` excludes a field from all formats. The type's path is `module_path!()::Ident` or its `#[reflect(path = "...")]` pin (ECS-22; rules under "Type paths").
+3. **`TypeRegistry`**: process-wide map from stable type name (`euc_physics::RigidBody`), the `TypeInfo::path`, to `TypeInfo`. `seal()` after plugin startup makes reads lock-free. Hot reload builds a new registry, runs migrations, then swaps.
 4. **`TypeInfo`**: struct, tuple struct, enum, list, map, primitive, opaque. Each field has a stable `field_id: u16` assigned by declaration order in v1 and never reused after removal (the id is stored in the derive, not recomputed from the live order).
 5. **`FieldAttr`**: `range`, `unit` (`"m"`, `"s"`, `"rad"`, `"kg"`), `EditorHint` (slider, colour, euler degrees, asset picker, multiline), default literal. Unknown attributes are kept as `Attr { name, value }` so `#[replicated(...)]` and `#[net(...)]` round-trip without this crate parsing them.
 
@@ -102,6 +104,33 @@ for math, their cvars written in this crate. Memory's cvars are mirrored by
 18. **`#[script_api]` and function reflection**: the attribute (in `euc_reflect_macros`) marks types, functions, resources and events with `stability` and `since`, stored as `Attr`s. Free functions get an `FnInfo` (name, parameter and return `TypeInfo`s, attrs) registered like types. [scripting](../gameplay/scripting.md)'s bindgen reads both; this crate does not generate bindings.
 
 ## How it works
+
+### Type paths
+
+ECS-22 (`reviews/ecs22-expansion-review.md`). A type's path is its one stable name: the world,
+snapshots, replication and the agent tools key a reflected type by it.
+
+- **Default:** `concat!(module_path!(), "::", <unraw ident>)`. A raw module segment keeps the `r#`
+  that `module_path!` writes; the type's own segment is unraw (`my_game::loop` for `r#loop`).
+- **Pin:** `#[reflect(path = "...")]` on the type, at most once: two or more `::`-separated ASCII
+  identifier segments without `r#`, the last equal to the unraw ident. Anything else is a compile
+  error saying which rule failed.
+- **What the default follows:** the crate name Cargo passes (the lib target name, `-` as `_`), the
+  module names and their nesting.
+- **What it does not follow:** rustc version, edition, target, profile, crate type (a cdylib in
+  development and a static library in shipping give the same paths), `#[path]`, file layout,
+  re-exports and a dependent's `package =` rename.
+- **What moves it:** renaming the crate or the lib target, renaming or moving a module, and moving
+  the type to another crate. A hot swap whose type moved module drops its column through
+  `restore_ron_known`'s skipped list unless the type pins its path.
+- **Surprises:** a type declared in a function body takes its module's path, without the function;
+  every instantiation of a generic type shares one path; an integration test's crate name is its
+  file stem.
+- **Lookups:** an exact path first, else the short name (the path's last segment) when exactly one
+  registered type has it. An ambiguous short name is refused naming the candidates, everywhere.
+- **Engine types:** an engine type pins `#[reflect(path = "euc_<crate>::<Type>")]` in the WP that
+  first makes it a reflected component, a replicated type or persisted. None is yet. The
+  persistent-format WPs decide whether to refuse unpinned types.
 
 ### Registration and seal
 
@@ -211,19 +240,21 @@ pub trait Reflect: Send + Sync + 'static {
 }
 
 // ---------- Registry ----------
-pub struct TypeRegistry { /* Arc swap, name map */ }
+pub struct TypeRegistry { /* Arc swap, map keyed by TypeInfo::path */ }
 impl TypeRegistry {
     pub fn global() -> &'static TypeRegistry;
     pub fn register(&mut self, info: &'static TypeInfo);
     pub fn seal(&mut self);
-    pub fn get(&self, type_name: &str) -> Option<&'static TypeInfo>;
+    pub fn get(&self, path: &str) -> Option<&'static TypeInfo>;      // exact path
+    pub fn resolve(&self, name: &str) -> Result<&'static TypeInfo, NameError>; // path or unique short name
     pub fn by_hash(&self, schema_hash: u64) -> Option<&'static TypeInfo>;
     pub fn iter(&self) -> impl Iterator<Item = &'static TypeInfo>;
 }
 
 #[derive(Clone, Debug)]
 pub struct TypeInfo {
-    pub type_name: &'static str,         // euc_physics::RigidBody
+    pub name: &'static str,              // RigidBody, as written
+    pub path: &'static str,              // euc_physics::RigidBody (ECS-22)
     pub version: u16,
     pub schema_hash: u64,
     pub kind: TypeKind,

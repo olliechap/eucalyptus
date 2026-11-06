@@ -24,7 +24,10 @@ const DEFAULT_AGENT_ENTITY_CAP: usize = 10_000;
 /// A component type agents read and write by name, as JSON.
 #[derive(Clone)]
 pub struct ComponentType {
+    /// The name tools key it by: the given name, or a reflected type's path (ECS-22).
     pub name: &'static str,
+    /// A reflected type's short name, which tools also accept while no other entry has it.
+    alias: Option<&'static str>,
     /// JSON Schema of the component's JSON form.
     pub schema: Value,
     register: fn(&mut World, &'static str),
@@ -40,6 +43,7 @@ impl ComponentType {
     {
         Self {
             name,
+            alias: None,
             schema,
             register: register::<T>,
             insert: insert::<T>,
@@ -56,21 +60,54 @@ impl ComponentType {
     pub fn get_json(&self, world: &World, entity: Entity) -> Option<Value> {
         (self.get)(world, entity)
     }
+
+    /// The entry of `types` that `name` names, as the `ecs_*` tools resolve it: an entry's name
+    /// exactly, else a reflected entry's short name while no other entry has it (ECS-22).
+    /// `Ok(None)` when no entry has the name; `Err` names the entries an ambiguous one has.
+    pub fn find<'a>(
+        types: &'a [ComponentType],
+        name: &str,
+    ) -> Result<Option<&'a ComponentType>, String> {
+        if let Some(kind) = types.iter().find(|kind| kind.name == name) {
+            return Ok(Some(kind));
+        }
+        let mut found: Vec<&ComponentType> = types
+            .iter()
+            .filter(|kind| kind.alias == Some(name))
+            .collect();
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(Some(found[0])),
+            _ => {
+                found.sort_by_key(|kind| kind.name);
+                let paths: Vec<&str> = found.iter().map(|kind| kind.name).collect();
+                Err(format!(
+                    "`{name}` names more than one component: {}; name one by its path",
+                    paths.join(", ")
+                ))
+            }
+        }
+    }
 }
 
 impl ComponentType {
     /// `T` derives `Reflect`: the world reads and writes it as a reflected value under its type
-    /// name (ECS-07), and agents see that value as JSON.
+    /// path (ECS-07, ECS-22), and agents see that value as JSON. Tools key it by the path and
+    /// also accept its short name while no other entry of the surface has that name.
     pub fn reflect<T: Component + Reflect>() -> Self {
         let info = T::type_info();
+        let short = info.short_name();
         Self {
-            name: info.name,
+            name: info.path,
+            alias: (short != info.path).then_some(short),
             schema: info.json_schema(),
             register: |world, _| world.register_reflect::<T>(),
             insert: insert_reflect::<T>,
             get: |world, entity| {
                 world
-                    .get_value(entity, T::type_info().name)
+                    .get_value(entity, T::type_info().path)
+                    .ok()
+                    .flatten()
                     .map(|value| euc_reflect::patch::to_json(&value))
             },
         }
@@ -86,11 +123,12 @@ fn insert_reflect<T: Component + Reflect>(
     // The current value gives every number its width; a new component falls back to the
     // field types the type info names.
     let like = world
-        .get_value(entity, info.name)
+        .get_value(entity, info.path)
+        .map_err(|err| err.to_string())?
         .or_else(|| template(info));
     let value = from_json(&json, like.as_ref())?;
     world
-        .set_value(entity, info.name, &value)
+        .set_value(entity, info.path, &value)
         .map_err(|err| err.to_string())
 }
 
@@ -270,10 +308,20 @@ impl AgentSurface for EcsSurface {
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
-        let names: Vec<&str> = self.components.iter().map(|c| c.name).collect();
+        // Every entry's name, then each unambiguous alias with its entry's schema (ECS-22).
+        let aliases = aliases(&self.components);
+        let names: Vec<&str> = self
+            .components
+            .iter()
+            .map(|c| c.name)
+            .chain(aliases.iter().map(|(alias, _)| *alias))
+            .collect();
         let mut by_name = serde_json::Map::new();
         for component in self.components.iter() {
             by_name.insert(component.name.to_string(), component.schema.clone());
+        }
+        for (alias, at) in &aliases {
+            by_name.insert(alias.to_string(), self.components[*at].schema.clone());
         }
         let entity = json!({ "type": "string", "description": "An entity id such as `0v1`." });
         vec![
@@ -404,12 +452,12 @@ fn run(
                 .unwrap_or_default();
             let entity = world.spawn();
             for (name, value) in given {
-                let Some(kind) = types.iter().find(|kind| kind.name == name) else {
-                    let _ = world.despawn(entity);
-                    return Err(ToolError::invalid(
-                        format!("/components/{name}"),
-                        "unknown component",
-                    ));
+                let kind = match find_kind(types, &name) {
+                    Ok(kind) => kind,
+                    Err(message) => {
+                        let _ = world.despawn(entity);
+                        return Err(ToolError::invalid(format!("/components/{name}"), message));
+                    }
                 };
                 if let Err(message) = (kind.insert)(world, entity, value) {
                     let _ = world.despawn(entity);
@@ -421,10 +469,8 @@ fn run(
         "ecs_set" => {
             let entity = parse_entity(world, args.required_str("entity")?)?;
             let name = args.required_str("component")?;
-            let kind = types
-                .iter()
-                .find(|kind| kind.name == name)
-                .ok_or_else(|| ToolError::invalid("/component", "unknown component"))?;
+            let kind = find_kind(types, name)
+                .map_err(|message| ToolError::invalid("/component", message))?;
             let value = args.get("value").cloned().unwrap_or(Value::Null);
             (kind.insert)(world, entity, value)
                 .map_err(|message| ToolError::invalid("/value", message))?;
@@ -438,11 +484,19 @@ fn run(
             json!({ "despawned": entity_id(entity), "alive": world.alive_count() })
         }
         "ecs_query" => {
-            let with: Vec<&str> = args
+            let mut with: Vec<&str> = Vec::new();
+            for (at, name) in args
                 .get("with")
                 .and_then(Value::as_array)
-                .map(|names| names.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .enumerate()
+            {
+                let kind = find_kind(types, name)
+                    .map_err(|message| ToolError::invalid(format!("/with/{at}"), message))?;
+                with.push(kind.name);
+            }
             let limit = args.u64("limit").unwrap_or(50) as usize;
             let world = &*world;
             let matches: Vec<(Entity, Value)> = world
@@ -463,6 +517,28 @@ fn run(
         _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
     };
     Ok(value)
+}
+
+/// Each alias no other entry has as its name or alias, with the index of its entry, in entry
+/// order.
+fn aliases(types: &[ComponentType]) -> Vec<(&'static str, usize)> {
+    types
+        .iter()
+        .enumerate()
+        .filter_map(|(at, kind)| kind.alias.map(|alias| (alias, at)))
+        .filter(|(alias, _)| {
+            types
+                .iter()
+                .filter(|kind| kind.name == *alias || kind.alias == Some(*alias))
+                .count()
+                == 1
+        })
+        .collect()
+}
+
+/// The entry `name` names ([`ComponentType::find`]), or why there is none.
+fn find_kind<'a>(types: &'a [ComponentType], name: &str) -> Result<&'a ComponentType, String> {
+    ComponentType::find(types, name)?.ok_or_else(|| "unknown component".into())
 }
 
 /// `"3v1"`: index 3, generation 1.
@@ -611,6 +687,8 @@ mod tests {
         .unwrap();
         assert_eq!(spawned["entity"], "0v1");
         assert_eq!(spawned["components"]["Tag"], "crate");
+        // Results key a reflected type by its path; the short name is an input alias (ECS-22).
+        assert_eq!(spawned["components"][HEALTH]["current"], 3);
         let set = call(
             &mut registry,
             "ecs_set",
@@ -618,9 +696,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            set["components"]["Health"],
+            set["components"][HEALTH],
             json!({ "current": 7, "regen": 0.5 })
         );
+        // The path works as input too.
+        let by_path = call(
+            &mut registry,
+            "ecs_set",
+            json!({ "session": "s1", "entity": "0v1", "component": HEALTH, "value": { "current": 8 } }),
+        )
+        .unwrap();
+        assert_eq!(by_path["components"][HEALTH]["current"], 8);
         call(&mut registry, "ecs_spawn", json!({ "session": "s1" })).unwrap();
         let found = call(
             &mut registry,
@@ -649,5 +735,97 @@ mod tests {
         assert!(dead.to_string().contains("ecs_query"), "{dead}");
         let schedule = call(&mut registry, "ecs_schedule", json!({ "session": "s1" })).unwrap();
         assert!(schedule.is_object());
+    }
+
+    const HEALTH: &str = "euc_ecs::agent_surface::tests::Health";
+
+    mod a {
+        #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+        pub struct Health {
+            pub current: i32,
+        }
+        impl crate::Component for Health {}
+    }
+
+    mod b {
+        #[derive(Clone, Debug, PartialEq, euc_reflect::Reflect)]
+        pub struct Health {
+            pub current: i32,
+        }
+        impl crate::Component for Health {}
+    }
+
+    const A: &str = "euc_ecs::agent_surface::tests::a::Health";
+    const B: &str = "euc_ecs::agent_surface::tests::b::Health";
+
+    fn two_healths() -> Registry {
+        let components: Arc<[ComponentType]> = vec![
+            ComponentType::reflect::<a::Health>(),
+            ComponentType::reflect::<b::Health>(),
+            ComponentType::reflect::<Health>(),
+        ]
+        .into();
+        let mut world = World::new(WorldDesc::default());
+        for component in components.iter() {
+            component.register(&mut world);
+        }
+        let host: Arc<dyn SessionAccess> = Arc::new(Host(Mutex::new(world)));
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(EcsSurface::new(host, components))
+            .unwrap();
+        registry
+    }
+
+    #[test]
+    fn an_ambiguous_short_name_is_refused_naming_both_paths() {
+        let mut registry = two_healths();
+        // The schemas list the paths and no `Health` alias.
+        let set = registry.tool("ecs_set").unwrap();
+        let names = set.input["properties"]["component"]["enum"].clone();
+        // The third `Health` is ambiguous too, so no alias is listed.
+        assert_eq!(names, json!([A, B, HEALTH]));
+        let spawned = call(
+            &mut registry,
+            "ecs_spawn",
+            json!({ "session": "s1", "components": { A: { "current": 1 }, B: { "current": 2 } } }),
+        )
+        .unwrap();
+        assert_eq!(spawned["components"][A]["current"], 1);
+        assert_eq!(spawned["components"][B]["current"], 2);
+        let refused = call(
+            &mut registry,
+            "ecs_set",
+            json!({ "session": "s1", "entity": "0v1", "component": "Health", "value": { "current": 3 } }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains(A) && refused.contains(B), "{refused}");
+        let refused = call(
+            &mut registry,
+            "ecs_query",
+            json!({ "session": "s1", "with": ["Health"] }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains(A) && refused.contains(B), "{refused}");
+        let found = call(
+            &mut registry,
+            "ecs_query",
+            json!({ "session": "s1", "with": [B] }),
+        )
+        .unwrap();
+        assert_eq!(found["total"], 1);
+        // The handler refuses an ambiguous alias too, naming the paths, for a host that skips
+        // schema checks.
+        let types = [
+            ComponentType::reflect::<a::Health>(),
+            ComponentType::reflect::<b::Health>(),
+        ];
+        let message = find_kind(&types, "Health").err().unwrap();
+        assert_eq!(
+            message,
+            format!("`Health` names more than one component: {A}, {B}; name one by its path")
+        );
     }
 }

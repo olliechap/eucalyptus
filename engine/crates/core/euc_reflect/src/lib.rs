@@ -164,11 +164,78 @@ pub mod settings;
 /// #[reflect(attr(replicated))]
 /// struct S;
 /// ```
+///
+/// # Type paths
+///
+/// Every derived type has one path (ECS-22), its `TypeInfo::path`: `module_path!()::Ident` with
+/// the ident unraw, or the pin `#[reflect(path = "...")]` on the type. The world, snapshots,
+/// replication and tools name a reflected type by it. A pin keeps the name when the crate is
+/// renamed or the module moves.
+///
+/// ```
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(path = "my_game::Health")]
+/// struct Health(u32);
+///
+/// use euc_reflect::Reflect as _;
+/// assert_eq!(Health::type_info().path, "my_game::Health");
+/// ```
+///
+/// A pin has two or more segments ("needs two or more"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(path = "Health")]
+/// struct Health;
+/// ```
+///
+/// It ends in the type's name ("must end in the type's name"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(path = "my_game::Hp")]
+/// struct Health;
+/// ```
+///
+/// No segment is empty ("empty segment"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(path = "my_game::::Health")]
+/// struct Health;
+/// ```
+///
+/// Each segment is an ASCII identifier without `r#` ("not an ASCII Rust identifier"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(path = "my-game::Health")]
+/// struct Health;
+/// ```
+///
+/// A type takes one path ("`path` twice"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// #[reflect(path = "a::Health", path = "b::Health")]
+/// struct Health;
+/// ```
+///
+/// A path goes on the type ("goes on the type"):
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct Health {
+///     #[reflect(path = "a::Health")]
+///     x: u32,
+/// }
+/// ```
 pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
 pub use patch::{Patch, PatchOp, Path, PathSeg};
 pub use registry::{
-    Attr, EditorHint, FieldInfo, TypeInfo, TypeKind, TypeRegistry, VariantInfo, OPAQUE_INFO,
+    resolve_name, short_name, Attr, EditorHint, FieldInfo, NameError, TypeInfo, TypeKind,
+    TypeRegistry, VariantInfo, OPAQUE_INFO,
 };
 
 use std::collections::BTreeMap;
@@ -612,6 +679,16 @@ impl<T: Reflect> Reflect for Option<T> {
 #[doc(hidden)]
 pub mod __derive {
     use crate::{ReflectError, Value};
+
+    /// The type's path as a constant, from the same tokens as its `TypeInfo::path`, so
+    /// `derive(Replicated)` names it without a second parse of `#[reflect(path)]` (ECS-22).
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` has no type path",
+        note = "derive `Reflect` on `{Self}`; `Replicated` takes its `NAME` from the reflected path"
+    )]
+    pub trait TypePath {
+        const PATH: &'static str;
+    }
 
     pub fn struct_fields<'a>(
         value: &'a Value,

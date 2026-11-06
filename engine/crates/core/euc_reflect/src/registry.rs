@@ -47,7 +47,10 @@ pub enum EditorHint {
     ReadOnly,
 }
 
+/// Built with [`FieldInfo::new`] and the `with_*` builders; `#[non_exhaustive]`, so a new
+/// field does not break code outside this crate (ECS-22).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct FieldInfo {
     /// The name in a [`crate::Value`]: the field's name or its `rename`, `0`, `1`... for a
     /// tuple field.
@@ -65,6 +68,38 @@ pub struct FieldInfo {
 }
 
 impl FieldInfo {
+    /// A field with no attributes, hints or doc, not optional.
+    pub const fn new(name: &'static str, type_name: &'static str) -> Self {
+        Self {
+            name,
+            type_name,
+            attrs: &[],
+            editor_hints: &[],
+            optional: false,
+            doc: "",
+        }
+    }
+
+    pub const fn with_attrs(mut self, attrs: &'static [Attr]) -> Self {
+        self.attrs = attrs;
+        self
+    }
+
+    pub const fn with_hints(mut self, hints: &'static [EditorHint]) -> Self {
+        self.editor_hints = hints;
+        self
+    }
+
+    pub const fn with_optional(mut self, optional: bool) -> Self {
+        self.optional = optional;
+        self
+    }
+
+    pub const fn with_doc(mut self, doc: &'static str) -> Self {
+        self.doc = doc;
+        self
+    }
+
     pub fn hints(&self) -> impl Iterator<Item = EditorHint> + '_ {
         self.editor_hints.iter().copied()
     }
@@ -75,15 +110,31 @@ impl FieldInfo {
     }
 }
 
+/// Built with [`VariantInfo::new`]; `#[non_exhaustive]` like [`FieldInfo`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct VariantInfo {
     pub name: &'static str,
     pub fields: &'static [FieldInfo],
 }
 
+impl VariantInfo {
+    pub const fn new(name: &'static str, fields: &'static [FieldInfo]) -> Self {
+        Self { name, fields }
+    }
+}
+
+/// What a reflected type is made of. Built with [`TypeInfo::leaf`] and the `with_*` builders;
+/// `#[non_exhaustive]`, so a new field does not break code outside this crate (ECS-22).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TypeInfo {
+    /// The short display name, as the type is written (`Health`, `r#loop`).
     pub name: &'static str,
+    /// The type's one stable name: `module_path!()::Ident` for a derived type, or its
+    /// `#[reflect(path = "...")]` pin; the name itself for a hand-written leaf (ECS-22). The
+    /// world, snapshots, replication and tools key a reflected type by it.
+    pub path: &'static str,
     pub kind: TypeKind,
     /// A struct's fields; empty for other kinds.
     pub fields: &'static [FieldInfo],
@@ -93,15 +144,41 @@ pub struct TypeInfo {
 }
 
 impl TypeInfo {
-    /// A type with no fields, variants or attributes.
+    /// A type with no fields, variants or attributes, whose path is its name.
     pub const fn leaf(name: &'static str, kind: TypeKind) -> Self {
         Self {
             name,
+            path: name,
             kind,
             fields: &[],
             variants: &[],
             attrs: &[],
         }
+    }
+
+    pub const fn with_path(mut self, path: &'static str) -> Self {
+        self.path = path;
+        self
+    }
+
+    pub const fn with_fields(mut self, fields: &'static [FieldInfo]) -> Self {
+        self.fields = fields;
+        self
+    }
+
+    pub const fn with_variants(mut self, variants: &'static [VariantInfo]) -> Self {
+        self.variants = variants;
+        self
+    }
+
+    pub const fn with_attrs(mut self, attrs: &'static [Attr]) -> Self {
+        self.attrs = attrs;
+        self
+    }
+
+    /// The path's last segment: the name a lookup accepts when no other type has it.
+    pub fn short_name(&self) -> &'static str {
+        short_name(self.path)
     }
 
     pub fn field(&self, name: &str) -> Option<&'static FieldInfo> {
@@ -173,7 +250,61 @@ fn find_attr(attrs: &'static [Attr], key: &str) -> Option<Option<&'static str>> 
 /// What [`Reflect::type_info`] returns for a type that does not describe itself.
 pub static OPAQUE_INFO: TypeInfo = TypeInfo::leaf("opaque", TypeKind::Opaque);
 
-/// Reflected types by name, in name order.
+/// The last `::` segment of a type path.
+pub fn short_name(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
+}
+
+/// Why [`resolve_name`] found no single type.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum NameError {
+    #[error("no reflected type is named `{0}`")]
+    Unknown(String),
+    #[error("`{name}` names more than one reflected type: {}", candidates.join(", "))]
+    Ambiguous {
+        name: String,
+        /// The paths that end in `name`, sorted.
+        candidates: Vec<String>,
+    },
+}
+
+/// The one name rule (ECS-22): an exact path first; otherwise the paths whose last segment is
+/// `name`, where exactly one is the answer, more than one is [`NameError::Ambiguous`] with the
+/// candidates sorted, and none is [`NameError::Unknown`].
+pub fn resolve_name<'a>(
+    name: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Result<&'a str, NameError> {
+    let mut found: Option<&'a str> = None;
+    let mut candidates: Vec<&'a str> = Vec::new();
+    for path in paths {
+        if path == name {
+            return Ok(path);
+        }
+        if short_name(path) == name {
+            if found.is_none() {
+                found = Some(path);
+            }
+            candidates.push(path);
+        }
+    }
+    match candidates.len() {
+        0 => Err(NameError::Unknown(name.to_string())),
+        1 => Ok(found.expect("one candidate")),
+        _ => {
+            let mut candidates: Vec<String> = candidates.iter().map(|c| c.to_string()).collect();
+            candidates.sort();
+            candidates.dedup();
+            Err(NameError::Ambiguous {
+                name: name.to_string(),
+                candidates,
+            })
+        }
+    }
+}
+
+/// Reflected types by path, in path order.
 #[derive(Clone, Debug, Default)]
 pub struct TypeRegistry {
     types: BTreeMap<&'static str, &'static TypeInfo>,
@@ -187,14 +318,21 @@ impl TypeRegistry {
     /// Adds `T`. Registering a type twice keeps one entry.
     pub fn register<T: Reflect>(&mut self) {
         let info = T::type_info();
-        self.types.insert(info.name, info);
+        self.types.insert(info.path, info);
     }
 
-    pub fn get(&self, name: &str) -> Option<&'static TypeInfo> {
-        self.types.get(name).copied()
+    /// The type registered under exactly this path.
+    pub fn get(&self, path: &str) -> Option<&'static TypeInfo> {
+        self.types.get(path).copied()
     }
 
-    /// Every registered type, in name order.
+    /// The type a path or unique short name names ([`resolve_name`]).
+    pub fn resolve(&self, name: &str) -> Result<&'static TypeInfo, NameError> {
+        let path = resolve_name(name, self.types.keys().copied())?;
+        Ok(self.types[path])
+    }
+
+    /// Every registered type, in path order.
     pub fn iter(&self) -> impl Iterator<Item = &'static TypeInfo> + '_ {
         self.types.values().copied()
     }
@@ -228,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_lists_registered_types_in_name_order() {
+    fn registry_lists_registered_types_in_path_order() {
         let mut registry = TypeRegistry::new();
         registry.register::<String>();
         registry.register::<bool>();
@@ -256,6 +394,60 @@ mod tests {
         assert_eq!(Vec::<f32>::type_info().kind, TypeKind::List);
         assert_eq!(Option::<f32>::type_info().kind, TypeKind::Option);
         assert_eq!(Handmade::type_info().kind, TypeKind::Opaque);
+    }
+
+    mod a {
+        #[derive(crate::Reflect)]
+        #[reflect(path = "a::Health")]
+        pub struct Health;
+    }
+
+    mod b {
+        #[derive(crate::Reflect)]
+        #[reflect(path = "b::Health")]
+        pub struct Health;
+    }
+
+    #[test]
+    fn type_registry_keys_by_path() {
+        let mut registry = TypeRegistry::new();
+        registry.register::<b::Health>();
+        registry.register::<a::Health>();
+        registry.register::<u32>();
+        let paths: Vec<&str> = registry.iter().map(|info| info.path).collect();
+        assert_eq!(paths, ["a::Health", "b::Health", "u32"]);
+        assert_eq!(registry.get("b::Health").unwrap().path, "b::Health");
+        assert!(registry.get("Health").is_none());
+        assert_eq!(registry.resolve("u32").unwrap().path, "u32");
+        assert_eq!(registry.resolve("a::Health").unwrap().path, "a::Health");
+        assert_eq!(
+            registry.resolve("Health"),
+            Err(NameError::Ambiguous {
+                name: "Health".into(),
+                candidates: vec!["a::Health".into(), "b::Health".into()],
+            })
+        );
+        assert_eq!(
+            registry.resolve("Mana"),
+            Err(NameError::Unknown("Mana".into()))
+        );
+    }
+
+    #[test]
+    fn resolve_name_prefers_an_exact_path() {
+        // `Health` is one type's whole path and another's short name: the exact path wins.
+        let paths = ["game::Health", "Health"];
+        assert_eq!(resolve_name("Health", paths), Ok("Health"));
+        assert_eq!(resolve_name("game::Health", paths), Ok("game::Health"));
+        assert_eq!(resolve_name("Health", ["game::Health"]), Ok("game::Health"));
+        assert_eq!(
+            NameError::Ambiguous {
+                name: "Health".into(),
+                candidates: vec!["a::Health".into(), "b::Health".into()],
+            }
+            .to_string(),
+            "`Health` names more than one reflected type: a::Health, b::Health"
+        );
     }
 
     #[test]

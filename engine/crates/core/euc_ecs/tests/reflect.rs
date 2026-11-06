@@ -29,7 +29,7 @@ fn reflect_round_trip_through_world() {
     let mut world = world();
     assert_eq!(
         world.reflected_names().collect::<Vec<_>>(),
-        ["Health", "Stance"]
+        ["reflect::Health", "reflect::Stance"]
     );
     let entity = world.spawn();
     world
@@ -41,7 +41,7 @@ fn reflect_round_trip_through_world() {
             },
         )
         .unwrap();
-    let value = world.get_value(entity, "Health").unwrap();
+    let value = world.get_value(entity, "Health").unwrap().unwrap();
     assert_eq!(
         value,
         Health {
@@ -72,7 +72,10 @@ fn reflect_round_trip_through_world() {
         world.get::<Stance>(entity),
         Some(&Stance::Crouched { depth: 0.5 })
     );
-    assert_eq!(world.get_value(entity, "Nothing"), None);
+    assert_eq!(
+        world.get_value(entity, "Nothing"),
+        Err(EcsError::UnknownComponent("Nothing".into()))
+    );
 }
 
 #[test]
@@ -83,7 +86,7 @@ fn set_value_rejects_wrong_shape() {
         .set_value(entity, "Health", &Value::I32(4))
         .unwrap_err();
     assert!(
-        matches!(&err, EcsError::Reflect { component, .. } if component == "Health"),
+        matches!(&err, EcsError::Reflect { component, .. } if component == "reflect::Health"),
         "{err}"
     );
     assert!(
@@ -157,12 +160,12 @@ fn value_changed_and_resources_by_name() {
         )
         .unwrap();
     let before = world.change_tick() - 1;
-    assert!(world.value_changed(entity, "Health", before));
-    assert!(!world.value_changed(entity, "Stance", before));
-    assert!(!world.value_changed(entity, "Nope", before));
+    assert!(world.value_changed(entity, "Health", before).unwrap());
+    assert!(!world.value_changed(entity, "Stance", before).unwrap());
+    assert!(world.value_changed(entity, "Nope", before).is_err());
     world.run_schedule();
     let since = world.change_tick() - 1;
-    assert!(!world.value_changed(entity, "Health", since));
+    assert!(!world.value_changed(entity, "Health", since).unwrap());
     world
         .set_value(
             entity,
@@ -174,18 +177,21 @@ fn value_changed_and_resources_by_name() {
             .to_value(),
         )
         .unwrap();
-    assert!(world.value_changed(entity, "Health", since));
+    assert!(world.value_changed(entity, "Health", since).unwrap());
 
     world.register_reflect_resource::<Score>();
-    assert_eq!(world.resource_value("Score"), None);
+    assert_eq!(world.resource_value("Score"), Ok(None));
     world.insert_resource(Score { points: 7 });
     assert_eq!(
         world.resource_value("Score"),
-        Some(Score { points: 7 }.to_value())
+        Ok(Some(Score { points: 7 }.to_value()))
     );
     assert_eq!(
         world.reflected_resource_info("Score").unwrap().name,
         "Score"
     );
-    assert_eq!(world.resource_value("Health"), None);
+    assert_eq!(
+        world.resource_value("Health"),
+        Err(EcsError::UnknownResource("Health".into()))
+    );
 }

@@ -34,7 +34,7 @@
 
 use std::collections::BTreeMap;
 
-use euc_ecs::{Entity, World};
+use euc_ecs::{EcsError, Entity, World};
 use euc_reflect::{Path, PathSeg, TypeKind, Value};
 use serde::{Deserialize, Serialize};
 
@@ -147,16 +147,19 @@ impl BindKind {
 /// A bound path, split into the reflected type's name and the path inside its value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundPath {
+    /// A type path (`game::Health`) or a short name (`Health`), as written.
     pub type_name: String,
     pub path: Path,
 }
 
 impl BoundPath {
-    /// Reads `Health.current` or `Inventory.slots.0.count`.
+    /// Reads `Health.current`, `Inventory.slots.0.count` or, naming the type by its path,
+    /// `game::Health.current` (ECS-22). A path segment may start `r#`, as `module_path!` writes
+    /// a raw module.
     pub fn parse(text: &str) -> Result<Self, UiError> {
         let mut parts = text.split('.');
         let type_name = parts.next().unwrap_or_default();
-        if type_name.is_empty() || !is_name(type_name) {
+        if !is_type_name(type_name) {
             return Err(UiError::Template(format!(
                 "binding path `{text}` must start with a type name"
             )));
@@ -190,6 +193,15 @@ impl BoundPath {
 
 fn is_name(text: &str) -> bool {
     text.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// A short name, or `::`-separated non-empty segments that are names, each maybe `r#`.
+fn is_type_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.split("::").all(|segment| {
+            let segment = segment.strip_prefix("r#").unwrap_or(segment);
+            !segment.is_empty() && is_name(segment)
+        })
 }
 
 impl UiTemplate {
@@ -349,24 +361,16 @@ fn check_binding(world: &World, binding: &TemplateBinding) -> Result<(), UiError
     let (text, info) = match &binding.source {
         BindSource::Component { path, .. } => {
             let bound = BoundPath::parse(path)?;
-            let info = world.reflected_info(&bound.type_name).ok_or_else(|| {
-                UiError::Template(format!(
-                    "`{path}`: no reflected component is called {}",
-                    bound.type_name
-                ))
-            })?;
+            let info = world
+                .reflected_info(&bound.type_name)
+                .map_err(|err| name_error(path, &bound.type_name, "component", err))?;
             (path, info)
         }
         BindSource::Resource { path } => {
             let bound = BoundPath::parse(path)?;
             let info = world
                 .reflected_resource_info(&bound.type_name)
-                .ok_or_else(|| {
-                    UiError::Template(format!(
-                        "`{path}`: no reflected resource is called {}",
-                        bound.type_name
-                    ))
-                })?;
+                .map_err(|err| name_error(path, &bound.type_name, "resource", err))?;
             (path, info)
         }
     };
@@ -402,6 +406,20 @@ fn check_binding(world: &World, binding: &TemplateBinding) -> Result<(), UiError
         }
     }
     Ok(())
+}
+
+/// A binding's type name the world does not resolve: unknown, or a short name more than one
+/// reflected type has, naming their paths (ECS-22).
+fn name_error(path: &str, type_name: &str, what: &str, err: EcsError) -> UiError {
+    match err {
+        EcsError::AmbiguousName { candidates, .. } => UiError::Template(format!(
+            "`{path}`: {type_name} names more than one reflected {what}: {}; name one by its path",
+            candidates.join(", ")
+        )),
+        _ => UiError::Template(format!(
+            "`{path}`: no reflected {what} is called {type_name}"
+        )),
+    }
 }
 
 const NUMBERS: &[&str] = &[
@@ -474,6 +492,7 @@ fn build(
             source,
             path: BoundPath::parse(path)?,
             over: binding.over.as_deref().map(BoundPath::parse).transpose()?,
+            resolved: None,
             kind: binding.kind,
             node: id,
             prop: binding.prop.clone(),
@@ -596,6 +615,10 @@ struct BindingRow {
     source: RowSource,
     path: BoundPath,
     over: Option<BoundPath>,
+    /// The type's path, resolved from `path.type_name` by the first extract, so later extracts
+    /// look up by exact path (ECS-22). [`UiTemplate::check`] reports a name that does not
+    /// resolve.
+    resolved: Option<&'static str>,
     kind: Option<BindKind>,
     node: UiNodeId,
     prop: String,
@@ -666,23 +689,44 @@ impl UiBindings {
         let mut stats = ExtractStats::default();
         let since = self.since;
         for row in &mut self.rows {
+            let resolved = match row.resolved {
+                Some(path) => path,
+                None => {
+                    let found = match &row.source {
+                        RowSource::Entity(_) => world.reflected_path(&row.path.type_name),
+                        RowSource::Resource => world.reflected_resource_path(&row.path.type_name),
+                    };
+                    // An unknown or ambiguous name reads nothing, as a missing field does.
+                    let Ok(path) = found else {
+                        continue;
+                    };
+                    row.resolved = Some(path);
+                    path
+                }
+            };
             let whole = match &row.source {
                 RowSource::Entity(name) => {
                     let Some(&entity) = self.entities.get(name) else {
                         continue;
                     };
                     if let Some(since) = since
-                        && !world.value_changed(entity, &row.path.type_name, since)
+                        && !world
+                            .value_changed(entity, resolved, since)
+                            .unwrap_or(false)
                     {
                         stats.skipped += 1;
                         continue;
                     }
-                    world.get_value(entity, &row.path.type_name)
+                    world.get_value(entity, resolved)
                 }
-                RowSource::Resource => world.resource_value(&row.path.type_name),
+                RowSource::Resource => world.resource_value(resolved),
             };
             stats.read += 1;
-            let Some(value) = whole.and_then(|whole| row_value(row, &whole)) else {
+            let Some(value) = whole
+                .ok()
+                .flatten()
+                .and_then(|whole| row_value(row, &whole))
+            else {
                 continue;
             };
             match row.signal {
