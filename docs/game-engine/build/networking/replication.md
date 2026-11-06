@@ -1823,8 +1823,11 @@ in the world. A sink owns a routed component's value.
   again. This happens for a `Spawn` and the snapshot of its tick in one receive, so the sink sees
   that state once.
 - A state on the new route before the switch applies (the snapshot at `at_tick`, routed by
-  ownership at its tick) tells the old sink `Rerouted` at that state's tick. The switch then finds
-  the record already on the new route and hands nothing.
+  ownership at its tick) tells the old sink `Rerouted`, stamped with the pending change's
+  `at_tick` even when the state at it was lost and a later one came first. The switch then finds
+  the record already on the new route and hands nothing (#335 review, M3).
+- An `events` message for a mapped proxy a sink despawned earlier in the same receive is skipped,
+  like the rest of a snapshot state, so it cannot fail the receive (#335 review, M4).
 - The record's tick guard sits under the per-entity state tick and the ordered `events`, so no
   wire sequence reaches it. `a_sink_never_sees_an_older_tick` drives it directly.
 - `tests/common/raw.rs` now holds the hand-made-message client (`RawServer`, with `ready_with`
@@ -1832,7 +1835,11 @@ in the world. A sink owns a routed component's value.
   `handshake.rs`, which `sinks.rs` shares it with.
 - `tests/alloc.rs` runs the routed and world fixtures. Both allocate the same per receive
   (14,680 over 200 receives of 2 clients), and an extra copy per routed value fails it.
-- `a_sink_that_despawns_its_proxy_cannot_fail_the_receive` covers the sink rule.
+- `a_sink_that_despawns_its_proxy_cannot_fail_the_receive` and
+  `a_sink_despawn_before_an_event_state_cannot_fail_the_receive` cover the sink rule;
+  `event_states_route_by_ownership_at_their_tick`, `rerouted_is_stamped_with_the_switch_tick`,
+  `a_proxy_client_code_despawns_is_despawned_for_its_sink` and
+  `the_first_sink_that_accepts_wins_and_sinks_are_capped` pin the rest (13 tests in all).
 
 ### REPL-23 Client history arenas, change events and the client allocation gate
 

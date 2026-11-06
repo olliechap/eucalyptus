@@ -426,6 +426,15 @@ impl ReplicationClient {
             })
     }
 
+    /// The tick of the switch a value at `tick` is routed past: a pending change's `at_tick`
+    /// when it applies to `tick`, else `tick`.
+    fn switch_tick(&self, net: NetEntity, tick: u64) -> u64 {
+        match self.ownership.get(&net).and_then(|o| o.state.pending) {
+            Some((_, at)) if at <= tick => at,
+            _ => tick,
+        }
+    }
+
     /// At an ownership switch, moves each of the proxy's components whose two routes differ to
     /// its new route: the old sink gets `Rerouted`, the new route the newest value held, at its
     /// tick. A component the new route already took (a state at or after `at` came first) stays.
@@ -538,7 +547,10 @@ impl ReplicationClient {
             }
         };
         if let Some(s) = rerouted {
-            self.sinks.sinks[usize::from(s)].remove(world, entity, tick, id, SinkRemoval::Rerouted);
+            // Routed through a pending change from its `at_tick`: the switch is at that tick,
+            // even when the state at it was lost and this one is later.
+            let at = self.switch_tick(net, tick);
+            self.sinks.sinks[usize::from(s)].remove(world, entity, at, id, SinkRemoval::Rerouted);
             report.routed_removed += 1;
             if !world.is_alive(entity) {
                 return Ok(());
@@ -1012,6 +1024,10 @@ impl ReplicationClient {
                     // A proxy client code despawned: nothing to apply.
                     return Ok(());
                 };
+                if !world.is_alive(entity) {
+                    // Despawned in this receive (by a sink): unmapped on the next one.
+                    return Ok(());
+                }
                 if self.streams[usize::from(id.index())] == StreamKind::Snapshot {
                     if self.map.state_tick(net).is_some_and(|t| tick < t) {
                         report.dropped_stale += 1;

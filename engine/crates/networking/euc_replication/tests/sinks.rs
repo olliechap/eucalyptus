@@ -660,3 +660,151 @@ fn a_sink_that_despawns_its_proxy_cannot_fail_the_receive() {
     assert_eq!(r.despawned, 1);
     assert!(s.clients[0].core.map().entity(net).is_none());
 }
+
+fn two_routes() -> (RawServer, Log, Log) {
+    let (a, alog, _) = recorder(named(&["Position", "Label"], Some(true)));
+    let (b, blog, _) = recorder(named(&["Position", "Label"], Some(false)));
+    let raw = RawServer::ready_with(|core| {
+        core.add_sink(a).unwrap();
+        core.add_sink(b).unwrap();
+    });
+    (raw, alog, blog)
+}
+
+#[test]
+fn event_states_route_by_ownership_at_their_tick() {
+    let (mut raw, alog, blog) = two_routes();
+    let label = raw.cid::<Label>();
+    let n = net(0, 0);
+    let m = raw.events(spawn(11, n, none));
+    raw.step(&[m]).as_ref().unwrap();
+    // Owned from 15, announced ahead.
+    let m = raw.events(ownership(12, n, true, 15));
+    raw.step(&[m]).as_ref().unwrap();
+    // Before the switch tick, and at it: in one receive, while the change is still pending
+    // when each applies.
+    let (before, at) = (
+        raw.events(event_state(13, n, label, Some(&Label(1)))),
+        raw.events(event_state(15, n, label, Some(&Label(2)))),
+    );
+    raw.step(&[before, at]).as_ref().unwrap();
+    let values = |log: &Log| {
+        drain(log)
+            .into_iter()
+            .filter_map(|ev| match ev {
+                Ev::Value { tick, v, .. } => Some((tick, v)),
+                Ev::Removed { .. } => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(&blog), vec![(13, Some(1))]);
+    assert_eq!(values(&alog), vec![(15, Some(2))]);
+}
+
+#[test]
+fn rerouted_is_stamped_with_the_switch_tick() {
+    let (mut raw, alog, blog) = two_routes();
+    let pos = raw.cid::<Position>();
+    let id = raw.client.registry.net_id::<Position>().unwrap();
+    let n = net(0, 0);
+    let m = raw.events(spawn(11, n, position(pos, 1.0)));
+    raw.step(&[m]).as_ref().unwrap();
+    let p = raw.proxy(n).unwrap();
+    let m = raw.events(ownership(12, n, true, 14));
+    raw.step(&[m]).as_ref().unwrap();
+    drain(&blog);
+    // The state at 14 is lost; 15 is the first on the owned route.
+    let m = raw.snapshot(chunk(15, vec![(n, Box::new(position(pos, 5.0)))]));
+    raw.step(&[m]).as_ref().unwrap();
+    assert_eq!(
+        drain(&blog),
+        vec![Ev::Removed {
+            entity: p,
+            tick: 14,
+            id,
+            why: SinkRemoval::Rerouted
+        }]
+    );
+    let a = drain(&alog);
+    assert!(
+        matches!(
+            a[..],
+            [Ev::Value {
+                tick: 15,
+                owned: true,
+                ..
+            }]
+        ),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn a_proxy_client_code_despawns_is_despawned_for_its_sink() {
+    let mut s = Session::new(1);
+    let (sink, log, _) = recorder(named(&["Position"], None));
+    s.clients[0].core.add_sink(sink).unwrap();
+    s.connect_all();
+    let e = s.spawn();
+    set_x(&mut s, e, 1.0);
+    s.step();
+    let p = s.proxy(0, e).unwrap();
+    drain(&log);
+    s.clients[0].world.despawn(p).unwrap();
+    s.step();
+    let removed = drain(&log);
+    assert!(
+        matches!(
+            removed[..],
+            [Ev::Removed { entity, why: SinkRemoval::Despawned, .. }] if entity == p
+        ),
+        "{removed:?}"
+    );
+}
+
+#[test]
+fn the_first_sink_that_accepts_wins_and_sinks_are_capped() {
+    let mut s = Session::new(1);
+    let (first, flog, _) = recorder(named(&["Position"], None));
+    let (second, slog, _) = recorder(named(&["Position"], None));
+    s.clients[0].core.add_sink(first).unwrap();
+    s.clients[0].core.add_sink(second).unwrap();
+    s.connect_all();
+    let e = s.spawn();
+    set_x(&mut s, e, 1.0);
+    s.step();
+    assert_eq!(drain(&flog).len(), 1);
+    assert!(drain(&slog).is_empty());
+    // At most 255 sinks on one client.
+    let mut raw_client = Session::new(1);
+    let core = &mut raw_client.clients[0].core;
+    for i in 0..255 {
+        let (sink, _, _) = recorder(named(&["Position"], None));
+        let id = core.add_sink(sink).unwrap();
+        assert_eq!(usize::from(id.index()), i);
+    }
+    let (sink, _, _) = recorder(named(&["Position"], None));
+    assert!(matches!(
+        core.add_sink(sink),
+        Err(ReplicationError::SinksClosed)
+    ));
+}
+
+#[test]
+fn a_sink_despawn_before_an_event_state_cannot_fail_the_receive() {
+    let mut raw = RawServer::ready_with(|core| {
+        core.add_sink(Box::new(Despawner)).unwrap();
+    });
+    let (pos, label) = (raw.cid::<Position>(), raw.cid::<Label>());
+    let n = net(0, 0);
+    // The sink despawns the proxy on its `Spawn`; an untracked `EventState` follows.
+    let (spawned, state) = (
+        raw.events(spawn(11, n, position(pos, 1.0))),
+        raw.events(event_state(12, n, label, Some(&Label(4)))),
+    );
+    raw.step(&[spawned, state]).as_ref().unwrap();
+    assert!(raw.conn().is_some(), "still connected");
+    let r = raw.step(&[]).as_ref().unwrap().clone();
+    assert_eq!(r.despawned, 1);
+    assert!(raw.proxy(n).is_none());
+}
