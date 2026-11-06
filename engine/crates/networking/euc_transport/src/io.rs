@@ -48,6 +48,17 @@ pub trait DatagramIo: Send {
         now: NetInstant,
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, TransportError>;
+    /// Like [`Self::recv`], with the time the datagram was received (TRAN-15). The stamp is on
+    /// the clock of the `now` passed in and never later than it: a backend with its own clock
+    /// converts by age (its clock now, minus its stamp, subtracted from `now`, saturating). The
+    /// default stamps `now`, which is right for a backend that reads during the poll.
+    fn recv_stamped(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr, NetInstant)>, TransportError> {
+        Ok(self.recv(now, buf)?.map(|(n, from)| (n, from, now)))
+    }
     fn local_addr(&self) -> SocketAddr;
     /// Lets delayed and queued datagrams leave; the endpoint calls it on every poll and flush.
     fn pump(&mut self, _now: NetInstant) -> Result<(), TransportError> {
@@ -86,6 +97,13 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
         (**self).recv(now, buf)
+    }
+    fn recv_stamped(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr, NetInstant)>, TransportError> {
+        (**self).recv_stamped(now, buf)
     }
     fn local_addr(&self) -> SocketAddr {
         (**self).local_addr()
@@ -313,16 +331,28 @@ impl<I: DatagramIo> DatagramIo for ConditionedIo<I> {
         now: NetInstant,
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
-        while let Some((n, from)) = self.inner.recv(now, &mut self.scratch)? {
+        Ok(self.recv_stamped(now, buf)?.map(|(n, from, _)| (n, from)))
+    }
+
+    /// Stamps each datagram with the time the downstream link delivered it. Datagrams from the
+    /// inner IO enter the link at the inner stamp (at most `now`), so over `LoopbackIo` every
+    /// seeded trace is the one `recv` gave before TRAN-15. A conditioner stamps only the arrivals
+    /// of the endpoint it wraps.
+    fn recv_stamped(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr, NetInstant)>, TransportError> {
+        while let Some((n, from, at)) = self.inner.recv_stamped(now, &mut self.scratch)? {
             let to = self.inner.local_addr();
-            self.down.push(now, from, to, &self.scratch[..n]);
+            self.down.push(at.min(now), from, to, &self.scratch[..n]);
         }
-        let Some((from, _, data)) = self.down.pop_due(now) else {
+        let Some((from, _, data, at)) = self.down.pop_due_at(now) else {
             return Ok(None);
         };
         let n = data.len().min(buf.len());
         buf[..n].copy_from_slice(&data[..n]);
-        Ok(Some((n, from)))
+        Ok(Some((n, from, at)))
     }
 
     fn local_addr(&self) -> SocketAddr {

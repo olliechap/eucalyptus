@@ -305,3 +305,33 @@ fn client_sockets_keep_os_defaults() {
         os_default.buffer_sizes().unwrap()
     );
 }
+
+#[test]
+fn batched_stamps_are_per_batch_and_increase() {
+    let mut io = ServerUdpIo::bind(addr(0), &config(1)).unwrap();
+    let to = io.local_addr();
+    let peer = open_udp(addr(0), UdpOptions::default()).unwrap();
+    let t0 = NetInstant::now();
+    assert!(peer.send_to(b"A", to).unwrap());
+    until("A queued", || io.queued_datagrams() == 1);
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(peer.send_to(b"B", to).unwrap());
+    until("B queued", || io.queued_datagrams() == 2);
+    let now = NetInstant::now();
+    io.pump(now).unwrap();
+    let mut buf = [0u8; 16];
+    let (n, _, a) = io.recv_stamped(now, &mut buf).unwrap().expect("A");
+    assert_eq!(&buf[..n], b"A");
+    let (n, _, b) = io.recv_stamped(now, &mut buf).unwrap().expect("B");
+    assert_eq!(&buf[..n], b"B");
+    // B was read on the IO thread after the 2 ms sleep, A before it.
+    assert!(b.since(a) >= 2_000, "A {a:?}, B {b:?}");
+    // `now` is read before the take, so the lower bound has 1 ms of slack.
+    let floor = NetInstant(t0.0.saturating_sub(1_000));
+    for at in [a, b] {
+        assert!(
+            at >= floor && at <= now,
+            "{at:?} outside [{floor:?}, {now:?}]"
+        );
+    }
+}

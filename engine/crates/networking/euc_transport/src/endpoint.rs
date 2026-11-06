@@ -239,6 +239,8 @@ pub struct Endpoint {
     pending_connected: Vec<ConnectionId>,
     pending_disconnected: Vec<(ConnectionId, DisconnectReason)>,
     recv_buf: Vec<u8>,
+    /// The previous poll's `now` (TRAN-15): a datagram's stamp must lie in `[it, now]`.
+    last_poll: Option<NetInstant>,
     out_buf: Vec<u8>,
     datagrams: Vec<Vec<u8>>,
     /// Reused outgoing datagram buffers (TRAN-12): [`SPARE_DATAGRAMS`] × `MAX_DATAGRAM`
@@ -331,6 +333,7 @@ impl Endpoint {
             pending_connected: Vec::new(),
             pending_disconnected: Vec::new(),
             recv_buf: vec![0u8; MAX_DATAGRAM],
+            last_poll: None,
             out_buf: Vec::with_capacity(MAX_DATAGRAM),
             datagrams: Vec::with_capacity(SPARE_DATAGRAMS),
             spare_datagrams: FreeList::filled(SPARE_DATAGRAMS, MAX_DATAGRAM),
@@ -642,14 +645,17 @@ impl Endpoint {
         out.clear();
         self.io.pump(now)?;
         let mut buf = std::mem::take(&mut self.recv_buf);
+        let floor = poll_floor(self.last_poll, now);
+        self.last_poll = Some(now);
         for _ in 0..MAX_DATAGRAMS_PER_POLL {
-            let Some((n, from)) = self.io.recv(now, &mut buf)? else {
+            let Some((n, from, stamp)) = self.io.recv_stamped(now, &mut buf)? else {
                 break;
             };
             self.counters.datagrams_received += 1;
             self.counters.bytes_received += n as u64;
+            let at = arrival(stamp, floor, now);
             if let Some(data) = buf.get_mut(..n) {
-                self.handle(now, from, data, out);
+                self.handle(now, at, from, data, out);
             }
         }
         self.recv_buf = buf;
@@ -707,9 +713,12 @@ impl Endpoint {
         }
     }
 
+    /// `now` is the poll's, for bans, the limiter, the handshake and its tokens; `at` is the
+    /// datagram's arrival, which only a connected peer's packet uses (TRAN-15).
     fn handle(
         &mut self,
         now: NetInstant,
+        at: NetInstant,
         from: SocketAddr,
         data: &mut [u8],
         out: &mut TransportEvents,
@@ -750,7 +759,7 @@ impl Endpoint {
             }
             (EndpointRole::Client, PacketType::Denied) => self.on_denied(from, &header, data),
             (_, PacketType::Payload | PacketType::KeepAlive | PacketType::Disconnect) => {
-                self.on_connection_packet(now, from, &header, data, out)
+                self.on_connection_packet(now, at, from, &header, data, out)
             }
             _ => false,
         };
@@ -1257,6 +1266,7 @@ impl Endpoint {
     fn on_connection_packet(
         &mut self,
         now: NetInstant,
+        at: NetInstant,
         from: SocketAddr,
         header: &Header,
         data: &mut [u8],
@@ -1304,6 +1314,7 @@ impl Endpoint {
                 if conn
                     .on_payload(
                         now,
+                        at,
                         seq,
                         header.flags,
                         body,
@@ -1560,6 +1571,22 @@ pub fn loopback_pair(
     let server = Endpoint::loopback(server, &net, SocketAddr::from(([127, 0, 0, 1], 40000)))?;
     let client = Endpoint::loopback(client, &net, SocketAddr::from(([127, 0, 0, 1], 40001)))?;
     Ok((client, server))
+}
+
+/// The earliest a datagram taken this poll can have arrived: the previous poll's `now`, or `now`
+/// on the first poll or when the clock went back.
+fn poll_floor(previous: Option<NetInstant>, now: NetInstant) -> NetInstant {
+    previous.map_or(now, |p| p.min(now))
+}
+
+/// A datagram's arrival: its stamp when it lies in `[floor, now]`, else `now`. A stamp is never
+/// clamped to the floor, which against a flush at the same `now` would collapse an RTT sample.
+fn arrival(stamp: NetInstant, floor: NetInstant, now: NetInstant) -> NetInstant {
+    if stamp >= floor && stamp <= now {
+        stamp
+    } else {
+        now
+    }
 }
 
 #[cfg(test)]
@@ -2312,7 +2339,7 @@ mod tests {
         let before = server.counters();
         server_sent.lock().unwrap().clear();
         let mut ev = TransportEvents::default();
-        server.handle(now, client_addr(1_001), &mut response, &mut ev);
+        server.handle(now, now, client_addr(1_001), &mut response, &mut ev);
         server.flush(now).unwrap();
         let after = server.counters();
         assert_eq!(after.token_cache_full, before.token_cache_full);
@@ -2381,5 +2408,265 @@ mod tests {
         )
         .unwrap();
         assert_eq!(server.used_tokens.cap(), crate::used_tokens::USED_TOKENS);
+    }
+
+    // TRAN-15 (reviews/tran15-expansion-review.md): each datagram's own receive time.
+
+    #[test]
+    fn stamps_outside_the_poll_fall_back_to_now() {
+        let t = |ms: u64| NetInstant::from_millis(ms);
+        // First poll: the floor is `now`, so only `now` itself is in range.
+        let floor = poll_floor(None, t(100));
+        assert_eq!(floor, t(100));
+        assert_eq!(arrival(t(90), floor, t(100)), t(100));
+        assert_eq!(arrival(t(100), floor, t(100)), t(100));
+        // In range: kept; past `now` or below the previous poll: `now`, never the floor.
+        let floor = poll_floor(Some(t(100)), t(116));
+        assert_eq!(arrival(t(104), floor, t(116)), t(104));
+        assert_eq!(arrival(t(100), floor, t(116)), t(100));
+        assert_eq!(arrival(t(117), floor, t(116)), t(116));
+        assert_eq!(arrival(t(99), floor, t(116)), t(116));
+        // The clock went back: the floor is `now`.
+        let floor = poll_floor(Some(t(200)), t(150));
+        assert_eq!(floor, t(150));
+        assert_eq!(arrival(t(140), floor, t(150)), t(150));
+        assert_eq!(arrival(t(160), floor, t(150)), t(150));
+    }
+
+    /// Loopback with every datagram stamped by `stamp(now)`.
+    struct StampIo {
+        inner: crate::io::LoopbackIo,
+        stamp: fn(NetInstant) -> NetInstant,
+    }
+
+    impl DatagramIo for StampIo {
+        fn send(
+            &mut self,
+            now: NetInstant,
+            to: SocketAddr,
+            data: &[u8],
+        ) -> Result<(), TransportError> {
+            self.inner.send(now, to, data)
+        }
+        fn recv(
+            &mut self,
+            now: NetInstant,
+            buf: &mut [u8],
+        ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
+            self.inner.recv(now, buf)
+        }
+        fn recv_stamped(
+            &mut self,
+            now: NetInstant,
+            buf: &mut [u8],
+        ) -> Result<Option<(usize, SocketAddr, NetInstant)>, TransportError> {
+            Ok(self
+                .inner
+                .recv(now, buf)?
+                .map(|(n, from)| (n, from, (self.stamp)(now))))
+        }
+        fn local_addr(&self) -> SocketAddr {
+            self.inner.local_addr()
+        }
+    }
+
+    /// The server's `received_at` for client messages once connected, with the server's IO
+    /// stamping by `stamp`; each poll is 10 ms after the last.
+    fn server_arrivals(stamp: fn(NetInstant) -> NetInstant) -> Vec<(NetInstant, NetInstant)> {
+        let net = LoopbackNet::new();
+        let io = StampIo {
+            inner: net.socket(SERVER_ADDR).unwrap(),
+            stamp,
+        };
+        let key = Key::derive("tran-15", b"server");
+        let mut server =
+            Endpoint::new(EndpointDesc::server(PROTOCOL, layout(), key), Box::new(io)).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let (mut client, ok, _) = try_connect(
+            &net,
+            &mut server,
+            &minter,
+            1,
+            now.as_secs(),
+            1_001,
+            &mut now,
+        );
+        assert!(ok);
+        let id = client.connections().next().unwrap().id;
+        let mut ev = TransportEvents::default();
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            now = now.add_millis(10);
+            client
+                .connection_mut(id)
+                .unwrap()
+                .send(ChannelId(0), b"x")
+                .unwrap();
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            got.extend(ev.messages.iter().map(|m| (m.packet.received_at, now)));
+        }
+        assert_eq!(got.len(), 5);
+        got
+    }
+
+    #[test]
+    fn an_endpoint_keeps_stamps_in_range_and_replaces_the_rest() {
+        for (at, now) in server_arrivals(|now| NetInstant(now.0 - 4_000)) {
+            assert_eq!(at, NetInstant(now.0 - 4_000), "in range: kept");
+        }
+        for (at, now) in server_arrivals(|now| now.add_millis(5)) {
+            assert_eq!(at, now, "past now: now");
+        }
+        for (at, now) in server_arrivals(|now| NetInstant(now.0 - 11_000)) {
+            assert_eq!(at, now, "below the previous poll: now");
+        }
+    }
+
+    #[test]
+    fn a_polled_response_keeps_the_poll_now_for_the_token() {
+        // Every server datagram is stamped 400 ms before its poll; the first poll's stamp is
+        // replaced by `now`, and the second's lies after the first poll, so it is kept.
+        let net = LoopbackNet::new();
+        let io = StampIo {
+            inner: net.socket(SERVER_ADDR).unwrap(),
+            stamp: |now| NetInstant(now.0 - 400_000),
+        };
+        let key = Key::derive("tran-15", b"server");
+        let mut server =
+            Endpoint::new(EndpointDesc::server(PROTOCOL, layout(), key), Box::new(io)).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let created = 1_000;
+        let expires = created + 30;
+        let (mut client, _) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_001),
+        );
+        // The request at half a second before the token's expiry second.
+        let mut now = NetInstant::from_secs(expires - 1).add_millis(500);
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, created, 1))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        now = now.add_millis(10);
+        client.poll(now, &mut ev).unwrap();
+        client.flush(now).unwrap();
+        // The response is polled at the expiry second, stamped 400 ms before it.
+        let poll_now = NetInstant::from_secs(expires);
+        let refused = server.counters().tokens_refused;
+        server.poll(poll_now, &mut ev).unwrap();
+        assert!(
+            server.counters().tokens_refused > refused,
+            "refused as expired on the poll's now"
+        );
+        assert_eq!(server.counters().connections_opened, 0);
+        assert!(server.limiter.iter().any(|(_, last)| *last == poll_now));
+    }
+
+    #[test]
+    fn an_ack_stamped_before_its_packet_left_gives_no_rtt_sample() {
+        // Every client datagram is stamped 9 ms before its poll.
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-15", b"server");
+        let (mut server, _) = tapped(
+            EndpointDesc::server(PROTOCOL, layout(), key),
+            &net,
+            SERVER_ADDR,
+        );
+        let io = StampIo {
+            inner: net.socket(client_addr(1_001)).unwrap(),
+            stamp: |now| NetInstant(now.0 - 9_000),
+        };
+        let mut client =
+            Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, 1_000, 1))
+            .unwrap();
+        pump(&mut client, &mut server, &mut now);
+        assert_eq!(client.connected_count(), 1);
+        let id = client.connections().next().unwrap().id;
+        let mut ev = TransportEvents::default();
+        let mut round = |client: &mut Endpoint, now: NetInstant, send: u64, ack: u64, poll: u64| {
+            client
+                .connection_mut(id)
+                .unwrap()
+                .send(ChannelId(0), b"x")
+                .unwrap();
+            client.flush(now.add_millis(send)).unwrap();
+            server.poll(now.add_millis(ack), &mut ev).unwrap();
+            server.flush(now.add_millis(ack)).unwrap();
+            client.poll(now.add_millis(poll), &mut ev).unwrap();
+        };
+        // Sent at t, polled at t + 20 and stamped t + 11: an 11 ms sample each round.
+        for _ in 0..20 {
+            round(&mut client, now, 0, 10, 20);
+            now = now.add_millis(20);
+        }
+        let srtt = client.connection(id).unwrap().srtt_us();
+        assert!(srtt > 5_000, "a real RTT first: {srtt} us");
+        // Sent at t + 8, polled at t + 10 and stamped t + 1, before the packet left: no sample.
+        for _ in 0..20 {
+            round(&mut client, now, 8, 9, 10);
+            now = now.add_millis(10);
+        }
+        assert_eq!(client.connection(id).unwrap().srtt_us(), srtt);
+    }
+
+    #[test]
+    fn handshake_timing_stays_on_the_poll() {
+        let key = Key::derive("tran-15", b"server");
+        let net = LoopbackNet::new();
+        let (mut server, _) = tapped(
+            EndpointDesc::server(PROTOCOL, layout(), key),
+            &net,
+            SERVER_ADDR,
+        );
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let created = 1_000;
+        let expires = created + 30;
+        let (mut client, client_sent) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_001),
+        );
+        // Request and challenge half a second before the token's expiry second.
+        let mut now = NetInstant::from_secs(expires - 1).add_millis(500);
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, created, 1))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        now = now.add_millis(10);
+        client.poll(now, &mut ev).unwrap();
+        client.flush(now).unwrap();
+        let response_len = HEADER_BYTES + COOKIE_BYTES + 8 + TAG_BYTES;
+        let mut response = client_sent
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.len() == response_len)
+            .cloned()
+            .expect("the client sent a challenge response");
+        // The response is handled at the expiry second, though its stamp is a second earlier.
+        let poll_now = NetInstant::from_secs(expires);
+        let stamp = NetInstant::from_secs(expires - 1);
+        let refused = server.counters().tokens_refused;
+        server.handle(poll_now, stamp, client_addr(1_001), &mut response, &mut ev);
+        assert!(
+            server.counters().tokens_refused > refused,
+            "refused as expired on the poll's now"
+        );
+        assert_eq!(server.counters().connections_opened, 0);
+        assert!(server.limiter.iter().any(|(_, last)| *last == poll_now));
+        assert!(server.limiter.iter().all(|(_, last)| *last != stamp));
     }
 }

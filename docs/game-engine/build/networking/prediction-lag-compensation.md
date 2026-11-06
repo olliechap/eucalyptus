@@ -540,9 +540,12 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 
 > **From NETC-02.** NETC-03 logs `describe_layout` (a `tracing::warn!`) on
 > `Disconnected(LayoutMismatch)`, and derives each message's `arrival_tick` from
-> `Packet.received_at` on KERN-10's tick grid (`arrival_tick = tick_at(received_at)`). Until
-> TRAN-15 stamps each datagram, `received_at` is the poll's time, so the margin comes in whole
-> ticks; NETC-02's closed-loop test shows clock sync works either way.
+> `Packet.received_at` on KERN-10's tick grid (`arrival_tick = tick_at(received_at)`). Since
+> TRAN-15, `received_at` is each datagram's own receive time on the batched server backend, so
+> the margin is unrounded there. Listen servers and hosts on `UdpIo` still stamp at the poll, so
+> their margin comes in whole ticks; NETC-02's closed-loop test shows clock sync works either
+> way. A server-side margin test conditions the server's IO (a conditioner stamps only the
+> arrivals of the endpoint it wraps).
 
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 

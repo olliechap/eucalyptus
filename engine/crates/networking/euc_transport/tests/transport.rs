@@ -1214,3 +1214,167 @@ fn an_outage_does_not_pin_the_path_mtu_low() {
         );
     }
 }
+
+// ---------- TRAN-15: each datagram's own receive time ----------
+
+/// Forwards only `recv`, so the endpoint sees the default stamp (the poll's `now`), as before
+/// TRAN-15.
+struct RecvOnly<I: DatagramIo>(I);
+
+impl<I: DatagramIo> DatagramIo for RecvOnly<I> {
+    fn send(
+        &mut self,
+        now: NetInstant,
+        to: std::net::SocketAddr,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        self.0.send(now, to, data)
+    }
+    fn recv(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, std::net::SocketAddr)>, TransportError> {
+        self.0.recv(now, buf)
+    }
+    fn local_addr(&self) -> std::net::SocketAddr {
+        self.0.local_addr()
+    }
+    fn pump(&mut self, now: NetInstant) -> Result<(), TransportError> {
+        self.0.pump(now)
+    }
+}
+
+/// Downstream `down`, upstream perfect: each side's arrivals are delayed by its own conditioner.
+fn arrivals_only(down: LinkModel, seed: u64) -> NetConditioner {
+    NetConditioner {
+        upstream: LinkModel::default(),
+        downstream: down,
+        seed,
+    }
+}
+
+/// A server and one client on loopback, each IO a `ConditionedIo` with `down` on arrivals;
+/// `stamped: false` hides `recv_stamped` behind [`RecvOnly`].
+fn conditioned_pair(down: &LinkModel, stamped: bool) -> (Endpoint, Endpoint, ConnectionId) {
+    let net = LoopbackNet::new();
+    let io = |port: u16, seed: u64| -> Box<dyn DatagramIo> {
+        let inner = ConditionedIo::new(
+            net.socket(addr(port)).unwrap(),
+            &arrivals_only(down.clone(), seed),
+        );
+        if stamped {
+            Box::new(inner)
+        } else {
+            Box::new(RecvOnly(inner))
+        }
+    };
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+    let server = Endpoint::new(sdesc, io(40_000, 1)).unwrap();
+    let mut client =
+        Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), io(41_000, 2)).unwrap();
+    let id = client
+        .connect(START, token_for(1, addr(40_000), START.as_secs(), 30))
+        .unwrap();
+    (server, client, id)
+}
+
+/// The client's smoothed RTT after 3 s of 16 ms steps, each in the order client flush, server
+/// poll, server flush, client poll, with one unreliable message each way every step.
+fn steady_srtt(stamped: bool) -> f32 {
+    let down = LinkModel {
+        latency_ms: 20.0,
+        ..LinkModel::default()
+    };
+    let (mut server, mut client, id) = conditioned_pair(&down, stamped);
+    let mut ev = TransportEvents::default();
+    let mut now = START;
+    for _ in 0..(3_000 / 16) {
+        now = now.add_millis(16);
+        if let Some(c) = client.connection_mut(id).filter(|c| c.is_connected()) {
+            c.send(INPUT, b"c").unwrap();
+        }
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        let ids: Vec<ConnectionId> = server.connections().map(|c| c.id()).collect();
+        for sid in ids {
+            if let Some(c) = server.connection_mut(sid).filter(|c| c.is_connected()) {
+                c.send(INPUT, b"s").unwrap();
+            }
+        }
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+    }
+    client.connection(id).unwrap().stats().srtt_ms
+}
+
+#[test]
+fn rtt_leaves_out_the_poll_wait() {
+    // Each server flush at T acks the client packet sent at T − 32 and stamped T − 12, so the
+    // ack delay is 12 ms; the client stamps that ack at T + 20: 20 + 32 − 12 = 40 ms. With the
+    // poll's `now` as the stamp, the same run reads 32 + 32 − 0 = 64 ms.
+    let stamped = steady_srtt(true);
+    let default = steady_srtt(false);
+    println!("srtt with stamps {stamped:.3} ms, with the poll's now {default:.3} ms");
+    assert!((stamped - 40.0).abs() <= 0.25, "stamped srtt {stamped}");
+    assert!((default - 64.0).abs() <= 0.25, "default srtt {default}");
+}
+
+#[test]
+fn simulated_arrivals_are_stamped_between_polls() {
+    let run = || {
+        let mut w = World::with(
+            2,
+            |_| None,
+            |sdesc| {
+                sdesc.conditioner = Some(arrivals_only(
+                    LinkModel {
+                        latency_ms: 30.0,
+                        jitter: JitterModel::Normal { sigma_ms: 5.0 },
+                        ..LinkModel::default()
+                    },
+                    9,
+                ));
+            },
+        );
+        let mut polls = vec![w.now];
+        let mut stamps: Vec<(u32, NetInstant, NetInstant, NetInstant)> = Vec::new();
+        for t in 0u32..300 {
+            for i in 0..2 {
+                if w.all_connected() {
+                    let _ = w.client_conn(i).send(INPUT, &t.to_le_bytes());
+                }
+            }
+            let previous = *polls.last().unwrap();
+            w.now = w.now.add_millis(16);
+            w.step();
+            polls.push(w.now);
+            for m in &w.server_events.last().unwrap().messages {
+                stamps.push((m.connection.0, m.packet.received_at, previous, w.now));
+            }
+        }
+        stamps
+    };
+    let stamps = run();
+    assert!(stamps.len() > 400, "{} messages", stamps.len());
+    let between = stamps
+        .iter()
+        .filter(|(_, at, previous, now)| at > previous && at < now)
+        .count();
+    assert!(
+        between > stamps.len() / 2,
+        "{between} of {} between polls",
+        stamps.len()
+    );
+    let mut last: std::collections::BTreeMap<u32, NetInstant> = Default::default();
+    for (conn, at, previous, now) in &stamps {
+        assert!(
+            at >= previous && at <= now,
+            "{at:?} outside [{previous:?}, {now:?}]"
+        );
+        let prev = last.insert(*conn, *at);
+        assert!(prev.is_none_or(|p| p <= *at), "connection {conn} went back");
+    }
+    assert_eq!(stamps, run(), "the same seed gives the same stamps");
+}

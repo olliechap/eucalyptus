@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-19 |
+| Last updated | 2026-11-06 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -46,7 +46,9 @@
 
 **Done (named schemas in the layout hash, INPUT-09, review).** `ChannelLayoutBuilder::schema(name, hash)` names another schema both ends must agree on, such as `euc.input` (`euc_input::INPUT_SCHEMA_NAME`) with the input schema's hash. Schemas are a set sorted by name, so builder order never changes the hash; names are 1 to 64 bytes of `[a-z][a-z0-9_.]*`, unique, at most `MAX_SCHEMAS` (16). A layout with none hashes exactly as before (`euc.transport.layout.v1`); one with schemas hashes under `euc.transport.layout.v2`, with channel and schema counts. Only the combined 8 bytes travel. A mismatch is refused in `on_response`, after the cookie and the response open, with `Denied([7])`: `DisconnectReason::LayoutMismatch` (code 7; the enum is `#[non_exhaustive]`), counted in `handshakes_denied` and `layout_mismatch` (`euc.net.transport.layout_mismatch`) and logged at debug with both hashes. A client whose `Connected` echoes another hash also ends `LayoutMismatch`. `net_channel_layout` lists the schemas, which is how a person finds the one that differs. `WIRE_REVISION` and every packet size are unchanged.
 
-**Still to do.** Sends on the IO threads behind a platform waker, or GSO (before TRAN-08), GRO, `io_uring` and RIO (`net.io_backend` P6 choices), client DSCP marking behind a player setting, the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, `xtask net-dump` (packet log to pcapng) and the Wireshark Lua dissector, dumping the packet log on a desync (replication's call), the stats overlay, conditioner profiles as RON assets, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the rest of the agent surface. `set_conditioner` and `disconnect` need a `net.simulate` grant, which `euc_agent_surface` does not have yet; `load_test` needs that grant and `session.manage`, and the load-test harness (TRAN-08). `encode_preview` and `invariants` are reads under `world.read`: `encode_preview` waits on a way to look up a `NetCodec` type by name, and `invariants` on checks that report the eight invariants at run time. Endpoints are attached to `NetSurface` by the host; `eucalyptus-mcp` attaches none yet, so its headless sessions answer only `net_list_profiles`. Weighted round-robin among equal priorities is a plain rotation for now.
+**Done (per-datagram receive time, TRAN-15, review).** A connected peer's datagram carries the time it was received, not the poll's `now`. `DatagramIo::recv_stamped` returns each datagram with a stamp on the clock of the `now` passed in, never later than it; the default stamps `now`, so every backend works unchanged. `ServerUdpIo`'s IO threads read the monotonic `Instant` once per `poll_datagrams` batch and keep it beside each slot in preallocated stamp vectors; at the take the endpoint side reads `Instant` once more and returns each datagram at `now` minus its age, so the stamp is on the endpoint's clock (wall or simulated) and wall-clock steps cancel out. Datagrams in one batch share a stamp. `ConditionedIo` stamps with the simulated link's delivery time and feeds the inner IO's stamp into its downstream link, so a conditioner stamps only the arrivals of the endpoint it wraps and every seeded trace over `LoopbackIo` is unchanged. `UdpIo` and `LoopbackIo` read during the poll and keep the default. `poll` takes a stamp only inside `[previous poll's now, now]` (the floor is `now` on the first poll or when the clock went back), and replaces any other with `now`. Bans, the limiter, the handshake, cookies and the used-token cache stay on the poll's `now`, so this is not a handshake change; only a connected peer's packet takes the stamp, for exactly `last_recv` and `recv_highest_at` (each a running max), the jitter sample, the RTT sample's `since(sent_at)` (dropped if the stamp is before `sent_at`) and `Packet.received_at`. The ack delay is still `flush now − recv_highest_at`, so it now includes the wait before the poll, and a client's RTT leaves out a batched server's poll wait: `rtt_leaves_out_the_poll_wait` reads 40 ms exactly with stamps and 64 ms with the poll's `now`, on a 20 ms each-way link polled every 16 ms. No wire change; the packet-log golden and the hot-path allocation tests are unchanged.
+
+**Still to do.** Sends on the IO threads behind a platform waker, or GSO (before TRAN-08), GRO, `io_uring` and RIO (`net.io_backend` P6 choices), client DSCP marking behind a player setting, the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, `xtask net-dump` (packet log to pcapng) and the Wireshark Lua dissector, dumping the packet log on a desync (replication's call), the stats overlay, conditioner profiles as RON assets, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the rest of the agent surface. `set_conditioner` and `disconnect` need a `net.simulate` grant, which `euc_agent_surface` does not have yet; `load_test` needs that grant and `session.manage`, and the load-test harness (TRAN-08). `encode_preview` and `invariants` are reads under `world.read`: `encode_preview` waits on a way to look up a `NetCodec` type by name, and `invariants` on checks that report the eight invariants at run time. Endpoints are attached to `NetSurface` by the host; `eucalyptus-mcp` attaches none yet, so its headless sessions answer only `net_list_profiles`. Weighted round-robin among equal priorities is a plain rotation for now. `DatagramIo::recv_stamped` returns a `(len, from, received_at)` tuple; when a second field arrives (a kernel timestamp's source, say), it becomes a `#[non_exhaustive]` struct.
 
 ## Purpose and scope
 
@@ -174,7 +176,8 @@ protocol without sockets.
   so keys are never reused with the same nonce. A 1,024-entry sliding replay window rejects
   duplicates and old packets before decryption cost is spent on payload parsing.
 - The send timestamp and ack delay give RTT samples on every acked packet without dedicated
-  ping messages.
+  ping messages. The ack delay runs from the datagram's own receive time (TRAN-15), so it covers
+  the receiver's wait for its poll and the peer's RTT leaves that out.
 
 ### Handshake and connect tokens
 
@@ -435,6 +438,8 @@ pub struct ReceivedMessage {
 #[derive(Clone, Copy, Debug)]
 pub struct Packet {
     pub sequence: u64,
+    /// When it was received: the IO thread's batch read or the simulated link's delivery; the
+    /// poll's `now` on the portable and loopback backends (TRAN-15).
     pub received_at: NetInstant,
     pub remote_send_time: u16,           // 0.25 ms units, sender clock, for ClockSync
     pub size_bytes: u16,

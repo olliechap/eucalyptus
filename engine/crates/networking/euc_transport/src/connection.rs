@@ -804,11 +804,15 @@ impl Connection {
         Some((seq, tag_at))
     }
 
-    /// Handles a decrypted payload or keep-alive body. `Err` means malformed.
+    /// Handles a decrypted payload or keep-alive body. `Err` means malformed. `now` is the poll's;
+    /// `arrived` is the datagram's arrival (TRAN-15), which feeds exactly `last_recv` and
+    /// `recv_highest_at` (each a running max), the jitter sample, the RTT sample's
+    /// `since(sent_at)` and `Packet.received_at`. Everything else stays on `now`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_payload(
         &mut self,
         now: NetInstant,
+        arrived: NetInstant,
         seq: u64,
         flags: u8,
         body: &[u8],
@@ -842,27 +846,27 @@ impl Connection {
         let remote_send_time = u16::from_le_bytes([ack_header[6], ack_header[7]]);
         let ack_delay_us = u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
 
-        self.last_recv = now;
+        self.last_recv = self.last_recv.max(arrived);
         self.stats.packets_received += 1;
         self.stats.bytes_received += size as u64;
         self.recv_rate.add(now, size as u64, 0);
-        self.track_received(now, seq, remote_send_time);
+        self.track_received(arrived, seq, remote_send_time);
         if flags & FLAG_ACK_VALID != 0
             && self.next_seq > 0
             && let Some(acked) = wire::reconstruct_ack(ack16, self.next_seq - 1)
         {
-            self.on_ack(now, acked, true, ack_delay_us);
+            self.on_ack(now, arrived, acked, true, ack_delay_us);
             for i in 0..32u64 {
                 if ack_bits & (1 << i) != 0
                     && let Some(s) = acked.checked_sub(i + 1)
                 {
-                    self.on_ack(now, s, false, 0);
+                    self.on_ack(now, arrived, s, false, 0);
                 }
             }
         }
         let packet = Packet {
             sequence: seq,
-            received_at: now,
+            received_at: arrived,
             remote_send_time,
             size_bytes: size.min(usize::from(u16::MAX)) as u16,
         };
@@ -1037,7 +1041,8 @@ impl Connection {
         Ok(())
     }
 
-    fn track_received(&mut self, now: NetInstant, seq: u64, remote_send_time: u16) {
+    /// `at` is the packet's arrival.
+    fn track_received(&mut self, at: NetInstant, seq: u64, remote_send_time: u16) {
         self.ack_dirty = true;
         match self.recv_highest {
             Some(h) if seq <= h => {
@@ -1054,13 +1059,13 @@ impl Connection {
                     ((u64::from(self.recv_bits) << shift) | (1u64 << (shift - 1))) as u32
                 };
                 self.recv_highest = Some(seq);
-                self.recv_highest_at = now;
-                self.update_jitter(now, remote_send_time);
+                self.recv_highest_at = self.recv_highest_at.max(at);
+                self.update_jitter(at, remote_send_time);
             }
             None => {
                 self.recv_highest = Some(seq);
-                self.recv_highest_at = now;
-                self.update_jitter(now, remote_send_time);
+                self.recv_highest_at = self.recv_highest_at.max(at);
+                self.update_jitter(at, remote_send_time);
             }
         }
     }
@@ -1075,7 +1080,15 @@ impl Connection {
         self.last_transit = Some((remote, now));
     }
 
-    fn on_ack(&mut self, now: NetInstant, seq: u64, newest: bool, ack_delay_us: u64) {
+    /// `now` is the poll's; `at` is the acking packet's arrival, for the RTT sample only.
+    fn on_ack(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        seq: u64,
+        newest: bool,
+        ack_delay_us: u64,
+    ) {
         let slot = (seq % SENT_RING as u64) as usize;
         let rec = &mut self.sent[slot];
         if !rec.live || rec.seq != seq || rec.acked {
@@ -1091,8 +1104,9 @@ impl Connection {
         let units = std::mem::take(&mut rec.units);
         let msgs = std::mem::take(&mut rec.msgs);
         self.stats.packets_acked += 1;
-        if newest {
-            let rtt = now.since(sent_at).saturating_sub(ack_delay_us).max(50);
+        // An arrival before the acked packet left cannot happen on one clock: no sample.
+        if newest && at >= sent_at {
+            let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
             self.rtt.sample(rtt);
             self.cc.on_rtt(now, rtt);
         }
