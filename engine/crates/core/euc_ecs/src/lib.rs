@@ -15,6 +15,7 @@
 mod agent_surface;
 mod chunk;
 mod guid;
+mod guid_mint;
 mod hierarchy;
 mod query;
 mod storage;
@@ -24,6 +25,7 @@ mod system;
 pub use agent_surface::{ComponentType, EcsSurface};
 pub use guid::EntityGuid;
 use guid::{ComponentHooks, HookVerdict};
+pub use guid_mint::{GuidMinter, GuidMinterState};
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
@@ -303,9 +305,15 @@ pub enum EcsError {
     /// The parent is the child itself or one of its descendants. Both are `Entity::to_bits`.
     #[error("entity {parent} cannot be the parent of {child}: it is the child or a descendant")]
     HierarchyCycle { child: u64, parent: u64 },
-    /// The engine maintains this component; it cannot be inserted.
-    #[error("{0} is maintained by the engine and cannot be inserted")]
+    /// The engine maintains this component; it cannot be inserted or removed.
+    #[error("{0} is maintained by the engine and cannot be inserted or removed")]
     EngineMaintained(&'static str),
+    /// The guid minter has minted its last counter value; its owner takes a new minter id.
+    #[error("guid minter {minter_id} is exhausted; take a new minter id")]
+    GuidMinterExhausted { minter_id: u32 },
+    /// A minter id above `GuidMinter::MAX_MINTER_ID` or a counter past `GuidMinter::COUNTER_END`.
+    #[error("guid minter {minter_id} with next {next} is out of range")]
+    InvalidGuidMinter { minter_id: u32, next: u64 },
 }
 
 #[derive(Clone, Copy, Debug)]

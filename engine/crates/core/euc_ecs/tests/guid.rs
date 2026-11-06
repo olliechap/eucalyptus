@@ -482,3 +482,195 @@ fn deferred_duplicate_insert_is_dropped() {
     assert_eq!(world.get::<EntityGuid>(b), None);
     assert_eq!(world.guid_entity(EntityGuid(7)), Some(a));
 }
+
+// ---------- minting and derivation (ECS-18) ----------
+
+use euc_ecs::{GuidMinter, GuidMinterState};
+
+fn g(bits: u64) -> EntityGuid {
+    EntityGuid(bits)
+}
+
+/// The review's golden vectors (`reviews/ecs18-expansion-review.md` 3.6), computed outside this
+/// implementation. A mismatch is a bug to report, never a value to paste in.
+#[test]
+fn derive_golden_vectors() {
+    let rows: [(u64, u64, u64); 8] = [
+        (0x0000000000000001, 0x0000000000000001, 0x6b03d402047cfa21),
+        (0x0123456789abcdef, 0x0000000000000001, 0x1505489670133bfa),
+        (0x0000000000000001, 0x0123456789abcdef, 0x17737b890416180e),
+        (0x800005000000002a, 0x0000000000000007, 0x30c56d3db25349f1),
+        (0x7fffffffffffffff, 0x7fffffffffffffff, 0x3197c4d41a66e32a),
+        (0xffffffffffffffff, 0x7fffffffffffffff, 0x583d6080143fb384),
+        (0x0123456789abcdef, 0x00000000000000a1, 0x4116541eaceaf360),
+        (0x4116541eaceaf360, 0x00000000000000b2, 0x29e727d0b94e8db5),
+    ];
+    for (instance, local, want) in rows {
+        assert_eq!(
+            EntityGuid::derive(g(instance), g(local)),
+            g(want),
+            "derive({instance:016x}, {local:016x})"
+        );
+    }
+}
+
+#[test]
+fn derive_never_sets_runtime_bit_or_zero() {
+    let mut rng = Rng::stream(18, StreamId::from_name("guid_derive"));
+    for _ in 0..100_000 {
+        let instance = g(rng.next_u64());
+        let local = g(rng.next_u64());
+        let derived = EntityGuid::derive(instance, local);
+        assert!(!derived.is_runtime() && derived.0 != 0, "{derived}");
+    }
+}
+
+#[test]
+fn derive_is_not_commutative_and_nests() {
+    let (a, b, c) = (g(0x0123456789abcdef), g(0xa1), g(0xb2));
+    assert_ne!(EntityGuid::derive(a, b), EntityGuid::derive(b, a));
+    let inner = EntityGuid::derive(a, b);
+    assert_eq!(inner, g(0x4116541eaceaf360));
+    assert_eq!(EntityGuid::derive(inner, c), g(0x29e727d0b94e8db5));
+    assert_ne!(EntityGuid::derive(inner, c), EntityGuid::derive(a, c));
+}
+
+#[test]
+fn minter_is_deterministic_and_resumes_from_state() {
+    let mut first = GuidMinter::new(5).unwrap();
+    let mut second = GuidMinter::new(5).unwrap();
+    let a: Vec<EntityGuid> = (0..10).map(|_| first.mint().unwrap()).collect();
+    let b: Vec<EntityGuid> = (0..10).map(|_| second.mint().unwrap()).collect();
+    assert_eq!(a, b);
+    assert_eq!(a[0], g(EntityGuid::RUNTIME_BIT | (5 << 40)));
+    assert_eq!(a[9], g(EntityGuid::RUNTIME_BIT | (5 << 40) | 9));
+    let mut resumed = GuidMinter::from_state(first.state()).unwrap();
+    let next = resumed.mint().unwrap();
+    assert_eq!(next, first.mint().unwrap());
+    assert!(!a.contains(&next));
+    assert_eq!(resumed.minter_id(), 5);
+}
+
+#[test]
+fn minter_resumes_from_reserved_mark_without_reissue() {
+    let mut minter = GuidMinter::new(7).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..3 {
+        assert!(seen.insert(minter.mint().unwrap()));
+    }
+    // Before minting further the owner persists a mark a block ahead, then crashes mid-block.
+    let mark = GuidMinterState {
+        minter_id: 7,
+        next: minter.state().next + 16,
+    };
+    for _ in 0..5 {
+        assert!(seen.insert(minter.mint().unwrap()));
+    }
+    let mut after_crash = GuidMinter::from_state(mark).unwrap();
+    for _ in 0..100 {
+        assert!(
+            seen.insert(after_crash.mint().unwrap()),
+            "no guid is issued twice"
+        );
+    }
+}
+
+#[test]
+fn minter_refuses_to_wrap() {
+    let last = GuidMinter::COUNTER_END - 1;
+    let mut minter = GuidMinter::from_state(GuidMinterState {
+        minter_id: GuidMinter::MAX_MINTER_ID,
+        next: last,
+    })
+    .unwrap();
+    assert_eq!(
+        minter.mint().unwrap(),
+        g(u64::MAX),
+        "the last valid runtime guid"
+    );
+    let state = minter.state();
+    assert_eq!(
+        minter.mint(),
+        Err(EcsError::GuidMinterExhausted {
+            minter_id: GuidMinter::MAX_MINTER_ID
+        })
+    );
+    assert_eq!(minter.state(), state, "a refused mint changes nothing");
+    assert!(minter.mint().is_err());
+}
+
+#[test]
+fn exhausted_state_round_trips_and_refuses() {
+    let exhausted = GuidMinterState {
+        minter_id: 3,
+        next: GuidMinter::COUNTER_END,
+    };
+    let text = ron::to_string(&exhausted).unwrap();
+    let back: GuidMinterState = ron::from_str(&text).unwrap();
+    assert_eq!(back, exhausted);
+    let mut minter = GuidMinter::from_state(back).unwrap();
+    assert_eq!(
+        minter.mint(),
+        Err(EcsError::GuidMinterExhausted { minter_id: 3 })
+    );
+    assert_eq!(minter.state(), exhausted);
+}
+
+#[test]
+fn minter_rejects_bad_ids_and_states() {
+    let too_big = GuidMinter::MAX_MINTER_ID + 1;
+    assert_eq!(
+        GuidMinter::new(too_big).unwrap_err(),
+        EcsError::InvalidGuidMinter {
+            minter_id: too_big,
+            next: 0
+        }
+    );
+    let past_end = GuidMinterState {
+        minter_id: 1,
+        next: GuidMinter::COUNTER_END + 1,
+    };
+    assert_eq!(
+        GuidMinter::from_state(past_end).unwrap_err(),
+        EcsError::InvalidGuidMinter {
+            minter_id: 1,
+            next: GuidMinter::COUNTER_END + 1
+        }
+    );
+    assert!(GuidMinter::new(0).is_ok() && GuidMinter::new(GuidMinter::MAX_MINTER_ID).is_ok());
+}
+
+#[test]
+fn authored_from_bits_clears_runtime_bit_and_refuses_zero() {
+    assert_eq!(EntityGuid::authored_from_bits(0), None);
+    assert_eq!(
+        EntityGuid::authored_from_bits(EntityGuid::RUNTIME_BIT),
+        None
+    );
+    assert_eq!(
+        EntityGuid::authored_from_bits(u64::MAX),
+        Some(g(u64::MAX >> 1))
+    );
+    assert_eq!(EntityGuid::authored_from_bits(42), Some(g(42)));
+    assert!(!EntityGuid::authored_from_bits(u64::MAX)
+        .unwrap()
+        .is_runtime());
+}
+
+#[test]
+fn minted_guids_never_collide_with_authored() {
+    let mut world = World::new(WorldDesc::default());
+    let mut minter = GuidMinter::new(0).unwrap();
+    let mut rng = Rng::stream(18, StreamId::from_name("guid_authored"));
+    for _ in 0..200 {
+        let minted = minter.mint().unwrap();
+        assert!(minted.is_runtime());
+        let authored = EntityGuid::authored_from_bits(rng.next_u64()).unwrap();
+        let derived = EntityGuid::derive(authored, g(1));
+        assert!(!authored.is_runtime() && !derived.is_runtime());
+        for guid in [minted, authored, derived] {
+            let entity = world.spawn();
+            world.assign_guid(entity, guid).unwrap();
+        }
+    }
+}

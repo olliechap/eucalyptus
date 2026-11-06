@@ -670,7 +670,9 @@ section stores the minter state. Bump the save version, with a migration that ma
 `save_id` to `EntityGuid(save_id)`; a 0 is refused as damaged. Tests:
 `old_save_ids_migrate_to_guids`, `load_patches_live_entity_by_guid`,
 `spawned_persistent_entity_round_trips_with_minted_guid`,
-`minter_resumes_after_load_without_reuse`.
+`minter_resumes_after_load_without_reuse`. The save owns minter id 0 and writes
+`GuidMinter::state()` in the same save as the entities (ECS-18); the migration refuses an old
+`save_id` with bit 63 set as damaged.
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
 and 10.6.
