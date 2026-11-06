@@ -7,7 +7,7 @@
 //! Systems act on entities carrying [`Predicted`]: on the client the entities it predicts, on the
 //! server those with an `Owner` or [`HostOwned`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use euc_ecs::{ColumnSnapshot, Component, Entity, RollbackSetBuilder, World};
 use euc_input::InputFrame;
@@ -115,8 +115,12 @@ pub(crate) trait Erased: Send + Sync {
     /// Keeps `value` as the entity's newest server value, at `tick`.
     fn on_server(&mut self, entity: Entity, tick: u64, value: &SinkValue<'_>);
     fn forget(&mut self, entity: Entity);
-    /// Writes `value` into the world, as replication would for an entity not predicted.
-    fn insert(&self, world: &mut World, entity: Entity, value: &SinkValue<'_>);
+    /// The entity left prediction: its pending values go, and its next value is written to the
+    /// world whether or not it changed.
+    fn release(&mut self, entity: Entity);
+    /// Writes `value` into the world for an entity not predicted, as replication would: only a
+    /// changed value, or the first one since the entity left prediction.
+    fn insert(&mut self, world: &mut World, entity: Entity, value: &SinkValue<'_>);
     /// The newest server value's tick for `entity`.
     fn pending_tick(&self, entity: Entity) -> Option<u64>;
     /// Whether the history value at the pending tick matches the server's.
@@ -137,6 +141,8 @@ pub(crate) trait Erased: Send + Sync {
 struct Typed<T: PredictedComponent> {
     /// Per entity: the newest server value and its tick.
     pending: BTreeMap<u64, (Entity, u64, T)>,
+    /// Entities that left prediction and have had no value written since.
+    released: BTreeSet<u64>,
 }
 
 impl<T: PredictedComponent> Erased for Typed<T> {
@@ -162,10 +168,19 @@ impl<T: PredictedComponent> Erased for Typed<T> {
 
     fn forget(&mut self, entity: Entity) {
         self.pending.remove(&entity.to_bits());
+        self.released.remove(&entity.to_bits());
     }
 
-    fn insert(&self, world: &mut World, entity: Entity, value: &SinkValue<'_>) {
-        if let Some(v) = value.downcast_ref::<T>() {
+    fn release(&mut self, entity: Entity) {
+        self.pending.remove(&entity.to_bits());
+        self.released.insert(entity.to_bits());
+    }
+
+    fn insert(&mut self, world: &mut World, entity: Entity, value: &SinkValue<'_>) {
+        let released = self.released.remove(&entity.to_bits());
+        if (value.changed() || released)
+            && let Some(v) = value.downcast_ref::<T>()
+        {
             let _ = world.insert(entity, *v);
         }
     }
@@ -271,6 +286,7 @@ impl Prediction {
             self.names.push(T::NAME);
             self.components.push(Box::new(Typed::<T> {
                 pending: BTreeMap::new(),
+                released: BTreeSet::new(),
             }));
         }
         self

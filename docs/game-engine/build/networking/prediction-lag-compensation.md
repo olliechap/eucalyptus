@@ -530,7 +530,7 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 predicts its pawn, compares with the server state, and re-simulates from the correction tick with
 physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bodies few (local cosmetic dynamics in their own `PhysicsWorld`, or on layers predicted bodies do not collide with); `bench_resim_window`'s scene states their count, and `bench_step_subset_quiet` is the physics figure it is read against.
 
-> **From NETC-01.** NETC-03 writes the server's report into REPL-08's owner slot (`to_bytes`) and
+> **From NETC-01 (NETC-13's since the PR #337 review).** NETC-13 writes the server's report into REPL-08's owner slot (`to_bytes`) and
 > feeds it on the client (`from_bytes`, then `on_server_report`). It adds the
 > `("euc_netcode", "euc_replication")` peer edge, which the NETC-01 review cleared. Each client
 > kernel tick, one `ClockSync::advance`:
@@ -541,7 +541,7 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 > `apply` runs in `NetReceive`, and the scale takes effect on the next frame. Headless clients
 > (bots) step by frames, since `TickClock::step` ignores the time scale.
 
-> **From NETC-02.** NETC-03 logs `describe_layout` (a `tracing::warn!`) on
+> **From NETC-02 (NETC-13's since the PR #337 review).** NETC-13 logs `describe_layout` (a `tracing::warn!`) on
 > `Disconnected(LayoutMismatch)`, and derives each message's `arrival_tick` from
 > `Packet.received_at` on KERN-10's tick grid (`arrival_tick = tick_at(received_at)`). Since
 > TRAN-15, `received_at` is each datagram's own receive time on the batched server backend, so
@@ -593,8 +593,8 @@ the ring snaps; misprediction rows (< 5 cm for 99%) with a remote pawn pushing t
 
 > **ECS-10 contract (delegated review, 2026-11-06).** `restore_columns` puts the set's values
 > back on the captured entities that are still alive, and changes nothing else. It never
-> spawns, despawns, revives or re-parents, and never moves ids. So NETC-03 owns predicted
-> spawns and despawns, and its expansion decides how they work. The expected design:
+> spawns, despawns, revives or re-parents, and never moves ids. So netcode owns predicted
+> spawns and despawns; NETC-14 builds them (PR #337 review). The expected design:
 > - A predicted despawn is deferred. The entity leaves `PredictionSet` queries through a marker,
 >   and it is despawned when the server confirms the despawn or the window passes.
 > - A predicted spawn newer than the rollback tick is despawned before re-simulation, or it is
@@ -621,7 +621,7 @@ the ring snaps; misprediction rows (< 5 cm for 99%) with a remote pawn pushing t
 > `#[predicted]` is NETC-12.
 
 **Built (review).** `euc_netcode`'s `src/predict.rs` and `src/reconcile.rs`, tested in
-`tests/prediction.rs` (13 tests and `bench_resim_window`):
+`tests/prediction.rs` (19 tests and `bench_resim_window`):
 - `PredictedComponent: Replicated + Copy` (`matches`, and the defaulted `visual_error` and
   `body_pose`), the `Predicted` and `HostOwned` markers, and `Prediction`: `register::<T>()`,
   `add_system` (before the physics step) and `add_after_physics`. `PredictionContext` carries
@@ -648,31 +648,38 @@ Differences from the text:
 - The sink accepts predicted components on both routes. Values for an entity the client
   predicts go to the reconciler; the rest go into the world as replication would write them.
   With only the owned route, replication wrote server states older than `at_tick` over a vehicle
-  the client had started predicting. A sink added after it (NETC-05's interpolation buffers)
-  gets no predicted component, so NETC-05 decides how the two share them.
+  the client had started predicting. Approved in the PR #337 review; see the NETC-05 note.
 - A second, after-physics list (`add_after_physics`), for systems that read bodies back into
   predicted components.
 - A server state at a tick before its entity was predicted (the history lacks the entity) is not
   compared. `late_ownership` also counts an ownership change with no notice ahead of it on an
   entity already mapped (a raw `Owner` write, or a notice that came with the state applying it).
-- Not built here: the client and server kernel plugins (the `NetReceive` and `NetSend` systems,
-  the `ClockSync` feed from `take_timing_report`, the `describe_layout` log on
-  `LayoutMismatch` and `arrival_tick` from `received_at`). Callers drive the cores, as the tests
-  do. Predicted spawns and despawns (the ECS-10 contract's expected design) are not built
-  either: no predicted component spawns or despawns yet, and `restore_columns` never does.
-- Quantisation, the long-term choice: an owner-lossless codec for predicted components (REPL's
-  owner precision profile, with NETC-12 marking the fields), not the server snapping its own
-  state, so the server's simulation keeps full precision. Until then, tolerances of two codec
-  steps give zero rollbacks on a clean link, and a corrected client carries up to half a step of
-  the server's quantisation.
-- The test scene: two dynamic pawns with no gravity driven by input and read back after the
-  step, and a vehicle with no body moved by the same system. The misprediction source is late
-  input (the server repeats the last frame it had), not contact: the scene has no remote pawn
-  pushing the owned one. The property test is 4 seeds at 5% loss with 10% of frames 4 to 8
-  ticks late; every correction was under 8 mm (the < 5 cm row holds for all of them), with 64
-  to 72 rollbacks a seed. The client's physics world has only its pawn, so no awake unlisted
-  dynamic body. `bench_resim_window` (pawn and vehicle, 15 ticks) is ignored as a benchmark and
-  not yet measured in release.
+- The sink writes a value for an entity it does not predict only when it changed, or when it is
+  the first since the entity left prediction, as the world path does (PR #337 review, M1).
+- Not built here, now their own WPs (PR #337 review): the client and server kernel plugins are
+  NETC-13, and predicted spawns and despawns are NETC-14. Callers drive the cores, as the tests
+  do.
+- Quantisation, the long-term choice: an owner-lossless codec for predicted components
+  (REPL-25), not the server snapping its own state, so the server's simulation keeps full
+  precision. Until then, tolerances of two codec steps give zero rollbacks on a clean link, and
+  a corrected client carries up to half a step of the server's quantisation.
+- The test scene: two dynamic sphere pawns with no gravity, driven by input and read back after
+  the step, a static wall, and a vehicle with no body moved by the same system. On each client
+  the other pawn is a kinematic proxy at its newest server pose, and an awake dynamic ball that
+  nothing predicts stands far off: the live tick must leave it where it is, so a live full
+  `step` fails the bit-identical test. The property test runs 32 generated scripts (axes held
+  10 to 40 ticks at random values, the pawns free to meet and hit the wall) at 0% loss and at 5%
+  loss with 5% of frames 4 to 8 ticks late, with 4 ms jitter: each run re-simulates
+  bit-identically and, once input is on time and the pawns stop, equals the server at wire
+  precision with no rollback.
+- **The misprediction rows, for a person's check.** With client 1 driving its pawn into client
+  0's, which stands still and is pushed into the wall, client 0's 99th-percentile correction a
+  tick is 6.6 cm (64 corrections in 300 ticks, 52 of them under 5 cm, the worst 6.7 cm): while
+  it is pushed at 4 m/s, each tick corrects by about one tick's travel, because the pusher's
+  proxy sits at its last server pose. Client 1 (the pusher) is 1.6 cm (worst 2.4 cm). The test
+  reports the rows and does not gate them; the 5 cm bound is unchanged. With late input and no
+  contact, every correction was under 8 mm. `bench_resim_window` (pawn and vehicle, 15 ticks) is
+  ignored as a benchmark and not yet measured in release.
 
 ### NETC-04 Visual smoothing and first-time events
 
@@ -708,6 +715,10 @@ the dilated tick clock (NETC-01 review).
 > it on the server's removal; NETC-05 writes the sampled value, and `remove(.., Despawned)` drops
 > the buffer. On a switch to unowned, the reconciler gets `remove(.., Rerouted)` and this sink
 > its first value; the world still holds the last predicted value, ahead of render time.
+
+> **From NETC-03.** The prediction sink takes predicted components on both routes and writes
+> non-predicted entities' values to the world; NETC-05's buffers for a component that is also
+> predicted sit behind that branch, not in a sink of their own.
 > NETC-05 blends from it (NETC-04's `NetVisualOffset`) and counts no starvation for the entity
 > until two states bracket render time; netcode may seed the buffer from the reconciler's
 > server states.
@@ -739,7 +750,7 @@ the dilated tick clock (NETC-01 review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-06 | todo |
+| P3b | M | NETC-06, NETC-14 | todo |
 
 **Goal.** Projectile lag compensation, a cap on how much the shooter is favoured, and the cover rule.
 
@@ -778,7 +789,7 @@ checksum test; a person reviews the determinism requirement.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | NETC-07, VEH-14 | todo |
+| P6 | L | NETC-07, VEH-14, NETC-13 | todo |
 
 **Scope.** `bench_rewind_150x60` and `bench_rewind_48x128` inside budget; adaptive buffers; projectile
 catch-up; owned vehicle prediction.
@@ -811,6 +822,47 @@ a bad tolerance, and a field without a codec step.
 **Done when.** `cargo test -p euc_netcode -p euc_netcode_macros`; `cargo run -p xtask -- ci`.
 
 **Review.** No tolerance below the field's codec step.
+
+### NETC-13 Netcode kernel plugins
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-03 | todo |
+
+**Goal.** `NetcodeClientPlugin` and `NetcodeServerPlugin` run netcode in the frame: the
+`NetReceive` and `NetSend` systems, the `ClockSync` feed (`take_timing_report`, then
+`on_server_report`, `advance` and `apply`), the `describe_layout` log on
+`Disconnected(LayoutMismatch)`, each input message's `arrival_tick` from `Packet.received_at`,
+and on the server the input take by `Owner` and the timing report into the owner slot before
+`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order.
+
+**Tests.** One server and two clients in kernel loops on loopback: the lead settles, predicted
+ticks advance through `Step`, `Resync` and `Hold`, and a pawn is predicted with no added input
+delay.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** The order of systems matches the notes; no async runtime.
+
+### NETC-14 Predicted spawns and despawns
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-03 | todo |
+
+**Goal.** The ECS-10 contract's design under NETC-03: a predicted despawn is deferred (a
+`PredictedDespawn` marker takes the entity out of prediction queries, and it is despawned when
+the server confirms or the window passes), and a predicted spawn newer than the rollback tick is
+despawned before re-simulation, or matched to the server's entity by its prediction key, never by
+its `Entity`. Gameplay supplies the keys.
+
+**Tests.** A predicted projectile spawned and confirmed by key; one the server never spawns,
+removed after the window; a rollback past a predicted spawn; a predicted despawn the server
+overrules.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** Re-simulation never matches a spawn by `Entity`.
 
 ## Module rules for implementers
 

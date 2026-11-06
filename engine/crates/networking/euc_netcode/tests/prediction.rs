@@ -4,8 +4,12 @@
 //! a dynamic body with no gravity that a prediction system drives from the owner's input, with
 //! a second system reading the body back into the replicated `PawnState`. The server runs the
 //! same two systems around its own physics step. Input reaches the server through a test queue
-//! with a chosen delay, so a late frame (the server repeats the last one it had) is what makes a
-//! misprediction. A third entity, the vehicle, has no body and changes owner on a schedule.
+//! with a chosen delay, so a late frame (the server repeats the last one it had) makes a
+//! misprediction, and so does contact: on each client the other pawn is a kinematic proxy at its
+//! last server pose, while on the server both pawns are dynamic and push each other. A static
+//! wall stands in both worlds, and each client's physics world has an awake dynamic ball that
+//! nothing predicts, which the live predicted tick must leave alone (it steps with
+//! `step_subset`). A third entity, the vehicle, has no body and changes owner on a schedule.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,7 +22,7 @@ use euc_netcode::{
     PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionContext,
     PredictionServer, ServerTimingReport, VisualError,
 };
-use euc_physics::{BodyDesc, BodyHandle, PhysicsWorld, PhysicsWorldDesc};
+use euc_physics::{BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
 use euc_reflect::Reflect;
 use euc_replication::{
     replication_channels, NetClassDesc, NetReplicate, Owner, Replicated, ReplicationChannels,
@@ -87,13 +91,67 @@ fn schema() -> InputSchema {
     InputSchema::new(&[], &[("move_x", 8), ("move_y", 8)]).unwrap()
 }
 
-/// Client `c`'s input for `tick`: a different curve per client, quantised as the wire carries it.
-fn script(c: usize, tick: u64, schema: &InputSchema) -> InputFrame {
+/// An input script: client and tick to the two move axes.
+type Script = Box<dyn Fn(usize, u64) -> (f32, f32)>;
+
+/// The default script: a different slow curve per client; the pawns never meet.
+fn curves() -> Script {
+    Box::new(|c, tick| {
+        let t = tick as f32 * (0.04 + 0.013 * c as f32);
+        (t.sin(), (t * 0.7 + c as f32).cos())
+    })
+}
+
+/// A generated script: per client, axes held for 10 to 40 ticks at random values.
+fn random_script(seed: u64) -> Script {
+    let mut plan: Vec<Vec<(u64, f32, f32)>> = Vec::new();
+    for c in 0..2u64 {
+        let mut rng = Xs(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (c + 1));
+        let mut t = 0;
+        let mut row = Vec::new();
+        while t < 2000 {
+            row.push((t, rng.axis(), rng.axis()));
+            t += 10 + rng.below(31);
+        }
+        plan.push(row);
+    }
+    Box::new(move |c, tick| {
+        let row = &plan[c];
+        let k = row
+            .partition_point(|(t, _, _)| *t <= tick)
+            .saturating_sub(1);
+        (row[k].1, row[k].2)
+    })
+}
+
+/// xorshift64.
+struct Xs(u64);
+
+impl Xs {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn axis(&mut self) -> f32 {
+        (self.below(201) as f32 - 100.0) / 100.0
+    }
+}
+
+fn frame(axes: (f32, f32), tick: u64, schema: &InputSchema) -> InputFrame {
     let mut f = InputFrame::new(tick, 2);
-    let t = tick as f32 * (0.04 + 0.013 * c as f32);
-    f.axes[0] = t.sin();
-    f.axes[1] = (t * 0.7 + c as f32).cos();
+    f.axes[0] = axes.0;
+    f.axes[1] = axes.1;
     f.quantized(schema)
+}
+
+/// Client `c`'s default input for `tick`, quantised as the wire carries it.
+fn script(c: usize, tick: u64, schema: &InputSchema) -> InputFrame {
+    frame(curves()(c, tick), tick, schema)
 }
 
 fn predicted(world: &mut World) -> Vec<Entity> {
@@ -168,18 +226,74 @@ fn physics() -> PhysicsWorld {
     .unwrap()
 }
 
-fn add_body(world: &mut World, e: Entity) {
+const PAWN_RADIUS: f32 = 0.5;
+
+fn pos(s: &PawnState) -> WorldPos {
+    WorldPos(DVec3::new(f64::from(s.x), 0.0, f64::from(s.z)))
+}
+
+/// A pawn's body: dynamic for a pawn its world simulates, kinematic for a remote one.
+fn add_pawn_body(world: &mut World, e: Entity, dynamic: bool) {
     let s = *world.get::<PawnState>(e).unwrap();
     let physics = world.resource_mut::<PhysicsWorld>().unwrap();
-    physics
+    let desc = if dynamic {
+        BodyDesc::dynamic(pos(&s))
+    } else {
+        BodyDesc::kinematic(pos(&s))
+    };
+    let b = physics
         .create_body(&BodyDesc {
             gravity_scale: 0.0,
             angular_damping: 0.0,
             can_sleep: false,
             entity: Some(e),
-            ..BodyDesc::dynamic(WorldPos(DVec3::new(f64::from(s.x), 0.0, f64::from(s.z))))
+            ..desc
         })
         .unwrap();
+    physics
+        .attach_collider(b, &ColliderDesc::new(ShapeRef::sphere(PAWN_RADIUS)))
+        .unwrap();
+}
+
+fn add_body(world: &mut World, e: Entity) {
+    add_pawn_body(world, e, true);
+}
+
+/// The wall pawns are pushed into: a static slab at x = -8.
+const WALL_X: f64 = -8.0;
+
+fn add_wall(physics: &mut PhysicsWorld) {
+    let b = physics
+        .create_body(&BodyDesc::fixed(WorldPos(DVec3::new(
+            WALL_X - 0.5,
+            0.0,
+            0.0,
+        ))))
+        .unwrap();
+    physics
+        .attach_collider(
+            b,
+            &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 2.0, 30.0))),
+        )
+        .unwrap();
+}
+
+/// Where each client's cosmetic ball starts: far from everything, moving at 1 m/s.
+const BALL_AT: f64 = 60.0;
+
+fn add_ball(physics: &mut PhysicsWorld) -> BodyHandle {
+    let b = physics
+        .create_body(&BodyDesc {
+            gravity_scale: 0.0,
+            can_sleep: false,
+            linear_velocity: Vec3::new(1.0, 0.0, 0.0),
+            ..BodyDesc::dynamic(WorldPos(DVec3::new(0.0, 0.0, BALL_AT)))
+        })
+        .unwrap();
+    physics
+        .attach_collider(b, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+        .unwrap();
+    b
 }
 
 fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
@@ -231,6 +345,12 @@ struct Client {
     history: InputHistory,
     /// Each predicted tick, whether the vehicle was predicted after it.
     vehicle_log: Vec<(u64, bool)>,
+    /// Each predicted tick, the vehicle's state in the client world after it.
+    vehicle_states: Vec<(u64, Option<PawnState>)>,
+    /// The awake dynamic body nothing predicts.
+    ball: BodyHandle,
+    /// Each reconcile's largest correction, in metres.
+    corrections: Vec<f32>,
 }
 
 /// The input queue to the server: (server tick it arrives at, client, frame).
@@ -258,6 +378,9 @@ struct Scene {
     /// Server ticks whose input for some client arrived late and was repeated.
     late_inputs: u32,
     timing: Option<ServerTimingReport>,
+    script: Script,
+    /// The server's state of each pawn after each tick.
+    server_log: BTreeMap<u64, [PawnState; 2]>,
 }
 
 fn link(seed: u64, loss: f32, latency_ms: f32) -> NetConditioner {
@@ -274,6 +397,15 @@ fn link(seed: u64, loss: f32, latency_ms: f32) -> NetConditioner {
 
 impl Scene {
     fn new(conditioner: impl Fn(usize) -> NetConditioner, config: PredictionConfig) -> Self {
+        Self::scripted(conditioner, config, curves())
+    }
+
+    /// A scene whose clients follow `script` from the first tick.
+    fn scripted(
+        conditioner: impl Fn(usize) -> NetConditioner,
+        config: PredictionConfig,
+        script: Script,
+    ) -> Self {
         let net = LoopbackNet::new();
         let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
         desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
@@ -281,7 +413,9 @@ impl Scene {
         let server_endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap();
         let mut server_world = World::new(WorldDesc::default());
         let reg = registry(&mut server_world);
-        server_world.insert_resource(physics());
+        let mut ph = physics();
+        add_wall(&mut ph);
+        server_world.insert_resource(ph);
         let channels = ReplicationChannels::from_layout(server_endpoint.layout()).unwrap();
         let server = ReplicationServer::new(Arc::clone(&reg), channels);
         let mut clients = Vec::new();
@@ -293,7 +427,10 @@ impl Scene {
             endpoint.connect(START, token_for(id)).unwrap();
             let mut world = World::new(WorldDesc::default());
             let reg = registry(&mut world);
-            world.insert_resource(physics());
+            let mut ph = physics();
+            add_wall(&mut ph);
+            let ball = add_ball(&mut ph);
+            world.insert_resource(ph);
             let channels = ReplicationChannels::from_layout(endpoint.layout()).unwrap();
             let mut core = ReplicationClient::new(reg, channels);
             let predict = PredictionClient::new(prediction(), config);
@@ -307,6 +444,9 @@ impl Scene {
                 predict,
                 history: InputHistory::new(128),
                 vehicle_log: Vec::new(),
+                vehicle_states: Vec::new(),
+                ball,
+                corrections: Vec::new(),
             });
         }
         let class = reg.class("pawn").unwrap();
@@ -360,6 +500,8 @@ impl Scene {
             input_delay: Box::new(|_| 0),
             late_inputs: 0,
             timing: None,
+            script,
+            server_log: BTreeMap::new(),
         };
         scene.connect();
         scene
@@ -455,6 +597,8 @@ impl Scene {
             .unwrap();
         self.prediction
             .run_after_physics(w, tick, &by_connection, None);
+        let states = [0, 1].map(|k| *w.get::<PawnState>(self.pawns[k]).unwrap());
+        self.server_log.insert(tick, states);
         if let Some(report) = &self.timing {
             for conn in conns.iter().flatten() {
                 {
@@ -469,12 +613,39 @@ impl Scene {
         self.server_endpoint.flush(now).unwrap();
         // Clients.
         let vehicle_net = self.server.net_entity(self.vehicle);
+        let pawn_nets: Vec<_> = self
+            .pawns
+            .iter()
+            .map(|&p| self.server.net_entity(p))
+            .collect();
         for (i, c) in self.clients.iter_mut().enumerate() {
             c.endpoint.poll(now, &mut c.events).unwrap();
             c.core
                 .receive(&mut c.world, &mut c.endpoint, &c.events)
                 .unwrap();
-            c.predict.reconcile(&mut c.world, &c.history);
+            let report = c.predict.reconcile(&mut c.world, &c.history);
+            c.corrections.push(report.max_position_error_m);
+            // The other pawn is a kinematic proxy moved to its newest server pose.
+            for (j, net) in pawn_nets.iter().enumerate() {
+                let Some(e) = net.and_then(|n| c.core.map().entity(n)) else {
+                    continue;
+                };
+                if j == i || c.world.get::<Predicted>(e).is_some() {
+                    continue;
+                }
+                let Some(s) = c.world.get::<PawnState>(e).copied() else {
+                    continue;
+                };
+                match body(&c.world, e) {
+                    None => add_pawn_body(&mut c.world, e, false),
+                    Some(b) => c
+                        .world
+                        .resource_mut::<PhysicsWorld>()
+                        .unwrap()
+                        .set_kinematic_target(b, pos(&s), Quat::IDENTITY)
+                        .unwrap(),
+                }
+            }
             // A predicted pawn gets its body the tick after it is first predicted.
             for e in predicted(&mut c.world) {
                 let is_vehicle = c.core.map().net(e) == vehicle_net;
@@ -483,7 +654,7 @@ impl Scene {
                 }
             }
             let p = tick + LEAD;
-            let frame = script(i, p, &self.schema);
+            let frame = frame((self.script)(i, p), p, &self.schema);
             c.history.push(frame.clone()).unwrap();
             let at = tick + 2 + (self.input_delay)(p);
             self.queue.push((at, i, frame.clone()));
@@ -491,6 +662,10 @@ impl Scene {
             let vehicle = vehicle_net.and_then(|n| c.core.map().entity(n));
             let on = vehicle.is_some_and(|v| c.world.get::<Predicted>(v).is_some());
             c.vehicle_log.push((p, on));
+            c.vehicle_states.push((
+                p,
+                vehicle.and_then(|v| c.world.get::<PawnState>(v).copied()),
+            ));
         }
     }
 
@@ -527,7 +702,10 @@ fn each_client_predicts_only_its_own_pawn() {
         let other = s.proxy(i, s.pawns[1 - i]).unwrap();
         let w = &mut s.clients[i].world;
         assert_eq!(predicted(w), vec![own], "client {i}");
-        assert!(body(w, other).is_none());
+        // The other pawn is a kinematic proxy.
+        let b = body(w, other).unwrap();
+        let kind = w.resource::<PhysicsWorld>().unwrap().body_kind(b);
+        assert_eq!(kind, Some(euc_physics::BodyKind::Kinematic));
     }
     // The server predicts both owned pawns and not the unowned vehicle.
     let mut on = predicted(&mut s.server_world);
@@ -663,6 +841,11 @@ fn resimulation_without_a_server_change_is_bit_identical() {
         .predict
         .resimulate(&mut c.world, &c.history, newest - ring)
         .is_none());
+    // The live tick steps only the predicted bodies: the awake ball nothing predicts has not
+    // moved in 40-odd predicted ticks, though it has a velocity.
+    let physics = c.world.resource::<PhysicsWorld>().unwrap();
+    let (ball, _) = physics.body_pose(c.ball).unwrap();
+    assert_eq!(ball, WorldPos(DVec3::new(0.0, 0.0, BALL_AT)));
 }
 
 /// The server moves a pawn by the code the client predicts with: replaying the server's inputs
@@ -694,6 +877,32 @@ fn a_state_older_than_the_ring_snaps() {
     let st = s.clients[0].predict.stats();
     assert!(st.too_old > 0, "{st:?}");
     assert_eq!(st.rollbacks, 0, "{st:?}");
+    // After a snap the history holds the snapped state at the tick before the newest: one of the
+    // server's recent states, which the pawn (moving every tick) never predicted on its own.
+    let mut checked = 0;
+    for _ in 0..20 {
+        s.step();
+        if s.clients[0].predict.last_report().too_old == 0 {
+            // No state arrived this tick.
+            continue;
+        }
+        checked += 1;
+        let c = &s.clients[0];
+        let own = s.proxy(0, s.pawns[0]).unwrap();
+        let newest = c.predict.newest_tick().unwrap();
+        let snapped = c
+            .predict
+            .predicted_at::<PawnState>(own, newest - 1)
+            .unwrap();
+        let recent = s.server_log.range(s.tick - 12..=s.tick);
+        assert!(
+            recent
+                .into_iter()
+                .any(|(_, st)| PawnState::matches(&snapped, &st[0])),
+            "{snapped:?}"
+        );
+    }
+    assert!(checked >= 10, "{checked}");
 }
 
 #[test]
@@ -750,6 +959,261 @@ fn a_late_ownership_change_starts_at_once_and_counts() {
     let first_on = log.iter().find(|(_, on)| *on).map(|(t, _)| *t).unwrap();
     assert!(first_on > at + 1, "{log:?}");
     assert_eq!(s.clients[0].predict.stats().late_ownership, late + 1);
+}
+
+/// A notice that arrives with its `at_tick` already behind the predicted tick, but before the
+/// server stream reaches it: prediction starts at once, ahead of the stream, and counts once.
+#[test]
+fn a_late_notice_starts_at_once_and_counts() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    let late = s.clients[0].predict.stats().late_ownership;
+    let conn = s.conn(0).unwrap();
+    let at = s.tick + 4;
+    s.server_world.set_owner(s.vehicle, Some(conn), Some(at));
+    let mut seen_pending = false;
+    let mut first_on = None;
+    for _ in 0..12 {
+        s.step();
+        let c = &s.clients[0];
+        let net = s.server.net_entity(s.vehicle).unwrap();
+        let pending = c.core.ownership(net).unwrap().pending;
+        let on = c.vehicle_log.last().unwrap();
+        if pending.is_some() {
+            seen_pending = true;
+            // The notice is here, its tick behind the predicted one: already predicted.
+            assert!(on.0 > at);
+            assert!(on.1, "pending {pending:?} at predicted tick {}", on.0);
+        }
+        if on.1 && first_on.is_none() {
+            first_on = Some(s.tick);
+        }
+    }
+    assert!(
+        seen_pending,
+        "the notice came with the state that applied it"
+    );
+    assert!(
+        first_on.unwrap() < at,
+        "started at server tick {first_on:?}, at_tick {at}"
+    );
+    assert_eq!(s.clients[0].predict.stats().late_ownership, late + 1);
+}
+
+/// The world write for entities the client does not predict: a remote pawn follows the server,
+/// and a still entity's component is not rewritten every tick.
+#[test]
+fn entities_not_predicted_follow_the_server() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(20);
+    for _ in 0..20 {
+        s.step();
+        let other = s.proxy(0, s.pawns[1]).unwrap();
+        let seen = *s.clients[0].world.get::<PawnState>(other).unwrap();
+        let recent = s.server_log.range(s.tick - 6..=s.tick);
+        assert!(
+            recent
+                .into_iter()
+                .any(|(_, st)| PawnState::matches(&seen, &st[1])),
+            "{seen:?}"
+        );
+    }
+    let vehicle = s.proxy(0, s.vehicle).unwrap();
+    let since = s.clients[0].world.advance_change_tick();
+    s.run(10);
+    assert!(!s.clients[0].world.changed::<PawnState>(vehicle, since));
+}
+
+/// After a vehicle exit on the predicted timeline, and before the server stream gets there, a
+/// still vehicle's world value becomes the server's though no value changed.
+#[test]
+fn a_released_vehicle_takes_the_server_value() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    // Client 0 never moves anything.
+    s.script = Box::new(|c, tick| {
+        if c == 0 {
+            (0.0, 0.0)
+        } else {
+            curves()(c, tick)
+        }
+    });
+    let conn = s.conn(0).unwrap();
+    let enter = s.tick + 20;
+    let leave = s.tick + 60;
+    s.server_world.set_owner(s.vehicle, Some(conn), Some(enter));
+    s.run(30);
+    s.server_world.set_owner(s.vehicle, None, Some(leave));
+    let vehicle = s.proxy(0, s.vehicle).unwrap();
+    loop {
+        s.step();
+        if s.clients[0].vehicle_log.last().unwrap().0 >= leave {
+            break;
+        }
+    }
+    assert!(s.tick < leave, "the stream is still behind the exit");
+    let bogus = PawnState {
+        x: 99.0,
+        z: 0.0,
+        vx: 0.0,
+        vz: 0.0,
+    };
+    s.clients[0].world.insert(vehicle, bogus).unwrap();
+    s.run(2);
+    assert!(s.tick < leave);
+    let seen = *s.clients[0].world.get::<PawnState>(vehicle).unwrap();
+    let server = *s.server_world.get::<PawnState>(s.vehicle).unwrap();
+    assert!(PawnState::matches(&seen, &server), "{seen:?} {server:?}");
+    // The owned route still hands over the unchanged state every tick until the stream reaches
+    // the exit; none of it is written again.
+    let since = s.clients[0].world.advance_change_tick();
+    s.run(2);
+    assert!(s.tick < leave);
+    assert!(!s.clients[0].world.changed::<PawnState>(vehicle, since));
+}
+
+/// A vehicle that client 1 drove until it passes to client 0: the server states from before the
+/// change, still arriving after client 0 started predicting, do not overwrite its prediction.
+#[test]
+fn states_from_before_the_entry_leave_the_prediction_alone() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.script = Box::new(|c, _| if c == 0 { (0.0, 1.0) } else { (1.0, 0.0) });
+    let (c0, c1) = (s.conn(0).unwrap(), s.conn(1).unwrap());
+    s.server_world.set_owner(s.vehicle, Some(c1), None);
+    s.run(30);
+    let enter = s.tick + 20;
+    s.server_world.set_owner(s.vehicle, Some(c0), Some(enter));
+    s.run(30);
+    let states: Vec<PawnState> = s.clients[0]
+        .vehicle_states
+        .iter()
+        .filter(|(t, _)| *t >= enter && *t <= enter + 6)
+        .map(|(_, st)| st.unwrap())
+        .collect();
+    assert_eq!(states.len(), 7);
+    let step = SPEED * DT as f32;
+    for w in states.windows(2) {
+        // Client 0 drives it along z only, one tick's distance a tick.
+        assert_eq!(w[1].x, w[0].x, "{states:?}");
+        assert!((w[1].z - w[0].z - step).abs() < 1e-4, "{states:?}");
+    }
+}
+
+/// Generated input scripts at 0% and 5% loss with jitter, the pawns free to meet and to hit the
+/// wall. Each run: a re-simulation with no server change is bit-identical, and once the input
+/// is on time and the pawns stop, each client's history equals the server at wire precision
+/// and nothing rolls back.
+#[test]
+fn generated_scripts_converge() {
+    let mut rollbacks = [0u64; 2];
+    for (k, loss) in [0.0f32, 0.05].into_iter().enumerate() {
+        for seed in 0..32u64 {
+            let mut s = Scene::new(
+                |i| link(seed * 4 + i as u64, loss, 30.0),
+                PredictionConfig::default(),
+            );
+            s.script = random_script(seed);
+            if loss > 0.0 {
+                let mut rng = Xs(seed | 1);
+                s.input_delay = Box::new(move |_| {
+                    if rng.below(100) < 5 {
+                        4 + rng.below(5)
+                    } else {
+                        0
+                    }
+                });
+            }
+            s.run(240);
+            for c in &mut s.clients {
+                let newest = c.predict.newest_tick().unwrap();
+                let own = predicted(&mut c.world)[0];
+                let before = *c.world.get::<PawnState>(own).unwrap();
+                c.predict
+                    .resimulate(&mut c.world, &c.history, newest - 10)
+                    .unwrap();
+                let again = *c.world.get::<PawnState>(own).unwrap();
+                assert_eq!(
+                    [before.x, before.z, before.vx, before.vz].map(f32::to_bits),
+                    [again.x, again.z, again.vx, again.vz].map(f32::to_bits),
+                    "seed {seed} loss {loss}"
+                );
+            }
+            rollbacks[k] += s
+                .clients
+                .iter()
+                .map(|c| c.predict.stats().rollbacks)
+                .sum::<u64>();
+            s.input_delay = Box::new(|_| 0);
+            s.script = Box::new(|_, _| (0.0, 0.0));
+            s.run(60);
+            let before: Vec<u64> = s
+                .clients
+                .iter()
+                .map(|c| c.predict.stats().rollbacks)
+                .collect();
+            s.run(40);
+            for (i, before) in before.iter().enumerate() {
+                assert_eq!(
+                    s.clients[i].predict.stats().rollbacks,
+                    *before,
+                    "seed {seed} loss {loss}"
+                );
+                let (c, sv) = s.pair(i, s.pawns[i]);
+                assert!(
+                    PawnState::matches(&c, &sv),
+                    "seed {seed} loss {loss} client {i}: {c:?} {sv:?}"
+                );
+            }
+        }
+    }
+    println!(
+        "rollbacks over 32 scripts: {} at 0% loss, {} at 5%",
+        rollbacks[0], rollbacks[1]
+    );
+}
+
+/// The misprediction rows: client 1 drives its pawn into client 0's, which stands still and is
+/// pushed into the wall. Each client sees the other pawn as a kinematic proxy at its last
+/// server pose, so contact mispredicts. Reports the corrections against the budget's row
+/// (under 5 cm for 99% of ticks).
+#[test]
+fn misprediction_rows_with_a_remote_pawn_pushing() {
+    let mut s = Scene::scripted(
+        clean,
+        PredictionConfig::default(),
+        Box::new(|c, _| if c == 0 { (0.0, 0.0) } else { (-1.0, 0.0) }),
+    );
+    for c in &mut s.clients {
+        c.corrections.clear();
+    }
+    s.run(300);
+    // The push happened: client 0's pawn, which never moved itself, is against the wall.
+    let p0 = *s.server_world.get::<PawnState>(s.pawns[0]).unwrap();
+    assert!(p0.x < WALL_X as f32 + PAWN_RADIUS + 0.05, "{p0:?}");
+    let mut rows = Vec::new();
+    for (i, c) in s.clients.iter().enumerate() {
+        let mut ticks = c.corrections.clone();
+        ticks.sort_by(f32::total_cmp);
+        let p99 = ticks[ticks.len() * 99 / 100];
+        let mut corrections: Vec<f32> = ticks.iter().copied().filter(|e| *e > 0.0).collect();
+        corrections.sort_by(f32::total_cmp);
+        let worst = corrections.last().copied().unwrap_or(0.0);
+        let within = corrections.iter().filter(|e| **e < 0.05).count();
+        println!(
+            "client {i}: {} ticks, {} corrections ({} under 5 cm), p99 per tick {:.3} m, worst {:.3} m",
+            ticks.len(),
+            corrections.len(),
+            within,
+            p99,
+            worst
+        );
+        rows.push(p99);
+    }
+    // Reported, not gated: the pushed pawn's row is over 5 cm (each tick of the push corrects
+    // by about one tick's travel), so it goes to a person's check rather than a looser bound.
+    // Both clients mispredicted and corrected.
+    assert_eq!(rows.len(), 2);
+    for c in &s.clients {
+        assert!(c.predict.stats().rollbacks > 10);
+    }
 }
 
 #[test]

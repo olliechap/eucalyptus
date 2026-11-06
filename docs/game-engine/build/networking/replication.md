@@ -1916,6 +1916,24 @@ stays at 0.
 - Tests: `owned_entities_are_in_every_snapshot` (2 clients: the owner's sink gets the unchanged value every tick, `owned: true`; the other client gets no entry and its sink nothing); `owned_entities_beyond_the_cap_take_turns` (12 owned entities: 8 entries a tick, each entity at least twice in 6 ticks; fails without the owned list). Mutation: without the owned rule, `owned_entities_are_in_every_snapshot` fails.
 - Existing tests changed on purpose: `late_loss_notice_converges` and `a_quiet_tick_encodes_nothing` expected nothing on a quiet tick; they now expect exactly the owned entries (each client's owned entities that fit a snapshot, at most 8). REPL-21's byte pin changes its two delta-mode digests (the full-state digest is unchanged), with the old values kept in a comment. `tests/alloc.rs` still counts 0.
 
+### REPL-25 Owner precision profile
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REPL-24, NETC-12 | todo |
+
+**Goal.** Predicted fields (marked by NETC-12's `predicted` attribute) go lossless to their
+owner, so a corrected client carries no quantisation error and prediction tolerances can drop
+below the codec's step. Other clients keep the quantised codec. From the PR #337 review of
+NETC-03.
+
+**Tests.** An owned predicted component round-trips bit-exact to its owner and quantised to
+everyone else; the wire digests are re-pinned on purpose.
+
+**Done when.** `cargo test -p euc_replication -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** No owner-only precision reaches a client that does not own the entity.
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.

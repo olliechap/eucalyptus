@@ -337,7 +337,7 @@ impl PredictionClient {
             } else if !owned && has {
                 let _ = world.remove::<Predicted>(entity);
                 for c in lock(&self.shared).iter_mut() {
-                    c.forget(entity);
+                    c.release(entity);
                 }
             }
         }
