@@ -52,6 +52,7 @@ pub const REDACTED: &[&str] = &[
     ".euc.online.v1.AccountPresence",
     ".euc.online.v1.BlockedAccount",
     ".euc.online.v1.SocialExport",
+    ".euc.online.v1.SessionRecord",
 ];
 
 /// What `run` did.
@@ -567,7 +568,7 @@ mod tests {
             "run `cargo run -p xtask -- proto`: {:?} differ",
             outcome.changed
         );
-        assert_eq!(outcome.files, 6);
+        assert_eq!(outcome.files, 7);
     }
 
     #[test]

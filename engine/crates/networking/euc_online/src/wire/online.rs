@@ -291,6 +291,23 @@ pub struct AccountExport {
     /// The account's data residency region, as login returns it (ONLN-13).
     #[prost(string, tag = "5")]
     pub residency_region: ::prost::alloc::string::String,
+    /// The caller's party's live private session, if it has one (ONLN-04).
+    #[prost(message, optional, tag = "6")]
+    pub session: ::core::option::Option<SessionRecord>,
+}
+/// A private session as an export holds it (ONLN-04).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
+pub struct SessionRecord {
+    #[prost(bytes = "vec", tag = "1")]
+    pub id: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub mode: u32,
+    #[prost(string, tag = "3")]
+    pub region: ::prost::alloc::string::String,
+    /// Account ids, 16 bytes each: the members given a join token.
+    #[prost(bytes = "vec", repeated, tag = "4")]
+    pub players: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteAccountRequest {
@@ -666,6 +683,44 @@ pub mod parties {
     pub const LEAVE_PARTY: &str = "/euc.online.v1.Parties/LeaveParty";
     /// `KickMember`.
     pub const KICK_MEMBER: &str = "/euc.online.v1.Parties/KickMember";
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreatePrivateSessionRequest {
+    #[prost(uint32, tag = "1")]
+    pub mode: u32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreatePrivateSessionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub session: ::core::option::Option<Session>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct JoinSessionRequest {
+    /// 16 bytes.
+    #[prost(bytes = "vec", tag = "1")]
+    pub session: ::prost::alloc::vec::Vec<u8>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetSessionRequest {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetSessionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub session: ::core::option::Option<Session>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EndSessionRequest {}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EndSessionResponse {}
+/// gRPC paths of the `Sessions` service.
+pub mod sessions {
+    /// `CreatePrivateSession`.
+    pub const CREATE_PRIVATE_SESSION: &str = "/euc.online.v1.Sessions/CreatePrivateSession";
+    /// `JoinSession`.
+    pub const JOIN_SESSION: &str = "/euc.online.v1.Sessions/JoinSession";
+    /// `GetSession`.
+    pub const GET_SESSION: &str = "/euc.online.v1.Sessions/GetSession";
+    /// `EndSession`.
+    pub const END_SESSION: &str = "/euc.online.v1.Sessions/EndSession";
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct VoiceChannel {

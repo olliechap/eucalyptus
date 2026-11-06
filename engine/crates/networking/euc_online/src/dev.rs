@@ -15,7 +15,6 @@
 //! A token can be replayed until it expires, as a platform ticket can: there is no replay
 //! cache, because dev sign-in exists only in `tools` builds that listen on loopback.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The token format this module writes and reads.
@@ -67,50 +66,20 @@ impl DevKey {
     }
 
     /// Reads the key at `path`: exactly 32 bytes. On Unix a symlink, or a file any group or
-    /// other bit can reach, is refused.
+    /// other bit can reach, is refused ([`crate::join::read_key_file`], which the services' key
+    /// files share).
     pub fn read(path: &Path) -> Result<Self, DevError> {
-        let fail = |what: &str| DevError::KeyFile(format!("{}: {what}", path.display()));
-        let meta = std::fs::symlink_metadata(path).map_err(|err| fail(&err.to_string()))?;
-        if meta.file_type().is_symlink() {
-            return Err(fail("is a symlink"));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o077 != 0 {
-                return Err(fail("others can read it; it must be mode 0600"));
-            }
-        }
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|mut f| f.read_to_end(&mut bytes))
-            .map_err(|err| fail(&err.to_string()))?;
-        let key: [u8; DEV_KEY_BYTES] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| fail("is not 32 bytes"))?;
-        Ok(Self(key))
+        crate::join::read_key_file(path)
+            .map(Self)
+            .map_err(|e| DevError::KeyFile(e.0))
     }
 
     /// Writes a new random key to `path`, which must not exist: created atomically and, on
     /// Unix, with mode 0600 from the start. Its directory is created if missing.
     pub fn create(path: &Path) -> Result<Self, DevError> {
-        let fail = |err: std::io::Error| DevError::KeyFile(format!("{}: {err}", path.display()));
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(fail)?;
-        }
-        let key = Self::generate()?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path).map_err(fail)?;
-        file.write_all(&key.0).map_err(fail)?;
-        file.sync_all().map_err(fail)?;
-        Ok(key)
+        crate::join::create_key_file(path)
+            .map(Self)
+            .map_err(|e| DevError::KeyFile(e.0))
     }
 
     /// Reads the key at `path`, or creates it when there is none.

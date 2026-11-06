@@ -140,6 +140,17 @@ message AccountExport {
   SocialExport social = 4;
   // The account's data residency region, as login returns it (ONLN-13).
   string residency_region = 5;
+  // The caller's party's live private session, if it has one (ONLN-04).
+  SessionRecord session = 6;
+}
+
+// A private session as an export holds it (ONLN-04).
+message SessionRecord {
+  bytes id = 1;
+  uint32 mode = 2;
+  string region = 3;
+  // Account ids, 16 bytes each: the members given a join token.
+  repeated bytes players = 4;
 }
 
 message DeleteAccountRequest {

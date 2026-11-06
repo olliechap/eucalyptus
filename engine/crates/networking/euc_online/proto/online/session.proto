@@ -1,0 +1,46 @@
+// Private sessions (online services spec, What to build 6 and 7; ONLN-04). Field numbers are
+// never reused (see account.proto). Every RPC carries the auth token as account.proto says.
+// The caller's party is the access list: no reply says whether a session the caller may not
+// join exists. Rules: reviews/onln04-expansion-review.md.
+syntax = "proto3";
+
+package euc.online.v1;
+
+import "online/match.proto";
+
+service Sessions {
+  // The leader makes the party's private session, or gets the one it has. FAILED_PRECONDITION
+  // "not in a party" without a party; PERMISSION_DENIED from a member who does not lead.
+  rpc CreatePrivateSession(CreatePrivateSessionRequest) returns (CreatePrivateSessionResponse);
+  // A current member of the session's party gets a connect token for the server it names, with
+  // a join token in its user_data. NOT_FOUND "no such session" in every other case;
+  // RESOURCE_EXHAUSTED over a mint limit.
+  rpc JoinSession(JoinSessionRequest) returns (ServerAllocation);
+  // The caller's party's session; unset when it has none or the caller is in no party.
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+  // The leader ends the party's session. Tokens already minted stay valid until they expire.
+  rpc EndSession(EndSessionRequest) returns (EndSessionResponse);
+}
+
+message CreatePrivateSessionRequest {
+  uint32 mode = 1;
+}
+
+message CreatePrivateSessionResponse {
+  Session session = 1;
+}
+
+message JoinSessionRequest {
+  // 16 bytes.
+  bytes session = 1;
+}
+
+message GetSessionRequest {}
+
+message GetSessionResponse {
+  Session session = 1;
+}
+
+message EndSessionRequest {}
+
+message EndSessionResponse {}

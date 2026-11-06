@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
 
 use euc_online::social::{Social, SocialExport};
-use euc_online::{AccountId, PlatformLink, PlayerProfile, ProfileBytes, PROFILE_BYTES_MAX};
+use euc_online::{
+    AccountId, MintConfig, MintLimits, PlatformLink, PlayerProfile, ProfileBytes, SessionHost,
+    SessionRecord, PROFILE_BYTES_MAX,
+};
 
 /// How long an auth token lasts.
 pub const AUTH_TOKEN_LIFE_S: u64 = 60 * 60;
@@ -37,6 +40,8 @@ pub enum StoreError {
     TooLarge,
     /// The store failed; nothing more is said.
     Internal,
+    /// Private sessions are not configured: no key files, no server to name.
+    SessionsOff,
 }
 
 /// What a login returns.
@@ -59,6 +64,8 @@ pub struct Export {
     pub social: SocialExport,
     /// The account's residency region, as login returns it (ONLN-13).
     pub residency_region: String,
+    /// The caller's party's live private session (ONLN-04).
+    pub session: Option<SessionRecord>,
 }
 
 /// What the social rules may ask about other accounts, inside the store's lock.
@@ -84,6 +91,16 @@ pub trait SocialStore: Send + Sync + 'static {
     fn sweep(&self, now_s: u64) -> Result<(), StoreError>;
     /// Sets the party cap, clamped to `online.party_cap`'s range; lowering it removes no one.
     fn set_party_cap(&self, cap: u32) -> Result<(), StoreError>;
+    /// Runs `op` on the session rules, the session host and the mint buckets for `caller`,
+    /// under the same one lock as every social and account operation (ONLN-04, R6): a join's
+    /// membership check, both buckets, the mint and the `players` update are one step, and no
+    /// party change, `EndSession` or deletion falls between them. The caller must be live, as
+    /// for [`SocialStore::social`]. [`StoreError::SessionsOff`] when sessions are not configured.
+    fn sessions(
+        &self,
+        caller: AccountId,
+        op: &mut dyn FnMut(&mut Social, &SessionHost, &mut MintLimits),
+    ) -> Result<(), StoreError>;
 }
 
 /// Where accounts live. Every call takes the time from the caller's clock.
@@ -137,6 +154,8 @@ struct State {
     tokens: BTreeMap<[u8; 32], TokenEntry>,
     /// The residency region new accounts get, empty for none (ONLN-13).
     residency_region: String,
+    /// What private sessions name and the mint buckets (ONLN-04); none when not configured.
+    sessions: Option<(SessionHost, MintLimits)>,
 }
 
 /// A residency region that is not a region id ([`euc_online::valid_residency_region`]).
@@ -202,6 +221,35 @@ impl MemoryStore {
             state.residency_region = region.to_string();
         }
         Ok(())
+    }
+
+    /// Turns private sessions on: they name `host`, and minting is limited by `mint`.
+    pub fn with_sessions(self, host: SessionHost, mint: MintConfig) -> Self {
+        let mut state = self.state.into_inner().unwrap_or_else(|p| p.into_inner());
+        state.sessions = Some((host, MintLimits::new(mint)));
+        Self {
+            state: Mutex::new(state),
+        }
+    }
+
+    /// Sets the mint limits, with fresh buckets (tests and dev runs).
+    pub fn set_mint_limits(&self, mint: MintConfig) -> Result<(), StoreError> {
+        let mut state = self.lock()?;
+        let (_, limits) = state.sessions.as_mut().ok_or(StoreError::SessionsOff)?;
+        *limits = MintLimits::new(mint);
+        Ok(())
+    }
+
+    /// The key the server hosting `session` checks join tokens with. ONLN-05 hands it over at
+    /// allocation; until then only tests and dev tools read it.
+    #[cfg(feature = "tools")]
+    pub fn session_join_key(
+        &self,
+        session: euc_online::SessionId,
+    ) -> Result<euc_online::SessionJoinKey, StoreError> {
+        let state = self.lock()?;
+        let (host, _) = state.sessions.as_ref().ok_or(StoreError::SessionsOff)?;
+        Ok(host.session_join_key(session))
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>, StoreError> {
@@ -385,6 +433,10 @@ impl AccountStore for MemoryStore {
     fn export(&self, account: AccountId, now_s: u64) -> Result<Export, StoreError> {
         let mut state = self.lock()?;
         let social = state.social.export(account, now_s);
+        let session = state
+            .social
+            .session_export(account, now_s)
+            .map(|s| SessionRecord::from(&s));
         let stored = state
             .accounts
             .get(&account)
@@ -395,6 +447,7 @@ impl AccountStore for MemoryStore {
             telemetry_id: stored.telemetry_id,
             social,
             residency_region: stored.residency_region.clone(),
+            session,
         })
     }
 
@@ -433,12 +486,33 @@ impl SocialStore for MemoryStore {
     }
 
     fn sweep(&self, now_s: u64) -> Result<(), StoreError> {
-        self.lock()?.social.sweep(now_s);
+        let mut state = self.lock()?;
+        state.social.sweep(now_s);
+        if let Some((_, limits)) = state.sessions.as_mut() {
+            limits.sweep(now_s.saturating_mul(1000));
+        }
         Ok(())
     }
 
     fn set_party_cap(&self, cap: u32) -> Result<(), StoreError> {
         self.lock()?.social.set_cap(cap);
+        Ok(())
+    }
+
+    fn sessions(
+        &self,
+        caller: AccountId,
+        op: &mut dyn FnMut(&mut Social, &SessionHost, &mut MintLimits),
+    ) -> Result<(), StoreError> {
+        let mut state = self.lock()?;
+        if !state.accounts.contains_key(&caller) {
+            return Err(StoreError::Unauthenticated);
+        }
+        let State {
+            social, sessions, ..
+        } = &mut *state;
+        let (host, limits) = sessions.as_mut().ok_or(StoreError::SessionsOff)?;
+        op(social, host, limits);
         Ok(())
     }
 }
@@ -691,6 +765,126 @@ mod tests {
         );
         let social = with(&store, b, |s, _| s.export(a, 2)).unwrap();
         assert!(social.blocked.is_empty() && social.party.is_none());
+    }
+
+    fn with_sessions(store: MemoryStore) -> MemoryStore {
+        use euc_online::join::{JoinKey, JOIN_KEY_ID};
+        store.with_sessions(
+            SessionHost::new(
+                7,
+                euc_transport::Key::derive("store test", b"token"),
+                JoinKey::from_bytes(JOIN_KEY_ID, [3; 32]),
+                std::net::SocketAddr::from(([127, 0, 0, 1], 40_000)),
+                euc_online::RegionId("local".into()),
+                30,
+                10,
+            ),
+            MintConfig::default(),
+        )
+    }
+
+    /// A join, as the `Sessions` service runs it: check, mint and record in one locked step.
+    fn join(store: &MemoryStore, caller: AccountId, id: euc_online::SessionId) -> bool {
+        let mut ok = false;
+        store
+            .sessions(caller, &mut |s, host, limits| {
+                ok = s.joinable_session(caller, id, 1).is_ok()
+                    && limits
+                        .mint(
+                            host,
+                            caller,
+                            id,
+                            euc_transport::ClientId(caller.0 as u64),
+                            1000,
+                        )
+                        .is_ok();
+                if ok {
+                    s.add_player(caller, id);
+                }
+            })
+            .unwrap();
+        ok
+    }
+
+    #[test]
+    fn ending_and_joining_are_atomic() {
+        let store = std::sync::Arc::new(with_sessions(MemoryStore::with_party_cap(16)));
+        let lead = account(&store, "lead");
+        let party = PartyId(5);
+        with(&store, lead, |s, _| s.create_party(lead, party, 1))
+            .unwrap()
+            .unwrap();
+        let members: Vec<AccountId> = (0..15).map(|i| account(&store, &format!("m{i}"))).collect();
+        for m in &members {
+            with(&store, lead, |s, d| s.invite(lead, *m, d.exists(*m), 1))
+                .unwrap()
+                .ok();
+            with(&store, *m, |s, _| s.accept(*m, party, 1))
+                .unwrap()
+                .ok();
+        }
+        let joined = with(&store, lead, |s, _| s.party(lead, 1))
+            .unwrap()
+            .unwrap();
+        let members: Vec<AccountId> = joined
+            .members
+            .iter()
+            .map(|m| m.account)
+            .filter(|a| *a != lead)
+            .collect();
+        assert!(members.len() >= 8, "{}", members.len());
+        let mut id = None;
+        store
+            .sessions(lead, &mut |s, host, _| {
+                id = s
+                    .create_private_session(
+                        lead,
+                        euc_online::SessionId(42),
+                        euc_online::ModeId(1),
+                        host.region.clone(),
+                        1,
+                    )
+                    .ok()
+                    .map(|x| x.id);
+            })
+            .unwrap();
+        let id = id.unwrap();
+        // Joins race the end: each either completed before it, and is in the ended session's
+        // players, or comes after it, and is refused.
+        let (results, ended) = std::thread::scope(|scope| {
+            let joins: Vec<_> = members
+                .iter()
+                .map(|m| {
+                    let store = store.clone();
+                    let m = *m;
+                    scope.spawn(move || (m, join(&store, m, id)))
+                })
+                .collect();
+            let ender = {
+                let store = store.clone();
+                scope.spawn(move || {
+                    let mut ended = None;
+                    store
+                        .sessions(lead, &mut |s, _, _| ended = s.end_session(lead, 1).unwrap())
+                        .unwrap();
+                    ended.unwrap()
+                })
+            };
+            let results: Vec<(AccountId, bool)> =
+                joins.into_iter().map(|h| h.join().unwrap()).collect();
+            (results, ender.join().unwrap())
+        });
+        let ok: BTreeSet<AccountId> = results
+            .iter()
+            .filter(|(_, ok)| *ok)
+            .map(|(m, _)| *m)
+            .collect();
+        let players: BTreeSet<AccountId> = ended.players.iter().copied().collect();
+        assert_eq!(ok, players);
+        // After the end, every join is refused.
+        for m in &members {
+            assert!(!join(&store, *m, id));
+        }
     }
 
     #[test]

@@ -625,6 +625,10 @@ fn method_paths_come_from_the_protos() {
             "/euc.online.v1.Social/ListBlocked",
             "/euc.online.v1.Matchmaker/Queue",
             "/euc.online.v1.Matchmaker/Accept",
+            "/euc.online.v1.Sessions/CreatePrivateSession",
+            "/euc.online.v1.Sessions/JoinSession",
+            "/euc.online.v1.Sessions/GetSession",
+            "/euc.online.v1.Sessions/EndSession",
         ]
     );
 }
@@ -704,6 +708,12 @@ impl euc_online::contract::Harness for FakeHarness {
     fn set_residency_region(&mut self, region: &str) {
         self.0 .0.borrow_mut().config_mut().residency_region = region.into();
     }
+    fn set_mint_limits(&mut self, limits: MintConfig) {
+        self.0 .0.borrow_mut().set_mint_limits(limits);
+    }
+    fn session_server(&mut self) -> (SocketAddr, String) {
+        (server_addr(), "local".into())
+    }
 }
 
 #[test]
@@ -781,6 +791,7 @@ fn debug_redacts_tokens() {
                 telemetry_id: telemetry,
                 social: None,
                 residency_region: "canary-region".into(),
+                session: None,
             }
         ),
         format!("{token:?}"),
