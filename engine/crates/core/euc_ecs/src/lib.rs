@@ -19,6 +19,7 @@ mod guid_mint;
 mod hierarchy;
 mod query;
 mod removals;
+mod rollback;
 mod storage;
 mod system;
 
@@ -32,6 +33,7 @@ pub use query::{
     ReadOnlyQueryData, With, Without,
 };
 pub use removals::Removal;
+pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
 pub use system::{
     Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Query, Res, ResMut, RunInfo,
     System, SystemParam,
@@ -722,6 +724,8 @@ pub struct World {
     /// Removal records (ECS-19), from the first `track_removals`; `None` costs one branch per
     /// remove and despawn.
     removals: Option<Box<removals::RemovalLog>>,
+    /// Reused by [`World::restore_columns`], so a steady-state restore allocates nothing.
+    rollback_scratch: rollback::Scratch,
     removal_capacity: usize,
 }
 
@@ -758,6 +762,7 @@ impl World {
             guids: BTreeMap::new(),
             hooks: Vec::new(),
             removals: None,
+            rollback_scratch: rollback::Scratch::default(),
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
