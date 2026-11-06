@@ -524,6 +524,8 @@ world already has and otherwise registers under `Replicated::NAME`.
 Still open:
 - Person check: record `bench_changed_since` on the reference runner and approve its baseline in
   `verify/baselines/`.
+- Until ECS-22, a type bound by replication before `World::register_reflect` makes
+  `register_reflect` panic on the rename; register reflection first.
 
 ### ECS-12 v2 scheduler
 
@@ -675,6 +677,34 @@ fixtures, or the 500k server shard, put the gather near its budget.
 
 **Spec.** Module spec Change detection and Performance budgets; replication spec Performance budgets
 (P6, P7) and Interest management (dormancy); ECS-11 and `reviews/ecs11-pr319-review.md`.
+
+### ECS-22 One canonical name per reflected component
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ECS-11 | todo |
+
+**Scope.** A reflected component has exactly one stable name, its path, so the world, snapshots,
+reflection lookups and replication agree whatever the init order. `derive(Reflect)` emits
+`TypeInfo::path`: `module_path!()::Ident` by default, pinned with `#[reflect(path = "...")]` on the
+type; `TypeInfo::name` stays the short display name. `World::register_reflect` registers the
+component, its snapshot column and its reflected entry under the path. `derive(Replicated)` sets
+`Replicated::NAME` to the same path (honouring the pin), the registry refuses a `NAME` that is not
+`TypeInfo::path`, and `bind` registers under it, so either order gives one id and one name.
+`get_value`, `set_value`, `value_changed`, `reflected_info`, UI template bindings and the `ecs_*`
+tools accept the path, and the short name when exactly one registered reflected type has it; an
+ambiguous short name is refused with an error naming the candidates (`EcsError::AmbiguousName`).
+`register_reflected` and `register_component` keep explicit names for unreflected types. Snapshot
+columns of reflected types change key from the short name to the path; a hot swap whose type moved
+module drops that column through `restore_ron_known`'s skipped list unless the type pins its path,
+which the reflection spec documents. Tests: `register_reflect_then_bind` and
+`bind_then_register_reflect` give the same id and name; two modules' `Health` both reflected and
+replicated in one world; short-name lookup unique and ambiguous; a pinned path survives a module
+move across a hot swap; `NAME` mismatch refused.
+
+**Spec.** Reflection spec (`TypeInfo`, derive attributes); module spec Component registry (item 2)
+and the ECS-11 registration rules; replication spec What to build item 1;
+`reviews/ecs11-pr319-review.md` (Recheck at 41edb1c).
 
 ## Module rules for implementers
 

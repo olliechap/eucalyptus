@@ -496,6 +496,9 @@ impl ReplicationRegistry {
 /// Keeps the world's registration of `T` when it has one; otherwise registers `T` under its
 /// [`Replicated::NAME`], which is unique per registry where the reflected name is not (a world
 /// refuses one name for two types, ECS-11).
+///
+/// Until ECS-22, a type bound by replication before `World::register_reflect` makes
+/// `register_reflect` panic on the rename; register reflection first.
 fn bind<T: Replicated>(world: &mut World) -> ComponentId {
     world
         .component_id_of::<T>()
