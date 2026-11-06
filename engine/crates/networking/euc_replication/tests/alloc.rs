@@ -1,5 +1,6 @@
-//! A steady send allocates nothing (REPL-04). Its own test binary without libtest's harness, so
-//! nothing else allocates on another thread while the counting allocator counts.
+//! A steady send allocates nothing, and what a steady client receive allocates is reported
+//! (REPL-04; REPL-08 gates the client). Its own test binary without libtest's harness, so nothing
+//! else allocates on another thread while the counting allocator counts.
 
 mod common;
 
@@ -13,8 +14,9 @@ fn allocations() -> u64 {
     GLOBAL.report().allocations
 }
 
-/// `Session::step`, counting the allocations of the server's `send` alone.
-fn step_counting(s: &mut Session) -> u64 {
+/// `Session::step`, counting the allocations of the server's `send` alone, and of the clients'
+/// `receive`s.
+fn step_counting(s: &mut Session) -> (u64, u64) {
     s.now = s.now.add_micros(TICK_US);
     s.tick += 1;
     let now = s.now;
@@ -33,11 +35,14 @@ fn step_counting(s: &mut Session) -> u64 {
         .unwrap();
     let used = allocations() - before;
     srv.endpoint.flush(now).unwrap();
+    let mut client = 0;
     for c in &mut s.clients {
         c.endpoint.poll(now, &mut c.events).unwrap();
+        let before = allocations();
         c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
+        client += allocations() - before;
     }
-    used
+    (used, client)
 }
 
 fn main() {
@@ -88,12 +93,31 @@ fn steady_send_allocates_nothing() {
         tick(&mut s);
     }
     let mut total = 0;
+    let mut client = 0;
     let mut sent = 0;
+    let mut applied = 0;
     for _ in 0..200 {
-        total += tick(&mut s);
+        let (server, clients) = tick(&mut s);
+        total += server;
+        client += clients;
         sent += s.last_send.deltas;
+        applied += s
+            .clients
+            .iter()
+            .map(|c| c.last.as_ref().unwrap().deltas)
+            .sum::<u32>();
     }
     assert!(sent > 1000, "{sent}");
     assert_eq!(total, 0, "allocations in 200 steady sends");
+    // Reported, not gated: the client history moves to arenas before REPL-08 gates it.
+    let receives = 200 * s.clients.len() as u64;
+    println!(
+        "steady client receive: {} allocations per receive, {:.1} per applied delta \
+         ({} receives, {} deltas)",
+        client / receives,
+        client as f64 / f64::from(applied.max(1)),
+        receives,
+        applied
+    );
     s.check_all().unwrap();
 }

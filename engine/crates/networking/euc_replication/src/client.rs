@@ -60,6 +60,9 @@ pub struct ReplicationClient {
     ring_ticks: u16,
     /// Per entity, mapped or not, the snapshot states received, by tick.
     history: BTreeMap<NetEntity, BTreeMap<u64, State>>,
+    /// The entities without a proxy that `history` holds, by the tick of their newest state:
+    /// the buffer is evicted from the front, so pruning costs what it removes.
+    buffered: BTreeSet<(u64, NetEntity)>,
     /// The newest `SnapshotMsg` tick received.
     newest: Option<u64>,
     /// Per entity, the tick its last `SnapshotNack` went at.
@@ -94,6 +97,7 @@ impl ReplicationClient {
             server_tick_rate: None,
             ring_ticks: *RING_TICKS.start(),
             history: BTreeMap::new(),
+            buffered: BTreeSet::new(),
             newest: None,
             nacked: BTreeMap::new(),
             scratch: Vec::new(),
@@ -186,10 +190,20 @@ impl ReplicationClient {
     }
 
     /// Forgets the snapshot states held for `net`, as if they were lost: the next delta against
-    /// them is nacked. For tests.
+    /// them is nacked. A test hook, not part of the API: tests in other crates of this workspace
+    /// reach it, so it is `pub` but hidden.
     #[doc(hidden)]
     pub fn forget_history(&mut self, net: NetEntity) {
-        self.history.remove(&net);
+        self.drop_history(net);
+    }
+
+    /// Removes `net`'s held states, and its place in the buffer if it has one.
+    fn drop_history(&mut self, net: NetEntity) {
+        if let Some(states) = self.history.remove(&net)
+            && let Some((at, _)) = states.last_key_value()
+        {
+            self.buffered.remove(&(*at, net));
+        }
     }
 
     pub fn map(&self) -> &NetEntityMap {
@@ -235,6 +249,7 @@ impl ReplicationClient {
         self.server_tick = None;
         self.server_tick_rate = None;
         self.history.clear();
+        self.buffered.clear();
         self.newest = None;
         self.nacked.clear();
     }
@@ -253,6 +268,7 @@ impl ReplicationClient {
                 "client code despawned a replication proxy; its later server messages are ignored"
             );
             self.map.remove(net);
+            self.drop_history(net);
             self.gone.insert(net);
             world.send_event(NetDespawned { net });
             report.despawned += 1;
@@ -404,19 +420,25 @@ impl ReplicationClient {
                 }
                 world.send_event(NetSpawned { entity, net });
                 report.spawned += 1;
-                // Snapshot state that arrived before the `Spawn`, if newer.
-                let newer = self
+                // Snapshot state that arrived before the `Spawn` leaves the buffer, and is
+                // applied if newer.
+                let held = self
                     .history
                     .get(&net)
                     .and_then(|h| h.last_key_value())
-                    .filter(|(at, _)| **at > tick)
-                    .map(|(at, state)| (*at, state.clone()));
+                    .map(|(at, _)| *at);
+                if let Some(at) = held {
+                    self.buffered.remove(&(at, net));
+                }
+                let newer = held
+                    .filter(|at| *at > tick)
+                    .and_then(|at| Some((at, self.history.get(&net)?.get(&at)?.clone())));
                 if let Some((at, state)) = newer {
                     self.apply_state(world, net, entity, at, &state, report)?;
                 }
             }
             KIND_DESPAWN => {
-                self.history.remove(&net);
+                self.drop_history(net);
                 self.nacked.remove(&net);
                 if self.gone.remove(&net) {
                     return Ok(());
@@ -586,6 +608,7 @@ impl ReplicationClient {
         self.heard(tick);
         let newest = self.newest.map_or(tick, |n| n.max(tick));
         self.newest = Some(newest);
+        let keep_from = (newest + 1).saturating_sub(u64::from(self.ring_ticks));
         // Throttle: one nack per entity per quarter second of ticks.
         let gap = u64::from(self.server_tick_rate.unwrap_or(60) / 4).max(1);
         for s in staged {
@@ -631,7 +654,22 @@ impl ReplicationClient {
             }
             let entity = self.map.entity(s.net);
             let entries = self.history.entry(s.net).or_default();
+            let last = entries.last_key_value().map(|(at, _)| *at);
             entries.entry(tick).or_insert_with(|| state.clone());
+            // The entity's states that left the ring go as it gets a new one; its newest stays.
+            while entries.len() > 1
+                && entries
+                    .first_key_value()
+                    .is_some_and(|(at, _)| *at < keep_from)
+            {
+                entries.pop_first();
+            }
+            if entity.is_none() && last.is_none_or(|at| at < tick) {
+                if let Some(at) = last {
+                    self.buffered.remove(&(at, s.net));
+                }
+                self.buffered.insert((tick, s.net));
+            }
             match entity {
                 Some(entity) => {
                     if self.map.state_tick(s.net).is_some_and(|at| tick < at) {
@@ -678,50 +716,25 @@ impl ReplicationClient {
         Ok(())
     }
 
-    /// Drops states that left the ring (keeping each entity's newest), and buffered states
-    /// older than a second.
+    /// Drops buffered states older than a second, and the oldest beyond `MAX_BUFFERED`
+    /// entities. States that left the ring go as each entity gets a new one
+    /// ([`Self::apply_snapshot`]), so this costs what it removes.
     fn prune(&mut self, report: &mut ApplyReport) {
         let Some(newest) = self.newest else {
             return;
         };
-        let keep_from = (newest + 1).saturating_sub(u64::from(self.ring_ticks));
         let buffer_from = newest.saturating_sub(u64::from(self.server_tick_rate.unwrap_or(60)));
-        let map = &self.map;
-        self.history.retain(|net, states| {
-            let mapped = map.contains(*net);
-            if !mapped
-                && states
-                    .last_key_value()
-                    .is_some_and(|(at, _)| *at < buffer_from)
-            {
-                report.buffer_dropped += 1;
-                return false;
-            }
-            while states.len() > 1
-                && states
-                    .first_key_value()
-                    .is_some_and(|(at, _)| *at < keep_from)
-            {
-                states.pop_first();
-            }
-            !states.is_empty()
-        });
-        // At most `MAX_BUFFERED` unmapped entities: the ones whose newest state is oldest go.
-        let mut unmapped: Vec<(u64, NetEntity)> = self
-            .history
-            .iter()
-            .filter(|(net, _)| !self.map.contains(**net))
-            .filter_map(|(net, states)| states.last_key_value().map(|(at, _)| (*at, *net)))
-            .collect();
-        if unmapped.len() > MAX_BUFFERED {
-            unmapped.sort_unstable();
-            for (_, net) in &unmapped[..unmapped.len() - MAX_BUFFERED] {
-                self.history.remove(net);
-                report.buffer_dropped += 1;
-            }
+        while let Some(&(at, net)) = self.buffered.first()
+            && (at < buffer_from || self.buffered.len() > MAX_BUFFERED)
+        {
+            self.buffered.pop_first();
+            self.history.remove(&net);
+            report.buffer_dropped += 1;
         }
-        self.nacked
-            .retain(|_, at| *at + u64::from(self.ring_ticks) > newest);
+        let ring = u64::from(self.ring_ticks);
+        if !self.nacked.is_empty() {
+            self.nacked.retain(|_, at| *at + ring > newest);
+        }
     }
 
     fn heard(&mut self, tick: u64) {

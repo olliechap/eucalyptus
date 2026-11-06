@@ -90,6 +90,28 @@ fn snapshot(tick: u64, groups: Vec<(u64, Vec<(u32, BodyFn<'_>)>)>) -> Vec<u8> {
     })
 }
 
+/// A `SnapshotMsg` at `tick` of one entity, `index` against `tick − offset`, whose `len` is
+/// the body's bits plus `wrong`. When `wrong` is positive, that many zero bits follow the body.
+fn snapshot_len(tick: u64, offset: u64, index: u32, body: BodyFn<'_>, wrong: i64) -> Vec<u8> {
+    msg(|w| {
+        w.write_bits(5, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_varuint(0).unwrap();
+        w.write_varuint(1).unwrap();
+        w.write_varuint(offset).unwrap();
+        w.write_varuint(1).unwrap();
+        w.write_varuint(u64::from(index)).unwrap();
+        w.write_bits(0, 10).unwrap();
+        let len = i64::from(body_bits(|w| body(w))) + wrong;
+        w.write_varuint(len as u64).unwrap();
+        body(w);
+        for _ in 0..wrong.max(0) {
+            w.write_bool(false).unwrap();
+        }
+        w.write_varuint(0).unwrap();
+    })
+}
+
 fn msg(write: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
     let mut buf = vec![0u8; 256];
     let mut w = BitWriter::new(&mut buf);
@@ -413,10 +435,33 @@ fn hostile_snapshots_are_refused_whole() {
         refused(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
         "a retired chunk"
     );
-    // A body shorter than its length.
-    let mut short = snapshot(3, vec![(0, vec![(0, full(1))])]);
-    short.push(0);
-    assert!(refused(&short), "bytes after the end");
+    // Bytes after the end.
+    let mut trailing = snapshot(3, vec![(0, vec![(0, full(1))])]);
+    trailing.push(0);
+    assert!(refused(&trailing), "bytes after the end");
+    // A body must fill its `len` exactly, a full state's and a delta's, baseline held or not.
+    let held = || -> BodyFn<'static> {
+        Box::new(|w: &mut BitWriter<'_>| {
+            w.write_bool(true).unwrap();
+            w.write_bool(true).unwrap();
+            Spot { x: 4.0, tag: 2 }
+                .encode_delta(&Spot { x: 3.0, tag: 2 }, w)
+                .unwrap();
+            w.write_bool(false).unwrap();
+        })
+    };
+    assert!(!refused(&snapshot_len(3, 0, 0, full(1), 0)));
+    assert!(!refused(&snapshot_len(6, 1, 1, held(), 0)));
+    for wrong in [-1, 1, 8] {
+        assert!(
+            refused(&snapshot_len(3, 0, 0, full(1), wrong)),
+            "a full state {wrong} bits off its len"
+        );
+        assert!(
+            refused(&snapshot_len(6, 1, 1, held(), wrong)),
+            "a delta {wrong} bits off its len"
+        );
+    }
     // A delta adding a component its baseline holds.
     let add_held = snapshot(
         6,

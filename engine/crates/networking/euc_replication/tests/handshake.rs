@@ -14,8 +14,8 @@ use euc_replication::{
 };
 use euc_transport::{
     BitWriter, Channel, ChannelDesc, ChannelId, ChannelLayout, ConnectionId, Endpoint,
-    EndpointDesc, Key, LoopbackNet, NetClock, NetCodec, NetInstant, TransportEvents,
-    TransportPlugin, MAX_MESSAGE_BYTES, TRANSPORT_PLUGIN,
+    EndpointDesc, Key, LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner,
+    NetInstant, TransportEvents, TransportPlugin, MAX_MESSAGE_BYTES, TRANSPORT_PLUGIN,
 };
 
 /// What a refused `Hello` must return.
@@ -936,29 +936,86 @@ fn an_owner_slot_over_64_bytes_is_refused() {
 
 #[test]
 fn no_snapshot_before_the_hello_is_acked() {
-    let mut s = Session::new(1);
+    let link = |lose_up: bool, lose_down: bool| {
+        let side = |lose: bool| LinkModel {
+            loss: if lose {
+                LossModel::Random { p: 1.0 }
+            } else {
+                LossModel::None
+            },
+            ..LinkModel::default()
+        };
+        NetConditioner {
+            upstream: side(lose_up),
+            downstream: side(lose_down),
+            seed: 1,
+        }
+    };
+    let mut s = Session::with(1, |_| Some(link(false, false)), |_| {});
     s.record = true;
     let e = s.spawn();
     s.server
         .world
         .insert(e, Position { x: 1.0, y: 2.0 })
         .unwrap();
-    let mut hello_at = None;
-    let mut first_snapshot = None;
-    for step in 0..60 {
-        s.step();
-        let c = &s.clients[0];
-        let got = c.received.last().unwrap();
-        if hello_at.is_none() && c.core.server_tick().is_some() {
-            hello_at = Some(step);
+    let snapshots = |s: &Session| {
+        s.clients[0]
+            .received
+            .iter()
+            .flatten()
+            .filter(|(ch, _)| *ch == s.channels.snapshot.0)
+            .count()
+    };
+    // The server's first flush to the connection, which carries its `Hello`, is lost.
+    let mut lost = false;
+    for _ in 0..60 {
+        s.now = s.now.add_micros(TICK_US);
+        s.tick += 1;
+        let now = s.now;
+        s.clients[0].endpoint.flush(now).unwrap();
+        let srv = &mut s.server;
+        srv.endpoint.poll(now, &mut srv.events).unwrap();
+        srv.core
+            .receive(&mut srv.world, &mut srv.endpoint, &srv.events, s.tick)
+            .unwrap();
+        s.last_send = srv
+            .core
+            .send(&mut srv.world, &mut srv.endpoint, s.tick)
+            .unwrap();
+        srv.endpoint.flush(now).unwrap();
+        let first = !lost && s.server_conn(0).is_some();
+        let c = &mut s.clients[0];
+        if first {
+            assert!(c.endpoint.set_conditioner(&link(false, true)));
         }
-        if first_snapshot.is_none() && got.iter().any(|(ch, _)| *ch == s.channels.snapshot.0) {
-            first_snapshot = Some(step);
+        c.endpoint.poll(now, &mut c.events).unwrap();
+        c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
+        if first {
+            assert!(c.endpoint.set_conditioner(&link(false, false)));
+            lost = true;
+            break;
         }
     }
-    let (hello_at, first_snapshot) = (hello_at.unwrap(), first_snapshot.unwrap());
-    // The server's `Hello` must be acked first, which takes the client's next flush.
-    assert!(first_snapshot > hello_at, "{hello_at} {first_snapshot}");
+    assert!(lost);
+    // Until the client's `Hello` has passed on the server, before the server's resent one
+    // arrives.
+    for _ in 0..60 {
+        s.step();
+        if s.server.core.clients().count() == 1 {
+            break;
+        }
+    }
+    assert_eq!(s.server.core.clients().count(), 1);
+    assert!(s.clients[0].core.server_tick().is_none());
+    // The server's `Hello` arrives, and the client's acks are lost.
+    assert!(s.clients[0].endpoint.set_conditioner(&link(true, false)));
+    s.run(60);
+    assert!(s.clients[0].core.server_tick().is_some());
+    assert!(s.server_conn(0).is_some());
+    assert_eq!(snapshots(&s), 0);
+    assert!(s.clients[0].endpoint.set_conditioner(&link(false, false)));
+    s.run(60);
+    assert!(snapshots(&s) > 0);
     s.check_all().unwrap();
 }
 

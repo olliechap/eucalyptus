@@ -735,3 +735,82 @@ fn net_entities_in_a_snapshot_are_held() {
         }
     }
 }
+
+#[test]
+fn oversize_drops_a_full_state_in_flight() {
+    // 50 ms each way, so a full state is still in flight when its entity grows oversize.
+    let slow = LinkModel {
+        latency_ms: 50.0,
+        ..LinkModel::default()
+    };
+    let mut s = Session::with(
+        1,
+        |_| Some(NetConditioner::symmetric(slow.clone(), 21)),
+        |_| {},
+    );
+    s.connect_all();
+    s.run(30);
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 1.0 })
+        .unwrap();
+    let mut sent = false;
+    for _ in 0..10 {
+        s.step();
+        if s.last_send.full_states > 0 {
+            sent = true;
+            break;
+        }
+    }
+    assert!(sent);
+    // Oversize before that full state is acked: its components go as `EventState`s and move
+    // the client past it.
+    insert_bulk(&mut s.server.world, e, 10, i64::MIN);
+    // Inside the ring, so the full state stays a usable baseline.
+    s.run(20);
+    s.check_all().unwrap();
+    let p = s.proxy(0, e).unwrap();
+    assert!(s.clients[0].world.get::<Bulk9>(p).is_some());
+    // It fits again with the in-flight full state's values, and the first message after is
+    // lost. Had that full state become the baseline, the delta against it would be empty, the
+    // entity covered after the loss, and the bulk components left on the client.
+    insert_bulk(&mut s.server.world, e, 0, 0);
+    assert!(s.clients[0].endpoint.set_conditioner(&blackout(22)));
+    s.step();
+    assert!(s.clients[0]
+        .endpoint
+        .set_conditioner(&NetConditioner::symmetric(slow, 23)));
+    s.run(60);
+    s.check_all().unwrap();
+    assert!(s.clients[0].world.get::<Bulk0>(p).is_none());
+}
+
+#[test]
+fn a_refused_event_write_is_resent() {
+    // A 2 KiB unacked cap: one tick's labels pass it.
+    let mut s = Session::with(1, |_| None, |d| d.config.reliable_unacked_cap = 2 * 1024);
+    s.connect_all();
+    let entities: Vec<Entity> = (0..200)
+        .map(|k| {
+            let e = s.spawn();
+            s.server.world.insert(e, Label(k)).unwrap();
+            e
+        })
+        .collect();
+    for _ in 0..300 {
+        s.step();
+        if s.check_all().is_ok() && s.clients[0].core.map().len() == entities.len() {
+            break;
+        }
+    }
+    s.check_all().unwrap();
+    // Every label changes once; the writes past the cap are refused, and nothing changes after.
+    for (k, e) in entities.iter().enumerate() {
+        s.server.world.insert(*e, Label(1000 + k as u32)).unwrap();
+    }
+    s.step();
+    assert!(s.last_send.blocked > 0, "{:?}", s.last_send);
+    s.run(120);
+    s.check_all().unwrap();
+}

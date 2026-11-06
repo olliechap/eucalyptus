@@ -61,8 +61,9 @@ fn churn(s: &mut Session, entities: &[Entity], rng: &mut Rng, changes: usize) {
     }
 }
 
-/// `Session::step`, returning the seconds the server's `receive` and `send` took.
-fn timed_step(s: &mut Session) -> f64 {
+/// `Session::step`, returning the seconds the server's `receive` and `send` took, and the
+/// clients' `receive`s together.
+fn timed_step(s: &mut Session) -> (f64, f64) {
     s.now = s.now.add_micros(TICK_US);
     s.tick += 1;
     let now = s.now;
@@ -81,11 +82,14 @@ fn timed_step(s: &mut Session) -> f64 {
         .unwrap();
     let took = started.elapsed().as_secs_f64();
     srv.endpoint.flush(now).unwrap();
+    let mut clients = 0.0;
     for c in &mut s.clients {
         c.endpoint.poll(now, &mut c.events).unwrap();
+        let started = Instant::now();
         c.last = c.core.receive(&mut c.world, &mut c.endpoint, &c.events);
+        clients += started.elapsed().as_secs_f64();
     }
-    took
+    (took, clients)
 }
 
 #[test]
@@ -112,16 +116,26 @@ fn bench_repl_16x60() {
         churn(&mut s, &entities, &mut rng, 200);
         timed_step(&mut s);
     }
+    let mut client = 0.0;
+    let mut ticks = 0;
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| {
             let mut total = 0.0;
             for _ in 0..60 {
                 churn(&mut s, &entities, &mut rng, 200);
-                total += timed_step(&mut s);
+                let (server, clients) = timed_step(&mut s);
+                total += server;
+                client += clients;
+                ticks += 1;
             }
             total / 60.0
         })
         .collect();
+    // Reported, not recorded: one client's receive of 200 changed entities of 2,000 held.
+    println!(
+        "client receive: {:.3} ms mean",
+        client * 1e3 / f64::from(ticks * s.clients.len() as u32)
+    );
     euc_verify_harness::bench::record(
         concat!(env!("CARGO_PKG_NAME"), "::bench_repl_16x60"),
         "s",
