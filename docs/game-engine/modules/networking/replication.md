@@ -177,7 +177,15 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Sinks cannot fail.** One that despawns its proxy skips the rest of that proxy's state.
 - **Counts:** `routed` and `routed_removed`.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), dense per-client records (REPL-21), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (dense records and the send path, REPL-21, review).** No wire or behaviour change; every earlier test passes unchanged and `tests/alloc.rs` still counts 0.
+- **Per-client records.** Each view's records are 16 bytes of hot fields in a compact list: the NetEntity, `acked` and `covered` as the low 32 bits of their ticks (read back against the newest tick sent, exact within 2^32 ticks, as the state history does), and flags. An open-addressed index (linear probing, at most 7/8 full) maps a NetEntity index to its slot in O(1), with the generation checked on every lookup. The `events` bookkeeping sits in a cold side table that only entities with event-stream state or a pending `Spawn` use.
+- **Server tables.** The NetEntity table and the entity-to-NetEntity map are arrays by index. The serialise-once cache finds a change by index, not by searching the change list.
+- **The send path.** `write_snapshot` copies cached bodies 64 bits at a time. Candidates go round-robin in index order, so a message's plan is put in wire order (groups by offset, then index) by a counting pass, with no sort per flush.
+- **Order.** Spawns, despawns and `Snapshot::entities` keep NetEntity order (the last now index order); the per-client walk looks each side up in the other instead of merging two trees.
+- **Memory.** At the P6 shape (150 clients holding 8,000 of 60,000 indices each) the hot records are 19.2 MB, as estimated; the lookup tables add 5.5 MB, 24.7 MB in all (20.6 bytes per entity), inside the 64 MB server budget.
+- **Budget.** `bench_repl_16x60`: 0.7 ms a tick, from 2.6 ms on the same container (gather 0.10 ms, `Spawn`/`EventState` checks 0.20 ms, snapshot selection and writing 0.36 ms). REPL-20 and REPL-07 take on the rest of the 0.4 ms limit.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 

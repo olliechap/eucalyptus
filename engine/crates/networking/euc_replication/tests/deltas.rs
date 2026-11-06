@@ -814,3 +814,37 @@ fn a_refused_event_write_is_resent() {
     s.run(120);
     s.check_all().unwrap();
 }
+
+/// REPL-21: a despawned index reused with a new generation starts with no baseline on every
+/// client, although the new entity's state equals the old one's and the old baseline is still
+/// inside the ring.
+#[test]
+fn reused_index_never_reads_the_old_record() {
+    let clients = 3;
+    let mut s = Session::with(clients, |k| Some(clean(40 + k as u64)), |_| {});
+    s.connect_all();
+    s.run(5);
+    let at = Position { x: 1.0, y: 2.0 };
+    let old = s.spawn();
+    s.server.world.insert(old, at.clone()).unwrap();
+    s.run(20);
+    s.check_all().unwrap();
+    let old_net = s.server.core.net_entity(old).unwrap();
+    s.server.world.despawn(old).unwrap();
+    // Until every view dropped it and the index is free.
+    s.run(10);
+    let new = s.spawn();
+    s.server.world.insert(new, at).unwrap();
+    let mut full = 0;
+    let mut deltas = 0;
+    for _ in 0..10 {
+        s.step();
+        full += s.last_send.full_states;
+        deltas += s.last_send.deltas;
+    }
+    let new_net = s.server.core.net_entity(new).unwrap();
+    assert_eq!(new_net.index(), old_net.index());
+    assert_ne!(new_net.generation(), old_net.generation());
+    assert_eq!((full, deltas), (clients as u32, 0));
+    s.check_all().unwrap();
+}

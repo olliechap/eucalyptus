@@ -1670,7 +1670,7 @@ spawned entity.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | todo |
+| P3b | M | REPL-04 | review |
 
 **Goal.** The per-client snapshot path costs a few array or hash-slot reads per candidate, never a
 tree search, in the layout P6 keeps, so REPL-07 can gate `bench_repl_16x60` at P3b.
@@ -1699,6 +1699,20 @@ Built note; `cargo run -p xtask -- ci`.
 
 **Review.** No per-candidate tree or map search remains on the snapshot path. It does not delay
 REPL-08: both edit `server.rs`, and the second to merge rebases.
+
+**Built (review).**
+- `src/records.rs`: `Views` (a client's 16-byte hot records, an open-addressed index → slot table at most 7/8 full, and a cold side table for the `events` bookkeeping), `Table` and `ByEntity` (the server's tables by index), all generation-checked.
+- `server.rs`: every per-candidate lookup on the snapshot path is an array read or a hash slot: the view's record, the server table, the state history (`born`, `changed_tick`, already by index) and the serialise-once cache's change position. The resent check is a flag on the record. Candidates are ordered by index, so `flush_plan` puts the plan in wire order with a counting pass over its offsets (kept largest first as they are added) and the round-robin wrap, with no sort; a debug assertion checks the order.
+- `wire.rs`: `write_raw` copies 64-bit words.
+- Ticks in the hot record are their low 32 bits, read back against the newest tick sent: exact within 2^32 ticks (2.2 years at 60 Hz, 1.1 at 128 Hz), as in the state history.
+- The walk looks each side up in the other and sorts only what it found; spawns and despawns go in NetEntity order as before. `Snapshot::entities` is now in index order (no test depended on the order).
+- Tests: every existing test unchanged; `reused_index_never_reads_the_old_record` (3 clients, the old and new entity with equal state, the old baseline inside the ring: every client gets full state); `client_records_memory_at_p6_shape`; `views_match_a_map` (40,000 random inserts and removes with reused indices against a `BTreeMap`); `write_raw_matches_a_bitwise_copy`; record and tick round trips.
+- Bench (release, `cargo test -p euc_replication --release --test bench -- --ignored`, the same container, two runs each): `bench_repl_16x60` 0.7 ms a tick, from 2.6 ms on `main`. Profile split per tick: gather 0.10 ms (from 0.15), the `Spawn`, ownership and `EventState` checks 0.20 ms (from 0.95), the snapshot send path 0.36 ms (from 1.21). Client receive 0.62 ms (unchanged).
+- Memory at the P6 shape: 24.7 MB, 20.6 bytes per relevant entity: 16 for the hot record and 4.6 for the lookup table. The spec's 19 MB estimate counts 16 bytes per entity; the test bounds the total at 16 + 4 × 8/7 bytes per entity.
+
+Still open:
+- Person check: networking code review (module rule 4).
+- Person check: the memory figure counts the lookup table (24.7 MB against the 19 MB estimate, inside the 64 MB server budget).
 
 ### REPL-22 Netcode sinks
 

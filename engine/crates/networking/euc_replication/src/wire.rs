@@ -149,13 +149,24 @@ pub(crate) fn group_bits(offset: u64) -> u64 {
 }
 
 /// Copies `bits` bits of `bytes` into `w`.
+/// Word-wise: whole 64-bit words, then the rest, masked to `bits` (REPL-21).
 pub(crate) fn write_raw(w: &mut BitWriter<'_>, bytes: &[u8], bits: u32) -> Result<(), BitError> {
-    let mut r = BitReader::new(bytes);
+    let len = (bits as usize).div_ceil(8);
+    let Some(bytes) = bytes.get(..len) else {
+        return Err(BitError::Overrun);
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
     let mut left = bits;
-    while left > 0 {
-        let n = left.min(32);
-        w.write_bits(r.read_bits(n)?, n)?;
+    for word in words {
+        let n = left.min(64);
+        let v = u64::from_le_bytes(*word);
+        w.write_bits(if n == 64 { v } else { v & ((1 << n) - 1) }, n)?;
         left -= n;
+    }
+    if left > 0 {
+        let mut tail = [0u8; 8];
+        tail[..rest.len()].copy_from_slice(rest);
+        w.write_bits(u64::from_le_bytes(tail) & ((1 << left) - 1), left)?;
     }
     Ok(())
 }
@@ -534,6 +545,36 @@ pub(crate) fn read_net_entity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The word-wise copy writes what a 32-bit-at-a-time copy writes, at every alignment, and
+    /// refuses bytes shorter than `bits`.
+    #[test]
+    fn write_raw_matches_a_bitwise_copy() {
+        let src: Vec<u8> = (0..40u32).map(|i| (i * 37 + 11) as u8).collect();
+        for lead in 0..9u32 {
+            for bits in [0u32, 1, 7, 8, 31, 32, 33, 63, 64, 65, 127, 128, 200, 320] {
+                let mut a = vec![0u8; 64];
+                let mut b = vec![0u8; 64];
+                let mut wa = BitWriter::new(&mut a);
+                let mut wb = BitWriter::new(&mut b);
+                wa.write_bits(0, lead).unwrap();
+                wb.write_bits(0, lead).unwrap();
+                write_raw(&mut wa, &src, bits).unwrap();
+                let mut r = BitReader::new(&src);
+                let mut left = bits;
+                while left > 0 {
+                    let n = left.min(32);
+                    wb.write_bits(r.read_bits(n).unwrap(), n).unwrap();
+                    left -= n;
+                }
+                assert_eq!(wa.finish(), wb.finish());
+                assert_eq!(a, b, "lead {lead}, bits {bits}");
+            }
+        }
+        let mut buf = vec![0u8; 16];
+        let mut w = BitWriter::new(&mut buf);
+        assert_eq!(write_raw(&mut w, &[0xff], 9), Err(BitError::Overrun));
+    }
 
     #[test]
     fn varuint_bits_match_the_writer() {
