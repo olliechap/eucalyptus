@@ -75,7 +75,7 @@ fn batched_io_hot_path_does_not_allocate() {
     // Warm up: the first round settles anything lazy in std and the OS.
     round(&mut io, &peer, &payload, &mut buf);
     // The test's thread and the one IO thread.
-    common::alone::assert_threads(2, "before counting");
+    common::alone::wait_for_threads(2, "before counting");
     let before = GLOBAL.report().allocations;
     round(&mut io, &peer, &payload, &mut buf);
     let after = GLOBAL.report().allocations;

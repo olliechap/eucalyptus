@@ -2,7 +2,8 @@
 //! process, so a counting test runs in a binary of its own with `harness = false`: no libtest
 //! main thread does its own bookkeeping inside the counted window. It also checks, where the
 //! platform can say, that the process holds exactly the threads the test made around that
-//! window.
+//! window: it waits for that before the window, since Tracy's threads name themselves only
+//! once they run, and checks it strictly after.
 
 /// The process's live threads on Linux, leaving out Tracy's (`Tracy Profiler` and its workers,
 /// started by the profiler client the dev-dependencies link), which allocate through Tracy's own
@@ -37,6 +38,20 @@ pub fn assert_threads(want: usize, when: &str) {
             "{when}: {live} threads, want {want}; another thread would share the count"
         );
     }
+}
+
+/// Waits, for at most about 5 s, until the process holds `want` threads, then checks as
+/// [`assert_threads`] does. Call it before the counted window: threads started before `main`
+/// (Tracy's) name themselves only once they run, so for a moment after `main` starts one can
+/// still carry the binary's name and be counted. The check after the window stays strict.
+pub fn wait_for_threads(want: usize, when: &str) {
+    for _ in 0..500 {
+        if live_threads().is_none_or(|live| live == want) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_threads(want, when);
 }
 
 /// Runs one counting test as the binary's only work, printing its name and result.

@@ -87,7 +87,7 @@ fn derived_codecs_allocate_nothing() {
     ];
     let acts = [Act::Idle, Act::Walk(1.0), Act::Shoot { slot: 1, target: 2 }];
     let mut buf = [0u8; 256];
-    common::alone::assert_threads(1, "before counting");
+    common::alone::wait_for_threads(1, "before counting");
     let before = GLOBAL.report().allocations;
     for _ in 0..100 {
         exercise(&pawn, &other, &mut buf);

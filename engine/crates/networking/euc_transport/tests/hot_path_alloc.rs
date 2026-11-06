@@ -82,7 +82,7 @@ fn steady_tick_allocates_nothing() {
     for _ in 0..WARM_UP {
         tick(&mut w, &mut server_ev, &mut client_ev);
     }
-    common::alone::assert_threads(1, "before counting");
+    common::alone::wait_for_threads(1, "before counting");
     let before = GLOBAL.report().allocations;
     let mut delivered = (0, 0);
     for _ in 0..COUNTED {

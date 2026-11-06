@@ -560,7 +560,9 @@ thread, which under load can fall inside the counted window. The three counting 
 run with `harness = false` and a plain `main` (`tests/common/alone.rs`), and each checks on
 Linux, before and after counting, that the process holds only the threads the test made: one, or
 two with the batched IO thread. Tracy's profiler threads are left out of that count; they allocate
-through Tracy's own allocator.
+through Tracy's own allocator. They start before `main` and name themselves only once they run,
+so the check before the window waits up to about 5 s for the count; the check after it is strict
+(reviews/allocfix-pr313-review.md, B1).
 
 **Still open.**
 - Person check: rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
