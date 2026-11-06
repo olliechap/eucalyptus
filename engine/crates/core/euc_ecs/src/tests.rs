@@ -1011,3 +1011,288 @@ fn same_type_same_name_is_idempotent() {
     assert_eq!(world.register_component::<Hp>("test::Hp", true), hp);
     assert_eq!(world.component_id("test::Hp"), Some(hp));
 }
+
+// ---------- `ChildOf` on the hook table (ECS-16) ----------
+
+fn family(world: &mut World) -> (Entity, Entity, Entity) {
+    let p1 = world.spawn();
+    let p2 = world.spawn();
+    let child = world.spawn();
+    world.insert(child, ChildOf(p1)).unwrap();
+    (p1, p2, child)
+}
+
+fn kids(world: &World, parent: Entity) -> Vec<Entity> {
+    world
+        .get::<Children>(parent)
+        .map(|children| children.0.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn reparent_moves_child_between_parents() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, p2, child) = family(&mut world);
+    world.insert(child, ChildOf(p2)).unwrap();
+    assert!(kids(&world, p1).is_empty());
+    assert_eq!(kids(&world, p2), vec![child]);
+    assert_eq!(world.get::<ChildOf>(child), Some(&ChildOf(p2)));
+}
+
+#[test]
+fn removing_childof_unlinks_parent() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, _, child) = family(&mut world);
+    world.remove::<ChildOf>(child).unwrap();
+    assert!(kids(&world, p1).is_empty());
+    assert!(world.get::<ChildOf>(child).is_none());
+}
+
+#[test]
+fn despawning_old_parent_after_reparent_keeps_child() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, p2, child) = family(&mut world);
+    world.insert(child, ChildOf(p2)).unwrap();
+    world.despawn(p1).unwrap();
+    assert!(world.is_alive(child));
+    assert_eq!(kids(&world, p2), vec![child]);
+    world.despawn(p2).unwrap();
+    assert!(
+        !world.is_alive(child),
+        "the new parent's despawn still cascades"
+    );
+}
+
+#[test]
+fn despawning_former_parent_after_remove_keeps_child() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, _, child) = family(&mut world);
+    world.remove::<ChildOf>(child).unwrap();
+    world.despawn(p1).unwrap();
+    assert!(world.is_alive(child));
+}
+
+#[test]
+fn despawning_a_child_unlinks_it() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, _, child) = family(&mut world);
+    world.despawn(child).unwrap();
+    assert!(kids(&world, p1).is_empty());
+}
+
+#[test]
+fn same_parent_again_is_a_no_op() {
+    let mut world = World::new(WorldDesc::default());
+    let (p1, _, child) = family(&mut world);
+    let other = world.spawn();
+    world.insert(other, ChildOf(p1)).unwrap();
+    let before = world.component_stamp::<ChildOf>(child).unwrap();
+    let children_before = world.component_stamp::<Children>(p1).unwrap();
+    world.advance_change_tick();
+    world.advance_change_tick();
+    world.insert(child, ChildOf(p1)).unwrap();
+    assert_eq!(world.component_stamp::<ChildOf>(child), Some(before));
+    assert_eq!(world.component_stamp::<Children>(p1), Some(children_before));
+    assert_eq!(kids(&world, p1), vec![child, other]);
+}
+
+#[test]
+fn children_are_sorted_by_index() {
+    let mut world = World::new(WorldDesc::default());
+    let parent = world.spawn();
+    let children: Vec<Entity> = (0..5).map(|_| world.spawn()).collect();
+    for child in children.iter().rev() {
+        world.insert(*child, ChildOf(parent)).unwrap();
+    }
+    assert_eq!(kids(&world, parent), children);
+    world.remove::<ChildOf>(children[2]).unwrap();
+    let mut expected = children.clone();
+    expected.remove(2);
+    assert_eq!(kids(&world, parent), expected);
+}
+
+#[test]
+fn dead_self_and_cyclic_parents_are_refused() {
+    let mut world = World::new(WorldDesc::default());
+    let root = world.spawn();
+    let child = world.spawn();
+    let grand = world.spawn();
+    world.insert(child, ChildOf(root)).unwrap();
+    world.insert(grand, ChildOf(child)).unwrap();
+    let dead = world.spawn();
+    world.despawn(dead).unwrap();
+    let snapshot = world.snapshot_ron().unwrap();
+    assert_eq!(
+        world.insert(root, ChildOf(dead)),
+        Err(EcsError::Dead(dead.to_bits()))
+    );
+    assert_eq!(
+        world.insert(root, ChildOf(root)),
+        Err(EcsError::HierarchyCycle {
+            child: root.to_bits(),
+            parent: root.to_bits()
+        })
+    );
+    assert_eq!(
+        world.insert(root, ChildOf(grand)),
+        Err(EcsError::HierarchyCycle {
+            child: root.to_bits(),
+            parent: grand.to_bits()
+        })
+    );
+    // Re-parenting the child under its own grandchild is a cycle too.
+    assert!(matches!(
+        world.insert(child, ChildOf(grand)),
+        Err(EcsError::HierarchyCycle { .. })
+    ));
+    assert_eq!(
+        world.snapshot_ron().unwrap(),
+        snapshot,
+        "the world is unchanged"
+    );
+}
+
+#[test]
+fn children_cannot_be_inserted() {
+    let mut world = World::new(WorldDesc::default());
+    let parent = world.spawn();
+    let other = world.spawn();
+    assert_eq!(
+        world.insert(parent, Children(vec![other])),
+        Err(EcsError::EngineMaintained("Children"))
+    );
+    assert!(world.get::<Children>(parent).is_none());
+}
+
+/// Three levels, with a re-parent and a remove before the snapshot.
+fn tree(world: &mut World) -> Vec<Entity> {
+    let ents: Vec<Entity> = (0..7).map(|_| world.spawn()).collect();
+    world.insert(ents[1], ChildOf(ents[0])).unwrap();
+    world.insert(ents[2], ChildOf(ents[0])).unwrap();
+    world.insert(ents[3], ChildOf(ents[1])).unwrap();
+    world.insert(ents[4], ChildOf(ents[1])).unwrap();
+    world.insert(ents[4], ChildOf(ents[2])).unwrap();
+    world.insert(ents[5], ChildOf(ents[3])).unwrap();
+    world.insert(ents[6], ChildOf(ents[2])).unwrap();
+    world.remove::<ChildOf>(ents[6]).unwrap();
+    ents
+}
+
+#[test]
+fn hierarchy_survives_snapshot_round_trip() {
+    let mut world = World::new(WorldDesc::default());
+    let ents = tree(&mut world);
+    let ron = world.snapshot_ron().unwrap();
+    let binary = world.snapshot_binary().unwrap();
+    for restored in [
+        {
+            let mut w = World::new(WorldDesc::default());
+            w.restore_ron(&ron).unwrap();
+            w
+        },
+        {
+            let mut w = World::new(WorldDesc::default());
+            w.restore_binary(&binary).unwrap();
+            w
+        },
+    ] {
+        let mut restored = restored;
+        for entity in &ents {
+            assert_eq!(kids(&restored, *entity), kids(&world, *entity));
+            assert_eq!(
+                restored.get::<ChildOf>(*entity),
+                world.get::<ChildOf>(*entity)
+            );
+        }
+        assert_eq!(restored.snapshot_ron().unwrap(), ron);
+        assert_eq!(restored.snapshot_binary().unwrap(), binary);
+        restored.despawn(ents[1]).unwrap();
+        assert!(!restored.is_alive(ents[3]) && !restored.is_alive(ents[5]));
+        assert!(
+            restored.is_alive(ents[4]),
+            "re-parented away before the snapshot"
+        );
+        assert!(kids(&restored, ents[0]) == vec![ents[2]]);
+    }
+}
+
+#[test]
+fn hierarchy_survives_restore_ron_known() {
+    let mut world = World::new(WorldDesc::default());
+    let ents = tree(&mut world);
+    let ron = world.snapshot_ron().unwrap();
+    let mut fresh = World::new(WorldDesc::default());
+    let (restored, skipped) = fresh.restore_ron_known(&ron).unwrap();
+    assert_eq!((restored, skipped), (1, Vec::<String>::new()));
+    for entity in &ents {
+        assert_eq!(kids(&fresh, *entity), kids(&world, *entity));
+    }
+}
+
+#[test]
+fn world_without_hierarchy_snapshots_as_before() {
+    let build = |links: bool| {
+        let mut world = World::new(WorldDesc::default());
+        world.register_reflected::<Hit>("Hit");
+        let a = world.spawn();
+        let b = world.spawn();
+        world.insert(a, Hit(1)).unwrap();
+        world.insert(b, Hit(2)).unwrap();
+        if links {
+            world.insert(b, ChildOf(a)).unwrap();
+            world.remove::<ChildOf>(b).unwrap();
+        }
+        world.snapshot_binary().unwrap()
+    };
+    let plain = build(false);
+    assert_eq!(
+        blake3::hash(&plain).to_hex().as_str(),
+        WITHOUT_HIERARCHY_MSNP,
+        "a world without a hierarchy snapshots byte for byte as before"
+    );
+    // `Children` stays behind on the former parent, but it is never written.
+    assert_eq!(
+        build(true),
+        plain,
+        "links that were all removed leave no trace"
+    );
+}
+
+/// The blake3 of `world_without_hierarchy_snapshots_as_before`'s MSNP, taken on `main` before
+/// ECS-16.
+const WITHOUT_HIERARCHY_MSNP: &str =
+    "ca4ca94c32bba46781df3e7a657129e71df1b640ca8e508724254b52ca549901";
+
+#[test]
+fn restore_refuses_bad_childof_column() {
+    let mut world = World::new(WorldDesc::default());
+    let a = world.spawn();
+    let b = world.spawn();
+    let dead = world.spawn();
+    world.insert(b, ChildOf(a)).unwrap();
+    world.despawn(dead).unwrap();
+    let good = world.snapshot_ron().unwrap();
+    let bits = |entity: Entity| format!("{:016x}", entity.to_bits());
+    let row_b = format!("Some(\"{}\")", bits(a));
+    assert!(good.contains(&row_b), "{good}");
+    let dead_parent = good.replace(&row_b, &format!("Some(\"{}\")", bits(dead)));
+    let self_parent = good.replace(&row_b, &format!("Some(\"{}\")", bits(b)));
+    // a -> b and b -> a.
+    let cycle = good.replacen("None", &format!("Some(\"{}\")", bits(b)), 1);
+    for bad in [dead_parent, self_parent, cycle] {
+        let mut target = World::new(WorldDesc::default());
+        target.register_reflected::<Hit>("Hit");
+        let keep = target.spawn();
+        target.insert(keep, Hit(9)).unwrap();
+        let before = target.snapshot_ron().unwrap();
+        assert!(
+            matches!(target.restore_ron(&bad), Err(EcsError::Snapshot(_))),
+            "{bad}"
+        );
+        assert_eq!(
+            target.snapshot_ron().unwrap(),
+            before,
+            "the world is unchanged"
+        );
+    }
+}

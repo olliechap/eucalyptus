@@ -15,6 +15,7 @@
 mod agent_surface;
 mod chunk;
 mod guid;
+mod hierarchy;
 mod query;
 mod storage;
 mod system;
@@ -191,15 +192,40 @@ impl<T: Component> AssertMutable<T> {
 pub trait Resource: Send + Sync + 'static {}
 pub trait Event: Send + Sync + 'static {}
 
-/// Parent link. Despawning the parent despawns the child.
+/// Parent link. Immutable: re-parent with [`World::insert`], unparent with [`World::remove`].
+/// Despawning the parent despawns the child. A dead parent, the entity itself or one of its
+/// descendants is refused ([`EcsError::Dead`], [`EcsError::HierarchyCycle`]); the same parent
+/// again changes nothing. World snapshots carry it.
+///
+/// ```compile_fail
+/// # use euc_ecs::{ChildOf, World, WorldDesc};
+/// let mut world = World::new(WorldDesc::default());
+/// let child = world.spawn();
+/// world.get_mut::<ChildOf>(child);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChildOf(pub Entity);
-impl Component for ChildOf {}
+impl Component for ChildOf {
+    const MUTABLE: bool = false;
+}
 
-/// Children maintained by [`World::insert`] of [`ChildOf`].
+/// The children of a parent, maintained by the engine from [`ChildOf`] and sorted by entity
+/// index. That order exists for determinism only (the despawn cascade follows it); a sibling
+/// order users see belongs in a component of its own. Immutable, a public insert is refused
+/// with [`EcsError::EngineMaintained`], and it must not be removed: change the hierarchy
+/// through `ChildOf`.
+///
+/// ```compile_fail
+/// # use euc_ecs::{Children, World, WorldDesc};
+/// let mut world = World::new(WorldDesc::default());
+/// let parent = world.spawn();
+/// world.get_mut::<Children>(parent);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Children(pub Vec<Entity>);
-impl Component for Children {}
+impl Component for Children {
+    const MUTABLE: bool = false;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorldKind {
@@ -274,6 +300,12 @@ pub enum EcsError {
     /// `EntityGuid(0)` is reserved.
     #[error("guid {0:016x} is reserved")]
     ReservedGuid(u64),
+    /// The parent is the child itself or one of its descendants. Both are `Entity::to_bits`.
+    #[error("entity {parent} cannot be the parent of {child}: it is the child or a descendant")]
+    HierarchyCycle { child: u64, parent: u64 },
+    /// The engine maintains this component; it cannot be inserted.
+    #[error("{0} is maintained by the engine and cannot be inserted")]
+    EngineMaintained(&'static str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -631,6 +663,8 @@ impl World {
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
         world.hook::<EntityGuid>(guid::GUID_HOOKS);
+        world.hook::<ChildOf>(hierarchy::CHILD_OF_HOOKS);
+        world.hook::<Children>(hierarchy::CHILDREN_HOOKS);
         world.archetypes.push(Archetype::empty());
         world.by_sig.insert(Vec::new(), 0);
         world
@@ -818,7 +852,6 @@ impl World {
             .get::<Children>(entity)
             .map(|children| children.0.clone())
             .unwrap_or_default();
-        let parent = self.get::<ChildOf>(entity).map(|child| child.0);
         // While the entity is alive and still holds its components, so a hook can read them.
         self.run_remove_hooks(entity);
         self.alive[entity.index as usize] = false;
@@ -828,30 +861,20 @@ impl World {
                 let _ = self.despawn(kid);
             }
         }
-        if let Some(parent) = parent {
-            self.unlink(parent, entity);
-        }
         self.remove_from_storage(entity);
         Ok(())
     }
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) -> Result<(), EcsError> {
         self.flush_reserved();
-        let parent = (&component as &dyn Any)
-            .downcast_ref::<ChildOf>()
-            .map(|child| child.0);
         // Only an immutable type can be hooked (`World::hook`), so for every mutable component
         // this branch is gone at compile time and its insert pays nothing for hooks.
         if !T::MUTABLE
             && let Some(hook) = self.hook_for(TypeId::of::<T>())
         {
-            return self.insert_hooked(entity, component, hook, parent);
+            return self.insert_hooked(entity, component, hook);
         }
-        self.insert_inner(entity, component)?;
-        if let Some(parent) = parent {
-            self.link_child(parent, entity);
-        }
-        Ok(())
+        self.insert_inner(entity, component)
     }
 
     /// [`Self::insert`] for a hooked type: check, then on_remove of the old value, store, then
@@ -863,7 +886,6 @@ impl World {
         entity: Entity,
         component: T,
         hook: ComponentHooks,
-        parent: Option<Entity>,
     ) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         if let Some(check) = hook.check
@@ -879,9 +901,6 @@ impl World {
         self.insert_inner(entity, component)?;
         if let Some(on_insert) = hook.on_insert {
             on_insert(self, entity);
-        }
-        if let Some(parent) = parent {
-            self.link_child(parent, entity);
         }
         Ok(())
     }
@@ -1375,8 +1394,8 @@ impl World {
     where
         T: Component + Serialize + DeserializeOwned + Clone,
     {
-        if name == guid::GUID_COLUMN {
-            debug_assert!(false, "the component name `EntityGuid` is reserved");
+        if name == guid::GUID_COLUMN || name == hierarchy::CHILD_OF_COLUMN {
+            debug_assert!(false, "the component name `{name}` is reserved");
             return;
         }
         self.register_component::<T>(name, self.is_sparse::<T>());
@@ -1402,6 +1421,10 @@ impl World {
                 TypeId::of::<T>() == TypeId::of::<EntityGuid>(),
                 "the component name `EntityGuid` is reserved"
             );
+            return;
+        }
+        if name == hierarchy::CHILD_OF_COLUMN {
+            debug_assert!(false, "the component name `ChildOf` is reserved");
             return;
         }
         self.register_component::<T>(name, self.is_sparse::<T>());
@@ -1560,10 +1583,12 @@ impl World {
 
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
         // The built-in guid column comes first, and only while a live entity holds a guid, so
-        // the bytes depend on the world's state and not on when its first guid arrived.
+        // the bytes depend on the world's state and not on when its first guid arrived. The
+        // `ChildOf` column follows by the same rule (ECS-16).
         let columns = self
             .guid_column()
             .into_iter()
+            .chain(self.child_of_column())
             .chain(self.codecs.iter().map(|codec| ColumnSnap {
                 type_name: codec.name.to_string(),
                 rows: (codec.pull)(self),
@@ -1583,10 +1608,14 @@ impl World {
         // The guid column is checked before anything changes, so a bad one leaves the world as
         // it was.
         let guids = self.check_guid_column(&snap)?;
+        let links = Self::check_child_of_column(&snap)?;
         self.restore_entity_state(snap.generations, snap.alive)?;
         self.restore_guids(guids)?;
+        self.restore_child_of(links)?;
         for column in snap.columns {
-            if column.type_name == guid::GUID_COLUMN {
+            if column.type_name == guid::GUID_COLUMN
+                || column.type_name == hierarchy::CHILD_OF_COLUMN
+            {
                 continue;
             }
             let name = column.type_name;
@@ -1604,15 +1633,26 @@ impl World {
         let snap: WorldSnap =
             ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
         let guids = self.check_guid_column(&snap)?;
+        let links = Self::check_child_of_column(&snap)?;
+        let has_links = snap
+            .columns
+            .iter()
+            .any(|column| column.type_name == hierarchy::CHILD_OF_COLUMN);
         self.restore_entity_state(snap.generations, snap.alive)?;
         let mut restored = 0;
         if !guids.is_empty() {
             self.restore_guids(guids)?;
             restored += 1;
         }
+        if has_links {
+            self.restore_child_of(links)?;
+            restored += 1;
+        }
         let mut skipped = Vec::new();
         for column in snap.columns {
-            if column.type_name == guid::GUID_COLUMN {
+            if column.type_name == guid::GUID_COLUMN
+                || column.type_name == hierarchy::CHILD_OF_COLUMN
+            {
                 continue;
             }
             match self.codecs.iter().position(|c| c.name == column.type_name) {
@@ -2135,39 +2175,6 @@ impl World {
         }
     }
 
-    fn link_child(&mut self, parent: Entity, child: Entity) {
-        if !self.is_alive(parent) || parent == child {
-            return;
-        }
-        let mut kids = self
-            .get::<Children>(parent)
-            .map(|children| children.0.clone())
-            .unwrap_or_default();
-        if kids.contains(&child) {
-            return;
-        }
-        kids.push(child);
-        let _ = self.insert_inner(parent, Children(kids));
-    }
-
-    fn unlink(&mut self, parent: Entity, child: Entity) {
-        if !self.is_alive(parent) {
-            return;
-        }
-        let Some(mut kids) = self
-            .get::<Children>(parent)
-            .map(|children| children.0.clone())
-        else {
-            return;
-        };
-        let before = kids.len();
-        kids.retain(|kid| *kid != child);
-        if kids.len() == before {
-            return;
-        }
-        let _ = self.insert_inner(parent, Children(kids));
-    }
-
     fn remove_from_storage(&mut self, entity: Entity) {
         let types = self.sparse_types.clone();
         for ty in types {
@@ -2450,8 +2457,10 @@ impl World {
     fn schema_hash(&self) -> u64 {
         let mut hash = 0xcbf29ce484222325u64;
         let guid_column = (!self.guids.is_empty()).then_some(guid::GUID_COLUMN);
+        let child_of_column = self.has_hierarchy().then_some(hierarchy::CHILD_OF_COLUMN);
         for name in guid_column
             .into_iter()
+            .chain(child_of_column)
             .chain(self.codecs.iter().map(|codec| codec.name))
         {
             for byte in name.as_bytes() {
