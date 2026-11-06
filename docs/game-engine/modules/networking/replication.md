@@ -925,7 +925,8 @@ NetClassDesc(
   many query origins in one pass) and `set_shard_cells` for meshed servers. Replication owns
   per-client cell selection.
 - **ecs**: per-component-type change iteration across archetypes without a typed query (dynamic
-  `Changed` by `ComponentId`), since the replication gatherer works from registry ids.
+  `Changed` by `ComponentId`), since the replication gatherer works from registry ids. Removals
+  (component removed or entity despawned) come from removal records by `ComponentId` (ECS-19).
 - **reflection**: none. `#[net(...)]` hints stay opaque in `FieldAttr::extra` (REFL-D5); replication
   parses them and exports them through `ReplicationRegistry::export_schema`.
 
@@ -981,8 +982,9 @@ Bootstrap crates must never leak into public types (`xtask check-deps` enforces)
 ## Everything needed to be fully operational
 
 - **Transport v1** with channels and ack notifications; loopback for PIE.
-- **ECS hooks**: dynamic change iteration (Interface request), `WorldSnapshot` for join-in-progress
-  catch-up of large state.
+- **ECS hooks**: dynamic change iteration (Interface request; met by `World::changed_since` and
+  `World::component_id`, ECS-11, with removals pending ECS-19), `WorldSnapshot` for
+  join-in-progress catch-up of large state.
 - **World-partition server mode** and `SpatialQuery::cell_membership`.
 - **Macros**: `#[replicated]` and `#[rpc]` with compile errors that name the offending field and
   the missing attribute (agents read them).
