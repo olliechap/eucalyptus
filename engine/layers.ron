@@ -255,6 +255,9 @@
         // The runtime `replicated` parser uses the key table the derive checks with (REPL-01;
         // REFL-04 decision, one key table per owner).
         ("euc_replication", "euc_replication_attrs"),
+        // Netcode reads ownership and takes predicted state through a replication sink, and puts
+        // the server timing report in the owner slot (NETC-01 review, NETC-03).
+        ("euc_netcode", "euc_replication"),
         // The derive and `#[rpc]` check their keys with replication's key table (REPL-01).
         ("euc_replication_macros", "euc_replication_attrs"),
         // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
