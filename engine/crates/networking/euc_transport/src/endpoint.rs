@@ -2525,6 +2525,101 @@ mod tests {
     }
 
     #[test]
+    fn a_polled_response_keeps_the_poll_now_for_the_token() {
+        // Every server datagram is stamped 400 ms before its poll; the first poll's stamp is
+        // replaced by `now`, and the second's lies after the first poll, so it is kept.
+        let net = LoopbackNet::new();
+        let io = StampIo {
+            inner: net.socket(SERVER_ADDR).unwrap(),
+            stamp: |now| NetInstant(now.0 - 400_000),
+        };
+        let key = Key::derive("tran-15", b"server");
+        let mut server =
+            Endpoint::new(EndpointDesc::server(PROTOCOL, layout(), key), Box::new(io)).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let created = 1_000;
+        let expires = created + 30;
+        let (mut client, _) = tapped(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            client_addr(1_001),
+        );
+        // The request at half a second before the token's expiry second.
+        let mut now = NetInstant::from_secs(expires - 1).add_millis(500);
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, created, 1))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        now = now.add_millis(10);
+        client.poll(now, &mut ev).unwrap();
+        client.flush(now).unwrap();
+        // The response is polled at the expiry second, stamped 400 ms before it.
+        let poll_now = NetInstant::from_secs(expires);
+        let refused = server.counters().tokens_refused;
+        server.poll(poll_now, &mut ev).unwrap();
+        assert!(
+            server.counters().tokens_refused > refused,
+            "refused as expired on the poll's now"
+        );
+        assert_eq!(server.counters().connections_opened, 0);
+        assert!(server.limiter.iter().any(|(_, last)| *last == poll_now));
+    }
+
+    #[test]
+    fn an_ack_stamped_before_its_packet_left_gives_no_rtt_sample() {
+        // Every client datagram is stamped 9 ms before its poll.
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-15", b"server");
+        let (mut server, _) = tapped(
+            EndpointDesc::server(PROTOCOL, layout(), key),
+            &net,
+            SERVER_ADDR,
+        );
+        let io = StampIo {
+            inner: net.socket(client_addr(1_001)).unwrap(),
+            stamp: |now| NetInstant(now.0 - 9_000),
+        };
+        let mut client =
+            Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, 1_000, 1))
+            .unwrap();
+        pump(&mut client, &mut server, &mut now);
+        assert_eq!(client.connected_count(), 1);
+        let id = client.connections().next().unwrap().id;
+        let mut ev = TransportEvents::default();
+        let mut round = |client: &mut Endpoint, now: NetInstant, send: u64, ack: u64, poll: u64| {
+            client
+                .connection_mut(id)
+                .unwrap()
+                .send(ChannelId(0), b"x")
+                .unwrap();
+            client.flush(now.add_millis(send)).unwrap();
+            server.poll(now.add_millis(ack), &mut ev).unwrap();
+            server.flush(now.add_millis(ack)).unwrap();
+            client.poll(now.add_millis(poll), &mut ev).unwrap();
+        };
+        // Sent at t, polled at t + 20 and stamped t + 11: an 11 ms sample each round.
+        for _ in 0..20 {
+            round(&mut client, now, 0, 10, 20);
+            now = now.add_millis(20);
+        }
+        let srtt = client.connection(id).unwrap().srtt_us();
+        assert!(srtt > 5_000, "a real RTT first: {srtt} us");
+        // Sent at t + 8, polled at t + 10 and stamped t + 1, before the packet left: no sample.
+        for _ in 0..20 {
+            round(&mut client, now, 8, 9, 10);
+            now = now.add_millis(10);
+        }
+        assert_eq!(client.connection(id).unwrap().srtt_us(), srtt);
+    }
+
+    #[test]
     fn handshake_timing_stays_on_the_poll() {
         let key = Key::derive("tran-15", b"server");
         let net = LoopbackNet::new();
