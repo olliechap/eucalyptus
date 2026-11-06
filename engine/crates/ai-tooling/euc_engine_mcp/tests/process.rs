@@ -5,10 +5,11 @@
 //! The fixture game crate is built as `crash` together with the child binary, in one cargo
 //! command, so both share one build of every dependency (as `euc_script`'s reload test does).
 //!
-//! Nothing here is left in the system temp dir: the child binary and fixture library go to one
-//! fixed folder under `CARGO_TARGET_TMPDIR`, cleared at the start of each run, with the binary
-//! hard-linked rather than copied where the filesystem allows; each test's project folder is
-//! removed when the test ends, pass or fail.
+//! Nothing here is left in the system temp dir. The child binary and fixture library go to a
+//! folder per test process under `CARGO_TARGET_TMPDIR`, with the binary hard-linked rather than
+//! copied where the filesystem allows. A static is never dropped, so each run removes the folders
+//! of test processes that are no longer alive, never another live run's. Each test's project
+//! folder is removed when the test ends, pass or fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,10 +49,9 @@ fn built() -> &'static (PathBuf, PathBuf) {
             .status()
             .expect("cargo");
         assert!(status.success(), "building the server and fixture failed");
-        // One fixed folder, so a run never leaves more than one copy behind. A static is never
-        // dropped, so it is cleared here, at the start of the next run, instead.
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_mcp_process");
-        let _ = std::fs::remove_dir_all(&dir);
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_mcp_process");
+        sweep_dead_runs(&base);
+        let dir = base.join(std::process::id().to_string());
         std::fs::create_dir_all(&dir).unwrap();
         let name = |stem: &str, prefix: &str, suffix: &str| format!("{prefix}{stem}{suffix}");
         let lib = dir.join(name("crash_fixture", "", std::env::consts::DLL_SUFFIX));
@@ -88,6 +88,27 @@ impl std::ops::Deref for Project {
 impl Drop for Project {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes the per-process folders under `base` whose process has exited. A live run's folder is
+/// never touched, so concurrent test processes sharing a target dir cannot pull a binary out from
+/// under each other. Without `/proc` nothing is swept.
+fn sweep_dead_runs(base: &Path) {
+    if !Path::new("/proc/self").exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
