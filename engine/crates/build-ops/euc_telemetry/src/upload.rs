@@ -588,23 +588,6 @@ impl Spool {
             }
         }
     }
-
-    /// Removes the files a consent level no longer covers, without reading any: crash files
-    /// need crash consent, and event files are kept only where every class is allowed. An
-    /// [`Uploader`] applies the full rule instead ([`Uploader::set_consent`]), which keeps a
-    /// batch's allowed events. Removes every `*.tmp` file too.
-    pub fn forget(&self, consent: Consent) {
-        self.remove_tmp();
-        for (p, kind) in self.pending() {
-            let keep = match kind {
-                SpoolKind::Events => consent.allows_every_class(),
-                SpoolKind::Crash => consent.allows_crashes(),
-            };
-            if !keep {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
 }
 
 /// A spool file name: `{seq:020}-{kind}.json` or `{seq:020}-{region}-{kind}.json`. Returns the
@@ -893,7 +876,7 @@ impl Uploader {
             if events == 0 {
                 break;
             }
-            if self.post_batch(&body, consent, region.as_deref(), &mut report) {
+            if self.post_batch(sink, &body, consent, region.as_deref(), &mut report) {
                 report.batches_sent += 1;
                 report.events_sent += events;
             } else {
@@ -1025,7 +1008,7 @@ impl Uploader {
                 }
                 let mut batch = VecDeque::new();
                 let (body, n) = encode_events(registry, &mut h.events, self.batch_bytes);
-                if self.post_batch(&body, consent, h.region.as_deref(), report) {
+                if self.post_batch(sink, &body, consent, h.region.as_deref(), report) {
                     report.batches_sent += 1;
                     report.events_sent += n;
                     continue;
@@ -1065,7 +1048,9 @@ impl Uploader {
             let region = Spool::region_of(&path);
             let sent = match kind {
                 // The spool keeps JSON; a batch is compressed as it is sent.
-                SpoolKind::Events => self.post_batch(&body, consent, region.as_deref(), report),
+                SpoolKind::Events => {
+                    self.post_batch(sink, &body, consent, region.as_deref(), report)
+                }
                 SpoolKind::Crash => {
                     let request = Request::post(kind.path(), "application/json", body)
                         .declared(consent, region.as_deref());
@@ -1096,6 +1081,7 @@ impl Uploader {
     /// to the report.
     fn post_batch(
         &mut self,
+        sink: &BatchingSink,
         json: &[u8],
         consent: Consent,
         region: Option<&str>,
@@ -1117,6 +1103,10 @@ impl Uploader {
                     report.json_fallback = true;
                 }
                 _ => return false,
+            }
+            // The JSON resend is a new request: consent is read again first (TELE-15).
+            if sink.consent() != consent {
+                return false;
             }
         }
         let request =

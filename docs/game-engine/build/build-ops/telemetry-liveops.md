@@ -337,7 +337,7 @@ online services spec's Resolution note on `AccountId`.
 so nothing spooled before a withdrawal is sent after the player consents again. Rules and tests:
 reviews/tele15-expansion-review.md.
 
-**Read first.** That review; `upload.rs` (`forget`, `Spool::forget`, `Uploader::set_consent`,
+**Read first.** That review; `upload.rs` (`forget`, `Uploader::set_consent`,
 `flush`, `spool_body`, `upload_crash`); `lib.rs` (`set_consent`, `set_uploader`, `tick`,
 `upload_crash_reports`); reviews/tele14-expansion-review.md RC2 and RC5.
 
@@ -355,7 +355,8 @@ region store is empty after re-consent), `lowering_to_crashes_keeps_only_crash_e
 `attaching_an_uploader_purges_an_old_spool`, `a_quick_full_crashes_full_sends_no_old_perf_events`,
 `unchanged_consent_does_not_touch_the_spool`, `withdrawing_removes_tmp_files`,
 `a_flush_stops_when_consent_drops_mid_flush`,
-`a_crash_not_kept_after_withdrawal_keeps_its_local_report`.
+`a_crash_not_kept_after_withdrawal_keeps_its_local_report`,
+`no_json_resend_after_a_withdrawal_during_a_415`.
 
 **Done when.** `cargo test -p euc_telemetry`; `cargo run -p xtask -- ci`.
 
@@ -369,7 +370,7 @@ function in `upload.rs`, written with `Consent`'s methods (`allows_every_class`,
 `Spool::open`. `Uploader::attach` gives the uploader the client's sink, whose consent `flush`,
 `spool_body` and `upload_crash` read again before each request and write. `upload_crash` returns
 `NoConsent` when consent dropped before it could spool, and `Io` when the spool write failed, so
-`upload_crash_reports` removes a local report only after a send or a confirmed spool write.
+`upload_crash_reports` removes a local report only after a send or a confirmed spool write. A JSON resend after a 415 reads consent again first. `Spool::forget`, a coarser second copy of the rule that nothing called, is removed.
 
 Still open: none for the engine. The person-only review of this consent change was ruled under
 Ollie's delegation in reviews/tele15-expansion-review.md.

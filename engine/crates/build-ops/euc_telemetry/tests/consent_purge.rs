@@ -371,3 +371,50 @@ fn withdrawing_removes_tmp_files() {
     assert!(!tmp.exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Answers a compressed batch with 415 after lowering the sink's consent, as a withdrawal on
+/// another thread during that request would.
+struct WithdrawsOn415 {
+    sink: Arc<Mutex<Option<Arc<BatchingSink>>>>,
+    sent: Arc<Mutex<Vec<String>>>,
+}
+
+impl Transport for WithdrawsOn415 {
+    fn send(&mut self, request: &Request) -> Result<Response, TelemetryError> {
+        self.sent.lock().unwrap().push(request.content_type.clone());
+        if let Some(sink) = self.sink.lock().unwrap().take() {
+            sink.set_consent(Consent::None);
+        }
+        Ok(Response {
+            status: 415,
+            body: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn no_json_resend_after_a_withdrawal_during_a_415() {
+    let dir = temp("json-415");
+    let spool = Spool::open(&dir, 8).unwrap();
+    let mut c = bare_client(Consent::Full);
+    let slot = Arc::new(Mutex::new(None));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    c.set_uploader(Uploader::new(
+        Box::new(WithdrawsOn415 {
+            sink: slot.clone(),
+            sent: sent.clone(),
+        }),
+        Some(spool.clone()),
+    ));
+    *slot.lock().unwrap() = Some(c.sink().clone());
+    start(&c, 0.0);
+    let report = c.tick(100.0, ok).upload.unwrap();
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [BATCH_ZSTD_CONTENT_TYPE],
+        "no JSON resend"
+    );
+    assert_eq!(report.spooled, 0);
+    assert!(spool.pending().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
