@@ -55,6 +55,21 @@ impl Consent {
         }
     }
 
+    /// Whether every event class may be kept at this level.
+    pub fn allows_every_class(self) -> bool {
+        EventClass::ALL.iter().all(|&c| self.allows(c))
+    }
+
+    /// Whether no event class may be kept at this level.
+    pub fn allows_no_class(self) -> bool {
+        !EventClass::ALL.iter().any(|&c| self.allows(c))
+    }
+
+    /// Whether nothing at all may be sent at this level: no event class and no crash report.
+    pub fn allows_nothing(self) -> bool {
+        self.allows_no_class() && !self.allows_crashes()
+    }
+
     /// Whether crash reports may be uploaded at this level.
     pub fn allows_crashes(self) -> bool {
         self >= Consent::Crashes

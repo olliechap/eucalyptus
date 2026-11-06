@@ -190,6 +190,8 @@ pub struct TelemetryClient {
     last_poll_s: Option<f64>,
     perf: PerfSampler,
     killed: bool,
+    /// The consent last applied to the ring, held events and spool (TELE-15).
+    applied: Consent,
 }
 
 impl TelemetryClient {
@@ -220,6 +222,7 @@ impl TelemetryClient {
             last_poll_s: None,
             perf: PerfSampler::default(),
             killed: false,
+            applied: settings.effective_consent(),
         }
     }
 
@@ -272,7 +275,14 @@ impl TelemetryClient {
 
     /// Sets the uploader; it sends under the account's region, and takes over any events held
     /// from an earlier region.
+    ///
+    /// The consent in force is applied to the uploader's spool at once, so a spool left by an
+    /// earlier run is purged to it before anything is sent (TELE-15).
     pub fn set_uploader(&mut self, mut uploader: Uploader) {
+        uploader.attach(Arc::clone(&self.sink));
+        let consent = self.consent();
+        uploader.set_consent(consent, &self.registry);
+        self.applied = consent;
         for (region, events) in self.held.drain(..) {
             uploader.hold(region, events, &self.registry);
         }
@@ -313,11 +323,17 @@ impl TelemetryClient {
         self.set_consent(self.consent());
     }
 
-    /// Applies a consent level to the ring and to events held across a region change.
+    /// Applies a consent level to the ring and to events held across a region change, and,
+    /// when it differs from the level last applied (in either direction), to the uploader's
+    /// held events and spool at once (TELE-15). The player's choice and the kill switch both
+    /// come here.
     fn set_consent(&mut self, consent: Consent) {
         self.sink.set_consent(consent);
-        if let Some(u) = self.uploader.as_mut() {
-            u.set_consent(consent, &self.registry);
+        if consent != self.applied {
+            if let Some(u) = self.uploader.as_mut() {
+                u.set_consent(consent, &self.registry);
+            }
+            self.applied = consent;
         }
         let registry = &self.registry;
         for (_, events) in &mut self.held {
@@ -409,16 +425,18 @@ impl TelemetryClient {
         validate: impl Fn(&str, &SettingValue) -> Result<(), String>,
     ) -> TickReport {
         let mut report = TickReport::default();
-        if self.settings.effective_consent() == Consent::None || self.region_paused.is_some() {
+        if self.settings.effective_consent().allows_nothing() || self.region_paused.is_some() {
             return report;
         }
-        let Some(uploader) = self.uploader.as_mut() else {
+        if self.uploader.is_none() {
             return report;
-        };
+        }
         let poll_due = self
             .last_poll_s
             .is_none_or(|t| now_s - t >= f64::from(self.settings.config_poll_s));
-        if let (true, Some(cache)) = (poll_due, self.config.as_mut()) {
+        if let (true, Some(cache), Some(uploader)) =
+            (poll_due, self.config.as_mut(), self.uploader.as_mut())
+        {
             self.last_poll_s = Some(now_s);
             let result = cache.fetch(uploader.transport(), validate);
             if result.is_ok() {
@@ -429,16 +447,14 @@ impl TelemetryClient {
                     .find(|(k, _)| k == UPLOAD_KEY)
                     .and_then(|(_, v)| v.as_bool())
                     == Some(false);
-                let consent = if self.killed {
-                    Consent::None
-                } else {
-                    self.settings.effective_consent()
-                };
-                self.sink.set_consent(consent);
+                // The kill switch is a withdrawal: it purges like the player's own choice.
+                self.set_consent(self.consent());
             }
             report.config = Some(result);
         }
-        if uploader.due(&self.sink, now_s, f64::from(self.settings.batch_s)) {
+        if let Some(uploader) = self.uploader.as_mut()
+            && uploader.due(&self.sink, now_s, f64::from(self.settings.batch_s))
+        {
             report.upload = Some(uploader.flush(&self.sink, now_s));
         }
         report
@@ -476,7 +492,8 @@ impl TelemetryClient {
                     let _ = std::fs::remove_file(&path);
                     out.push(crash);
                 }
-                // The upload is in the spool and retries from there.
+                // The upload is in the spool and retries from there: with a spool, `Transport`
+                // means the spool write succeeded (TELE-15). Anything else keeps the report.
                 Err(TelemetryError::Transport(_)) if uploader.spool().is_some() => {
                     let _ = std::fs::remove_file(&path);
                 }
