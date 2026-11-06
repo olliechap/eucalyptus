@@ -420,6 +420,7 @@ fn missing_input_is_synthesised_and_flagged() {
         let TakenInput::Synthesized(f) = b.take(tick).unwrap() else {
             panic!("tick {tick} real");
         };
+        let expected_axes_before = expected_axes.clone();
         for a in &mut expected_axes {
             *a *= 0.75;
         }
@@ -429,7 +430,12 @@ fn missing_input_is_synthesised_and_flagged() {
         want.aim_assist = AimAssistDelta::default();
         want.axes = expected_axes.clone();
         want.flags = InputFrameFlags(InputFrameFlags::SYNTHESIZED);
-        let want = want.quantized(&schema);
+        let mut want = want.quantized(&schema);
+        for (a, before) in want.axes.iter_mut().zip(&expected_axes_before) {
+            if *a != 0.0 && *a == *before {
+                *a = 0.0;
+            }
+        }
         expected_axes = want.axes.clone();
         assert_eq!(f, want, "tick {tick}");
         assert_eq!(f.buttons, real.buttons);
@@ -453,6 +459,26 @@ fn missing_input_is_synthesised_and_flagged() {
         let back = decode_input_message(&message(&[clean.clone()], &schema), &schema).unwrap();
         assert_eq!(back[0], clean);
     }
+    // Held axes reach exactly zero within 32 synthesised ticks, not one quantisation step.
+    let mut b = buffer(&schema);
+    b.receive(&message(std::slice::from_ref(&real), &schema), 1.5, 2);
+    b.take(2).unwrap();
+    let mut zero_at = None;
+    for tick in 3..=34 {
+        let f = b.take(tick).unwrap().frame().clone();
+        if zero_at.is_none() && f.axes.iter().all(|a| *a == 0.0) {
+            zero_at = Some(tick - 2);
+        }
+        if zero_at.is_some() {
+            assert!(
+                f.axes.iter().all(|a| *a == 0.0),
+                "tick {tick}: {:?}",
+                f.axes
+            );
+        }
+    }
+    let zero_at = zero_at.expect("axes still not zero after 32 synthesised ticks");
+    println!("synthesised axes from 1.0 reach zero after {zero_at} ticks");
 }
 
 /// Feeds one message a tick with the given margin noise, and returns the target after each take.

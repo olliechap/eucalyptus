@@ -369,7 +369,8 @@ impl ServerInputBuffer {
     }
 
     fn synthesize(&self, tick: u64) -> InputFrame {
-        let mut frame = match self.last_synthesized.as_ref().or(self.last_real.as_ref()) {
+        let base = self.last_synthesized.as_ref().or(self.last_real.as_ref());
+        let mut frame = match base {
             Some(base) => {
                 let mut frame = base.clone();
                 frame.edges.clear();
@@ -383,7 +384,17 @@ impl ServerInputBuffer {
         };
         frame.tick = tick;
         frame.flags.0 |= InputFrameFlags::SYNTHESIZED;
-        frame.quantized(&self.schema)
+        let mut frame = frame.quantized(&self.schema);
+        // Quantisation rounds a decayed axis one step from zero back to that step, so an axis the
+        // decay no longer moves is flushed to zero (zero quantises to zero).
+        if let Some(base) = base {
+            for (axis, before) in frame.axes.iter_mut().zip(&base.axes) {
+                if *axis != 0.0 && *axis == *before {
+                    *axis = 0.0;
+                }
+            }
+        }
+        frame
     }
 
     /// After `take(server_tick)`: the newest margin sample since the previous report (or none),

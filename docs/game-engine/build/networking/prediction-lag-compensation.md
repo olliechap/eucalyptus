@@ -509,6 +509,10 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 - `target_adapts_to_jitter` at σ = 4 ms asserts p1 ≥ 0.8 and p99 ≤ 1.35, with every value in
   0.8 to 1.4: the target rises at once and falls slowly, so it sits above 0.5 + 2.26σ (median
   1.14, p99 1.30, max 1.33).
+- Synthesised axes are flushed to zero once the decay no longer moves them: quantisation rounds
+  an axis one step from zero back to that step, so without it they held at ±1 step (0.0079 for 8
+  bits) forever (PR review R1). From full scale they reach zero after 16 ticks; the test asserts
+  within 32.
 - Printed: closed loop at 80 ms and σ = 4 ms connects in 0.00 s with no late tick, 94% (exact) and
   98% (quantised) of frames at a scale of 1.0; upstream 4.8 KB/s at 60 Hz; the worst-case message
   699 bytes.
