@@ -121,12 +121,20 @@ fn msg(write: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
     buf
 }
 
-/// Valid messages to mutate: a `Spawn`, an `EventState` each way, a `Despawn` and a
+/// Valid messages to mutate: an `Ownership`, a `Spawn`, an `EventState` each way, a `Despawn` and a
 /// `SnapshotMsg` with a delta and full states.
 fn seeds(spot: ComponentNetId, mood: ComponentNetId) -> Vec<Vec<u8>> {
     assert!(mood < spot);
     let net = |i| u64::from(NetEntity::new(i, 0).unwrap().to_bits());
     vec![
+        // `Ownership`: entity 2, owned from tick 9.
+        msg(|w| {
+            w.write_bits(7, 8).unwrap();
+            w.write_bits(6, 64).unwrap();
+            w.write_bits(net(2), 32).unwrap();
+            w.write_bool(true).unwrap();
+            w.write_bits(9, 64).unwrap();
+        }),
         msg(|w| {
             w.write_bits(2, 8).unwrap();
             w.write_bits(5, 64).unwrap();
@@ -135,6 +143,8 @@ fn seeds(spot: ComponentNetId, mood: ComponentNetId) -> Vec<Vec<u8>> {
             w.write_bool(true).unwrap();
             w.write_bits(7, 64).unwrap();
             w.write_bits(8, 64).unwrap();
+            // Owned by this client.
+            w.write_bool(true).unwrap();
             // Ids are in name order: `Mood` before `Spot`.
             w.write_varuint(2).unwrap();
             w.write_varuint(u64::from(mood.index())).unwrap();
@@ -209,7 +219,7 @@ fn feed(world: &mut World, client: &mut ReplicationClient, bytes: &[u8]) {
     if client.validate_event(bytes).is_ok() {
         client.apply_event(world, bytes, &mut report).unwrap();
     }
-    if let Ok((tick, staged)) = client.decode_snapshot(bytes) {
+    if let Ok((tick, staged)) = client.decode_snapshot(bytes, &mut Vec::new()) {
         let mut nacks = Vec::new();
         client
             .apply_snapshot(world, tick, staged, &mut nacks, &mut report)
@@ -223,7 +233,7 @@ fn the_seeds_are_valid() {
     let (mut world, mut client, spot, mood) = setup();
     for (i, m) in seeds(spot, mood).iter().enumerate() {
         let event = client.validate_event(m);
-        let chunk = client.decode_snapshot(m).map(|_| ());
+        let chunk = client.decode_snapshot(m, &mut Vec::new()).map(|_| ());
         assert!(
             event.is_ok() != chunk.is_ok(),
             "seed {i}: {event:?} {chunk:?}"
@@ -234,7 +244,7 @@ fn the_seeds_are_valid() {
         if client.validate_event(&m).is_ok() {
             client.apply_event(&mut world, &m, &mut report).unwrap();
         } else {
-            let (tick, staged) = client.decode_snapshot(&m).unwrap();
+            let (tick, staged) = client.decode_snapshot(&m, &mut Vec::new()).unwrap();
             client
                 .apply_snapshot(&mut world, tick, staged, &mut Vec::new(), &mut report)
                 .unwrap();
@@ -289,7 +299,7 @@ fn huge_counts_are_refused_without_allocating() {
         w.write_varuint(u64::MAX >> 1).unwrap();
     });
     assert!(matches!(
-        client.decode_snapshot(&groups),
+        client.decode_snapshot(&groups, &mut Vec::new()),
         Err(ReplicationError::Protocol { .. })
     ));
     let components = snapshot(
@@ -303,7 +313,7 @@ fn huge_counts_are_refused_without_allocating() {
         )],
     );
     assert!(matches!(
-        client.decode_snapshot(&components),
+        client.decode_snapshot(&components, &mut Vec::new()),
         Err(ReplicationError::Protocol { .. })
     ));
     let spawn = msg(|w| {
@@ -332,6 +342,7 @@ fn hostile_events_are_protocol_errors() {
             w.write_bits(1, 64).unwrap();
             w.write_bits(index, 32).unwrap();
             w.write_bits(class, 16).unwrap();
+            w.write_bool(false).unwrap();
             w.write_bool(false).unwrap();
             w.write_varuint(0).unwrap();
             if extra {
@@ -376,12 +387,59 @@ fn hostile_events_are_protocol_errors() {
         "a retired chunk on `events`"
     );
     assert!(refused(&[9]), "a reserved kind");
+    let ownership = |tick: u64, at_tick: u64, extra: bool| {
+        msg(|w| {
+            w.write_bits(7, 8).unwrap();
+            w.write_bits(tick, 64).unwrap();
+            w.write_bits(net(1, 0), 32).unwrap();
+            w.write_bool(true).unwrap();
+            w.write_bits(at_tick, 64).unwrap();
+            if extra {
+                w.write_bits(0xff, 8).unwrap();
+            }
+        })
+    };
+    assert!(client.validate_event(&ownership(5, 5, false)).is_ok());
+    assert!(
+        refused(&ownership(5, 4, false)),
+        "effective before its tick"
+    );
+    assert!(refused(&ownership(5, 9, true)), "bytes after the end");
+    let short = ownership(5, 9, false);
+    assert!(
+        client.validate_event(&short[..short.len() - 1]).is_err(),
+        "cut short"
+    );
+    let mut padded = ownership(5, 9, false);
+    *padded.last_mut().unwrap() |= 0x80;
+    assert!(refused(&padded), "a set padding bit");
+}
+
+#[test]
+fn ownership_for_an_unknown_entity_is_counted() {
+    let (mut world, mut client, _spot, _mood) = setup();
+    let unknown = msg(|w| {
+        w.write_bits(7, 8).unwrap();
+        w.write_bits(5, 64).unwrap();
+        w.write_bits(u64::from(NetEntity::new(9, 0).unwrap().to_bits()), 32)
+            .unwrap();
+        w.write_bool(true).unwrap();
+        w.write_bits(6, 64).unwrap();
+    });
+    // Validation leaves it to apply: the entity may have gone between send and receipt.
+    client.validate_event(&unknown).unwrap();
+    let mut report = ApplyReport::default();
+    client
+        .apply_event(&mut world, &unknown, &mut report)
+        .unwrap();
+    assert_eq!((report.dropped_unknown, report.ownership), (1, 0));
+    assert!(client.ownership.is_empty() && client.owner_due.is_empty());
 }
 
 #[test]
 fn hostile_snapshots_are_refused_whole() {
     let (_world, client, spot, mood) = setup();
-    let refused = |m: &[u8]| client.decode_snapshot(m).is_err();
+    let refused = |m: &[u8]| client.decode_snapshot(m, &mut Vec::new()).is_err();
     let full = |id: u16| -> BodyFn<'static> {
         Box::new(move |w: &mut BitWriter<'_>| {
             w.write_varuint(1).unwrap();

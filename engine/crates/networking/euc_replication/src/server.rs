@@ -1,11 +1,11 @@
-//! The server core: NetEntity ids, the per-client views, baselines and deltas (REPL-04), and the
-//! full-state oracle (REPL-03).
+//! The server core: NetEntity ids, the per-client views, baselines and deltas (REPL-04), the
+//! full-state oracle (REPL-03), and ownership and the owner slot (REPL-08).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
-use euc_ecs::{Entity, World};
+use euc_ecs::{ComponentId, Entity, World};
 use euc_transport::{
     AckState, BitWriter, ChannelId, Connection, ConnectionId, DisconnectReason, Endpoint,
     MessageId, SendError, TransportEvents, MAX_PACKETS_PER_FLUSH,
@@ -15,16 +15,25 @@ use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
 use crate::state::{ReplicatedState, SendReport};
 use crate::wire::{
-    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_SNAPSHOT, MAX_NACK,
-    SNAPSHOT_FIXED_BITS, WIRE_VERSION,
+    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_NACK, KIND_SNAPSHOT,
+    MAX_NACK, MAX_OWNER_SLOT, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
-    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, ReplicationChannels,
-    ReplicationCondition, ReplicationConfig, ReplicationError, ReplicationRegistry, StreamKind,
+    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, OwnerChange,
+    ReplicationChannels, ReplicationCondition, ReplicationConfig, ReplicationError,
+    ReplicationRegistry, StreamKind,
 };
 
 /// The tick rate a server's `Hello` carries until [`ReplicationServer::set_tick_rate`].
 const DEFAULT_TICK_RATE: u16 = 60;
+
+/// Owned entities per client per tick that resend every tick until acked; the rest resend on
+/// loss. REPL-07's accumulator replaces the cap.
+const OWNED_RESEND_CAP: usize = 8;
+
+/// The clients an ownership note concerns: the current owner, the new one, and one a replaced
+/// or cancelled change had named.
+type Concerned = [Option<ConnectionId>; 3];
 
 /// How the server sends snapshot state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +95,15 @@ struct ClientView {
     dirty: Vec<NetEntity>,
     /// The table epoch at which this view last held every entity in the table and nothing else.
     synced: Option<u64>,
+    /// Owned entities sent last tick whose `covered` went back to `acked`: candidates again
+    /// until acked (at most [`OWNED_RESEND_CAP`]).
+    resend: Vec<NetEntity>,
+    /// Entities whose `Ownership` a refused write held back, or a `Spawn` owes. Unordered,
+    /// possibly repeated.
+    ownership: Vec<NetEntity>,
+    /// Netcode's owner slot for the next send (REPL-08), and whether it is set.
+    slot: Vec<u8>,
+    slot_set: bool,
 }
 
 /// A `SnapshotMsg` in flight.
@@ -190,6 +208,10 @@ struct Scratch {
     /// Per entry of the tick's change list, its first cache entry.
     heads: Vec<u32>,
     nack: Vec<NetEntity>,
+    /// Entities whose `Ownership` goes to the client being sent to.
+    owned: Vec<NetEntity>,
+    /// The view's resent owned entities, sorted, during its send.
+    resent: Vec<NetEntity>,
 }
 
 /// The server core. Tests and MCP-10 drive it directly; [`crate::ReplicationPlugin`] drives it
@@ -245,6 +267,21 @@ pub struct ReplicationServer {
     /// Bumped whenever the table gains or loses an entity.
     epoch: u64,
     scratch: Scratch,
+    // Ownership (REPL-08).
+    owner_change: Option<ComponentId>,
+    /// `None` until the first `receive`.
+    owner_last: Option<u64>,
+    /// Scheduled changes, by entity bits: the entity, the new owner and the effective tick.
+    pending_owner: BTreeMap<u64, (Entity, Option<ConnectionId>, u64)>,
+    /// The same by effective tick; stale entries are skipped when they come up.
+    owner_schedule: BTreeSet<(u64, u64)>,
+    /// Ownership the next send must tell clients about: scheduled, replaced and cancelled
+    /// changes (`receive`) and applied ones (the gather).
+    owner_notes: Vec<(Entity, Concerned)>,
+    /// This send's notes by NetEntity, sorted.
+    owner_notes_net: Vec<(NetEntity, Concerned)>,
+    /// Scratch for `OwnerChange` records.
+    owner_seen: Vec<Entity>,
 }
 
 impl std::fmt::Debug for ReplicationServer {
@@ -310,6 +347,13 @@ impl ReplicationServer {
             refused_before: 0,
             epoch: 0,
             scratch: Scratch::default(),
+            owner_change: None,
+            owner_last: None,
+            pending_owner: BTreeMap::new(),
+            owner_schedule: BTreeSet::new(),
+            owner_notes: Vec::new(),
+            owner_notes_net: Vec::new(),
+            owner_seen: Vec::new(),
         }
     }
 
@@ -349,7 +393,9 @@ impl ReplicationServer {
 
     /// Applies disconnects, reconciles with `Endpoint::connections()`, reads `Hello`s, applies
     /// transport's acks and losses to the snapshot baselines, and reads `SnapshotNack`s. Drops
-    /// every other client message. `Err` only for `WrongWorld`.
+    /// every other client message: no client message changes ownership. Then schedules new
+    /// [`OwnerChange`]s and applies the ones due at `tick`, before that tick's simulation.
+    /// `Err` only for `WrongWorld`.
     pub fn receive(
         &mut self,
         world: &mut World,
@@ -392,7 +438,10 @@ impl ReplicationServer {
             if view.hello_ok {
                 if m.channel == self.channels.events && m.payload.first() == Some(&KIND_HELLO) {
                     refused.push((m.connection, wire::protocol("a second `Hello`")));
-                } else if m.channel == self.channels.snapshot && self.mode == SendMode::Delta {
+                } else if m.channel == self.channels.snapshot
+                    && self.mode == SendMode::Delta
+                    && m.payload.first() == Some(&KIND_NACK)
+                {
                     let nack = &mut self.scratch.nack;
                     match wire::read_nack(&m.payload, nack) {
                         Ok(_) => {
@@ -441,7 +490,111 @@ impl ReplicationServer {
             self.clients.remove(&id);
         }
         self.free_retired();
+        self.schedule_owners(world, tick);
         Ok(())
+    }
+
+    /// Writes netcode's owner slot (at most 64 bytes) into `connection`'s first `SnapshotMsg` of
+    /// the next send, then clears it. With nothing else to send, an empty `SnapshotMsg` carries
+    /// it. Nothing goes before the client acks the server's `Hello`. An unknown connection is
+    /// ignored.
+    pub fn set_owner_slot(
+        &mut self,
+        connection: ConnectionId,
+        bytes: &[u8],
+    ) -> Result<(), ReplicationError> {
+        if bytes.len() > MAX_OWNER_SLOT {
+            return Err(wire::protocol("an owner slot over 64 bytes"));
+        }
+        if let Some(view) = self.clients.get_mut(&connection) {
+            view.slot.clear();
+            view.slot.extend_from_slice(bytes);
+            view.slot_set = true;
+        }
+        Ok(())
+    }
+
+    /// Reads new, replaced and cancelled [`OwnerChange`]s into the schedule, noting each for
+    /// the clients concerned, then applies the changes due at `tick`.
+    fn schedule_owners(&mut self, world: &mut World, tick: u64) {
+        let id = *self.owner_change.get_or_insert_with(|| {
+            let id = world.component_id_of::<OwnerChange>().unwrap_or_else(|| {
+                world.register_component::<OwnerChange>("euc_replication::OwnerChange", false)
+            });
+            world.track_removals(id);
+            id
+        });
+        let now = world.advance_change_tick();
+        let mut seen = std::mem::take(&mut self.owner_seen);
+        seen.clear();
+        let mut rescan = true;
+        if let Some(last) = self.owner_last {
+            if let Ok(records) = world.removals_since(last) {
+                rescan = false;
+                seen.extend(records.filter(|r| r.component == id).map(|r| r.entity));
+            }
+            seen.extend(world.changed_since(id, last));
+        }
+        self.owner_last = Some(now);
+        if rescan {
+            // The first receive, or lost removal records: every known change is checked, and
+            // every `OwnerChange` read.
+            seen.extend(self.pending_owner.values().map(|(e, _, _)| *e));
+            seen.extend(
+                world
+                    .query::<(Entity, &OwnerChange)>()
+                    .iter(world)
+                    .map(|(e, _)| e),
+            );
+        }
+        seen.sort_unstable_by_key(|e| e.to_bits());
+        seen.dedup();
+        for &e in &seen {
+            let current = world.get::<Owner>(e).map(|o| o.0);
+            let change = world.get::<OwnerChange>(e).copied();
+            let known = self.pending_owner.get(&e.to_bits()).copied();
+            match change {
+                Some(c) => {
+                    let at = c.at_tick.max(tick);
+                    if known.is_some_and(|(_, owner, a)| owner == c.owner && a == at) {
+                        continue;
+                    }
+                    self.pending_owner.insert(e.to_bits(), (e, c.owner, at));
+                    self.owner_schedule.insert((at, e.to_bits()));
+                    self.owner_notes
+                        .push((e, [current, c.owner, known.and_then(|k| k.1)]));
+                }
+                None => {
+                    if let Some((_, owner, _)) = self.pending_owner.remove(&e.to_bits()) {
+                        self.owner_notes.push((e, [current, owner, None]));
+                    }
+                }
+            }
+        }
+        self.owner_seen = seen;
+        while let Some(&(at, bits)) = self.owner_schedule.first() {
+            if at > tick {
+                break;
+            }
+            self.owner_schedule.pop_first();
+            let Some(&(e, owner, a)) = self.pending_owner.get(&bits) else {
+                continue;
+            };
+            if a != at {
+                continue;
+            }
+            self.pending_owner.remove(&bits);
+            if !world.is_alive(e) {
+                continue;
+            }
+            let written = match owner {
+                Some(c) => world.insert(e, Owner(c)),
+                None => world.remove::<Owner>(e),
+            };
+            if let Err(error) = written.and_then(|()| world.remove::<OwnerChange>(e)) {
+                tracing::warn!(entity = %e.agent_id(), %error, "replication could not apply an owner change");
+            }
+        }
     }
 
     /// Assigns ids, gathers, diffs each live client's view and sends; does nothing for a tick
@@ -474,6 +627,13 @@ impl ReplicationServer {
             }
         };
         report.entities = u32::try_from(self.table.len()).unwrap_or(u32::MAX);
+        self.owner_notes_net.clear();
+        for (e, concerned) in self.owner_notes.drain(..) {
+            if let Some(&net) = self.by_entity.get(&e.to_bits()) {
+                self.owner_notes_net.push((net, concerned));
+            }
+        }
+        self.owner_notes_net.sort_unstable_by_key(|(n, _)| *n);
         let source = match &full {
             Some(current) => Source::Full(current),
             None => Source::History(&self.history),
@@ -488,6 +648,8 @@ impl ReplicationServer {
             changes: &self.changes,
             event_changes: &self.gatherer.event_changed,
             owner_changes: &self.owner_changes,
+            owner_notes: &self.owner_notes_net,
+            pending_owner: &self.pending_owner,
             resync: self.mode == SendMode::Delta && self.gatherer.changes.resync,
             epoch: self.epoch,
             ring: u64::from(self.ring_ticks),
@@ -518,6 +680,9 @@ impl ReplicationServer {
             report.clients += 1;
             cx.id = id;
             send_client(&mut cx, conn, view, &mut report);
+        }
+        for view in self.clients.values_mut() {
+            view.slot_set = false;
         }
         self.free_retired();
         Ok(report)
@@ -603,6 +768,7 @@ impl ReplicationServer {
 
     /// The delta mode's gather: change records, then `assign` from them, then the encodes.
     fn gather_delta(&mut self, world: &mut World, tick: u64, report: &mut SendReport) {
+        self.owner_changes.clear();
         self.history.begin_tick(tick);
         self.gatherer.gather(world, &self.registry);
         self.new.clear();
@@ -610,8 +776,14 @@ impl ReplicationServer {
         if resync {
             report.resyncs += 1;
             self.assign_full(world, report);
-            for rec in self.table.values_mut() {
-                rec.owner = world.get::<Owner>(rec.entity).map(|o| o.0);
+            for (net, rec) in self.table.iter_mut() {
+                let owner = world.get::<Owner>(rec.entity).map(|o| o.0);
+                if owner != rec.owner {
+                    self.owner_notes
+                        .push((rec.entity, [rec.owner, owner, None]));
+                    self.owner_changes.push(*net);
+                }
+                rec.owner = owner;
             }
         } else {
             let mut touched = std::mem::take(&mut self.gatherer.changes.touched);
@@ -652,7 +824,6 @@ impl ReplicationServer {
         self.refused_before = refused;
         // This send's changes: snapshot state, facts and new entities.
         self.changes.clear();
-        self.owner_changes.clear();
         self.changes.extend_from_slice(&self.gatherer.changed);
         if !resync {
             let owners = std::mem::take(&mut self.gatherer.changes.owners);
@@ -662,6 +833,7 @@ impl ReplicationServer {
                 {
                     let owner = world.get::<Owner>(e).map(|o| o.0);
                     if owner != rec.owner {
+                        self.owner_notes.push((e, [rec.owner, owner, None]));
                         rec.owner = owner;
                         self.changes.push(*net);
                         self.owner_changes.push(*net);
@@ -863,7 +1035,12 @@ impl ReplicationServer {
     ) -> BTreeMap<NetEntity, Gathered> {
         let mut out = BTreeMap::new();
         for (net, rec) in self.table.iter_mut() {
-            rec.owner = world.get::<Owner>(rec.entity).map(|o| o.0);
+            let owner = world.get::<Owner>(rec.entity).map(|o| o.0);
+            if owner != rec.owner {
+                self.owner_notes
+                    .push((rec.entity, [rec.owner, owner, None]));
+            }
+            rec.owner = owner;
             let mut components = Vec::new();
             for c in self.registry.components() {
                 match Enc::new(c.max_bits, |w| (c.encode)(world, rec.entity, w)) {
@@ -969,6 +1146,13 @@ fn resolve(view: &mut ClientView, flight: Flight, acked: bool) {
                 };
                 if sp.acked.is_none_or(|a| a.tick < base.tick) {
                     sp.acked = Some(base);
+                    // An owned resend puts `covered` back to `acked` while newer states are
+                    // in flight; one of them landing must not leave `covered` behind it, or
+                    // a facts change compares against a base the client has moved past.
+                    if sp.covered.is_none_or(|c| c.tick < base.tick) {
+                        sp.covered = Some(base);
+                        enqueue(&mut view.queue, sp, m.net);
+                    }
                 }
             }
         } else if sp.covered.is_some_and(|c| c.tick == flight.tick) {
@@ -1060,6 +1244,9 @@ struct SendCtx<'a> {
     /// This send's NetEntities with changed event-stream state, or facts, sorted.
     event_changes: &'a [NetEntity],
     owner_changes: &'a [NetEntity],
+    /// This send's ownership notes, by NetEntity.
+    owner_notes: &'a [(NetEntity, Concerned)],
+    pending_owner: &'a BTreeMap<u64, (Entity, Option<ConnectionId>, u64)>,
     resync: bool,
     epoch: u64,
     ring: u64,
@@ -1085,6 +1272,19 @@ impl SendCtx<'_> {
 
     fn owner(&self, net: NetEntity) -> Option<ConnectionId> {
         self.table.get(&net).and_then(|r| r.owner)
+    }
+
+    /// What this client is told about `net`: a scheduled change that switches it, with its
+    /// effective tick, else whether it owns the entity now (from this tick).
+    fn ownership(&self, net: NetEntity) -> Option<(bool, u64)> {
+        let rec = self.table.get(&net)?;
+        let now = rec.owner == Some(self.id);
+        if let Some(&(_, next, at)) = self.pending_owner.get(&rec.entity.to_bits())
+            && (next == Some(self.id)) != now
+        {
+            return Some((!now, at));
+        }
+        Some((now, self.tick))
     }
 }
 
@@ -1246,7 +1446,8 @@ fn send_client(
                 continue;
             }
             let refs: Vec<(ComponentNetId, &Enc)> = comps.iter().map(|(i, e)| (*i, e)).collect();
-            let msg = wire::spawn(tick, *net, rec.class, rec.template, &refs);
+            let owned = owner == Some(cx.id);
+            let msg = wire::spawn(tick, *net, rec.class, rec.template, owned, &refs);
             let Ok(msg) = msg else {
                 report.encode_errors += 1;
                 cx.log_once(*net, "a `Spawn` failed to encode");
@@ -1263,6 +1464,10 @@ fn send_client(
                     enqueue(&mut view.queue, &mut sp, *net);
                     view.dirty.push(*net);
                     view.spawned.insert(*net, sp);
+                    // A scheduled change that concerns this client follows its `Spawn`.
+                    if cx.ownership(*net).is_some_and(|(o, _)| o != owned) {
+                        view.ownership.push(*net);
+                    }
                 }
                 Put::Blocked => {
                     block(report, &mut reliable);
@@ -1290,6 +1495,54 @@ fn send_client(
         if all {
             view.synced = Some(cx.epoch);
         }
+    }
+
+    // 2b. Ownership: this send's notes that concern the client, and ones held back. Blocked,
+    // they wait in the view.
+    if !view.ownership.is_empty() || !cx.owner_notes.is_empty() {
+        let me = Some(cx.id);
+        let mut list = std::mem::take(&mut cx.scratch.owned);
+        list.clear();
+        list.append(&mut view.ownership);
+        list.extend(
+            cx.owner_notes
+                .iter()
+                .filter(|(_, c)| c.contains(&me))
+                .map(|(n, _)| *n),
+        );
+        list.sort_unstable();
+        list.dedup();
+        if !reliable {
+            view.ownership.extend_from_slice(&list);
+            list.clear();
+        }
+        for (k, &net) in list.iter().enumerate() {
+            if !view.spawned.contains_key(&net) {
+                continue;
+            }
+            let Some((owned, at)) = cx.ownership(net) else {
+                continue;
+            };
+            let Ok(msg) = wire::ownership(tick, net, owned, at) else {
+                report.encode_errors += 1;
+                continue;
+            };
+            match put(conn, events, &msg, report) {
+                Put::Sent(_) => report.ownership += 1,
+                Put::Blocked => {
+                    view.ownership.extend_from_slice(&list[k..]);
+                    block(report, &mut reliable);
+                    break;
+                }
+                Put::Closed => {
+                    cx.scratch.owned = list;
+                    restore(cx, nets, spawns);
+                    return;
+                }
+                Put::TooBig | Put::Failed => cx.log_once(net, "an `Ownership` failed to send"),
+            }
+        }
+        cx.scratch.owned = list;
     }
 
     // 3. EventStates, and which entities are oversize. Allocates only for a value that
@@ -1414,14 +1667,53 @@ fn send_client(
     cx.scratch.target = current;
     restore(cx, nets, spawns);
 
-    // 4. Snapshot state, once the client has the server's `Hello`.
+    // 4. Snapshot state, once the client has the server's `Hello`. The owner slot goes in the
+    // first `SnapshotMsg`: the full-state mode sends it alone first; the delta mode in its
+    // first message, or alone when nothing else goes.
     if !view.hello_acked {
         return;
     }
     if full_mode {
+        send_slot(cx, conn, view, report);
         send_full_states(cx, conn, view, report, limit_bits);
     } else {
         send_deltas(cx, conn, view, report, limit_bits);
+        send_slot(cx, conn, view, report);
+    }
+}
+
+/// The view's owner slot in an otherwise empty `SnapshotMsg`, when it is still set.
+fn send_slot(
+    cx: &mut SendCtx<'_>,
+    conn: &mut Connection,
+    view: &mut ClientView,
+    report: &mut SendReport,
+) {
+    if !view.slot_set {
+        return;
+    }
+    view.slot_set = false;
+    let bits = SNAPSHOT_FIXED_BITS + 8 * view.slot.len() as u64;
+    let Some(len) = write_snapshot(
+        &mut cx.scratch.msg,
+        &cx.scratch.arena,
+        cx.tick,
+        &view.slot,
+        &[],
+        bits,
+    ) else {
+        report.encode_errors += 1;
+        return;
+    };
+    let _ = put(conn, cx.channels.snapshot, &cx.scratch.msg[..len], report);
+}
+
+/// The bits the view's owner slot adds to a `SnapshotMsg`, when it is set.
+fn slot_bits(view: &ClientView) -> u64 {
+    if view.slot_set {
+        8 * view.slot.len() as u64
+    } else {
+        0
     }
 }
 
@@ -1496,6 +1788,7 @@ fn send_full_states(
             &mut cx.scratch.msg,
             &cx.scratch.arena,
             tick,
+            &[],
             entries,
             limit_bits,
         ) else {
@@ -1647,6 +1940,7 @@ fn write_snapshot(
     buf: &mut Vec<u8>,
     arena: &[u8],
     tick: u64,
+    slot: &[u8],
     entries: &[Planned],
     limit_bits: u64,
 ) -> Option<usize> {
@@ -1661,7 +1955,10 @@ fn write_snapshot(
     write_msg(buf, limit_bits.max(64), |w| {
         w.write_bits(u64::from(KIND_SNAPSHOT), 8)?;
         w.write_bits(tick, 64)?;
-        w.write_varuint(0)?;
+        w.write_varuint(slot.len() as u64)?;
+        for &b in slot {
+            w.write_bits(u64::from(b), 8)?;
+        }
         w.write_varuint(groups)?;
         let mut k = 0;
         while k < entries.len() {
@@ -1706,10 +2003,16 @@ fn send_deltas(
     } else {
         candidates.extend(cx.changes.iter().filter(|n| view.spawned.contains_key(n)));
         candidates.append(&mut view.queue);
+        candidates.extend(view.resend.iter().filter(|n| view.spawned.contains_key(n)));
         candidates.sort_unstable();
         candidates.dedup();
     }
     view.queue.clear();
+    // Resent owned entities have state in flight although `covered == acked`.
+    let mut resent = std::mem::take(&mut cx.scratch.resent);
+    resent.clear();
+    resent.append(&mut view.resend);
+    resent.sort_unstable();
     report.candidates += u32::try_from(candidates.len()).unwrap_or(u32::MAX);
     let n = candidates.len();
     let start = view
@@ -1721,8 +2024,9 @@ fn send_deltas(
     let mut stopped = false;
     // The last entity planned, in round-robin order: the cursor once its message goes.
     let mut last: Option<NetEntity> = None;
-    // The plan's size as a message, at most, and its group offsets.
-    let mut plan_total = SNAPSHOT_FIXED_BITS;
+    // The plan's size as a message, at most, and its group offsets. The first message carries
+    // the owner slot.
+    let mut plan_total = SNAPSHOT_FIXED_BITS + slot_bits(view);
     cx.scratch.offsets.clear();
     for k in 0..n {
         let net = candidates[(start + k) % n];
@@ -1759,7 +2063,7 @@ fn send_deltas(
         if body.empty {
             // Nothing the client lacks. With nothing newer in flight it is covered as it is;
             // otherwise it goes, so the client ends on this tick's state.
-            if sp.covered == sp.acked {
+            if sp.covered == sp.acked && resent.binary_search(&net).is_err() {
                 sp.covered = Some(Base { tick, facts });
                 continue;
             }
@@ -1813,8 +2117,25 @@ fn send_deltas(
             }
         }
     }
+    // A resent entity that did not go again this tick still has state in flight past `acked`:
+    // `covered` becomes unknown, so the next send goes against `acked` even when it is empty.
+    for &net in &resent {
+        if view.resend.contains(&net) {
+            continue;
+        }
+        let Some(sp) = view.spawned.get_mut(&net) else {
+            continue;
+        };
+        let facts = cx.table.get(&net).is_some_and(|r| r.owner == Some(cx.id));
+        let latest = cx.history.changed_tick(net).unwrap_or(0);
+        let behind = sp.acked.is_none_or(|a| latest > a.tick || a.facts != facts);
+        if sp.covered == sp.acked && behind {
+            sp.covered = None;
+        }
+    }
     cx.scratch.plan = plan;
     cx.scratch.candidates = candidates;
+    cx.scratch.resent = resent;
 }
 
 /// Sends the planned entities as one `SnapshotMsg`; `None` (and every entity queued) when
@@ -1833,10 +2154,12 @@ fn flush_plan(
             .then(a.net.index().cmp(&b.net.index()))
     });
     let tick = cx.tick;
+    let slot: &[u8] = if view.slot_set { &view.slot } else { &[] };
     let len = write_snapshot(
         &mut cx.scratch.msg,
         &cx.scratch.arena,
         tick,
+        slot,
         plan,
         limit_bits,
     );
@@ -1849,6 +2172,7 @@ fn flush_plan(
     };
     let result = match put {
         Put::Sent(id) => {
+            view.slot_set = false;
             let start = view.member_base + view.members.len() as u64;
             for p in plan.iter() {
                 if p.full {
@@ -1867,6 +2191,15 @@ fn flush_plan(
                         tick,
                         facts: p.facts,
                     });
+                    // An owned entity resends every tick until acked, up to the cap.
+                    if p.facts {
+                        if view.resend.len() < OWNED_RESEND_CAP {
+                            sp.covered = sp.acked;
+                            view.resend.push(p.net);
+                        } else {
+                            report.owned_resends_deferred += 1;
+                        }
+                    }
                     accepted_in_snapshot(sp, cx.meta);
                 }
             }

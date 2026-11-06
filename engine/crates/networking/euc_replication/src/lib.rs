@@ -112,13 +112,14 @@
 //!   replicated entities there, or the client holds both its copy and the server's proxy.
 //!
 //! Not built yet: baselines and deltas (REPL-04), sending and validating RPCs (REPL-05),
-//! interest management and teams (REPL-06), sinks and ownership commands (REPL-08), replays
+//! interest management and teams (REPL-06), sinks (REPL-22), replays
 //! (REPL-09), the shard map (REPL-15), shard handoff (REPL-16), custom conditions (REPL-17) and
 //! stable ids for level-placed entities (REPL-18).
 
 #![forbid(unsafe_code)]
 
 mod client;
+mod commands;
 mod config;
 mod desc;
 // The state history and the gather are wired into sending by the rest of REPL-04.
@@ -142,14 +143,15 @@ extern crate self as euc_replication;
 #[cfg(doctest)]
 pub mod compile_checks;
 
-pub use client::ReplicationClient;
+pub use client::{OwnershipState, ReplicationClient};
+pub use commands::ReplicationCommandsExt;
 pub use config::ReplicationConfig;
 pub use desc::{ConditionId, ReplicatedDesc, ReplicationCondition, StreamKind};
 pub use euc_replication_macros::{rpc, Replicated};
 pub use host::{replication_channels, ReplicationChannels, ReplicationHost};
 pub use ids::{
     Authority, ByteCount, ClientReplicationStats, ComponentNetId, NetClass, NetClassDesc,
-    NetEntity, NetId, NetReplicate, Owner, ShardId,
+    NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId,
 };
 pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
 pub use registry::{
@@ -158,7 +160,9 @@ pub use registry::{
 };
 pub use rpc::{Rpc, RpcDirection};
 pub use server::{EncodedComponent, ReplicationServer, SendMode, Snapshot};
-pub use state::{ApplyReport, NetDespawned, NetEntityMap, NetSpawned, ReplicatedState, SendReport};
+pub use state::{
+    ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState, SendReport,
+};
 pub use wire::WIRE_VERSION;
 
 use euc_ecs::Component;

@@ -26,6 +26,10 @@
 - Snapshots: RON and an uncompressed `MSNP` binary (compression comes through `euc_compress` in its own WP).
 - Settings: `ecs.settings.ron` has 3 keys, none live.
 
+> **From REPL-08's review.** `EventQueues::send` boxes each event, and readers scan the whole
+> queue per type. Replication's change events are opt-in because of it (REPL-23). A note for the
+> ECS owner, not a Decided item.
+
 ## Work packages
 
 ### ECS-01 Headless 10,000-tick determinism test

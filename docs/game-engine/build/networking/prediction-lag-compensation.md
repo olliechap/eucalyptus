@@ -521,7 +521,7 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | NETC-02, ECS-10, PHYS-07, REPL-08, PHYS-18 | todo |
+| P3b | L | NETC-02, ECS-10, PHYS-07, REPL-08, REPL-22, PHYS-18 | todo |
 
 **Goal.** `PredictedComponent`, a history ring, `Reconciler` and `PredictionSet`: the client
 predicts its pawn, compares with the server state, and re-simulates from the correction tick with
@@ -550,6 +550,18 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 > **From REPL-04.** "Request full owned state" on `Resync` is a `SnapshotNack` naming the owned
 > entities (replication's kind 6 on `snapshot`). The server's report arrives in the owner slot of
 > the tick's first `SnapshotMsg`, newest only.
+
+> **From REPL-08 and REPL-22.** Ownership: `Owner` on the proxies the client owns, from the
+> first server tick heard at or after `at_tick`; `NetOwnership` on receipt (ahead of `at_tick`
+> when the change was scheduled with lead), and `ReplicationClient::ownership(net)` for the
+> current and pending state. Netcode starts predicting at `at_tick` on its own timeline; the
+> server applies the change before that tick's simulation, so inputs for `at_tick` go to the
+> new owner. The slot: `set_owner_slot(conn, bytes)` each tick after netcode's systems and
+> before `NetSend`, `take_owner_slot()` on the client. `Resync` calls
+> `request_full_state(owned)`. The reconciler is a `ReplicationSink` accepting predicted
+> components with `owned: true`. The server routes inputs by `Owner` only. Listen-server host
+> ownership (no `ConnectionId`) is this WP's to decide. `ownership_late` counts only an
+> `Ownership` behind the server stream; NETC-03 measures lateness against its predicted tick.
 
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 
@@ -593,7 +605,7 @@ re-simulated ticks from re-firing footsteps, sounds and effects.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | todo |
+| P3b | M | REPL-04, REPL-22 | todo |
 
 **Goal.** `InterpolationBuffer` for remote pawns and props with adaptive delay and a starvation
 counter.

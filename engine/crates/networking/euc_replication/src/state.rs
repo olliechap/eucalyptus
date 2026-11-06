@@ -173,6 +173,15 @@ pub struct ApplyReport {
     pub missing_baseline: u32,
     /// Entities named in the `SnapshotNack`s sent.
     pub nacks_sent: u32,
+    /// `Ownership` messages applied (REPL-08).
+    pub ownership: u32,
+    /// Of those, ones whose `at_tick` was at or before the newest server tick heard: too late
+    /// for prediction to start on time.
+    pub ownership_late: u32,
+    /// `Owner` values on proxies that client code changed, put back.
+    pub owner_restored: u32,
+    /// Owner slots newer than any handed over, received.
+    pub owner_slots: u32,
 }
 
 /// What one [`crate::ReplicationServer::send`] did.
@@ -212,6 +221,11 @@ pub struct SendReport {
     pub nacks_dropped: u32,
     /// Encodings the state history refused for size.
     pub history_refused: u32,
+    /// `Ownership` messages sent.
+    pub ownership: u32,
+    /// Owned entities sent past the resend-until-acked cap (8 per client per tick), which
+    /// resend only on loss.
+    pub owned_resends_deferred: u32,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`
@@ -225,6 +239,20 @@ pub struct NetSpawned {
 
 impl Event for NetSpawned {}
 impl Event for NetDespawned {}
+impl Event for NetOwnership {}
+
+/// Sent on the client when it learns that it owns a proxy from `at_tick` (`owned`), or stops
+/// owning it: on receipt of the server's `Ownership`, often ahead of `at_tick`, and on a `Spawn`
+/// of an entity it owns (`at_tick` the spawn's tick). The proxy's `Owner` switches at the first
+/// server tick heard at or after `at_tick`; [`crate::ReplicationClient::ownership`] gives the
+/// state to a system that missed the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetOwnership {
+    pub entity: Entity,
+    pub net: NetEntity,
+    pub owned: bool,
+    pub at_tick: u64,
+}
 
 /// Sent on the client when a proxy goes away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

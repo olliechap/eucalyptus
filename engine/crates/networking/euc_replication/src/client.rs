@@ -1,21 +1,23 @@
-//! The client core: the handshake, applying the server's messages (REPL-03), and the snapshot
-//! history deltas decode against (REPL-04).
+//! The client core: the handshake, applying the server's messages (REPL-03), the snapshot
+//! history deltas decode against (REPL-04), and ownership and the owner slot (REPL-08).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
-use euc_ecs::{Entity, World};
+use euc_ecs::{ComponentId, Entity, World};
 use euc_transport::{BitReader, ConnectionId, DisconnectReason, Endpoint, TransportEvents};
 
-use crate::state::{ApplyReport, NetDespawned, NetEntityMap, NetSpawned, ReplicatedState};
+use crate::state::{
+    ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState,
+};
 use crate::wire::{
     self, check_padding, protocol, read_component_count, read_component_id, read_net_entity, Hello,
-    DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE, KIND_HELLO, KIND_SPAWN, MAX_NACK,
-    RING_TICKS, WIRE_VERSION,
+    DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE, KIND_HELLO, KIND_OWNERSHIP, KIND_SPAWN,
+    MAX_NACK, RING_TICKS, WIRE_VERSION,
 };
 use crate::{
-    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, ReplicationChannels,
+    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, ReplicationChannels,
     ReplicationError, ReplicationRegistry, StreamKind,
 };
 
@@ -32,6 +34,24 @@ struct Staged {
     full: bool,
     /// `None`: the delta's baseline is gone, and the body was skipped.
     state: Option<State>,
+}
+
+/// What a client knows about owning one proxy (REPL-08).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OwnershipState {
+    /// Whether the proxy carries the client's `Owner` now.
+    pub owned: bool,
+    /// A change the server announced, `(owned, at_tick)`, applied at the first server tick heard
+    /// at or after `at_tick`.
+    pub pending: Option<(bool, u64)>,
+}
+
+/// One proxy's ownership record: the state, and the tick of the newest `Ownership` applied.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ownership {
+    state: OwnershipState,
+    tick: u64,
 }
 
 /// The kernel's tick rates; a server `Hello` outside them is refused.
@@ -55,6 +75,9 @@ pub struct ReplicationClient {
     hello_sent: bool,
     hello_ok: bool,
     server_tick: Option<u64>,
+    /// The newest tick heard on `events`, which is ordered: an entity's `Spawn` comes before
+    /// any `events` message newer than it.
+    events_tick: Option<u64>,
     server_tick_rate: Option<u16>,
     /// The server `Hello`'s `ring_ticks`.
     ring_ticks: u16,
@@ -68,6 +91,21 @@ pub struct ReplicationClient {
     /// Per entity, the tick its last `SnapshotNack` went at.
     nacked: BTreeMap<NetEntity, u64>,
     scratch: Vec<u8>,
+    // Ownership and the owner slot (REPL-08).
+    /// Proxies this client owns or will own, or is told it will stop owning.
+    ownership: BTreeMap<NetEntity, Ownership>,
+    /// Pending changes by `at_tick`; stale entries are skipped.
+    owner_due: BTreeSet<(u64, NetEntity)>,
+    owner_component: Option<ComponentId>,
+    owner_last: Option<u64>,
+    owner_seen: Vec<Entity>,
+    /// Entities `request_full_state` named, for the next `SnapshotNack`.
+    requests: Vec<NetEntity>,
+    /// The newest owner slot received, its tick, and the newest tick handed over.
+    slot: Vec<u8>,
+    slot_tick: Option<u64>,
+    slot_handed: Option<u64>,
+    slot_in: Vec<u8>,
 }
 
 impl std::fmt::Debug for ReplicationClient {
@@ -94,6 +132,7 @@ impl ReplicationClient {
             hello_sent: false,
             hello_ok: false,
             server_tick: None,
+            events_tick: None,
             server_tick_rate: None,
             ring_ticks: *RING_TICKS.start(),
             history: BTreeMap::new(),
@@ -101,6 +140,16 @@ impl ReplicationClient {
             newest: None,
             nacked: BTreeMap::new(),
             scratch: Vec::new(),
+            ownership: BTreeMap::new(),
+            owner_due: BTreeSet::new(),
+            owner_component: None,
+            owner_last: None,
+            owner_seen: Vec::new(),
+            requests: Vec::new(),
+            slot: Vec::new(),
+            slot_tick: None,
+            slot_handed: None,
+            slot_in: Vec::new(),
         }
     }
 
@@ -148,6 +197,7 @@ impl ReplicationClient {
             }
         }
         self.unmap_despawned(world, &mut report);
+        self.restore_owners(world, id, &mut report);
         for m in &events.messages {
             if m.connection != id || m.channel != self.channels.events {
                 continue;
@@ -159,17 +209,47 @@ impl ReplicationClient {
             }
         }
         let mut nacks = Vec::new();
+        if !self.requests.is_empty() {
+            // Requested full states go first, under the same cap and throttle.
+            let tick = self.newest.unwrap_or(0);
+            let gap = self.nack_gap();
+            let mut requests = std::mem::take(&mut self.requests);
+            requests.sort_unstable();
+            requests.dedup();
+            for &net in &requests {
+                if nacks.len() < MAX_NACK
+                    && self.map.contains(net)
+                    && self.nacked.get(&net).is_none_or(|at| at + gap <= tick)
+                {
+                    nacks.push(net);
+                }
+            }
+            requests.clear();
+            self.requests = requests;
+        }
+        let mut slot = std::mem::take(&mut self.slot_in);
         for m in &events.messages {
             if m.connection != id || m.channel != self.channels.snapshot || !self.hello_ok {
                 continue;
             }
-            match self.decode_snapshot(&m.payload) {
+            match self.decode_snapshot(&m.payload, &mut slot) {
                 Ok((tick, staged)) => {
+                    if !slot.is_empty()
+                        && self.slot_tick.is_none_or(|t| tick > t)
+                        && self.slot_handed.is_none_or(|t| tick > t)
+                    {
+                        self.slot.clear();
+                        self.slot.extend_from_slice(&slot);
+                        self.slot_tick = Some(tick);
+                        report.owner_slots += 1;
+                    }
                     self.apply_snapshot(world, tick, staged, &mut nacks, &mut report)?;
                 }
                 Err(_) => report.malformed += 1,
             }
         }
+        self.slot_in = slot;
+        self.apply_due_owners(world, id);
         self.prune(&mut report);
         if !nacks.is_empty() && self.hello_ok {
             nacks.sort_unstable();
@@ -187,6 +267,126 @@ impl ReplicationClient {
             }
         }
         Ok(report)
+    }
+
+    /// Whether this client owns the proxy for `net`, and any change the server announced for
+    /// it. `None` when the client holds no such proxy.
+    pub fn ownership(&self, net: NetEntity) -> Option<OwnershipState> {
+        if !self.map.contains(net) {
+            return None;
+        }
+        Some(
+            self.ownership
+                .get(&net)
+                .map(|o| o.state)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The owner slot of the newest `SnapshotMsg` received since the last take, with its tick,
+    /// only when that tick is newer than any slot handed over (`snapshot` is unordered).
+    pub fn take_owner_slot(&mut self) -> Option<(u64, &[u8])> {
+        let tick = self.slot_tick?;
+        if self.slot_handed.is_some_and(|t| tick <= t) {
+            return None;
+        }
+        self.slot_handed = Some(tick);
+        Some((tick, &self.slot))
+    }
+
+    /// Asks the server for full state of `entities` in the next `receive`'s `SnapshotNack`,
+    /// ahead of the missing-baseline nacks, under the same cap (64) and per-entity throttle
+    /// (a quarter second). Entities the client does not hold are ignored.
+    pub fn request_full_state(&mut self, entities: &[NetEntity]) {
+        self.requests.extend_from_slice(entities);
+    }
+
+    /// One nack per entity per quarter second of ticks.
+    fn nack_gap(&self) -> u64 {
+        u64::from(self.server_tick_rate.unwrap_or(60) / 4).max(1)
+    }
+
+    /// Puts back the `Owner` replication gave its proxies where client code changed it.
+    fn restore_owners(&mut self, world: &mut World, conn: ConnectionId, report: &mut ApplyReport) {
+        let id = *self.owner_component.get_or_insert_with(|| {
+            let id = world.component_id_of::<Owner>().unwrap_or_else(|| {
+                world.register_component::<Owner>(
+                    <Owner as euc_reflect::Reflect>::type_info().path,
+                    false,
+                )
+            });
+            world.track_removals(id);
+            id
+        });
+        let now = world.advance_change_tick();
+        let mut seen = std::mem::take(&mut self.owner_seen);
+        seen.clear();
+        let mut rescan = true;
+        if let Some(last) = self.owner_last {
+            if let Ok(records) = world.removals_since(last) {
+                rescan = false;
+                seen.extend(records.filter(|r| r.component == id).map(|r| r.entity));
+            }
+            seen.extend(world.changed_since(id, last));
+        }
+        self.owner_last = Some(now);
+        if rescan {
+            seen.extend(
+                world
+                    .query::<(Entity, &Owner)>()
+                    .iter(world)
+                    .map(|(e, _)| e),
+            );
+            seen.extend(self.ownership.keys().filter_map(|n| self.map.entity(*n)));
+        }
+        for &e in &seen {
+            let Some(net) = self.map.net(e) else {
+                continue;
+            };
+            if !world.is_alive(e) {
+                continue;
+            }
+            let owned = self.ownership.get(&net).is_some_and(|o| o.state.owned);
+            let expected = owned.then_some(Owner(conn));
+            if world.get::<Owner>(e).copied() != expected {
+                set_owner(world, e, expected);
+                report.owner_restored += 1;
+            }
+        }
+        seen.clear();
+        self.owner_seen = seen;
+    }
+
+    /// Applies announced ownership changes whose `at_tick` the server ticks heard have reached.
+    fn apply_due_owners(&mut self, world: &mut World, conn: ConnectionId) {
+        let Some(heard) = self.server_tick else {
+            return;
+        };
+        while let Some(&(at, net)) = self.owner_due.first() {
+            if at > heard {
+                break;
+            }
+            self.owner_due.pop_first();
+            let Some(o) = self.ownership.get_mut(&net) else {
+                continue;
+            };
+            let Some((owned, when)) = o.state.pending else {
+                continue;
+            };
+            if when != at {
+                continue;
+            }
+            o.state.owned = owned;
+            o.state.pending = None;
+            if !owned {
+                self.ownership.remove(&net);
+            }
+            if let Some(e) = self.map.entity(net)
+                && world.is_alive(e)
+            {
+                set_owner(world, e, owned.then_some(Owner(conn)));
+            }
+        }
     }
 
     /// Forgets the snapshot states held for `net`, as if they were lost: the next delta against
@@ -247,11 +447,17 @@ impl ReplicationClient {
         self.hello_sent = false;
         self.hello_ok = false;
         self.server_tick = None;
+        self.events_tick = None;
         self.server_tick_rate = None;
         self.history.clear();
         self.buffered.clear();
         self.newest = None;
         self.nacked.clear();
+        self.ownership.clear();
+        self.owner_due.clear();
+        self.requests.clear();
+        self.slot_tick = None;
+        self.slot_handed = None;
     }
 
     /// Unmaps proxies client code despawned.
@@ -269,6 +475,7 @@ impl ReplicationClient {
             );
             self.map.remove(net);
             self.drop_history(net);
+            self.ownership.remove(&net);
             self.gone.insert(net);
             world.send_event(NetDespawned { net });
             report.despawned += 1;
@@ -294,6 +501,7 @@ impl ReplicationClient {
             self.ring_ticks = hello.ring_ticks;
             self.hello_ok = true;
             self.server_tick = Some(hello.server_tick);
+            self.events_tick = Some(hello.server_tick);
             self.server_tick_rate = Some(hello.tick_rate);
             return Ok(());
         }
@@ -343,6 +551,7 @@ impl ReplicationClient {
                     r.read_bits(64)?;
                     r.read_bits(64)?;
                 }
+                r.read_bool()?;
                 self.skip_components(&mut r)?;
             }
             KIND_DESPAWN => {
@@ -367,6 +576,14 @@ impl ReplicationClient {
                     (c.skip)(&mut r)?;
                 }
             }
+            KIND_OWNERSHIP => {
+                let tick = r.read_bits(64)?;
+                read_net_entity(&mut r, None)?;
+                r.read_bool()?;
+                if r.read_bits(64)? < tick {
+                    return Err(protocol("an `Ownership` taking effect before its tick"));
+                }
+            }
             KIND_HELLO => return Err(protocol("a second `Hello`")),
             _ => return Err(protocol("an unknown message kind on `events`")),
         }
@@ -383,7 +600,9 @@ impl ReplicationClient {
         let mut r = BitReader::new(bytes);
         let kind = r.read_bits(8)? as u8;
         let tick = r.read_bits(64)?;
+        let heard_before = self.server_tick;
         self.heard(tick);
+        self.events_tick = Some(self.events_tick.map_or(tick, |t| t.max(tick)));
         let net = NetEntity::from_bits(r.read_bits(32)? as u32);
         match kind {
             KIND_SPAWN => {
@@ -395,6 +614,8 @@ impl ReplicationClient {
                 } else {
                     None
                 };
+                let owned = r.read_bool()?;
+                let conn = self.connection;
                 // Mapped before anything is inserted, so a world error leaves no unmapped proxy:
                 // the proxy is despawned and unmapped again (N4).
                 let entity = world.spawn();
@@ -402,6 +623,9 @@ impl ReplicationClient {
                 let inserted = (|| -> Result<(), ReplicationError> {
                     world.insert(entity, NetId(net))?;
                     world.insert(entity, NetReplicate { class, template })?;
+                    if owned && let Some(c) = conn {
+                        world.insert(entity, Owner(c))?;
+                    }
                     let n = r.read_varuint()?;
                     for _ in 0..n {
                         let id = ComponentNetId::new(r.read_varuint()? as u16);
@@ -420,6 +644,24 @@ impl ReplicationClient {
                 }
                 world.send_event(NetSpawned { entity, net });
                 report.spawned += 1;
+                if owned {
+                    self.ownership.insert(
+                        net,
+                        Ownership {
+                            state: OwnershipState {
+                                owned: true,
+                                pending: None,
+                            },
+                            tick,
+                        },
+                    );
+                    world.send_event(NetOwnership {
+                        entity,
+                        net,
+                        owned: true,
+                        at_tick: tick,
+                    });
+                }
                 // Snapshot state that arrived before the `Spawn` leaves the buffer, and is
                 // applied if newer.
                 let held = self
@@ -437,9 +679,42 @@ impl ReplicationClient {
                     self.apply_state(world, net, entity, at, &state, report)?;
                 }
             }
+            KIND_OWNERSHIP => {
+                let owned = r.read_bool()?;
+                let at_tick = r.read_bits(64)?;
+                let Some(entity) = self.map.entity(net) else {
+                    report.dropped_unknown += 1;
+                    return Ok(());
+                };
+                let o = self.ownership.entry(net).or_default();
+                if tick < o.tick {
+                    return Ok(());
+                }
+                o.tick = tick;
+                // The server announces a scheduled change, then sends it again when it applies;
+                // a repeat of the pending or applied state is neither an event nor a count.
+                let repeat = o.state.pending == Some((owned, at_tick))
+                    || (o.state.pending.is_none() && o.state.owned == owned);
+                if repeat {
+                    return Ok(());
+                }
+                o.state.pending = Some((owned, at_tick));
+                self.owner_due.insert((at_tick, net));
+                report.ownership += 1;
+                if heard_before.is_some_and(|t| at_tick <= t) {
+                    report.ownership_late += 1;
+                }
+                world.send_event(NetOwnership {
+                    entity,
+                    net,
+                    owned,
+                    at_tick,
+                });
+            }
             KIND_DESPAWN => {
                 self.drop_history(net);
                 self.nacked.remove(&net);
+                self.ownership.remove(&net);
                 if self.gone.remove(&net) {
                     return Ok(());
                 }
@@ -481,10 +756,14 @@ impl ReplicationClient {
 
     /// Decodes a whole `SnapshotMsg` without applying any of it: its structure, every body,
     /// and each delta against the history.
-    fn decode_snapshot(&self, bytes: &[u8]) -> Result<(u64, Vec<Staged>), ReplicationError> {
+    fn decode_snapshot(
+        &self,
+        bytes: &[u8],
+        slot: &mut Vec<u8>,
+    ) -> Result<(u64, Vec<Staged>), ReplicationError> {
         let mut staged: Vec<Staged> = Vec::new();
         let mut seen = BTreeSet::new();
-        let tick = wire::read_snapshot(bytes, self.ring_ticks, |tick, e, r| {
+        let tick = wire::read_snapshot(bytes, self.ring_ticks, slot, |tick, e, r| {
             if !seen.insert(e.net) {
                 return Err(protocol("an entity listed twice in a `SnapshotMsg`"));
             }
@@ -616,6 +895,12 @@ impl ReplicationClient {
                 report.dropped_unknown += 1;
                 continue;
             }
+            // Unmapped with `events` past this tick: its `Spawn` (sent at or before the tick)
+            // came, and its `Despawn` overtook this message. Neither applied nor buffered.
+            if !self.map.contains(s.net) && self.events_tick.is_some_and(|t| t > tick) {
+                report.dropped_unknown += 1;
+                continue;
+            }
             let Some(state) = s.state else {
                 // A message older than state the client already holds needs no baseline: its
                 // baseline may have left the ring behind that newer state.
@@ -739,6 +1024,17 @@ impl ReplicationClient {
 
     fn heard(&mut self, tick: u64) {
         self.server_tick = Some(self.server_tick.map_or(tick, |t| t.max(tick)));
+    }
+}
+
+/// Writes `owner` as the proxy's `Owner` (`None`: removes it).
+fn set_owner(world: &mut World, entity: Entity, owner: Option<Owner>) {
+    let written = match owner {
+        Some(o) => world.insert(entity, o),
+        None => world.remove::<Owner>(entity),
+    };
+    if let Err(error) = written {
+        tracing::warn!(%error, "replication could not write a proxy's `Owner`");
     }
 }
 

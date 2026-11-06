@@ -246,6 +246,10 @@ crate reads is reported, and one a crate reads passes.
 
 **Review.** No `Session` value is ever written to a file; `settings_set` still refuses `Session` keys.
 
+> **From REPL-08.** Reflection has no `u64` (`Value::U64` is in the spec, not built);
+> `OwnerChange { at_tick: u64 }` is therefore not `Reflect` and is registered by name. It becomes
+> `Reflect` when `u64` lands.
+
 ## Module rules for implementers
 
 1. Decoding untrusted bytes never panics and never allocates without a bound.
