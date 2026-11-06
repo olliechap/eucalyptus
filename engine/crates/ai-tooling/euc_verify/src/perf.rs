@@ -204,8 +204,8 @@ impl Quantity {
             pos = start + end;
             let label = label_at(start);
             let tail = &rest[end..];
-            // What follows the number, past spaces: a dash before a digit makes a range, and a
-            // `/` before a value makes alternatives (labels aside: `P3-4`, `L2/L3`).
+            // What follows the number, past spaces: a dash before a digit makes a range (labels
+            // aside: `P3-4`). Alternatives (`/` before a value) are refused above, for the cell.
             let after_space = tail.trim_start();
             let dash = after_space
                 .strip_prefix(['–', '-', '—'])

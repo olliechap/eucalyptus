@@ -581,6 +581,16 @@ order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-ch
 on the project mount) and the review of the PR that marked them
 (`reviews/io-chain-pr262-review.md`).
 
+**Fix (2026-11-06).** Admission set a read `InFlight` only after it released the scheduler lock
+that popped and charged it. A `cancel` or a dropped handle in that gap found nothing to remove
+from the queue and saw `Queued`, so it did nothing: the read completed, and its bytes stayed
+counted in `unclaimed_bytes` for good, against `io.max_in_flight_mb`. It showed as a 1-in-20 flake
+of `critical_reads_pass_a_full_decode_stage`, which waits on `stored_bytes` and then asserts
+`InFlight`. The status now changes in the critical section that charges the read, taking the
+scheduler lock and then the request's, the order `Io::drop` already uses. Readers of the pair:
+`IoStats` (and the `io_stats` tool), `RequestHandle::cancel` and `Drop`, and admission itself;
+only `cancel` acted on the gap. Test: `a_cancel_right_after_admission_is_kept`.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.
