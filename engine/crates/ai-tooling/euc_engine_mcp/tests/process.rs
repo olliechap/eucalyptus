@@ -4,6 +4,12 @@
 //!
 //! The fixture game crate is built as `crash` together with the child binary, in one cargo
 //! command, so both share one build of every dependency (as `euc_script`'s reload test does).
+//!
+//! Nothing here is left in the system temp dir. The child binary and fixture library go to a
+//! folder per test process under `CARGO_TARGET_TMPDIR`, with the binary hard-linked rather than
+//! copied where the filesystem allows. A static is never dropped, so each run removes the folders
+//! of test processes that are no longer alive, never another live run's. Each test's project
+//! folder is removed when the test ends, pass or fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,7 +49,9 @@ fn built() -> &'static (PathBuf, PathBuf) {
             .status()
             .expect("cargo");
         assert!(status.success(), "building the server and fixture failed");
-        let dir = std::env::temp_dir().join(format!("euc_mcp_process_{}", std::process::id()));
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_mcp_process");
+        sweep_dead_runs(&base);
+        let dir = base.join(std::process::id().to_string());
         std::fs::create_dir_all(&dir).unwrap();
         let name = |stem: &str, prefix: &str, suffix: &str| format!("{prefix}{stem}{suffix}");
         let lib = dir.join(name("crash_fixture", "", std::env::consts::DLL_SUFFIX));
@@ -56,21 +64,60 @@ fn built() -> &'static (PathBuf, PathBuf) {
             &lib,
         )
         .unwrap();
+        // The binary is about 140 MB in a debug build: a hard link costs nothing and keeps this
+        // build's file even if cargo replaces the original. A copy only across filesystems.
         let exe = dir.join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(
-            target().join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX)),
-            &exe,
-        )
-        .unwrap();
+        let built_exe = target().join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX));
+        if std::fs::hard_link(&built_exe, &exe).is_err() {
+            std::fs::copy(&built_exe, &exe).unwrap();
+        }
         (exe, lib)
     })
 }
 
-fn project(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("euc_mcp_process_{name}_{}", std::process::id()));
+/// A test's project folder, removed when the test ends, also when it panics.
+struct Project(PathBuf);
+
+impl std::ops::Deref for Project {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes the per-process folders under `base` whose process has exited. A live run's folder is
+/// never touched, so concurrent test processes sharing a target dir cannot pull a binary out from
+/// under each other. Without `/proc` nothing is swept.
+fn sweep_dead_runs(base: &Path) {
+    if !Path::new("/proc/self").exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn project(name: &str) -> Project {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("euc_mcp_process_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
-    root
+    Project(root)
 }
 
 fn server(root: &Path, pool_size: usize) -> Registry {
@@ -276,7 +323,9 @@ fn replayed_call_log_gives_same_hash() {
     assert_eq!(log["calls"][2]["tick"], 7);
 
     // A fresh server replays it to the same tick and hash.
-    let mut fresh = engine_registry(&project("replay_fresh"), Grants::all()).unwrap();
+    // Bound, so the folder lives until the test ends.
+    let fresh_root = project("replay_fresh");
+    let mut fresh = engine_registry(&fresh_root, Grants::all()).unwrap();
     let report = replay_calls(&mut fresh, &log, &json!({})).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
     assert_eq!(report["same_ticks"], true, "{report}");
@@ -309,7 +358,9 @@ fn a_process_session_call_log_replays_in_process() {
     .unwrap();
     let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
     assert_eq!(log["calls"].as_array().unwrap().len(), 2, "{log}");
-    let mut local = engine_registry(&project("process_replay_local"), Grants::all()).unwrap();
+    // Bound, so the folder lives until the test ends.
+    let local_root = project("process_replay_local");
+    let mut local = engine_registry(&local_root, Grants::all()).unwrap();
     let report = replay_calls(&mut local, &log, &json!({})).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
 }
