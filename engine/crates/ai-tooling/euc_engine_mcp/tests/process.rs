@@ -4,6 +4,11 @@
 //!
 //! The fixture game crate is built as `crash` together with the child binary, in one cargo
 //! command, so both share one build of every dependency (as `euc_script`'s reload test does).
+//!
+//! Nothing here is left in the system temp dir: the child binary and fixture library go to one
+//! fixed folder under `CARGO_TARGET_TMPDIR`, cleared at the start of each run, with the binary
+//! hard-linked rather than copied where the filesystem allows; each test's project folder is
+//! removed when the test ends, pass or fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,7 +48,10 @@ fn built() -> &'static (PathBuf, PathBuf) {
             .status()
             .expect("cargo");
         assert!(status.success(), "building the server and fixture failed");
-        let dir = std::env::temp_dir().join(format!("euc_mcp_process_{}", std::process::id()));
+        // One fixed folder, so a run never leaves more than one copy behind. A static is never
+        // dropped, so it is cleared here, at the start of the next run, instead.
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("euc_mcp_process");
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let name = |stem: &str, prefix: &str, suffix: &str| format!("{prefix}{stem}{suffix}");
         let lib = dir.join(name("crash_fixture", "", std::env::consts::DLL_SUFFIX));
@@ -56,21 +64,39 @@ fn built() -> &'static (PathBuf, PathBuf) {
             &lib,
         )
         .unwrap();
+        // The binary is about 140 MB in a debug build: a hard link costs nothing and keeps this
+        // build's file even if cargo replaces the original. A copy only across filesystems.
         let exe = dir.join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(
-            target().join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX)),
-            &exe,
-        )
-        .unwrap();
+        let built_exe = target().join(name("eucalyptus-session", "", std::env::consts::EXE_SUFFIX));
+        if std::fs::hard_link(&built_exe, &exe).is_err() {
+            std::fs::copy(&built_exe, &exe).unwrap();
+        }
         (exe, lib)
     })
 }
 
-fn project(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("euc_mcp_process_{name}_{}", std::process::id()));
+/// A test's project folder, removed when the test ends, also when it panics.
+struct Project(PathBuf);
+
+impl std::ops::Deref for Project {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn project(name: &str) -> Project {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("euc_mcp_process_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config")).unwrap();
-    root
+    Project(root)
 }
 
 fn server(root: &Path, pool_size: usize) -> Registry {
