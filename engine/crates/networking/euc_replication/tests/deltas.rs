@@ -814,3 +814,138 @@ fn a_refused_event_write_is_resent() {
     s.run(120);
     s.check_all().unwrap();
 }
+
+/// REPL-21: a despawned index reused with a new generation starts with no baseline on every
+/// client, although the new entity's state equals the old one's and the old baseline is still
+/// inside the ring.
+#[test]
+fn reused_index_never_reads_the_old_record() {
+    let clients = 3;
+    let mut s = Session::with(clients, |k| Some(clean(40 + k as u64)), |_| {});
+    s.connect_all();
+    s.run(5);
+    let at = Position { x: 1.0, y: 2.0 };
+    let old = s.spawn();
+    s.server.world.insert(old, at.clone()).unwrap();
+    s.run(20);
+    s.check_all().unwrap();
+    let old_net = s.server.core.net_entity(old).unwrap();
+    s.server.world.despawn(old).unwrap();
+    // Until every view dropped it and the index is free.
+    s.run(10);
+    let new = s.spawn();
+    s.server.world.insert(new, at).unwrap();
+    let mut full = 0;
+    let mut deltas = 0;
+    for _ in 0..10 {
+        s.step();
+        full += s.last_send.full_states;
+        deltas += s.last_send.deltas;
+    }
+    let new_net = s.server.core.net_entity(new).unwrap();
+    assert_eq!(new_net.index(), old_net.index());
+    assert_ne!(new_net.generation(), old_net.generation());
+    assert_eq!((full, deltas), (clients as u32, 0));
+    s.check_all().unwrap();
+}
+
+/// FNV-1a over every payload each client received, step by step, with the step, the client and
+/// the channel.
+fn payload_digest(s: &Session) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for (k, c) in s.clients.iter().enumerate() {
+        for (step, msgs) in c.received.iter().enumerate() {
+            for (channel, payload) in msgs {
+                eat(&(step as u64).to_le_bytes());
+                eat(&(k as u64).to_le_bytes());
+                eat(&[*channel]);
+                eat(&(payload.len() as u64).to_le_bytes());
+                eat(payload);
+            }
+        }
+    }
+    h
+}
+
+fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
+    let mut s = Session::with(3, |k| Some(link(seed + k as u64, 0.1, 30.0)), |_| {});
+    s.set_mode(mode);
+    s.record = true;
+    s.connect_all();
+    let mut churn = Churn::new(seed);
+    for _ in 0..400 {
+        churn.tick(&mut s);
+        s.step();
+    }
+    payload_digest(&s)
+}
+
+/// REPL-21: every byte sent is pinned, in both modes, under loss, with spawns, despawns, index
+/// reuse, ownership and oversize entities. The digests were generated on `main` at cbcacbc3,
+/// before REPL-21; a rewrite of the send path that changes no behaviour keeps them (REPL-20 and
+/// REPL-07 reuse this pin, and a deliberate change updates it with a note why).
+#[test]
+fn every_payload_sent_is_pinned() {
+    let got = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::FullState, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    println!("payload digests: {got:#018x?}");
+    assert_eq!(got, PINNED);
+}
+
+const PINNED: [u64; 3] = [
+    0x56a1_d313_b2c0_6bc3,
+    0x09bc_197a_4a8a_5cc6,
+    0xb901_efcf_82b2_19c3,
+];
+
+/// REPL-21: a client's records hold ticks as their low 32 bits. An entity sent at t0 that idles
+/// until a jump puts its next change at exactly t0 + 2^32 (or t0 + 2^32 + 5) still reaches every
+/// client.
+fn change_after_a_jump(jump: u64) {
+    let mut s = Session::with(2, |k| Some(clean(60 + k as u64)), |_| {});
+    s.connect_all();
+    s.run(5);
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 2.0 })
+        .unwrap();
+    let sent = s.tick + 1;
+    s.run(20);
+    s.check_all().unwrap();
+    s.tick = sent + jump - 1;
+    s.server
+        .world
+        .insert(e, Position { x: 3.0, y: 4.0 })
+        .unwrap();
+    // Without a nack: a stale tick read as recent would send a delta against a baseline the
+    // client never had.
+    let mut reports = vec![ApplyReport::default(); 2];
+    for _ in 0..60 {
+        s.step();
+        add_reports(&s, &mut reports);
+    }
+    s.check_all().unwrap();
+    for r in &reports {
+        assert_eq!((r.missing_baseline, r.nacks_sent), (0, 0), "{r:?}");
+    }
+}
+
+#[test]
+fn a_change_after_a_2_pow_32_tick_jump_arrives() {
+    change_after_a_jump(1 << 32);
+}
+
+#[test]
+fn a_change_after_a_2_pow_32_plus_5_tick_jump_arrives() {
+    change_after_a_jump((1 << 32) + 5);
+}

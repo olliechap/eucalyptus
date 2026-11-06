@@ -1670,7 +1670,7 @@ spawned entity.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | todo |
+| P3b | M | REPL-04 | review |
 
 **Goal.** The per-client snapshot path costs a few array or hash-slot reads per candidate, never a
 tree search, in the layout P6 keeps, so REPL-07 can gate `bench_repl_16x60` at P3b.
@@ -1699,6 +1699,23 @@ Built note; `cargo run -p xtask -- ci`.
 
 **Review.** No per-candidate tree or map search remains on the snapshot path. It does not delay
 REPL-08: both edit `server.rs`, and the second to merge rebases.
+
+**Built (review).**
+- `src/records.rs`: `Views` (a client's 16-byte hot records, an open-addressed index → slot table at most 3/4 full, and a cold side table for the `events` bookkeeping), `Table` and `ByEntity` (the server's tables by index), all generation-checked.
+- `server.rs`: every per-candidate lookup on the snapshot path is an array read or a hash slot: the view's record, the server table, the state history (`born`, `changed_tick`, already by index) and the serialise-once cache's change position. The resent check is a flag on the record. Candidates are ordered by index, so `flush_plan` puts the plan in wire order with a counting pass over its offsets (kept largest first as they are added) and the round-robin wrap, with no sort; a debug assertion checks the order.
+- `wire.rs`: `write_raw` copies 64-bit words.
+- Ticks in the hot record are their low 32 bits, read back against the newest tick sent. Whenever the send tick moves 2^30 past the last sweep (at once on a jump), `Views::raise_older` raises every `acked` and `covered` older than `now − 2^30` to `now − 2^30`, reading them against the previous send, so stored ticks stay within 2^31 of now and never alias. Raised, not cleared: an idle entity stays covered, and a raised `acked` is far outside the ring, so never a baseline (review M1).
+- The walk looks each side up in the other and sorts only what it found; spawns and despawns go in NetEntity order as before. `Snapshot::entities` is now in index order (no test depended on the order).
+- Tests: every existing test unchanged.
+  - `every_payload_sent_is_pinned`: a digest of every payload three seeded sessions send (delta and full-state modes, 10% loss, spawns, despawns, index reuse, ownership, oversize), generated on `main` at cbcacbc3 before this change and unchanged by it (review M3). REPL-20 and REPL-07 reuse it; a deliberate change updates it with a note.
+  - `a_change_after_a_2_pow_32_tick_jump_arrives` and its `+ 5` variant: an entity sent at t0 changes again at t0 + 2^32 (+ 5) and reaches every client with no nack. Both fail without the sweep.
+  - `reused_index_never_reads_the_old_record` covers the reuse path: 3 clients, the old and new entity with equal state, the old baseline inside the ring, and every client gets full state. It cannot reach a stale record, since an index is freed only once every view dropped it, so the generation checks are pinned by unit tests: `table_and_by_entity_check_generations` (`Table` and `ByEntity`), `views_match_a_map` (40,000 random inserts and removes with reused indices against a `BTreeMap`) and `a_reused_index_replaces_the_old_record` (review M2).
+  - `client_records_memory_at_p6_shape`, `write_raw_matches_a_bitwise_copy`, record and tick round trips.
+- Bench (release, `cargo test -p euc_replication --release --test bench -- --ignored`, the same container, two runs each): `bench_repl_16x60` 0.7 ms a tick, from 2.6 ms on `main`. Profile split per tick: gather 0.10 ms (from 0.15), the `Spawn`, ownership and `EventState` checks 0.20 ms (from 0.95), the snapshot send path 0.36 ms (from 1.21). Client receive 0.62 ms (unchanged).
+- Memory at the P6 shape: 25.6 MB, 21.3 bytes per relevant entity: 16 for the hot record and 5.3 for the lookup table at its 3/4 maximum load (review M4: a miss reads about 8.5 buckets, against about 32 at 7/8). The test bounds the total at 16 + 4 × 4/3 bytes per entity. The module spec's estimate is now about 21 bytes per entity, about 25 MB (delegated review call 1).
+
+Still open:
+- Person check: networking code review (module rule 4).
 
 ### REPL-22 Netcode sinks
 

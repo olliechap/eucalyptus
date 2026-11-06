@@ -133,6 +133,7 @@ mod history;
 mod host;
 mod ids;
 mod plugin;
+mod records;
 mod registry;
 mod rpc;
 mod server;
