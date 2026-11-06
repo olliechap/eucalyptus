@@ -1,6 +1,8 @@
 //! The batched server IO's hot path allocates nothing after bind (TRAN-02): sends, the pump and
-//! receives, under a counting allocator. One test in its own binary, so nothing else allocates
-//! while it counts.
+//! receives, under a counting allocator, which counts the IO thread too. One test in its own
+//! binary with `harness = false`, so nothing else allocates while it counts (`common::alone`).
+
+mod common;
 
 use std::net::SocketAddr;
 
@@ -54,7 +56,13 @@ fn round(io: &mut ServerUdpIo, peer: &euc_platform::PlatformUdp, payload: &[u8],
     }
 }
 
-#[test]
+fn main() {
+    common::alone::run(
+        "batched_io_hot_path_does_not_allocate",
+        batched_io_hot_path_does_not_allocate,
+    );
+}
+
 fn batched_io_hot_path_does_not_allocate() {
     let config = TransportConfig {
         io_threads: 1,
@@ -66,9 +74,12 @@ fn batched_io_hot_path_does_not_allocate() {
     let mut buf = vec![0u8; 1500];
     // Warm up: the first round settles anything lazy in std and the OS.
     round(&mut io, &peer, &payload, &mut buf);
+    // The test's thread and the one IO thread.
+    common::alone::wait_for_threads(2, "before counting");
     let before = GLOBAL.report().allocations;
     round(&mut io, &peer, &payload, &mut buf);
     let after = GLOBAL.report().allocations;
+    common::alone::assert_threads(2, "after counting");
     assert_eq!(after - before, 0, "allocations on the batched IO hot path");
     assert_eq!(io.socket_info().unwrap().send_dropped, 0);
 }

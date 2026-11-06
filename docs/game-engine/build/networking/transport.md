@@ -553,6 +553,17 @@ flush. One reading of R3: a new payload buffer is made at its message's size and
 grows exactly to fit, capped at `MAX_DATAGRAM`, so a flood of 1-byte messages costs bytes, not
 1.5 KB each.
 
+**Fix (2026-11-06).** `net_codec_alloc` failed one full CI run on TRAN-14's head
+(ci-logs/tran14-f999cbb-run1.log: 4 allocations counted) and passed the rerun. `CountingAllocator`
+counts every thread, and libtest's main thread does its own bookkeeping after it spawns the test
+thread, which under load can fall inside the counted window. The three counting binaries now
+run with `harness = false` and a plain `main` (`tests/common/alone.rs`), and each checks on
+Linux, before and after counting, that the process holds only the threads the test made: one, or
+two with the batched IO thread. Tracy's profiler threads are left out of that count; they allocate
+through Tracy's own allocator. They start before `main` and name themselves only once they run,
+so the check before the window waits up to about 5 s for the count; the check after it is strict
+(reviews/allocfix-pr313-review.md, B1).
+
 **Still open.**
 - Person check: rerun `cargo test --release -p euc_transport -- --ignored bench_` on the reference VM with TRAN-11's row proposal.
 - A count through `TransportPlugin` and `UdpIo` on a client.
