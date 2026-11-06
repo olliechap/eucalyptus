@@ -33,8 +33,9 @@ pub struct VisualError {
     pub rotation: Quat,
 }
 
-/// A replicated component the owning client predicts. Hand-written until the `#[predicted]`
-/// derive (NETC-12). `Copy`, because prediction history is ECS column snapshots.
+/// A replicated component the owning client predicts. `Copy`, because prediction history is ECS
+/// column snapshots. Derive it with `#[derive(PredictedComponent)]` (see the crate docs), or
+/// write it by hand.
 ///
 /// `matches` is the reconcile test: its tolerance for each field is at least that field's codec
 /// step, since server state arrives quantised and prediction runs at full precision.
@@ -52,6 +53,19 @@ pub trait PredictedComponent: Replicated + Copy {
 
     /// The entity's body pose this value sets on a correction, if it carries one.
     fn body_pose(&self) -> Option<BodyPose> {
+        None
+    }
+}
+
+/// The pose half of a [`PredictedComponent`] derived with `#[predicted(pose)]`: the derive's
+/// `visual_error` is `Some(pose_error)` and its `body_pose` is `pose_body`. Exactly one predicted
+/// component of an entity carries its pose.
+pub trait PredictedPose {
+    /// What a correction from `old` to `new` moved on screen.
+    fn pose_error(old: &Self, new: &Self) -> VisualError;
+
+    /// The entity's body pose this value sets on a correction, if the entity has a body.
+    fn pose_body(&self) -> Option<BodyPose> {
         None
     }
 }

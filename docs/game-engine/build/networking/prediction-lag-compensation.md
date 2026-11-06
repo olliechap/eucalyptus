@@ -856,7 +856,7 @@ input replay.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-03 | todo |
+| P3b | S | NETC-03 | review |
 
 **Goal.** `euc_netcode_macros` derives `PredictedComponent` from `#[predicted]` and per-field
 `#[predict(tolerance = ..)]`, and writes the `predicted` reflection attribute replication reads.
@@ -867,6 +867,29 @@ a bad tolerance, and a field without a codec step.
 **Done when.** `cargo test -p euc_netcode -p euc_netcode_macros`; `cargo run -p xtask -- ci`.
 
 **Review.** No tolerance below the field's codec step.
+
+**Built (review).** `euc_netcode_macros` (new, L3; `layers.ron` gains the crate and the
+`euc_netcode` → `euc_netcode_macros` peer edge, which needs the architect's approval) and
+`euc_netcode`'s re-export, `PredictedPose` and `tests/derive.rs`; reflection stores the new
+namespaces (`euc_reflect_macros/src/foreign.rs`).
+- The derive is `#[derive(PredictedComponent)]` with `#[predicted]` on the type, as replication's
+  is `#[derive(Replicated)]` with `#[replicated]` (the REFL-04 ruling: an attribute macro after
+  `derive(Reflect)` cannot add to reflection's output). Reflection stores `predicted`,
+  `predicted.<k>` and `predict.<k>`, and declares neither as a helper.
+- The step is the wire's: `(max - min) / (2^bits - 1)` from transport's key table, so a field
+  with `precision = 0.01` over 128 m has a step of about 0.0078. Only an `f32` with `range` and
+  `precision` or `bits` has one. Refused: a tolerance below the step, a tolerance on a field
+  without one, a quantised field with no tolerance (an exact compare would always roll back),
+  a tolerance on a skipped field, and anything but `tolerance` in `#[predict]`. A `#[net]` that
+  transport refuses adds no second error here.
+- `#[predicted(pose)]` makes `visual_error` `Some(PredictedPose::pose_error)` and `body_pose`
+  `PredictedPose::pose_body`; the names differ from the trait's so a type implementing both has
+  no ambiguous call. Without `pose` both are `None`.
+- Enums compare by `==`, take no `#[predict]`, and refuse a quantised variant field.
+- Tests: the derived pawn equals the hand-written `matches` on 20,000 generated pairs, most at
+  or near the tolerance edges; the pose calls delegate; reflection holds the attributes;
+  `compile_fail` doctests for a non-`Copy` type, a tolerance below the step and a field with no
+  step; 11 macro tests for every error.
 
 ### NETC-13 Netcode kernel plugins
 

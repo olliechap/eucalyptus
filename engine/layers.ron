@@ -100,6 +100,7 @@
         // Clock sync, prediction, interpolation and lag compensation (prediction-lag-compensation
         // spec, Crate(s); NETC-01, delegated review 2026-11-06).
         "euc_netcode": 3,
+        "euc_netcode_macros": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
         "euc_settings": 4,
@@ -258,6 +259,8 @@
         // Netcode reads ownership and takes predicted state through a replication sink, and puts
         // the server timing report in the owner slot (NETC-01 review, NETC-03).
         ("euc_netcode", "euc_replication"),
+        // `#[derive(PredictedComponent)]`, re-exported by netcode (NETC-12).
+        ("euc_netcode", "euc_netcode_macros"),
         // The derive and `#[rpc]` check their keys with replication's key table (REPL-01).
         ("euc_replication_macros", "euc_replication_attrs"),
         // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
