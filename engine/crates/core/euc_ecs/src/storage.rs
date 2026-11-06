@@ -288,6 +288,12 @@ impl Archetype {
         }
     }
 
+    /// A reader of `T`'s column by row, if this archetype holds `T`.
+    pub(crate) fn reader<'a, T: 'static>(&'a self) -> Option<impl Fn(usize) -> &'a T + 'a> {
+        let column = self.typed::<T>()?;
+        Some(move |row| column.get(row))
+    }
+
     /// Visits every row's `T` mutably. A row whose visit returns true gets `stamp` as its changed
     /// tick; its added tick is kept.
     pub(crate) fn write_each<T: 'static>(

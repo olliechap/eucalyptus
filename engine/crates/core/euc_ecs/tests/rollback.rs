@@ -758,3 +758,36 @@ fn restore_matches_a_model() {
         assert_eq!(case(seed), case(seed), "seed {seed} is not deterministic");
     }
 }
+
+#[test]
+fn scoped_snapshot_memory_follows_the_capture() {
+    let (mut world, _) = world();
+    let entities = populate(&mut world, 100_000);
+    for e in entities.iter().step_by(100_000 / 16) {
+        world.insert(*e, Predicted).unwrap();
+    }
+    let set = RollbackSet::builder()
+        .with::<Pos>()
+        .with::<Vel>()
+        .with::<Stun>()
+        .scope::<Predicted>()
+        .bind(&world)
+        .unwrap();
+    let mut snap = world.capture_columns(&set).unwrap();
+    assert_eq!(snap.entities().len(), 16);
+    let bytes = snap.memory_bytes();
+    assert!(bytes < 4096, "a scoped capture of 16 holds {bytes} bytes");
+    world.capture_columns_into(&set, &mut snap).unwrap();
+    assert_eq!(
+        snap.memory_bytes(),
+        bytes,
+        "a steady-state capture keeps its size"
+    );
+    let whole = world
+        .capture_columns(&RollbackSet::builder().with::<Pos>().bind(&world).unwrap())
+        .unwrap();
+    assert!(
+        whole.memory_bytes() > 100_000 * 8,
+        "an unscoped one follows the world"
+    );
+}

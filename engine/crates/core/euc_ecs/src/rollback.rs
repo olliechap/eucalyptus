@@ -8,36 +8,21 @@ use crate::{AssertMutable, Component, ComponentId, EcsError, Entity, World, Worl
 
 type Buffer = Box<dyn Any + Send + Sync>;
 
-/// `ColumnSnapshot::pos_of` for an index that was not captured.
+/// A position-map entry for an index that was not captured.
 const NONE: u32 = u32::MAX;
 
-/// Which rows a capture reads.
-#[derive(Clone, Copy)]
-enum Pick {
-    /// Every table archetype holding the type: an unscoped capture.
-    All,
-    /// Table archetypes holding the type and this table scope marker.
-    With(TypeId),
-    /// Each captured entity in turn: a sparse scope marker.
-    Each,
-}
-
-/// What a typed capture or restore reads of the snapshot.
-struct Captured<'a> {
+/// What a typed capture reads of the snapshot being filled.
+struct CaptureView<'a> {
     entities: &'a [Entity],
-    /// Snapshot position by entity index.
-    pos_of: &'a [u32],
+    /// Row at capture, per captured entity.
+    rows: &'a [u32],
+    /// Captured positions grouped by archetype, ascending within each group.
+    order: &'a [u32],
+    /// `(archetype, end in order)` per non-empty group.
+    groups: &'a [(u32, u32)],
 }
 
-impl Captured<'_> {
-    /// The position of `entity` in the capture, if it was captured with this generation.
-    fn pos(&self, entity: Entity) -> Option<usize> {
-        let pos = *self.pos_of.get(entity.index as usize)?;
-        (pos != NONE && self.entities[pos as usize] == entity).then_some(pos as usize)
-    }
-}
-
-/// Reused buffers for [`World::restore_columns`].
+/// Reused buffers for [`World::restore_columns`], so a steady-state restore allocates nothing.
 #[derive(Default)]
 pub(crate) struct Scratch {
     /// Per captured entity: alive now with the captured generation.
@@ -46,10 +31,21 @@ pub(crate) struct Scratch {
     hit: Vec<bool>,
     /// Captured positions to remove the type from.
     remove: Vec<u32>,
+    /// Captured position by entity index, `NONE` elsewhere; filled for an unscoped restore only
+    /// and reset entry by entry after it.
+    pos_of: Vec<u32>,
 }
 
-type CaptureFn = fn(&World, &Captured<'_>, Pick, &mut Buffer);
-type RestoreFn = fn(&mut World, &Captured<'_>, &(dyn Any + Send + Sync), &mut Scratch);
+impl Scratch {
+    /// The position of `entity` in the capture, if it was captured with this generation.
+    fn pos(pos_of: &[u32], entities: &[Entity], entity: Entity) -> Option<usize> {
+        let pos = *pos_of.get(entity.index as usize)?;
+        (pos != NONE && entities[pos as usize] == entity).then_some(pos as usize)
+    }
+}
+
+type CaptureFn = fn(&World, &CaptureView<'_>, &mut Buffer);
+type RestoreFn = fn(&mut World, &[Entity], bool, &(dyn Any + Send + Sync), &mut Scratch);
 
 /// One set type's typed operations.
 #[derive(Clone, Copy)]
@@ -61,6 +57,7 @@ struct Entry {
     new_buffer: fn() -> Buffer,
     capture: CaptureFn,
     restore: RestoreFn,
+    bytes: fn(&Buffer) -> usize,
 }
 
 impl Entry {
@@ -73,6 +70,11 @@ impl Entry {
             new_buffer: || Box::new(Vec::<Option<T>>::new()),
             capture: capture_type::<T>,
             restore: restore_type::<T>,
+            bytes: |buffer| {
+                buffer
+                    .downcast_ref::<Vec<Option<T>>>()
+                    .map_or(0, |values| values.capacity() * size_of::<Option<T>>())
+            },
         }
     }
 }
@@ -194,6 +196,7 @@ impl RollbackSetBuilder {
 struct SnapColumn {
     type_id: TypeId,
     restore: RestoreFn,
+    bytes: fn(&Buffer) -> usize,
     /// `Vec<Option<T>>`, one per captured entity.
     values: Buffer,
 }
@@ -205,9 +208,12 @@ pub struct ColumnSnapshot {
     world: Option<WorldId>,
     scope: Option<TypeId>,
     entities: Vec<Entity>,
-    /// Position in `entities` by entity index, `NONE` when not captured. Reset entry by entry,
-    /// so a scoped capture never walks the world.
-    pos_of: Vec<u32>,
+    /// Capture-time bookkeeping, all in proportion to the capture (and the world's archetype
+    /// count for `counts`), never to the world's entities.
+    rows: Vec<u32>,
+    order: Vec<u32>,
+    groups: Vec<(u32, u32)>,
+    counts: Vec<u32>,
     columns: Vec<SnapColumn>,
 }
 
@@ -220,6 +226,22 @@ impl ColumnSnapshot {
     /// The captured entities, in ascending index order.
     pub fn entities(&self) -> &[Entity] {
         &self.entities
+    }
+
+    /// Bytes this snapshot holds on the heap and inline. A scoped snapshot's size follows what
+    /// it captured, not the world: the history budget is checked against this.
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.entities.capacity() * size_of::<Entity>()
+            + (self.rows.capacity() + self.order.capacity() + self.counts.capacity())
+                * size_of::<u32>()
+            + self.groups.capacity() * size_of::<(u32, u32)>()
+            + self.columns.capacity() * size_of::<SnapColumn>()
+            + self
+                .columns
+                .iter()
+                .map(|column| (column.bytes)(&column.values))
+                .sum::<usize>()
     }
 
     /// The captured value; `None` for an entity not captured, another generation, or no `T`.
@@ -253,50 +275,51 @@ pub struct ColumnRestore {
     pub dead: u32,
 }
 
-fn capture_type<T: Component + Copy>(
-    world: &World,
-    captured: &Captured<'_>,
-    pick: Pick,
-    buffer: &mut Buffer,
-) {
+fn capture_type<T: Component + Copy>(world: &World, view: &CaptureView<'_>, buffer: &mut Buffer) {
     let values = buffer
         .downcast_mut::<Vec<Option<T>>>()
         .expect("a rollback buffer holds its own type");
-    values.clear();
-    values.resize(captured.entities.len(), None);
-    let ty = TypeId::of::<T>();
-    if matches!(pick, Pick::Each) || world.is_sparse::<T>() {
-        for (value, entity) in values.iter_mut().zip(captured.entities) {
+    // Every slot is written below, so a same-sized buffer is not cleared first.
+    values.resize(view.entities.len(), None);
+    if world.is_sparse::<T>() {
+        for (value, entity) in values.iter_mut().zip(view.entities) {
             *value = world.get::<T>(*entity).copied();
         }
         return;
     }
-    for arch in &world.archetypes {
-        let picked = match pick {
-            Pick::All | Pick::Each => true,
-            Pick::With(scope) => arch.contains(scope),
-        };
-        if picked && arch.contains(ty) {
-            arch.for_each::<T>(|entity, value| {
-                if let Some(pos) = captured.pos(entity) {
-                    values[pos] = Some(*value);
+    let mut start = 0;
+    for &(arch, end) in view.groups {
+        let positions = &view.order[start as usize..end as usize];
+        start = end;
+        match world.archetypes[arch as usize].reader::<T>() {
+            Some(read) => {
+                for &pos in positions {
+                    let pos = pos as usize;
+                    values[pos] = Some(*read(view.rows[pos] as usize));
                 }
-            });
+            }
+            None => {
+                for &pos in positions {
+                    values[pos as usize] = None;
+                }
+            }
         }
     }
 }
 
 fn restore_type<T: Component + Copy>(
     world: &mut World,
-    captured: &Captured<'_>,
+    entities: &[Entity],
+    scoped: bool,
     values: &(dyn Any + Send + Sync),
     scratch: &mut Scratch,
 ) {
     let values = values
         .downcast_ref::<Vec<Option<T>>>()
         .expect("a rollback buffer holds its own type");
-    let entities = captured.entities;
-    if world.is_sparse::<T>() {
+    if scoped || world.is_sparse::<T>() {
+        // Entity by entity in ascending index order, so the cost follows the capture. An
+        // in-place write moves no row, so interleaving it with the moves changes nothing.
         for ((entity, value), live) in entities.iter().zip(values).zip(&scratch.live) {
             if !*live {
                 continue;
@@ -320,19 +343,25 @@ fn restore_type<T: Component + Copy>(
         }
         return;
     }
-    // In place first: no row moves, the changed stamp is now and the added tick is kept.
+    // Unscoped, the capture is every live entity, so a column walk costs no more than it. In
+    // place first: no row moves, the changed stamp is now and the added tick is kept.
     let stamp = world.stamp_now();
     let ty = TypeId::of::<T>();
-    scratch.hit.clear();
-    scratch.hit.resize(entities.len(), false);
-    scratch.remove.clear();
-    let Scratch { live, hit, remove } = scratch;
+    let Scratch {
+        live,
+        hit,
+        remove,
+        pos_of,
+    } = scratch;
+    hit.clear();
+    hit.resize(entities.len(), false);
+    remove.clear();
     for arch in &mut world.archetypes {
         if !arch.contains(ty) {
             continue;
         }
         arch.write_each::<T>(stamp, |entity, slot| {
-            let Some(pos) = captured.pos(entity) else {
+            let Some(pos) = Scratch::pos(pos_of, entities, entity) else {
                 return false;
             };
             hit[pos] = true;
@@ -378,8 +407,8 @@ impl World {
     ///
     /// The captured entities are the live entities holding the set's scope marker, or every
     /// live entity without one. Reserved entities are not alive yet, so they are not captured.
-    /// A scoped capture costs time in proportion to the captured values and the matching
-    /// archetypes, not the world.
+    /// A scoped capture costs time and memory in proportion to the captured values and the
+    /// world's archetype count, not its entities.
     pub fn capture_columns_into(
         &self,
         set: &RollbackSet,
@@ -397,55 +426,72 @@ impl World {
                 .map(|entry| SnapColumn {
                     type_id: entry.type_id,
                     restore: entry.restore,
+                    bytes: entry.bytes,
                     values: (entry.new_buffer)(),
                 })
                 .collect();
         }
         snap.world = Some(self.id());
         snap.scope = set.scope.map(|scope| scope.type_id);
-        for entity in &snap.entities {
-            snap.pos_of[entity.index as usize] = NONE;
-        }
         snap.entities.clear();
-        let pick = match set.scope {
-            None => {
-                snap.entities.extend(self.entities());
-                Pick::All
-            }
-            Some(scope) => match self.sparse.get(&scope.type_id) {
-                Some(sparse) => {
+        match set.scope {
+            None => snap.entities.extend(self.entities()),
+            Some(scope) => {
+                if let Some(sparse) = self.sparse.get(&scope.type_id) {
                     snap.entities.extend(
                         sparse
                             .dense_indices()
                             .iter()
                             .filter_map(|index| self.live_at(*index)),
                     );
-                    snap.entities.sort_unstable_by_key(|entity| entity.index);
-                    Pick::Each
-                }
-                None => {
+                } else {
                     for arch in &self.archetypes {
                         if arch.contains(scope.type_id) {
                             snap.entities.extend_from_slice(arch.parts().0);
                         }
                     }
-                    snap.entities.sort_unstable_by_key(|entity| entity.index);
-                    Pick::With(scope.type_id)
                 }
-            },
+                snap.entities.sort_unstable_by_key(|entity| entity.index);
+            }
+        }
+        // Group the captured positions by archetype (a counting sort), so each type finds its
+        // column once per archetype and reads rows directly.
+        let location = |entity: &Entity| {
+            self.location[entity.index as usize].expect("a live entity has a location")
         };
-        if snap.pos_of.len() < self.generations.len() {
-            snap.pos_of.resize(self.generations.len(), NONE);
+        snap.counts.clear();
+        snap.counts.resize(self.archetypes.len(), 0);
+        snap.rows.clear();
+        for entity in &snap.entities {
+            let loc = location(entity);
+            snap.rows.push(loc.row);
+            snap.counts[loc.archetype as usize] += 1;
         }
+        snap.groups.clear();
+        let mut start = 0;
+        for (arch, count) in snap.counts.iter_mut().enumerate() {
+            if *count > 0 {
+                snap.groups.push((arch as u32, start + *count));
+            }
+            let at = start;
+            start += *count;
+            *count = at;
+        }
+        snap.order.clear();
+        snap.order.resize(snap.entities.len(), 0);
         for (pos, entity) in snap.entities.iter().enumerate() {
-            snap.pos_of[entity.index as usize] = pos as u32;
+            let slot = &mut snap.counts[location(entity).archetype as usize];
+            snap.order[*slot as usize] = pos as u32;
+            *slot += 1;
         }
-        let captured = Captured {
+        let view = CaptureView {
             entities: &snap.entities,
-            pos_of: &snap.pos_of,
+            rows: &snap.rows,
+            order: &snap.order,
+            groups: &snap.groups,
         };
         for (entry, column) in set.entries.iter().zip(&mut snap.columns) {
-            (entry.capture)(self, &captured, pick, &mut column.values);
+            (entry.capture)(self, &view, &mut column.values);
         }
         Ok(())
     }
@@ -499,12 +545,28 @@ impl World {
             restored,
             dead: snap.entities.len() as u32 - restored,
         };
-        let captured = Captured {
-            entities: &snap.entities,
-            pos_of: &snap.pos_of,
-        };
+        let scoped = snap.scope.is_some();
+        if !scoped {
+            if scratch.pos_of.len() < self.generations.len() {
+                scratch.pos_of.resize(self.generations.len(), NONE);
+            }
+            for (pos, entity) in snap.entities.iter().enumerate() {
+                scratch.pos_of[entity.index as usize] = pos as u32;
+            }
+        }
         for column in &snap.columns {
-            (column.restore)(self, &captured, column.values.as_ref(), &mut scratch);
+            (column.restore)(
+                self,
+                &snap.entities,
+                scoped,
+                column.values.as_ref(),
+                &mut scratch,
+            );
+        }
+        if !scoped {
+            for entity in &snap.entities {
+                scratch.pos_of[entity.index as usize] = NONE;
+            }
         }
         self.rollback_scratch = scratch;
         Ok(report)

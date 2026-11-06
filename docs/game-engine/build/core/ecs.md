@@ -602,6 +602,7 @@ updated:
   `TypeId` order reaches a result.
 - A steady-state `capture_columns_into`, and a value-only restore, allocate nothing.
 - A scoped capture's cost does not grow with unscoped entities.
+- A scoped restore's cost does not grow with entities outside the capture.
 - No `Value`, serde, new `unsafe`, settings or crates.
 
 > **Resolution (delegated review, 2026-11-06).** `ChildOf` and `Children` never go in a
@@ -625,27 +626,38 @@ updated:
 > See `reviews/ecs10-expansion-review.md`.
 
 **Built (2026-11-06).** `src/rollback.rs` holds `RollbackSet`, `RollbackSetBuilder`,
-`ColumnSnapshot` and `ColumnRestore`, and `World::capture_columns`, `capture_columns_into` and
-`restore_columns`. Each set entry keeps its `TypeId`, its bound `ComponentId` and monomorphised
-capture and restore functions; a snapshot keeps a `Vec<Option<T>>` per type, one value per captured
-entity, and a position map by entity index that a capture resets entry by entry, so a scoped capture
-never walks the world. A table type is captured and written in place a column at a time
-(`Archetype::write_each`, which stamps a written row changed and keeps its added tick); the inserts
-and removals that follow go through `insert_inner` and `remove_inner` in ascending index order,
-after the in-place pass, type by type in `ComponentId` order. A sparse type, or a sparse scope
-marker, goes entity by entity. The restore's per-entity buffers live in the world
-(`World::rollback_scratch`), so a value-only restore allocates nothing after the first. On this
-container, release: `bench_rollback_restore` 0.045 ms, `bench_rollback_capture_10k_x8` 0.33 ms,
-`bench_rollback_restore_10k_x8` 0.55 ms and the scoped capture of 16 × 6 in a 100k-entity world
-(`bench_rollback_capture_scoped`, no budget row) 0.001 ms. Tests: `tests/rollback.rs` (the list
-above, plus `rollback_removals_follow_component_id_then_index`), `tests/rollback_alloc.rs`, the
-three `compile_fail` doctests on `RollbackSetBuilder::with`, and the rollback fixtures in
-`fixtures_run_in_smoke_mode`. `rollback_respawns_same_ids` is not built: a column restore never
-touches the allocator, so `restore_puts_back_values_on_survivors` checks that the next eight
-`spawn` and `reserve_entity` ids are unchanged instead; the id rule belongs to ECS-23.
+`ColumnSnapshot` (with `memory_bytes`) and `ColumnRestore`, and `World::capture_columns`,
+`capture_columns_into` and `restore_columns`.
+- Each set entry keeps its `TypeId`, its bound `ComponentId` and monomorphised capture, restore and
+  size functions. A snapshot keeps a `Vec<Option<T>>` per type, one value per captured entity.
+- A capture groups the captured positions by archetype with a counting sort, keeping each one's
+  row. Each type then finds its column once per archetype and reads rows directly, writing every
+  slot once with no clear first. A snapshot holds nothing the size of the world: its bookkeeping
+  is per captured entity, plus one counter per archetype.
+- A scoped restore, or a sparse type, goes entity by entity in ascending index order through
+  `get_mut`, `insert_inner` and `remove_inner`. An unscoped restore of a table type walks the
+  type's columns in place (`Archetype::write_each`, which stamps a written row changed and keeps
+  its added tick), then makes the inserts and removals in ascending index order, type by type in
+  `ComponentId` order. Its index-to-position map lives in the world's scratch
+  (`World::rollback_scratch`) with the restore's other buffers, filled and reset entry by entry,
+  so a value-only restore allocates nothing after the first.
+- On this container, release: `bench_rollback_restore` 0.048 ms, `bench_rollback_capture_10k_x8`
+  0.32 ms, `bench_rollback_restore_10k_x8` 0.55 ms. With no budget row: the scoped capture of
+  16 × 6 in a 100k-entity world (`bench_rollback_capture_scoped`) 0.0005 ms, and its restore with
+  every entity holding the set's types (`bench_rollback_restore_scoped`) 0.0033 ms.
+- Tests: `tests/rollback.rs` (the list above, plus
+  `rollback_removals_follow_component_id_then_index` and
+  `scoped_snapshot_memory_follows_the_capture`, a scoped capture of 16 in a 100k-entity world
+  under 4 KB), `tests/rollback_alloc.rs`, the three `compile_fail` doctests on
+  `RollbackSetBuilder::with`, and the rollback fixtures in `fixtures_run_in_smoke_mode`.
+- `rollback_respawns_same_ids` is not built: a column restore never touches the allocator, so
+  `restore_puts_back_values_on_survivors` checks that the next eight `spawn` and `reserve_entity`
+  ids are unchanged instead; the id rule belongs to ECS-23.
 
-**Still open.** `bench_rollback_capture_10k_x8` is over its 0.25 ms target on this container
-(within the 0.5 ms hard limit); the reference machine run is the person check.
+**Still open:**
+- Person check: `bench_rollback_restore`, `bench_rollback_capture_10k_x8` and
+  `bench_rollback_restore_10k_x8` on the reference machine against their rows. The container
+  measured capture at 0.32 to 0.38 ms against the 0.25 ms target.
 
 ### ECS-11 Change iteration for replication
 

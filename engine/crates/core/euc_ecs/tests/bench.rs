@@ -362,6 +362,18 @@ fn scoped_world(count: usize) -> (World, RollbackSet) {
     (world, set)
 }
 
+/// Every value of the scoped set's six changed on `entities`.
+fn mispredict_scoped(world: &mut World, entities: &[Entity]) {
+    for entity in entities {
+        world.get_mut::<Pos>(*entity).unwrap().0[0] += 1.0;
+        world.get_mut::<Vel>(*entity).unwrap().0[1] += 1.0;
+        world.get_mut::<Health>(*entity).unwrap().0 -= 1;
+        world.get_mut::<Facing>(*entity).unwrap().0 += 1.0;
+        world.get_mut::<Team>(*entity).unwrap().0 ^= 1;
+        world.get_mut::<Anim>(*entity).unwrap().1 += 1.0;
+    }
+}
+
 /// Samples of `run` on `state`, in ms, after an untimed `prepare` each.
 fn timed_on<S>(
     bench: &str,
@@ -520,8 +532,12 @@ fn fixtures_run_in_smoke_mode() {
     world.capture_columns_into(&set, &mut snap).unwrap();
     assert_eq!(snap.entities().len(), SMOKE);
 
-    let (world, set) = scoped_world(SMOKE);
-    assert_eq!(world.capture_columns(&set).unwrap().entities().len(), 16);
+    let (mut world, set) = scoped_world(SMOKE);
+    let snap = world.capture_columns(&set).unwrap();
+    assert_eq!(snap.entities().len(), 16);
+    let scoped = snap.entities().to_vec();
+    mispredict_scoped(&mut world, &scoped);
+    assert_eq!(world.restore_columns(&snap).unwrap().restored, 16);
 
     let mut world = churning(SMOKE);
     world.run_fixed_ticks(3);
@@ -687,6 +703,25 @@ fn bench_rollback_restore_10k_x8() {
         "euc_ecs::bench_rollback_restore_10k_x8",
         &mut world,
         |world| mispredict_all(world, &entities),
+        |world| {
+            world.restore_columns(&snap).unwrap();
+        },
+    );
+}
+
+/// Reported in the ECS-10 PR; no budget row names it. Every entity holds the set's types, so a
+/// restore that walked their holders would grow with the world.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rollback_restore_scoped() {
+    let (world, set) = scoped_world(100_000);
+    let snap = world.capture_columns(&set).unwrap();
+    let entities = snap.entities().to_vec();
+    let mut world = world;
+    timed_on(
+        "euc_ecs::bench_rollback_restore_scoped",
+        &mut world,
+        |world| mispredict_scoped(world, &entities),
         |world| {
             world.restore_columns(&snap).unwrap();
         },
