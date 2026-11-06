@@ -41,7 +41,7 @@ fn round(io: &mut ServerUdpIo, peer: &euc_platform::PlatformUdp, payload: &[u8],
     }
     io.pump(now).unwrap();
     let mut got = 0;
-    while io.recv(now, buf).unwrap().is_some() {
+    while io.recv_stamped(now, buf).unwrap().is_some() {
         got += 1;
     }
     assert_eq!(got, 64);

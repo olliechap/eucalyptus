@@ -31,6 +31,9 @@ struct Queues {
     filled: Vec<DatagramBuf>,
     /// Empty slots the IO thread swaps in for the ones it fills.
     free: Vec<DatagramBuf>,
+    /// When each slot in `filled` was received, in step with it (TRAN-15): the IO thread's
+    /// monotonic clock, read once per `poll_datagrams` batch.
+    stamps: Vec<Instant>,
 }
 
 /// What an IO thread shares with the endpoint's thread. Every slot is allocated at bind; slots
@@ -51,6 +54,7 @@ impl Inbox {
             queues: Mutex::new(Queues {
                 filled: Vec::with_capacity(slots),
                 free: (0..slots).map(|_| DatagramBuf::new(MAX_DATAGRAM)).collect(),
+                stamps: Vec::with_capacity(slots),
             }),
             queued: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
@@ -66,8 +70,9 @@ impl Inbox {
 
     /// The IO thread's side. Each received slot in `work` is swapped with a free one, which the
     /// thread receives into next: no copy. A truncated datagram is dropped and counted; with no
-    /// free slot, the newest datagram is dropped and counted.
-    fn deliver(&self, work: &mut [DatagramBuf]) {
+    /// free slot, the newest datagram is dropped and counted. Each slot that reaches `filled` is
+    /// stamped `read_at`.
+    fn deliver(&self, work: &mut [DatagramBuf], read_at: Instant) {
         let (mut dropped, mut truncated) = (0, 0);
         {
             let mut q = self.lock();
@@ -80,10 +85,12 @@ impl Inbox {
                     Some(mut empty) => {
                         std::mem::swap(slot, &mut empty);
                         q.filled.push(empty);
+                        q.stamps.push(read_at);
                     }
                     None => dropped += 1,
                 }
             }
+            debug_assert_eq!(q.filled.len(), q.stamps.len());
             self.queued.store(q.filled.len(), Ordering::Relaxed);
         }
         if dropped > 0 {
@@ -95,11 +102,16 @@ impl Inbox {
     }
 
     /// The endpoint's side, once per epoch: takes every queued datagram into `taken`, which is
-    /// empty. A swap; never a syscall.
-    fn take(&self, taken: &mut Vec<DatagramBuf>) {
+    /// empty, and their stamps into `stamps`. A swap; never a syscall. Both vectors on both sides
+    /// hold the inbox's full capacity, so neither side allocates after the swap.
+    fn take(&self, taken: &mut Vec<DatagramBuf>, stamps: &mut Vec<Instant>) {
         let mut q = self.lock();
         q.free.append(taken);
+        stamps.clear();
         std::mem::swap(&mut q.filled, taken);
+        std::mem::swap(&mut q.stamps, stamps);
+        debug_assert_eq!(taken.len(), stamps.len());
+        debug_assert!(q.filled.is_empty() && q.stamps.is_empty());
         self.queued.store(0, Ordering::Relaxed);
     }
 
@@ -148,6 +160,10 @@ pub struct ServerUdpIo {
     inboxes: Vec<Arc<Inbox>>,
     /// Per inbox, the datagrams taken this epoch and how many `recv` has returned.
     taken: Vec<Vec<DatagramBuf>>,
+    /// Per inbox, when each taken datagram was received, in step with `taken`.
+    taken_stamps: Vec<Vec<Instant>>,
+    /// The monotonic clock at this epoch's take, to turn stamps into ages.
+    taken_at: Instant,
     read: Vec<usize>,
     threads: Vec<Option<JoinHandle<()>>>,
     alive: usize,
@@ -248,6 +264,10 @@ impl ServerUdpIo {
             taken: (0..threads)
                 .map(|_| Vec::with_capacity(inbox_slots))
                 .collect(),
+            taken_stamps: (0..threads)
+                .map(|_| Vec::with_capacity(inbox_slots))
+                .collect(),
+            taken_at: Instant::now(),
             read: vec![0; threads],
             threads: Vec::with_capacity(threads),
             alive: 0,
@@ -351,32 +371,44 @@ impl ServerUdpIo {
         self.send_dropped += dropped as u64;
     }
 
-    /// The next datagram, and the inbox it came from.
-    fn recv_from_inbox(&mut self, buf: &mut [u8]) -> Option<(usize, SocketAddr, usize)> {
+    /// The next datagram, the inbox it came from, and its age at this epoch's take.
+    fn recv_from_inbox(&mut self, buf: &mut [u8]) -> Option<(usize, SocketAddr, usize, Duration)> {
         if !self.took {
             self.took = true;
             for i in 0..self.inboxes.len() {
                 if self.read[i] >= self.taken[i].len() {
-                    self.inboxes[i].take(&mut self.taken[i]);
+                    self.inboxes[i].take(&mut self.taken[i], &mut self.taken_stamps[i]);
                     self.read[i] = 0;
                 }
             }
+            self.taken_at = Instant::now();
         }
         for _ in 0..self.inboxes.len() {
             let i = self.next;
             self.next = (self.next + 1) % self.inboxes.len();
             if let Some(slot) = self.taken[i].get(self.read[i]) {
+                let age = self.taken_stamps[i]
+                    .get(self.read[i])
+                    .map_or(Duration::ZERO, |at| {
+                        self.taken_at.saturating_duration_since(*at)
+                    });
                 self.read[i] += 1;
                 let n = slot.data().len().min(buf.len());
                 buf[..n].copy_from_slice(&slot.data()[..n]);
-                return Some((n, slot.from(), i));
+                return Some((n, slot.from(), i, age));
             }
         }
         // Every batch is read: give the slots back, so the inboxes have their room again.
-        for (inbox, taken) in self.inboxes.iter().zip(&mut self.taken) {
+        for ((inbox, taken), stamps) in self
+            .inboxes
+            .iter()
+            .zip(&mut self.taken)
+            .zip(&mut self.taken_stamps)
+        {
             if !taken.is_empty() {
                 inbox.give_back(taken);
             }
+            stamps.clear();
         }
         self.read.fill(0);
         None
@@ -445,7 +477,7 @@ fn io_thread(
             match socket.poll_datagrams(&mut work) {
                 Ok(0) => break,
                 Ok(n) => {
-                    inbox.deliver(&mut work[..n]);
+                    inbox.deliver(&mut work[..n], Instant::now());
                     if n < IO_BATCH {
                         break;
                     }
@@ -482,11 +514,25 @@ impl DatagramIo for ServerUdpIo {
 
     fn recv(
         &mut self,
-        _now: NetInstant,
+        now: NetInstant,
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
+        Ok(self.recv_stamped(now, buf)?.map(|(n, from, _)| (n, from)))
+    }
+
+    /// Each datagram at `now` minus its age: the time from its batch's read on the IO thread's
+    /// monotonic clock to this epoch's take. So the stamp is on the endpoint's clock, whatever
+    /// that is, and wall-clock steps between the read and the take cancel out.
+    fn recv_stamped(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr, NetInstant)>, TransportError> {
         match self.recv_from_inbox(buf) {
-            Some((n, from, _)) => Ok(Some((n, from))),
+            Some((n, from, _, age)) => {
+                let age_us = u64::try_from(age.as_micros()).unwrap_or(u64::MAX);
+                Ok(Some((n, from, NetInstant(now.0.saturating_sub(age_us)))))
+            }
             None => {
                 // Replies made while receiving, such as handshakes, leave in this poll.
                 self.submit();
@@ -582,7 +628,7 @@ mod tests {
         let mut buf = [0u8; MAX_DATAGRAM];
         let mut got = Vec::new();
         io.pump(NetInstant::ZERO).unwrap();
-        while let Some((n, from, inbox)) = io.recv_from_inbox(&mut buf) {
+        while let Some((n, from, inbox, _)) = io.recv_from_inbox(&mut buf) {
             assert_eq!(n, 4);
             got.push((
                 u32::from_le_bytes(buf[..4].try_into().unwrap()),
@@ -606,17 +652,19 @@ mod tests {
             .collect();
         // Slot 2 held a datagram longer than the slot.
         work[2].fill(from, &[9u8; 20]);
-        inbox.deliver(&mut work);
+        inbox.deliver(&mut work, Instant::now());
         assert_eq!(inbox.queued.load(Ordering::Relaxed), 4);
         assert_eq!(inbox.dropped.load(Ordering::Relaxed), 1);
         assert_eq!(inbox.truncated.load(Ordering::Relaxed), 1);
         let mut taken = Vec::with_capacity(4);
-        inbox.take(&mut taken);
+        let mut stamps = Vec::with_capacity(4);
+        inbox.take(&mut taken, &mut stamps);
+        assert_eq!(stamps.len(), 4, "a stamp per kept slot");
         let kept: Vec<u8> = taken.iter().map(|b| b.data()[0]).collect();
         assert_eq!(kept, [0, 1, 3, 4]);
         // Taking again gives the slots back for the IO thread.
-        inbox.take(&mut taken);
-        assert!(taken.is_empty());
+        inbox.take(&mut taken, &mut stamps);
+        assert!(taken.is_empty() && stamps.is_empty());
         assert_eq!(inbox.lock().free.len(), 4);
     }
 

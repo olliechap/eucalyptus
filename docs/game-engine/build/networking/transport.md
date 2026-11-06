@@ -659,32 +659,103 @@ one burst of 40), `ipv6_sources_in_two_64s_are_limited_apart` and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
-**Goal.** `Packet.received_at` is the time the datagram was read, not the poll's `now`. Today
-`Endpoint::poll(now, …)` gives every datagram it reads the same `now`, and the batched IO threads
-do not stamp datagrams, so with one `NetReceive` poll per server tick netcode's arrival margin
-comes in whole ticks (16.7 ms at 60 Hz) instead of the unrounded value NETC-01 ruled. Found in
-reviews/netc02-expansion-review.md (F4).
+**Goal.** A connected peer's datagram carries the time it was received, not the poll's `now`, in
+`Packet.received_at`, the RTT sample, jitter and the ack delay. Today `Endpoint::poll(now, …)`
+gives every datagram the same `now`, so with one `NetReceive` poll per server tick netcode's
+arrival margin comes in whole ticks (16.7 ms at 60 Hz) instead of the unrounded value NETC-01
+ruled, and the client's RTT includes the server's wait for its poll. Found in
+reviews/netc02-expansion-review.md (F4); design in reviews/tran15-expansion.md as ruled by
+reviews/tran15-expansion-review.md.
 
-**Read first.** That review; `endpoint.rs` (`poll`), `io.rs` and `server_io.rs` (the inline and
-batched backends), `time.rs` (`NetInstant`, the injected clock); netcode's `ServerInputBuffer::receive`
-and NETC-03's note on `arrival_tick`.
+**Read first.** Both reviews; `endpoint.rs` (`poll`, `handle`, `on_connection_packet`,
+`on_response`, `rate_ok`); `connection.rs` (`on_payload`, `track_received`, `update_jitter`,
+`on_ack`, `ack_header`); `io.rs` (`DatagramIo`, `ConditionedIo`); `server_io.rs` (`Inbox`,
+`io_thread`, `recv_from_inbox`); `sim.rs` (`LinkSim::pop_due`); `time.rs`; `plugin.rs`
+(`NetClock`); TRAN-13's and TRAN-14's Built notes.
 
 **Change.**
-- The batched backend stamps each datagram on its IO thread when it is read, from the endpoint's
-  injected clock, and hands the stamp over with the bytes.
-- The inline backend reads a clock function once per `recv`.
-- `poll` uses the stamp for `Packet.received_at` and for RTT and jitter, and the poll's `now`
-  only for timers. The sans-IO core keeps its injected clock (module rule 1), so the simulated
-  link and the tests stamp from the simulated clock.
+- `DatagramIo` gains `recv_stamped(now, buf) -> Result<Option<(usize, SocketAddr, NetInstant)>, _>`.
+  The default calls `recv` and stamps `now`, so no backend breaks. The contract: the stamp is on
+  the clock of the `now` passed in, and a backend with its own clock converts by age (its
+  clock now, minus its stamp, subtracted from `now`, saturating). `Box<T>` and `ConditionedIo`
+  forward it; `poll` calls only `recv_stamped`.
+- `ServerUdpIo`: each IO thread reads `std::time::Instant::now()` once after a
+  `poll_datagrams` call that returns datagrams, and `Inbox::deliver` pushes it to
+  `Queues.stamps` exactly when it pushes a slot to `filled`. `take` swaps the stamp vectors with
+  the slot vectors. `Queues.stamps` and each endpoint-side `taken_stamps[i]` are preallocated to
+  `IO_SLOTS`; nothing allocates after bind. At the take the endpoint side reads `Instant::now()`
+  once and returns each datagram at `now − (taken_at − read_at)`. Datagrams in one batch share a
+  stamp.
+- `ConditionedIo`: `LinkSim::pop_due` also returns `deliver_at`, which is the stamp. Datagrams
+  from the inner IO enter the downstream link at the inner stamp (at most `now`), so over
+  `LoopbackIo` every seeded trace is unchanged. A conditioner stamps only the arrivals of the
+  endpoint it wraps: a server-side margin test conditions the server's IO.
+- `UdpIo` and `LoopbackIo` keep the default: they read during the poll, so a clock read there
+  measures nothing.
+- `poll` keeps `floor`: the previous poll's `now`, `now` on the first poll, and `min(previous,
+  now)` if the clock went back. A stamp outside `[floor, now]` is replaced by `now`, never
+  clamped to the floor.
+- `handle` keeps the poll's `now` for bans, the limiter, requests, challenge responses, cookies,
+  the used-token cache and every client handshake packet. Only `on_connection_packet` gets the
+  stamp, and `on_payload` uses it for exactly: `last_recv` and `recv_highest_at` (each a
+  running max), the jitter sample, the RTT sample's `since(sent_at)`, and `Packet.received_at`.
+  `recv_rate`, `cc.on_rtt`'s time key, `pmtu.on_ack`, stats, timeouts, `pump` and `flush` stay
+  on the poll's `now`. An RTT sample whose stamp is earlier than the acked packet's `sent_at` is
+  dropped.
+- The ack delay is still `flush now − recv_highest_at`, so it now includes the wait before the
+  poll and the peer's RTT leaves it out.
 
-**Tests.** Datagrams read in one poll keep distinct, increasing `received_at` values on both
-backends; the simulated link gives the same values on two runs; RTT samples use the stamps.
+**Tests.**
+- `simulated_arrivals_are_stamped_between_polls` (`tests/transport.rs`): the server's IO is a
+  `ConditionedIo` (30 ms latency, 5 ms jitter), steps of 16 ms. Some server `received_at` values
+  fall strictly between two poll times. Each lies within `[previous poll, this poll]`, and per
+  connection they never decrease. Two runs with one seed give the same values.
+- `the_same_seed_gives_the_same_trace` still passes.
+- `batched_stamps_are_per_batch_and_increase` (`tests/batched_io.rs`, one IO thread): send A,
+  wait until `queued_datagrams() == 1`, sleep 2 ms, send B, wait for 2. Then read `now` and call
+  `recv_stamped` twice. B's stamp is at least 2 ms after A's. Both lie within `[t0 − 1 ms,
+  now]`, where t0 is the wall time read before sending A.
+- `stamps_outside_the_poll_fall_back_to_now` (`endpoint.rs` unit test, a test IO): a stamp past
+  `now`, a stamp below the previous poll, any stamp on the first poll, and any stamp after the
+  clock went back each give `received_at == now`. A stamp in range is kept.
+- `handshake_timing_stays_on_the_poll` (unit test): a test IO returns a challenge response
+  stamped one second before its token's `expires` second, while the poll's `now` is at that
+  second. It is refused as expired (`tokens_refused`), and the limiter's `last` equals `now`.
+- `rtt_leaves_out_the_poll_wait` (`tests/transport.rs`): each side's IO is a `ConditionedIo`,
+  downstream 20 ms, upstream 0, no jitter or loss. Steps of 16 ms, each in the order client
+  `flush`, server `poll`, server `flush`, client `poll`. Both sides send one unreliable message
+  every step. Each server flush at T acks the client packet sent at T − 32, stamped T − 12, so
+  the ack delay is 12 ms. After 2 s the client's `srtt_ms` is
+  40 ± 0.25. The same run with both sides' IO wrapped so that only `recv` is forwarded (the
+  default stamp) gives 64 ± 0.25. Both are printed.
+- `hot_path_alloc` still counts 0. `batched_io_alloc` calls `recv_stamped` and still counts 0.
+- The packet-log golden and every seeded trace are unchanged.
+
+**Settings.** None.
 
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 
-**Review.** Timing reaches clock sync and lag compensation; no wire change.
+**Review.** Timing reaches clock sync and lag compensation; no wire change. Handshake timing is
+unchanged (the poll's `now`), so this is not a handshake change under module rule 3. A client's
+RTT no longer includes a batched server's poll wait. A server's RTT still includes the client's
+poll wait, which matters to lag compensation. Person check: none beyond marking it done.
+
+**Still open.**
+- Kernel receive timestamps (`SO_TIMESTAMPNS` on Linux and Android, `SO_TIMESTAMP` on macOS,
+  `SIO_TIMESTAMPING` on Windows, the console APIs) for `UdpIo` and per datagram in a batch,
+  through the same age conversion. Listen servers and hosts on `UdpIo` keep whole-tick margins
+  until then.
+- A way for a backend to say whether its stamps are real arrivals, so NETC-03 can tell
+  quantised margins from measured ones.
+
+**Built (review).** As above. `ConditionedIo`'s `LinkSim` gains `pop_due_at`, which returns the
+delivery time with the datagram; `pop_due` is unchanged. The stamp is a tuple, not the
+`Received` struct the review recommended. `rtt_leaves_out_the_poll_wait` reads 40.000 ms with
+stamps and 64.000 ms with the poll's `now`. A fourth test, `an_endpoint_keeps_stamps_in_range_and_replaces_the_rest`,
+runs the fallback through a whole endpoint. No golden moved, and `hot_path_alloc` and
+`batched_io_alloc` (now through `recv_stamped`) count 0.
 
 ## Module rules for implementers
 

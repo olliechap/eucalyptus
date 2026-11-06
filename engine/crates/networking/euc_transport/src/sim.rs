@@ -412,6 +412,15 @@ impl LinkSim {
 
     /// The next datagram due by `now`, as `(from, to, bytes)`.
     pub fn pop_due(&mut self, now: NetInstant) -> Option<(SocketAddr, SocketAddr, Vec<u8>)> {
+        self.pop_due_at(now)
+            .map(|(from, to, data, _)| (from, to, data))
+    }
+
+    /// The next datagram due by `now`, with the time the link delivered it (at most `now`).
+    pub fn pop_due_at(
+        &mut self,
+        now: NetInstant,
+    ) -> Option<(SocketAddr, SocketAddr, Vec<u8>, NetInstant)> {
         if self
             .queue
             .peek()
@@ -420,7 +429,7 @@ impl LinkSim {
             let Reverse(f) = self.queue.pop()?;
             self.stats.delivered += 1;
             self.stats.bytes_delivered += f.data.len() as u64;
-            Some((f.from, f.to, f.data))
+            Some((f.from, f.to, f.data, f.deliver_at))
         } else {
             None
         }
