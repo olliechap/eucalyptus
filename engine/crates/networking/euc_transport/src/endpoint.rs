@@ -153,6 +153,9 @@ pub struct EndpointCounters {
     /// Handshakes denied with `ServerFull` because the used-token cache was full of unexpired
     /// ids (TRAN-13). Also counted in `handshakes_denied`.
     pub token_cache_full: u64,
+    /// Handshakes denied with `LayoutMismatch`: the client's channel layout or one of its named
+    /// schemas differs (INPUT-09). Also counted in `handshakes_denied`.
+    pub layout_mismatch: u64,
     pub connections_opened: u64,
 }
 
@@ -246,7 +249,7 @@ pub struct Endpoint {
     payloads: FreeList,
     /// Scratch for connections closed in `flush` and timed out in `poll`.
     closed: Vec<(ConnectionId, DisconnectReason)>,
-    published: [u64; 11],
+    published: [u64; 12],
     closed_logs: VecDeque<PacketLogDump>,
 }
 
@@ -333,7 +336,7 @@ impl Endpoint {
             spare_datagrams: FreeList::filled(SPARE_DATAGRAMS, MAX_DATAGRAM),
             payloads: FreeList::new(SPARE_PAYLOADS, MAX_DATAGRAM),
             closed: Vec::new(),
-            published: [0; 11],
+            published: [0; 12],
             closed_logs: VecDeque::new(),
         })
     }
@@ -1003,12 +1006,21 @@ impl Endpoint {
         let send_key = PacketKey::new(&s2c);
         if layout_hash != self.layout.layout_hash() {
             self.counters.handshakes_denied += 1;
+            self.counters.layout_mismatch += 1;
+            tracing::debug!(
+                %from,
+                "{}",
+                crate::TransportError::LayoutMismatch {
+                    local: self.layout.layout_hash(),
+                    remote: layout_hash,
+                }
+            );
             self.send_handshake(
                 now,
                 from,
                 PacketType::Denied,
                 &send_key,
-                &[DisconnectReason::ProtocolError.code()],
+                &[DisconnectReason::LayoutMismatch.code()],
             );
             return true;
         }
@@ -1187,8 +1199,13 @@ impl Endpoint {
         ]);
         let id = conn.id;
         if remote_hash != layout_hash || wire_id != header.connection {
-            conn.state = ConnectionState::Disconnected(DisconnectReason::ProtocolError);
-            self.release(id, DisconnectReason::ProtocolError);
+            let reason = if remote_hash != layout_hash {
+                DisconnectReason::LayoutMismatch
+            } else {
+                DisconnectReason::ProtocolError
+            };
+            conn.state = ConnectionState::Disconnected(reason);
+            self.release(id, reason);
             return true;
         }
         conn.wire_id = wire_id;
@@ -1469,6 +1486,7 @@ impl Endpoint {
             c.handshakes_denied + c.tokens_refused,
             sockets.map_or(0, |s| s.io_dropped),
             c.token_cache_full,
+            c.layout_mismatch,
         ];
         let names = [
             metrics::PACKETS_SENT,
@@ -1482,6 +1500,7 @@ impl Endpoint {
             metrics::HANDSHAKES_REFUSED,
             metrics::IO_DROPPED,
             metrics::TOKEN_CACHE_FULL,
+            metrics::LAYOUT_MISMATCH,
         ];
         for (i, (total, name)) in totals.iter().zip(names).enumerate() {
             // Lost packets and resends are per connection and vanish with it; never go back.
@@ -2094,6 +2113,117 @@ mod tests {
             server.poll(*now, &mut ev).unwrap();
         }
         assert_eq!(server.active, 0);
+    }
+
+    /// A server whose layout differs from `layout()` only in its `euc.input` schema, and a client
+    /// on `layout()` plus that schema with another value, stepped until the server has sent its
+    /// `Denied`; the client has not read it yet. Returns the client, the server, the server's
+    /// sent datagrams and the time.
+    fn denied_by_layout(net: &LoopbackNet) -> (Endpoint, Endpoint, Sent, NetInstant) {
+        let key = Key::derive("input-09", b"server");
+        let with = |hash| {
+            ChannelLayout::builder()
+                .channel("events", Channel::Reliable { ordered: true }, 1)
+                .schema("euc.input", hash)
+                .build()
+                .unwrap()
+        };
+        let (mut server, sent) = tapped(
+            EndpointDesc::server(PROTOCOL, with(1), key),
+            net,
+            SERVER_ADDR,
+        );
+        let (mut client, _) = tapped(
+            EndpointDesc::client(PROTOCOL, with(2)),
+            net,
+            client_addr(1_009),
+        );
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        client
+            .connect(now, token_n(&minter, SERVER_ADDR, now.as_secs(), 9))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        // Request, challenge, response, then the server's `Denied`.
+        for _ in 0..2 {
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            if server.counters().layout_mismatch == 0 {
+                client.poll(now, &mut ev).unwrap();
+            }
+        }
+        assert_eq!(server.counters().layout_mismatch, 1);
+        (client, server, sent, now)
+    }
+
+    /// The server's last datagram, a `Denied`, opened with the token's server-to-client key.
+    fn open_denied(server: &Endpoint, sent: &Sent) -> (Vec<u8>, Vec<u8>) {
+        let datagram = sent.lock().unwrap().last().unwrap().clone();
+        let header = Header::read(&datagram).unwrap();
+        assert_eq!(header.kind, PacketType::Denied);
+        let aad = server.handshake_aad(&datagram, &[]);
+        let mut body = datagram[HEADER_BYTES..datagram.len() - TAG_BYTES].to_vec();
+        let mut tag = [0u8; TAG_BYTES];
+        tag.copy_from_slice(&datagram[datagram.len() - TAG_BYTES..]);
+        let key = PacketKey::new(&Key::derive("s2c", &[9]));
+        assert!(key.open(
+            u64::from(header.seq_low),
+            PacketType::Denied as u8,
+            Direction::ServerToClient,
+            &aad,
+            &mut body,
+            &tag
+        ));
+        (datagram, body)
+    }
+
+    #[test]
+    fn layout_mismatch_denied_carries_code_7() {
+        let net = LoopbackNet::new();
+        let (_client, server, sent, _) = denied_by_layout(&net);
+        let (datagram, body) = open_denied(&server, &sent);
+        assert_eq!(body, [7]);
+        assert_eq!(
+            datagram.len(),
+            25,
+            "8 header bytes, 1 reason byte, a 16-byte tag"
+        );
+        assert_eq!(server.counters().handshakes_denied, 1);
+        assert_eq!(server.counters().connections_opened, 0);
+    }
+
+    #[test]
+    fn an_unknown_denied_code_reads_as_protocol_error() {
+        // What a peer built before code 7 does with it.
+        let net = LoopbackNet::new();
+        let (mut client, server, sent, now) = denied_by_layout(&net);
+        let (mut datagram, _) = open_denied(&server, &sent);
+        let header = Header::read(&datagram).unwrap();
+        let aad = server.handshake_aad(&datagram, &[]);
+        let mut body = [0xFF];
+        let tag = PacketKey::new(&Key::derive("s2c", &[9]))
+            .seal(
+                u64::from(header.seq_low),
+                PacketType::Denied as u8,
+                Direction::ServerToClient,
+                &aad,
+                &mut body,
+            )
+            .unwrap();
+        datagram[HEADER_BYTES] = body[0];
+        datagram[HEADER_BYTES + 1..].copy_from_slice(&tag);
+        assert!(client.on_denied(SERVER_ADDR, &header, &mut datagram));
+        let mut ev = TransportEvents::default();
+        client.poll(now.add_millis(10), &mut ev).unwrap();
+        let reasons: Vec<DisconnectReason> = ev.disconnected.iter().map(|(_, r)| *r).collect();
+        assert_eq!(
+            reasons,
+            [DisconnectReason::ProtocolError],
+            "the forged Denied is read, not dropped"
+        );
+        assert_eq!(client.connected_count(), 0);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use common::*;
-use euc_input::{InputFrame, InputSchema, ViewAngles};
+use euc_input::{InputFrame, InputSchema, ViewAngles, INPUT_SCHEMA_NAME};
 use euc_math::{BitReader, BitWriter, Rng, StreamId};
 use euc_platform::DeviceKind;
 use euc_transport::*;
@@ -25,6 +25,19 @@ const REDUNDANCY: usize = 3;
 
 fn schema() -> InputSchema {
     InputSchema::new(&["fire", "jump", "use"], &[("move_x", 8), ("move_y", 8)]).unwrap()
+}
+
+/// `common::layout()`'s channels plus the input schema both ends must agree on (INPUT-09), as
+/// netcode builds its layouts. `common::layout()` itself stays as it is: the packet-log golden
+/// prints its hash.
+fn demo_layout() -> ChannelLayout {
+    let mut b = ChannelLayout::builder();
+    for c in layout().channels() {
+        b = b.desc(c.clone());
+    }
+    b.schema(INPUT_SCHEMA_NAME, schema().hash())
+        .build()
+        .unwrap()
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -62,13 +75,13 @@ fn conditioner(seed: u64) -> NetConditioner {
 
 fn loopback(seed: u64) -> Endpoints {
     let net = LoopbackNet::new();
-    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    let mut sdesc = EndpointDesc::server(PROTOCOL, demo_layout(), server_key());
     sdesc.crypto.cookie_key = Some(Key::derive("cookie", b"demo"));
     sdesc.server_info = 60;
     let server = Endpoint::loopback(sdesc, &net, addr(40_000)).unwrap();
     let clients = (0..2)
         .map(|i| {
-            let mut desc = EndpointDesc::client(PROTOCOL, layout());
+            let mut desc = EndpointDesc::client(PROTOCOL, demo_layout());
             desc.conditioner = Some(conditioner(seed + i));
             Endpoint::loopback(desc, &net, addr(41_000 + i as u16)).unwrap()
         })
@@ -77,12 +90,12 @@ fn loopback(seed: u64) -> Endpoints {
 }
 
 fn udp(seed: u64) -> Endpoints {
-    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    let mut sdesc = EndpointDesc::server(PROTOCOL, demo_layout(), server_key());
     sdesc.server_info = 60;
     let server = Endpoint::bind_udp(sdesc, addr(0)).unwrap();
     let clients = (0..2)
         .map(|i| {
-            let mut desc = EndpointDesc::client(PROTOCOL, layout());
+            let mut desc = EndpointDesc::client(PROTOCOL, demo_layout());
             desc.conditioner = Some(conditioner(seed + i));
             Endpoint::bind_udp(desc, addr(0)).unwrap()
         })

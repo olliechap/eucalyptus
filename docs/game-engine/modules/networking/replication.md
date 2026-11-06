@@ -830,8 +830,12 @@ pub struct RequestReload { pub weapon: NetEntity }
   state such as destruction logs on join). Netcode adds its own `input` channel.
 - **Connect handshake payload** (first `events` message both ways): `{registry_schema_hash u64,
   class_table_hash u64, tick_rate u16, server_tick u64, map AssetId, shard_map_version u64?,
-  input_schema_hash u64 (netcode, from input), module_hashes [(name, ContentHash)] (client →
-  server: scripting's loaded-module list, for anti-cheat's mod allow-list)}`.
+  module_hashes [(name, ContentHash)] (client → server: scripting's loaded-module list, for
+  anti-cheat's mod allow-list)}`.
+
+  **Note (INPUT-09 review, 2026-11-06):** the input schema hash is checked in the transport
+  handshake, as the `euc.input` schema of the channel layout, before `Connected`. It does not
+  join `Hello`.
 - **Snapshot message**:
 
 ```text

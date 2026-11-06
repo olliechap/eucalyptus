@@ -243,7 +243,7 @@ impl AgentSurface for NetSurface {
             ToolDesc::new(
                 "net_channel_layout",
                 "Channel layout",
-                "An endpoint's channels in order (id, name, kind, priority, largest message) and the layout hash both ends compare at connect.",
+                "An endpoint's channels in order (id, name, kind, priority, largest message), the named schemas its layout carries (such as euc.input, sorted by name), and the layout hash both ends compare at connect.",
                 Permission::WorldRead,
             )
             .input(json!({
@@ -345,9 +345,15 @@ impl AgentSurface for NetSurface {
                         })
                     })
                     .collect();
+                let schemas: Vec<Value> = layout
+                    .schemas()
+                    .iter()
+                    .map(|(name, hash)| json!({ "name": name, "hash": format!("{hash:#018x}") }))
+                    .collect();
                 json!({
                     "endpoint": name,
                     "channels": channels,
+                    "schemas": schemas,
                     "layout_hash": format!("{:#018x}", layout.layout_hash()),
                 })
             }
@@ -502,6 +508,40 @@ mod tests {
     }
 
     #[test]
+    fn channel_layout_lists_the_schemas() {
+        let schemas = ChannelLayout::builder()
+            .channel("input", Channel::Unreliable, 10)
+            .schema("game.rules", 2)
+            .schema("euc.input", 0x8363_f601_ab5d_c31f)
+            .build()
+            .unwrap();
+        let net = LoopbackNet::new();
+        let endpoint = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, schemas.clone()),
+            &net,
+            addr(3),
+        )
+        .unwrap();
+        let endpoint = Arc::new(Mutex::new(endpoint));
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(NetSurface::new().with_endpoint("client", endpoint))
+            .unwrap();
+        let layout = call(&mut registry, "net_channel_layout", json!({})).unwrap();
+        assert_eq!(
+            layout["schemas"],
+            json!([
+                { "name": "euc.input", "hash": "0x8363f601ab5dc31f" },
+                { "name": "game.rules", "hash": "0x0000000000000002" }
+            ])
+        );
+        assert_eq!(
+            layout["layout_hash"],
+            format!("{:#018x}", schemas.layout_hash())
+        );
+    }
+
+    #[test]
     fn connections_stats_and_layout_read_the_endpoint() {
         let (mut registry, sid) = registry();
         let list = call(
@@ -532,6 +572,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layout["channels"][1]["kind"], "reliable_ordered");
+        assert_eq!(
+            layout["schemas"],
+            json!([]),
+            "a layout with none lists none"
+        );
         assert_eq!(
             layout["layout_hash"],
             format!("{:#018x}", super::tests::layout().layout_hash())

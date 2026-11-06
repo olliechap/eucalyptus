@@ -61,8 +61,11 @@ pub enum AckState {
     Unknown,
 }
 
-/// Why a connection ended.
+/// Why a connection ended. One byte on the wire, in `Denied` and `Disconnect`. Codes are
+/// append-only and never reused; a receiver reads an unknown code in `Denied` as
+/// `ProtocolError` and in `Disconnect` as `Closed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum DisconnectReason {
     Timeout,
     Closed,
@@ -71,6 +74,10 @@ pub enum DisconnectReason {
     ProtocolError,
     ServerFull,
     Banned,
+    /// The client's channel layout or one of its named schemas (such as `euc.input`) differs
+    /// from the server's (INPUT-09). Only the handshake sends it; a peer built before it reads
+    /// it as `ProtocolError` in `Denied` and as `Closed` in `Disconnect`.
+    LayoutMismatch,
 }
 
 impl DisconnectReason {
@@ -83,6 +90,7 @@ impl DisconnectReason {
             Self::ProtocolError => 4,
             Self::ServerFull => 5,
             Self::Banned => 6,
+            Self::LayoutMismatch => 7,
         }
     }
 
@@ -95,6 +103,7 @@ impl DisconnectReason {
             4 => Self::ProtocolError,
             5 => Self::ServerFull,
             6 => Self::Banned,
+            7 => Self::LayoutMismatch,
             _ => return None,
         })
     }
@@ -1513,4 +1522,31 @@ fn take_message(rc: &mut RecvChannel, start: u16, count: u16, payloads: &mut Fre
         }
     }
     msg
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::DisconnectReason::{self, *};
+
+    #[test]
+    fn disconnect_reason_codes_are_pinned() {
+        // The wire table (transport spec, "Disconnect reasons"): append-only, never reused.
+        let table: [(DisconnectReason, u8); 8] = [
+            (Timeout, 0),
+            (Closed, 1),
+            (Kicked, 2),
+            (TokenExpired, 3),
+            (ProtocolError, 4),
+            (ServerFull, 5),
+            (Banned, 6),
+            (LayoutMismatch, 7),
+        ];
+        for (reason, code) in table {
+            assert_eq!(reason.code(), code, "{reason:?}");
+            assert_eq!(DisconnectReason::from_code(code), Some(reason));
+        }
+        for code in 8..=255u8 {
+            assert_eq!(DisconnectReason::from_code(code), None, "{code}");
+        }
+    }
 }

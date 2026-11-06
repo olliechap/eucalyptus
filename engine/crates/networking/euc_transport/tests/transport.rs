@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use euc_input::{InputSchema, INPUT_SCHEMA_NAME};
 use euc_math::{Rng, StreamId};
 use euc_transport::*;
 
@@ -569,7 +570,96 @@ fn a_full_server_and_a_mismatched_layout_are_denied() {
         client.poll(now, &mut ev).unwrap();
         reasons.extend(ev.disconnected.clone());
     }
-    assert_eq!(reasons, vec![(id, DisconnectReason::ProtocolError)]);
+    assert_eq!(reasons, vec![(id, DisconnectReason::LayoutMismatch)]);
+}
+
+/// `layout()` with the `euc.input` schema of `schema`.
+fn layout_with(schema: &InputSchema) -> ChannelLayout {
+    let mut b = ChannelLayout::builder();
+    for c in layout().channels() {
+        b = b.desc(c.clone());
+    }
+    b.schema(INPUT_SCHEMA_NAME, schema.hash()).build().unwrap()
+}
+
+/// Connects a client on `client` to a server on `server` over loopback for a second; returns
+/// both ends, the client's disconnect reasons and whether the server saw a connection.
+fn connect_layouts(
+    server: ChannelLayout,
+    client: ChannelLayout,
+) -> (Endpoint, Endpoint, Vec<DisconnectReason>, bool) {
+    let (mut client, mut server) = loopback_pair(
+        EndpointDesc::client(PROTOCOL, client),
+        EndpointDesc::server(PROTOCOL, server, server_key()),
+    )
+    .unwrap();
+    client
+        .connect(
+            START,
+            token_for(1, server.local_addr(), START.as_secs(), 30),
+        )
+        .unwrap();
+    let (mut cev, mut sev) = (TransportEvents::default(), TransportEvents::default());
+    let (mut reasons, mut server_saw) = (Vec::new(), false);
+    for ms in 0..100 {
+        let now = START.add_millis(ms * 10);
+        client.flush(now).unwrap();
+        server.poll(now, &mut sev).unwrap();
+        server_saw |= !sev.connected.is_empty() || !sev.messages.is_empty();
+        server.flush(now).unwrap();
+        client.poll(now, &mut cev).unwrap();
+        reasons.extend(cev.disconnected.iter().map(|(_, r)| *r));
+        assert!(cev.connected.is_empty(), "the client never sees Connected");
+    }
+    (client, server, reasons, server_saw)
+}
+
+#[test]
+fn schema_mismatch_refuses_connect() {
+    // INPUT-09: the layouts differ only in the input schema, one button in another order.
+    let server_schema =
+        InputSchema::new(&["fire", "jump", "use"], &[("move_x", 8), ("move_y", 8)]).unwrap();
+    let client_schema =
+        InputSchema::new(&["jump", "fire", "use"], &[("move_x", 8), ("move_y", 8)]).unwrap();
+    assert_ne!(server_schema.hash(), client_schema.hash());
+    let (client, server, reasons, server_saw) =
+        connect_layouts(layout_with(&server_schema), layout_with(&client_schema));
+    assert_eq!(reasons, vec![DisconnectReason::LayoutMismatch]);
+    assert_eq!(client.connected_count(), 0);
+    let c = server.counters();
+    assert_eq!((c.handshakes_denied, c.layout_mismatch), (1, 1));
+    assert_eq!(c.connections_opened, 0);
+    assert!(
+        !server_saw,
+        "no connected event and no message on the server"
+    );
+}
+
+#[test]
+fn same_schema_connects() {
+    let schema =
+        InputSchema::new(&["fire", "jump", "use"], &[("move_x", 8), ("move_y", 8)]).unwrap();
+    let (mut client, mut server) = loopback_pair(
+        EndpointDesc::client(PROTOCOL, layout_with(&schema)),
+        EndpointDesc::server(PROTOCOL, layout_with(&schema), server_key()),
+    )
+    .unwrap();
+    client
+        .connect(
+            START,
+            token_for(1, server.local_addr(), START.as_secs(), 30),
+        )
+        .unwrap();
+    let mut ev = TransportEvents::default();
+    for ms in 0..100 {
+        let now = START.add_millis(ms * 10);
+        client.flush(now).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        client.poll(now, &mut ev).unwrap();
+    }
+    assert_eq!((client.connected_count(), server.connected_count()), (1, 1));
+    assert_eq!(server.counters().layout_mismatch, 0);
 }
 
 #[test]

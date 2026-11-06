@@ -191,16 +191,108 @@ device kind changes, for HUD prompts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | INPUT-01 | todo |
+| P3b | S | INPUT-01 | review |
 
-**Goal.** The `InputSchema` hash goes into the transport handshake's layout hash, and a mismatch
-refuses the connection with a clear reason.
+**Goal.** The `InputSchema` hash goes into the transport handshake's layout hash as a named
+schema, and a mismatch refuses the connection with `DisconnectReason::LayoutMismatch` before
+anything connects. Rules and tests: reviews/input09-expansion-review.md.
 
-**Tests.** `schema_mismatch_refuses_connect` over loopback.
+**Read first.** That review; reviews/tran13-expansion-review.md (where `Denied` may be sent);
+the input spec, item 9 and the `InputSchema` row; the transport spec's handshake section and
+Data formats; `channel.rs` (`ChannelLayoutBuilder::build`); `connection.rs`
+(`DisconnectReason`); `endpoint.rs` (`on_response`, `on_connected`, `on_denied`,
+`publish_metrics`); `euc_input` `frame.rs` (`InputSchema`).
 
-**Done when.** `cargo test -p euc_input -p euc_transport`; `cargo run -p xtask -- ci`.
+**Change.**
 
-**Review.** No transport dependency in `euc_input`; the game client joins the two.
+- `euc_transport`: `channel.rs`, `connection.rs`, `endpoint.rs`, `metrics.rs`,
+  `agent_surface.rs`, `tests/transport.rs` and `tests/loopback_demo.rs`.
+- `euc_input`: `frame.rs` and `lib.rs`.
+- Docs:
+  - the transport spec (Implementation status, API sketch, Data formats, agent-surface table);
+  - the input spec (Implementation status);
+  - the replication spec ("Connect handshake payload" note);
+  - the netcode spec (Data formats, dependency row);
+  - NETC-02's Read first;
+  - `progress.md`.
+
+**API.**
+
+- `ChannelLayoutBuilder::schema(name, hash)`.
+- `ChannelLayout::schemas()`.
+- `MAX_SCHEMAS` (16).
+- `DisconnectReason::LayoutMismatch` (code 7), with the enum `#[non_exhaustive]`.
+- `EndpointCounters::layout_mismatch` and the metric `euc.net.transport.layout_mismatch`.
+- `euc_input::INPUT_SCHEMA_NAME` (`"euc.input"`).
+- `net_channel_layout` gains `schemas`.
+
+Nothing else public changes.
+
+**Steps.**
+
+1. Schemas in the layout, as R2 of the review:
+   - sorted by name;
+   - names `[a-z][a-z0-9_.]*`, 1 to 64 bytes, unique, at most 16;
+   - with no schemas, the v1 hash byte for byte;
+   - with schemas, the `euc.transport.layout.v2` encoding.
+2. `DisconnectReason::LayoutMismatch` = 7. The server's layout check in `on_response` stays
+   where it is (after the cookie and the response open, before the existing-connection check),
+   and then:
+   - sends `Denied([7])`;
+   - counts `handshakes_denied` and `layout_mismatch`;
+   - logs both hashes at debug.
+
+   `on_connected` ends a hash mismatch with `LayoutMismatch`; a `wire_id` mismatch stays
+   `ProtocolError`. `WIRE_REVISION` stays 1.
+3. `euc_input` gains `INPUT_SCHEMA_NAME`, with no transport dependency.
+4. The loopback demo builds its own layout with the input schema; `tests/common::layout()` is
+   unchanged.
+5. Docs as R4 and R7 of the review.
+
+**Tests.** As R6 of the review:
+
+- `no_schemas_keeps_the_v1_hash`;
+- `schema_layout_hash_is_pinned`;
+- `schema_order_does_not_change_the_hash`;
+- `schema_name_or_value_changes_the_hash`;
+- `bad_schema_names_are_refused`;
+- `disconnect_reason_codes_are_pinned`;
+- `layout_mismatch_denied_carries_code_7`;
+- `an_unknown_denied_code_reads_as_protocol_error`;
+- `schema_mismatch_refuses_connect`;
+- `same_schema_connects`;
+- `layout_mismatch` updated;
+- `schema_hash_is_pinned` in `euc_input`;
+- the agent surface's contract and call tests.
+
+The packet-log golden, the wire goldens and the determinism double run pass untouched.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_input -p euc_transport`, then `cargo test -p euc_transport
+--features tools`; `cargo run -p xtask -- ci`.
+
+**Review.** A handshake and wire change (transport spec, "Human review required"). No transport
+dependency in `euc_input`; netcode joins the two (NETC-02). "Codec adapters" is met by
+INPUT-01's `InputBitWriter`/`InputBitReader` impls; say so in the Built paragraph, with
+`Provisional on: INPUT-01` while it is at `review`.
+Person check: the handshake change against the review's sign-off conditions and the R6 tests,
+or a delegated review.
+
+**Built (2026-11-06).** As the steps say. The v1 hash a layout with no schemas keeps,
+`0x24f0_6995_8125_c2e3` in `no_schemas_keeps_the_v1_hash`, was taken from main's code before the
+change; the packet-log golden (header `0xb3e0e172d99dcedf`) and the demo pass untouched.
+`layout_mismatch_denied_carries_code_7` opens the server's `Denied` with the token's key: body
+`[7]`, 25 bytes. `an_unknown_denied_code_reads_as_protocol_error` reseals that `Denied` with code
+`0xFF`. "Codec adapters" is met by INPUT-01's `InputBitWriter`/`InputBitReader` impls for
+`euc_math`'s `BitWriter`/`BitReader`, which the loopback demo already sends frames through.
+
+Provisional on: INPUT-01 (review).
+
+**Still open.**
+- Per-schema hashes in the handshake, so a refusal can name the schema that differs (a wire and handshake change for a person).
+- Whether replication folds its `schema_hash` and `class_table_hash` into the layout as schemas (REPL's call).
+- `InputSchema::new` accepts empty, duplicate and NUL-containing names; NUL lets two schemas share a hash.
 
 ### INPUT-10 Vehicle and mount controls
 
