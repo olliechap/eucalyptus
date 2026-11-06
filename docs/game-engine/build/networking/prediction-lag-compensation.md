@@ -3,16 +3,17 @@
 | | |
 |---|---|
 | Module spec | [networking/prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md) |
-| Crates | `euc_netcode` (clock sync, NETC-01); `euc_netcode_macros` not built |
-| Level now | v1 started: clock sync (NETC-01, review) |
+| Crates | `euc_netcode` (clock sync, NETC-01; input sending and the jitter buffer, NETC-02); `euc_netcode_macros` not built |
+| Level now | v1 started: clock sync (NETC-01, review), input pipeline (NETC-02, review) |
 | Next level | v1: 16 players at 60 Hz (P3b), rollback mode (P4), v2 at 150 players (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
 `euc_netcode` has clock sync (NETC-01, review): `ClockSync`, which steers the predicted lead by time
-dilation and owns the predicted tick, and `ServerTimingReport` with its bit-packed codec. Nothing
-else is built. *Input* already has `InputFrame` with sub-tick edges, the codec and redundancy;
+dilation and owns the predicted tick, and `ServerTimingReport` with its bit-packed codec. It has the
+input pipeline (NETC-02, review): the `input` channel and its schemas, the client's `InputHistory`
+and `InputSender`, and the server's per-client `ServerInputBuffer`. Nothing else is built. *Input* already has `InputFrame` with sub-tick edges, the codec and redundancy;
 physics will have snapshots and the rewind buffer (PHYS-07, PHYS-08). Settings: 21 keys, none live.
 
 ## Work packages
@@ -263,32 +264,254 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-01, INPUT-09 | todo |
+| P3b | M | NETC-01, INPUT-09 | review |
 
-**Goal.** Clients send input frames with redundancy; the server buffers them per client, drops
-out-of-window frames and synthesises missing ones with the flag set.
+**Goal.** The client sends its unacked input frames with loss-adaptive redundancy on an
+`Unreliable` `input` channel. Per client, the server keeps a pure jitter buffer that:
+- refuses out-of-window, forged and flooded input;
+- applies each tick's real frame, or a flagged synthesised one;
+- adapts its target from measured arrival jitter;
+- builds NETC-01's `ServerTimingReport`.
 
-**Read first.** reviews/input09-expansion-review.md: netcode adds its `input` channel and
-`.schema(euc_input::INPUT_SCHEMA_NAME, schema.hash())` to both ends' layouts in one helper, so the
-channel never exists without its schema; on `Disconnected(LayoutMismatch)` the client logs its
-layout hash and schema names.
+Every count reaches anti-cheat.
 
-> **From NETC-01.** The server's per-client buffer produces `ServerTimingReport` each tick
-> (`timing_report(server_tick)`):
-> - the margin as NETC-01 defines it, measured from the packet's receive time, not rounded to the
->   tick;
-> - its current adaptive target;
-> - cumulative wrapping late and dropped counts.
->
-> The input window's upper bound is `server_tick + max_lead_ticks(netcode.max_lead_ms, hz)`.
-> The layout helper adds `.schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)`
-> beside `euc.input`.
+**Provisional on:** NETC-01 and INPUT-09 (both at review).
 
-**Tests.** Losing 5 consecutive packets still delivers every tick; out-of-window inputs dropped.
+**Read first.**
+- `reviews/netc02-expansion-review.md`, and `reviews/input09-expansion-review.md`: the channel
+  never exists without its schema.
+- Module spec What to build items 3 to 5, "Input pipeline", "Threading and memory", the Inputs block
+  of the API sketch, "Data formats" and the budget rows.
+- The anti-cheat spec, item 5.
+- `euc_input/src/frame.rs`.
+- `ChannelLayoutBuilder`, `Packet` and `TransportStats` in transport.
+- `replication_channels` and `ReplicationChannels::from_layout`.
+- NETC-01's `report.rs` and `clock.rs`.
 
-**Done when.** `cargo test -p euc_netcode -p euc_input`; `cargo run -p xtask -- ci`.
+**Change.**
+- In `euc_netcode`: `src/channels.rs`, `src/input.rs`, `src/buffer.rs`,
+  `tests/input_pipeline.rs` and `tests/bench.rs` (the engine's perf-gate benches are ignored tests).
+- New dependency `euc_input = { workspace = true }`, which is `default-features = false`.
+- No `layers.ron`, transport, input or replication change, and no setting change.
 
-**Review.** Synthesised input is visible to anti-cheat.
+**API.**
+
+```rust
+// channels.rs
+pub const INPUT_CHANNEL: &str = "input";
+pub const INPUT_MESSAGE_SCHEMA_NAME: &str = "euc.netcode.input";
+/// Bump on any change to the input message layout.
+pub const INPUT_MESSAGE_SCHEMA_VERSION: u64 = 1;
+/// `input` (Unreliable, priority 4) and the schemas `euc.input` = `schema.hash()`,
+/// `euc.netcode.input` = 1 and `euc.netcode.timing` = 1. Both ends call it.
+pub fn netcode_channels(b: ChannelLayoutBuilder, schema: &InputSchema) -> ChannelLayoutBuilder;
+pub struct NetcodeChannels { pub input: ChannelId }
+impl NetcodeChannels {
+    /// Refuses a missing or mistyped `input`, a missing schema, a different `euc.input` hash
+    /// or another netcode schema version.
+    pub fn from_layout(layout: &ChannelLayout, schema: &InputSchema) -> Result<Self, NetcodeError>;
+}
+/// The layout hash, then each schema's name and value, for a `LayoutMismatch` log.
+pub fn describe_layout(layout: &ChannelLayout) -> String;
+
+// input.rs
+pub const MAX_SENT_FRAMES: usize = 12;
+pub struct InputHistory { /* fixed ring */ }
+impl InputHistory {
+    pub fn new(capacity: usize) -> Self;
+    pub fn push(&mut self, frame: InputFrame) -> Result<(), NetcodeError>; // tick above the newest
+    pub fn get(&self, tick: u64) -> Option<&InputFrame>;
+    pub fn range(&self, from: u64, to_inclusive: u64) -> impl Iterator<Item = &InputFrame>;
+    pub fn ack_through(&mut self, tick: u64);                               // never moves back
+    pub fn newest_tick(&self) -> Option<u64>;
+    pub fn acked_through(&self) -> Option<u64>;
+}
+pub struct InputSender { /* base redundancy, 1..=12 */ }
+impl InputSender {
+    pub fn new(base_redundancy: u8) -> Self;
+    /// clamp(base + ceil(loss × 20), base, 12); non-finite or negative loss is 0.
+    pub fn redundancy(&self, stats: &TransportStats) -> usize;
+    /// Frames above the ack, newest last, at most `redundancy`, always the newest.
+    pub fn encode(&self, history: &InputHistory, stats: &TransportStats, schema: &InputSchema,
+                  out: &mut Vec<u8>) -> Result<usize, NetcodeError>;
+}
+pub fn decode_input_message(bytes: &[u8], schema: &InputSchema)
+    -> Result<Vec<InputFrame>, NetcodeError>;
+
+// buffer.rs
+pub const MAX_MESSAGES_PER_TICK: u32 = 4;
+pub struct InputBufferConfig { pub tick_hz: u32, pub max_lead_ms: u32, pub initial_target_ticks: f32 }
+pub enum TakenInput { Real(InputFrame), Synthesized(InputFrame) }
+pub enum ReceiveOutcome { Accepted { kept: usize }, Malformed, Flooded }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputBufferStats {
+    pub real: u64, pub synthesized: u64,
+    pub synthesized_streak: u32, pub longest_synthesized_streak: u32,
+    pub late: u64, pub dropped_out_of_window: u64, pub duplicates: u64,
+    pub malformed: u64, pub forged_flags: u64, pub flooded: u64,
+}
+pub struct ServerInputBuffer { /* preallocated ring, ≥ max_lead_ticks + 1, a power of 2 */ }
+impl ServerInputBuffer {
+    pub fn new(config: InputBufferConfig, schema: &InputSchema) -> Result<Self, NetcodeError>;
+    /// `arrival_tick`: the server's fractional tick at the datagram's receive time.
+    pub fn receive(&mut self, bytes: &[u8], arrival_tick: f64, server_tick: u64) -> ReceiveOutcome;
+    /// Consecutive ticks only (`NonConsecutiveTake` otherwise).
+    pub fn take(&mut self, tick: u64) -> Result<TakenInput, NetcodeError>;
+    pub fn timing_report(&mut self, server_tick: u64) -> ServerTimingReport;
+    pub fn target_ticks(&self) -> f32;
+    pub fn occupancy_ticks(&self) -> f32;
+    pub fn stats(&self) -> &InputBufferStats;
+}
+// NetcodeError gains MalformedInput(&'static str), EncodeInput(String), StaleInput { newest, got },
+// Layout(&'static str), NonConsecutiveTake { expected: u64, got: u64 }
+```
+
+**Steps.**
+1. **Message (`euc.netcode.input` v1), newest first** (ruled after the bench, below).
+   - A 4-bit count, the newest frame whole (`InputFrame::write` against no frame), then each older
+     frame delta-coded against the newer one before it (a negative zig-zag tick delta), then zero
+     padding to a byte.
+   - The decoder refuses a zero count, anything `InputFrame::read` refuses, ticks that do not
+     decrease, and, when it reads the whole message, more than 7 trailing bits or a set padding
+     bit. It never panics.
+2. **Receive.**
+   - Past `MAX_MESSAGES_PER_TICK` this tick, it counts `flooded` and returns without decoding.
+   - It decodes newest first, down to the oldest tick a frame can still change: the first hole
+     above `last_taken` (one past the contiguous high-water mark) or the oldest synthesised tick
+     not yet counted late. Older copies are not decoded. If the part read is malformed it counts
+     `malformed` and changes nothing else.
+   - For each frame it clears `SYNTHESIZED`, counting `forged_flags`, then sorts the frame in this
+     order:
+     - **Above the window:** `last_taken < tick ≤ min(server_tick + max_lead_ticks,
+       last_taken + ring_len)` is the window, with saturating arithmetic. A frame above it counts in
+       `dropped_out_of_window`.
+     - **At or below `last_taken`:** a synthesised tick not yet counted is `late`, counted once by
+       the 64-tick bitmask. Anything else is a duplicate.
+     - **Already buffered:** a duplicate, and the first copy wins.
+     - **Otherwise** it is stored.
+   - The margin sample is the newest kept frame's tick − `arrival_tick`. It updates `J` and is
+     kept for the next report.
+3. **Take.**
+   - A real frame is `Real`.
+   - Otherwise the synthesised frame of R3 is `Synthesized`, with the streaks counted.
+   - Then the late bump decays (it halves on every 600th tick), the target slews, and the flood
+     count resets.
+4. **Target.**
+   - `J += (|mᵢ − mᵢ₋₁| − J)/16`.
+   - `raw = 0.5 + 2·J + late_bump`. The bump gains 0.25 per late tick and is capped at 2.5.
+   - `target = clamp(raw, 0.5, 3.0)`. It rises at once and falls by at most 1/480 tick per tick.
+   - It starts at `initial_target_ticks`.
+5. **Report.** `timing_report(server_tick)`, after `take(server_tick)`:
+   - the margin: the newest sample since the previous report, or `None`;
+   - the target;
+   - `last_input_tick_applied`: the newest tick taken `Real`, or 0;
+   - `inputs_late` and `inputs_dropped`: `late` and `dropped_out_of_window` as wrapping `u16`.
+
+**Tests.** `tests/input_pipeline.rs`, over a deterministic per-tick model (client history and
+sender, a lossy link with a delay, the server buffer taking each tick):
+- `five_lost_packets_still_deliver_every_tick` (the gate). At redundancy 6, any 5 consecutive lost
+  packets lose no tick's frame on the way to the server.
+  - With the model's client leading by about a 1-tick margin, the burst's ticks are late (each
+    counted once), synthesised, and the target rises.
+  - With the client leading by 6 ticks, every tick is `Real`.
+- `out_of_window_inputs_are_dropped` (the gate).
+  - Frames above `server_tick + max_lead_ticks` are counted and never taken.
+  - Frames at or below the last taken tick never replace it.
+  - A far-future frame gives no margin sample.
+- `hostile_client_cannot_break_the_buffer`:
+  - forged `SYNTHESIZED` is cleared and counted;
+  - 100 messages in one tick: 4 decoded, 96 `flooded`;
+  - random bytes: `malformed`, no panic;
+  - ticks near `u64::MAX` and `MAX_WIRE_TICK`;
+  - a non-consecutive `take` is refused;
+  - the window never exceeds the ring.
+- `redundant_repeats_are_deduplicated`.
+- `an_older_frame_fills_a_hole_behind_a_held_one`: `[t, t−1 (held), t−2 (missing)]` fills t−2.
+- `older_copies_are_not_decoded`: a held prefix stops decoding before a junk tail; a needed tail
+  is read to the end and refused; an uncounted synthesised tick keeps decoding going.
+- `late_input_is_counted_once_not_applied`.
+- `missing_input_is_synthesised_and_flagged`: held buttons and view, cleared edges, zeroed aim
+  assist, axes ×0.75 per tick by multiplication, the flag set, the frame quantised, streaks counted,
+  and a real frame resets the streak.
+- `target_adapts_to_jitter`:
+  - σ = 0 slides from 1.0 to 0.5, never faster than 1/8 tick per second;
+  - σ = 4 ms settles inside 0.8 to 1.3;
+  - a 5-tick late burst raises it at once, and the bump halves in 10 s;
+  - it is always inside 0.5 to 3.
+- `timing_report_matches_netc01`: margin from the newest kept arrival, `None` with none, the target,
+  the wrapping counts, `last_input_tick_applied ≤ server_tick`, and a `to_bytes`/`from_bytes` round
+  trip.
+- `clock_sync_closes_the_loop`: NETC-01's `ClockSync` is fed by this buffer's reports at 80 ms RTT
+  and σ = 4 ms jitter, with exact arrival ticks and with arrival ticks quantised to the polled
+  integer tick.
+  - Both connect within 2 s with no `Resync` or `Hold` after connect, and no late tick in steady
+    state.
+  - The share of frames at a scale of 1.0 is printed for both.
+- `sender_sends_only_unacked_frames`; `redundancy_rises_with_loss` (0% gives 6, 5% gives 7, 30%
+  gives 12, NaN gives 6); `history_ack_never_moves_back`.
+- `upstream_bytes_per_second`: printed at 0%, 5% and 30% loss with a typical schema. At 0% and 5%,
+  ≤ 8 KB/s, including 37 bytes of overhead a packet.
+- `worst_case_message_fits_the_mtu_floor`: 12 frames of the largest schema ≤
+  `1000 − PACKET_OVERHEAD − 8` bytes, with the size printed.
+- `layout_carries_the_schemas`:
+  - the channel and the three schemas are there;
+  - another `InputSchema` changes `layout_hash`;
+  - `from_layout` refuses every case in the API's doc comment.
+- Codec: a round trip; every refusal; 10,000 seeded random buffers without a panic; a typical
+  6-frame message ≤ 64 bytes.
+- `same_arrivals_same_outputs`: two runs give bit-identical taken frames, reports and stats.
+- `tests/bench.rs`: `bench_input_buffer_150` through `euc_verify_harness` (ignored; the perf gate
+  runs it).
+
+**Docs.**
+- The module spec:
+  - Implementation status, as a `**Done.**` paragraph.
+  - The Inputs block of the API sketch.
+  - "Data formats": the v1 message, with interp delay and hit claims as later versions.
+  - The budget row's How measured: `bench_input_buffer_150`.
+  - The memory line.
+- `budgets-sync --write`.
+- `progress.md`.
+- In NETC-03, a sentence: it logs `describe_layout` on `Disconnected(LayoutMismatch)`, and derives
+  `arrival_tick` from `Packet.received_at` on KERN-10's tick grid.
+- The settings rows stay not live.
+
+**Done when.** `cargo test -p euc_netcode -p euc_input`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- check-server`; `cargo run -p xtask -- budgets-sync --check`;
+`cargo run -p xtask -- ci`.
+
+**Review.**
+- Synthesised input is visible to anti-cheat: the flag, `TakenInput`, the streaks, and the
+  forged, flooded, late, out-of-window and malformed counts.
+- No client input can panic the server, grow its memory, or move a tick it has already taken.
+- A person reviews it (module rule 3).
+
+**Still open.**
+- Transport: `Packet.received_at` is the poll's `now`, so with one poll per tick the margin is
+  quantised to a tick. A transport WP stamps each datagram at read time.
+- P6 (NETC-10): at 128 Hz, send every second tick, with each message still carrying every tick's
+  frame, to meet the 10/11 KB/s upstream row.
+
+**Built (review).** As above, with these differences from the ruled text:
+- **The layout is newest first** (Decision Maker ruling after the bench, 2026-11-06). Oldest
+  first, the server had to decode all 6 frames of each message to reach the newest:
+  `bench_input_buffer_150` measured 0.12 ms against the 0.1 ms hard limit, 0.091 ms of it
+  decoding (about 100 ns a frame, inside input's own codec budget). Newest first, `receive`
+  stops at the oldest useful tick, usually after 1 or 2 frames: 0.039 ms in release. It costs
+  about 7 bytes a typical 6-frame message (46 → 53 bytes) and 11 bytes at the MTU worst case
+  (688 → 699 of 958). The stop point also covers the oldest synthesised tick not yet counted
+  late, which the ruling's "contiguous high-water mark" alone would skip, so late frames still
+  raise the target.
+- A malformed message is refused only for the part read: when decoding stops early, the unread
+  tail is not checked, and nothing past the stop is used.
+- `NetcodeError` also gains `EncodeInput(String)` (a frame that does not fit the schema) and
+  `StaleInput { newest, got }` (`InputHistory::push` below the newest).
+- `target_adapts_to_jitter` at σ = 4 ms asserts p1 ≥ 0.8 and p99 ≤ 1.35, with every value in
+  0.8 to 1.4: the target rises at once and falls slowly, so it sits above 0.5 + 2.26σ (median
+  1.14, p99 1.30, max 1.33).
+- Printed: closed loop at 80 ms and σ = 4 ms connects in 0.00 s with no late tick, 94% (exact) and
+  98% (quantised) of frames at a scale of 1.0; upstream 4.8 KB/s at 60 Hz; the worst-case message
+  699 bytes.
 
 ### NETC-03 Prediction and reconciliation
 
@@ -310,6 +533,12 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 >
 > `apply` runs in `NetReceive`, and the scale takes effect on the next frame. Headless clients
 > (bots) step by frames, since `TickClock::step` ignores the time scale.
+
+> **From NETC-02.** NETC-03 logs `describe_layout` (a `tracing::warn!`) on
+> `Disconnected(LayoutMismatch)`, and derives each message's `arrival_tick` from
+> `Packet.received_at` on KERN-10's tick grid (`arrival_tick = tick_at(received_at)`). Until
+> TRAN-15 stamps each datagram, `received_at` is the poll's time, so the margin comes in whole
+> ticks; NETC-02's closed-loop test shows clock sync works either way.
 
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 

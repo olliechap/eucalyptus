@@ -655,6 +655,37 @@ one burst of 40), `ipv6_sources_in_two_64s_are_limited_apart` and
 - Bans keyed like the limiter (IPv4-mapped as IPv4, IPv6 by /64), so a banned IPv6 host cannot step aside by changing its interface id; it changes who a ban hits, so it is a handshake change for a person.
 - Servers behind an IPv6-only translator (SIIT-DC, NAT46) see every IPv4 client inside `64:ff9b::/96` or an operator prefix; key those by their last 4 bytes when the fleet runs that way (ONLN-05).
 
+### TRAN-15 Each datagram stamped with its own receive time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** `Packet.received_at` is the time the datagram was read, not the poll's `now`. Today
+`Endpoint::poll(now, …)` gives every datagram it reads the same `now`, and the batched IO threads
+do not stamp datagrams, so with one `NetReceive` poll per server tick netcode's arrival margin
+comes in whole ticks (16.7 ms at 60 Hz) instead of the unrounded value NETC-01 ruled. Found in
+reviews/netc02-expansion-review.md (F4).
+
+**Read first.** That review; `endpoint.rs` (`poll`), `io.rs` and `server_io.rs` (the inline and
+batched backends), `time.rs` (`NetInstant`, the injected clock); netcode's `ServerInputBuffer::receive`
+and NETC-03's note on `arrival_tick`.
+
+**Change.**
+- The batched backend stamps each datagram on its IO thread when it is read, from the endpoint's
+  injected clock, and hands the stamp over with the bytes.
+- The inline backend reads a clock function once per `recv`.
+- `poll` uses the stamp for `Packet.received_at` and for RTT and jitter, and the poll's `now`
+  only for timers. The sans-IO core keeps its injected clock (module rule 1), so the simulated
+  link and the tests stamp from the simulated clock.
+
+**Tests.** Datagrams read in one poll keep distinct, increasing `received_at` values on both
+backends; the simulated link gives the same values on two runs; RTT samples use the stamps.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** Timing reaches clock sync and lag compensation; no wire change.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

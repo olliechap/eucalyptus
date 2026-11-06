@@ -1,0 +1,421 @@
+//! The server's per-client input jitter buffer (NETC-02).
+//!
+//! Pure: the caller passes each message's bytes with the server's fractional tick at the
+//! datagram's receive time, takes one tick each server tick, and asks for the timing report it
+//! puts in that client's snapshot. Nothing here reads a clock or draws a random number, so the
+//! same arrivals give the same frames, reports and counts.
+//!
+//! - **Window.** A frame is kept when `last_taken < tick ≤ min(server_tick + max_lead_ticks,
+//!   last_taken + ring_len)`. Above it: dropped and counted (the speed-hack signal). At or below
+//!   `last_taken`: a tick that was synthesised is counted `late` once (a 64-tick bitmask
+//!   remembers which), and anything else is a duplicate. A tick already buffered is a duplicate;
+//!   the first copy wins. Late input is never applied.
+//! - **Hostile input.** A client-set `SYNTHESIZED` flag is cleared and counted; at most
+//!   [`MAX_MESSAGES_PER_TICK`] messages a tick are decoded, the rest counted as flooded;
+//!   malformed messages are counted and change nothing else.
+//! - **Decoding stops early.** Messages are newest first, so `receive` decodes only down to the
+//!   oldest tick a frame can still change: the first hole above the last taken tick (one past the
+//!   contiguous high-water mark) or the oldest synthesised tick not yet counted late. Older
+//!   copies, which the buffer already holds, are not decoded. A malformed part read changes
+//!   nothing but the malformed count.
+//! - **Margin.** The newest in-window frame's tick minus the arrival tick, unrounded. A message
+//!   with no frame in the window gives no sample.
+//! - **Target.** RFC 3550 jitter over consecutive margins, `J += (|mᵢ − mᵢ₋₁| − J)/16`, and
+//!   `target = clamp(0.5 + 2·J + late_bump, 0.5, 3)`. It rises at once and falls by at most 1/8
+//!   tick per second. Each late tick adds 0.25 to the bump (at most 2.5), which halves every 600
+//!   ticks (10 s at 60 Hz). It starts at `netcode.input_buffer_target_ticks`.
+//! - **Synthesis.** A missing tick repeats the last real frame: buttons and view held, edges
+//!   cleared, aim assist zeroed, the axes ×0.75 for each synthesised tick in a row (one `f32`
+//!   multiply per tick, never `powf`), the `SYNTHESIZED` flag set, and the frame quantised to what
+//!   the wire carries.
+
+use euc_input::{AimAssistDelta, InputFrame, InputFrameFlags, InputSchema};
+
+use crate::input::{read_message, Visit};
+use crate::{max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
+
+/// Messages decoded per client per server tick. A client sends one a tick, or a few after a
+/// stall; the rest are counted as flooded and never decoded.
+pub const MAX_MESSAGES_PER_TICK: u32 = 4;
+
+/// The target's range (module spec: adaptive 0.5 to 3 ticks).
+const MIN_TARGET_TICKS: f64 = 0.5;
+const MAX_TARGET_TICKS: f64 = 3.0;
+/// RFC 3550's jitter gain.
+const JITTER_GAIN: f64 = 1.0 / 16.0;
+/// Ticks of buffer per tick of jitter: under Normal jitter, 2·J is about 2.26σ.
+const JITTER_FACTOR: f64 = 2.0;
+/// Added to the target for each late tick, and the bump's cap.
+const LATE_BUMP_TICKS: f64 = 0.25;
+const MAX_LATE_BUMP_TICKS: f64 = 2.5;
+/// The bump halves on every 600th tick: 10 s at 60 Hz.
+const LATE_BUMP_HALF_LIFE_TICKS: u64 = 600;
+/// The target falls by at most 1/8 tick per second: 1/480 tick per tick at 60 Hz.
+const TARGET_FALL_PER_TICK: f64 = 1.0 / 480.0;
+/// A synthesised frame's axes decay by this per synthesised tick in a row.
+const AXIS_DECAY: f32 = 0.75;
+/// Ticks below the last taken one whose fate (synthesised, late counted) is remembered.
+const HISTORY_BITS: u64 = 64;
+
+/// The buffer's configuration. Nothing reads settings yet, so callers pass the resolved values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputBufferConfig {
+    /// `netcode.tick_hz`. Only 60 is accepted until the tick-rate handshake exists.
+    pub tick_hz: u32,
+    /// `netcode.max_lead_ms`.
+    pub max_lead_ms: u32,
+    /// `netcode.input_buffer_target_ticks`: the starting target, not a floor.
+    pub initial_target_ticks: f32,
+}
+
+impl Default for InputBufferConfig {
+    fn default() -> Self {
+        Self {
+            tick_hz: 60,
+            max_lead_ms: 300,
+            initial_target_ticks: 1.0,
+        }
+    }
+}
+
+/// The frame applied for one tick.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TakenInput {
+    /// The client's own frame.
+    Real(InputFrame),
+    /// Made up by the server; its `SYNTHESIZED` flag is set.
+    Synthesized(InputFrame),
+}
+
+impl TakenInput {
+    pub fn frame(&self) -> &InputFrame {
+        match self {
+            TakenInput::Real(frame) | TakenInput::Synthesized(frame) => frame,
+        }
+    }
+}
+
+/// What [`ServerInputBuffer::receive`] did with a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiveOutcome {
+    /// Decoded; `kept` frames were new and inside the window.
+    Accepted { kept: usize },
+    /// Refused by the codec; nothing changed but the count.
+    Malformed,
+    /// Past [`MAX_MESSAGES_PER_TICK`] this tick; not decoded.
+    Flooded,
+}
+
+/// Counts for anti-cheat and diagnostics. Each only grows, except the current streak.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputBufferStats {
+    /// Ticks applied with the client's frame.
+    pub real: u64,
+    /// Ticks applied with a synthesised frame.
+    pub synthesized: u64,
+    /// Synthesised ticks in a row up to the last take.
+    pub synthesized_streak: u32,
+    pub longest_synthesized_streak: u32,
+    /// Synthesised ticks whose real frame arrived afterwards, each counted once.
+    pub late: u64,
+    /// Frames above the window.
+    pub dropped_out_of_window: u64,
+    /// Repeats of frames already buffered or already past.
+    pub duplicates: u64,
+    /// Messages the codec refused.
+    pub malformed: u64,
+    /// Received frames with the `SYNTHESIZED` flag set by the client.
+    pub forged_flags: u64,
+    /// Messages past [`MAX_MESSAGES_PER_TICK`] in a tick.
+    pub flooded: u64,
+}
+
+/// One client's input jitter buffer on the server.
+#[derive(Clone, Debug)]
+pub struct ServerInputBuffer {
+    schema: InputSchema,
+    max_lead_ticks: u64,
+    /// Frames by `tick % len`; a slot is valid only for the tick its frame carries.
+    ring: Vec<Option<InputFrame>>,
+    last_taken: Option<u64>,
+    /// Bit `d` is the tick `last_taken − d`: synthesised, and late already counted.
+    synthesized_bits: u64,
+    late_bits: u64,
+    last_real: Option<InputFrame>,
+    last_synthesized: Option<InputFrame>,
+    last_real_tick: u64,
+    jitter: f64,
+    previous_margin: Option<f64>,
+    report_margin: Option<f64>,
+    late_bump: f64,
+    target: f64,
+    takes: u64,
+    messages_this_tick: u32,
+    stats: InputBufferStats,
+}
+
+impl ServerInputBuffer {
+    /// Refuses a tick rate other than 60 Hz. The ring holds `max_lead_ticks + 1` slots, rounded
+    /// up to a power of two (32 at 300 ms and 60 Hz). A non-finite starting target is 1.0.
+    pub fn new(config: InputBufferConfig, schema: &InputSchema) -> Result<Self, NetcodeError> {
+        if config.tick_hz != 60 {
+            return Err(NetcodeError::UnsupportedTickRate(config.tick_hz));
+        }
+        let max_lead_ticks = max_lead_ticks(config.max_lead_ms, config.tick_hz);
+        let ring_len = (max_lead_ticks.min(1 << 16) as usize + 1).next_power_of_two();
+        let initial = f64::from(config.initial_target_ticks);
+        let target = if initial.is_finite() {
+            initial.clamp(MIN_TARGET_TICKS, MAX_TARGET_TICKS)
+        } else {
+            1.0
+        };
+        Ok(Self {
+            schema: schema.clone(),
+            max_lead_ticks,
+            ring: vec![None; ring_len],
+            last_taken: None,
+            synthesized_bits: 0,
+            late_bits: 0,
+            last_real: None,
+            last_synthesized: None,
+            last_real_tick: 0,
+            jitter: 0.0,
+            previous_margin: None,
+            report_margin: None,
+            late_bump: 0.0,
+            target,
+            takes: 0,
+            messages_this_tick: 0,
+            stats: InputBufferStats::default(),
+        })
+    }
+
+    fn slot(&self, tick: u64) -> usize {
+        (tick % self.ring.len() as u64) as usize
+    }
+
+    /// The ticks a frame may be kept for, inclusive: from the one after the last taken (or
+    /// `server_tick` before the first take) to the lead bound, capped by the ring and the wire.
+    fn window(&self, server_tick: u64) -> (u64, u64) {
+        let low = self
+            .last_taken
+            .map_or(server_tick, |taken| taken.saturating_add(1));
+        let high = server_tick
+            .saturating_add(self.max_lead_ticks)
+            .min(low.saturating_add(self.ring.len() as u64 - 1))
+            .min(MAX_WIRE_TICK - 1);
+        (low, high)
+    }
+
+    /// One input message. `arrival_tick` is the server's fractional tick at the datagram's
+    /// receive time; `server_tick` is the tick about to run.
+    pub fn receive(&mut self, bytes: &[u8], arrival_tick: f64, server_tick: u64) -> ReceiveOutcome {
+        if self.messages_this_tick >= MAX_MESSAGES_PER_TICK {
+            self.stats.flooded += 1;
+            return ReceiveOutcome::Flooded;
+        }
+        self.messages_this_tick += 1;
+        let (low, high) = self.window(server_tick);
+        let lowest_useful = self.lowest_useful(low, high);
+        // Decode newest first up to the oldest useful tick, then apply only if the part read
+        // was well formed: a malformed message changes nothing but its count.
+        let mut frames: Vec<InputFrame> = Vec::new();
+        let read = read_message(bytes, &self.schema, |frame| {
+            frames.push(frame.clone());
+            if frame.tick <= lowest_useful {
+                Visit::Stop
+            } else {
+                Visit::Continue
+            }
+        });
+        if read.is_err() {
+            self.stats.malformed += 1;
+            return ReceiveOutcome::Malformed;
+        }
+        let mut kept = 0;
+        let mut newest_in_window = None;
+        for mut frame in frames {
+            if frame.flags.contains(InputFrameFlags::SYNTHESIZED) {
+                frame.flags.0 &= !InputFrameFlags::SYNTHESIZED;
+                self.stats.forged_flags += 1;
+            }
+            let tick = frame.tick;
+            if tick > high {
+                self.stats.dropped_out_of_window += 1;
+            } else if tick < low {
+                self.past(tick);
+            } else {
+                newest_in_window = Some(newest_in_window.map_or(tick, |n: u64| n.max(tick)));
+                let slot = self.slot(tick);
+                if self.ring[slot].as_ref().is_some_and(|f| f.tick == tick) {
+                    self.stats.duplicates += 1;
+                } else {
+                    self.ring[slot] = Some(frame);
+                    kept += 1;
+                }
+            }
+        }
+        if let Some(tick) = newest_in_window {
+            let margin = tick as f64 - arrival_tick;
+            if margin.is_finite() {
+                if let Some(previous) = self.previous_margin {
+                    self.jitter += ((margin - previous).abs() - self.jitter) * JITTER_GAIN;
+                }
+                self.previous_margin = Some(margin);
+                self.report_margin = Some(margin);
+            }
+        }
+        ReceiveOutcome::Accepted { kept }
+    }
+
+    /// The oldest tick a frame can still change anything for: the first hole above the last
+    /// taken tick (one past the contiguous high-water mark), or the oldest synthesised tick whose
+    /// late frame has not been counted, whichever is older. Decoding stops after it.
+    fn lowest_useful(&self, low: u64, high: u64) -> u64 {
+        let mut hole = low;
+        while hole <= high
+            && self.ring[self.slot(hole)]
+                .as_ref()
+                .is_some_and(|f| f.tick == hole)
+        {
+            hole += 1;
+        }
+        let uncounted = self.synthesized_bits & !self.late_bits;
+        match self.last_taken {
+            Some(taken) if uncounted != 0 => {
+                let back = u64::from(63 - uncounted.leading_zeros());
+                hole.min(taken.saturating_sub(back))
+            }
+            _ => hole,
+        }
+    }
+
+    /// A frame at or below the last taken tick: late once if that tick was synthesised,
+    /// otherwise a duplicate.
+    fn past(&mut self, tick: u64) {
+        let Some(taken) = self.last_taken else {
+            self.stats.duplicates += 1;
+            return;
+        };
+        let back = taken - tick;
+        if back < HISTORY_BITS {
+            let bit = 1u64 << back;
+            if self.synthesized_bits & bit != 0 && self.late_bits & bit == 0 {
+                self.late_bits |= bit;
+                self.stats.late += 1;
+                self.late_bump = (self.late_bump + LATE_BUMP_TICKS).min(MAX_LATE_BUMP_TICKS);
+                return;
+            }
+        }
+        self.stats.duplicates += 1;
+    }
+
+    /// Once per server tick, with consecutive ticks after the first. The client's frame if it
+    /// is here, else a synthesised one.
+    pub fn take(&mut self, tick: u64) -> Result<TakenInput, NetcodeError> {
+        if let Some(taken) = self.last_taken {
+            let expected = taken.saturating_add(1);
+            if tick != expected || taken == u64::MAX {
+                return Err(NetcodeError::NonConsecutiveTake {
+                    expected,
+                    got: tick,
+                });
+            }
+            self.synthesized_bits <<= 1;
+            self.late_bits <<= 1;
+        }
+        self.last_taken = Some(tick);
+        self.messages_this_tick = 0;
+        let slot = self.slot(tick);
+        let held = self.ring[slot].take();
+        let taken = match held {
+            Some(frame) if frame.tick == tick => {
+                self.stats.real += 1;
+                self.stats.synthesized_streak = 0;
+                self.last_real_tick = tick;
+                // Reuses the kept copy's vectors.
+                match &mut self.last_real {
+                    Some(kept) => kept.clone_from(&frame),
+                    None => self.last_real = Some(frame.clone()),
+                }
+                self.last_synthesized = None;
+                TakenInput::Real(frame)
+            }
+            _ => {
+                let frame = self.synthesize(tick);
+                self.synthesized_bits |= 1;
+                self.stats.synthesized += 1;
+                self.stats.synthesized_streak = self.stats.synthesized_streak.saturating_add(1);
+                self.stats.longest_synthesized_streak = self
+                    .stats
+                    .longest_synthesized_streak
+                    .max(self.stats.synthesized_streak);
+                self.last_synthesized = Some(frame.clone());
+                TakenInput::Synthesized(frame)
+            }
+        };
+        self.takes += 1;
+        if self.takes.is_multiple_of(LATE_BUMP_HALF_LIFE_TICKS) {
+            self.late_bump *= 0.5;
+        }
+        let raw = (MIN_TARGET_TICKS + JITTER_FACTOR * self.jitter + self.late_bump)
+            .clamp(MIN_TARGET_TICKS, MAX_TARGET_TICKS);
+        self.target = if raw >= self.target {
+            raw
+        } else {
+            (self.target - TARGET_FALL_PER_TICK).max(raw)
+        };
+        Ok(taken)
+    }
+
+    fn synthesize(&self, tick: u64) -> InputFrame {
+        let mut frame = match self.last_synthesized.as_ref().or(self.last_real.as_ref()) {
+            Some(base) => {
+                let mut frame = base.clone();
+                frame.edges.clear();
+                frame.aim_assist = AimAssistDelta::default();
+                for axis in &mut frame.axes {
+                    *axis *= AXIS_DECAY;
+                }
+                frame
+            }
+            None => InputFrame::new(tick, self.schema.axes().len()),
+        };
+        frame.tick = tick;
+        frame.flags.0 |= InputFrameFlags::SYNTHESIZED;
+        frame.quantized(&self.schema)
+    }
+
+    /// After `take(server_tick)`: the newest margin sample since the previous report (or none),
+    /// the target, the newest tick applied with a real frame (0 before any), and the late and
+    /// out-of-window counts as wrapping `u16`.
+    pub fn timing_report(&mut self, server_tick: u64) -> ServerTimingReport {
+        ServerTimingReport {
+            server_tick,
+            last_input_tick_applied: self.last_real_tick.min(server_tick),
+            input_buffer_occupancy_ticks: self.report_margin.take().map(|m| m as f32),
+            input_buffer_target_ticks: self.target as f32,
+            inputs_late: self.stats.late as u16,
+            inputs_dropped: self.stats.dropped_out_of_window as u16,
+        }
+    }
+
+    /// The jitter-buffer target the next report carries, in ticks.
+    pub fn target_ticks(&self) -> f32 {
+        self.target as f32
+    }
+
+    /// Real frames buffered above the last taken tick.
+    pub fn occupancy_ticks(&self) -> f32 {
+        let low = self.last_taken.map_or(0, |t| t.saturating_add(1));
+        self.ring
+            .iter()
+            .flatten()
+            .filter(|frame| frame.tick >= low)
+            .count() as f32
+    }
+
+    pub fn stats(&self) -> &InputBufferStats {
+        &self.stats
+    }
+}

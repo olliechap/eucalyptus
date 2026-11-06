@@ -81,6 +81,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_netcode::bench_input_buffer_150",
+      "metric": "Server input buffer handling, 150 clients",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/prediction-lag-compensation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_netcode::bench_rollback_8",
       "metric": "Rollback mode: 8-frame rollback of a P1-scale world",
       "unit": "s",

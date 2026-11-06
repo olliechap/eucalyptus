@@ -1468,9 +1468,11 @@ dependencies = [
 name = "euc_netcode"
 version = "0.1.0"
 dependencies = [
+ "euc_input",
  "euc_kernel",
  "euc_math",
  "euc_transport",
+ "euc_verify_harness",
  "thiserror 2.0.21",
 ]
 
