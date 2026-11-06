@@ -351,6 +351,11 @@ commit, `--check` reported exactly the three rows in step 4 and the two `euc_inp
 Still open:
 - Person check: qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
   against step 4.
+- Shapes no spec cell has today, which the parser guesses at instead of refusing
+  (reviews/ver12-pr314-review.md, not blocking): ASCII `<=` or `>=`, or tabs, around ` / ` read
+  as "per", not as alternatives; `12/25 B` reads as 25 B; `2–4 ms` reads as 4 ms; a time hard
+  limit written as `ms/tick` is enforced as a count (before VER-12 too). The parser should
+  refuse a shape it does not know; a small follow-up fixes these.
 
 ## Module rules for implementers
 
