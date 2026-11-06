@@ -41,6 +41,11 @@ clients run ahead of the server by RTT plus a buffer.
 **Goal.** Clients send input frames with redundancy; the server buffers them per client, drops
 out-of-window frames and synthesises missing ones with the flag set.
 
+**Read first.** reviews/input09-expansion-review.md: netcode adds its `input` channel and
+`.schema(euc_input::INPUT_SCHEMA_NAME, schema.hash())` to both ends' layouts in one helper, so the
+channel never exists without its schema; on `Disconnected(LayoutMismatch)` the client logs its
+layout hash and schema names.
+
 **Tests.** Losing 5 consecutive packets still delivers every tick; out-of-window inputs dropped.
 
 **Done when.** `cargo test -p euc_netcode -p euc_input`; `cargo run -p xtask -- ci`.

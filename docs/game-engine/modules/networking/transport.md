@@ -44,6 +44,8 @@
 
 **Done (the handshake limiter keys IPv6 by /64, TRAN-14, review).** The per-address handshake limiter's keyed hash takes a family byte and the source's address bytes: the whole address for IPv4, the /64 prefix for IPv6, so one host cannot spread its handshakes over all 256 buckets by changing its interface id. An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is keyed as the IPv4 address it carries. The rate, burst and bucket count are unchanged, and bans still match the exact address. Tests: `ipv6_sources_in_one_64_share_a_bucket`, `ipv6_sources_in_two_64s_are_limited_apart`, `ipv4_is_keyed_by_the_whole_address`.
 
+**Done (named schemas in the layout hash, INPUT-09, review).** `ChannelLayoutBuilder::schema(name, hash)` names another schema both ends must agree on, such as `euc.input` (`euc_input::INPUT_SCHEMA_NAME`) with the input schema's hash. Schemas are a set sorted by name, so builder order never changes the hash; names are 1 to 64 bytes of `[a-z][a-z0-9_.]*`, unique, at most `MAX_SCHEMAS` (16). A layout with none hashes exactly as before (`euc.transport.layout.v1`); one with schemas hashes under `euc.transport.layout.v2`, with channel and schema counts. Only the combined 8 bytes travel. A mismatch is refused in `on_response`, after the cookie and the response open, with `Denied([7])`: `DisconnectReason::LayoutMismatch` (code 7; the enum is `#[non_exhaustive]`), counted in `handshakes_denied` and `layout_mismatch` (`euc.net.transport.layout_mismatch`) and logged at debug with both hashes. A client whose `Connected` echoes another hash also ends `LayoutMismatch`. `net_channel_layout` lists the schemas, which is how a person finds the one that differs. `WIRE_REVISION` and every packet size are unchanged.
+
 **Still to do.** Sends on the IO threads behind a platform waker, or GSO (before TRAN-08), GRO, `io_uring` and RIO (`net.io_backend` P6 choices), client DSCP marking behind a player setting, the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, `xtask net-dump` (packet log to pcapng) and the Wireshark Lua dissector, dumping the packet log on a desync (replication's call), the stats overlay, conditioner profiles as RON assets, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the rest of the agent surface. `set_conditioner` and `disconnect` need a `net.simulate` grant, which `euc_agent_surface` does not have yet; `load_test` needs that grant and `session.manage`, and the load-test harness (TRAN-08). `encode_preview` and `invariants` are reads under `world.read`: `encode_preview` waits on a way to look up a `NetCodec` type by name, and `invariants` on checks that report the eight invariants at run time. Endpoints are attached to `NetSurface` by the host; `eucalyptus-mcp` attaches none yet, so its headless sessions answer only `net_list_profiles`. Weighted round-robin among equal priorities is a plain rotation for now.
 
 ## Purpose and scope
@@ -390,7 +392,8 @@ impl Connection {
 pub enum ConnectionState { Connecting, Challenged, Connected, Disconnecting, Disconnected(DisconnectReason) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
-pub enum DisconnectReason { Timeout, Closed, Kicked, TokenExpired, ProtocolError, ServerFull, Banned }
+#[non_exhaustive]
+pub enum DisconnectReason { Timeout, Closed, Kicked, TokenExpired, ProtocolError, ServerFull, Banned, LayoutMismatch }
 
 // ---------- Channels ----------
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
@@ -408,7 +411,9 @@ pub struct ChannelLayout { /* up to 16 (name, Channel, priority, weight, max_mes
 impl ChannelLayout {
     pub fn builder() -> ChannelLayoutBuilder;
     pub fn id(&self, name: &str) -> Option<ChannelId>;
-    /// Hash both sides compare at handshake; mismatch => ProtocolError.
+    /// Named schemas both ends must agree on (`ChannelLayoutBuilder::schema`), sorted by name.
+    pub fn schemas(&self) -> &[(String, u64)];
+    /// Hash both sides compare at handshake; mismatch => LayoutMismatch.
     pub fn layout_hash(&self) -> u64;
 }
 
@@ -596,8 +601,14 @@ fn send_snapshot(conn: &mut Connection, ch: ChannelId, delta: &SnapshotDelta) ->
   `{protocol_id u64, created u64, expires u64, client_id u64, timeout_s u16, server_addrs [≤ 32],
   c2s_key [32], s2c_key [32], user_data [256]}`. Public part: `{protocol_id, created, expires,
   server_addrs, nonce}`. Format owned here; minted by [online-services](online-services.md).
-- **Channel layout**: declared in code; its `layout_hash` (blake3 of names, kinds, limits) is
-  exchanged in `Connected` and checked.
+- **Channel layout**: declared in code; its `layout_hash` (blake3 of names, kinds and limits,
+  plus any named schemas) is exchanged in the challenge response, echoed in `Connected` and
+  checked.
+- **Disconnect reasons** (one byte, in `Denied` and `Disconnect`): 0 `Timeout`, 1 `Closed`,
+  2 `Kicked`, 3 `TokenExpired`, 4 `ProtocolError`, 5 `ServerFull`, 6 `Banned`, 7
+  `LayoutMismatch` (INPUT-09). Codes are append-only and never reused. A new code is not a wire
+  format change and does not bump `WIRE_REVISION`. A receiver reads an unknown code in `Denied`
+  as `ProtocolError` and in `Disconnect` as `Closed`.
 - **Conditioner profiles**: RON assets, e.g.
 
 ```ron
@@ -838,7 +849,7 @@ Mutating commands are disabled on shipping servers; all calls are audit-logged.
 |---|---|---|---|
 | `net.transport.list_connections` | `{endpoint?}` | `[{id, client_id, state, srtt_ms, loss, send_bps, recv_bps, mtu}]` | None |
 | `net.transport.stats` | `{connection}` | `TransportStats` JSON | None |
-| `net.transport.channel_layout` | `{endpoint?}` | `[{id, name, kind, priority, max_bytes}]`, `layout_hash` | None |
+| `net.transport.channel_layout` | `{endpoint?}` | `[{id, name, kind, priority, max_bytes}]`, `schemas` (`[{name, hash}]`), `layout_hash` | None |
 | `net.transport.set_conditioner` | `{endpoint, profile_name? , custom?: NetConditioner}` | `{ok}` | Changes simulated link (dev/test builds only) |
 | `net.transport.list_profiles` | — | `[{name, summary}]` | None |
 | `net.transport.packet_log` | `{connection, seconds ≤ 2}` | `{dump_id, entries}` (headers only by default) | Stores dump in session |

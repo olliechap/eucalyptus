@@ -88,7 +88,7 @@ pub mod wire;
 pub use agent_surface::NetSurface;
 pub use channel::{
     Channel, ChannelDesc, ChannelId, ChannelLayout, ChannelLayoutBuilder, MAX_CHANNELS,
-    MAX_MESSAGE_BYTES,
+    MAX_MESSAGE_BYTES, MAX_SCHEMAS, MAX_SCHEMA_NAME_BYTES,
 };
 pub use codec_plan::{
     check_net_plan, net_field_codec, net_plan, CodecError, FieldCodec, KeyError, NetPlan,

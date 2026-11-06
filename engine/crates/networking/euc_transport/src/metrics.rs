@@ -19,6 +19,7 @@ pub const SEND_RATE: &str = "euc.net.transport.send_bytes_per_sec";
 pub const RECV_RATE: &str = "euc.net.transport.recv_bytes_per_sec";
 pub const IO_DROPPED: &str = "euc.net.transport.io_dropped";
 pub const TOKEN_CACHE_FULL: &str = "euc.net.transport.token_cache_full";
+pub const LAYOUT_MISMATCH: &str = "euc.net.transport.layout_mismatch";
 pub const IO_THREADS_ALIVE: &str = "euc.net.transport.io_threads_alive";
 
 /// Every metric an endpoint publishes. Gauges average over connected connections, except the
@@ -68,6 +69,11 @@ pub const TRANSPORT_METRICS: &[MetricDesc] = &[
         TOKEN_CACHE_FULL,
         "count",
         "Handshakes denied because the used-token cache was full of unexpired ids.",
+    ),
+    MetricDesc::counter(
+        LAYOUT_MISMATCH,
+        "count",
+        "Handshakes denied because the client's channel layout or a schema differs (INPUT-09).",
     ),
     MetricDesc::gauge(
         IO_THREADS_ALIVE,

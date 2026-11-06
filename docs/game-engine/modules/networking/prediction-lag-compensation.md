@@ -543,9 +543,10 @@ fn move_character(
   u8, view_dir QuantizedDir, frames: [InputFrame delta-coded vs previous frame], hit_claims: [HitClaim]}`.
   Hit claims ride with the fire input so the server has both in the same tick.
 - **`InputFrame` wire layout** is owned by [input](../gameplay/input.md); netcode adds only the
-  tick framing and redundancy. Typical encoded frame 50–90 bits, worst case ≤ 200 bits. Netcode
-  supplies the `InputBitWriter`/`InputBitReader` adapters and sends the `InputSchema` hash in the
-  connect handshake.
+  tick framing and redundancy. Typical encoded frame 50–90 bits, worst case ≤ 200 bits. Input
+  implements `InputBitWriter`/`InputBitReader` for `euc_math`'s `BitWriter`/`BitReader`, so
+  netcode needs no adapter. Netcode adds its `input` channel and the `euc.input` schema to the
+  layout together (`ChannelLayoutBuilder::schema(INPUT_SCHEMA_NAME, schema.hash())`).
 - **Server timing report**: appended by replication to each snapshot for the owner as
   `ServerTimingReport` (≈ 10 bytes).
 - **Verdict delivery**: `HitVerdict` is not sent directly; gameplay emits damage/hit-marker events
@@ -576,7 +577,7 @@ fn move_character(
 
 | Module | Netcode consumes | Netcode provides |
 |---|---|---|
-| [replication](replication.md) | `ReplicationSink`, `Owner`, `NetEntity`, `Rpc`, snapshot ticks, the `SnapshotMsg` owner slot for `ServerTimingReport`, handshake fields | Sinks for predicted/interpolated components; `#[predicted]` marks as reflection attributes, so replication sends owner-precision state with no crate edge back; `input_schema_hash` for the handshake |
+| [replication](replication.md) | `ReplicationSink`, `Owner`, `NetEntity`, `Rpc`, snapshot ticks, the `SnapshotMsg` owner slot for `ServerTimingReport`, handshake fields | Sinks for predicted/interpolated components; `#[predicted]` marks as reflection attributes, so replication sends owner-precision state with no crate edge back |
 | [transport](transport.md) | `Packet` timestamps, `TransportStats`, `Unreliable` channel | `input` channel declaration |
 | [physics](../simulation/physics.md) | `RewindBuffer` (`view_at(statics, TickTime) -> RewoundView<'a>`, `rewound_batch_raycast`, `pose_at`; removed hit-relevant statics such as destroyed cover stay in it), `SceneQuery` (`raycast`, `sweep`, `batch_raycast`), `PhysicsSnapshot`, `PhysicsWorld::step_subset`, deterministic stepping | Rewind requests with `TickTime` view times; prediction re-simulation steps through `step_subset` |
 | [input](../gameplay/input.md) | `InputFrame` (timestamped, network-serialisable), `InputSchema` hash, `InputRecorder` | `InputBitWriter`/`InputBitReader` adapters, the handshake schema check, per-tick input delivery to server gameplay (`CurrentInput` component) |

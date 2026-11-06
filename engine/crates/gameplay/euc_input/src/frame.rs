@@ -39,6 +39,10 @@ pub const MAX_REDUNDANT_FRAMES: usize = 15;
 pub const AIM_ASSIST_MAX_RAD: f32 = 0.05;
 /// Bumped on any change to the wire layout; part of every schema hash.
 pub const INPUT_FRAME_VERSION: u16 = 1;
+/// The name the input schema takes in a transport channel layout (INPUT-09): netcode adds
+/// `ChannelLayoutBuilder::schema(INPUT_SCHEMA_NAME, schema.hash())` to both ends, so a client
+/// whose actions differ from the server's is refused at connect with `LayoutMismatch`.
+pub const INPUT_SCHEMA_NAME: &str = "euc.input";
 
 /// Where in its tick an edge happened, in 1/255ths of the tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -647,6 +651,16 @@ fn aim_decode(code: u64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn schema_hash_is_pinned() {
+        // The hash goes into `.mrec` headers and the transport handshake: it must never move
+        // for the same actions.
+        let schema =
+            super::InputSchema::new(&["fire", "jump", "use"], &[("move_x", 8), ("move_y", 8)])
+                .unwrap();
+        assert_eq!(schema.hash(), 0x8363_f601_ab5d_c31f);
+    }
+
     use super::*;
     use euc_math::{Rng, StreamId};
 
