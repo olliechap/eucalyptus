@@ -224,21 +224,76 @@ fn step_at(at: f64, before: f64, after: f64) -> Rtt {
 
 #[test]
 fn connect_converges() {
-    let mut sim = Sim::new(0.05, fixed(0.08));
-    sim.run_until(6.0);
-    let resyncs = sim
-        .steps
-        .iter()
-        .filter(|s| matches!(s, PredictedStep::Resync { .. }))
-        .count();
-    assert_eq!(resyncs, 1, "connect is the only resync");
-    assert_eq!(sim.sync.resyncs(), 0);
-    assert_eq!(sim.sync.holds(), 0);
-    let first_report = 0.04 + 1.0 / HZ;
-    let settled = sim.settled_after(first_report, 1.0);
-    println!("connect settled in {settled:.2} s");
-    assert!(settled <= 2.0, "connect took {settled:.2} s");
-    assert_monotonic(&sim.steps);
+    for rtt in [0.05, 0.08, 0.15, 0.25] {
+        for nudge in [0.02, 0.05] {
+            let mut sim = Sim::new(nudge, fixed(rtt));
+            sim.run_until(6.0);
+            let resyncs = sim
+                .steps
+                .iter()
+                .filter(|s| matches!(s, PredictedStep::Resync { .. }))
+                .count();
+            assert_eq!(
+                resyncs, 1,
+                "{rtt} s, nudge {nudge}: connect is the only resync"
+            );
+            assert_eq!(sim.sync.resyncs(), 0);
+            assert_eq!(sim.sync.holds(), 0);
+            let first_report = rtt / 2.0 + 1.0 / HZ;
+            let settled = sim.settled_after(first_report, 1.0);
+            println!("connect at {rtt} s RTT, nudge {nudge}: settled in {settled:.2} s");
+            assert!(
+                settled <= 2.0,
+                "connect at {rtt} s RTT, nudge {nudge} took {settled:.2} s"
+            );
+            assert_monotonic(&sim.steps);
+        }
+    }
+}
+
+/// An RTT the mode does not support (the lead it needs is past `netcode.max_lead_ms`): the lead
+/// stays at the bound and the inputs arrive late, with no resync loop.
+#[test]
+fn lead_never_passes_max_lead() {
+    for rtt in [0.65, 0.7] {
+        let mut sim = Sim::new(0.05, fixed(rtt));
+        // Connect.
+        while !sim
+            .steps
+            .iter()
+            .any(|s| matches!(s, PredictedStep::Resync { .. }))
+        {
+            sim.frame(FRAME);
+        }
+        let from = sim.steps.len();
+        let bound = 300.0 + 1000.0 / HZ as f32;
+        let mut worst = f32::MIN;
+        while sim.t < 10.0 {
+            sim.frame(FRAME);
+            if sim.t >= 2.0 {
+                worst = worst.max(sim.sync.lead_ms());
+            }
+        }
+        let steps = sim.steps_since(from);
+        let resyncs = steps
+            .iter()
+            .filter(|s| matches!(s, PredictedStep::Resync { .. }))
+            .count();
+        let holds = steps.iter().filter(|s| **s == PredictedStep::Hold).count();
+        // One correction holds for several ticks in a row: count the runs.
+        let runs = steps
+            .windows(2)
+            .filter(|w| w[0] != PredictedStep::Hold && w[1] == PredictedStep::Hold)
+            .count();
+        println!("{rtt} s RTT: lead at most {worst:.1} ms, {holds} held ticks in {runs} holds");
+        assert_eq!(resyncs, 0, "{rtt} s RTT: no resync after connect");
+        assert!(runs <= 1, "{rtt} s RTT: {runs} holds");
+        assert!(
+            worst <= bound,
+            "{rtt} s RTT: lead {worst:.1} ms past {bound:.1} ms"
+        );
+        assert_monotonic(&sim.steps);
+    }
 }
 
 const STEP_AT: f64 = 15.0;

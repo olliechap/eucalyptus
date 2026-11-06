@@ -23,7 +23,7 @@
 
 ## Implementation status
 
-**Done (clock sync, NETC-01, review).** `euc_netcode` exists at layer 3 (`crates/networking/euc_netcode`), shared by client and server. `ClockSync` is the client's clock controller. `on_server_report` takes a `ServerTimingReport` and transport's `TransportStats` and returns `Applied` or `Ignored` (a report not newer than the newest one seen). `advance`, once per client kernel tick, returns a `PredictedStep`: `Step { tick }` (exactly the previous tick plus 1), `Resync { tick }` (forward only, at connect and on a hard resync), or `Hold` (predict nothing). `apply` nudges `TickClock::nudge_time_scale` and keeps the scale the clock took, so `time_dilation` reports what the kernel ran. It steers the server-measured arrival margin to the server's reported jitter-buffer target: a median of 3, an EWMA (α 0.25), and `scale = 1 + clamp(0.03 · error, ±max_nudge)`, 1.0 inside ±0.25 ticks. The lead estimate (`srtt/2 + target + 2·rttvar`) is used only at connect and when margins go missing or clamp. A hard resync fires on an error past 250 ms on 3 reports in a row, or past `max_lead_ticks`; backwards it holds the predicted tick instead of jumping, so no tick repeats or goes back. After a correction, the filter restarts and nothing is decided for one srtt of server ticks. Only 60 Hz is accepted (`NetcodeError::UnsupportedTickRate`) until the tick-rate handshake. `ServerTimingReport` (server tick, last input tick applied, an optional signed margin, the target, cumulative late and dropped counts) has a bit-packed codec (`to_bytes`, `from_bytes`, `NetCodec`) that refuses malformed input without panicking; see Data formats. `max_lead_ticks(ms, hz)` is the lead bound the server's input window will share. Tests: `tests/clock_sync.rs` over a deterministic link model (connect, 100 ms RTT steps at nudges 0.02 and 0.05, client and server stalls, jitter, a late spike, target changes, bounds under hostile stats, determinism). A 100 ms RTT step settles in about 1.0 s at 0.05 and 2.2 s at 0.02. `ServerTimingReport` is not `Reflect`: reflection has no `u64`.
+**Done (clock sync, NETC-01, review).** `euc_netcode` exists at layer 3 (`crates/networking/euc_netcode`), shared by client and server. `ClockSync` is the client's clock controller. `on_server_report` takes a `ServerTimingReport` and transport's `TransportStats` and returns `Applied` or `Ignored` (a report not newer than the newest one seen). `advance`, once per client kernel tick, returns a `PredictedStep`: `Step { tick }` (exactly the previous tick plus 1), `Resync { tick }` (forward only, at connect and on a hard resync), or `Hold` (predict nothing). `apply` nudges `TickClock::nudge_time_scale` and keeps the scale the clock took, so `time_dilation` reports what the kernel ran. It steers the server-measured arrival margin to the server's reported jitter-buffer target: a median of 3, an EWMA (α 0.25), and `scale = 1 + clamp(0.03 · error, ±max_nudge)`, 1.0 inside ±0.25 ticks. The lead estimate (`srtt/2 + target`, with no rttvar term: the server's adaptive target carries the jitter margin) is used only at connect and when margins go missing or clamp. A hard resync fires on an error past 250 ms on 3 reports in a row; past `max_lead_ticks` the correction is always a hold, and within a tick of the bound the scale never goes above 1.0, so the lead never passes it (at an RTT the mode does not support, inputs arrive late instead). Backwards it holds the predicted tick instead of jumping, so no tick repeats or goes back. After a correction, the filter restarts and nothing is decided for one srtt of server ticks. Only 60 Hz is accepted (`NetcodeError::UnsupportedTickRate`) until the tick-rate handshake. `ServerTimingReport` (server tick, last input tick applied, an optional signed margin, the target, cumulative late and dropped counts) has a bit-packed codec (`to_bytes`, `from_bytes`, `NetCodec`) that refuses malformed input without panicking; see Data formats. `max_lead_ticks(ms, hz)` is the lead bound the server's input window will share. Tests: `tests/clock_sync.rs` over a deterministic link model (connect at 50 to 250 ms, the lead bound at 650 and 700 ms, 100 ms RTT steps at nudges 0.02 and 0.05, client and server stalls, jitter, a late spike, target changes, bounds under hostile stats, determinism). Connect settles at once from 50 to 250 ms at both nudges, and a 100 ms RTT step settles in about 1.1 s at 0.05 and 2.3 s at 0.02. `ServerTimingReport` is not `Reflect`: reflection has no `u64`.
 
 **Still to do.** Everything else below: inputs and the server's input buffer (NETC-02, which produces the report), the clock wired into replication's owner slot and the frame (NETC-03), prediction, reconciliation, interpolation, lag compensation, hit registration and rollback mode. Clock sync reads no settings yet (callers pass `ClockSyncConfig`), and 128 Hz waits for the tick-rate handshake.
 
@@ -68,7 +68,7 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 
 ## What to build
 
-1. **`ClockSync`**: estimates server tick offset from transport packet timestamps and server-reported input-buffer occupancy; drives a client **simulation lead** of `RTT/2 + input buffer target + jitter margin`; adjusts by time dilation (tick period scaled within ±`kernel.max_time_scale_nudge`, see Interface requests) instead of jumps; hard resync only on > 250 ms error.
+1. **`ClockSync`**: estimates server tick offset from transport packet timestamps and server-reported input-buffer occupancy; drives a client **simulation lead** of `RTT/2 + input buffer target`, where the server's adaptive target carries the jitter margin; adjusts by time dilation (tick period scaled within ±`kernel.max_time_scale_nudge`, see Interface requests) instead of jumps; hard resync only on > 250 ms error.
 2. **Tick-rate negotiation**: server announces tick rate (60 or 128 Hz) and mode at connect and on mode changes (the P7 densest-pocket 128 Hz switch on a tick boundary agreed 1 s ahead); client simulation tick matches the server tick rate for predicted entities.
 3. **Input sender**: each client tick, take the `InputFrame` from `euc_input`, stamp it with the client tick and sub-tick sample time, append to `InputHistory`, and send the last N inputs (default 6, adaptive with loss) delta-coded on an `Unreliable` channel in the same packet as the next flush.
 4. **Server input buffer**: per client jitter buffer keyed by tick; target depth adaptive (0.5–3 ticks) from measured arrival jitter; reports occupancy and drops back to the client in each snapshot so `ClockSync` converges.
@@ -102,7 +102,7 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
                        ▲ input for 1002 must arrive before here (buffer depth ~1 tick)
 
  Client predicted   ...  1002      1003      1004      1005      1006     (ahead by lead L)
-   L = RTT/2 + input_buffer_target + jitter_margin      e.g. 40 ms RTT @128 Hz: 20 + 7.8 + 4 ≈ 32 ms ≈ 4 ticks
+   L = RTT/2 + input_buffer_target (it carries the jitter margin)   e.g. 40 ms RTT @128 Hz: 20 + 11.8 ≈ 32 ms ≈ 4 ticks
 
  Client interpolated (remote entities) ...  996.5     997.5  ...           (behind by D)
    D = interp_delay ≈ 1.5 send intervals + 2σ jitter   e.g. 64 Hz sends: 23 + 6 ≈ 30 ms
@@ -120,13 +120,13 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 
 `ClockSync` runs on the client. Inputs:
 
-1. Transport RTT samples (srtt, rttvar). `Packet.remote_send_time` is not used at v1: srtt and
+1. Transport RTT samples (srtt). `Packet.remote_send_time` is not used at v1: srtt and
    the server's margin are enough.
 2. Each snapshot for the owner carries a `ServerTimingReport`: `{server_tick,
    last_input_tick_applied, input_buffer_occupancy_ticks (the signed arrival margin, or none),
    input_buffer_target_ticks, inputs_late, inputs_dropped}`.
 
-It maintains `lead_target = srtt/2 + buffer_target + 2·rttvar` and steers the actual lead using
+It maintains `lead_target = srtt/2 + buffer_target`, clamped to `max_lead_ticks` (the server's adaptive target carries the jitter margin, so there is no rttvar term), and steers the actual lead using
 occupancy: if the server reports the client's inputs arrive with less than `buffer_target` ticks
 of slack, the client runs slightly faster (shorter tick period) until occupancy recovers; with too
 much slack it runs slower. Changes go through `TickClock::nudge_time_scale`, which clamps them to
@@ -813,7 +813,7 @@ this module: same netcode, more callers.
 
 ## Risks and open questions
 
-- **Clock convergence.** The kernel nudge default was open for a person (0.02 in the code and files, 0.05 requested by NC-D2 and recommended by the NETC-01 review); the delegated review of 2026-11-06 set it to 0.05, so a 100 ms RTT step converges inside 2 s. The 4 s hard limit stays as the test's failure line at both 0.02 and 0.05. The connect lead carries 2·rttvar, and RFC 6298's first rttvar is R/2, so at 150 ms a connect overshoots by about 9 ticks and takes about 3 s to bleed off at 0.05 (7 s at 0.02). Do not keep a private collider copy or clock in this crate.
+- **Clock convergence.** The kernel nudge default was open for a person (0.02 in the code and files, 0.05 requested by NC-D2 and recommended by the NETC-01 review); the delegated review of 2026-11-06 set it to 0.05, so a 100 ms RTT step converges inside 2 s. The 4 s hard limit stays as the test's failure line at both 0.02 and 0.05. Do not keep a private collider copy or clock in this crate.
 - **Re-sim cost once the owned vehicle is in `PredictionSet`.** Mitigation: `bench_resim_window` includes the vehicle. If it misses 1.5 ms, shrink the predicted component set before lowering the tick rate.
 - **Cover rule versus high-ping shooters.** A legal hit can become `Rejected(TargetInCover)`. Mitigation: the rule is on only in competitive modes, and `max_favor_ms` stays a human-tuned cvar. Open question: per-weapon grace. Not in v2.
 - **A system in `PredictionSet` reads wall-clock time or an unseeded `Rng`.** Re-sim then diverges every tick. Mitigation: the property test, and a lint that `PredictionSet` systems do not call `Instant::now`.

@@ -57,7 +57,7 @@ pub const TIMING_REPORT_SCHEMA_VERSION: u64 = 1;
 pub const MAX_WIRE_TICK: u64 = 1 << 53;
 pub const RESYNC_ERROR_MS: f64 = 250.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq)] // not Reflect: reflection has no u64
 pub struct ServerTimingReport {
     pub server_tick: u64,
     pub last_input_tick_applied: u64,
@@ -132,8 +132,9 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
 
    It allocates nothing and never panics.
 2. **Estimators.**
-   - `lead_target = srtt/2 + target·tick_ms + 2·rttvar`, clamped below `max_lead_ms`. The target is
-     the reported one, clamped to 0.5 to 3 ticks.
+   - `lead_target = srtt/2 + target·tick_ms`, clamped below `max_lead_ms`, with no rttvar term: the
+     server's adaptive target carries the jitter margin (PR #328 review R1). The target is the
+     reported one, clamped to 0.5 to 3 ticks.
    - The server tick estimate is re-anchored at each applied report to `server_tick + srtt/2` and
      advanced by `1 / scale` per `advance`.
    - Non-finite or negative stats read as 0.
@@ -241,13 +242,22 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
   server estimate has moved on by one srtt (the corrected inputs' uplink plus the report's
   downlink); the 3-report resync cool-down counts from then. Counting from the correction alone let
   margins from inputs sent before it fire a second resync.
-- `rtt_step_100ms_converges_without_a_jump` steps at 15 s, once the connect lead has settled at
-  both nudges: the connect lead carries 2·rttvar and RFC 6298's first rttvar is R/2, so at 150 ms
-  the connect overshoots by about 9 ticks (about 3 s to bleed off at 0.05, 7 s at 0.02). The test
-  asserts the margin is settled before the step.
-- Printed: a 100 ms RTT step settles in 1.0 s at 0.05 and 2.2 s at 0.02; connect at 80 ms in
-  1.6 s; σ = 4 ms jitter leaves 94% of frames at a scale of 1.0; a 30-tick server stall gives 30
-  holds.
+- `rtt_step_100ms_converges_without_a_jump` steps at 15 s and asserts the margin is settled
+  before the step. It was moved because the connect lead then carried 2·rttvar, and RFC 6298's
+  first rttvar is R/2: at 150 ms a connect overshot by about 9 ticks and took 2.9 s to bleed off at
+  0.05 (6.8 s at 0.02). The PR #328 review (R1) dropped the term, so connect now settles at once.
+- `lead_target` has no rttvar term (PR #328 review R1), and `connect_converges` runs at 50, 80, 150
+  and 250 ms at nudges 0.02 and 0.05, each with one `Resync`, no hold, and settled within 2 s.
+- The lead never passes `max_lead_ticks` (PR #328 review R2). Past it, the correction is
+  `min(margin correction, lead_target − lead, ⌊max_lead_ticks − lead⌋)`, always a hold. The lead
+  estimate term is there because after a server stall the margins in the ring predate the jump
+  (the stall test gives 15 holds of 30 without it). Within a tick of the bound the wanted scale is
+  at most 1.0, so dilation never carries the lead past it; with the cap at the bound itself, a
+  client at 650 ms held one tick every few hundred milliseconds. `lead_never_passes_max_lead` at
+  650 and 700 ms RTT: no resync and no hold after connect, and the lead at most 292 ms.
+- Printed: connect settles in 0.00 s at every case; a 100 ms RTT step settles in 1.1 s at 0.05
+  and 2.3 s at 0.02; σ = 4 ms jitter leaves 94% of frames at a scale of 1.0; a 30-tick server
+  stall gives 29 holds.
 
 ### NETC-02 Input sending and the server jitter buffer
 

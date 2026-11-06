@@ -119,7 +119,6 @@ pub struct ClockSync {
     scale: f64,
     wanted: f64,
     srtt_ms: f64,
-    rttvar_ms: f64,
     target_ticks: f64,
     /// The last three fresh margins, newest last.
     margins: [f64; 3],
@@ -170,7 +169,6 @@ impl ClockSync {
             scale: 1.0,
             wanted: 1.0,
             srtt_ms: 0.0,
-            rttvar_ms: 0.0,
             target_ticks: 1.0,
             margins: [0.0; 3],
             margin_count: 0,
@@ -202,7 +200,6 @@ impl ClockSync {
         }
         self.newest_report = Some(report.server_tick);
         self.srtt_ms = sane_ms(stats.srtt_ms);
-        self.rttvar_ms = sane_ms(stats.rttvar_ms);
         let target = f64::from(report.input_buffer_target_ticks);
         self.target_ticks = if target.is_finite() {
             target.clamp(MIN_TARGET_TICKS, MAX_TARGET_TICKS)
@@ -257,7 +254,9 @@ impl ClockSync {
             self.lead_target_ticks() - (predicted as f64 - self.server_estimate)
         };
 
-        let too_far_ahead = predicted as f64 - self.server_estimate > self.max_lead_ticks as f64;
+        let lead = predicted as f64 - self.server_estimate;
+        let headroom = self.max_lead_ticks as f64 - lead;
+        let too_far_ahead = headroom < 0.0;
         if error.abs() * self.tick_ms > RESYNC_ERROR_MS || too_far_ahead {
             self.over = self.over.saturating_add(1);
         } else {
@@ -266,11 +265,19 @@ impl ClockSync {
         let cooled = self.cooldown_reports == 0;
         if (self.over >= RESYNC_DEBOUNCE && cooled) || (too_far_ahead && cooled) {
             // Sized by the median margin when it is fresh, otherwise by the lead estimate.
-            let correction = if fresh {
+            let mut correction = if fresh {
                 self.target_ticks - self.median()
             } else {
                 error
             };
+            if too_far_ahead {
+                // Never past `max_lead_ticks`: beyond it the correction is always a hold, at least
+                // back to the bound, and as far as the lead estimate says when that is further
+                // (after a server stall the margins in the ring predate the jump).
+                correction = correction
+                    .min(self.lead_target_ticks() - lead)
+                    .min(headroom.floor());
+            }
             self.schedule_resync(Some((predicted, correction)));
             return ReportOutcome::Applied;
         }
@@ -280,6 +287,12 @@ impl ClockSync {
         } else {
             1.0 + (GAIN * error).clamp(-self.config.max_nudge, self.config.max_nudge)
         };
+        // Within a tick of the bound the lead may shrink but never grow, so dilation alone never
+        // carries it past: inputs then arrive late, which is the honest state for an RTT the mode
+        // does not support.
+        if headroom <= 1.0 {
+            self.wanted = self.wanted.min(1.0);
+        }
         ReportOutcome::Applied
     }
 
@@ -363,7 +376,8 @@ impl ClockSync {
         ((self.predicted_tick() as f64 - self.server_estimate) * self.tick_ms) as f32
     }
 
-    /// `srtt/2 + target + 2·rttvar`, at most `netcode.max_lead_ms`.
+    /// `srtt/2 + target`, at most `netcode.max_lead_ms`. The server's adaptive target carries the
+    /// jitter margin, so there is no rttvar term.
     pub fn lead_target_ms(&self) -> f32 {
         (self.lead_target_ticks() * self.tick_ms) as f32
     }
@@ -384,7 +398,7 @@ impl ClockSync {
     }
 
     fn lead_target_ticks(&self) -> f64 {
-        let ticks = (self.srtt_ms / 2.0 + 2.0 * self.rttvar_ms) / self.tick_ms + self.target_ticks;
+        let ticks = self.srtt_ms / 2.0 / self.tick_ms + self.target_ticks;
         ticks.min(self.max_lead_ticks as f64)
     }
 
