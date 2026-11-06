@@ -19,6 +19,11 @@
   `math.strict` at boot, the FP-environment assertion, fixed point, `QuantizedWorldPos`, `f16`, noise,
   splines, the agent surface. Settings: 2 keys, none live.
 
+> **From NETC-04's review.** `Quat` has `inverse` but no product. Netcode keeps local
+> quaternion product, normalise and nlerp helpers in `euc_netcode/src/smooth.rs` until
+> `euc_math` adds `Quat` multiplication (and normalise); then those helpers go. A note for the
+> math owner, not a Decided item.
+
 ## Work packages
 
 ### MATH-01 `Vec4`, `Vec3A`, `Mat3` and `Mat4`

@@ -43,6 +43,8 @@ pub trait PredictedComponent: Replicated + Copy {
     fn matches(predicted: &Self, server: &Self) -> bool;
 
     /// What a correction from `old` to `new` moved on screen, if this component carries a pose.
+    /// Exactly one predicted component of an entity carries its pose: the reconciler sums the
+    /// components' errors.
     fn visual_error(old: &Self, new: &Self) -> Option<VisualError> {
         let _ = (old, new);
         None

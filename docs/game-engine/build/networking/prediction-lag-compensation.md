@@ -725,8 +725,8 @@ corrections up to about 7 cm a tick at 4 m/s.
 Differences from the text:
 - `NetVisualOffset` is not `Reflect` (netcode has no reflection dependency); the rotation and
   quaternion helpers are local to netcode, since `euc_math::Quat` has no product yet.
-- Nothing draws the offset yet: the transform extraction reads `render` when rendering takes
-  netcode's entities (REND-17 or NETC-13's wiring).
+- Nothing draws the offset yet: NETC-13 runs `decay_visual_offsets` on the render clock and has
+  the transform extraction draw `render` (PR #338 review).
 
 Tests (5): `a_resimulated_tick_plays_no_second_footstep` (late input, more than 10 rollbacks a
 client, one footstep per predicted tick, none repeated);
@@ -879,11 +879,19 @@ a bad tolerance, and a field without a codec step.
 `on_server_report`, `advance` and `apply`), the `describe_layout` log on
 `Disconnected(LayoutMismatch)`, each input message's `arrival_tick` from `Packet.received_at`,
 and on the server the input take by `Owner` and the timing report into the owner slot before
-`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order.
+`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order. It also draws
+NETC-04's smoothing: it runs `decay_visual_offsets` on the render clock and has the transform
+extraction draw `NetVisualOffset::render`.
+
+> **From NETC-04's review.** `decay_visual_offsets` collects a `Vec` a frame and inserts and
+> removes the component as offsets come and settle. NETC-13 makes it allocation-free (a scratch
+> buffer) with no insert or remove churn (keep the component on predicted entities and settle it
+> to zero).
 
 **Tests.** One server and two clients in kernel loops on loopback: the lead settles, predicted
 ticks advance through `Step`, `Resync` and `Hold`, and a pawn is predicted with no added input
-delay.
+delay. The drawn transform of a corrected pawn equals its simulated pose plus its
+`NetVisualOffset`.
 
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
