@@ -547,6 +547,10 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 > way. A server-side margin test conditions the server's IO (a conditioner stamps only the
 > arrivals of the endpoint it wraps).
 
+> **From REPL-04.** "Request full owned state" on `Resync` is a `SnapshotNack` naming the owned
+> entities (replication's kind 6 on `snapshot`). The server's report arrives in the owner slot of
+> the tick's first `SnapshotMsg`, newest only.
+
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 
 **Done when.** `cargo test -p euc_netcode -p euc_physics`; `cargo run -p xtask -- ci`.

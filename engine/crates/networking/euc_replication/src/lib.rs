@@ -121,6 +121,11 @@
 mod client;
 mod config;
 mod desc;
+// The state history and the gather are wired into sending by the rest of REPL-04.
+#[cfg_attr(not(test), allow(dead_code))]
+mod gather;
+#[cfg_attr(not(test), allow(dead_code))]
+mod history;
 mod host;
 mod ids;
 mod plugin;
