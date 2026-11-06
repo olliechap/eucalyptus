@@ -49,6 +49,11 @@ impl BudgetRow {
             .map(|(baseline, _)| baseline)
     }
 
+    /// Whether this row's hard limit cell gives no single number.
+    fn hard_limit_unread(&self) -> bool {
+        Quantity::parse_cell(&self.hard_limit).is_none()
+    }
+
     /// The baseline, and why its target was not read when it was refused.
     fn baseline_and_note(
         &self,
@@ -92,7 +97,7 @@ impl BudgetRow {
 /// limit has a unit, the target is the first number whose unit is comparable to it. A number
 /// without a unit never takes the hard limit's unit. Anything else is refused, with why.
 fn read_target(cell: &str, hard: &Quantity) -> Result<Quantity, String> {
-    let numbers = Quantity::parse_all(cell).ok_or("it offers alternatives")?;
+    let numbers = Quantity::read_cell(cell)?;
     if hard.dimension == Dimension::Count && hard.unit.is_empty() {
         return match numbers.as_slice() {
             [only] if only.dimension == Dimension::Count && only.unit.is_empty() => {
@@ -244,6 +249,11 @@ pub struct SyncReport {
     /// the check.
     #[serde(default)]
     pub target_notes: Vec<String>,
+    /// Bench rows whose hard limit is not read, as `doc: bench: hard limit "cell" not read`.
+    /// They are not enforced here and never fail the check; a row that had a baseline and
+    /// loses its hard limit still fails, as an orphan baseline.
+    #[serde(default)]
+    pub limit_notes: Vec<String>,
 }
 
 /// Compares the baseline files of `runner_class` with the budget rows; with `write`, rewrites
@@ -269,9 +279,19 @@ pub fn budgets_sync(
                 report.enforced += 1;
                 wanted.entry(row.krate.clone()).or_default().push(baseline);
             }
-            Err(why) => report
-                .unenforced
-                .push(format!("{}: {}: {why}", row.doc, row.metric)),
+            Err(why) => {
+                if let Some(bench) = &row.bench
+                    && row.hard_limit_unread()
+                {
+                    report.limit_notes.push(format!(
+                        "{}: {bench}: hard limit {:?} not read",
+                        row.doc, row.hard_limit
+                    ));
+                }
+                report
+                    .unenforced
+                    .push(format!("{}: {}: {why}", row.doc, row.metric))
+            }
         }
     }
     // Crates with a file but no rows any more.
@@ -512,6 +532,21 @@ mod tests {
                 "docs/x.md: euc_x::bench_10: target \"≤ 2 MB\" not read: no number in it is in the hard limit's unit (ms)",
                 "docs/x.md: euc_x::bench_11: target \"≤ 3\" not read: no number in it is in the hard limit's unit (ms)",
             ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_bench_row_whose_hard_limit_is_not_read_is_a_note() {
+        let rows = fixture(&[("≤ 1 ms", "1–2 ms"), ("≤ 1 ms", "2 ms")]);
+        let root = temp("limits");
+        budgets_sync(&root, &rows, "reference", 5.0, true).unwrap();
+        let report = budgets_sync(&root, &rows, "reference", 5.0, false).unwrap();
+        assert!(report.problems.is_empty(), "{report:?}");
+        assert_eq!((report.enforced, report.unenforced.len()), (1, 1));
+        assert_eq!(
+            report.limit_notes,
+            ["docs/x.md: euc_x::bench_0: hard limit \"1–2 ms\" not read"]
         );
         std::fs::remove_dir_all(&root).unwrap();
     }

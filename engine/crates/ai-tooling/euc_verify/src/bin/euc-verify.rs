@@ -268,7 +268,7 @@ fn run(args: Args) -> Result<ExitCode, VerifyError> {
             for problem in &report.problems {
                 println!("{problem}");
             }
-            for note in &report.target_notes {
+            for note in report.limit_notes.iter().chain(&report.target_notes) {
                 println!("note: {note}");
             }
             println!(
