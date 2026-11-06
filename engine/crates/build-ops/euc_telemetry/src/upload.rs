@@ -683,9 +683,9 @@ pub struct Uploader {
     held_dropped: usize,
     /// The client's sink, whose consent every send and spool write reads again (TELE-15).
     live: Option<Arc<BatchingSink>>,
-    /// Whether a minimal crash may go before the player chooses (TELE-14): the client sets it
-    /// from the signed config, the region, the upload switch and the kill switch.
-    unasked_allowed: bool,
+    /// The regions a minimal crash may go to before the player chooses (TELE-14): the client
+    /// sets it from the signed config's list, the upload switch, the kill switch and pause.
+    unasked_regions: Vec<String>,
 }
 
 /// How a run of sends ended.
@@ -712,16 +712,23 @@ impl Uploader {
             held_bytes: 0,
             held_dropped: 0,
             live: None,
-            unasked_allowed: false,
+            unasked_regions: Vec::new(),
         }
     }
 
-    /// Whether a minimal crash report may be sent before the player chooses (TELE-14).
-    /// [`crate::TelemetryClient`] sets it before each send, only when the account's residency
-    /// region is in the signed config's `crashes_without_consent`, `telemetry.upload` is on, the
-    /// kill switch is off and uploads are not paused. Off by default.
-    pub fn allow_unasked(&mut self, allowed: bool) {
-        self.unasked_allowed = allowed;
+    /// The regions a minimal crash report may go to before the player chooses (TELE-14).
+    /// [`crate::TelemetryClient`] sets it before each send: the signed config's
+    /// `crashes_without_consent` while `telemetry.upload` is on, the kill switch is off and
+    /// uploads are not paused, and otherwise empty. Each unasked crash goes only under a region
+    /// in it, a spooled one under the region it was spooled in. Empty by default.
+    pub fn allow_unasked(&mut self, regions: Vec<String>) {
+        self.unasked_regions = regions;
+        self.unasked_regions.retain(|r| !r.is_empty());
+    }
+
+    /// Whether an unasked crash may go under `region`.
+    fn unasked_allowed_in(&self, region: Option<&str>) -> bool {
+        region.is_some_and(|r| self.unasked_regions.iter().any(|a| a == r))
     }
 
     /// The attached sink's consent read now, or `consent` with no sink attached.
@@ -885,7 +892,7 @@ impl Uploader {
         // Before the player chooses, the only thing sent is a spooled minimal crash, and only
         // while the signed config allows it (TELE-14). No batch goes.
         if consent.allows_unasked_crash() {
-            if self.unasked_allowed {
+            if !self.unasked_regions.is_empty() {
                 let _ = self.send_spool(sink, consent, &mut report);
             }
             return report;
@@ -969,7 +976,7 @@ impl Uploader {
     }
 
     /// Posts a minimal crash upload made before the player chose (TELE-14), declared `unasked`
-    /// under the account's region. It goes only while [`Uploader::allow_unasked`] is on, the
+    /// under the account's region. It goes only while [`Uploader::allow_unasked`] lists that region, the
     /// attached sink's consent read now is still `Unasked`, a region is set and the upload is
     /// minimal ([`CrashUpload::is_minimal`]); otherwise [`TelemetryError::NoConsent`]. One that
     /// cannot be sent is spooled as [`SpoolKind::UnaskedCrash`] if consent read again at that
@@ -980,8 +987,8 @@ impl Uploader {
         upload: &CrashUpload,
     ) -> Result<SymbolicatedCrash, TelemetryError> {
         let region = self.region.clone();
-        let Some(region) = region.filter(|_| {
-            self.unasked_allowed
+        let Some(region) = region.filter(|r| {
+            self.unasked_allowed_in(Some(r))
                 && self.live_consent(Consent::Unasked).allows_unasked_crash()
                 && upload.is_minimal()
         }) else {
@@ -1135,10 +1142,14 @@ impl Uploader {
             // A crash spooled before the player chose goes with the consent in force once crash
             // reports are allowed, as `unasked` only while that is allowed, and otherwise waits.
             // At `Unasked` nothing else goes.
+            let region = Spool::region_of(&path);
             let declared = match kind {
                 SpoolKind::UnaskedCrash if consent.allows_crashes() => consent,
+                // Only under a region the signed list names now: the file's own, never the
+                // account's current one (#310 review, F1).
                 SpoolKind::UnaskedCrash
-                    if consent.allows_unasked_crash() && self.unasked_allowed =>
+                    if consent.allows_unasked_crash()
+                        && self.unasked_allowed_in(region.as_deref()) =>
                 {
                     consent
                 }
@@ -1149,7 +1160,6 @@ impl Uploader {
             let Ok(body) = std::fs::read(&path) else {
                 continue;
             };
-            let region = Spool::region_of(&path);
             let sent = match kind {
                 // The spool keeps JSON; a batch is compressed as it is sent.
                 SpoolKind::Events => {

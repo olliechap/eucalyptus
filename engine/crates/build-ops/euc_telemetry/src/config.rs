@@ -207,6 +207,14 @@ impl ConfigCache {
                 .is_some_and(|d| d.crashes_without_consent.iter().any(|r| r == region))
     }
 
+    /// Every region in the held document's `crashes_without_consent`; none without a document.
+    pub fn crashes_without_consent_regions(&self) -> Vec<String> {
+        self.current
+            .as_ref()
+            .map(|d| d.crashes_without_consent.clone())
+            .unwrap_or_default()
+    }
+
     pub fn generation(&self) -> u64 {
         self.current.as_ref().map_or(0, |c| c.generation)
     }

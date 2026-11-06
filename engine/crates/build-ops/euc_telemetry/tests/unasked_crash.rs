@@ -621,6 +621,50 @@ fn a_spooled_unasked_crash_goes_with_the_consent_chosen_later() {
 }
 
 #[test]
+fn a_spooled_unasked_crash_goes_only_to_a_listed_region() {
+    // Spooled under test-a while test-a was listed (#310 review, F1).
+    let server = ingest();
+    let spool_dir = temp("listed-spool");
+    let spool = Spool::open(&spool_dir, 8).unwrap();
+    spool
+        .push_in(SpoolKind::UnaskedCrash, Some("test-a"), &body(&minimal()))
+        .unwrap();
+    // The next run's account is in test-b, and the signed list names only test-b.
+    server.set_config(signed(&["test-b"], 1, None, &SEED));
+    let mut r = rig(
+        &server,
+        Consent::Unasked,
+        true,
+        "test-b",
+        Some(spool.clone()),
+        false,
+    );
+    for t in 0..3 {
+        let _ = r.client.tick(f64::from(t) * 100.0, ok);
+    }
+    assert!(requests(&r.log).iter().any(|(p, _, _)| p == CONFIG_PATH));
+    assert!(
+        requests(&r.log).iter().all(|(p, _, _)| p != CRASH_PATH),
+        "no crash upload to an unlisted region"
+    );
+    assert!(server.store().region("test-a").crashes.is_empty());
+    assert_eq!(spool.pending().len(), 1, "still pending");
+
+    // Once the list names test-a again, it goes under its own region.
+    server.set_config(signed(&["test-a", "test-b"], 2, None, &SEED));
+    for t in 3..6 {
+        let _ = r.client.tick(f64::from(t) * 100.0, ok);
+    }
+    assert!(spool.pending().is_empty());
+    let a = server.store().region("test-a");
+    assert_eq!((a.crashes.len(), a.unasked_crashes), (1, 1));
+    assert!(requests(&r.log).iter().any(|(p, c, region)| p == CRASH_PATH
+        && c.as_deref() == Some("unasked")
+        && region.as_deref() == Some("test-a")));
+    let _ = std::fs::remove_dir_all(spool_dir);
+}
+
+#[test]
 fn a_document_with_an_invalid_region_in_the_list_is_refused() {
     let bytes = signed(&["test-a", "EU West"], 1, None, &SEED);
     assert!(matches!(

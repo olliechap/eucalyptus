@@ -243,12 +243,21 @@ impl TelemetryClient {
     /// signed config document held now. No document, no region or an empty list is false.
     /// Ingest checks its own signed region policy as well.
     pub fn unasked_crash_allowed(&self) -> bool {
-        self.consent().allows_unasked_crash()
-            && self.region_paused.is_none()
-            && self
-                .config
-                .as_ref()
-                .is_some_and(|c| c.crashes_without_consent(&self.region))
+        !self.region.is_empty() && self.unasked_regions().contains(&self.region)
+    }
+
+    /// The regions an unasked crash may go to now: the signed config document's
+    /// `crashes_without_consent` while consent in force is `Unasked` and uploads are not
+    /// paused, and otherwise none. The uploader checks each crash's own region against it, so a
+    /// crash spooled under an earlier region goes only while that region is listed.
+    fn unasked_regions(&self) -> Vec<String> {
+        if !self.consent().allows_unasked_crash() || self.region_paused.is_some() {
+            return Vec::new();
+        }
+        self.config
+            .as_ref()
+            .map(|c| c.crashes_without_consent_regions())
+            .unwrap_or_default()
     }
 
     /// The telemetry account and its residency region (online services' account record, never a
@@ -495,7 +504,7 @@ impl TelemetryClient {
             }
             report.config = Some(result);
         }
-        let unasked_ok = self.unasked_crash_allowed();
+        let unasked_ok = self.unasked_regions();
         if let Some(uploader) = self.uploader.as_mut()
             && uploader.due(&self.sink, now_s, f64::from(self.settings.batch_s))
         {
@@ -580,8 +589,9 @@ impl TelemetryClient {
             return Err(TelemetryError::NoConsent);
         }
         self.crash_waiting = false;
+        let regions = self.unasked_regions();
         let uploader = self.uploader.as_mut().ok_or(TelemetryError::NoTransport)?;
-        uploader.allow_unasked(true);
+        uploader.allow_unasked(regions);
         let mut out = Vec::new();
         for (path, report) in reports {
             let upload = CrashUpload::minimal(&report, gpu, recent_spans);
