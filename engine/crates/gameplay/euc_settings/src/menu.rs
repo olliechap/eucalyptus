@@ -203,7 +203,9 @@ fn page_name(page: Page) -> &'static str {
     }
 }
 
-fn widget(s: &Setting) -> RowWidget {
+/// The row's widget. An option that is not offered (`offered: false`) is listed only while it
+/// is `current`, so the player sees it but can never choose it again.
+fn widget(s: &Setting, current: &SettingValue) -> RowWidget {
     match &s.kind {
         Kind::Toggle => RowWidget::Toggle,
         Kind::Int { min, max } => RowWidget::Slider {
@@ -219,6 +221,7 @@ fn widget(s: &Setting) -> RowWidget {
         Kind::Choice(options) => RowWidget::Choice(
             options
                 .iter()
+                .filter(|o| o.offered || current.as_str() == Some(o.value.as_str()))
                 .map(|o| RowOption {
                     value: o.value.clone(),
                     name: LocKey::from_id(&format!("setting.{}.{}", s.key, o.value)),
@@ -270,12 +273,13 @@ pub fn build_menu(store: &SettingsStore, opts: &MenuOptions) -> Vec<MenuPage> {
         };
         let (name, help) = row_keys(&s.key);
         let page = Page::of(&s.key);
+        let value = resolved.get(&s.key).cloned().unwrap_or(s.default.clone());
         let row = MenuRow {
             key: s.key.clone(),
             name,
             help,
-            widget: widget(s),
-            value: resolved.get(&s.key).cloned().unwrap_or(s.default.clone()),
+            widget: widget(s, &value),
+            value,
             state,
             cost: s.cost.clone(),
             stick: stick_of(&s.key),

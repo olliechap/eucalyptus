@@ -341,6 +341,7 @@ fn the_login_region_reaches_telemetry_uploads() {
         approved_by: "test fixture".into(),
         approved_on: "2026-11-06".into(),
         document: "test fixture".into(),
+        crashes_without_consent: false,
     };
     let policies =
         RegionPolicies::new("test-game", vec![entry("test-home"), entry("test-eu")]).unwrap();

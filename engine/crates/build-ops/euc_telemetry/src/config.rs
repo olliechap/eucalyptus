@@ -15,6 +15,7 @@ use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{AccountId, BuildId};
+use crate::policy::valid_region;
 use crate::upload::{Request, Transport, CONFIG_PATH};
 use crate::TelemetryError;
 
@@ -54,6 +55,13 @@ fn hundred() -> u8 {
 pub struct RemoteConfig {
     pub generation: u64,
     pub entries: Vec<ConfigEntry>,
+    /// The residency regions where a minimal crash report may be sent before the player chooses
+    /// (TELE-14). Each is a region id ([`valid_region`]), or the whole document is refused.
+    /// Empty or missing means no region. Builds before TELE-14 refuse a document that carries
+    /// it, so a game lists a region only once no live build predates TELE-14, and only after
+    /// that region's signed policy entry turns `crashes_without_consent` on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crashes_without_consent: Vec<String>,
 }
 
 /// The envelope on the wire and in the cache: the document text and its signature in hex.
@@ -95,7 +103,18 @@ impl SignedConfig {
         let key = VerifyingKey::from_bytes(trusted).map_err(|_| TelemetryError::BadSignature)?;
         key.verify_strict(env.document.as_bytes(), &Signature::from_bytes(&sig))
             .map_err(|_| TelemetryError::BadSignature)?;
-        ron::from_str(&env.document).map_err(|e| TelemetryError::Config(e.to_string()))
+        let doc: RemoteConfig =
+            ron::from_str(&env.document).map_err(|e| TelemetryError::Config(e.to_string()))?;
+        if let Some(bad) = doc
+            .crashes_without_consent
+            .iter()
+            .find(|r| !valid_region(r))
+        {
+            return Err(TelemetryError::Config(format!(
+                "crashes_without_consent: {bad:?} is not a region id"
+            )));
+        }
+        Ok(doc)
     }
 }
 
@@ -175,6 +194,25 @@ impl ConfigCache {
     /// The document in force.
     pub fn current(&self) -> Option<&RemoteConfig> {
         self.current.as_ref()
+    }
+
+    /// Whether the document in force, verified this run (from the network or by
+    /// [`ConfigCache::load_cached`]), lists `region` in `crashes_without_consent`. No document,
+    /// or an empty region, is false.
+    pub fn crashes_without_consent(&self, region: &str) -> bool {
+        !region.is_empty()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|d| d.crashes_without_consent.iter().any(|r| r == region))
+    }
+
+    /// Every region in the held document's `crashes_without_consent`; none without a document.
+    pub fn crashes_without_consent_regions(&self) -> Vec<String> {
+        self.current
+            .as_ref()
+            .map(|d| d.crashes_without_consent.clone())
+            .unwrap_or_default()
     }
 
     pub fn generation(&self) -> u64 {
@@ -314,6 +352,7 @@ mod tests {
     fn doc(generation: u64) -> RemoteConfig {
         RemoteConfig {
             generation,
+            crashes_without_consent: Vec::new(),
             entries: vec![
                 ConfigEntry {
                     cvar: "r.test".into(),

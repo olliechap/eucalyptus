@@ -9,17 +9,21 @@
     settings: [
         (
             // The spec asks for consent before any upload but names no levels; none, crashes and
-            // full are the chosen levels, and none is the default so nothing is sent unasked.
+            // full are the chosen levels. none stays the default, so a lost, reset, legacy or
+            // roamed value is an objection; unasked is written only by a true first launch and is
+            // never offered (TELE-14, reviews/tele14-expansion-review.md RC1).
             key: "telemetry.consent",
             name: "Share data",
-            help: "What the game may send: nothing, crash reports only, or crash reports with performance and session data. Nothing is sent until the player chooses.",
+            help: "What the game may send: nothing, crash reports only, or crash reports with performance and session data. Choosing Nothing stops everything, crash reports included. The game's privacy notice says what, if anything, is sent before you choose.",
             section: "Upload",
             kind: Choice([
+                (value: "unasked", name: "Not chosen yet", offered: false),
                 (value: "none", name: "Nothing"),
                 (value: "crashes", name: "Crash reports"),
                 (value: "full", name: "Crash reports and performance"),
             ]),
             default: "none",
+            first_launch: "unasked",
             scope: Game,
             player: Profile,
             phase: 3,
@@ -29,7 +33,7 @@
         (
             key: "telemetry.upload",
             name: "Telemetry upload",
-            help: "Lets the game upload telemetry and crash reports. It is on only for players who consented, and live ops can turn it off remotely without a patch.",
+            help: "Lets the game upload telemetry and crash reports, never beyond what the player allows. Live ops can turn it off remotely without a patch.",
             section: "Upload",
             kind: Toggle,
             default: false,

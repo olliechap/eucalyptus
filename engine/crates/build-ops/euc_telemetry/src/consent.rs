@@ -16,9 +16,18 @@ pub const BATCH_S_KEY: &str = "telemetry.batch_s";
 pub const CONFIG_POLL_S_KEY: &str = "telemetry.config_poll_s";
 
 /// What the player agreed to send. Nothing leaves the machine without consent.
+///
+/// Gates go through the methods ([`Consent::allows`], [`Consent::allows_crashes`],
+/// [`Consent::allows_unasked_crash`] and the rest), never a comparison with a level:
+/// `Unasked` is ordered below `None`, so "above none" is not "some consent".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Consent {
-    /// Nothing is sent. The default.
+    /// The player has not chosen yet (`telemetry.consent` is `unasked`, written only by a true
+    /// first launch). No event class and no ordinary crash report is allowed. A minimal crash
+    /// report may go only where the signed config and the region's signed policy both allow it
+    /// (TELE-14).
+    Unasked,
+    /// Nothing is sent. The default: a lost, reset or unknown value is this.
     #[default]
     None,
     /// Crash reports and crash summaries only.
@@ -28,9 +37,11 @@ pub enum Consent {
 }
 
 impl Consent {
-    /// Reads the setting's value (`none`, `crashes`, `full`). Anything else is `None`.
+    /// Reads the setting's value (`unasked`, `none`, `crashes`, `full`). Anything else is
+    /// `None`, so a garbled value is an objection, never "not asked".
     pub fn parse(text: &str) -> Consent {
         match text {
+            "unasked" => Consent::Unasked,
             "crashes" => Consent::Crashes,
             "full" => Consent::Full,
             _ => Consent::None,
@@ -40,6 +51,7 @@ impl Consent {
     /// The setting's value for this level.
     pub fn as_str(self) -> &'static str {
         match self {
+            Consent::Unasked => "unasked",
             Consent::None => "none",
             Consent::Crashes => "crashes",
             Consent::Full => "full",
@@ -49,7 +61,7 @@ impl Consent {
     /// Whether an event of `class` may be kept for upload at this level.
     pub fn allows(self, class: EventClass) -> bool {
         match self {
-            Consent::None => false,
+            Consent::Unasked | Consent::None => false,
             Consent::Crashes => class == EventClass::Crash,
             Consent::Full => true,
         }
@@ -72,7 +84,19 @@ impl Consent {
 
     /// Whether crash reports may be uploaded at this level.
     pub fn allows_crashes(self) -> bool {
-        self >= Consent::Crashes
+        matches!(self, Consent::Crashes | Consent::Full)
+    }
+
+    /// Whether this is the level at which a minimal crash report may go before the player
+    /// chooses, where the signed config and the region's policy allow it: `Unasked` only.
+    pub fn allows_unasked_crash(self) -> bool {
+        self == Consent::Unasked
+    }
+
+    /// Whether a crash report spooled before the player chose is kept: at `Unasked`, and once
+    /// crash reports are allowed. Choosing Nothing removes it.
+    pub fn keeps_unasked_crashes(self) -> bool {
+        self.allows_unasked_crash() || self.allows_crashes()
     }
 
     pub(crate) fn to_u8(self) -> u8 {
@@ -81,8 +105,9 @@ impl Consent {
 
     pub(crate) fn from_u8(v: u8) -> Consent {
         match v {
-            1 => Consent::Crashes,
-            2 => Consent::Full,
+            0 => Consent::Unasked,
+            2 => Consent::Crashes,
+            3 => Consent::Full,
             _ => Consent::None,
         }
     }

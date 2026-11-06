@@ -174,18 +174,49 @@ impl SettingsStore {
         // The first-launch card waits until the player confirms it (`finish_first_launch`).
         if report.first_launch {
             store.machine.first_launch_card = true;
+            store.write_first_launch();
         }
         report.dropped = store.sanitize();
         store.safe_video = report.safe_video();
         (store, report)
     }
 
+    /// Writes each profile setting's `first_launch` value, without a roaming stamp: only a true
+    /// first launch calls it, so a reset, a lost file or a missing row gives the default.
+    fn write_first_launch(&mut self) {
+        for (_, s) in self.catalogue.settings() {
+            if s.player == Some(PlayerScope::Profile)
+                && let Some(value) = &s.first_launch
+            {
+                self.profile.values.set(s.key.clone(), value.clone());
+            }
+        }
+    }
+
+    /// Removes every value that is not offered (`offered: false`) from `values`: only a first
+    /// launch on this machine writes one, so one arriving from bytes is dropped.
+    fn drop_unoffered(catalogue: &Catalogue, values: &mut Values) -> Vec<String> {
+        let keys: Vec<String> = values
+            .iter()
+            .filter(|(k, v)| catalogue.setting(k).is_some_and(|s| s.settable(v).is_err()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &keys {
+            values.remove(k);
+        }
+        keys
+    }
+
     /// Imports a profile document from bytes (a roaming copy, a backup). Machine rows in it
-    /// are ignored.
+    /// are ignored, and so is a value that is not offered, which only a first launch writes.
     pub fn import_profile(&mut self, text: &str) -> Result<Vec<String>, SettingsError> {
         let doc: ProfileSettings = parse_doc(text, "profile import")?;
         self.profile = doc;
-        let dropped = self.sanitize();
+        let mut dropped = self.sanitize();
+        dropped.extend(Self::drop_unoffered(
+            &self.catalogue,
+            &mut self.profile.values,
+        ));
         self.save()?;
         Ok(dropped)
     }
@@ -346,9 +377,12 @@ impl SettingsStore {
         if !self.roaming_on() {
             return Err(SettingsError::RoamingOff);
         }
+        // A value only a first launch writes stays on this machine.
+        let mut values = self.profile.values.clone();
+        Self::drop_unoffered(&self.catalogue, &mut values);
         let doc = RoamingProfile {
             schema_version: crate::document::SCHEMA_VERSION,
-            values: self.profile.values.clone(),
+            values,
             bindings: self.profile.bindings.clone(),
             stamps: self.profile.stamps.clone(),
         };
@@ -359,8 +393,10 @@ impl SettingsStore {
     }
 
     /// Merges a roaming copy from the account: for each category (menu page, or bindings) the
-    /// newer stamp wins. Machine rows, unknown rows and fields that are not part of the profile
-    /// (a resolution, a GPU) are ignored and reported.
+    /// newer stamp wins. Machine rows, unknown rows, values that are not offered and fields that
+    /// are not part of the profile (a resolution, a GPU) are ignored and reported. A value a
+    /// first launch wrote here always gives way to the copy: it is removed, so the setting reads
+    /// as its default unless the copy carries a choice.
     pub fn import_roaming(&mut self, text: &str) -> Result<RoamingReport, SettingsError> {
         if !self.roaming_on() {
             return Err(SettingsError::RoamingOff);
@@ -381,7 +417,9 @@ impl SettingsStore {
         let mut incoming: BTreeMap<String, Vec<(String, SettingValue)>> = BTreeMap::new();
         for (key, value) in doc.values.iter() {
             let ok = self.catalogue.setting(key).is_some_and(|s| {
-                s.player == Some(PlayerScope::Profile) && s.kind.accept(value).is_ok()
+                s.player == Some(PlayerScope::Profile)
+                    && s.kind.accept(value).is_ok()
+                    && s.settable(value).is_ok()
             });
             if ok {
                 incoming
@@ -423,6 +461,7 @@ impl SettingsStore {
             self.profile.stamps.insert(category.clone(), theirs);
             report.taken.push(category);
         }
+        Self::drop_unoffered(&self.catalogue, &mut self.profile.values);
         self.save()?;
         Ok(report)
     }
@@ -490,6 +529,12 @@ impl SettingsStore {
         let value = setting
             .kind
             .accept(&value)
+            .map_err(|message| SettingsError::Invalid {
+                key: key.to_string(),
+                message,
+            })?;
+        setting
+            .settable(&value)
             .map_err(|message| SettingsError::Invalid {
                 key: key.to_string(),
                 message,

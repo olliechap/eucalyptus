@@ -95,6 +95,8 @@ pub fn config_dir(scope: Scope, game: Option<&str>) -> Option<PathBuf> {
 
 /// Reads every `<module>.ron` directly inside `dir`. A missing folder is no values. A file that
 /// does not read, or that holds another module's keys, is a problem; its other values still load.
+/// A value that is not offered (`offered: false`, which only a player's first launch writes) is a
+/// problem and is not loaded.
 pub fn load_values(dir: &Path, catalogue: &Catalogue) -> (Values, Vec<Problem>) {
     let mut values = Values::new();
     let mut problems = Vec::new();
@@ -114,7 +116,22 @@ pub fn load_values(dir: &Path, catalogue: &Catalogue) -> (Values, Vec<Problem>) 
             .map_err(|err| err.to_string())
             .and_then(|text| Values::from_ron(&text));
         match parsed {
-            Ok(found) => {
+            Ok(mut found) => {
+                let unoffered: Vec<(String, String)> = found
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        let err = catalogue.setting(key)?.settable(value).err()?;
+                        Some((key.clone(), err))
+                    })
+                    .collect();
+                for (key, message) in unoffered {
+                    found.remove(&key);
+                    problems.push(Problem {
+                        module: module.clone(),
+                        key: Some(key),
+                        message,
+                    });
+                }
                 for (key, _) in found.iter() {
                     if let Some(owner) = catalogue.owner(key)
                         && owner.module != module
@@ -287,5 +304,37 @@ mod tests {
         assert_eq!(problems.len(), 1);
         assert_eq!(config_dir(Scope::Session, None), None);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// TELE-14: a game file never sets a value that is not offered (`telemetry.consent`'s
+    /// `unasked`); the loader reports it and leaves it out.
+    #[test]
+    fn a_saved_value_that_is_not_offered_is_not_loaded() {
+        let module = ModuleSettings::from_ron(include_str!(
+            "../../../../../../docs/game-engine/modules/build-ops/telemetry-liveops.settings.ron"
+        ))
+        .unwrap();
+        let catalogue = Catalogue::new(vec![module]);
+        let dir =
+            std::env::temp_dir().join(format!("euc_reflect_unoffered_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("telemetry-liveops.ron"),
+            r#"{ "telemetry.consent": "unasked", "telemetry.batch_s": 60 }"#,
+        )
+        .unwrap();
+        let (values, problems) = load_values(&dir, &catalogue);
+        assert_eq!(values.get("telemetry.consent"), None);
+        assert_eq!(
+            values.get("telemetry.batch_s"),
+            Some(&SettingValue::Int(60))
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].message.contains("never offered"),
+            "{problems:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

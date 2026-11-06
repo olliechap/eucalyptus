@@ -35,8 +35,8 @@ pub const EVENTS_PATH: &str = "/v1/events";
 pub const CRASH_PATH: &str = "/v1/crash";
 /// Where the signed remote config document is fetched.
 pub const CONFIG_PATH: &str = "/v1/config";
-/// The request header that declares the consent the client was under (`none`, `crashes`,
-/// `full`). Ingest drops events beyond it; a missing or unknown value is `none` (TELE-10).
+/// The request header that declares the consent the client was under (`unasked`, `none`,
+/// `crashes`, `full`). Ingest drops events beyond it; a missing or unknown value is `none` (TELE-10).
 pub const CONSENT_HEADER: &str = "Euc-Telemetry-Consent";
 /// The request header that names the session's residency region. Ingest refuses a region it does
 /// not serve with 421; without the header a request belongs to the endpoint's home region.
@@ -429,6 +429,10 @@ pub enum SpoolKind {
     Events,
     /// A crash upload, posted to [`CRASH_PATH`].
     Crash,
+    /// A minimal crash upload made before the player chose (TELE-14), posted to [`CRASH_PATH`].
+    /// Its file (`{seq:020}-{region}-unasked.json`) always names a region, and builds before
+    /// TELE-14 do not list it, so a downgrade never sends it.
+    UnaskedCrash,
 }
 
 impl SpoolKind {
@@ -436,14 +440,19 @@ impl SpoolKind {
         match self {
             SpoolKind::Events => "events",
             SpoolKind::Crash => "crash",
+            SpoolKind::UnaskedCrash => "unasked",
         }
     }
 
     fn path(self) -> &'static str {
         match self {
             SpoolKind::Events => EVENTS_PATH,
-            SpoolKind::Crash => CRASH_PATH,
+            SpoolKind::Crash | SpoolKind::UnaskedCrash => CRASH_PATH,
         }
+    }
+
+    fn is_crash(self) -> bool {
+        matches!(self, SpoolKind::Crash | SpoolKind::UnaskedCrash)
     }
 }
 
@@ -519,13 +528,20 @@ impl Spool {
     }
 
     /// Writes a body to the spool under `region`, which is sent with it, and returns its path.
-    /// A region that is not a region id is written as none.
+    /// A region that is not a region id is written as none, except for
+    /// [`SpoolKind::UnaskedCrash`], which is refused with [`TelemetryError::BadRegion`] without
+    /// a region id.
     pub fn push_in(
         &self,
         kind: SpoolKind,
         region: Option<&str>,
         body: &[u8],
     ) -> Result<PathBuf, TelemetryError> {
+        if kind == SpoolKind::UnaskedCrash && !region.is_some_and(valid_region) {
+            return Err(TelemetryError::BadRegion(
+                region.unwrap_or_default().to_string(),
+            ));
+        }
         let next = self
             .pending()
             .iter()
@@ -575,7 +591,7 @@ impl Spool {
         #[allow(clippy::disallowed_methods)]
         let now = SystemTime::now();
         for (p, kind) in self.pending() {
-            if kind != SpoolKind::Crash {
+            if !kind.is_crash() {
                 continue;
             }
             let old = std::fs::metadata(&p)
@@ -592,7 +608,8 @@ impl Spool {
 
 /// A spool file name: `{seq:020}-{kind}.json` or `{seq:020}-{region}-{kind}.json`. Returns the
 /// kind and `Some(region)`, where the region is `None` for a name without one; `Some((kind,
-/// None))` for a name whose region part is not a region id; `None` for anything else.
+/// None))` for a name whose region part is not a region id, and for an unasked crash without a
+/// region; `None` for anything else.
 fn parse_spool_name(name: &str) -> Option<(SpoolKind, Option<Option<String>>)> {
     let seq = name.get(..20)?;
     if !seq.bytes().all(|b| b.is_ascii_digit()) || name.as_bytes().get(20) != Some(&b'-') {
@@ -601,10 +618,13 @@ fn parse_spool_name(name: &str) -> Option<(SpoolKind, Option<Option<String>>)> {
     let rest = &name[21..];
     let (kind, mid) = if let Some(mid) = rest.strip_suffix("events.json") {
         (SpoolKind::Events, mid)
+    } else if let Some(mid) = rest.strip_suffix("unasked.json") {
+        (SpoolKind::UnaskedCrash, mid)
     } else {
         (SpoolKind::Crash, rest.strip_suffix("crash.json")?)
     };
     let region = match mid {
+        "" if kind == SpoolKind::UnaskedCrash => None,
         "" => Some(None),
         _ => mid
             .strip_suffix('-')
@@ -663,6 +683,9 @@ pub struct Uploader {
     held_dropped: usize,
     /// The client's sink, whose consent every send and spool write reads again (TELE-15).
     live: Option<Arc<BatchingSink>>,
+    /// The regions a minimal crash may go to before the player chooses (TELE-14): the client
+    /// sets it from the signed config's list, the upload switch, the kill switch and pause.
+    unasked_regions: Vec<String>,
 }
 
 /// How a run of sends ended.
@@ -689,7 +712,28 @@ impl Uploader {
             held_bytes: 0,
             held_dropped: 0,
             live: None,
+            unasked_regions: Vec::new(),
         }
+    }
+
+    /// The regions a minimal crash report may go to before the player chooses (TELE-14).
+    /// [`crate::TelemetryClient`] sets it before each send: the signed config's
+    /// `crashes_without_consent` while `telemetry.upload` is on, the kill switch is off and
+    /// uploads are not paused, and otherwise empty. Each unasked crash goes only under a region
+    /// in it, a spooled one under the region it was spooled in. Empty by default.
+    pub fn allow_unasked(&mut self, regions: Vec<String>) {
+        self.unasked_regions = regions;
+        self.unasked_regions.retain(|r| !r.is_empty());
+    }
+
+    /// Whether an unasked crash may go under `region`.
+    fn unasked_allowed_in(&self, region: Option<&str>) -> bool {
+        region.is_some_and(|r| self.unasked_regions.iter().any(|a| a == r))
+    }
+
+    /// The attached sink's consent read now, or `consent` with no sink attached.
+    fn live_consent(&self, consent: Consent) -> Consent {
+        self.live.as_ref().map_or(consent, |s| s.consent())
     }
 
     /// Attaches the client's sink: every send and spool write then checks its consent again,
@@ -845,6 +889,14 @@ impl Uploader {
         if let Some(spool) = &self.spool {
             spool.expire(CRASH_RETRY);
         }
+        // Before the player chooses, the only thing sent is a spooled minimal crash, and only
+        // while the signed config allows it (TELE-14). No batch goes.
+        if consent.allows_unasked_crash() {
+            if !self.unasked_regions.is_empty() {
+                let _ = self.send_spool(sink, consent, &mut report);
+            }
+            return report;
+        }
         if consent.allows_nothing() {
             return report;
         }
@@ -920,6 +972,51 @@ impl Uploader {
                 TelemetryError::Transport(format!("ingest answered {}", r.status)),
             ),
             Err(e) => self.spool_crash(consent, region.as_deref(), &request.body, e),
+        }
+    }
+
+    /// Posts a minimal crash upload made before the player chose (TELE-14), declared `unasked`
+    /// under the account's region. It goes only while [`Uploader::allow_unasked`] lists that region, the
+    /// attached sink's consent read now is still `Unasked`, a region is set and the upload is
+    /// minimal ([`CrashUpload::is_minimal`]); otherwise [`TelemetryError::NoConsent`]. One that
+    /// cannot be sent is spooled as [`SpoolKind::UnaskedCrash`] if consent read again at that
+    /// moment still keeps it, and the error is then [`TelemetryError::Transport`]. Ingest refusing
+    /// it (403) is `NoConsent`.
+    pub fn upload_unasked_crash(
+        &mut self,
+        upload: &CrashUpload,
+    ) -> Result<SymbolicatedCrash, TelemetryError> {
+        let region = self.region.clone();
+        let Some(region) = region.filter(|r| {
+            self.unasked_allowed_in(Some(r))
+                && self.live_consent(Consent::Unasked).allows_unasked_crash()
+                && upload.is_minimal()
+        }) else {
+            return Err(TelemetryError::NoConsent);
+        };
+        let body = serde_json::to_vec(upload).map_err(|e| TelemetryError::Batch(e.to_string()))?;
+        let request = Request::post(CRASH_PATH, "application/json", body)
+            .declared(Consent::Unasked, Some(&region));
+        let failed = match self.transport.send(&request) {
+            Ok(r) if r.ok() => {
+                return serde_json::from_slice(&r.body)
+                    .map_err(|e| TelemetryError::Batch(format!("crash reply: {e}")));
+            }
+            Ok(r) if r.status == 403 => return Err(TelemetryError::NoConsent),
+            Ok(r) => TelemetryError::Transport(format!("ingest answered {}", r.status)),
+            Err(e) => e,
+        };
+        // Consent is read again before the spool write: an objection while the request was in
+        // flight means nothing is kept (TELE-14 RC5).
+        if !self.live_consent(Consent::Unasked).keeps_unasked_crashes() {
+            return Err(TelemetryError::NoConsent);
+        }
+        match &self.spool {
+            None => Err(failed),
+            Some(s) => {
+                s.push_in(SpoolKind::UnaskedCrash, Some(&region), &request.body)?;
+                Err(failed)
+            }
         }
     }
 
@@ -1042,18 +1139,35 @@ impl Uploader {
             if sink.consent() != consent {
                 return Sent::Stopped;
             }
+            // A crash spooled before the player chose goes with the consent in force once crash
+            // reports are allowed, as `unasked` only while that is allowed, and otherwise waits.
+            // At `Unasked` nothing else goes.
+            let region = Spool::region_of(&path);
+            let declared = match kind {
+                SpoolKind::UnaskedCrash if consent.allows_crashes() => consent,
+                // Only under a region the signed list names now: the file's own, never the
+                // account's current one (#310 review, F1).
+                SpoolKind::UnaskedCrash
+                    if consent.allows_unasked_crash()
+                        && self.unasked_allowed_in(region.as_deref()) =>
+                {
+                    consent
+                }
+                SpoolKind::UnaskedCrash => continue,
+                _ if consent.allows_unasked_crash() => continue,
+                _ => consent,
+            };
             let Ok(body) = std::fs::read(&path) else {
                 continue;
             };
-            let region = Spool::region_of(&path);
             let sent = match kind {
                 // The spool keeps JSON; a batch is compressed as it is sent.
                 SpoolKind::Events => {
                     self.post_batch(sink, &body, consent, region.as_deref(), report)
                 }
-                SpoolKind::Crash => {
+                SpoolKind::Crash | SpoolKind::UnaskedCrash => {
                     let request = Request::post(kind.path(), "application/json", body)
-                        .declared(consent, region.as_deref());
+                        .declared(declared, region.as_deref());
                     match self.transport.send(&request) {
                         Ok(r) if r.ok() => {
                             report.bytes_sent += request.body.len();
@@ -1174,7 +1288,8 @@ fn decode_events(registry: &EventRegistry, body: &[u8]) -> Vec<TelemetryEvent> {
 }
 
 /// The one spool rule (TELE-15): removes what `consent` no longer covers. A crash file is kept
-/// when `consent.allows_crashes()`. An event file is kept whole when every class is allowed,
+/// when `consent.allows_crashes()`. A crash spooled before the player chose is kept when
+/// `consent.keeps_unasked_crashes()`, so choosing Nothing removes it (TELE-14). An event file is kept whole when every class is allowed,
 /// removed without being read when none is, and otherwise rewritten (temporary file, then
 /// rename) to the events whose class is allowed, or removed if none remain. Removes every
 /// `*.tmp` file: only an interrupted write leaves one, it is never sent, and it may hold a body
@@ -1185,6 +1300,11 @@ fn forget(spool: &Spool, consent: Consent, registry: &EventRegistry) {
         match kind {
             SpoolKind::Crash => {
                 if !consent.allows_crashes() {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            SpoolKind::UnaskedCrash => {
+                if !consent.keeps_unasked_crashes() {
                     let _ = std::fs::remove_file(&path);
                 }
             }

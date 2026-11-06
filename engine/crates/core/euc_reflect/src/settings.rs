@@ -120,6 +120,19 @@ pub struct Choice {
     /// it: the others are live when the setting is.
     #[serde(default)]
     pub live: bool,
+    /// False for an option the menu never offers: it is shown only while it is the value in
+    /// force, and no menu, tool, game or project value can set it. Only the setting's
+    /// `first_launch` writes it.
+    #[serde(default = "offered", skip_serializing_if = "is_offered")]
+    pub offered: bool,
+}
+
+fn offered() -> bool {
+    true
+}
+
+fn is_offered(offered: &bool) -> bool {
+    *offered
 }
 
 /// What kind of value a setting holds, and its range.
@@ -384,6 +397,12 @@ pub struct Setting {
     pub live: bool,
     /// The heading in the module spec this setting comes from.
     pub spec: String,
+    /// A value written into the player's profile when the game starts with neither settings
+    /// file present (a true first launch, never after a file was set aside). It is written
+    /// without a roaming stamp, so a profile from another device replaces it. Reset, a lost file
+    /// and a missing row all give `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_launch: Option<SettingValue>,
 }
 
 impl Setting {
@@ -421,6 +440,21 @@ impl Setting {
     /// it arrives later than the setting.
     pub fn option_live(&self, option: &Choice) -> bool {
         self.live && (option.phase.is_none() || option.live)
+    }
+
+    /// Whether `value` may be set by a person, a player, a tool or a game file: anything the
+    /// kind accepts except an option that is not offered (`offered: false`), which only
+    /// `first_launch` writes.
+    pub fn settable(&self, value: &SettingValue) -> Result<(), String> {
+        if let Some(option) = value.as_str().and_then(|v| self.kind.choice(v))
+            && !option.offered
+        {
+            return Err(format!(
+                "\"{}\" is never offered: only a first launch writes it",
+                option.value
+            ));
+        }
+        Ok(())
     }
 
     /// The phase that brings `value`: an option's own phase, or the setting's.
@@ -786,8 +820,8 @@ impl Catalogue {
                         report(key, "min is above max".into());
                     }
                     Kind::Choice(choices) => {
-                        if choices.len() < 2 {
-                            report(key, "a choice needs at least two options".into());
+                        if choices.iter().filter(|choice| choice.offered).count() < 2 {
+                            report(key, "a choice needs at least two offered options".into());
                         }
                         for (i, choice) in choices.iter().enumerate() {
                             if choices[..i].iter().any(|other| other.value == choice.value) {
@@ -800,6 +834,17 @@ impl Catalogue {
                                     key,
                                     format!(
                                         "option \"{}\" needs a phase after the setting's",
+                                        choice.value
+                                    ),
+                                );
+                            }
+                            if !choice.offered
+                                && same(&setting.default, &SettingValue::Text(choice.value.clone()))
+                            {
+                                report(
+                                    key,
+                                    format!(
+                                        "option \"{}\" is not offered, so it cannot be the default",
                                         choice.value
                                     ),
                                 );
@@ -819,6 +864,28 @@ impl Catalogue {
                 }
                 if let Err(err) = setting.kind.accept(&setting.default) {
                     report(key, format!("default: {err}"));
+                }
+                if let Some(value) = &setting.first_launch {
+                    if setting.player != Some(PlayerScope::Profile) {
+                        report(
+                            key,
+                            "only a player profile setting can have first_launch".into(),
+                        );
+                    }
+                    match &setting.kind {
+                        Kind::Choice(_) => {
+                            if let Err(err) = setting.kind.accept(value) {
+                                report(key, format!("first_launch must name an option: {err}"));
+                            }
+                        }
+                        _ => report(key, "only a choice can have first_launch".into()),
+                    }
+                    if same(value, &setting.default) {
+                        report(
+                            key,
+                            "first_launch is the default, so it does nothing".into(),
+                        );
+                    }
                 }
                 if let Some(tiers) = &setting.tiers {
                     for tier in Tier::ALL {
@@ -991,6 +1058,8 @@ impl Catalogue {
                 ));
             }
             if let Err(err) = setting.kind.accept(value) {
+                report(err);
+            } else if let Err(err) = setting.settable(value) {
                 report(err);
             }
             if !setting.live {

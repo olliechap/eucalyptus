@@ -321,11 +321,76 @@ online services spec's Resolution note on `AccountId`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TELE-10 | todo |
+| P3b | L | TELE-10, TELE-15 | review |
 
-**Scope.** A per-region switch in the region policy, `crashes_without_consent`, off unless an entry signed by a person turns it on, under which ingest accepts a crash upload declared `none`, and the client half that uses it. The client gets the policy signed (through remote config or the same signing key), tells "not asked" from "chose Nothing", never sends anything after the player chose Nothing (an objection), and shows the consent copy the person writes. Batches stay under declared consent; the switch covers crash uploads only. The person decides the legal basis, the regions and the copy; the engine names no legal basis in code.
+**Goal.** A minimal crash report may go before the player chooses, only where the game's signed
+region policy and its signed config both allow it, and never after the player chose Nothing.
+Rules and tests: reviews/tele14-expansion-review.md.
+
+**Read first.** That review; the player-settings spec; `docs/game-engine/settings.md`;
+`euc_settings` `document.rs` and `store.rs`; `config.rs`; TELE-15.
+
+**Scope.** A per-region switch in the region policy, `crashes_without_consent`, off unless an entry
+signed by a person turns it on, under which ingest accepts a crash upload declared `unasked` (the
+player has not chosen yet), and the client half that uses it. The client gets the policy signed
+(through remote config or the same signing key), tells "not asked" from "chose Nothing", never
+sends anything after the player chose Nothing (an objection), and shows the consent copy the
+person writes. Batches stay under declared consent; the switch covers crash uploads only. The
+person decides the legal basis, the regions and the copy; the engine names no legal basis in code.
+In `euc_settings` (RC1): `telemetry.consent` keeps the default `none` and gains the option
+`unasked` with `offered: false` and the setting field `first_launch: "unasked"`; the first-launch
+write, the menu showing the option only while it is current, and `PlayerSettings::set`,
+`settings_set` and the game-value loader refusing an `offered: false` value; `xtask
+check-settings` checks both fields.
+
+**Tests.** `euc_telemetry` `tests/unasked_crash.rs`:
+`an_unasked_crash_is_stored_only_where_the_region_allows_it`,
+`a_crash_declared_none_is_refused_even_where_the_region_allows_unasked`,
+`a_tele10_ingest_refuses_unasked_with_403`, `unasked_allows_no_events`,
+`a_policy_document_without_the_switch_reads_as_off`, `an_unasked_crash_is_minimal`,
+`an_unasked_client_sends_crashes_only_with_a_signed_region_list`,
+`unasked_without_the_switch_puts_nothing_on_the_wire`,
+`before_login_an_unasked_client_sends_nothing`,
+`objection_purges_unasked_crashes_and_in_flight_failures`,
+`choosing_nothing_deletes_unasked_crash_files_and_sends_nothing_after`,
+`a_spooled_unasked_crash_goes_with_the_consent_chosen_later`,
+`a_document_with_an_invalid_region_in_the_list_is_refused`,
+`garbled_consent_reads_as_an_objection`, `an_unasked_spool_file_always_names_a_region`.
+`euc_settings` `tests/consent_first_launch.rs`: `first_launch_writes_unasked_once`,
+`a_lost_or_reset_consent_reads_as_none`, `unasked_is_never_offered`; and
+`settings_set_refuses_a_value_that_is_not_offered` (with `tools`); `euc_reflect`
+`a_saved_value_that_is_not_offered_is_not_loaded`. Every TELE-10 and TELE-15 test
+is unchanged except the policy refusal that named this field, which now names another unknown one.
+
+**Done when.** `cargo test -p euc_telemetry -p euc_settings -p euc_client`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Nothing is sent at `none`, ever; a lost, reset, legacy or roamed value reads as `none`;
+an unasked crash holds only build, GPU, frames and spans; ingest refuses without a named region and
+a signed switch.
 
 **Spec.** What to build 3; invariant 2; Region policy; reviews/tele10-expansion-review.md (R6).
+
+**Built.** `Consent::Unasked` is the first variant, and every gate uses `Consent`'s methods
+(`allows_unasked_crash` and `keeps_unasked_crashes` are new; `allows_crashes` no longer compares
+levels). `euc_reflect`'s settings format gains `Setting::first_launch`, `Choice::offered` and
+`Setting::settable`, with the catalogue and saved-value checks; `euc_settings` writes the
+first-launch value, lists an option that is not offered only while it is current, and refuses or
+drops it on every write, import and export path; `files::load_values`, the game-value loader,
+reports it and leaves it out. `RemoteConfig::crashes_without_consent` (a
+document with an invalid region in it is refused whole) and `ConfigCache::crashes_without_consent`
+carry the signed list; `TelemetryClient::unasked_crash_allowed` and `consent_prompt_needed` are
+new. At `unasked`, `tick` fetches config only while a crash waits and a region is known, and
+`flush` sends only spooled unasked crashes and only while allowed. `upload_crash_reports` sends
+`CrashUpload::minimal` through `Uploader::upload_unasked_crash`, which spools a failure as
+`SpoolKind::UnaskedCrash` only if consent read again still keeps it. TELE-15's rule removes those
+files at `none` and sends them under the chosen header later. `RegionPolicy::crashes_without_consent`,
+`StoredCrash::unasked` and `RegionStore::unasked_crashes` are the ingest side, with
+`CrashUpload::is_minimal` checked again there. The `telemetry.consent` and `telemetry.upload` help
+text is the review's RC7 wording.
+
+Still open:
+- Each game: its region policy entries, the legal basis for any switch it turns on, and its consent screen and privacy notice, signed in its own repository (not an engine check). The engine's person-only checks for this WP were ruled under Ollie's delegation in reviews/tele14-expansion-review.md.
 
 ### TELE-15 Purge the spool on consent withdrawal
 

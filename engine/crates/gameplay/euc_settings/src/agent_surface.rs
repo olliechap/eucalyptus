@@ -375,6 +375,9 @@ impl SettingsSurface {
                     .kind
                     .accept(&value)
                     .map_err(|err| ToolError::invalid("/value", err))?;
+                setting
+                    .settable(&value)
+                    .map_err(|err| ToolError::invalid("/value", err))?;
                 if !setting.live {
                     return Err(ToolError::failed(format!(
                         "{key} is not built yet: it arrives in phase {} with {module}, and the engine would ignore it, so it was not saved.",
@@ -954,5 +957,41 @@ mod tests {
             .unwrap()
             .iter()
             .any(|row| row["key"] == "r.light.ray_tracing"));
+    }
+
+    /// TELE-14: `settings_set` never writes a value that is not offered (`telemetry.consent`'s
+    /// `unasked`, which only a first launch writes); the offered ones still save.
+    #[test]
+    fn settings_set_refuses_a_value_that_is_not_offered() {
+        let root = project("unoffered");
+        std::fs::create_dir_all(root.join(MODULES_DIR).join("build-ops")).unwrap();
+        std::fs::write(
+            root.join(MODULES_DIR)
+                .join("build-ops/telemetry-liveops.settings.ron"),
+            include_str!(
+                "../../../../../docs/game-engine/modules/build-ops/telemetry-liveops.settings.ron"
+            ),
+        )
+        .unwrap();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SettingsSurface::new(&root)).unwrap();
+        let ctx = CallContext::new("claude-code");
+        let mut call =
+            |tool: &str, args: Value| registry.call(tool, &args, &ctx).map(|out| out.value);
+        let refused = call(
+            "settings_set",
+            json!({ "key": "telemetry.consent", "value": "unasked" }),
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("never offered"), "{refused}");
+        assert!(!root
+            .join("engine/games/demo/config/telemetry-liveops.ron")
+            .exists());
+        call(
+            "settings_set",
+            json!({ "key": "telemetry.consent", "value": "crashes" }),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

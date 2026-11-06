@@ -316,6 +316,7 @@ fn remote_config_is_fetched_cached_and_its_kill_switch_stops_upload() {
     ));
     let doc = RemoteConfig {
         generation: 1,
+        crashes_without_consent: Vec::new(),
         entries: vec![ConfigEntry {
             cvar: "r.test_flag".into(),
             value: SettingValue::Bool(true),
@@ -352,6 +353,7 @@ fn remote_config_is_fetched_cached_and_its_kill_switch_stops_upload() {
     // The kill switch: telemetry.upload false forces nothing to be kept or sent.
     let kill = RemoteConfig {
         generation: 2,
+        crashes_without_consent: Vec::new(),
         entries: vec![ConfigEntry {
             cvar: UPLOAD_KEY.into(),
             value: SettingValue::Bool(false),
