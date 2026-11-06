@@ -1012,6 +1012,16 @@ impl World {
             .map(|reg| reg.id)
     }
 
+    /// The id `T` is registered under in this world, whatever its name. For a consumer that
+    /// binds a type it knows and keeps the world's existing registration when there is one.
+    pub fn component_id_of<T: Component>(&self) -> Option<ComponentId> {
+        let ty = TypeId::of::<T>();
+        self.registry
+            .iter()
+            .find(|reg| reg.type_id == ty)
+            .map(|reg| reg.id)
+    }
+
     /// The live entities whose `component` was inserted or written after change tick `since`.
     ///
     /// Order is storage order, the module spec's deterministic iteration order: archetypes in

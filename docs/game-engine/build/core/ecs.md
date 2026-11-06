@@ -516,7 +516,10 @@ registered twice with a different partner and names both types. Tests are in `sr
 `position` scan about 0.035 ms, so the walk is within about twice its loop's floor; the target is
 judged on the reference machine (ruling in `reviews/ecs11-pr319-review.md`), and skipping
 unchanged blocks is ECS-20. The removal-records WP from the ruling is numbered ECS-19, since ECS-16 to
-ECS-18 were already taken.
+ECS-18 were already taken. The registration rule caught one real clash: `euc_replication` bound each
+replicated type under its bare `TypeInfo::name`, so two modules' `Health` collided. A typed
+`World::component_id_of::<T>()` was added, and replication's `bind` now keeps a registration the
+world already has and otherwise registers under `Replicated::NAME`.
 
 Still open:
 - Person check: record `bench_changed_since` on the reference runner and approve its baseline in

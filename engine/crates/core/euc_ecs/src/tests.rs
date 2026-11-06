@@ -983,6 +983,8 @@ fn component_id_finds_the_registered_name() {
     assert_eq!(world.component_id("test::Hp"), Some(hp));
     assert_eq!(world.component_id("test::Tag"), Some(tag));
     assert_eq!(world.component_id("Hp"), None);
+    assert_eq!(world.component_id_of::<Hp>(), Some(hp));
+    assert_eq!(world.component_id_of::<Armor>(), None);
     let entity = world.spawn();
     world.insert(entity, Hp(1)).unwrap();
     assert_eq!(world.changed_since(ComponentId(999), 0).count(), 0);
