@@ -38,6 +38,8 @@ type SkipFn = fn(&mut BitReader<'_>) -> Result<(), ReplicationError>;
 type ApplyFn =
     fn(&mut World, Entity, &mut BitReader<'_>, &mut Vec<u8>) -> Result<bool, ReplicationError>;
 type BindFn = fn(&mut World) -> ComponentId;
+type DeltaEncodeFn = fn(&[u8], &[u8], &mut BitWriter<'_>) -> Result<(), ReplicationError>;
+type DeltaDecodeFn = fn(&[u8], &mut BitReader<'_>, &mut Vec<u8>) -> Result<u32, ReplicationError>;
 
 /// What [`ReplicationRegistryBuilder`] refuses.
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
@@ -119,6 +121,15 @@ pub struct RegisteredComponent {
     /// Decodes a value and inserts it only when the entity holds none, or one that encodes
     /// differently; `Ok(true)` when it inserted. The `Vec` is scratch space.
     pub(crate) apply: ApplyFn,
+    /// Writes `target`'s delta against `base`, both encodings of the value (REPL-04). Decodes
+    /// both and calls `NetCodec::encode_delta`.
+    #[allow(dead_code)]
+    pub(crate) delta_encode: DeltaEncodeFn,
+    /// Reads a delta against the encoding `base` and appends the new value's encoding to the
+    /// arena, zero-padded to whole bytes; returns its bits. Untrusted input: errors, never panics,
+    /// and validation is the decode.
+    #[allow(dead_code)]
+    pub(crate) delta_decode: DeltaDecodeFn,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +213,8 @@ impl ReplicationRegistryBuilder {
                 remove: remove::<T>,
                 skip: skip::<T>,
                 apply: apply::<T>,
+                delta_encode: delta_encode::<T>,
+                delta_decode: delta_decode::<T>,
             },
         });
         Ok(())
@@ -577,6 +590,39 @@ fn apply<T: Replicated>(
     }
     world.insert(entity, value)?;
     Ok(true)
+}
+
+fn delta_encode<T: Replicated>(
+    base: &[u8],
+    target: &[u8],
+    w: &mut BitWriter<'_>,
+) -> Result<(), ReplicationError> {
+    let base = T::decode(&mut BitReader::new(base))?;
+    let target = T::decode(&mut BitReader::new(target))?;
+    target.encode_delta(&base, w)?;
+    Ok(())
+}
+
+fn delta_decode<T: Replicated>(
+    base: &[u8],
+    r: &mut BitReader<'_>,
+    arena: &mut Vec<u8>,
+) -> Result<u32, ReplicationError> {
+    let base = T::decode(&mut BitReader::new(base))?;
+    let value = T::decode_delta(&base, r)?;
+    let at = arena.len();
+    let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
+    arena.resize(at + len, 0);
+    let mut w = BitWriter::new(&mut arena[at..at + len]);
+    let written = value.encode(&mut w);
+    let bits = w.bits_written();
+    let used = w.finish();
+    if let Err(error) = written {
+        arena.truncate(at);
+        return Err(error.into());
+    }
+    arena.truncate(at + used);
+    Ok(u32::try_from(bits).unwrap_or(u32::MAX))
 }
 
 /// The first field of `desc` that differs from `parsed`, in the order stream, condition,

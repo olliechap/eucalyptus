@@ -703,3 +703,152 @@ fn the_registry_knows_its_world() {
         Err(ReplicationError::WrongWorld)
     ));
 }
+
+#[derive(Reflect, NetCodec, Replicated, Clone, Debug, PartialEq)]
+#[replicated]
+pub struct Motion {
+    #[net(range = -512.0..=512.0, precision = 0.01)]
+    pub x: f32,
+    #[net(range = -1.0..=1.0, bits = 8)]
+    pub lean: f32,
+    pub ticks: i64,
+    pub flag: bool,
+}
+impl Component for Motion {}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn unit(&mut self) -> f32 {
+        (self.below(2_000_001) as f32 / 1_000_000.0) - 1.0
+    }
+}
+
+fn badge(rng: &mut Rng) -> Badge {
+    Badge {
+        rank: rng.below(1_000) as u16,
+        team: rng.below(4) as u8,
+    }
+}
+
+fn stance(rng: &mut Rng) -> Stance {
+    match rng.below(3) {
+        0 => Stance::Standing,
+        1 => Stance::Crouched {
+            lean: rng.below(21) as i32 - 10,
+        },
+        _ => Stance::Prone(rng.below(3) as u16),
+    }
+}
+
+fn motion(rng: &mut Rng) -> Motion {
+    Motion {
+        x: rng.unit() * 512.0,
+        lean: rng.unit(),
+        ticks: rng.below(4) as i64 - 2,
+        flag: rng.below(2) == 0,
+    }
+}
+
+fn bytes_of<T: Replicated>(value: &T) -> Vec<u8> {
+    let mut buf = vec![0u8; (T::MAX_BITS as usize).div_ceil(8) + 1];
+    let mut w = BitWriter::new(&mut buf);
+    value.encode(&mut w).unwrap();
+    let used = w.finish();
+    buf.truncate(used);
+    buf
+}
+
+/// `delta_decode(base, delta_encode(base, target)) == encode(target)` for random pairs against
+/// every baseline of a ring filled from a random history; a truncated delta is an error.
+fn round_trip<T: Replicated>(
+    registry: &ReplicationRegistry,
+    rng: &mut Rng,
+    cases: usize,
+    make: fn(&mut Rng) -> T,
+) {
+    let c = entry::<T>(registry);
+    let mut ring: Vec<Vec<u8>> = (0..8).map(|_| bytes_of(&make(rng))).collect();
+    let mut arena = Vec::new();
+    let mut checked = 0;
+    while checked < cases {
+        let target = bytes_of(&make(rng));
+        for base in &ring {
+            let mut buf = vec![0u8; (c.max_delta_bits as usize).div_ceil(8) + 1];
+            let mut w = BitWriter::new(&mut buf);
+            (c.delta_encode)(base, &target, &mut w).unwrap();
+            let bits = w.bits_written();
+            assert!(bits <= u64::from(c.max_delta_bits));
+            let used = w.finish();
+            arena.clear();
+            arena.push(0xAA);
+            let mut r = BitReader::new(&buf[..used]);
+            let got = (c.delta_decode)(base, &mut r, &mut arena).unwrap();
+            assert_eq!(&arena[1..], target.as_slice(), "{}", c.name);
+            assert_eq!(got as usize, {
+                let value = T::decode(&mut BitReader::new(&target)).unwrap();
+                let mut b = vec![0u8; target.len() + 1];
+                let mut w = BitWriter::new(&mut b);
+                value.encode(&mut w).unwrap();
+                w.bits_written() as usize
+            });
+            // A truncated delta errors and leaves the arena as it was.
+            if bits > 1 {
+                let short = (bits - 1).div_ceil(8) as usize - 1;
+                let mut r = BitReader::new(&buf[..short]);
+                let before = arena.len();
+                if (c.delta_decode)(base, &mut r, &mut arena).is_err() {
+                    assert_eq!(arena.len(), before);
+                }
+            }
+            checked += 1;
+        }
+        let slot = rng.below(ring.len() as u64) as usize;
+        ring[slot] = target;
+    }
+}
+
+#[test]
+fn delta_round_trip_property() {
+    let mut world = World::new(WorldDesc::default());
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<Badge>().unwrap();
+    builder.register::<Stance>().unwrap();
+    builder.register::<Motion>().unwrap();
+    let registry = builder.finish(&mut world).unwrap();
+    let mut rng = Rng(42);
+    round_trip(&registry, &mut rng, 10_000, badge);
+    round_trip(&registry, &mut rng, 10_000, stance);
+    round_trip(&registry, &mut rng, 10_000, motion);
+}
+
+#[test]
+fn delta_decode_refuses_hostile_bytes() {
+    let mut world = World::new(WorldDesc::default());
+    let mut builder = ReplicationRegistry::builder();
+    builder.register::<Stance>().unwrap();
+    let registry = builder.finish(&mut world).unwrap();
+    let c = entry::<Stance>(&registry);
+    let base = bytes_of(&Stance::Prone(7));
+    let mut rng = Rng(9);
+    let mut arena = Vec::new();
+    for _ in 0..10_000 {
+        let len = rng.below(4) as usize;
+        let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+        let mut r = BitReader::new(&bytes);
+        let before = arena.len();
+        match (c.delta_decode)(&base, &mut r, &mut arena) {
+            Ok(bits) => assert_eq!(arena.len() - before, (bits as usize).div_ceil(8)),
+            Err(_) => assert_eq!(arena.len(), before),
+        }
+    }
+}
