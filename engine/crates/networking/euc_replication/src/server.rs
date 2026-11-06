@@ -15,8 +15,8 @@ use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
 use crate::state::{ReplicatedState, SendReport};
 use crate::wire::{
-    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_SNAPSHOT, MAX_NACK,
-    MAX_OWNER_SLOT, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
+    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_NACK, KIND_SNAPSHOT,
+    MAX_NACK, MAX_OWNER_SLOT, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
     ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, OwnerChange,
@@ -438,7 +438,10 @@ impl ReplicationServer {
             if view.hello_ok {
                 if m.channel == self.channels.events && m.payload.first() == Some(&KIND_HELLO) {
                     refused.push((m.connection, wire::protocol("a second `Hello`")));
-                } else if m.channel == self.channels.snapshot && self.mode == SendMode::Delta {
+                } else if m.channel == self.channels.snapshot
+                    && self.mode == SendMode::Delta
+                    && m.payload.first() == Some(&KIND_NACK)
+                {
                     let nack = &mut self.scratch.nack;
                     match wire::read_nack(&m.payload, nack) {
                         Ok(_) => {

@@ -177,6 +177,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
     let t = s.tick + lead;
     s.server.world.set_owner(prop, Some(c0), Some(t));
     let mut told = None;
+    let mut events = 0;
     let mut late = 0;
     let mut watcher_updates = 0;
     while s.tick < t + lead {
@@ -196,6 +197,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
                 "tick {tick}"
             );
             told.get_or_insert(tick);
+            events += 1;
         }
         assert!(ownership_events(&s, 1).is_empty(), "tick {tick}");
         let heard = s.clients[0].core.server_tick().unwrap();
@@ -226,6 +228,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
     assert_eq!(seen(&s, t - 1), None);
     assert_eq!(seen(&s, t), Some(Owner(c0)));
     let told = told.expect("client 0 was told");
+    assert_eq!(events, 1, "one `NetOwnership` for the entry");
     if !lossy {
         assert!(told < t, "told at {told}, effective {t}");
         assert_eq!(late, 0);
@@ -237,6 +240,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
     let t2 = s.tick + lead;
     s.server.world.set_owner(prop, None, Some(t2));
     let mut told = None;
+    let mut events = 0;
     while s.tick < t2 + lead {
         s.step();
         let tick = s.tick;
@@ -247,6 +251,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
                 "tick {tick}"
             );
             told.get_or_insert(tick);
+            events += 1;
         }
         assert!(ownership_events(&s, 1).is_empty(), "tick {tick}");
         if !lossy {
@@ -262,6 +267,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
     assert_eq!(seen(&s, t2 - 1), Some(Owner(c0)));
     assert_eq!(seen(&s, t2), None);
     assert!(told.is_some());
+    assert_eq!(events, 1, "one `NetOwnership` for the exit");
 
     if lossy {
         for (i, c) in s.clients.iter_mut().enumerate() {
@@ -682,6 +688,8 @@ fn client_cannot_claim_ownership() {
         for b in [1, 2, 3] {
             w.write_bits(b, 8).unwrap();
         }
+        // No groups, no despawn hints.
+        w.write_varuint(0).unwrap();
         w.write_varuint(0).unwrap();
     });
     let dropped = s.server.core.dropped_client_messages();
@@ -697,11 +705,9 @@ fn client_cannot_claim_ownership() {
         nacks_dropped += s.last_send.nacks_dropped;
         s.check_all().unwrap();
     }
-    assert_eq!(s.server.core.dropped_client_messages() - dropped, 4);
-    assert_eq!(
-        nacks_dropped, 1,
-        "the snapshot is read as a nack and refused"
-    );
+    // Every one is dropped and counted; the snapshot is not taken for a nack.
+    assert_eq!(s.server.core.dropped_client_messages() - dropped, 5);
+    assert_eq!(nacks_dropped, 0);
     assert!(s.server.world.get::<Owner>(prop).is_none());
     assert_eq!(
         s.server.world.get::<Owner>(pawn),

@@ -560,7 +560,8 @@ physics' `step_subset`. A client's physics world keeps awake unlisted dynamic bo
 > before `NetSend`, `take_owner_slot()` on the client. `Resync` calls
 > `request_full_state(owned)`. The reconciler is a `ReplicationSink` accepting predicted
 > components with `owned: true`. The server routes inputs by `Owner` only. Listen-server host
-> ownership (no `ConnectionId`) is this WP's to decide.
+> ownership (no `ConnectionId`) is this WP's to decide. `ownership_late` counts only an
+> `Ownership` behind the server stream; NETC-03 measures lateness against its predicted tick.
 
 **Tests.** Property test: re-simulation matches the server; misprediction rows (< 5 cm for 99%).
 

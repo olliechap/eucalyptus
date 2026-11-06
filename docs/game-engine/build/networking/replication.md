@@ -1437,8 +1437,11 @@ progress.md; NETC-03's From REPL-08 note.
   change compares against the state the client really holds (convergence at 30% loss found it).
 - The client drops a snapshot state for an unmapped entity older than the newest `events` tick
   (the `Hello`'s included), since no `Spawn` can still come for it, instead of buffering it.
-- Client messages of kinds 7, 2 and 4 on `events` are counted in `dropped_client_messages`, and
-  a kind 5 on `snapshot` fails the nack decode (`nacks_dropped`); none disconnects.
+- Client messages of kinds 7, 2 and 4 on `events`, and anything but a nack on `snapshot`, are
+  counted in `dropped_client_messages`; none disconnects.
+- The server announces a scheduled change, then sends it again as it applies; the client ignores
+  an `Ownership` equal to its pending or applied state (no event, no count), so each switch fires
+  one `NetOwnership` (#334 review, M1).
 - `tests/common` gains `Session::simulate`, which runs each world's `Tick` schedule per step, so
   a server system sees the owner a tick's simulation sees and client events flip.
 - Server `tests/alloc.rs` stays at 0 with 12 owned entities and every client's slot set every

@@ -130,7 +130,8 @@
   `owned`, `at_tick ≥ tick`) goes to the old and new owner as soon as a change is scheduled, and
   for a direct write on the tick it is gathered, retried on `WouldBlock`. The client sets the
   proxy's `Owner(c)` (its own connection id) at the first server tick heard at or after
-  `at_tick`, fires `NetOwnership` on receipt, gives `ownership(net)` (current and pending), and
+  `at_tick`, fires `NetOwnership` once per change on receipt (a repeat of the pending or applied
+  state is ignored), gives `ownership(net)` (current and pending), and
   restores `Owner` where client code changed it (`owner_restored`). Counts: `ownership`,
   `ownership_late`. An `Ownership` for an entity it does not hold is `dropped_unknown`.
 - **Owned resend.** An owned entity is sent every tick until acked, at most 8 per client per tick
@@ -141,7 +142,8 @@
   once, only when newer than any handed over (`owner_slots`).
 - **`request_full_state(&[NetEntity])`** puts entities in the next `SnapshotNack`, ahead of
   missing baselines, under the same cap and throttle.
-- No client message changes ownership: kinds 7, 2 and 4 from a client are counted and dropped.
+- No client message changes ownership: kinds 7, 2 and 4 from a client, and anything but a nack
+  on `snapshot`, are counted and dropped.
 - **Tests.** `tests/ownership.rs`: vehicle entry and exit on a generic prop (clean and at 10%
   loss, both modes, a server `Tick` system checking the switch tick), late, replaced, cancelled
   and direct changes, restored client writes, owned resend and its cap, the slot (clean and

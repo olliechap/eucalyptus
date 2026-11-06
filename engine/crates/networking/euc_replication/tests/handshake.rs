@@ -1082,3 +1082,36 @@ fn hostile_nacks_are_bounded() {
     assert!(raw.connected());
     assert!(honoured > 0 && dropped > honoured, "{honoured} {dropped}");
 }
+
+/// An empty `SnapshotMsg` carrying an owner slot.
+fn slot_msg(tick: u64, slot: &[u8]) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(5, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_varuint(slot.len() as u64).unwrap();
+        for &b in slot {
+            w.write_bits(u64::from(b), 8).unwrap();
+        }
+        // No groups, no despawn hints.
+        w.write_varuint(0).unwrap();
+        w.write_varuint(0).unwrap();
+    })
+}
+
+#[test]
+fn the_newest_slot_in_one_receive_wins() {
+    let mut raw = RawServer::ready();
+    // Newer first, then older, in the same receive: only the newer is handed over.
+    let (newer, older) = (
+        raw.snapshot(slot_msg(20, &[2, 2])),
+        raw.snapshot(slot_msg(15, &[1])),
+    );
+    let r = raw.step(&[newer, older]).as_ref().unwrap().clone();
+    assert_eq!((r.owner_slots, r.malformed), (1, 0));
+    assert_eq!(raw.client.core.take_owner_slot(), Some((20, &[2u8, 2][..])));
+    assert_eq!(raw.client.core.take_owner_slot(), None);
+    // An older slot in a later receive is not handed over either.
+    let older = raw.snapshot(slot_msg(18, &[3]));
+    assert_eq!(raw.step(&[older]).as_ref().unwrap().owner_slots, 0);
+    assert_eq!(raw.client.core.take_owner_slot(), None);
+}

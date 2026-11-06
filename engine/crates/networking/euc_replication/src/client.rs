@@ -691,6 +691,13 @@ impl ReplicationClient {
                     return Ok(());
                 }
                 o.tick = tick;
+                // The server announces a scheduled change, then sends it again when it applies;
+                // a repeat of the pending or applied state is neither an event nor a count.
+                let repeat = o.state.pending == Some((owned, at_tick))
+                    || (o.state.pending.is_none() && o.state.owned == owned);
+                if repeat {
+                    return Ok(());
+                }
                 o.state.pending = Some((owned, at_tick));
                 self.owner_due.insert((at_tick, net));
                 report.ownership += 1;
