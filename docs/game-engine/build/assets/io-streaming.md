@@ -581,6 +581,24 @@ order IO-01, IO-02, IO-05, IO-12, after the done-readiness audit (`reviews/io-ch
 on the project mount) and the review of the PR that marked them
 (`reviews/io-chain-pr262-review.md`).
 
+**Fix (2026-11-06).** Admission set a read `InFlight` only after it released the scheduler lock
+that popped and charged it. A `cancel` or a dropped handle in that gap found nothing to remove
+from the queue and saw `Queued`, so it did nothing. For a dropped handle, the read completed and
+its bytes stayed counted in `unclaimed_bytes` for good, against `io.max_in_flight_mb`. For an
+explicit `cancel` on a handle that was kept, the request ended `Done` instead, `cancelled` was
+undercounted, and its bytes were freed only when the handle was taken or dropped. Either way the
+read was admitted into residency. It showed as a 1-in-20 flake of
+`critical_reads_pass_a_full_decode_stage`, which waits on `stored_bytes` and then asserts
+`InFlight`. The status now changes in the critical section that charges the read, taking the
+scheduler lock and then the request's, the order `Io::drop` already uses. Readers of the status
+and the charge: `RequestHandle::cancel` and `Drop`, the only ones that acted on the gap;
+`RequestHandle::status`; `wait_timeout` and `Drop`'s finished check, for which `Queued` and
+`InFlight` are both unfinished; `finish`'s and `decode_and_finish`'s `Cancelled` checks, which run
+after admission; admission itself; and `IoStats`, through the `io_stats` tool and
+`IoOverlay::unclaimed_bytes` (reviews/ioadmit-pr316-review.md). Test:
+`a_handle_dropped_right_after_admission_leaks_nothing`, which drops 2,000 handles right after
+admission; it fails on main's scheduler in every run, leaking 120 to 300 KB.
+
 ## Module rules for implementers
 
 1. Hostile package headers error before anything is allocated.

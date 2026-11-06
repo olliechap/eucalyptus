@@ -336,6 +336,8 @@ fn critical_reads_pass_a_full_decode_stage() {
     until("the critical read's admission", || {
         io.stats().stored_bytes > 0
     });
+    // Admission charges and marks a read in flight under one lock, so once the charge shows,
+    // so does `InFlight`.
     assert_eq!(visible.status(), RequestStatus::Queued);
     assert_eq!(critical.status(), RequestStatus::InFlight);
 
@@ -349,6 +351,27 @@ fn critical_reads_pass_a_full_decode_stage() {
     drop(held);
     assert_eq!(wait(&visible).unwrap().len(), 20_000);
     assert!(critical.completion_index() < visible.completion_index());
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_handle_dropped_right_after_admission_leaks_nothing() {
+    // Before admission marked a read `InFlight` under the lock that charges it, a handle dropped
+    // in that gap saw `Queued`, found nothing to remove from the queue and cancelled nothing, and
+    // the finished read's bytes stayed unclaimed for good. No job pool: the IO thread decodes.
+    let io = io_over(pack(assets()), config(), None);
+    for _ in 0..2000 {
+        let read = io.request(IoRequest::asset(ONE, 0, IoPriority::Visible));
+        until("admission", || {
+            io.stats().stored_bytes > 0 || read.status().is_finished()
+        });
+        drop(read);
+        until("the read to finish", || {
+            let stats = io.stats();
+            stats.in_flight == 0 && stats.stored_bytes == 0
+        });
+    }
+    assert_eq!(io.stats().unclaimed_bytes, 0);
 }
 
 /// Recomputes block `index`'s stored hash after its bytes changed.
