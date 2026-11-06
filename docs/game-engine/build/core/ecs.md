@@ -937,7 +937,7 @@ permutation of the dead indices) and checked by `check_free_list`. `restore_enti
 restore's first change, so it refuses pending reservations and a bad free list before touching
 anything. `map_reflected_snapshot` reads and writes the same `WorldSnap`, so a plugin swap keeps
 the field. The tests are in `tests/entity_refs.rs` (`agent_json_matches_for_serde_and_reflect`
-needs the `tools` feature), `euc_verify`'s `determinism.rs` and `euc_script`'s `tests.rs`.
+needs the `tools` feature, so a bare `cargo test -p euc_ecs` skips it; the workspace test runs it through `euc_engine_mcp`'s feature unification), `euc_verify`'s `determinism.rs` and `euc_script`'s `tests.rs`.
 `WITHOUT_HIERARCHY_MSNP` is unchanged.
 
 **Still open.** Generations wrap after 2^32 reuses of one slot: `wrapping_add(1).max(1)` reuses

@@ -60,7 +60,11 @@ impl SimState {
         Ok(Self {
             generations: snap.generations,
             alive: snap.alive,
-            free: snap.free,
+            // An ascending list is the one a restore derives, so it is the same state as none:
+            // keep one form so equal states hash equally.
+            free: snap
+                .free
+                .filter(|free| !free.windows(2).all(|pair| pair[0] < pair[1])),
             components: snap
                 .columns
                 .into_iter()
@@ -505,6 +509,11 @@ mod tests {
         }
         assert_eq!(plain.component_hashes(&[])[ENTITIES], before.finish());
 
+        let ascending = SimState::from_snapshot_ron(&text("free:Some([0,2]),")).unwrap();
+        assert_eq!(
+            ascending, plain,
+            "an ascending list is the same state as none"
+        );
         let reordered = SimState::from_snapshot_ron(&text("free:Some([2,0]),")).unwrap();
         assert_eq!(reordered.free, Some(vec![2, 0]));
         assert_ne!(
