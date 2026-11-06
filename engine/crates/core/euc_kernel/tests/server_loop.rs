@@ -510,10 +510,10 @@ fn system_clock_returns_at_once_past_the_deadline() {
     let now = Arc::new(AtomicU64::new(10 * NS));
     let reads = Arc::clone(&now);
     let mut clock = SystemLoopClock::new(move || reads.load(Ordering::Relaxed));
-    let start = std::time::Instant::now();
+    // `now` is at or past each deadline, so `sleep_until` returns on its first reading. No
+    // wall-clock threshold here (rule 11).
     clock.sleep_until(5 * NS);
     clock.sleep_until(10 * NS);
-    assert!(start.elapsed() < std::time::Duration::from_secs(1));
     assert_eq!(clock.now_ns(), 10 * NS);
     now.store(20 * NS, Ordering::Relaxed);
     assert_eq!(clock.now_ns(), 20 * NS);

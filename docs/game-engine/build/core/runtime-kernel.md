@@ -383,7 +383,7 @@ pub enum KernelError { /* existing */ ServerLoopInPresentingApp { mode: AppMode 
    a truncated period. Every clock reading is latched: `now = max(now, last_now)`.
 3. Each iteration: if `stop()` is true, return. If `now` is before the next deadline, call
    `sleep_until(deadline)` and read the clock again. Otherwise count the slots due,
-   `due = ⌊(now − origin) × hz / 10⁹⌋ − next_slot + 1` (in `u128`); if it is over
+   `due = ⌊((now − origin + 1) × hz − 1) / 10⁹⌋ − next_slot + 1`, the last slot whose deadline has passed (in `u128`); if it is over
    `max_catchup_ticks`, drop `due − max_catchup_ticks` slots: the deadline moves on by whole slots and stays on the grid, and the count goes to
    `TickReport::dropped`, the summary and `TickClock`'s dropped counter (`dropped_ticks()`, which
    `kernel_status` reports). The reading that made the decision is `start_ns`.
@@ -473,8 +473,8 @@ wall time; no new crate edge; only `kernel.server_tick_budget_ms` gains `live: t
 
 **Built (2026-11-06).** As written. `server.rs` holds the clocks, `TickReport`, `ServerRunSummary`
 and the histogram; `lib.rs` has `App::run_server`, `net_tick`, `AppDesc::server_tick_budget_ms`
-and `KernelError::ServerLoopInPresentingApp`. The slots due are counted exactly as the last slot
-whose deadline has passed, `⌊((now − origin + 1) × hz − 1) / 10⁹⌋`, so the count agrees with the
+and `KernelError::ServerLoopInPresentingApp`. Step 3's due count is the last slot whose
+deadline has passed, `⌊((now − origin + 1) × hz − 1) / 10⁹⌋`, so the count agrees with the
 deadlines when the period is not a whole number of nanoseconds (`last_due_slot_matches_the_deadlines`).
 The allocation test runs one tick before counting, so the callback log has its capacity, then
 compares 16 ticks with 4,096. Tests: `tests/server_loop.rs` (the fourteen above),
