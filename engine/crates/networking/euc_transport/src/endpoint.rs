@@ -2218,20 +2218,12 @@ mod tests {
         let mut ev = TransportEvents::default();
         client.poll(now.add_millis(10), &mut ev).unwrap();
         let reasons: Vec<DisconnectReason> = ev.disconnected.iter().map(|(_, r)| *r).collect();
-        assert!(
-            reasons.is_empty() || reasons == [DisconnectReason::ProtocolError],
-            "{reasons:?}"
+        assert_eq!(
+            reasons,
+            [DisconnectReason::ProtocolError],
+            "the forged Denied is read, not dropped"
         );
         assert_eq!(client.connected_count(), 0);
-        let state = client.connections().next().map(|c| c.state);
-        assert!(
-            state.is_none()
-                || state
-                    == Some(ConnectionState::Disconnected(
-                        DisconnectReason::ProtocolError
-                    )),
-            "{state:?}"
-        );
     }
 
     #[test]
