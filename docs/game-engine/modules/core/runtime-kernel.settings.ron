@@ -119,7 +119,7 @@
             help: "How far netcode may speed up or slow down the client tick to stay ahead of the server, as a fraction. Servers ignore it.",
             section: "Time",
             kind: Float(min: 0, max: 0.05),
-            default: 0.02,
+            default: 0.05,
             scope: Game,
             phase: 3,
             live: true,

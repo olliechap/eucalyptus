@@ -5,8 +5,8 @@
 // the spec (pawn 100, vehicle 250), so it is split into `.pawn` and `.vehicle` keys.
 //
 // Clock dilation is bounded by the kernel's `kernel.max_time_scale_nudge`, which runtime-kernel
-// declares. This spec gives it a 0.02 default with a range up to 0.05, and NC-D2 records 0.05 as
-// requested. Which value clients run is an open person decision, so no rule here sets it.
+// declares, with a range up to 0.05. NC-D2 requested 0.05; the delegated review of 2026-11-06 set
+// the default to 0.05 (Ollie may override it), so no rule here sets it.
 (
     module: "prediction-lag-compensation",
     prefixes: ["netcode."],

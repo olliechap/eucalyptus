@@ -97,6 +97,9 @@
         // table per owner). Depends on no crate. At L3, not L0, so no crate below replication can
         // interpret `replicated` keys (REFL-D5; REPL-01 delegated review 2026-11-02).
         "euc_replication_attrs": 3,
+        // Clock sync, prediction, interpolation and lag compensation (prediction-lag-compensation
+        // spec, Crate(s); NETC-01, delegated review 2026-11-06).
+        "euc_netcode": 3,
         "euc_ui": 4,
         "euc_ui_core": 4,
         "euc_settings": 4,

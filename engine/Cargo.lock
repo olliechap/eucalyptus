@@ -1465,6 +1465,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_netcode"
+version = "0.1.0"
+dependencies = [
+ "euc_kernel",
+ "euc_math",
+ "euc_transport",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_online"
 version = "0.1.0"
 dependencies = [

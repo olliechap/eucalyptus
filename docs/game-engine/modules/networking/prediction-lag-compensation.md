@@ -5,7 +5,7 @@
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
 | Drafted by | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-17 |
+| Last updated | 2026-11-06 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -23,9 +23,9 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done (clock sync, NETC-01, review).** `euc_netcode` exists at layer 3 (`crates/networking/euc_netcode`), shared by client and server. `ClockSync` is the client's clock controller. `on_server_report` takes a `ServerTimingReport` and transport's `TransportStats` and returns `Applied` or `Ignored` (a report not newer than the newest one seen). `advance`, once per client kernel tick, returns a `PredictedStep`: `Step { tick }` (exactly the previous tick plus 1), `Resync { tick }` (forward only, at connect and on a hard resync), or `Hold` (predict nothing). `apply` nudges `TickClock::nudge_time_scale` and keeps the scale the clock took, so `time_dilation` reports what the kernel ran. It steers the server-measured arrival margin to the server's reported jitter-buffer target: a median of 3, an EWMA (α 0.25), and `scale = 1 + clamp(0.03 · error, ±max_nudge)`, 1.0 inside ±0.25 ticks. The lead estimate (`srtt/2 + target + 2·rttvar`) is used only at connect and when margins go missing or clamp. A hard resync fires on an error past 250 ms on 3 reports in a row, or past `max_lead_ticks`; backwards it holds the predicted tick instead of jumping, so no tick repeats or goes back. After a correction, the filter restarts and nothing is decided for one srtt of server ticks. Only 60 Hz is accepted (`NetcodeError::UnsupportedTickRate`) until the tick-rate handshake. `ServerTimingReport` (server tick, last input tick applied, an optional signed margin, the target, cumulative late and dropped counts) has a bit-packed codec (`to_bytes`, `from_bytes`, `NetCodec`) that refuses malformed input without panicking; see Data formats. `max_lead_ticks(ms, hz)` is the lead bound the server's input window will share. Tests: `tests/clock_sync.rs` over a deterministic link model (connect, 100 ms RTT steps at nudges 0.02 and 0.05, client and server stalls, jitter, a late spike, target changes, bounds under hostile stats, determinism). A 100 ms RTT step settles in about 1.0 s at 0.05 and 2.2 s at 0.02. `ServerTimingReport` is not `Reflect`: reflection has no `u64`.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Everything else below: inputs and the server's input buffer (NETC-02, which produces the report), the clock wired into replication's owner slot and the frame (NETC-03), prediction, reconciliation, interpolation, lag compensation, hit registration and rollback mode. Clock sync reads no settings yet (callers pass `ClockSyncConfig`), and 128 Hz waits for the tick-rate handshake.
 
 ## Purpose and scope
 
@@ -120,15 +120,17 @@ tick, ≥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window �
 
 `ClockSync` runs on the client. Inputs:
 
-1. Transport RTT samples (srtt, rttvar) and `Packet.remote_send_time`.
-2. Each snapshot carries `{server_tick, last_input_tick_applied, input_buffer_occupancy_ticks,
-   inputs_late_count, inputs_dropped_count}`.
+1. Transport RTT samples (srtt, rttvar). `Packet.remote_send_time` is not used at v1: srtt and
+   the server's margin are enough.
+2. Each snapshot for the owner carries a `ServerTimingReport`: `{server_tick,
+   last_input_tick_applied, input_buffer_occupancy_ticks (the signed arrival margin, or none),
+   input_buffer_target_ticks, inputs_late, inputs_dropped}`.
 
 It maintains `lead_target = srtt/2 + buffer_target + 2·rttvar` and steers the actual lead using
 occupancy: if the server reports the client's inputs arrive with less than `buffer_target` ticks
 of slack, the client runs slightly faster (shorter tick period) until occupancy recovers; with too
 much slack it runs slower. Changes go through `TickClock::nudge_time_scale`, which clamps them to
-±`kernel.max_time_scale_nudge` (0.02 by default; the cvar range allows up to 0.05), so they are invisible. This
+±`kernel.max_time_scale_nudge` (0.05 by default, the top of its range; resolved by delegated review on 2026-11-06, see NC-D2), so they are invisible. This
 (Overwatch-style "time dilation") avoids discrete jumps that would cause input loss or
 double-ticks. Errors over 250 ms trigger a hard resync: drop prediction history, snap to the
 server tick + lead, and re-request a full owned-entity state.
@@ -344,28 +346,52 @@ pub struct PredictionContext {
 }
 
 // ---------- Clock ----------
-#[derive(Resource)]
-pub struct ClockSync { /* estimators, lead target, dilation */ }
+#[derive(Resource)] // a Resource once the ECS systems arrive (NETC-03)
+pub struct ClockSync { /* estimators, lead target, dilation, predicted tick */ }
+
+pub struct ClockSyncConfig { pub tick_hz: u32, pub max_nudge: f64, pub max_lead_ms: u32 }
+
+pub enum PredictedStep { Step { tick: u64 }, Resync { tick: u64 }, Hold }
+pub enum ReportOutcome { Applied, Ignored }
 
 impl ClockSync {
+    pub fn new(config: ClockSyncConfig) -> Result<Self, NetcodeError>; // only 60 Hz at v1
+    /// Fed by netcode systems from the owner slot of each snapshot and transport's stats.
+    pub fn on_server_report(&mut self, report: &ServerTimingReport, stats: &TransportStats)
+        -> ReportOutcome;
+    /// Once per client kernel tick.
+    pub fn advance(&mut self) -> PredictedStep;
+    /// Nudges the clock, then keeps the scale the clock took.
+    pub fn apply(&mut self, clock: &mut TickClock) -> f64;
+    pub fn is_synced(&self) -> bool;
     pub fn server_tick_estimate(&self) -> f64;        // fractional server tick "now"
     pub fn predicted_tick(&self) -> u64;              // client simulation tick
-    pub fn interpolation_time(&self) -> f64;          // fractional server tick being rendered
+    pub fn interpolation_time(&self) -> f64;          // fractional server tick being rendered (NETC-05)
     pub fn lead_ms(&self) -> f32;
-    pub fn interp_delay_ms(&self) -> f32;
-    pub fn time_dilation(&self) -> f32;               // within 1 ± kernel.max_time_scale_nudge
-    /// Fed by netcode systems from transport packets and snapshot headers.
-    pub fn on_server_report(&mut self, report: &ServerTimingReport, stats: &TransportStats);
+    pub fn lead_target_ms(&self) -> f32;
+    pub fn interp_delay_ms(&self) -> f32;             // NETC-05
+    pub fn time_dilation(&self) -> f32;               // finite, within 1 ± kernel.max_time_scale_nudge
+    pub fn resyncs(&self) -> u32;
+    pub fn holds(&self) -> u32;
 }
 
-#[derive(Clone, Copy, Debug, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq)] // not Reflect: reflection has no u64 yet
 pub struct ServerTimingReport {
     pub server_tick: u64,
     pub last_input_tick_applied: u64,
-    pub input_buffer_occupancy_ticks: f32,
-    pub inputs_late: u16,
-    pub inputs_dropped: u16,
+    pub input_buffer_occupancy_ticks: Option<f32>, // signed arrival margin; None: no input arrived
+    pub input_buffer_target_ticks: f32,
+    pub inputs_late: u16,    // cumulative, wrapping
+    pub inputs_dropped: u16, // cumulative, wrapping
 }
+
+impl ServerTimingReport {
+    pub fn to_bytes(&self, out: &mut Vec<u8>);
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, NetcodeError>;
+}
+impl NetCodec for ServerTimingReport { /* the same layout */ }
+
+pub fn max_lead_ticks(max_lead_ms: u32, tick_hz: u32) -> u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub struct TickRate { pub hz: u16 } // 60 or 128
@@ -547,8 +573,22 @@ fn move_character(
   implements `InputBitWriter`/`InputBitReader` for `euc_math`'s `BitWriter`/`BitReader`, so
   netcode needs no adapter. Netcode adds its `input` channel and the `euc.input` schema to the
   layout together (`ChannelLayoutBuilder::schema(INPUT_SCHEMA_NAME, schema.hash())`).
-- **Server timing report**: appended by replication to each snapshot for the owner as
-  `ServerTimingReport` (≈ 10 bytes).
+- **Server timing report**: carried in each snapshot for the owner in replication's owner slot as
+  `ServerTimingReport` (a typical report is under 10 bytes, at most 26). The layout, written by
+  `BitWriter`, in order, then zero-padded to a byte:
+  - `server_tick` as a varuint (below `MAX_WIRE_TICK`, 2^53);
+  - `server_tick − last_input_tick_applied` as a varuint;
+  - a presence bit, then the arrival margin as a zig-zag varint of round(ticks × 16), clamped to
+    ±64 ticks (non-finite is 0);
+  - the target as a varuint of round(ticks × 16), clamped to 0 to 7.9375;
+  - `inputs_late` and `inputs_dropped` as varuints.
+
+  `from_bytes` refuses a truncated report, an overlong varint, a tick out of range, a last applied
+  tick past the server tick, a margin or target out of range, a count past `u16`, more than 7
+  trailing bits and any set padding bit. The report has no version byte: the layout is versioned
+  once per connection by the `euc.netcode.timing` schema at version 1
+  (`TIMING_REPORT_SCHEMA_NAME`, `TIMING_REPORT_SCHEMA_VERSION`), which NETC-02's layout helper adds
+  beside `euc.input`.
 - **Verdict delivery**: `HitVerdict` is not sent directly; gameplay emits damage/hit-marker events
   through replication (`events` channel). In dev builds, verdicts with server hitbox poses are
   sent on a debug channel for the hitbox overlay.
@@ -597,9 +637,11 @@ fn move_character(
 - **physics**: both requests resolved. `RewindBuffer::view_at(statics, TickTime) -> RewoundView<'a>`
   serves sweeps, melee and `with_rewound_view` without mutating the live world, and
   `PhysicsWorld::step_subset` steps only listed bodies for re-simulation.
-- **runtime-kernel (answered)**: `TickClock::nudge_time_scale` clamps to
-  `kernel.max_time_scale_nudge`; the default is 0.05 and does not affect the render clock. At 0.05
-  a 100 ms RTT step (a 50 ms lead change) converges inside the 2 s target. Answered.
+- **runtime-kernel**: `TickClock::nudge_time_scale` clamps to `kernel.max_time_scale_nudge` and does
+  not affect the render clock. The default was open for a person (0.02 in the code and files, 0.05
+  requested by NC-D2); the NETC-01 review recommended 0.05, and the delegated review of 2026-11-06
+  set it to 0.05 (see NC-D2). At 0.05 a 100 ms RTT step (a 50 ms lead change) converges inside the
+  2 s target; at 0.02 it cannot (2.5 s minimum).
 - **ecs**: run a schedule restricted to one system set (`PredictionSet`) and to a filtered
   entity subset, for re-simulation.
 
@@ -643,7 +685,7 @@ Prediction, reconciliation and hit registration are in-house. They have to sit o
 ## Everything needed to be fully operational
 
 - **Physics**: `RewindBuffer::view_at`, `rewound_batch_raycast` and `PhysicsWorld::step_subset`, all in the physics spec.
-- **Kernel**: `kernel.max_time_scale_nudge` with a range up to 0.05 (default 0.02, answered); the default or the clock target is a person decision.
+- **Kernel**: `kernel.max_time_scale_nudge` with a range up to 0.05. Its default was open for a person; the delegated review of 2026-11-06 set it to 0.05 (NC-D2), and Ollie may override it.
 - **Replication**: the `SnapshotMsg` owner slot for `ServerTimingReport`.
 - **Conditioner profiles** from [transport](transport.md): `lan`, `good_wifi`, `cross_continent`, `mobile_hotspot`, `terrible`. The hit-reg suite runs on all of them.
 - **Bot drivers**: [verification](../ai-tooling/verification.md) `PlaytestBot` plus `InputRecorder` traces for the scripted shooters.
@@ -771,7 +813,7 @@ this module: same netcode, more callers.
 
 ## Risks and open questions
 
-- **Clock convergence.** Decided: the kernel nudge defaults to 0.05, so a 100 ms RTT step converges inside 2 s. The 4 s hard limit stays as the test's failure line. Do not keep a private collider copy or clock in this crate.
+- **Clock convergence.** The kernel nudge default was open for a person (0.02 in the code and files, 0.05 requested by NC-D2 and recommended by the NETC-01 review); the delegated review of 2026-11-06 set it to 0.05, so a 100 ms RTT step converges inside 2 s. The 4 s hard limit stays as the test's failure line at both 0.02 and 0.05. The connect lead carries 2·rttvar, and RFC 6298's first rttvar is R/2, so at 150 ms a connect overshoots by about 9 ticks and takes about 3 s to bleed off at 0.05 (7 s at 0.02). Do not keep a private collider copy or clock in this crate.
 - **Re-sim cost once the owned vehicle is in `PredictionSet`.** Mitigation: `bench_resim_window` includes the vehicle. If it misses 1.5 ms, shrink the predicted component set before lowering the tick rate.
 - **Cover rule versus high-ping shooters.** A legal hit can become `Rejected(TargetInCover)`. Mitigation: the rule is on only in competitive modes, and `max_favor_ms` stays a human-tuned cvar. Open question: per-weapon grace. Not in v2.
 - **A system in `PredictionSet` reads wall-clock time or an unseeded `Rng`.** Re-sim then diverges every tick. Mitigation: the property test, and a lint that `PredictionSet` systems do not call `Instant::now`.
@@ -791,3 +833,5 @@ this module: same netcode, more callers.
 | NC-D5 | Shooter history is predicted columns, not world snapshots | 64 KB per owned group fits the client; a world snapshot does not fit a 150-player re-sim | GGPO-style full snapshots on the 150-player path |
 | NC-D6 | P6 128 Hz is ≤ 48 players; 150 players at 128 Hz is P7 | Matches README §2.4 and the [roadmap](../../archive/roadmap/README.md) phase table | A single 150-player 128 Hz budget used as the P6 gate |
 | NC-D7 | `RollbackSession` is a second mode | Fighting and arcade need different bounds (≤ 8 frames, deterministic world) | One rollback loop for shooters and fighting games |
+
+NC-D2's nudge default. Resolution (delegated review, 2026-11-06): 0.05 by the Decision Maker under Ollie's delegation of person-only calls; reasoning in reviews/netc01-expansion-review.md Q1. Ollie may override it.

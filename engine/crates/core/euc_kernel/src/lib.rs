@@ -626,9 +626,9 @@ impl TickTime {
     }
 }
 
-/// The default bound on [`TickClock::nudge_time_scale`]: 2% either way, the default of
+/// The default bound on [`TickClock::nudge_time_scale`]: 5% either way, the default of
 /// `kernel.max_time_scale_nudge`.
-pub const DEFAULT_MAX_TIME_SCALE_NUDGE: f64 = 0.02;
+pub const DEFAULT_MAX_TIME_SCALE_NUDGE: f64 = 0.05;
 
 /// The largest nudge bound `kernel.max_time_scale_nudge` allows.
 pub const MAX_TIME_SCALE_NUDGE_LIMIT: f64 = 0.05;
@@ -1922,7 +1922,7 @@ mod tests {
         assert_eq!(defaults.tick_rate, 120);
         assert_eq!(defaults.max_catchup_ticks, 8);
         assert_eq!(defaults.max_frame_dt, 0.25);
-        assert_eq!(defaults.max_time_scale_nudge, 0.02);
+        assert_eq!(defaults.max_time_scale_nudge, 0.05);
         assert_eq!(defaults.job_mode, JobMode::Normal);
 
         let desc = AppDesc::from_settings(&kernel_settings(&[
