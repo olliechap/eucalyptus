@@ -720,18 +720,87 @@ same snapshot; a `compile_fail` for structural changes made directly in a hook.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09 | todo |
+| P3b | S | ECS-09 | review |
 
-**Scope.** `EntityGuid::RUNTIME_BIT` and `is_runtime()`. `EntityGuid::derive(instance, local)`: a
-documented, versioned 64-bit derivation (for example the first 8 bytes of a keyed `blake3` of a
-domain tag and both guids, with bit 63 cleared and 0 remapped), with golden vectors so it never
-changes silently. A `GuidMinter` resource (`minter_id`, `next`; `mint()`, `state()`,
-`from_state()`) that mints runtime guids deterministically and refuses to wrap. Authored minting
-from OS entropy stays in tools. Tests: `derive_golden_vectors`,
-`derive_never_sets_runtime_bit_or_zero`, `minter_is_deterministic_and_resumes_from_state`,
-`minted_guids_never_collide_with_authored`.
+**Goal.** Runtime guids that are minted deterministically and never re-issued, and instance guids derived the same way on every platform for as long as the format lives, so that saves, level instances, prefabs and server handoff share one identity scheme with no collisions between namespaces.
 
-**Spec.** What to build item 20; `reviews/ecs09-design-decision.md` 7.1.
+**Read first.** Module spec What to build item 20 and its Resolution notes; `reviews/ecs09-design-decision.md` 7; `reviews/ecs18-expansion-review.md` (binding: rulings, golden vectors, minter id rules).
+
+**API.**
+
+```rust
+impl EntityGuid {
+    pub const RUNTIME_BIT: u64 = 1 << 63;
+    /// BLAKE3 `derive_key` context for `derive` v1. Public, not a secret. Never changes.
+    pub const DERIVE_V1_CONTEXT: &'static str = "eucalyptus 2026 euc_ecs EntityGuid::derive v1";
+    pub const fn is_runtime(self) -> bool;
+    /// Tools only: bits from OS entropy, bit 63 cleared; None for 0 (draw again).
+    pub fn authored_from_bits(bits: u64) -> Option<EntityGuid>;
+    /// v1, forever: blake3::derive_key(DERIVE_V1_CONTEXT, instance LE ‖ local LE), first 8 bytes
+    /// LE, bit 63 cleared, 0 mapped to 1. Total. Not commutative. Nest as
+    /// derive(derive(outer, inner_instance), local). Not a security primitive.
+    pub fn derive(instance: EntityGuid, local: EntityGuid) -> EntityGuid;
+}
+
+/// Mints RUNTIME_BIT | minter_id << 40 | counter. Not in world snapshots: its owner saves it.
+#[derive(Debug)] // not Clone, Default or serde
+pub struct GuidMinter { /* minter_id: u32, next: u64 */ }
+impl Resource for GuidMinter {}
+impl GuidMinter {
+    pub const MAX_MINTER_ID: u32 = (1 << 23) - 1;
+    pub const COUNTER_END: u64 = 1 << 40;
+    pub fn new(minter_id: u32) -> Result<Self, EcsError>;            // InvalidGuidMinter
+    pub fn mint(&mut self) -> Result<EntityGuid, EcsError>;          // GuidMinterExhausted, never wraps
+    pub fn minter_id(&self) -> u32;
+    pub fn state(&self) -> GuidMinterState;
+    pub fn from_state(state: GuidMinterState) -> Result<Self, EcsError>; // next in 0..=COUNTER_END
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuidMinterState { pub minter_id: u32, pub next: u64 }
+// EcsError gains GuidMinterExhausted { minter_id: u32 } and InvalidGuidMinter { minter_id: u32, next: u64 }.
+```
+
+`blake3` moves from `[dev-dependencies]` to `[dependencies]` of `euc_ecs` at the workspace pin. The world still never mints: `world.assign_guid(e, minter.mint()?)`. `GuidMinter`'s rustdoc carries the review's minter id table (0: a save lineage's local authority; `1..=2²³−1`: online services, title-wide unique, durable owner, never re-issued), the crash rules (the save stores the state atomically with the entities; services persist a reserved high-water mark before minting into it), the rewind rule (restore a `state()` taken beside the snapshot only while nothing minted after it has escaped), and "clients never mint". No settings.
+
+**Tests.** In `tests/guid.rs`:
+
+- `derive_golden_vectors`, with the eight rows of the review's 3.6. A mismatch is a stop-and-report, never a paste.
+- `derive_never_sets_runtime_bit_or_zero`, over 100k seeded `euc_math` pairs.
+- `derive_is_not_commutative_and_nests`.
+- `minter_is_deterministic_and_resumes_from_state`.
+- `minter_resumes_from_reserved_mark_without_reissue`.
+- `minter_refuses_to_wrap`: it mints the last value, then refuses, and the state is unchanged.
+- `exhausted_state_round_trips_and_refuses`.
+- `minter_rejects_bad_ids_and_states`.
+- `authored_from_bits_clears_runtime_bit_and_refuses_zero`.
+- `minted_guids_never_collide_with_authored`: every minted guid `is_runtime`, derived and authored ones do not, and `assign_guid` takes both.
+
+Also a crate-private unit test that the finishing step maps `[0; 8]` and `0x8000_0000_0000_0000` (LE) to 1.
+
+**Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.**
+
+- The derivation matches the golden vectors, which were computed outside the implementation. `derive` is never edited: a `derive_v2` comes only with a format-version bump in every consumer that derives again at load.
+- No entropy, clock or RNG in `euc_ecs`. No `deny.toml`, `layers.ron` or snapshot format change.
+- Docs:
+  - a Resolution note (delegated review, 2026-11-06) under What to build item 20, with the layout, derive v1 and the minter rules;
+  - one line in GAME-31's Scope ("The save owns minter id 0 and writes `GuidMinter::state()` in the same save as the entities (ECS-18); the migration refuses an old `save_id` with bit 63 set as damaged.");
+  - the spec's Implementation status and Still to do;
+  - the `progress.md` ECS row and its P3 line.
+- A person reviews the new public API.
+
+**Spec.** What to build item 20; `reviews/ecs09-design-decision.md` 7.1; `reviews/ecs18-expansion-review.md`.
+
+**Built (2026-11-06).** `src/guid_mint.rs` holds `EntityGuid::RUNTIME_BIT`, `DERIVE_V1_CONTEXT`,
+`is_runtime`, `authored_from_bits` and `derive` (BLAKE3 `derive_key`, finished by the
+crate-private `finish_derived`), and `GuidMinter` with `GuidMinterState`. `EcsError` gains
+`GuidMinterExhausted` and `InvalidGuidMinter`, and `EngineMaintained`'s message now says
+"inserted or removed" (ECS-16 refuses both). `blake3` moved to `[dependencies]` at the workspace
+pin. All eight golden vectors from the review matched the implementation on the first run. The
+new public API (`GuidMinter`, `GuidMinterState`, `derive`, `authored_from_bits`, the error
+variants) is for a person's review. Provisional on: ECS-09 (review), ECS-07 (review), REFL-02
+(review).
 
 ### ECS-19 Removal records by component id
 
