@@ -8,10 +8,17 @@
 //!   per-tick arenas. A removal is a record without payload.
 //!
 //! The arenas are a ring of `ring_ticks` buckets. When a tick leaves the ring its bucket's records
-//! are folded into the floors and the bucket is reused for the new tick, so once the ring is warm
-//! a change allocates nothing (`reserve` sizes a bucket exactly before a tick's records; a
-//! bucket more than twice the last tick's size is freed as it leaves, so a burst is not held). The
-//! latest encoding is the newest record, or the floor when it has none in the ring.
+//! are folded into the floors and the bucket is reused for the new tick. A folded record that is
+//! still its component's head clears the head, so no link outlives its bucket. `reserve` sizes a
+//! bucket exactly before a tick's records. A bucket is kept while its capacity is at most twice
+//! the ring's peak use, so steady and periodic loads reuse their arenas, and a one-off burst (a
+//! spawn wave, a resync) is freed once nothing in the ring comes near it. The latest encoding is
+//! the newest record, or the floor when it has none in the ring.
+//!
+//! A component's first set on an entity grows the entity's two buffers exactly (a spawn wave
+//! allocates twice per component per entity; sizing both on the entity's first set is left for
+//! REPL-12). Encodings over 65,535 bytes, and floors that would pass it, are refused and counted
+//! ([`StateHistory::refused`]).
 //!
 //! `state_at(e, b)` is exact for every `b` with `newest − ring_ticks < b ≤ newest`, and `None` for
 //! an older or newer `b`, or a tick before the entity was spawned. Event-stream components are
@@ -139,9 +146,15 @@ pub(crate) struct StateHistory {
     folded_to: Option<u64>,
     /// By `NetEntity::index`.
     entities: Vec<Option<EntityHist>>,
-    /// By `ComponentNetId::index`: the most bytes an encoding takes, and whether the component
-    /// is on the snapshot stream.
-    comps: Vec<(u16, bool)>,
+    /// By `ComponentNetId::index`: the most bytes an encoding takes (`None` past a `u16`, which
+    /// the history refuses), and whether the component is on the snapshot stream.
+    comps: Vec<(Option<u16>, bool)>,
+    /// Sets refused because a component's encoding, or the entity's floor, would pass 65,535
+    /// bytes.
+    refused: u64,
+    /// `reserve` calls that had to grow an arena.
+    #[cfg(test)]
+    grows: u64,
 }
 
 impl StateHistory {
@@ -156,11 +169,11 @@ impl StateHistory {
             entities: Vec::new(),
             comps: comps
                 .into_iter()
-                .map(|(bits, snapshot)| {
-                    let bytes = u16::try_from((bits as usize).div_ceil(8)).unwrap_or(u16::MAX);
-                    (bytes, snapshot)
-                })
+                .map(|(bits, snapshot)| (u16::try_from((bits as usize).div_ceil(8)).ok(), snapshot))
                 .collect(),
+            refused: 0,
+            #[cfg(test)]
+            grows: 0,
         }
     }
 
@@ -197,16 +210,24 @@ impl StateHistory {
 
     /// Room for `records` changes with `bytes` of payload in this tick, sized exactly.
     pub fn reserve(&mut self, records: usize, bytes: usize) {
-        if let Some(bucket) = self.current_mut() {
-            let free = bucket.records.capacity() - bucket.records.len();
-            if free < records {
-                bucket.records.reserve_exact(records);
-            }
-            let free = bucket.bytes.capacity() - bucket.bytes.len();
-            if free < bytes {
-                bucket.bytes.reserve_exact(bytes);
-            }
+        let Some(tick) = self.newest else {
+            return;
+        };
+        let bucket = &mut self.buckets[(tick % self.ring) as usize];
+        let mut grew = false;
+        if bucket.records.capacity() - bucket.records.len() < records {
+            bucket.records.reserve_exact(records);
+            grew = true;
         }
+        if bucket.bytes.capacity() - bucket.bytes.len() < bytes {
+            bucket.bytes.reserve_exact(bytes);
+            grew = true;
+        }
+        #[cfg(test)]
+        {
+            self.grows += u64::from(grew);
+        }
+        let _ = grew;
     }
 
     /// Starts an entity at the current tick, replacing any earlier one at its index.
@@ -233,10 +254,6 @@ impl StateHistory {
         }
     }
 
-    pub fn contains(&self, net: NetEntity) -> bool {
-        self.entity(net).is_some()
-    }
-
     /// The newest tick one of the entity's snapshot-stream components changed, or its spawn.
     pub fn changed_tick(&self, net: NetEntity) -> Option<u64> {
         self.entity(net).map(|e| e.changed)
@@ -244,8 +261,15 @@ impl StateHistory {
 
     /// Sets a component's encoding at the current tick (`None` removes it). Returns whether it
     /// changed: an equal encoding records nothing. Needs `begin_tick` and `spawn` first.
+    ///
+    /// Refuses, and counts in [`Self::refused`], a component whose encoding can pass 65,535
+    /// bytes, and one that would take the entity's floor past 65,535 bytes.
     pub fn set(&mut self, net: NetEntity, id: ComponentNetId, value: Option<(u32, &[u8])>) -> bool {
         let Some(&(max_bytes, snapshot)) = self.comps.get(usize::from(id.index())) else {
+            return false;
+        };
+        let Some(max_bytes) = max_bytes else {
+            self.refused += 1;
             return false;
         };
         let Some(tick) = self.newest else {
@@ -272,6 +296,11 @@ impl StateHistory {
             Ok(c) => c,
             Err(c) => {
                 let at = entity.floor.len();
+                let fits = at + usize::from(max_bytes) <= usize::from(u16::MAX);
+                let (true, Ok(slot)) = (fits, u16::try_from(at)) else {
+                    self.refused += 1;
+                    return false;
+                };
                 entity.floor.reserve_exact(usize::from(max_bytes));
                 entity.floor.resize(at + usize::from(max_bytes), 0);
                 entity.comps.reserve_exact(1);
@@ -279,7 +308,7 @@ impl StateHistory {
                     c,
                     CompHist {
                         id: id.index(),
-                        slot: u16::try_from(at).unwrap_or(u16::MAX),
+                        slot,
                         floor_bits: ABSENT,
                         head: Link::NONE,
                     },
@@ -351,12 +380,17 @@ impl StateHistory {
         true
     }
 
+    /// Sets refused for size: see [`Self::set`].
+    pub fn refused(&self) -> u64 {
+        self.refused
+    }
+
     /// Capacity in bytes: what the history holds, not what it uses.
     pub fn memory_bytes(&self) -> usize {
         use std::mem::size_of;
         let mut total = self.buckets.capacity() * size_of::<Bucket>()
             + self.entities.capacity() * size_of::<Option<EntityHist>>()
-            + self.comps.capacity() * size_of::<(u16, bool)>();
+            + self.comps.capacity() * size_of::<(Option<u16>, bool)>();
         for b in &self.buckets {
             total += b.records.capacity() * size_of::<Record>() + b.bytes.capacity();
         }
@@ -371,11 +405,6 @@ impl StateHistory {
             .get(net.index() as usize)?
             .as_ref()
             .filter(|e| e.net == net)
-    }
-
-    fn current_mut(&mut self) -> Option<&mut Bucket> {
-        let tick = self.newest?;
-        Some(&mut self.buckets[(tick % self.ring) as usize])
     }
 
     /// The record `link` names, when its bucket still holds it.
@@ -434,7 +463,8 @@ impl StateHistory {
             return;
         }
         let bucket = std::mem::take(&mut self.buckets[slot]);
-        for record in &bucket.records {
+        let lo = tick as u32;
+        for (index, record) in bucket.records.iter().enumerate() {
             let Some(entity) = self
                 .entities
                 .get_mut(record.net.index() as usize)
@@ -446,8 +476,15 @@ impl StateHistory {
             let Ok(c) = entity.comps.binary_search_by_key(&record.id, |c| c.id) else {
                 continue;
             };
-            let max_bytes = self.comps[usize::from(record.id)].0;
+            let Some(max_bytes) = self.comps[usize::from(record.id)].0 else {
+                continue;
+            };
             let comp = &mut entity.comps[c];
+            // The floor holds the value now: a head naming this record would outlive its bucket
+            // and, 2^32 ticks on, alias another record by its low bits.
+            if comp.head.tick == lo && comp.head.index as usize == index {
+                comp.head = Link::NONE;
+            }
             let value = (record.bits != ABSENT).then(|| {
                 let start = record.offset as usize;
                 (
@@ -462,12 +499,15 @@ impl StateHistory {
         bucket.records.clear();
         bucket.bytes.clear();
         // A burst's arena (a spawn wave, a resync) is freed as it leaves rather than held for
-        // the whole ring: one kept only while it is at most twice the last tick's.
-        let last = self
-            .newest
-            .map(|n| &self.buckets[(n % self.ring) as usize])
-            .filter(|b| b.tick.is_some());
-        let (records, bytes) = last.map_or((0, 0), |b| (b.records.len(), b.bytes.len()));
+        // the whole ring: one is kept while it is at most twice the ring's peak use, so a
+        // periodic load (a 30 Hz class on a 60 Hz server) keeps its heavy arenas.
+        let (records, bytes) = self
+            .buckets
+            .iter()
+            .filter(|b| b.tick.is_some())
+            .fold((0, 0), |(r, b), x| {
+                (r.max(x.records.len()), b.max(x.bytes.len()))
+            });
         if bucket.records.capacity() > 2 * records.max(16) {
             bucket.records = Vec::new();
         }
@@ -653,6 +693,102 @@ mod tests {
         let mut buf = StateBuf::default();
         assert!(h.state_at(e, 399 - 31, &mut buf));
         assert!(!h.state_at(e, 399 - 32, &mut buf));
+    }
+
+    /// The bucket capacities, to see whether a tick grew one.
+    fn capacities(h: &StateHistory) -> Vec<(usize, usize)> {
+        h.buckets
+            .iter()
+            .map(|b| (b.records.capacity(), b.bytes.capacity()))
+            .collect()
+    }
+
+    #[test]
+    fn a_periodic_load_reallocates_nothing() {
+        const RING: u16 = 32;
+        let mut h = StateHistory::new([(64, true)], RING);
+        h.begin_tick(1);
+        for i in 0..1_000 {
+            h.spawn(net(i));
+        }
+        let mut v = 0u64;
+        let mut step = |h: &mut StateHistory, tick: u64| {
+            h.begin_tick(tick);
+            let n = if tick.is_multiple_of(2) { 1_000 } else { 10 };
+            h.reserve(n as usize, 8 * n as usize);
+            for i in 0..n {
+                v += 1;
+                h.set(net(i), id(0), Some((64, &v.to_le_bytes())));
+            }
+        };
+        for tick in 2..2 + 2 * u64::from(RING) {
+            step(&mut h, tick);
+        }
+        let warm = h.grows;
+        let before = capacities(&h);
+        for tick in 2 + 2 * u64::from(RING)..2 + 30 * u64::from(RING) {
+            step(&mut h, tick);
+        }
+        assert_eq!(h.grows, warm, "heavy and light ticks reuse their arenas");
+        assert_eq!(capacities(&h), before);
+    }
+
+    #[test]
+    fn a_burst_is_freed_once_it_leaves_the_ring() {
+        let mut h = StateHistory::new([(64, true)], 32);
+        h.begin_tick(1);
+        for i in 0..10_000 {
+            h.spawn(net(i));
+            h.set(net(i), id(0), Some((64, &u64::from(i).to_le_bytes())));
+        }
+        let burst = h.memory_bytes();
+        for tick in 2..100u64 {
+            h.begin_tick(tick);
+            h.reserve(1, 8);
+            h.set(net(0), id(0), Some((64, &tick.to_le_bytes())));
+        }
+        assert!(
+            h.memory_bytes() + 10_000 * 24 < burst,
+            "the burst's arena went"
+        );
+    }
+
+    #[test]
+    fn a_head_never_outlives_its_bucket() {
+        let mut h = StateHistory::new([(8, true)], 32);
+        let (a, b) = (net(1), net(2));
+        h.begin_tick(10);
+        h.spawn(a);
+        h.spawn(b);
+        h.set(a, id(0), Some((8, &[7])));
+        // 2^32 ticks on, B's record sits where A's head pointed by its low bits.
+        h.begin_tick(10 + (1u64 << 32));
+        h.set(b, id(0), Some((8, &[99])));
+        assert_eq!(h.latest(a, id(0)), Some((8, &[7u8][..])));
+        assert_eq!(h.latest(b, id(0)), Some((8, &[99u8][..])));
+        let mut buf = StateBuf::default();
+        assert!(h.state_at(a, 10 + (1u64 << 32), &mut buf));
+        assert_eq!(read(&buf), vec![(id(0), 8, vec![7])]);
+    }
+
+    #[test]
+    fn oversize_encodings_and_floors_are_refused_and_counted() {
+        let mut h = StateHistory::new(
+            [(8 * 70_000, true), (8 * 40_000, true), (8 * 40_000, true)],
+            32,
+        );
+        let e = net(0);
+        h.begin_tick(1);
+        h.spawn(e);
+        let big = vec![1u8; 40_000];
+        assert!(!h.set(e, id(0), Some((8, &[1]))), "a 70,000-byte codec");
+        assert!(h.set(e, id(1), Some((8 * 40_000, &big))));
+        assert!(
+            !h.set(e, id(2), Some((8, &[1]))),
+            "a floor past 65,535 bytes"
+        );
+        assert_eq!(h.refused(), 2);
+        assert_eq!(h.latest(e, id(1)).map(|(b, _)| b), Some(8 * 40_000));
     }
 
     #[test]

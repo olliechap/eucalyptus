@@ -2,7 +2,9 @@
 //! stamps and ECS-19 removal records, encoded once into the state history.
 //!
 //! At bind (the first gather) the gatherer tracks removals for every bound component and for
-//! `NetReplicate`, `NetId` and `Owner`, and resyncs. Each later gather:
+//! `NetReplicate`, `NetId` and `Owner`, and resyncs. Every input that decides what a client may
+//! see (today `Owner`) is read through both change stamps and removal records. Each later
+//! gather:
 //!
 //! 1. `now = world.advance_change_tick()`;
 //! 2. `removals_since(last)` once;
@@ -19,7 +21,12 @@
 //!
 //! On `RemovalsLost`, and on the first gather, `resync` is set: [`Gatherer::encode`] then walks
 //! the whole table, re-encodes and records only the differences from the latest state. It never
-//! touches older history. `last = now` either way.
+//! touches older history. `last = now` either way. On a resync `touched` and `owners` are
+//! incomplete, since the `NetReplicate`, `NetId` and `Owner` removal records were lost too: the
+//! server's `assign`, `NetId` restore and facts must fall back to their full scans then.
+//!
+//! Entities `assign` gives a new NetEntity this tick (a new `NetReplicate`, one that waited for an
+//! index, a class change) are encoded whole, since their components may predate the NetEntity.
 
 use euc_ecs::{ComponentId, EcsError, Entity, World};
 use euc_transport::BitWriter;
@@ -138,18 +145,38 @@ impl Gatherer {
     }
 
     /// Encodes this gather's changes into `history` at its current tick: the whole table on a
-    /// resync, else the changed components of entities `resolve` maps. The history must hold
-    /// every NetEntity `resolve` and `table` give.
+    /// resync; else every component of each entity in `new` (the NetEntities `assign` created
+    /// this tick, in NetEntity order), then the changed components of the other entities
+    /// `resolve` maps. The history must hold every NetEntity `resolve`, `new` and `table` give.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode<'t>(
         &mut self,
         world: &World,
         registry: &ReplicationRegistry,
         resolve: impl Fn(Entity) -> Option<NetEntity>,
+        new: &[(NetEntity, Entity)],
         table: impl Iterator<Item = (NetEntity, Entity)> + 't,
         history: &mut StateHistory,
         mut on_error: impl FnMut(Entity, &'static str, &crate::ReplicationError),
     ) -> Encoded {
         let mut out = Encoded::default();
+        debug_assert!(new.windows(2).all(|w| w[0].0 < w[1].0));
+        if !self.changes.resync {
+            for &(net, entity) in new {
+                for c in registry.components() {
+                    self.encode_one(
+                        world,
+                        registry,
+                        net,
+                        entity,
+                        c.net_id,
+                        history,
+                        &mut out,
+                        &mut on_error,
+                    );
+                }
+            }
+        }
         if self.changes.resync {
             for (net, entity) in table {
                 for c in registry.components() {
@@ -169,7 +196,9 @@ impl Gatherer {
         }
         self.pending.clear();
         for &(entity, id) in &self.changes.components {
-            if let Some(net) = resolve(entity) {
+            if let Some(net) = resolve(entity)
+                && new.binary_search_by_key(&net, |(n, _)| *n).is_err()
+            {
                 self.pending.push((net, id, entity));
             }
         }
@@ -415,24 +444,61 @@ mod tests {
         let mut resyncs = 0;
         let mut buf = StateBuf::default();
         let mut quiet = None;
+        // Entities whose components exist before they join the table (a late `NetReplicate`, a
+        // wait for a free index), with the tick they join.
+        let mut waiting: Vec<(Entity, u64, u64)> = Vec::new();
+        let mut late_joins = 0;
+        let mut class_changes = 0;
         for tick in 1..=(3 * u64::from(RING)) {
-            // Spawns and despawns.
-            if table.len() < 24 && rng.below(2) == 0 {
+            let mut new: Vec<(NetEntity, Entity)> = Vec::new();
+            // Spawns, joins, class changes and despawns.
+            if table.len() + waiting.len() < 24 && rng.below(2) == 0 {
                 let e = world.spawn();
                 mutate(&mut world, e, &mut rng);
-                table.insert(NetEntity::new(next, 0).unwrap(), e);
+                waiting.push((e, tick, tick + rng.below(4)));
+            }
+            for (e, spawned, join) in std::mem::take(&mut waiting) {
+                if join > tick {
+                    if rng.below(2) == 0 {
+                        mutate(&mut world, e, &mut rng);
+                    }
+                    waiting.push((e, spawned, join));
+                    continue;
+                }
+                let net = NetEntity::new(next, 0).unwrap();
                 next += 1;
+                table.insert(net, e);
+                new.push((net, e));
+                if join > spawned {
+                    late_joins += 1;
+                }
+            }
+            if rng.below(8) == 0
+                && let Some((&old, &e)) = table.iter().nth(rng.below(table.len() as u64) as usize)
+                && Some(old) != quiet
+                && !new.iter().any(|(n, _)| *n == old)
+            {
+                // A class change: the same entity under a new NetEntity, no component change.
+                table.remove(&old);
+                history.despawn(old);
+                let net = NetEntity::new(next, 0).unwrap();
+                next += 1;
+                table.insert(net, e);
+                new.push((net, e));
+                class_changes += 1;
             }
             if rng.below(6) == 0
                 && let Some((&net, &e)) = table.iter().nth(rng.below(table.len() as u64) as usize)
                 && Some(net) != quiet
+                && !new.iter().any(|(n, _)| *n == net)
             {
                 world.despawn(e).unwrap();
                 table.remove(&net);
                 history.despawn(net);
             }
             for (&net, &e) in &table {
-                if Some(net) == quiet {
+                // The quiet entity, and this tick's class changes, change nothing.
+                if Some(net) == quiet || new.iter().any(|(n, _)| *n == net) && rng.below(2) == 0 {
                     continue;
                 }
                 for _ in 0..rng.below(4) {
@@ -452,10 +518,8 @@ mod tests {
                 quiet = table.keys().next().copied();
             }
             history.begin_tick(tick);
-            for &net in table.keys() {
-                if !history.contains(net) {
-                    history.spawn(net);
-                }
+            for &(net, _) in &new {
+                history.spawn(net);
             }
             gatherer.gather(&mut world, &registry);
             if gatherer.changes.resync {
@@ -467,6 +531,7 @@ mod tests {
                 &world,
                 &registry,
                 |e| by_entity.get(&e.to_bits()).copied(),
+                &new,
                 table.iter().map(|(n, e)| (*n, *e)),
                 &mut history,
                 |_, _, e| panic!("{e}"),
@@ -497,6 +562,10 @@ mod tests {
         // The quiet entity's state came from the floor.
         let quiet = quiet.unwrap();
         assert!(history.changed_tick(quiet).unwrap() <= u64::from(RING));
+        assert!(
+            late_joins > 5 && class_changes > 5,
+            "{late_joins} late, {class_changes} class"
+        );
         resyncs
     }
 
@@ -536,6 +605,7 @@ mod tests {
                 &world,
                 &registry,
                 resolve,
+                &[],
                 [(net, e)].into_iter(),
                 &mut history,
                 |_, _, _| {},
@@ -560,5 +630,93 @@ mod tests {
                 world.insert(e, Health(5)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn facts_and_identity_inputs_are_reported() {
+        use euc_transport::ConnectionId;
+
+        use crate::NetClass;
+
+        let mut world = World::new(WorldDesc::default());
+        let mut builder = ReplicationRegistry::builder();
+        builder.register::<Health>().unwrap();
+        let registry = builder.finish(&mut world).unwrap();
+        let mut gatherer = Gatherer::new(&registry);
+        let rep = |class| NetReplicate {
+            class: NetClass::new(class),
+            template: None,
+        };
+        let (a, b, idle) = (world.spawn(), world.spawn(), world.spawn());
+        for e in [a, b, idle] {
+            world.insert(e, rep(0)).unwrap();
+            world
+                .insert(e, NetId(NetEntity::new(e.index(), 0).unwrap()))
+                .unwrap();
+            world.insert(e, Owner(ConnectionId(1))).unwrap();
+        }
+        gatherer.gather(&mut world, &registry);
+        assert!(gatherer.changes.resync, "the first gather resyncs");
+        let mut step = |world: &mut World, f: &dyn Fn(&mut World)| {
+            f(world);
+            gatherer.gather(world, &registry);
+            assert!(!gatherer.changes.resync);
+            let has = |v: &[Entity], e: Entity| v.contains(&e);
+            let c = &gatherer.changes;
+            assert!(
+                !has(&c.touched, idle) && !has(&c.owners, idle),
+                "untouched: in neither"
+            );
+            (
+                has(&c.touched, a),
+                has(&c.owners, a),
+                has(&c.touched, b),
+                has(&c.owners, b),
+            )
+        };
+        // Owner: insert, change, removal.
+        assert_eq!(
+            step(&mut world, &|w| w.remove::<Owner>(a).unwrap()),
+            (false, true, false, false)
+        );
+        assert_eq!(
+            step(&mut world, &|w| w
+                .insert(a, Owner(ConnectionId(2)))
+                .unwrap()),
+            (false, true, false, false)
+        );
+        assert_eq!(
+            step(&mut world, &|w| w
+                .insert(a, Owner(ConnectionId(3)))
+                .unwrap()),
+            (false, true, false, false)
+        );
+        // NetReplicate: change, removal on a live entity.
+        assert_eq!(
+            step(&mut world, &|w| w.insert(a, rep(1)).unwrap()),
+            (true, false, false, false)
+        );
+        assert_eq!(
+            step(&mut world, &|w| w.remove::<NetReplicate>(a).unwrap()),
+            (true, false, false, false)
+        );
+        // NetId: change, removal.
+        assert_eq!(
+            step(&mut world, &|w| w
+                .insert(b, NetId(NetEntity::new(9, 0).unwrap()))
+                .unwrap()),
+            (false, false, true, false)
+        );
+        assert_eq!(
+            step(&mut world, &|w| w.remove::<NetId>(b).unwrap()),
+            (false, false, true, false)
+        );
+        // A despawn: NetReplicate and Owner removal records.
+        assert_eq!(
+            step(&mut world, &|w| w.despawn(b).unwrap()),
+            (false, false, true, true)
+        );
+        // Nothing.
+        assert_eq!(step(&mut world, &|_| {}), (false, false, false, false));
     }
 }

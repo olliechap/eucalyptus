@@ -1007,7 +1007,8 @@ pub struct EncodedComponent<'a> { pub id: ComponentNetId, pub bits: u32, pub byt
    `Protocol`, and sizes its history from it.
 3. **Gather** (`gather.rs`).
    - At bind (the first send), the gatherer calls `track_removals` for every bound component and
-     for `NetReplicate` and `NetId`.
+     for `NetReplicate`, `NetId` and `Owner`. Every input to the per-client facts is read through
+     both `changed_since` and removal records.
    - Each send:
      1. `now = world.advance_change_tick()`;
      2. `removals_since(last)` once;
@@ -1030,7 +1031,9 @@ pub struct EncodedComponent<'a> { pub id: ComponentNetId, pub bits: u32, pub byt
    - On `RemovalsLost`, and on the first send, the gatherer resyncs: it walks the table and
      re-encodes, as REPL-03 does, and emits only the differences from the latest state. It never
      touches baselines or history. Then `last = now`. `SendReport::resyncs` counts it.
-   - `Owner` changes recompute the entity's facts.
+   - `Owner` changes and removals recompute the entity's facts.
+   - Entities `assign` gives a new NetEntity this tick (a new `NetReplicate`, one that waited for
+     an index, a class change) are encoded whole.
 4. **State history** (`history.rs`, shared by the server and, in its client form, the client).
    - Per entity it keeps:
      - the latest encoding per component;
@@ -1109,7 +1112,9 @@ pub struct EncodedComponent<'a> { pub id: ComponentNetId, pub bits: u32, pub byt
 
 **Tests.**
 
-`tests/deltas.rs`:
+`delta_round_trip_property`, `history_matches_full_encodes` and
+`state_history_memory_at_p6_shape` need crate-private items, so they are in `registry`'s,
+`gather`'s and `history`'s unit tests; the rest are in `tests/deltas.rs`:
 - `delta_round_trip_property`: for every fixture component, random value pairs and every baseline
   in a ring filled from random histories, `delta_decode(base, delta_encode(base, target)) ==
   encode(target)`; 10,000 cases.
@@ -1257,7 +1262,8 @@ same verdicts.
 
 **From REPL-04.** Dormancy never hides an entity that needs sending (nothing covered, or
 `latest_tick > covered`). `TeamOnly` adds "same team" to the per-client facts a baseline records
-(REPL-04 records "owns it"); a change of facts sends full state.
+(REPL-04 records "owns it"); a change of facts sends full state. Every input to the per-client
+facts, the team input included, is read through both `changed_since` and removal records.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 

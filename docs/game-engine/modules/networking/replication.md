@@ -33,22 +33,30 @@
   - Per entity, it keeps a floor of every component's encoding plus per-component change
     records, linked newest first. Their payloads sit in a ring of `repl.ring_ticks` per-tick
     arenas.
-  - A tick that leaves the ring folds into the floors and its arena is reused. A warm ring
-    allocates nothing per change.
+  - A tick that leaves the ring folds into the floors, clears any head link to it, and its arena
+    is reused.
+  - An arena is kept while its capacity is at most twice the ring's peak use, so steady and
+    periodic loads allocate nothing per change once the ring is warm. A one-off burst is freed
+    once nothing in the ring comes near it.
   - `state_at(e, b)` is exact for every `b` in the ring and `None` outside it.
+  - Encodings over 65,535 bytes, and entity floors that would pass it, are refused and counted.
   - At the P6 shape (60,000 entities, 4 components of 8 bytes, 3,000 changes a tick, 128 ticks)
-    it holds 22.8 MB of capacity, within the 24 MB limit.
+    it holds 22,774,800 bytes of capacity, against the test's 24 MiB limit.
+  - A spawn wave allocates twice per component per entity. Sizing an entity's buffers once is
+    left for REPL-12.
 - The change-driven gather (`gather.rs`):
   - At bind it tracks removals for every bound component and for `NetReplicate`, `NetId` and
-    `Owner`.
+    `Owner`. Every input to the per-client facts is read through both changes and removals.
   - Each gather advances the change tick once, reads `removals_since` once and `changed_since`
     per component.
-  - It reports `NetReplicate` or `NetId` changes for `assign` and `Owner` changes for the facts.
-  - It encodes the changed components once, sorted by NetEntity. A same-value write records
-    nothing.
-  - On `RemovalsLost`, and at the first gather, it resyncs from the whole table.
+  - It reports `NetReplicate` or `NetId` changes for `assign` and `Owner` changes and removals for
+    the facts.
+  - It encodes the changed components once, sorted by NetEntity, plus every component of the
+    entities `assign` created this tick. A same-value write records nothing.
+  - On `RemovalsLost`, and at the first gather, it resyncs from the whole table. The identity and
+    facts inputs are then incomplete, so `assign` and the facts must use their full scans.
   - Its tests compare the history with REPL-03's full gather at every tick in the ring, through
-    spawns, despawns, removals and re-adds, and removal-log overflow.
+    spawns, late joins, class changes, despawns, removals and re-adds, and removal-log overflow.
 
 **Still to do.** Everything else in this module: the rest of baselines and deltas (REPL-04: wire version 2, per-client baselines, the client's history and nacks), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), ownership commands and netcode sinks (REPL-08), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
