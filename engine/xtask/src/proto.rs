@@ -568,7 +568,7 @@ mod tests {
             "run `cargo run -p xtask -- proto`: {:?} differ",
             outcome.changed
         );
-        assert_eq!(outcome.files, 6);
+        assert_eq!(outcome.files, 7);
     }
 
     #[test]
