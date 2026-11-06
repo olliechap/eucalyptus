@@ -16,6 +16,7 @@ input pipeline (NETC-02, review): the `input` channel and its schemas, the clien
 and `InputSender`, and the server's per-client `ServerInputBuffer`. It has prediction and
 reconciliation (NETC-03, review): `PredictedComponent`, the shared `Prediction` systems,
 `PredictionClient` with its history ring, sink and `ReconcileReport`, and `PredictionServer`.
+It has visual smoothing (NETC-04, review): `NetVisualOffset` and `first_time_predicted`.
 Nothing else is built. *Input* already has `InputFrame` with sub-tick edges, the codec and redundancy;
 physics will have snapshots and the rewind buffer (PHYS-07, PHYS-08). Settings: 21 keys, none live.
 
@@ -690,7 +691,7 @@ the < 5 cm bound applies to visible snaps after smoothing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-03 | todo |
+| P3b | S | NETC-03 | review |
 
 **Goal.** `NetVisualOffset` hides corrections over a few frames, and `first_time_predicted` stops
 re-simulated ticks from re-firing footsteps, sounds and effects.
@@ -702,6 +703,40 @@ corrections up to about 7 cm a tick at 4 m/s.
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** Smoothing never affects simulation state.
+
+**Built (review).** `euc_netcode`'s `src/smooth.rs`, tested in `tests/prediction.rs`:
+- `NetVisualOffset { translation, rotation, half_life_s }`, a render-only component: drawn pose =
+  simulated position + `translation`, `rotation · simulated rotation` (`render`). `add(error)`
+  takes a correction (`VisualError`, new pose minus old, now with a `rotation`) and subtracts it,
+  so the drawn pose does not move on the frame of the correction; `decay(dt_s)` halves it every
+  half-life and settles it to zero under 0.1 mm. `decay_visual_offsets(world, dt_s)` runs it
+  for every holder on the render clock and removes settled ones.
+- `SmoothingConfig` (in `PredictionConfig::smoothing`): `half_life_ms` 50, `snap_distance_m` 2.0
+  and `ignore_below_m` 0.001, the spec's < 1 mm ignored, 1 mm to 2 m eased, > 2 m snapped. A
+  half-life of 0 snaps every correction. The settings keep no `live: true`: callers pass the
+  config until NETC-13 reads them.
+- `reconcile` captures the predicted components once before any correction and, for each
+  entity it corrected (rollback or snap), sums the components' `visual_error`, reports it in
+  `max_position_error_m` (snaps now count too) and adds it to the entity's offset.
+  `NoVisualSmoothing` marks entities that never smooth (camera-attached weapons).
+- `PredictionContext::first_time` is renamed `first_time_predicted`, the spec's name; it is
+  false in re-simulation.
+
+Differences from the text:
+- `NetVisualOffset` is not `Reflect` (netcode has no reflection dependency); the rotation and
+  quaternion helpers are local to netcode, since `euc_math::Quat` has no product yet.
+- Nothing draws the offset yet: NETC-13 runs `decay_visual_offsets` on the render clock and has
+  the transform extraction draw `render` (PR #338 review).
+
+Tests (5): `a_resimulated_tick_plays_no_second_footstep` (late input, more than 10 rollbacks a
+client, one footstep per predicted tick, none repeated);
+`corrections_are_drawn_smoothly_in_the_push_scene` (NETC-03's push scene: 64 corrections up to
+6.7 cm in the simulation, the drawn jump at each correction 0 for all of them, the easing at most
+3.7 cm a frame); `smoothing_never_affects_the_simulation` (the same scene with smoothing off
+simulates bit for bit the same); `the_offset_eases_snaps_and_ignores`;
+`camera_attached_entities_never_smooth`. Mutations: re-simulating with
+`first_time_predicted` true, not adding the offset, and adding it with the wrong sign each fail
+a test.
 
 ### NETC-05 Interpolation of remote pawns
 
@@ -844,11 +879,19 @@ a bad tolerance, and a field without a codec step.
 `on_server_report`, `advance` and `apply`), the `describe_layout` log on
 `Disconnected(LayoutMismatch)`, each input message's `arrival_tick` from `Packet.received_at`,
 and on the server the input take by `Owner` and the timing report into the owner slot before
-`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order.
+`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order. It also draws
+NETC-04's smoothing: it runs `decay_visual_offsets` on the render clock and has the transform
+extraction draw `NetVisualOffset::render`.
+
+> **From NETC-04's review.** `decay_visual_offsets` collects a `Vec` a frame and inserts and
+> removes the component as offsets come and settle. NETC-13 makes it allocation-free (a scratch
+> buffer) with no insert or remove churn (keep the component on predicted entities and settle it
+> to zero).
 
 **Tests.** One server and two clients in kernel loops on loopback: the lead settles, predicted
 ticks advance through `Step`, `Resync` and `Hold`, and a pawn is predicted with no added input
-delay.
+delay. The drawn transform of a corrected pawn equals its simulated pose plus its
+`NetVisualOffset`.
 
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 

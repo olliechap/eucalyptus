@@ -14,13 +14,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use euc_ecs::{Component, Entity, With, World, WorldDesc};
+use euc_ecs::{Component, Entity, Resource, With, World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
-    send_timing_report, take_timing_report, HostOwned, InputHistory, Predicted, PredictedComponent,
-    PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionContext,
-    PredictionServer, ServerTimingReport, VisualError,
+    decay_visual_offsets, send_timing_report, take_timing_report, HostOwned, InputHistory,
+    NetVisualOffset, NoVisualSmoothing, Predicted, PredictedComponent, PredictedStep, Prediction,
+    PredictionClient, PredictionConfig, PredictionContext, PredictionServer, ServerTimingReport,
+    SmoothingConfig, VisualError,
 };
 use euc_physics::{BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
 use euc_reflect::Reflect;
@@ -74,6 +75,7 @@ impl PredictedComponent for PawnState {
     fn visual_error(old: &Self, new: &Self) -> Option<VisualError> {
         Some(VisualError {
             translation: Vec3::new(new.x - old.x, 0.0, new.z - old.z),
+            rotation: Quat::IDENTITY,
         })
     }
 
@@ -215,7 +217,29 @@ fn prediction() -> Prediction {
             }
         },
     );
+    p.add_after_physics(
+        "footsteps",
+        |world: &mut World, cx: &PredictionContext<'_>| {
+            if cx.first_time_predicted
+                && let Some(steps) = world.resource_mut::<Footsteps>()
+            {
+                steps.0.push(cx.tick);
+            }
+        },
+    );
     p
+}
+
+/// The one-shot effect the clients record: one footstep a predicted tick, first time only.
+#[derive(Default)]
+struct Footsteps(Vec<u64>);
+impl Resource for Footsteps {}
+
+/// The drawn position of `e` (x, z): its simulated state plus its visual offset.
+fn drawn(world: &World, e: Entity) -> Option<(f32, f32)> {
+    let s = world.get::<PawnState>(e)?;
+    let o = world.get::<NetVisualOffset>(e).copied().unwrap_or_default();
+    Some((s.x + o.translation.x, s.z + o.translation.z))
 }
 
 fn physics() -> PhysicsWorld {
@@ -351,6 +375,12 @@ struct Client {
     ball: BodyHandle,
     /// Each reconcile's largest correction, in metres.
     corrections: Vec<f32>,
+    /// Each correction to the own pawn: how far its drawn position moved at that instant.
+    drawn_jumps: Vec<f32>,
+    /// Each frame: how far the own pawn's drawn position moved, beyond its simulated move.
+    drawn_easing: Vec<f32>,
+    /// The own pawn's simulated state after each predicted tick.
+    sim_log: Vec<PawnState>,
 }
 
 /// The input queue to the server: (server tick it arrives at, client, frame).
@@ -431,6 +461,7 @@ impl Scene {
             add_wall(&mut ph);
             let ball = add_ball(&mut ph);
             world.insert_resource(ph);
+            world.insert_resource(Footsteps::default());
             let channels = ReplicationChannels::from_layout(endpoint.layout()).unwrap();
             let mut core = ReplicationClient::new(reg, channels);
             let predict = PredictionClient::new(prediction(), config);
@@ -447,6 +478,9 @@ impl Scene {
                 vehicle_states: Vec::new(),
                 ball,
                 corrections: Vec::new(),
+                drawn_jumps: Vec::new(),
+                drawn_easing: Vec::new(),
+                sim_log: Vec::new(),
             });
         }
         let class = reg.class("pawn").unwrap();
@@ -623,8 +657,16 @@ impl Scene {
             c.core
                 .receive(&mut c.world, &mut c.endpoint, &c.events)
                 .unwrap();
+            let own = pawn_nets[i].and_then(|n| c.core.map().entity(n));
+            let drawn_before = own.and_then(|e| drawn(&c.world, e));
             let report = c.predict.reconcile(&mut c.world, &c.history);
             c.corrections.push(report.max_position_error_m);
+            if report.max_position_error_m > 0.0
+                && let (Some(a), Some(b)) = (drawn_before, own.and_then(|e| drawn(&c.world, e)))
+            {
+                c.drawn_jumps
+                    .push(((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt());
+            }
             // The other pawn is a kinematic proxy moved to its newest server pose.
             for (j, net) in pawn_nets.iter().enumerate() {
                 let Some(e) = net.and_then(|n| c.core.map().entity(n)) else {
@@ -658,7 +700,20 @@ impl Scene {
             c.history.push(frame.clone()).unwrap();
             let at = tick + 2 + (self.input_delay)(p);
             self.queue.push((at, i, frame.clone()));
+            let sim_before = own.and_then(|e| c.world.get::<PawnState>(e).copied());
+            let drawn_prev = own.and_then(|e| drawn(&c.world, e));
             c.predict.predict(&mut c.world, &c.core, p, Some(&frame));
+            // One render frame a tick: the offsets ease.
+            decay_visual_offsets(&mut c.world, DT as f32);
+            if let Some(e) = own
+                && let (Some(s0), Some(s1)) = (sim_before, c.world.get::<PawnState>(e).copied())
+                && let (Some(d0), Some(d1)) = (drawn_prev, drawn(&c.world, e))
+            {
+                let ex = (d1.0 - d0.0) - (s1.x - s0.x);
+                let ez = (d1.1 - d0.1) - (s1.z - s0.z);
+                c.drawn_easing.push((ex * ex + ez * ez).sqrt());
+                c.sim_log.push(s1);
+            }
             let vehicle = vehicle_net.and_then(|n| c.core.map().entity(n));
             let on = vehicle.is_some_and(|v| c.world.get::<Predicted>(v).is_some());
             c.vehicle_log.push((p, on));
@@ -869,8 +924,8 @@ fn a_state_older_than_the_ring_snaps() {
     // A 50 ms window is 4 ticks: a state arrives about 2 ticks after the server sent it, and
     // the client predicts 6 ahead, so every state is older than the history.
     let config = PredictionConfig {
-        tick_hz: 60,
         max_rewind_ms: 50,
+        ..PredictionConfig::default()
     };
     let mut s = Scene::new(clean, config);
     s.run(100);
@@ -909,8 +964,8 @@ fn a_state_older_than_the_ring_snaps() {
 fn ring_matches_the_rewind_window() {
     assert_eq!(PredictionConfig::default().ring_ticks(), 16);
     let c = PredictionConfig {
-        tick_hz: 60,
         max_rewind_ms: 100,
+        ..PredictionConfig::default()
     };
     assert_eq!(c.ring_ticks(), 7);
 }
@@ -1325,4 +1380,150 @@ fn bench_resim_window() {
     euc_verify_harness::bench::measure("euc_netcode::bench_resim_window", || {
         std::hint::black_box(c.predict.resimulate(&mut c.world, &c.history, from));
     });
+}
+
+// NETC-04: smoothing and first-time events.
+
+/// Late input makes rollbacks; each predicted tick plays its footstep once, never again in
+/// re-simulation.
+#[test]
+fn a_resimulated_tick_plays_no_second_footstep() {
+    let mut s = Scene::new(|i| link(i as u64, 0.05, 30.0), PredictionConfig::default());
+    let mut rng = Xs(7);
+    s.input_delay = Box::new(move |_| {
+        if rng.below(100) < 10 {
+            4 + rng.below(5)
+        } else {
+            0
+        }
+    });
+    s.run(300);
+    for c in &mut s.clients {
+        let st = c.predict.stats().clone();
+        assert!(st.rollbacks > 10, "{st:?}");
+        let steps = &c.world.resource::<Footsteps>().unwrap().0;
+        assert_eq!(steps.len() as u64, st.predicted_ticks);
+        assert!(
+            steps.windows(2).all(|w| w[1] > w[0]),
+            "a tick stepped twice"
+        );
+    }
+}
+
+/// The push scene of NETC-03: simulation corrections near 7 cm a tick, drawn through the
+/// offset. Each correction moves the drawn pawn under 5 cm for 99% of corrections, and the
+/// easing per frame is reported.
+#[test]
+fn corrections_are_drawn_smoothly_in_the_push_scene() {
+    let mut s = Scene::scripted(
+        clean,
+        PredictionConfig::default(),
+        Box::new(|c, _| if c == 0 { (0.0, 0.0) } else { (-1.0, 0.0) }),
+    );
+    s.run(300);
+    let c = &s.clients[0];
+    let mut sim: Vec<f32> = c.corrections.iter().copied().filter(|e| *e > 0.0).collect();
+    sim.sort_by(f32::total_cmp);
+    let mut jumps = c.drawn_jumps.clone();
+    jumps.sort_by(f32::total_cmp);
+    let mut easing = c.drawn_easing.clone();
+    easing.sort_by(f32::total_cmp);
+    assert!(jumps.len() > 30, "{} corrections", jumps.len());
+    let p99 = jumps[jumps.len() * 99 / 100];
+    println!(
+        "push scene: {} corrections, simulation worst {:.3} m, drawn jump p99 {:.4} m, easing per frame worst {:.3} m",
+        jumps.len(),
+        sim.last().unwrap(),
+        p99,
+        easing.last().unwrap()
+    );
+    assert!(
+        *sim.last().unwrap() > 0.05,
+        "the scene corrects by more than 5 cm"
+    );
+    assert!(p99 < 0.05, "drawn jump p99 {p99} m");
+}
+
+/// Smoothing is drawn only: the same scene with smoothing off simulates bit for bit the same.
+#[test]
+fn smoothing_never_affects_the_simulation() {
+    let run = |half_life_ms| {
+        let config = PredictionConfig {
+            smoothing: SmoothingConfig {
+                half_life_ms,
+                ..SmoothingConfig::default()
+            },
+            ..PredictionConfig::default()
+        };
+        let mut s = Scene::scripted(
+            clean,
+            config,
+            Box::new(|c, _| if c == 0 { (0.0, 0.0) } else { (-1.0, 0.0) }),
+        );
+        s.run(250);
+        let log = &s.clients[0].sim_log;
+        log.iter()
+            .map(|p| [p.x, p.z, p.vx, p.vz].map(f32::to_bits))
+            .collect::<Vec<_>>()
+    };
+    let smoothed = run(50);
+    assert_eq!(smoothed, run(0));
+}
+
+fn error(x: f32) -> VisualError {
+    VisualError {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+    }
+}
+
+#[test]
+fn the_offset_eases_snaps_and_ignores() {
+    let config = SmoothingConfig::default();
+    let mut o = NetVisualOffset::default();
+    // A 7 cm correction: the drawn pose stays where it was, then halves every 50 ms.
+    assert!(o.add(&error(0.07), &config));
+    assert_eq!(o.translation.x, -0.07);
+    o.decay(0.05);
+    assert!((o.translation.x + 0.035).abs() < 1e-6);
+    // Under a millimetre: nothing drawn.
+    let before = o;
+    o.add(&error(0.0005), &config);
+    assert_eq!(o, before);
+    // Over 2 m (a teleport): the offset clears and the drawn pose snaps.
+    assert!(!o.add(&error(3.0), &config));
+    assert!(o.is_settled());
+    // A rotation correction eases back to identity.
+    let turn = VisualError {
+        translation: Vec3::ZERO,
+        rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.2),
+    };
+    o.add(&turn, &config);
+    assert!(!o.is_settled());
+    let (_, drawn) = o.render(WorldPos(DVec3::new(0.0, 0.0, 0.0)), turn.rotation);
+    assert!(
+        (drawn.w - 1.0).abs() < 1e-5,
+        "drawn at the old rotation: {drawn:?}"
+    );
+    for _ in 0..60 {
+        o.decay(1.0 / 60.0);
+    }
+    assert!(o.is_settled(), "{o:?}");
+}
+
+#[test]
+fn camera_attached_entities_never_smooth() {
+    let mut s = Scene::scripted(
+        clean,
+        PredictionConfig::default(),
+        Box::new(|c, _| if c == 0 { (0.0, 0.0) } else { (-1.0, 0.0) }),
+    );
+    let own = s.proxy(0, s.pawns[0]).unwrap();
+    s.clients[0].world.insert(own, NoVisualSmoothing).unwrap();
+    s.run(250);
+    let c = &s.clients[0];
+    assert!(c.corrections.iter().any(|e| *e > 0.05));
+    assert!(c.world.get::<NetVisualOffset>(own).is_none());
+    // Unsmoothed, the drawn pose jumps by the whole correction.
+    assert!(c.drawn_jumps.iter().any(|j| *j > 0.05));
 }

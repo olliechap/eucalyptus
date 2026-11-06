@@ -12,6 +12,9 @@
 //!   ring and reconciles with server state, and [`PredictionServer`] runs the same systems on
 //!   owned pawns. [`send_timing_report`] and [`take_timing_report`] carry the timing report in
 //!   replication's owner slot.
+//! - NETC-04: corrections are drawn through a decaying [`NetVisualOffset`] while the simulation
+//!   snaps, and [`PredictionContext::first_time_predicted`] keeps one-shot effects out of
+//!   re-simulation.
 //!
 //! Everything else in the module spec is still to come.
 
@@ -22,6 +25,7 @@ mod input;
 mod predict;
 mod reconcile;
 mod report;
+mod smooth;
 
 pub use buffer::{
     InputBufferConfig, InputBufferStats, ReceiveOutcome, ServerInputBuffer, TakenInput,
@@ -46,6 +50,7 @@ pub use reconcile::{
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
 };
+pub use smooth::{decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
