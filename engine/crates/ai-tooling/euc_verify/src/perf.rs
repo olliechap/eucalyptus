@@ -69,6 +69,13 @@ pub struct Quantity {
     pub unit: String,
 }
 
+/// Words after a unit and `/` that make a rate per time, which [`Quantity::read_cell`] refuses
+/// unless a `UNITS` name covers it (`MB/s`).
+const TIME_WORDS: &[&str] = &[
+    "s", "sec", "secs", "second", "seconds", "ms", "us", "µs", "μs", "ns", "min", "mins", "minute",
+    "minutes", "h", "hr", "hour", "hours", "day", "days",
+];
+
 /// `(unit, dimension, factor to the base unit)`, longest first where prefixes overlap.
 const UNITS: &[(&str, Dimension, f64)] = &[
     ("ns", Dimension::Time, 1e-9),
@@ -142,34 +149,52 @@ impl Quantity {
     }
 
     /// Every number in a budget cell with the unit written after it, in order; `None` when
-    /// the cell offers alternatives.
-    ///
-    /// - `**` is removed. A cell holding ` or `, or ` / ` followed (after optional `≤`, `≥` and
-    ///   spaces) by a digit, offers alternatives. A ` / ` followed by anything else
-    ///   (`≤ 0.05 ms / tick`) means "per".
-    /// - `,` inside a number separates thousands. A number straight after a letter (`p99`,
-    ///   `L2`) is a label and is skipped.
-    /// - The unit is the longest `UNITS` name after the number that is not followed by a
-    ///   letter, a digit or `/`. Failing that, a `k` or `M` straight after the number and not
-    ///   followed by a letter multiplies a count by 1,000 or 1,000,000 (`16k`, `25k/s`). Units
-    ///   are tried first, so `kB`, `kHz` and `MB` are units.
+    /// the cell is refused ([`Quantity::read_cell`] says why).
     pub fn parse_all(cell: &str) -> Option<Vec<Self>> {
-        let cell = cell.replace("**", "");
+        Self::read_cell(cell).ok()
+    }
+
+    /// Every number in a budget cell with the unit written after it, in order, or why the
+    /// cell is refused.
+    ///
+    /// - `**` is removed and tabs are spaces. A number straight after a letter (`p99`, `L2`,
+    ///   `P3`) is a label and is skipped. `,` inside a number separates thousands.
+    /// - A cell holding ` or `, or a `/` between two values (`1 ms / 2 ms`, `≤ 12 B / ≤ 25 B`,
+    ///   `12/25 B`, after any `≤ ≥ < > =` and spaces), offers alternatives. A `/` before a word
+    ///   is "per" (`≤ 0.05 ms / tick`, `4,096/tick`).
+    /// - A range of two values (`2–4 ms`, `60-120 Hz`) gives neither number; a cell whose only
+    ///   number is a range therefore reads as nothing.
+    /// - The unit is the longest `UNITS` name after the number that is not followed by a
+    ///   letter or a digit, or by a `/` that a letter does not follow. A unit followed by `/`
+    ///   and a word is that unit per the word (`0.6 ms/tick`), unless the word is a time
+    ///   (`1 GB/sec`, `2 ms/s`): such a rate is refused, as is a unit before `/` and a space.
+    /// - Failing a unit, a `k` or `M` straight after the number and not followed by a letter
+    ///   multiplies a count by 1,000 or 1,000,000 (`16k`, `25k/s`). Units are tried first, so
+    ///   `kB`, `kHz` and `MB` are units.
+    pub fn read_cell(cell: &str) -> Result<Vec<Self>, &'static str> {
+        let cell = cell.replace("**", "").replace('\t', " ");
         let cell = cell.trim();
         if cell.contains(" or ") {
-            return None;
+            return Err("it offers alternatives");
         }
-        for (at, _) in cell.match_indices(" / ") {
-            let next = cell[at + 3..]
-                .trim_start_matches(|c: char| c == '≤' || c == '≥' || c.is_whitespace())
+        let label_at = |at: usize| {
+            cell[..at]
                 .chars()
-                .next();
-            if next.is_some_and(|c| c.is_ascii_digit()) {
-                return None;
-            }
+                .last()
+                .is_some_and(|c| c.is_alphanumeric())
+        };
+        let sign = |c: char| matches!(c, '≤' | '≥' | '<' | '>' | '=') || c.is_whitespace();
+        // Alternatives anywhere in the cell: a `/` before a value (`1 ms typical / 5 ms worst`).
+        if cell.match_indices('/').any(|(at, _)| {
+            cell[at + 1..]
+                .trim_start_matches(sign)
+                .starts_with(|c: char| c.is_ascii_digit())
+        }) {
+            return Err("it offers alternatives");
         }
         let mut out = Vec::new();
         let mut pos = 0;
+        let mut range_end = false;
         while let Some(offset) = cell[pos..].find(|c: char| c.is_ascii_digit()) {
             let start = pos + offset;
             let rest = &cell[start..];
@@ -177,33 +202,55 @@ impl Quantity {
                 .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
                 .unwrap_or(rest.len());
             pos = start + end;
-            // A number directly after a letter (`p99`, `L2`) is a label, not a value.
-            if cell[..start]
-                .chars()
-                .last()
-                .is_some_and(|c| c.is_alphanumeric())
-            {
+            let label = label_at(start);
+            let tail = &rest[end..];
+            // What follows the number, past spaces: a dash before a digit makes a range, and a
+            // `/` before a value makes alternatives (labels aside: `P3-4`, `L2/L3`).
+            let after_space = tail.trim_start();
+            let dash = after_space
+                .strip_prefix(['–', '-', '—'])
+                .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_ascii_digit()));
+            let in_range = std::mem::replace(&mut range_end, dash);
+            if label || in_range {
+                continue;
+            }
+            if dash {
+                // A range before the cell's first value would let a later number stand in for
+                // it (`2–4 ms at 16 workers`); one after it is context (`≤ 2 ms at 60-120 Hz`).
+                if out.is_empty() {
+                    return Err("it is a range");
+                }
                 continue;
             }
             let number: String = rest[..end].chars().filter(|c| *c != ',').collect();
             let Ok(value) = number.trim_end_matches('.').parse::<f64>() else {
                 continue;
             };
-            let tail = &rest[end..];
-            let after = tail.trim_start();
             let unit = UNITS
                 .iter()
                 .filter(|(name, _, _)| {
-                    after.starts_with(name)
-                        && !after[name.len()..]
+                    after_space.starts_with(name)
+                        && !after_space[name.len()..]
                             .chars()
                             .next()
-                            .is_some_and(|c| c.is_alphanumeric() || c == '/')
+                            .is_some_and(|c| c.is_alphanumeric())
                 })
                 .max_by_key(|(name, _, _)| name.len())
                 .map(|(name, _, _)| *name);
             let quantity = match unit {
-                Some(unit) => Self::new(value, unit),
+                Some(unit) => {
+                    let past = &after_space[unit.len()..];
+                    if let Some(per) = past.strip_prefix('/') {
+                        let word: String = per.chars().take_while(|c| c.is_alphabetic()).collect();
+                        if word.is_empty() {
+                            return Err("a unit before `/` has no word after it");
+                        }
+                        if TIME_WORDS.contains(&word.as_str()) {
+                            return Err("it is a rate per time that no unit names");
+                        }
+                    }
+                    Self::new(value, unit)
+                }
                 None => {
                     let mut chars = tail.chars();
                     let scale = match chars.next() {
@@ -220,7 +267,7 @@ impl Quantity {
             };
             out.push(quantity);
         }
-        Some(out)
+        Ok(out)
     }
 
     /// Whether `other` measures the same thing in the same base unit.
@@ -681,6 +728,43 @@ mod tests {
         assert!(all("≤ 150 ns / ≤ 200 ns").is_none());
         assert!(all("30 / 8 ns").is_none());
         assert!(all("1 ms or 2 ms").is_none());
+        // Shapes the parser refuses rather than guesses at (reviews/ver12-pr314-review.md).
+        assert!(all("<= 150 ns / <= 200 ns").is_none());
+        assert!(all("≤ 150 ns\t/\t≤ 200 ns").is_none());
+        assert!(all("12/25 B").is_none());
+        assert!(all("2–4 ms").is_none());
+        assert!(all("2 - 4 ms").is_none());
+        shape("≤ 0.6 ms/tick", &[(0.6e-3, Dimension::Time)]);
+        shape("40 KiB/s", &[(40.0 * 1024.0, Dimension::Rate)]);
+        // B1: a unit per a time word is a rate no unit names; a bare `/` after a unit is unread.
+        for cell in ["1 GB/sec", "10 B/second", "2 ms/s", "1 ms/µs", "1 ms/ tick"] {
+            assert!(all(cell).is_none(), "{cell}");
+        }
+        // Ranges give neither number, with their own reason; a label is never half a range.
+        assert_eq!(Quantity::read_cell("2–4 ms"), Err("it is a range"));
+        shape("≤ 2 ms at 60-120 Hz", &[(2e-3, Dimension::Time)]);
+        shape("≤ 1 ms (P3-4)", &[(1e-3, Dimension::Time)]);
+        assert_eq!(
+            Quantity::read_cell("12/25 B"),
+            Err("it offers alternatives")
+        );
+        // B3: a `/` before a value anywhere in the cell is alternatives, not only after a value.
+        for cell in [
+            "1 ms typical / 5 ms worst",
+            "1 ms p50 / 2 ms p99",
+            "1–2 ms / 5 ms",
+        ] {
+            assert_eq!(
+                Quantity::read_cell(cell),
+                Err("it offers alternatives"),
+                "{cell}"
+            );
+        }
+        // B4: a range before the first value is refused, so no later number stands in for it.
+        assert_eq!(
+            Quantity::read_cell("2–4 ms at 16 workers"),
+            Err("it is a range")
+        );
         assert_eq!(all("—").unwrap(), []);
     }
 
