@@ -18,17 +18,19 @@ const BLOB: &str = "blob";
 
 /// The four channels, in the spec's order, with their kinds and priorities.
 const CHANNELS: [(&str, Channel, u8); 4] = [
-    (SNAPSHOT, Channel::Sequenced, 2),
+    (SNAPSHOT, Channel::Unreliable, 2),
     (EVENTS, Channel::Reliable { ordered: true }, 3),
     (RPC_UNRELIABLE, Channel::Unreliable, 1),
     (BLOB, Channel::Reliable { ordered: false }, 0),
 ];
 
-/// Adds `snapshot` (Sequenced, 2), `events` (Reliable ordered, 3), `rpc_unreliable`
+/// Adds `snapshot` (Unreliable, 2), `events` (Reliable ordered, 3), `rpc_unreliable`
 /// (Unreliable, 1) and `blob` (Reliable unordered, 0), in that order, each with
 /// `MAX_MESSAGE_BYTES`. Both ends call it at the same point in their layout; transport's
-/// `layout_hash` covers the result. REPL-03 sends on neither `rpc_unreliable` nor `blob`: they
-/// are declared now so the hash does not move when REPL-05 and REPL-10 use them.
+/// `layout_hash` covers the result. `snapshot` was `Sequenced` in wire version 1: replication
+/// orders snapshot state by tick itself, so every acked message was delivered. Nothing is sent
+/// on `rpc_unreliable` or `blob` yet: they are declared now so the hash does not move when
+/// REPL-05 and REPL-10 use them.
 pub fn replication_channels(b: ChannelLayoutBuilder) -> ChannelLayoutBuilder {
     CHANNELS.iter().fold(b, |b, (name, kind, priority)| {
         b.channel(name, *kind, *priority)

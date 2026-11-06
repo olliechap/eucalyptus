@@ -125,7 +125,9 @@ impl NetEntityMap {
         self.by_net.contains_key(&net)
     }
 
-    pub(crate) fn state_tick(&self, net: NetEntity) -> Option<u64> {
+    /// The server tick the entity's snapshot-stream state is from: its `Spawn`'s, then the newest
+    /// state applied.
+    pub fn state_tick(&self, net: NetEntity) -> Option<u64> {
         self.by_net.get(&net).map(|(_, t)| *t)
     }
 
@@ -153,12 +155,24 @@ pub struct ApplyReport {
     /// Components inserted because their value changed.
     pub updated: u32,
     pub removed: u32,
-    /// Chunk entries and snapshot `EventState`s older than the entity's state tick.
+    /// Snapshot entries and snapshot `EventState`s older than the entity's state tick.
     pub dropped_stale: u32,
-    /// Chunk entries for an entity the client does not hold.
+    /// Snapshot entries for an entity the client does not hold and could not buffer.
     pub dropped_unknown: u32,
-    /// Snapshot chunks refused whole.
+    /// `SnapshotMsg`s refused whole.
     pub malformed: u32,
+    /// Delta entries decoded.
+    pub deltas: u32,
+    /// Full-state entries decoded.
+    pub full_states: u32,
+    /// Entries for an entity not spawned yet, kept until its `Spawn`.
+    pub buffered: u32,
+    /// Buffered entries dropped: too old, or past the buffer's entity limit.
+    pub buffer_dropped: u32,
+    /// Deltas skipped because the client no longer holds their baseline.
+    pub missing_baseline: u32,
+    /// Entities named in the `SnapshotNack`s sent.
+    pub nacks_sent: u32,
 }
 
 /// What one [`crate::ReplicationServer::send`] did.
@@ -180,6 +194,24 @@ pub struct SendReport {
     pub encode_errors: u32,
     /// Replicated entities waiting for a free dynamic index.
     pub waiting: u32,
+    /// Components encoded into the state history (delta mode).
+    pub encoded: u32,
+    /// Entities considered for snapshot state, over every client.
+    pub candidates: u32,
+    /// Snapshot entries sent as deltas.
+    pub deltas: u32,
+    /// Snapshot entries sent as full state.
+    pub full_states: u32,
+    /// Entity bodies reused from another client's encode this tick.
+    pub cache_hits: u32,
+    /// Sends that rescanned the world (the first, and after a lost change record).
+    pub resyncs: u32,
+    /// `SnapshotNack` entities honoured since the last send.
+    pub nacks: u32,
+    /// `SnapshotNack` entities ignored (over the per-tick limit, unknown, or malformed).
+    pub nacks_dropped: u32,
+    /// Encodings the state history refused for size.
+    pub history_refused: u32,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`

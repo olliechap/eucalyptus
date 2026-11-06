@@ -46,7 +46,48 @@ fn setup() -> (World, ReplicationClient, ComponentNetId, ComponentNetId) {
         let e = world.spawn();
         client.map.insert(NetEntity::new(i, 0).unwrap(), e, 0);
     }
+    // A baseline at tick 5 for entity 1, for the delta seed.
+    let base = Spot { x: 3.0, tag: 2 };
+    let bytes = msg(|w| base.encode(w).unwrap());
+    let bits = body_bits(|w| base.encode(w).unwrap());
+    client.history.insert(
+        NetEntity::new(1, 0).unwrap(),
+        [(5, vec![(spot, bits, bytes)])].into_iter().collect(),
+    );
     (world, client, spot, mood)
+}
+
+/// The bits `write` writes.
+fn body_bits(write: impl FnOnce(&mut BitWriter<'_>)) -> u32 {
+    let mut buf = vec![0u8; 256];
+    let mut w = BitWriter::new(&mut buf);
+    write(&mut w);
+    w.bits_written() as u32
+}
+
+/// A `SnapshotMsg` at `tick`: groups of `(offset, [(index, body writer)])`.
+type BodyFn<'a> = Box<dyn Fn(&mut BitWriter<'_>) + 'a>;
+fn snapshot(tick: u64, groups: Vec<(u64, Vec<(u32, BodyFn<'_>)>)>) -> Vec<u8> {
+    msg(|w| {
+        w.write_bits(5, 8).unwrap();
+        w.write_bits(tick, 64).unwrap();
+        w.write_varuint(0).unwrap();
+        w.write_varuint(groups.len() as u64).unwrap();
+        for (offset, entities) in &groups {
+            w.write_varuint(*offset).unwrap();
+            w.write_varuint(entities.len() as u64).unwrap();
+            let mut prev: Option<u32> = None;
+            for (index, body) in entities {
+                w.write_varuint(u64::from(prev.map_or(*index, |p| index - p - 1)))
+                    .unwrap();
+                w.write_bits(0, 10).unwrap();
+                w.write_varuint(u64::from(body_bits(|w| body(w)))).unwrap();
+                body(w);
+                prev = Some(*index);
+            }
+        }
+        w.write_varuint(0).unwrap();
+    })
 }
 
 fn msg(write: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
@@ -58,7 +99,8 @@ fn msg(write: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
     buf
 }
 
-/// Valid messages to mutate: a `Spawn`, an `EventState` each way, a `Despawn` and a chunk.
+/// Valid messages to mutate: a `Spawn`, an `EventState` each way, a `Despawn` and a
+/// `SnapshotMsg` with a delta and full states.
 fn seeds(spot: ComponentNetId, mood: ComponentNetId) -> Vec<Vec<u8>> {
     assert!(mood < spot);
     let net = |i| u64::from(NetEntity::new(i, 0).unwrap().to_bits());
@@ -98,17 +140,44 @@ fn seeds(spot: ComponentNetId, mood: ComponentNetId) -> Vec<Vec<u8>> {
             w.write_bits(5, 64).unwrap();
             w.write_bits(net(3), 32).unwrap();
         }),
-        msg(|w| {
-            w.write_bits(1, 8).unwrap();
-            w.write_bits(6, 64).unwrap();
-            w.write_varuint(2).unwrap();
-            w.write_bits(net(0), 32).unwrap();
-            w.write_varuint(1).unwrap();
-            w.write_varuint(u64::from(spot.index())).unwrap();
-            Spot { x: -2.0, tag: 1 }.encode(w).unwrap();
-            w.write_bits(net(1), 32).unwrap();
-            w.write_varuint(0).unwrap();
-        }),
+        snapshot(
+            6,
+            vec![
+                (
+                    1,
+                    vec![(
+                        1,
+                        Box::new(move |w: &mut BitWriter<'_>| {
+                            w.write_bool(true).unwrap();
+                            w.write_bool(true).unwrap();
+                            Spot { x: 3.5, tag: 2 }
+                                .encode_delta(&Spot { x: 3.0, tag: 2 }, w)
+                                .unwrap();
+                            w.write_bool(false).unwrap();
+                        }) as BodyFn<'_>,
+                    )],
+                ),
+                (
+                    0,
+                    vec![
+                        (
+                            0,
+                            Box::new(move |w: &mut BitWriter<'_>| {
+                                w.write_varuint(1).unwrap();
+                                w.write_varuint(u64::from(spot.index())).unwrap();
+                                Spot { x: -2.0, tag: 1 }.encode(w).unwrap();
+                            }) as BodyFn<'_>,
+                        ),
+                        (
+                            2,
+                            Box::new(|w: &mut BitWriter<'_>| {
+                                w.write_varuint(0).unwrap();
+                            }),
+                        ),
+                    ],
+                ),
+            ],
+        ),
     ]
 }
 
@@ -118,8 +187,12 @@ fn feed(world: &mut World, client: &mut ReplicationClient, bytes: &[u8]) {
     if client.validate_event(bytes).is_ok() {
         client.apply_event(world, bytes, &mut report).unwrap();
     }
-    if client.validate_chunk(bytes).is_ok() {
-        client.apply_chunk(world, bytes, &mut report).unwrap();
+    if let Ok((tick, staged)) = client.decode_snapshot(bytes) {
+        let mut nacks = Vec::new();
+        client
+            .apply_snapshot(world, tick, staged, &mut nacks, &mut report)
+            .unwrap();
+        assert!(nacks.len() <= MAX_NACK);
     }
 }
 
@@ -128,7 +201,7 @@ fn the_seeds_are_valid() {
     let (mut world, mut client, spot, mood) = setup();
     for (i, m) in seeds(spot, mood).iter().enumerate() {
         let event = client.validate_event(m);
-        let chunk = client.validate_chunk(m);
+        let chunk = client.decode_snapshot(m).map(|_| ());
         assert!(
             event.is_ok() != chunk.is_ok(),
             "seed {i}: {event:?} {chunk:?}"
@@ -139,11 +212,15 @@ fn the_seeds_are_valid() {
         if client.validate_event(&m).is_ok() {
             client.apply_event(&mut world, &m, &mut report).unwrap();
         } else {
-            client.apply_chunk(&mut world, &m, &mut report).unwrap();
+            let (tick, staged) = client.decode_snapshot(&m).unwrap();
+            client
+                .apply_snapshot(&mut world, tick, staged, &mut Vec::new(), &mut report)
+                .unwrap();
         }
     }
     assert_eq!(report.spawned, 1);
     assert_eq!(report.despawned, 1);
+    assert_eq!((report.deltas, report.full_states), (1, 2));
     assert!(report.updated >= 2);
 }
 
@@ -183,13 +260,28 @@ fn client_decoders_never_panic() {
 #[test]
 fn huge_counts_are_refused_without_allocating() {
     let (_world, client, spot, _) = setup();
-    let chunk = msg(|w| {
-        w.write_bits(1, 8).unwrap();
+    let groups = msg(|w| {
+        w.write_bits(5, 8).unwrap();
         w.write_bits(1, 64).unwrap();
+        w.write_varuint(0).unwrap();
         w.write_varuint(u64::MAX >> 1).unwrap();
     });
     assert!(matches!(
-        client.validate_chunk(&chunk),
+        client.decode_snapshot(&groups),
+        Err(ReplicationError::Protocol { .. })
+    ));
+    let components = snapshot(
+        1,
+        vec![(
+            0,
+            vec![(
+                0,
+                Box::new(|w: &mut BitWriter<'_>| w.write_varuint(1 << 40).unwrap()) as BodyFn<'_>,
+            )],
+        )],
+    );
+    assert!(matches!(
+        client.decode_snapshot(&components),
         Err(ReplicationError::Protocol { .. })
     ));
     let spawn = msg(|w| {
@@ -210,7 +302,7 @@ fn huge_counts_are_refused_without_allocating() {
 
 #[test]
 fn hostile_events_are_protocol_errors() {
-    let (_world, client, spot, mood) = setup();
+    let (_world, client, _spot, mood) = setup();
     let net = |i: u32, g: u16| u64::from(NetEntity::new(i, g).unwrap().to_bits());
     let spawn = |index: u64, class: u64, extra: bool| {
         msg(|w| {
@@ -259,30 +351,88 @@ fn hostile_events_are_protocol_errors() {
     assert!(refused(&[0, 1, 0]), "a second `Hello`");
     assert!(
         refused(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-        "a chunk on `events`"
+        "a retired chunk on `events`"
     );
     assert!(refused(&[9]), "a reserved kind");
-    // An event-stream component in a chunk.
-    let chunk = msg(|w| {
-        w.write_bits(1, 8).unwrap();
-        w.write_bits(1, 64).unwrap();
-        w.write_varuint(1).unwrap();
-        w.write_bits(net(0, 0), 32).unwrap();
-        w.write_varuint(1).unwrap();
-        w.write_varuint(u64::from(mood.index())).unwrap();
-        Mood::Calm.encode(w).unwrap();
-    });
-    assert!(client.validate_chunk(&chunk).is_err());
-    // Entities out of order.
-    let chunk = msg(|w| {
-        w.write_bits(1, 8).unwrap();
-        w.write_bits(1, 64).unwrap();
-        w.write_varuint(2).unwrap();
-        w.write_bits(net(1, 0), 32).unwrap();
-        w.write_varuint(0).unwrap();
-        w.write_bits(net(0, 0), 32).unwrap();
-        w.write_varuint(0).unwrap();
-    });
-    assert!(client.validate_chunk(&chunk).is_err());
-    let _ = spot;
+}
+
+#[test]
+fn hostile_snapshots_are_refused_whole() {
+    let (_world, client, spot, mood) = setup();
+    let refused = |m: &[u8]| client.decode_snapshot(m).is_err();
+    let full = |id: u16| -> BodyFn<'static> {
+        Box::new(move |w: &mut BitWriter<'_>| {
+            w.write_varuint(1).unwrap();
+            w.write_varuint(u64::from(id)).unwrap();
+            if id == 0 {
+                Mood::Calm.encode(w).unwrap();
+            } else {
+                Spot { x: 0.0, tag: 0 }.encode(w).unwrap();
+            }
+        })
+    };
+    assert!(mood.index() == 0 && spot.index() == 1);
+    assert!(!refused(&snapshot(3, vec![(0, vec![(0, full(1))])])));
+    assert!(
+        refused(&snapshot(3, vec![(0, vec![(0, full(0))])])),
+        "an event-stream component"
+    );
+    let delta = || -> BodyFn<'static> {
+        Box::new(|w: &mut BitWriter<'_>| {
+            w.write_bool(false).unwrap();
+            w.write_bool(false).unwrap();
+        })
+    };
+    assert!(!refused(&snapshot(6, vec![(1, vec![(1, delta())])])));
+    assert!(
+        refused(&snapshot(
+            6,
+            vec![(1, vec![(1, delta())]), (0, vec![(1, full(1))])]
+        )),
+        "an entity listed twice"
+    );
+    assert!(
+        refused(&snapshot(
+            6,
+            vec![(0, vec![(0, full(1))]), (0, vec![(1, full(1))])]
+        )),
+        "groups that repeat an offset"
+    );
+    assert!(
+        refused(&snapshot(
+            3,
+            vec![(0, vec![(0, full(1))]), (1, vec![(1, full(1))])]
+        )),
+        "groups out of order"
+    );
+    assert!(
+        refused(&snapshot(50, vec![(40, vec![(1, full(1))])])),
+        "a baseline outside the ring"
+    );
+    assert!(
+        refused(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        "a retired chunk"
+    );
+    // A body shorter than its length.
+    let mut short = snapshot(3, vec![(0, vec![(0, full(1))])]);
+    short.push(0);
+    assert!(refused(&short), "bytes after the end");
+    // A delta adding a component its baseline holds.
+    let add_held = snapshot(
+        6,
+        vec![(
+            1,
+            vec![(
+                1,
+                Box::new(move |w: &mut BitWriter<'_>| {
+                    w.write_bool(false).unwrap();
+                    w.write_bool(true).unwrap();
+                    w.write_varuint(1).unwrap();
+                    w.write_varuint(u64::from(spot.index())).unwrap();
+                    Spot { x: 0.0, tag: 0 }.encode(w).unwrap();
+                }) as BodyFn<'_>,
+            )],
+        )],
+    );
+    assert!(refused(&add_held), "an addition the baseline holds");
 }

@@ -157,7 +157,7 @@ pub use registry::{
     SCHEMA_ENCODING,
 };
 pub use rpc::{Rpc, RpcDirection};
-pub use server::ReplicationServer;
+pub use server::{EncodedComponent, ReplicationServer, SendMode, Snapshot};
 pub use state::{ApplyReport, NetDespawned, NetEntityMap, NetSpawned, ReplicatedState, SendReport};
 pub use wire::WIRE_VERSION;
 

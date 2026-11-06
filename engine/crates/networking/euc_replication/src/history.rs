@@ -111,6 +111,10 @@ impl StateBuf {
         self.comps.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.comps.len()
+    }
+
     /// `(id, bits, bytes)` in id order.
     pub fn iter(&self) -> impl Iterator<Item = (ComponentNetId, u32, &[u8])> + '_ {
         self.comps.iter().map(|&(id, bits, at)| {
@@ -383,6 +387,46 @@ impl StateHistory {
     /// Sets refused for size: see [`Self::set`].
     pub fn refused(&self) -> u64 {
         self.refused
+    }
+
+    /// The entity's snapshot-stream components at `tick`, in id order, without a buffer; empty
+    /// where [`Self::state_at`] is `false`.
+    pub fn components_at(
+        &self,
+        net: NetEntity,
+        tick: u64,
+    ) -> impl Iterator<Item = (ComponentNetId, u32, &[u8])> + '_ {
+        let entity = self.entity(net).filter(|e| {
+            self.newest
+                .is_some_and(|n| tick <= n && tick + self.ring > n && tick >= e.born)
+        });
+        entity.into_iter().flat_map(move |e| {
+            e.comps.iter().filter_map(move |comp| {
+                if !self.comps[usize::from(comp.id)].1 {
+                    return None;
+                }
+                self.value_at(e, comp, tick)
+                    .map(|(bits, bytes)| (ComponentNetId::new(comp.id), bits, bytes))
+            })
+        })
+    }
+
+    /// Every component's newest encoding (both streams), in id order.
+    pub fn latest_all(
+        &self,
+        net: NetEntity,
+    ) -> impl Iterator<Item = (ComponentNetId, u32, &[u8])> + '_ {
+        self.entity(net).into_iter().flat_map(move |e| {
+            e.comps.iter().filter_map(move |comp| {
+                self.value_at(e, comp, u64::MAX)
+                    .map(|(bits, bytes)| (ComponentNetId::new(comp.id), bits, bytes))
+            })
+        })
+    }
+
+    /// The tick `spawn` started the entity at.
+    pub fn born(&self, net: NetEntity) -> Option<u64> {
+        self.entity(net).map(|e| e.born)
     }
 
     /// Capacity in bytes: what the history holds, not what it uses.

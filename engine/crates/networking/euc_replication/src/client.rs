@@ -1,6 +1,7 @@
-//! The client core: the handshake, and applying the server's messages (REPL-03).
+//! The client core: the handshake, applying the server's messages (REPL-03), and the snapshot
+//! history deltas decode against (REPL-04).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
@@ -9,14 +10,29 @@ use euc_transport::{BitReader, ConnectionId, DisconnectReason, Endpoint, Transpo
 
 use crate::state::{ApplyReport, NetDespawned, NetEntityMap, NetSpawned, ReplicatedState};
 use crate::wire::{
-    check_padding, protocol, read_component_count, read_component_id, read_entity_count,
-    read_net_entity, Hello, DYNAMIC_INDEX_LIMIT, KIND_CHUNK, KIND_DESPAWN, KIND_EVENT_STATE,
-    KIND_HELLO, KIND_SPAWN, WIRE_VERSION,
+    self, check_padding, protocol, read_component_count, read_component_id, read_net_entity, Hello,
+    DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE, KIND_HELLO, KIND_SPAWN, MAX_NACK,
+    RING_TICKS, WIRE_VERSION,
 };
 use crate::{
     ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, ReplicationChannels,
     ReplicationError, ReplicationRegistry, StreamKind,
 };
+
+/// Entities without a proxy whose snapshot state the client buffers until their `Spawn`.
+const MAX_BUFFERED: usize = 1024;
+
+/// One entity's snapshot-stream state at a tick: components in id order, each its bits and
+/// encoding.
+type State = Vec<(ComponentNetId, u32, Vec<u8>)>;
+
+/// One decoded entity of a `SnapshotMsg`, before anything is applied.
+struct Staged {
+    net: NetEntity,
+    full: bool,
+    /// `None`: the delta's baseline is gone, and the body was skipped.
+    state: Option<State>,
+}
 
 /// The kernel's tick rates; a server `Hello` outside them is refused.
 const TICK_RATES: std::ops::RangeInclusive<u16> = 10..=240;
@@ -40,8 +56,15 @@ pub struct ReplicationClient {
     hello_ok: bool,
     server_tick: Option<u64>,
     server_tick_rate: Option<u16>,
+    /// The server `Hello`'s `ring_ticks`.
+    ring_ticks: u16,
+    /// Per entity, mapped or not, the snapshot states received, by tick.
+    history: BTreeMap<NetEntity, BTreeMap<u64, State>>,
+    /// The newest `SnapshotMsg` tick received.
+    newest: Option<u64>,
+    /// Per entity, the tick its last `SnapshotNack` went at.
+    nacked: BTreeMap<NetEntity, u64>,
     scratch: Vec<u8>,
-    listed: Vec<ComponentNetId>,
 }
 
 impl std::fmt::Debug for ReplicationClient {
@@ -69,14 +92,18 @@ impl ReplicationClient {
             hello_ok: false,
             server_tick: None,
             server_tick_rate: None,
+            ring_ticks: *RING_TICKS.start(),
+            history: BTreeMap::new(),
+            newest: None,
+            nacked: BTreeMap::new(),
             scratch: Vec::new(),
-            listed: Vec::new(),
         }
     }
 
-    /// Sends the `Hello` once connected; applies `events` messages in order, then snapshot
-    /// chunks. A refused server `Hello` or a malformed `events` message disconnects and returns
-    /// the error; a malformed chunk is dropped and counted. When the connection goes, every
+    /// Sends the `Hello` once connected; applies `events` messages in order, then each
+    /// `SnapshotMsg`. A refused server `Hello` or a malformed `events` message disconnects and
+    /// returns the error; a malformed `SnapshotMsg` is dropped whole and counted. Deltas whose
+    /// baseline the client no longer holds are skipped and nacked. When the connection goes, every
     /// proxy is despawned.
     pub fn receive(
         &mut self,
@@ -108,6 +135,7 @@ impl ReplicationClient {
                 class_table_hash: self.registry.class_table_hash(),
                 tick_rate: 0,
                 server_tick: 0,
+                ring_ticks: 0,
             };
             if let Some(conn) = endpoint.connection_mut(id)
                 && conn.send(self.channels.events, &hello.encode()).is_ok()
@@ -126,17 +154,42 @@ impl ReplicationClient {
                 return Err(e);
             }
         }
+        let mut nacks = Vec::new();
         for m in &events.messages {
             if m.connection != id || m.channel != self.channels.snapshot || !self.hello_ok {
                 continue;
             }
-            if self.validate_chunk(&m.payload).is_err() {
-                report.malformed += 1;
-                continue;
+            match self.decode_snapshot(&m.payload) {
+                Ok((tick, staged)) => {
+                    self.apply_snapshot(world, tick, staged, &mut nacks, &mut report)?;
+                }
+                Err(_) => report.malformed += 1,
             }
-            self.apply_chunk(world, &m.payload, &mut report)?;
+        }
+        self.prune(&mut report);
+        if !nacks.is_empty() && self.hello_ok {
+            nacks.sort_unstable();
+            nacks.dedup();
+            nacks.truncate(MAX_NACK);
+            let tick = self.newest.unwrap_or(0);
+            if let Ok(bytes) = wire::nack(tick, &nacks)
+                && let Some(conn) = endpoint.connection_mut(id)
+                && conn.send(self.channels.snapshot, &bytes).is_ok()
+            {
+                report.nacks_sent += nacks.len() as u32;
+                for net in nacks {
+                    self.nacked.insert(net, tick);
+                }
+            }
         }
         Ok(report)
+    }
+
+    /// Forgets the snapshot states held for `net`, as if they were lost: the next delta against
+    /// them is nacked. For tests.
+    #[doc(hidden)]
+    pub fn forget_history(&mut self, net: NetEntity) {
+        self.history.remove(&net);
     }
 
     pub fn map(&self) -> &NetEntityMap {
@@ -181,6 +234,9 @@ impl ReplicationClient {
         self.hello_ok = false;
         self.server_tick = None;
         self.server_tick_rate = None;
+        self.history.clear();
+        self.newest = None;
+        self.nacked.clear();
     }
 
     /// Unmaps proxies client code despawned.
@@ -216,6 +272,10 @@ impl ReplicationClient {
             if !TICK_RATES.contains(&hello.tick_rate) {
                 return Err(protocol("a server tick rate outside 10 to 240"));
             }
+            if !RING_TICKS.contains(&hello.ring_ticks) {
+                return Err(protocol("a server ring outside 32 to 512 ticks"));
+            }
+            self.ring_ticks = hello.ring_ticks;
             self.hello_ok = true;
             self.server_tick = Some(hello.server_tick);
             self.server_tick_rate = Some(hello.tick_rate);
@@ -229,20 +289,13 @@ impl ReplicationClient {
         self.apply_event(world, bytes, report)
     }
 
-    /// The component list of a `Spawn` or chunk entry, decoded and dropped.
-    fn skip_components(
-        &self,
-        r: &mut BitReader<'_>,
-        snapshot_only: bool,
-    ) -> Result<(), ReplicationError> {
+    /// A `Spawn`'s component list, decoded and dropped.
+    fn skip_components(&self, r: &mut BitReader<'_>) -> Result<(), ReplicationError> {
         let registered = self.streams.len();
         let n = read_component_count(r, registered)?;
         let mut prev = None;
         for _ in 0..n {
             let id = read_component_id(r, registered, prev)?;
-            if snapshot_only && self.streams[usize::from(id.index())] != StreamKind::Snapshot {
-                return Err(protocol("an event-stream component in a snapshot chunk"));
-            }
             let c = self
                 .registry
                 .component(id)
@@ -274,7 +327,7 @@ impl ReplicationClient {
                     r.read_bits(64)?;
                     r.read_bits(64)?;
                 }
-                self.skip_components(&mut r, false)?;
+                self.skip_components(&mut r)?;
             }
             KIND_DESPAWN => {
                 r.read_bits(64)?;
@@ -326,23 +379,45 @@ impl ReplicationClient {
                 } else {
                     None
                 };
+                // Mapped before anything is inserted, so a world error leaves no unmapped proxy:
+                // the proxy is despawned and unmapped again (N4).
                 let entity = world.spawn();
-                world.insert(entity, NetId(net))?;
-                world.insert(entity, NetReplicate { class, template })?;
-                let n = r.read_varuint()?;
-                for _ in 0..n {
-                    let id = ComponentNetId::new(r.read_varuint()? as u16);
-                    let c = self
-                        .registry
-                        .component(id)
-                        .ok_or(protocol("an unknown component id"))?;
-                    (c.apply)(world, entity, &mut r, &mut self.scratch)?;
-                }
                 self.map.insert(net, entity, tick);
+                let inserted = (|| -> Result<(), ReplicationError> {
+                    world.insert(entity, NetId(net))?;
+                    world.insert(entity, NetReplicate { class, template })?;
+                    let n = r.read_varuint()?;
+                    for _ in 0..n {
+                        let id = ComponentNetId::new(r.read_varuint()? as u16);
+                        let c = self
+                            .registry
+                            .component(id)
+                            .ok_or(protocol("an unknown component id"))?;
+                        (c.apply)(world, entity, &mut r, &mut self.scratch)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = inserted {
+                    self.map.remove(net);
+                    let _ = world.despawn(entity);
+                    return Err(e);
+                }
                 world.send_event(NetSpawned { entity, net });
                 report.spawned += 1;
+                // Snapshot state that arrived before the `Spawn`, if newer.
+                let newer = self
+                    .history
+                    .get(&net)
+                    .and_then(|h| h.last_key_value())
+                    .filter(|(at, _)| **at > tick)
+                    .map(|(at, state)| (*at, state.clone()));
+                if let Some((at, state)) = newer {
+                    self.apply_state(world, net, entity, at, &state, report)?;
+                }
             }
             KIND_DESPAWN => {
+                self.history.remove(&net);
+                self.nacked.remove(&net);
                 if self.gone.remove(&net) {
                     return Ok(());
                 }
@@ -382,79 +457,271 @@ impl ReplicationClient {
         Ok(())
     }
 
-    fn validate_chunk(&self, bytes: &[u8]) -> Result<(), ReplicationError> {
-        let mut r = BitReader::new(bytes);
-        if r.read_bits(8)? as u8 != KIND_CHUNK {
-            return Err(protocol("a message on `snapshot` that is not a chunk"));
-        }
-        r.read_bits(64)?;
-        let n = read_entity_count(&mut r)?;
-        let mut prev = None;
-        for _ in 0..n {
-            prev = Some(read_net_entity(&mut r, prev)?);
-            self.skip_components(&mut r, true)?;
-        }
-        check_padding(&mut r)
+    /// Decodes a whole `SnapshotMsg` without applying any of it: its structure, every body,
+    /// and each delta against the history.
+    fn decode_snapshot(&self, bytes: &[u8]) -> Result<(u64, Vec<Staged>), ReplicationError> {
+        let mut staged: Vec<Staged> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let tick = wire::read_snapshot(bytes, self.ring_ticks, |tick, e, r| {
+            if !seen.insert(e.net) {
+                return Err(protocol("an entity listed twice in a `SnapshotMsg`"));
+            }
+            if e.net.index() >= DYNAMIC_INDEX_LIMIT {
+                return Err(protocol("a snapshot entity index at or above 2^21"));
+            }
+            let state = if e.offset == 0 {
+                Some(self.read_full(r)?)
+            } else {
+                match self
+                    .history
+                    .get(&e.net)
+                    .and_then(|h| h.get(&(tick - e.offset)))
+                {
+                    Some(base) => Some(self.read_delta(base, r)?),
+                    None => {
+                        wire::skip_bits(r, e.len)?;
+                        None
+                    }
+                }
+            };
+            staged.push(Staged {
+                net: e.net,
+                full: e.offset == 0,
+                state,
+            });
+            Ok(())
+        })?;
+        Ok((tick, staged))
     }
 
-    /// Applies a validated chunk.
-    fn apply_chunk(
+    fn snapshot_component(
+        &self,
+        id: ComponentNetId,
+    ) -> Result<&crate::RegisteredComponent, ReplicationError> {
+        if self.streams[usize::from(id.index())] != StreamKind::Snapshot {
+            return Err(protocol("an event-stream component in a `SnapshotMsg`"));
+        }
+        self.registry
+            .component(id)
+            .ok_or(protocol("an unknown component id"))
+    }
+
+    /// A component list: count, then id gaps and encodings, ids increasing.
+    fn read_list(
+        &self,
+        r: &mut BitReader<'_>,
+        out: &mut State,
+        not_in: Option<&State>,
+    ) -> Result<(), ReplicationError> {
+        let registered = self.streams.len();
+        let n = read_component_count(r, registered)?;
+        let mut prev: Option<u16> = None;
+        for _ in 0..n {
+            let gap = r.read_varuint()?;
+            let id = match prev {
+                None => Some(gap),
+                Some(p) => u64::from(p).checked_add(gap).and_then(|i| i.checked_add(1)),
+            }
+            .filter(|i| *i < registered as u64)
+            .ok_or(protocol("an unknown component id"))?;
+            let id = ComponentNetId::new(id as u16);
+            if not_in.is_some_and(|b| b.iter().any(|(c, _, _)| *c == id)) {
+                return Err(protocol("a delta adding a component its baseline holds"));
+            }
+            let c = self.snapshot_component(id)?;
+            let mut bytes = Vec::new();
+            let bits = (c.read_value)(r, &mut bytes)?;
+            out.push((id, bits, bytes));
+            prev = Some(id.index());
+        }
+        Ok(())
+    }
+
+    fn read_full(&self, r: &mut BitReader<'_>) -> Result<State, ReplicationError> {
+        let mut out = State::new();
+        self.read_list(r, &mut out, None)?;
+        Ok(out)
+    }
+
+    fn read_delta(&self, base: &State, r: &mut BitReader<'_>) -> Result<State, ReplicationError> {
+        let mut changed = Vec::with_capacity(base.len());
+        for _ in base {
+            changed.push(r.read_bool()?);
+        }
+        let mut out = State::new();
+        for ((id, bits, bytes), changed) in base.iter().zip(changed) {
+            if !changed {
+                out.push((*id, *bits, bytes.clone()));
+                continue;
+            }
+            if r.read_bool()? {
+                let c = self.snapshot_component(*id)?;
+                let mut now = Vec::new();
+                let bits = (c.delta_decode)(bytes, r, &mut now)?;
+                out.push((*id, bits, now));
+            }
+        }
+        if r.read_bool()? {
+            let mut added = State::new();
+            self.read_list(r, &mut added, Some(base))?;
+            if added.is_empty() {
+                return Err(protocol("an empty list of additions"));
+            }
+            out.extend(added);
+            out.sort_unstable_by_key(|(id, _, _)| *id);
+        }
+        Ok(out)
+    }
+
+    /// Records a decoded `SnapshotMsg` in the history and applies what is newer than each
+    /// proxy's state.
+    fn apply_snapshot(
         &mut self,
         world: &mut World,
-        bytes: &[u8],
+        tick: u64,
+        staged: Vec<Staged>,
+        nacks: &mut Vec<NetEntity>,
         report: &mut ApplyReport,
     ) -> Result<(), ReplicationError> {
-        let mut r = BitReader::new(bytes);
-        r.read_bits(8)?;
-        let tick = r.read_bits(64)?;
         self.heard(tick);
-        let n = r.read_varuint()?;
-        for _ in 0..n {
-            let net = NetEntity::from_bits(r.read_bits(32)? as u32);
-            let target = match (self.map.entity(net), self.map.state_tick(net)) {
-                (Some(entity), Some(at)) if tick >= at => Some(entity),
-                (Some(_), _) => {
-                    report.dropped_stale += 1;
-                    None
-                }
-                (None, _) => {
-                    report.dropped_unknown += 1;
-                    None
-                }
-            };
-            let count = r.read_varuint()?;
-            self.listed.clear();
-            for _ in 0..count {
-                let id = ComponentNetId::new(r.read_varuint()? as u16);
-                let c = self
-                    .registry
-                    .component(id)
-                    .ok_or(protocol("an unknown component id"))?;
-                match target {
-                    Some(entity) => {
-                        if (c.apply)(world, entity, &mut r, &mut self.scratch)? {
-                            report.updated += 1;
-                        }
-                    }
-                    None => (c.skip)(&mut r)?,
-                }
-                self.listed.push(id);
+        let newest = self.newest.map_or(tick, |n| n.max(tick));
+        self.newest = Some(newest);
+        // Throttle: one nack per entity per quarter second of ticks.
+        let gap = u64::from(self.server_tick_rate.unwrap_or(60) / 4).max(1);
+        for s in staged {
+            if self.gone.contains(&s.net) {
+                report.dropped_unknown += 1;
+                continue;
             }
-            let Some(entity) = target else {
+            let Some(state) = s.state else {
+                // A message older than state the client already holds needs no baseline: its
+                // baseline may have left the ring behind that newer state.
+                let newer_held = self
+                    .history
+                    .get(&s.net)
+                    .and_then(|h| h.last_key_value())
+                    .is_some_and(|(at, _)| *at >= tick)
+                    || self.map.state_tick(s.net).is_some_and(|at| at >= tick);
+                if newer_held {
+                    report.dropped_stale += 1;
+                    continue;
+                }
+                // A message older than the newest server tick heard (on either channel) for an
+                // entity the client neither holds nor buffers: one whose `Despawn` overtook it.
+                if self.server_tick.is_some_and(|t| tick < t)
+                    && !self.map.contains(s.net)
+                    && !self.history.contains_key(&s.net)
+                {
+                    report.dropped_unknown += 1;
+                    continue;
+                }
+                report.missing_baseline += 1;
+                if tick == newest
+                    && self.nacked.get(&s.net).is_none_or(|at| at + gap <= tick)
+                    && nacks.len() < MAX_NACK
+                {
+                    nacks.push(s.net);
+                }
                 continue;
             };
-            self.map.set_state_tick(net, tick);
-            // A listed entity's full snapshot state is authoritative about absence.
-            for c in self.registry.components() {
-                if self.streams[usize::from(c.net_id.index())] == StreamKind::Snapshot
-                    && self.listed.binary_search(&c.net_id).is_err()
-                    && (c.remove)(world, entity)?
-                {
-                    report.removed += 1;
+            if s.full {
+                report.full_states += 1;
+            } else {
+                report.deltas += 1;
+            }
+            let entity = self.map.entity(s.net);
+            let entries = self.history.entry(s.net).or_default();
+            entries.entry(tick).or_insert_with(|| state.clone());
+            match entity {
+                Some(entity) => {
+                    if self.map.state_tick(s.net).is_some_and(|at| tick < at) {
+                        report.dropped_stale += 1;
+                        continue;
+                    }
+                    self.apply_state(world, s.net, entity, tick, &state, report)?;
+                }
+                None => report.buffered += 1,
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the proxy's snapshot-stream components `state`: inserts the ones that differ and
+    /// removes the absent ones.
+    fn apply_state(
+        &mut self,
+        world: &mut World,
+        net: NetEntity,
+        entity: Entity,
+        tick: u64,
+        state: &State,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        self.map.set_state_tick(net, tick);
+        for c in self.registry.components() {
+            if self.streams[usize::from(c.net_id.index())] != StreamKind::Snapshot {
+                continue;
+            }
+            match state.iter().find(|(id, _, _)| *id == c.net_id) {
+                Some((_, _, bytes)) => {
+                    if (c.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
+                        report.updated += 1;
+                    }
+                }
+                None => {
+                    if (c.remove)(world, entity)? {
+                        report.removed += 1;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Drops states that left the ring (keeping each entity's newest), and buffered states
+    /// older than a second.
+    fn prune(&mut self, report: &mut ApplyReport) {
+        let Some(newest) = self.newest else {
+            return;
+        };
+        let keep_from = (newest + 1).saturating_sub(u64::from(self.ring_ticks));
+        let buffer_from = newest.saturating_sub(u64::from(self.server_tick_rate.unwrap_or(60)));
+        let map = &self.map;
+        self.history.retain(|net, states| {
+            let mapped = map.contains(*net);
+            if !mapped
+                && states
+                    .last_key_value()
+                    .is_some_and(|(at, _)| *at < buffer_from)
+            {
+                report.buffer_dropped += 1;
+                return false;
+            }
+            while states.len() > 1
+                && states
+                    .first_key_value()
+                    .is_some_and(|(at, _)| *at < keep_from)
+            {
+                states.pop_first();
+            }
+            !states.is_empty()
+        });
+        // At most `MAX_BUFFERED` unmapped entities: the ones whose newest state is oldest go.
+        let mut unmapped: Vec<(u64, NetEntity)> = self
+            .history
+            .iter()
+            .filter(|(net, _)| !self.map.contains(**net))
+            .filter_map(|(net, states)| states.last_key_value().map(|(at, _)| (*at, *net)))
+            .collect();
+        if unmapped.len() > MAX_BUFFERED {
+            unmapped.sort_unstable();
+            for (_, net) in &unmapped[..unmapped.len() - MAX_BUFFERED] {
+                self.history.remove(net);
+                report.buffer_dropped += 1;
+            }
+        }
+        self.nacked
+            .retain(|_, at| *at + u64::from(self.ring_ticks) > newest);
     }
 
     fn heard(&mut self, tick: u64) {

@@ -22,6 +22,16 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[dev-dependencies]
+# tests/alloc.rs counts allocations; tests/bench.rs records through the perf gate.
+euc_memory = { workspace = true }
+euc_verify_harness = { workspace = true }
+
+# The allocation count runs alone, without libtest's threads.
+[[test]]
+name = "alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

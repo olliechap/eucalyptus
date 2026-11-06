@@ -1,23 +1,42 @@
-//! The server core: NetEntity ids, the per-client views and the full-state send (REPL-03).
+//! The server core: NetEntity ids, the per-client views, baselines and deltas (REPL-04), and the
+//! full-state oracle (REPL-03).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, World};
 use euc_transport::{
-    ChannelId, Connection, ConnectionId, DisconnectReason, Endpoint, SendError, TransportEvents,
+    AckState, BitWriter, ChannelId, Connection, ConnectionId, DisconnectReason, Endpoint,
+    MessageId, SendError, TransportEvents, MAX_PACKETS_PER_FLUSH,
 };
 
+use crate::gather::Gatherer;
+use crate::history::{StateBuf, StateHistory};
 use crate::state::{ReplicatedState, SendReport};
-use crate::wire::{self, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, WIRE_VERSION};
+use crate::wire::{
+    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_SNAPSHOT, MAX_NACK,
+    SNAPSHOT_FIXED_BITS, WIRE_VERSION,
+};
 use crate::{
     ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, ReplicationChannels,
-    ReplicationCondition, ReplicationError, ReplicationRegistry, StreamKind,
+    ReplicationCondition, ReplicationConfig, ReplicationError, ReplicationRegistry, StreamKind,
 };
 
 /// The tick rate a server's `Hello` carries until [`ReplicationServer::set_tick_rate`].
 const DEFAULT_TICK_RATE: u16 = 60;
+
+/// How the server sends snapshot state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SendMode {
+    /// Deltas against acked baselines (REPL-04).
+    #[default]
+    Delta,
+    /// Every spawned entity's whole filtered state every tick: the oracle (REPL-03's behaviour on
+    /// the v2 wire). Shares no state with `Delta`'s gather or history.
+    FullState,
+}
 
 /// The server's record of a replicated entity.
 #[derive(Debug)]
@@ -25,41 +44,152 @@ struct Record {
     entity: Entity,
     class: NetClass,
     template: Option<AssetId>,
+    /// The entity's `Owner`, as last gathered.
+    owner: Option<ConnectionId>,
+}
+
+/// A client's condition inputs for an entity, recorded with a baseline: in REPL-04, whether it
+/// owns the entity.
+type Facts = bool;
+
+/// A tick a client holds, or will hold, an entity's state at, with the facts it was filtered by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Base {
+    tick: u64,
+    facts: Facts,
 }
 
 /// One connection's view: what transport has accepted for it.
 #[derive(Debug, Default)]
 struct ClientView {
     hello_sent: bool,
+    /// The server `Hello`'s message, until transport acks it.
+    hello_id: Option<MessageId>,
+    hello_acked: bool,
     hello_ok: bool,
     spawned: BTreeMap<NetEntity, Spawned>,
+    /// Entities whose `pending` flag is set, unordered, possibly repeated.
+    queue: Vec<NetEntity>,
+    /// The last entity a `SnapshotMsg` carried, where the next tick's round-robin resumes.
+    cursor: Option<NetEntity>,
+    /// Snapshot messages in flight, oldest first, by `MessageId`.
+    flights: VecDeque<Flight>,
+    /// The flights' entities, in flight order; `members[0]` is entity number `member_base`.
+    members: VecDeque<Member>,
+    member_base: u64,
+    /// `SnapshotNack` entities honoured this tick.
+    nacked: usize,
+    /// The snapshot limit, in bits, `oversize` was judged against.
+    sized_for: u64,
+    /// Entities the next `EventState` walk must look at although nothing about them changed
+    /// (delta mode): new ones, and ones a refused write skipped. Unordered, possibly repeated.
+    dirty: Vec<NetEntity>,
+    /// The table epoch at which this view last held every entity in the table and nothing else.
+    synced: Option<u64>,
+}
+
+/// A `SnapshotMsg` in flight.
+#[derive(Clone, Copy, Debug)]
+struct Flight {
+    id: MessageId,
+    tick: u64,
+    /// Its first member, counted from the client's first member ever.
+    start: u64,
+    len: u32,
+    done: bool,
+}
+
+/// An entity a `SnapshotMsg` carried.
+#[derive(Clone, Copy, Debug)]
+struct Member {
+    net: NetEntity,
+    full: bool,
+    facts: Facts,
+    /// A nack dropped this delta: its ack no longer makes a baseline.
+    dropped: bool,
 }
 
 /// A spawned entity in a client's view.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Spawned {
     /// The bytes last accepted on `events` per component; `None` when it went as absent.
     /// Event-stream components are always tracked: a missing entry is absent. Snapshot
     /// components are tracked from `Spawn`, and while the entity is oversize.
     reliable: BTreeMap<ComponentNetId, Option<Enc>>,
     /// `reliable` covers every snapshot component (a missing entry is absent). False once a
-    /// chunk listing the entity is accepted.
+    /// snapshot listing the entity is accepted.
     snapshot_known: bool,
+    /// The newest state the client acknowledged.
+    acked: Option<Base>,
+    /// The newest state sent and not lost: the client has it, or will.
+    covered: Option<Base>,
+    /// Waiting in the view's queue.
+    pending: bool,
+    /// Its full snapshot state does not fit one message, so it goes as `EventState`s.
+    oversize: bool,
 }
 
-/// One entity's encoded state this tick, before per-client filtering.
+/// One entity's encoded state this tick, before per-client filtering (the full-state mode).
 struct Gathered {
-    owner: Option<ConnectionId>,
     components: Vec<(ComponentNetId, Enc)>,
 }
 
 /// What a send to one connection did.
 enum Put {
-    Sent,
+    Sent(MessageId),
     Blocked,
     TooBig,
     Closed,
     Failed,
+}
+
+/// One encoded entity body in this tick's arena.
+#[derive(Clone, Copy, Debug)]
+struct Body {
+    start: usize,
+    bits: u32,
+    empty: bool,
+}
+
+/// A serialise-once cache entry: (NetEntity, baseline tick or full, facts) to a body.
+#[derive(Clone, Copy, Debug)]
+struct Cached {
+    base: Option<u64>,
+    facts: Facts,
+    body: Body,
+    next: u32,
+}
+
+const NO_ENTRY: u32 = u32::MAX;
+
+/// An entity placed in the message being built.
+#[derive(Clone, Copy, Debug)]
+struct Planned {
+    offset: u64,
+    net: NetEntity,
+    body: Body,
+    full: bool,
+    facts: Facts,
+}
+
+/// Scratch reused across ticks, so a steady send allocates nothing.
+#[derive(Debug, Default)]
+struct Scratch {
+    nets: Vec<NetEntity>,
+    spawns: Vec<NetEntity>,
+    /// A view's dirty entities this send, sorted.
+    dirty: Vec<NetEntity>,
+    candidates: Vec<NetEntity>,
+    plan: Vec<Planned>,
+    offsets: Vec<u64>,
+    msg: Vec<u8>,
+    arena: Vec<u8>,
+    base: StateBuf,
+    target: StateBuf,
+    cache: Vec<Cached>,
+    /// Per entry of the tick's change list, its first cache entry.
+    heads: Vec<u32>,
+    nack: Vec<NetEntity>,
 }
 
 /// The server core. Tests and MCP-10 drive it directly; [`crate::ReplicationPlugin`] drives it
@@ -71,9 +201,16 @@ enum Put {
 /// `Despawn`. The NetEntity table is the authority and [`NetId`] mirrors it: `send` restores a
 /// `NetId` that game code changed or removed. A changed `NetReplicate` is a `Despawn` and a
 /// `Spawn` under a new NetEntity.
+///
+/// In [`SendMode::Delta`] (the default) a send gathers only what changed (ECS-11 changes, ECS-19
+/// removals) into a state history shared by every client, and sends each client deltas against
+/// the newest state it acknowledged, resending only on loss. [`SendMode::FullState`] is the
+/// oracle: every spawned entity's whole state every tick.
 pub struct ReplicationServer {
     registry: Arc<ReplicationRegistry>,
     channels: ReplicationChannels,
+    mode: SendMode,
+    ring_ticks: u16,
     /// Per component, by net id.
     meta: Vec<(StreamKind, ReplicationCondition)>,
     tick_rate: u16,
@@ -89,11 +226,31 @@ pub struct ReplicationServer {
     dropped_messages: u64,
     /// Entities a failure was logged for, so each is logged once.
     logged: BTreeSet<u64>,
+    // Delta mode.
+    gatherer: Gatherer,
+    history: StateHistory,
+    /// Entities with `NetReplicate` and no NetEntity (no free index, or an unknown class),
+    /// tried again each send.
+    parked: Vec<Entity>,
+    /// NetEntities `assign` created this send, sorted.
+    new: Vec<(NetEntity, Entity)>,
+    /// The NetEntities this send changed: snapshot state, facts or new, sorted.
+    changes: Vec<NetEntity>,
+    /// Of those, the ones whose `Owner` changed, sorted.
+    owner_changes: Vec<NetEntity>,
+    /// Counted in `receive`, reported by the next `send`.
+    nacks: u32,
+    nacks_dropped: u32,
+    refused_before: u64,
+    /// Bumped whenever the table gains or loses an entity.
+    epoch: u64,
+    scratch: Scratch,
 }
 
 impl std::fmt::Debug for ReplicationServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReplicationServer")
+            .field("mode", &self.mode)
             .field("entities", &self.table.len())
             .field("clients", &self.clients.len())
             .field("last_sent", &self.last_sent)
@@ -102,14 +259,37 @@ impl std::fmt::Debug for ReplicationServer {
 }
 
 impl ReplicationServer {
+    /// [`Self::with_config`] with the default [`ReplicationConfig`].
     pub fn new(registry: Arc<ReplicationRegistry>, channels: ReplicationChannels) -> Self {
+        Self::with_config(registry, channels, &ReplicationConfig::default())
+    }
+
+    /// A server keeping `config.ring_ticks` ticks of state history (`repl.ring_ticks`).
+    pub fn with_config(
+        registry: Arc<ReplicationRegistry>,
+        channels: ReplicationChannels,
+        config: &ReplicationConfig,
+    ) -> Self {
         let meta = registry
             .components()
             .map(|c| (c.desc.stream, c.desc.condition))
             .collect();
+        let ring_ticks = config
+            .ring_ticks
+            .clamp(*wire::RING_TICKS.start(), *wire::RING_TICKS.end());
+        let history = StateHistory::new(
+            registry
+                .components()
+                .map(|c| (c.max_bits, c.desc.stream == StreamKind::Snapshot)),
+            ring_ticks,
+        );
         Self {
+            gatherer: Gatherer::new(&registry),
+            history,
             registry,
             channels,
+            mode: SendMode::Delta,
+            ring_ticks,
             meta,
             tick_rate: DEFAULT_TICK_RATE,
             table: BTreeMap::new(),
@@ -121,7 +301,31 @@ impl ReplicationServer {
             last_sent: None,
             dropped_messages: 0,
             logged: BTreeSet::new(),
+            parked: Vec::new(),
+            new: Vec::new(),
+            changes: Vec::new(),
+            owner_changes: Vec::new(),
+            nacks: 0,
+            nacks_dropped: 0,
+            refused_before: 0,
+            epoch: 0,
+            scratch: Scratch::default(),
         }
+    }
+
+    /// Picks the send mode. Set it before the first send; switching later starts every client's
+    /// baselines over.
+    pub fn set_mode(&mut self, mode: SendMode) {
+        if mode != self.mode {
+            self.mode = mode;
+            for view in self.clients.values_mut() {
+                reset_baselines(view);
+            }
+        }
+    }
+
+    pub fn mode(&self) -> SendMode {
+        self.mode
     }
 
     /// The tick rate the server's `Hello` announces; the plugin sets it from the kernel clock.
@@ -129,7 +333,22 @@ impl ReplicationServer {
         self.tick_rate = hz;
     }
 
-    /// Applies disconnects, reconciles with `Endpoint::connections()`, reads `Hello`s, drops
+    /// The newest sent tick's encoded state; `None` before the first send, and in
+    /// [`SendMode::FullState`], which keeps no history.
+    pub fn snapshot(&self) -> Option<Snapshot<'_>> {
+        if self.mode != SendMode::Delta {
+            return None;
+        }
+        let tick = self.last_sent?;
+        Some(Snapshot {
+            history: &self.history,
+            table: &self.table,
+            tick,
+        })
+    }
+
+    /// Applies disconnects, reconciles with `Endpoint::connections()`, reads `Hello`s, applies
+    /// transport's acks and losses to the snapshot baselines, and reads `SnapshotNack`s. Drops
     /// every other client message. `Err` only for `WrongWorld`.
     pub fn receive(
         &mut self,
@@ -143,6 +362,22 @@ impl ReplicationServer {
             self.clients.remove(id);
         }
         self.reconcile(endpoint, tick);
+        for view in self.clients.values_mut() {
+            view.nacked = 0;
+        }
+        for &(id, msg) in &events.acked {
+            if let Some(view) = self.clients.get_mut(&id) {
+                if view.hello_id == Some(msg) {
+                    view.hello_acked = true;
+                }
+                settle(view, msg, true);
+            }
+        }
+        for &(id, msg) in &events.lost {
+            if let Some(view) = self.clients.get_mut(&id) {
+                settle(view, msg, false);
+            }
+        }
         let mut refused: Vec<(ConnectionId, ReplicationError)> = Vec::new();
         for m in &events.messages {
             if !self.channels.contains(m.channel)
@@ -157,8 +392,24 @@ impl ReplicationServer {
             if view.hello_ok {
                 if m.channel == self.channels.events && m.payload.first() == Some(&KIND_HELLO) {
                     refused.push((m.connection, wire::protocol("a second `Hello`")));
+                } else if m.channel == self.channels.snapshot && self.mode == SendMode::Delta {
+                    let nack = &mut self.scratch.nack;
+                    match wire::read_nack(&m.payload, nack) {
+                        Ok(_) => {
+                            for &net in nack.iter() {
+                                if view.nacked >= MAX_NACK || !view.spawned.contains_key(&net) {
+                                    self.nacks_dropped += 1;
+                                    continue;
+                                }
+                                view.nacked += 1;
+                                self.nacks += 1;
+                                on_nack(view, net);
+                            }
+                        }
+                        Err(_) => self.nacks_dropped += 1,
+                    }
                 } else {
-                    // REPL-05 gives client messages a meaning; until then none is decoded.
+                    // REPL-05 gives other client messages a meaning; until then none is decoded.
                     self.dropped_messages += 1;
                 }
                 continue;
@@ -193,9 +444,9 @@ impl ReplicationServer {
         Ok(())
     }
 
-    /// Assigns ids, diffs each live client's view and sends; does nothing for a tick already
-    /// sent. `Err` only for `WrongWorld`: a failure for one entity or client is counted and
-    /// logged once per entity, and the tick goes on.
+    /// Assigns ids, gathers, diffs each live client's view and sends; does nothing for a tick
+    /// already sent. `Err` only for `WrongWorld`: a failure for one entity or client is counted
+    /// and logged once per entity, and the tick goes on.
     pub fn send(
         &mut self,
         world: &mut World,
@@ -204,44 +455,69 @@ impl ReplicationServer {
     ) -> Result<SendReport, ReplicationError> {
         self.registry.check_world(world)?;
         let mut report = SendReport::default();
-        if self.last_sent == Some(tick) {
+        if self.last_sent.is_some_and(|t| tick <= t) {
             return Ok(report);
         }
         self.last_sent = Some(tick);
         self.reconcile(endpoint, tick);
-        self.assign(world, &mut report);
-        let current = self.gather(world, &mut report);
+        report.nacks = std::mem::take(&mut self.nacks);
+        report.nacks_dropped = std::mem::take(&mut self.nacks_dropped);
+        let full = match self.mode {
+            SendMode::Delta => {
+                self.gather_delta(world, tick, &mut report);
+                None
+            }
+            SendMode::FullState => {
+                self.new.clear();
+                self.assign_full(world, &mut report);
+                Some(self.gather_full(world, &mut report))
+            }
+        };
         report.entities = u32::try_from(self.table.len()).unwrap_or(u32::MAX);
-        let ids: Vec<ConnectionId> = self.clients.keys().copied().collect();
-        for id in ids {
+        let source = match &full {
+            Some(current) => Source::Full(current),
+            None => Source::History(&self.history),
+        };
+        let mut cx = SendCtx {
+            registry: &self.registry,
+            channels: self.channels,
+            meta: &self.meta,
+            table: &self.table,
+            source,
+            history: &self.history,
+            changes: &self.changes,
+            event_changes: &self.gatherer.event_changed,
+            owner_changes: &self.owner_changes,
+            resync: self.mode == SendMode::Delta && self.gatherer.changes.resync,
+            epoch: self.epoch,
+            ring: u64::from(self.ring_ticks),
+            logged: &mut self.logged,
+            scratch: &mut self.scratch,
+            tick,
+            id: ConnectionId(0),
+        };
+        if cx.scratch.heads.len() < cx.changes.len() {
+            cx.scratch.heads.resize(cx.changes.len(), NO_ENTRY);
+        }
+        cx.scratch.heads[..cx.changes.len()].fill(NO_ENTRY);
+        cx.scratch.cache.clear();
+        cx.scratch.arena.clear();
+        for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
                 continue;
             };
-            if !conn.is_connected() {
+            if !conn.is_connected() || !view.hello_ok {
                 continue;
             }
-            let Some(view) = self.clients.get_mut(&id) else {
-                continue;
-            };
-            if !view.hello_ok {
-                continue;
+            if !view.hello_acked
+                && let Some(hello) = view.hello_id
+                && conn.is_acked(hello) == AckState::Acked
+            {
+                view.hello_acked = true;
             }
             report.clients += 1;
-            send_client(
-                SendCtx {
-                    registry: &self.registry,
-                    channels: self.channels,
-                    meta: &self.meta,
-                    table: &self.table,
-                    current: &current,
-                    logged: &mut self.logged,
-                    tick,
-                    id,
-                },
-                conn,
-                view,
-                &mut report,
-            );
+            cx.id = id;
+            send_client(&mut cx, conn, view, &mut report);
         }
         self.free_retired();
         Ok(report)
@@ -271,8 +547,8 @@ impl ReplicationServer {
         Some(state)
     }
 
-    /// Client messages dropped undecoded: everything after a client's `Hello` until REPL-05,
-    /// and anything on another channel before it.
+    /// Client messages dropped undecoded: everything after a client's `Hello` but its
+    /// `SnapshotNack`s until REPL-05, and anything on another channel before it.
     pub fn dropped_client_messages(&self) -> u64 {
         self.dropped_messages
     }
@@ -294,62 +570,168 @@ impl ReplicationServer {
                 .connection(*id)
                 .is_some_and(Connection::is_connected)
         });
-        let live: Vec<ConnectionId> = endpoint
-            .connections()
-            .filter(|c| c.is_connected())
-            .map(Connection::id)
-            .collect();
-        for id in live {
-            self.clients.entry(id).or_default();
+        for c in endpoint.connections() {
+            if c.is_connected() && !self.clients.contains_key(&c.id()) {
+                self.clients.insert(c.id(), ClientView::default());
+            }
         }
-        let hello = Hello {
-            version: WIRE_VERSION,
-            schema_hash: self.registry.schema_hash(),
-            class_table_hash: self.registry.class_table_hash(),
-            tick_rate: self.tick_rate,
-            server_tick: tick,
-        }
-        .encode();
+        let mut hello = None;
         for (id, view) in &mut self.clients {
             if view.hello_sent {
                 continue;
             }
+            let bytes = hello.get_or_insert_with(|| {
+                Hello {
+                    version: WIRE_VERSION,
+                    schema_hash: self.registry.schema_hash(),
+                    class_table_hash: self.registry.class_table_hash(),
+                    tick_rate: self.tick_rate,
+                    server_tick: tick,
+                    ring_ticks: self.ring_ticks,
+                }
+                .encode()
+            });
             if let Some(conn) = endpoint.connection_mut(*id)
-                && conn.send(self.channels.events, &hello).is_ok()
+                && let Ok(msg) = conn.send(self.channels.events, bytes)
             {
                 view.hello_sent = true;
+                view.hello_id = Some(msg);
             }
         }
         self.free_retired();
     }
 
-    /// Retires stale ids, frees retired ones no view holds, assigns new ones and restores
-    /// `NetId`s.
-    fn assign(&mut self, world: &mut World, report: &mut SendReport) {
+    /// The delta mode's gather: change records, then `assign` from them, then the encodes.
+    fn gather_delta(&mut self, world: &mut World, tick: u64, report: &mut SendReport) {
+        self.history.begin_tick(tick);
+        self.gatherer.gather(world, &self.registry);
+        self.new.clear();
+        let resync = self.gatherer.changes.resync;
+        if resync {
+            report.resyncs += 1;
+            self.assign_full(world, report);
+            for rec in self.table.values_mut() {
+                rec.owner = world.get::<Owner>(rec.entity).map(|o| o.0);
+            }
+        } else {
+            let mut touched = std::mem::take(&mut self.gatherer.changes.touched);
+            touched.append(&mut self.parked);
+            touched.sort_unstable_by_key(|e| e.to_bits());
+            touched.dedup();
+            self.assign_from(world, &touched, report);
+            touched.clear();
+            self.gatherer.changes.touched = touched;
+        }
+        self.new.sort_unstable_by_key(|(n, _)| *n);
+        for &(net, _) in &self.new {
+            self.history.spawn(net);
+        }
+        let by_entity = &self.by_entity;
+        let logged = &mut self.logged;
+        let encoded = self.gatherer.encode(
+            world,
+            &self.registry,
+            |e| by_entity.get(&e.to_bits()).copied(),
+            &self.new,
+            self.table.iter().map(|(n, r)| (*n, r.entity)),
+            &mut self.history,
+            |entity, component, e| {
+                if logged.insert(entity.to_bits()) {
+                    tracing::warn!(
+                        entity = %entity.agent_id(),
+                        component,
+                        "replication could not encode a component: {e}"
+                    );
+                }
+            },
+        );
+        report.encoded = encoded.encoded;
+        report.encode_errors += encoded.errors;
+        let refused = self.history.refused();
+        report.history_refused = u32::try_from(refused - self.refused_before).unwrap_or(u32::MAX);
+        self.refused_before = refused;
+        // This send's changes: snapshot state, facts and new entities.
+        self.changes.clear();
+        self.owner_changes.clear();
+        self.changes.extend_from_slice(&self.gatherer.changed);
+        if !resync {
+            let owners = std::mem::take(&mut self.gatherer.changes.owners);
+            for &e in &owners {
+                if let Some(net) = self.by_entity.get(&e.to_bits())
+                    && let Some(rec) = self.table.get_mut(net)
+                {
+                    let owner = world.get::<Owner>(e).map(|o| o.0);
+                    if owner != rec.owner {
+                        rec.owner = owner;
+                        self.changes.push(*net);
+                        self.owner_changes.push(*net);
+                    }
+                }
+            }
+            self.gatherer.changes.owners = owners;
+        }
+        self.changes.extend(self.new.iter().map(|(n, _)| *n));
+        self.changes.sort_unstable();
+        self.changes.dedup();
+        self.owner_changes.sort_unstable();
+        self.owner_changes.dedup();
+    }
+
+    /// Re-examines `entities` (sorted by bits, deduplicated): retires stale NetEntities, assigns
+    /// new ones, restores `NetId`s. The rest of the table is untouched.
+    fn assign_from(&mut self, world: &mut World, entities: &[Entity], report: &mut SendReport) {
+        for &entity in entities {
+            if let Some(&net) = self.by_entity.get(&entity.to_bits())
+                && self.is_stale(world, net)
+            {
+                self.retire(world, net);
+            }
+        }
+        for &entity in entities {
+            if self.by_entity.contains_key(&entity.to_bits()) || !world.is_alive(entity) {
+                continue;
+            }
+            if let Some((class, template)) = world
+                .get::<NetReplicate>(entity)
+                .map(|nr| (nr.class, nr.template))
+            {
+                self.create(world, entity, class, template, report);
+            }
+        }
+        // An entity with no NetEntity (it lost `NetReplicate`, or names a class the registry
+        // does not hold) loses its `NetId`.
+        for &entity in entities {
+            match self.by_entity.get(&entity.to_bits()) {
+                Some(&net) => restore_net_id(world, entity, net),
+                None => {
+                    if world.is_alive(entity)
+                        && world.get::<NetId>(entity).is_some()
+                        && let Err(e) = world.remove::<NetId>(entity)
+                    {
+                        tracing::warn!("replication could not remove a stale `NetId`: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// REPL-03's full scan: retires stale NetEntities, assigns every unassigned entity with
+    /// `NetReplicate`, and restores every `NetId`.
+    fn assign_full(&mut self, world: &mut World, report: &mut SendReport) {
         let stale: Vec<NetEntity> = self
             .table
-            .iter()
-            .filter(|(_, r)| {
-                !world.is_alive(r.entity)
-                    || world
-                        .get::<NetReplicate>(r.entity)
-                        .is_none_or(|nr| nr.class != r.class || nr.template != r.template)
-            })
-            .map(|(n, _)| *n)
+            .keys()
+            .copied()
+            .filter(|n| self.is_stale(world, *n))
             .collect();
-        let mut left: Vec<Entity> = Vec::new();
+        let mut left = Vec::new();
         for net in stale {
-            let Some(rec) = self.table.remove(&net) else {
-                continue;
-            };
-            self.by_entity.remove(&rec.entity.to_bits());
-            self.logged.remove(&rec.entity.to_bits());
-            self.retired.insert(net);
-            if world.is_alive(rec.entity) {
-                left.push(rec.entity);
+            if let Some(entity) = self.retire(world, net) {
+                left.push(entity);
             }
         }
         self.free_retired();
+        self.parked.clear();
         let unassigned: Vec<(Entity, NetClass, Option<AssetId>)> = world
             .entities()
             .filter(|e| !self.by_entity.contains_key(&e.to_bits()))
@@ -360,37 +742,7 @@ impl ReplicationServer {
             })
             .collect();
         for (entity, class, template) in unassigned {
-            if self.registry.class_desc(class).is_none() {
-                report.encode_errors += 1;
-                if self.logged.insert(entity.to_bits()) {
-                    tracing::warn!(
-                        entity = %entity.agent_id(),
-                        class = class.index(),
-                        "a `NetReplicate` names a class the registry does not hold; not replicated"
-                    );
-                }
-                continue;
-            }
-            let Some(net) = self.allocate() else {
-                report.waiting += 1;
-                if self.logged.insert(entity.to_bits()) {
-                    tracing::warn!(
-                        entity = %entity.agent_id(),
-                        "no dynamic NetEntity index is free; the entity waits"
-                    );
-                }
-                continue;
-            };
-            self.logged.remove(&entity.to_bits());
-            self.table.insert(
-                net,
-                Record {
-                    entity,
-                    class,
-                    template,
-                },
-            );
-            self.by_entity.insert(entity.to_bits(), net);
+            self.create(world, entity, class, template, report);
         }
         // A stale entity that got no new id (it lost `NetReplicate`, or names a class the
         // registry does not hold) loses its `NetId`; one that was reassigned gets its new one
@@ -404,12 +756,76 @@ impl ReplicationServer {
             }
         }
         for (net, rec) in &self.table {
-            if world.get::<NetId>(rec.entity) != Some(&NetId(*net))
-                && let Err(e) = world.insert(rec.entity, NetId(*net))
-            {
-                tracing::warn!("replication could not restore a `NetId`: {e}");
-            }
+            restore_net_id(world, rec.entity, *net);
         }
+    }
+
+    fn is_stale(&self, world: &World, net: NetEntity) -> bool {
+        self.table.get(&net).is_some_and(|r| {
+            !world.is_alive(r.entity)
+                || world
+                    .get::<NetReplicate>(r.entity)
+                    .is_none_or(|nr| nr.class != r.class || nr.template != r.template)
+        })
+    }
+
+    /// Takes `net` out of the table; returns its entity when it is still alive.
+    fn retire(&mut self, world: &World, net: NetEntity) -> Option<Entity> {
+        let rec = self.table.remove(&net)?;
+        self.epoch += 1;
+        self.by_entity.remove(&rec.entity.to_bits());
+        self.logged.remove(&rec.entity.to_bits());
+        self.retired.insert(net);
+        self.history.despawn(net);
+        world.is_alive(rec.entity).then_some(rec.entity)
+    }
+
+    /// Gives `entity` a NetEntity, or parks it: no free index, or a class the registry does not
+    /// hold (counted every send, logged once).
+    fn create(
+        &mut self,
+        world: &World,
+        entity: Entity,
+        class: NetClass,
+        template: Option<AssetId>,
+        report: &mut SendReport,
+    ) {
+        if self.registry.class_desc(class).is_none() {
+            report.encode_errors += 1;
+            self.parked.push(entity);
+            if self.logged.insert(entity.to_bits()) {
+                tracing::warn!(
+                    entity = %entity.agent_id(),
+                    class = class.index(),
+                    "a `NetReplicate` names a class the registry does not hold; not replicated"
+                );
+            }
+            return;
+        }
+        let Some(net) = self.allocate() else {
+            report.waiting += 1;
+            self.parked.push(entity);
+            if self.logged.insert(entity.to_bits()) {
+                tracing::warn!(
+                    entity = %entity.agent_id(),
+                    "no dynamic NetEntity index is free; the entity waits"
+                );
+            }
+            return;
+        };
+        self.logged.remove(&entity.to_bits());
+        self.epoch += 1;
+        self.table.insert(
+            net,
+            Record {
+                entity,
+                class,
+                template,
+                owner: world.get::<Owner>(entity).map(|o| o.0),
+            },
+        );
+        self.by_entity.insert(entity.to_bits(), net);
+        self.new.push((net, entity));
     }
 
     /// The lowest free index with its next generation, else a new index below 2^21.
@@ -439,10 +855,15 @@ impl ReplicationServer {
         });
     }
 
-    /// Every live replicated entity's encoded components, once per tick.
-    fn gather(&mut self, world: &World, report: &mut SendReport) -> BTreeMap<NetEntity, Gathered> {
+    /// REPL-03's gather: every live replicated entity's encoded components, once per tick.
+    fn gather_full(
+        &mut self,
+        world: &World,
+        report: &mut SendReport,
+    ) -> BTreeMap<NetEntity, Gathered> {
         let mut out = BTreeMap::new();
-        for (net, rec) in &self.table {
+        for (net, rec) in self.table.iter_mut() {
+            rec.owner = world.get::<Owner>(rec.entity).map(|o| o.0);
             let mut components = Vec::new();
             for c in self.registry.components() {
                 match Enc::new(c.max_bits, |w| (c.encode)(world, rec.entity, w)) {
@@ -460,15 +881,112 @@ impl ReplicationServer {
                     }
                 }
             }
-            out.insert(
-                *net,
-                Gathered {
-                    owner: world.get::<Owner>(rec.entity).map(|o| o.0),
-                    components,
-                },
-            );
+            out.insert(*net, Gathered { components });
         }
         out
+    }
+}
+
+fn restore_net_id(world: &mut World, entity: Entity, net: NetEntity) {
+    if world.get::<NetId>(entity) != Some(&NetId(net))
+        && let Err(e) = world.insert(entity, NetId(net))
+    {
+        tracing::warn!("replication could not restore a `NetId`: {e}");
+    }
+}
+
+/// Forgets every baseline and flight, and queues every spawned entity.
+fn reset_baselines(view: &mut ClientView) {
+    view.flights.clear();
+    view.members.clear();
+    view.queue.clear();
+    for (net, sp) in view.spawned.iter_mut() {
+        sp.acked = None;
+        sp.covered = None;
+        sp.pending = true;
+        view.queue.push(*net);
+    }
+}
+
+/// Queues `net` for the next send.
+fn enqueue(view_queue: &mut Vec<NetEntity>, sp: &mut Spawned, net: NetEntity) {
+    if !sp.pending {
+        sp.pending = true;
+        view_queue.push(net);
+    }
+}
+
+/// A `SnapshotNack` for `net`: its baselines go, its delta flights no longer make one, and it is
+/// queued for full state.
+fn on_nack(view: &mut ClientView, net: NetEntity) {
+    forget_baselines(view, net, false);
+}
+
+/// Drops `net`'s baselines and queues it; its delta flights (and with `all`, its full ones) no
+/// longer make a baseline when acked.
+fn forget_baselines(view: &mut ClientView, net: NetEntity, all: bool) {
+    let Some(sp) = view.spawned.get_mut(&net) else {
+        return;
+    };
+    sp.acked = None;
+    sp.covered = None;
+    enqueue(&mut view.queue, sp, net);
+    for m in view.members.iter_mut() {
+        if m.net == net && (all || !m.full) {
+            m.dropped = true;
+        }
+    }
+}
+
+/// Transport acked (`true`) or lost `msg`: the baselines of its entities move.
+fn settle(view: &mut ClientView, msg: MessageId, acked: bool) {
+    let Ok(at) = view.flights.binary_search_by_key(&msg.0, |f| f.id.0) else {
+        return;
+    };
+    let flight = view.flights[at];
+    if flight.done {
+        return;
+    }
+    resolve(view, flight, acked);
+    view.flights[at].done = true;
+    pop_done(view);
+}
+
+fn resolve(view: &mut ClientView, flight: Flight, acked: bool) {
+    let first = (flight.start - view.member_base) as usize;
+    for k in first..first + flight.len as usize {
+        let Some(&m) = view.members.get(k) else {
+            break;
+        };
+        let Some(sp) = view.spawned.get_mut(&m.net) else {
+            continue;
+        };
+        if acked {
+            if !m.dropped {
+                let base = Base {
+                    tick: flight.tick,
+                    facts: m.facts,
+                };
+                if sp.acked.is_none_or(|a| a.tick < base.tick) {
+                    sp.acked = Some(base);
+                }
+            }
+        } else if sp.covered.is_some_and(|c| c.tick == flight.tick) {
+            sp.covered = sp.acked;
+            enqueue(&mut view.queue, sp, m.net);
+        }
+    }
+}
+
+fn pop_done(view: &mut ClientView) {
+    while view.flights.front().is_some_and(|f| f.done) {
+        if let Some(f) = view.flights.pop_front() {
+            let end = f.start + u64::from(f.len);
+            while view.member_base < end {
+                view.members.pop_front();
+                view.member_base += 1;
+            }
+        }
     }
 }
 
@@ -487,33 +1005,71 @@ fn passes(
     }
 }
 
+/// Whether a component with `condition` passes for a client with `owns`.
+fn passes_facts(condition: ReplicationCondition, owns: Facts) -> bool {
+    match condition {
+        ReplicationCondition::All => true,
+        ReplicationCondition::OwnerOnly => owns,
+        ReplicationCondition::SkipOwner => !owns,
+        ReplicationCondition::TeamOnly | ReplicationCondition::Custom(_) => false,
+    }
+}
+
+/// Where this send's encodings come from.
+enum Source<'a> {
+    Full(&'a BTreeMap<NetEntity, Gathered>),
+    History(&'a StateHistory),
+}
+
+impl Source<'_> {
+    /// Calls `f` with each of `net`'s current components, in id order; `false` when the entity
+    /// has no state this tick.
+    fn each(&self, net: NetEntity, mut f: impl FnMut(ComponentNetId, u32, &[u8])) -> bool {
+        match self {
+            Source::Full(map) => match map.get(&net) {
+                Some(g) => {
+                    for (id, enc) in &g.components {
+                        f(*id, enc.bits, &enc.bytes);
+                    }
+                    true
+                }
+                None => false,
+            },
+            Source::History(h) => {
+                if h.born(net).is_none() {
+                    return false;
+                }
+                for (id, bits, bytes) in h.latest_all(net) {
+                    f(id, bits, bytes);
+                }
+                true
+            }
+        }
+    }
+}
+
 struct SendCtx<'a> {
     registry: &'a ReplicationRegistry,
     channels: ReplicationChannels,
     meta: &'a [(StreamKind, ReplicationCondition)],
     table: &'a BTreeMap<NetEntity, Record>,
-    current: &'a BTreeMap<NetEntity, Gathered>,
+    source: Source<'a>,
+    history: &'a StateHistory,
+    /// This send's changed NetEntities, sorted.
+    changes: &'a [NetEntity],
+    /// This send's NetEntities with changed event-stream state, or facts, sorted.
+    event_changes: &'a [NetEntity],
+    owner_changes: &'a [NetEntity],
+    resync: bool,
+    epoch: u64,
+    ring: u64,
     logged: &'a mut BTreeSet<u64>,
+    scratch: &'a mut Scratch,
     tick: u64,
     id: ConnectionId,
 }
 
 impl SendCtx<'_> {
-    fn filtered<'g>(
-        &self,
-        g: &'g Gathered,
-        stream: Option<StreamKind>,
-    ) -> Vec<(ComponentNetId, &'g Enc)> {
-        g.components
-            .iter()
-            .filter(|(id, _)| {
-                let (s, condition) = self.meta[usize::from(id.index())];
-                stream.is_none_or(|want| want == s) && passes(condition, g.owner, self.id)
-            })
-            .map(|(id, enc)| (*id, enc))
-            .collect()
-    }
-
     fn log_once(&mut self, net: NetEntity, what: &str) {
         if let Some(rec) = self.table.get(&net)
             && self.logged.insert(rec.entity.to_bits())
@@ -526,10 +1082,11 @@ impl SendCtx<'_> {
             );
         }
     }
-}
 
-/// An entity listed in a chunk, with its filtered snapshot components.
-type Listed<'a> = (NetEntity, Vec<(ComponentNetId, &'a Enc)>);
+    fn owner(&self, net: NetEntity) -> Option<ConnectionId> {
+        self.table.get(&net).and_then(|r| r.owner)
+    }
+}
 
 /// Stops a client's reliable writes for the tick, counting the client once.
 fn block(report: &mut SendReport, reliable: &mut bool) {
@@ -539,21 +1096,13 @@ fn block(report: &mut SendReport, reliable: &mut bool) {
     *reliable = false;
 }
 
-fn put(
-    conn: &mut Connection,
-    channel: ChannelId,
-    bytes: Result<Vec<u8>, euc_transport::BitError>,
-    report: &mut SendReport,
-) -> Put {
-    let Ok(bytes) = bytes else {
-        report.encode_errors += 1;
-        return Put::Failed;
-    };
-    match conn.send(channel, &bytes) {
-        Ok(_) => {
+/// Sends `msg` (already written into `buf[..len]`), counting it.
+fn put(conn: &mut Connection, channel: ChannelId, bytes: &[u8], report: &mut SendReport) -> Put {
+    match conn.send(channel, bytes) {
+        Ok(id) => {
             report.messages += 1;
             report.bytes += bytes.len() as u64;
-            Put::Sent
+            Put::Sent(id)
         }
         Err(SendError::WouldBlock) => Put::Blocked,
         Err(SendError::TooLarge { .. }) => {
@@ -568,9 +1117,26 @@ fn put(
     }
 }
 
-/// One client's send: `Despawn`s, `Spawn`s, `EventState`s, then snapshot chunks.
+/// Writes a message of at most `bits` bits into `buf` with `write`; returns its length.
+fn write_msg(
+    buf: &mut Vec<u8>,
+    bits: u64,
+    write: impl FnOnce(&mut BitWriter<'_>) -> Result<(), euc_transport::BitError>,
+) -> Option<usize> {
+    let len = usize::try_from(bits.div_ceil(8)).ok()? + 8;
+    if buf.len() < len {
+        buf.resize(len, 0);
+    }
+    let slice = &mut buf[..len];
+    slice.fill(0);
+    let mut w = BitWriter::new(slice);
+    write(&mut w).ok()?;
+    Some(w.finish())
+}
+
+/// One client's send: `Despawn`s, `Spawn`s, `EventState`s, then snapshot state.
 fn send_client(
-    mut cx: SendCtx<'_>,
+    cx: &mut SendCtx<'_>,
     conn: &mut Connection,
     view: &mut ClientView,
     report: &mut SendReport,
@@ -578,24 +1144,80 @@ fn send_client(
     let tick = cx.tick;
     let events = cx.channels.events;
     let mut reliable = true;
+    let full_mode = matches!(cx.source, Source::Full(_));
+
+    // In-flight snapshots older than the ring count as lost.
+    if !full_mode {
+        let ring = cx.ring;
+        let mut k = 0;
+        while k < view.flights.len() {
+            let f = view.flights[k];
+            if f.tick + ring > tick {
+                break;
+            }
+            if !f.done {
+                resolve(view, f, false);
+                view.flights[k].done = true;
+            }
+            k += 1;
+        }
+        pop_done(view);
+    }
+
+    // The view against the table, in one ordered pass: what to despawn and what to spawn.
+    let mut nets = std::mem::take(&mut cx.scratch.nets);
+    let mut spawns = std::mem::take(&mut cx.scratch.spawns);
+    nets.clear();
+    spawns.clear();
+    let walk = view.synced != Some(cx.epoch);
+    if walk {
+        let mut held = view.spawned.keys().copied().peekable();
+        let mut live = cx.table.keys().copied().peekable();
+        loop {
+            match (held.peek().copied(), live.peek().copied()) {
+                (Some(h), Some(l)) if h == l => {
+                    held.next();
+                    live.next();
+                }
+                (Some(h), Some(l)) if h < l => {
+                    held.next();
+                    nets.push(h);
+                }
+                (_, Some(l)) => {
+                    live.next();
+                    spawns.push(l);
+                }
+                (Some(h), None) => {
+                    held.next();
+                    nets.push(h);
+                }
+                (None, None) => break,
+            }
+        }
+    }
+    let restore = |cx: &mut SendCtx<'_>, nets, spawns| {
+        cx.scratch.nets = nets;
+        cx.scratch.spawns = spawns;
+    };
 
     // 1. Despawns.
-    let gone: Vec<NetEntity> = view
-        .spawned
-        .keys()
-        .filter(|n| !cx.table.contains_key(n))
-        .copied()
-        .collect();
-    for net in gone {
-        match put(conn, events, wire::despawn(tick, net), report) {
-            Put::Sent => {
+    for &net in &nets {
+        let Ok(msg) = wire::despawn(tick, net) else {
+            report.encode_errors += 1;
+            continue;
+        };
+        match put(conn, events, &msg, report) {
+            Put::Sent(_) => {
                 view.spawned.remove(&net);
             }
             Put::Blocked => {
                 block(report, &mut reliable);
                 break;
             }
-            Put::Closed => return,
+            Put::Closed => {
+                restore(cx, nets, spawns);
+                return;
+            }
             Put::TooBig | Put::Failed => {}
         }
     }
@@ -603,147 +1225,807 @@ fn send_client(
     // 2. Spawns, in NetEntity order. An index is only reused once every view dropped it, so a
     // reused index's `Despawn` always went first.
     if reliable {
-        for (net, rec) in cx.table {
-            if view.spawned.contains_key(net) {
-                continue;
-            }
-            let Some(g) = cx.current.get(net) else {
+        for net in &spawns {
+            let Some(rec) = cx.table.get(net) else {
                 continue;
             };
-            let components = cx.filtered(g, None);
-            let msg = wire::spawn(tick, *net, rec.class, rec.template, &components);
-            match put(conn, events, msg, report) {
-                Put::Sent => {
-                    let reliable = components
-                        .iter()
-                        .map(|(id, enc)| (*id, Some((*enc).clone())))
-                        .collect();
-                    view.spawned.insert(
-                        *net,
-                        Spawned {
-                            reliable,
-                            snapshot_known: true,
+            let owner = rec.owner;
+            let mut comps: Vec<(ComponentNetId, Enc)> = Vec::new();
+            let present = cx.source.each(*net, |id, bits, bytes| {
+                if passes(cx.meta[usize::from(id.index())].1, owner, cx.id) {
+                    comps.push((
+                        id,
+                        Enc {
+                            bits,
+                            bytes: bytes[..(bits as usize).div_ceil(8)].to_vec(),
                         },
-                    );
+                    ));
+                }
+            });
+            if !present {
+                continue;
+            }
+            let refs: Vec<(ComponentNetId, &Enc)> = comps.iter().map(|(i, e)| (*i, e)).collect();
+            let msg = wire::spawn(tick, *net, rec.class, rec.template, &refs);
+            let Ok(msg) = msg else {
+                report.encode_errors += 1;
+                cx.log_once(*net, "a `Spawn` failed to encode");
+                continue;
+            };
+            match put(conn, events, &msg, report) {
+                Put::Sent(_) => {
+                    let reliable = comps.into_iter().map(|(id, enc)| (id, Some(enc))).collect();
+                    let mut sp = Spawned {
+                        reliable,
+                        snapshot_known: true,
+                        ..Spawned::default()
+                    };
+                    enqueue(&mut view.queue, &mut sp, *net);
+                    view.dirty.push(*net);
+                    view.spawned.insert(*net, sp);
                 }
                 Put::Blocked => {
                     block(report, &mut reliable);
                     break;
                 }
-                Put::Closed => return,
+                Put::Closed => {
+                    restore(cx, nets, spawns);
+                    return;
+                }
                 Put::TooBig => cx.log_once(*net, "a `Spawn` larger than the `events` limit"),
-                Put::Failed => cx.log_once(*net, "a `Spawn` failed to encode"),
+                Put::Failed => cx.log_once(*net, "a `Spawn` failed to send"),
             }
         }
     }
 
-    // 3. EventStates, and which entities fit a chunk.
+    if walk && reliable {
+        // Every `Despawn` and `Spawn` went unless one failed for good, which the next send
+        // retries.
+        let all = view.spawned.len() == cx.table.len()
+            && view
+                .spawned
+                .keys()
+                .zip(cx.table.keys())
+                .all(|(a, b)| a == b);
+        if all {
+            view.synced = Some(cx.epoch);
+        }
+    }
+
+    // 3. EventStates, and which entities are oversize. Allocates only for a value that
+    // changed.
     let limit_bits = 8 * conn.max_unreliable_bytes().min(
         conn.layout()
             .get(cx.channels.snapshot)
             .map_or(0, |d| d.max_message_bytes),
     ) as u64;
-    let mut chunkable: Vec<(Listed<'_>, u64)> = Vec::new();
-    let nets: Vec<NetEntity> = view.spawned.keys().copied().collect();
-    'entities: for net in nets {
-        let Some(g) = cx.current.get(&net) else {
+    // The delta mode looks only at entities whose state, facts or limit changed, and ones a
+    // refused write left dirty; the full-state mode at every entity.
+    let resized = view.sized_for != limit_bits;
+    view.sized_for = limit_bits;
+    let every = full_mode || cx.resync || resized;
+    nets.clear();
+    if every {
+        nets.extend(view.spawned.keys().copied());
+        view.dirty.clear();
+    } else {
+        cx.scratch.dirty.clear();
+        cx.scratch.dirty.append(&mut view.dirty);
+        cx.scratch.dirty.sort_unstable();
+        cx.scratch.dirty.dedup();
+        nets.extend(cx.changes.iter().chain(cx.event_changes).copied());
+        nets.extend_from_slice(&cx.scratch.dirty);
+        nets.sort_unstable();
+        nets.dedup();
+        nets.retain(|n| view.spawned.contains_key(n));
+    }
+    let mut current = std::mem::take(&mut cx.scratch.target);
+    'entities: for &net in &nets {
+        let owner = cx.owner(net);
+        current.clear();
+        let meta = cx.meta;
+        let me = cx.id;
+        let present = cx.source.each(net, |id, bits, bytes| {
+            if passes(meta[usize::from(id.index())].1, owner, me) {
+                current.push(id, bits, bytes);
+            }
+        });
+        if !present {
             continue;
-        };
-        let snapshot = cx.filtered(g, Some(StreamKind::Snapshot));
-        let bits = wire::entity_bits(snapshot.iter().copied());
-        let oversize = wire::chunk_bits(1, bits) > limit_bits;
-        if reliable {
-            let Some(sp) = view.spawned.get_mut(&net) else {
-                continue;
-            };
-            for c in cx.registry.components() {
-                let (stream, condition) = cx.meta[usize::from(c.net_id.index())];
-                let is_event = stream == StreamKind::Event;
-                if !is_event && !oversize {
-                    continue;
-                }
-                let now = g
-                    .components
-                    .iter()
-                    .find(|(id, _)| *id == c.net_id)
-                    .filter(|_| passes(condition, g.owner, cx.id))
-                    .map(|(_, enc)| enc);
-                let known = match sp.reliable.get(&c.net_id) {
-                    Some(last) => Some(last.as_ref()),
-                    None if is_event || sp.snapshot_known => Some(None),
-                    None => None,
-                };
-                if known == Some(now) {
-                    continue;
-                }
-                match put(
-                    conn,
-                    events,
-                    wire::event_state(tick, net, c.net_id, now),
-                    report,
-                ) {
-                    Put::Sent => {
-                        sp.reliable.insert(c.net_id, now.cloned());
-                    }
-                    Put::Blocked => {
-                        block(report, &mut reliable);
-                        if !oversize {
-                            chunkable.push(((net, snapshot), bits));
-                        }
-                        continue 'entities;
-                    }
-                    Put::Closed => return,
-                    Put::TooBig => cx.log_once(net, "a component larger than the `events` limit"),
-                    Put::Failed => cx.log_once(net, "an `EventState` failed to encode"),
-                }
+        }
+        let mut body = 0u64;
+        let mut count = 0u64;
+        let mut prev: Option<u16> = None;
+        for (id, bits, _) in current.iter() {
+            if meta[usize::from(id.index())].0 == StreamKind::Snapshot {
+                let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
+                body += varuint_bits(u64::from(gap)) + u64::from(bits);
+                count += 1;
+                prev = Some(id.index());
             }
         }
-        if !oversize {
-            chunkable.push(((net, snapshot), bits));
+        body += varuint_bits(count);
+        let oversize = SNAPSHOT_FIXED_BITS + wire::group_bits(0) + wire::snapshot_entity_bits(body)
+            > limit_bits;
+        if oversize && !full_mode && view.spawned.get(&net).is_some_and(|sp| !sp.oversize) {
+            // `EventState`s move the client's state past every baseline, in flight or acked:
+            // the entity starts over with full state once it fits again.
+            forget_baselines(view, net, true);
+        }
+        let Some(sp) = view.spawned.get_mut(&net) else {
+            continue;
+        };
+        sp.oversize = oversize;
+        if !reliable {
+            view.dirty.push(net);
+            continue;
+        }
+        // Event-stream values can differ only where one changed, the owner changed, or a write
+        // was refused.
+        let events_too = every
+            || cx.event_changes.binary_search(&net).is_ok()
+            || cx.owner_changes.binary_search(&net).is_ok()
+            || cx.scratch.dirty.binary_search(&net).is_ok();
+        if !events_too && !oversize {
+            continue;
+        }
+        for (k, &(stream, _)) in meta.iter().enumerate() {
+            let is_event = stream == StreamKind::Event;
+            if (is_event && !events_too) || (!is_event && !oversize) {
+                continue;
+            }
+            let id = ComponentNetId::new(k as u16);
+            let now = current.get(id);
+            let known = match sp.reliable.get(&id) {
+                Some(last) => Some(last.as_ref().map(|e| (e.bits, e.bytes.as_slice()))),
+                None if is_event || sp.snapshot_known => Some(None),
+                None => None,
+            };
+            if known == Some(now) {
+                continue;
+            }
+            let enc = now.map(|(bits, bytes)| Enc {
+                bits,
+                bytes: bytes.to_vec(),
+            });
+            let Ok(msg) = wire::event_state(tick, net, id, enc.as_ref()) else {
+                cx.log_once(net, "an `EventState` failed to encode");
+                continue;
+            };
+            match put(conn, events, &msg, report) {
+                Put::Sent(_) => {
+                    sp.reliable.insert(id, enc);
+                }
+                Put::Blocked => {
+                    view.dirty.push(net);
+                    block(report, &mut reliable);
+                    continue 'entities;
+                }
+                Put::Closed => {
+                    cx.scratch.target = current;
+                    restore(cx, nets, spawns);
+                    return;
+                }
+                Put::TooBig => cx.log_once(net, "a component larger than the `events` limit"),
+                Put::Failed => cx.log_once(net, "an `EventState` failed to send"),
+            }
         }
     }
+    cx.scratch.target = current;
+    restore(cx, nets, spawns);
 
-    // 4. Snapshot chunks, packed greedily in NetEntity order and queued from chunk `tick % n`.
-    let mut chunks: Vec<(Vec<Listed<'_>>, u64)> = Vec::new();
-    let mut open: Vec<Listed<'_>> = Vec::new();
-    let mut body = 0u64;
-    for ((net, components), bits) in chunkable {
-        if !open.is_empty() && wire::chunk_bits(open.len() + 1, body + bits) > limit_bits {
-            chunks.push((std::mem::take(&mut open), body));
-            body = 0;
+    // 4. Snapshot state, once the client has the server's `Hello`.
+    if !view.hello_acked {
+        return;
+    }
+    if full_mode {
+        send_full_states(cx, conn, view, report, limit_bits);
+    } else {
+        send_deltas(cx, conn, view, report, limit_bits);
+    }
+}
+
+/// The oracle: every spawned, fitting entity's full state, packed greedily in index order
+/// into messages sent from message `tick % n`.
+fn send_full_states(
+    cx: &mut SendCtx<'_>,
+    conn: &mut Connection,
+    view: &mut ClientView,
+    report: &mut SendReport,
+    limit_bits: u64,
+) {
+    let tick = cx.tick;
+    let mut plan: Vec<Planned> = Vec::new();
+    cx.scratch.arena.clear();
+    for (net, sp) in &view.spawned {
+        if sp.oversize {
+            continue;
         }
-        open.push((net, components));
-        body += bits;
+        let owner = cx.owner(*net);
+        let facts = owner == Some(cx.id);
+        cx.scratch.target.clear();
+        let target = &mut cx.scratch.target;
+        let meta = cx.meta;
+        let id = cx.id;
+        if !cx.source.each(*net, |c, bits, bytes| {
+            let (stream, condition) = meta[usize::from(c.index())];
+            if stream == StreamKind::Snapshot && passes(condition, owner, id) {
+                target.push(c, bits, bytes);
+            }
+        }) {
+            continue;
+        }
+        let Some(body) = write_full_body(&mut cx.scratch.arena, &cx.scratch.target) else {
+            report.encode_errors += 1;
+            continue;
+        };
+        plan.push(Planned {
+            offset: 0,
+            net: *net,
+            body,
+            full: true,
+            facts,
+        });
     }
-    if !open.is_empty() {
-        chunks.push((open, body));
+    // Pack, in index order: a group lists its entities by increasing index.
+    plan.sort_unstable_by_key(|p| p.net.index());
+    let mut messages: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    let mut bits = SNAPSHOT_FIXED_BITS + wire::group_bits(0);
+    for (k, p) in plan.iter().enumerate() {
+        let b = wire::snapshot_entity_bits(u64::from(p.body.bits));
+        if k > start && bits + b > limit_bits {
+            messages.push((start, k));
+            start = k;
+            bits = SNAPSHOT_FIXED_BITS + wire::group_bits(0);
+        }
+        bits += b;
     }
-    let n = chunks.len();
+    if start < plan.len() {
+        messages.push((start, plan.len()));
+    }
+    let n = messages.len();
     if n == 0 {
         return;
     }
-    let start = (tick % n as u64) as usize;
+    let first = (tick % n as u64) as usize;
     for k in 0..n {
-        let (entities, body) = &chunks[(start + k) % n];
-        let bits = wire::chunk_bits(entities.len(), *body);
-        match put(
-            conn,
-            cx.channels.snapshot,
-            wire::chunk(tick, entities, bits),
-            report,
-        ) {
-            Put::Sent => {
-                for (net, _) in entities {
-                    if let Some(sp) = view.spawned.get_mut(net) {
-                        sp.reliable.retain(|id, _| {
-                            cx.meta[usize::from(id.index())].0 == StreamKind::Event
-                        });
-                        sp.snapshot_known = false;
+        let (a, b) = messages[(first + k) % n];
+        let entries = &plan[a..b];
+        let Some(len) = write_snapshot(
+            &mut cx.scratch.msg,
+            &cx.scratch.arena,
+            tick,
+            entries,
+            limit_bits,
+        ) else {
+            report.encode_errors += 1;
+            continue;
+        };
+        match put(conn, cx.channels.snapshot, &cx.scratch.msg[..len], report) {
+            Put::Sent(_) => {
+                for p in entries {
+                    report.full_states += 1;
+                    if let Some(sp) = view.spawned.get_mut(&p.net) {
+                        accepted_in_snapshot(sp, cx.meta);
                     }
                 }
             }
             Put::Closed => return,
             Put::Blocked | Put::TooBig | Put::Failed => {}
+        }
+    }
+}
+
+/// A snapshot carrying the entity was accepted: snapshot components leave the reliable path.
+fn accepted_in_snapshot(sp: &mut Spawned, meta: &[(StreamKind, ReplicationCondition)]) {
+    if sp.snapshot_known || !sp.reliable.is_empty() {
+        sp.reliable
+            .retain(|id, _| meta[usize::from(id.index())].0 == StreamKind::Event);
+    }
+    sp.snapshot_known = false;
+}
+
+/// A full body into `arena`: count, then each component's id gap and encoding.
+fn write_full_body(arena: &mut Vec<u8>, state: &StateBuf) -> Option<Body> {
+    let mut bits = varuint_bits(state.len() as u64);
+    let mut prev: Option<u16> = None;
+    for (id, b, _) in state.iter() {
+        let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
+        bits += varuint_bits(u64::from(gap)) + u64::from(b);
+        prev = Some(id.index());
+    }
+    let start = arena.len();
+    let len = usize::try_from(bits.div_ceil(8)).ok()?;
+    arena.resize(start + len, 0);
+    let mut w = BitWriter::new(&mut arena[start..start + len]);
+    let mut prev: Option<u16> = None;
+    let written = (|| {
+        w.write_varuint(state.len() as u64)?;
+        for (id, b, bytes) in state.iter() {
+            let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
+            w.write_varuint(u64::from(gap))?;
+            wire::write_raw(&mut w, bytes, b)?;
+            prev = Some(id.index());
+        }
+        Ok::<(), euc_transport::BitError>(())
+    })();
+    let used = w.bits_written();
+    w.finish();
+    if written.is_err() {
+        arena.truncate(start);
+        return None;
+    }
+    Some(Body {
+        start,
+        bits: u32::try_from(used).ok()?,
+        empty: false,
+    })
+}
+
+/// A delta body into `arena`: the changed mask over `base`'s components, each change, then the
+/// additions. `empty` when nothing differs.
+fn write_delta_body(
+    arena: &mut Vec<u8>,
+    registry: &ReplicationRegistry,
+    base: &StateBuf,
+    target: &StateBuf,
+) -> Option<Body> {
+    // An upper bound: the mask, each changed component's delta, the additions.
+    let mut bound = base.len() as u64 + 1 + 64;
+    for (id, _, _) in base.iter() {
+        let c = registry.component(id)?;
+        bound += 1 + u64::from(c.max_delta_bits);
+    }
+    let mut additions = 0u64;
+    for (id, b, _) in target.iter() {
+        if base.get(id).is_none() {
+            additions += 1;
+            bound += 24 + u64::from(b);
+        }
+    }
+    let start = arena.len();
+    let len = usize::try_from(bound.div_ceil(8)).ok()?;
+    arena.resize(start + len, 0);
+    let mut w = BitWriter::new(&mut arena[start..start + len]);
+    let mut empty = additions == 0;
+    let written = (|| {
+        for (id, b, bytes) in base.iter() {
+            let changed = target.get(id) != Some((b, bytes));
+            empty &= !changed;
+            w.write_bool(changed)?;
+        }
+        for (id, b, bytes) in base.iter() {
+            if target.get(id) == Some((b, bytes)) {
+                continue;
+            }
+            match target.get(id) {
+                Some((_, now)) => {
+                    w.write_bool(true)?;
+                    let c = registry
+                        .component(id)
+                        .ok_or(euc_transport::BitError::OutOfRange)?;
+                    (c.delta_encode)(bytes, now, &mut w)
+                        .map_err(|_| euc_transport::BitError::OutOfRange)?;
+                }
+                None => w.write_bool(false)?,
+            }
+        }
+        w.write_bool(additions > 0)?;
+        if additions > 0 {
+            w.write_varuint(additions)?;
+            let mut prev: Option<u16> = None;
+            for (id, b, bytes) in target.iter() {
+                if base.get(id).is_some() {
+                    continue;
+                }
+                let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
+                w.write_varuint(u64::from(gap))?;
+                wire::write_raw(&mut w, bytes, b)?;
+                prev = Some(id.index());
+            }
+        }
+        Ok::<(), euc_transport::BitError>(())
+    })();
+    let used = w.bits_written();
+    let bytes = w.finish();
+    if written.is_err() {
+        arena.truncate(start);
+        return None;
+    }
+    arena.truncate(start + bytes);
+    Some(Body {
+        start,
+        bits: u32::try_from(used).ok()?,
+        empty,
+    })
+}
+
+/// Writes a `SnapshotMsg` of `entries` (sorted by offset descending, then index) into `buf`;
+/// returns its length.
+fn write_snapshot(
+    buf: &mut Vec<u8>,
+    arena: &[u8],
+    tick: u64,
+    entries: &[Planned],
+    limit_bits: u64,
+) -> Option<usize> {
+    let mut groups = 0u64;
+    let mut prev: Option<u64> = None;
+    for p in entries {
+        if prev != Some(p.offset) {
+            groups += 1;
+            prev = Some(p.offset);
+        }
+    }
+    write_msg(buf, limit_bits.max(64), |w| {
+        w.write_bits(u64::from(KIND_SNAPSHOT), 8)?;
+        w.write_bits(tick, 64)?;
+        w.write_varuint(0)?;
+        w.write_varuint(groups)?;
+        let mut k = 0;
+        while k < entries.len() {
+            let offset = entries[k].offset;
+            let end = entries[k..]
+                .iter()
+                .position(|p| p.offset != offset)
+                .map_or(entries.len(), |n| k + n);
+            w.write_varuint(offset)?;
+            w.write_varuint((end - k) as u64)?;
+            let mut prev: Option<u32> = None;
+            for p in &entries[k..end] {
+                let index = p.net.index();
+                w.write_varuint(u64::from(prev.map_or(index, |q| index - q - 1)))?;
+                w.write_bits(u64::from(p.net.generation()), NetEntity::GENERATION_BITS)?;
+                w.write_varuint(u64::from(p.body.bits))?;
+                let len = (p.body.bits as usize).div_ceil(8);
+                wire::write_raw(w, &arena[p.body.start..p.body.start + len], p.body.bits)?;
+                prev = Some(index);
+            }
+            k = end;
+        }
+        w.write_varuint(0)
+    })
+}
+
+/// The delta mode: this tick's changed entities the client holds and its queue, from the
+/// round-robin cursor, until `MAX_PACKETS_PER_FLUSH` messages are queued. Selection is this one
+/// function, which REPL-07 replaces.
+fn send_deltas(
+    cx: &mut SendCtx<'_>,
+    conn: &mut Connection,
+    view: &mut ClientView,
+    report: &mut SendReport,
+    limit_bits: u64,
+) {
+    let tick = cx.tick;
+    let mut candidates = std::mem::take(&mut cx.scratch.candidates);
+    candidates.clear();
+    if cx.resync {
+        candidates.extend(view.spawned.keys().copied());
+    } else {
+        candidates.extend(cx.changes.iter().filter(|n| view.spawned.contains_key(n)));
+        candidates.append(&mut view.queue);
+        candidates.sort_unstable();
+        candidates.dedup();
+    }
+    view.queue.clear();
+    report.candidates += u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+    let n = candidates.len();
+    let start = view
+        .cursor
+        .map_or(0, |c| candidates.partition_point(|x| *x <= c));
+    let mut plan = std::mem::take(&mut cx.scratch.plan);
+    plan.clear();
+    let mut sent = 0usize;
+    let mut stopped = false;
+    // The last entity planned, in round-robin order: the cursor once its message goes.
+    let mut last: Option<NetEntity> = None;
+    // The plan's size as a message, at most, and its group offsets.
+    let mut plan_total = SNAPSHOT_FIXED_BITS;
+    cx.scratch.offsets.clear();
+    for k in 0..n {
+        let net = candidates[(start + k) % n];
+        let Some(sp) = view.spawned.get_mut(&net) else {
+            continue;
+        };
+        sp.pending = false;
+        let Some(rec) = cx.table.get(&net) else {
+            continue;
+        };
+        if sp.oversize || cx.history.born(net).is_none() {
+            continue;
+        }
+        let facts = rec.owner == Some(cx.id);
+        let latest = cx.history.changed_tick(net).unwrap_or(0);
+        let needs = match sp.covered {
+            None => true,
+            Some(c) => latest > c.tick || c.facts != facts,
+        };
+        if !needs {
+            continue;
+        }
+        if stopped || sent >= MAX_PACKETS_PER_FLUSH {
+            enqueue(&mut view.queue, sp, net);
+            continue;
+        }
+        let base = sp
+            .acked
+            .filter(|a| a.facts == facts && a.tick + cx.ring > tick && a.tick < tick);
+        let Some(body) = encode_entity(cx, net, base.map(|b| b.tick), facts, report) else {
+            report.encode_errors += 1;
+            continue;
+        };
+        if body.empty {
+            // Nothing the client lacks. With nothing newer in flight it is covered as it is;
+            // otherwise it goes, so the client ends on this tick's state.
+            if sp.covered == sp.acked {
+                sp.covered = Some(Base { tick, facts });
+                continue;
+            }
+        }
+        let planned = Planned {
+            offset: base.map_or(0, |b| tick - b.tick),
+            net,
+            body,
+            full: base.is_none(),
+            facts,
+        };
+        let extra = |offsets: &[u64]| {
+            wire::snapshot_entity_bits(u64::from(body.bits))
+                + if offsets.contains(&planned.offset) {
+                    0
+                } else {
+                    wire::group_bits(planned.offset)
+                }
+        };
+        if !plan.is_empty() && plan_total + extra(&cx.scratch.offsets) > limit_bits {
+            match flush_plan(cx, conn, view, report, &mut plan, limit_bits) {
+                Some(_) => {
+                    sent += 1;
+                    view.cursor = last;
+                }
+                None => stopped = true,
+            }
+            plan_total = SNAPSHOT_FIXED_BITS;
+            cx.scratch.offsets.clear();
+            let sp = view.spawned.get_mut(&net).expect("checked above");
+            if stopped || sent >= MAX_PACKETS_PER_FLUSH {
+                enqueue(&mut view.queue, sp, net);
+                continue;
+            }
+        }
+        plan_total += extra(&cx.scratch.offsets);
+        if !cx.scratch.offsets.contains(&planned.offset) {
+            cx.scratch.offsets.push(planned.offset);
+        }
+        plan.push(planned);
+        last = Some(net);
+    }
+    if !plan.is_empty() && !stopped && sent < MAX_PACKETS_PER_FLUSH {
+        if flush_plan(cx, conn, view, report, &mut plan, limit_bits).is_some() {
+            view.cursor = last;
+        }
+    } else {
+        for p in plan.drain(..) {
+            if let Some(sp) = view.spawned.get_mut(&p.net) {
+                enqueue(&mut view.queue, sp, p.net);
+            }
+        }
+    }
+    cx.scratch.plan = plan;
+    cx.scratch.candidates = candidates;
+}
+
+/// Sends the planned entities as one `SnapshotMsg`; `None` (and every entity queued) when
+/// transport would not take it.
+fn flush_plan(
+    cx: &mut SendCtx<'_>,
+    conn: &mut Connection,
+    view: &mut ClientView,
+    report: &mut SendReport,
+    plan: &mut Vec<Planned>,
+    limit_bits: u64,
+) -> Option<MessageId> {
+    plan.sort_unstable_by(|a, b| {
+        b.offset
+            .cmp(&a.offset)
+            .then(a.net.index().cmp(&b.net.index()))
+    });
+    let tick = cx.tick;
+    let len = write_snapshot(
+        &mut cx.scratch.msg,
+        &cx.scratch.arena,
+        tick,
+        plan,
+        limit_bits,
+    );
+    let put = match len {
+        Some(len) => put(conn, cx.channels.snapshot, &cx.scratch.msg[..len], report),
+        None => {
+            report.encode_errors += 1;
+            Put::Failed
+        }
+    };
+    let result = match put {
+        Put::Sent(id) => {
+            let start = view.member_base + view.members.len() as u64;
+            for p in plan.iter() {
+                if p.full {
+                    report.full_states += 1;
+                } else {
+                    report.deltas += 1;
+                }
+                view.members.push_back(Member {
+                    net: p.net,
+                    full: p.full,
+                    facts: p.facts,
+                    dropped: false,
+                });
+                if let Some(sp) = view.spawned.get_mut(&p.net) {
+                    sp.covered = Some(Base {
+                        tick,
+                        facts: p.facts,
+                    });
+                    accepted_in_snapshot(sp, cx.meta);
+                }
+            }
+            view.flights.push_back(Flight {
+                id,
+                tick,
+                start,
+                len: plan.len() as u32,
+                done: false,
+            });
+            Some(id)
+        }
+        _ => {
+            for p in plan.iter() {
+                if let Some(sp) = view.spawned.get_mut(&p.net) {
+                    enqueue(&mut view.queue, sp, p.net);
+                }
+            }
+            None
+        }
+    };
+    plan.clear();
+    result
+}
+
+/// The entity's body for `facts` against `base` (or full), from the serialise-once cache when
+/// another client already needed it this tick.
+fn encode_entity(
+    cx: &mut SendCtx<'_>,
+    net: NetEntity,
+    base: Option<u64>,
+    facts: Facts,
+    report: &mut SendReport,
+) -> Option<Body> {
+    let slot = cx.changes.binary_search(&net).ok();
+    if let Some(slot) = slot {
+        let mut e = cx.scratch.heads[slot];
+        while e != NO_ENTRY {
+            let entry = cx.scratch.cache[e as usize];
+            if entry.base == base && entry.facts == facts {
+                report.cache_hits += 1;
+                return Some(entry.body);
+            }
+            e = entry.next;
+        }
+    }
+    let tick = cx.tick;
+    let meta = cx.meta;
+    filtered(cx.history, net, tick, facts, meta, &mut cx.scratch.target);
+    let body = match base {
+        None => write_full_body(&mut cx.scratch.arena, &cx.scratch.target)?,
+        Some(b) => {
+            filtered(cx.history, net, b, facts, meta, &mut cx.scratch.base);
+            write_delta_body(
+                &mut cx.scratch.arena,
+                cx.registry,
+                &cx.scratch.base,
+                &cx.scratch.target,
+            )?
+        }
+    };
+    if let Some(slot) = slot {
+        let next = cx.scratch.heads[slot];
+        cx.scratch.heads[slot] = u32::try_from(cx.scratch.cache.len()).unwrap_or(NO_ENTRY);
+        cx.scratch.cache.push(Cached {
+            base,
+            facts,
+            body,
+            next,
+        });
+    }
+    Some(body)
+}
+
+/// The entity's snapshot-stream state at `tick`, filtered by `facts`, into `out`.
+fn filtered(
+    history: &StateHistory,
+    net: NetEntity,
+    tick: u64,
+    facts: Facts,
+    meta: &[(StreamKind, ReplicationCondition)],
+    out: &mut StateBuf,
+) {
+    out.clear();
+    for (id, bits, bytes) in history.components_at(net, tick) {
+        if passes_facts(meta[usize::from(id.index())].1, facts) {
+            out.push(id, bits, bytes);
+        }
+    }
+}
+
+/// One encoded server state for every replicated entity at a tick (the snapshot stream,
+/// unfiltered): a view into the state history. `decode_into` comes with REPL-09 and REPL-10.
+#[derive(Clone, Copy)]
+pub struct Snapshot<'a> {
+    history: &'a StateHistory,
+    table: &'a BTreeMap<NetEntity, Record>,
+    tick: u64,
+}
+
+impl std::fmt::Debug for Snapshot<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("tick", &self.tick)
+            .field("entities", &self.table.len())
+            .finish()
+    }
+}
+
+impl<'a> Snapshot<'a> {
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// In NetEntity order.
+    pub fn entities(&self) -> impl Iterator<Item = NetEntity> + 'a {
+        let history = self.history;
+        let tick = self.tick;
+        self.table
+            .keys()
+            .copied()
+            .filter(move |n| history.born(*n).is_some_and(|b| b <= tick))
+    }
+
+    /// The entity's snapshot-stream components, in id order.
+    pub fn components(&self, net: NetEntity) -> impl Iterator<Item = EncodedComponent<'a>> + 'a {
+        self.history
+            .components_at(net, self.tick)
+            .map(|(id, bits, bytes)| EncodedComponent { id, bits, bytes })
+    }
+}
+
+/// One component's encoding: `bits` bits of `bytes`, zero-padded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodedComponent<'a> {
+    pub id: ComponentNetId,
+    pub bits: u32,
+    pub bytes: &'a [u8],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_matches_passes_facts() {
+        let me = ConnectionId(1);
+        for condition in [
+            ReplicationCondition::All,
+            ReplicationCondition::OwnerOnly,
+            ReplicationCondition::SkipOwner,
+            ReplicationCondition::TeamOnly,
+        ] {
+            for owner in [None, Some(me), Some(ConnectionId(2))] {
+                assert_eq!(
+                    passes(condition, owner, me),
+                    passes_facts(condition, owner == Some(me))
+                );
+            }
         }
     }
 }

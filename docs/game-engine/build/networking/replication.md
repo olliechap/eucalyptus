@@ -883,7 +883,7 @@ Provisional on: REPL-02, REPL-01, ECS-09, REFL-04, REFL-02 and TRAN-01 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-03, ECS-11, ECS-19 | doing |
+| P3b | L | REPL-03, ECS-11, ECS-19 | review |
 
 **Goal.** The server gathers only what changed (ECS-11 changes, ECS-19 removals), keeps each
 entity's recent encoded states in a state history shared by all clients, and sends each client
@@ -1217,6 +1217,41 @@ templates and how authored data spells a class moved to REPL-19.
 
 **Removals (from ECS-19)** (kept as Step 3).
 
+**Built.** In two PRs: the state history, erased delta functions and change-driven gather
+(#332), then wire version 2, per-client baselines, selection, the client's history and nacks, and
+`SendMode` (this PR). As specified, with these choices:
+- An empty delta counts as covered only when nothing newer is in flight (`covered == acked`);
+  otherwise it is sent, so a client whose in-flight state later toggled back still ends on the
+  newest state.
+- An entity that becomes oversize drops its baselines, its in-flight full states included: its
+  `EventState`s move the client past them, and an empty delta against one would leave stale
+  bulk components on the client.
+- On the client, a delta whose baseline is gone is counted as `dropped_stale` when the client
+  already holds newer state for the entity, and `dropped_unknown` when it is older than the
+  newest server tick heard and the entity is neither mapped nor buffered (its `Despawn`
+  overtook it). Only the rest is `missing_baseline`, so reordering and loss leave it at 0.
+- The reliable path is still a walk of the whole view, but as one ordered pass over the view
+  and the table, skipped while the table's epoch and the view are unchanged. In delta mode the
+  `EventState` and oversize checks look only at entities whose snapshot state, event state,
+  owner or snapshot limit changed, new ones, and ones a refused write skipped.
+- `Snapshot::entities` lists the table's entities born by the tick. `RegisteredComponent` gains
+  a third crate-private function, `read_value`, which the client's full-body decode uses.
+- `client_states_existed_on_the_server` runs inside `convergence_under_loss` and
+  `late_loss_notice_converges`, and skips oversize entities, whose `EventState`s apply one at a
+  time (REPL-20). `state_before_spawn_is_buffered`, the owner-slot refusal, "no `SnapshotMsg`
+  before the `Hello` is acked" and `hostile_nacks_are_bounded` are in `tests/handshake.rs`, which
+  has the hand-made server and client. The decoder hardening is in `client/tests.rs` and
+  `tests/handshake.rs`.
+- `convergence_under_loss` runs 64 seeded cases (32 at 10% loss, 32 at 30%) in CI; the spec's
+  10,000 per CI run are not met (nightly runner).
+- `tests/alloc.rs` runs without libtest's harness: 4 clients, 200 entities, 20 changes a tick,
+  400 warm ticks, then 200 counted sends with 0 allocations.
+- `cargo test -p euc_replication --release --test bench -- --ignored`: `bench_repl_16x60`
+  median 2.5 ms a tick over 15 samples (each the mean of 60 ticks) in this container, against
+  the 0.2 ms target and 0.4 ms hard limit. A first version measured 13.9 ms; the ordered view
+  pass and the changed-only `EventState` checks brought it to 2.5 ms. What is left is the
+  per-client selection and `EventState` checks, single-threaded: REPL-07 and REPL-20.
+
 Still open:
 - Person check: networking code review (module rule 4).
 - Person check: `bench_repl_16x60` on the reference runner, reported, not gated (REPL-07 gates it).
@@ -1401,7 +1436,8 @@ policy drops.
 **From REPL-04.** Make per-client records dense (REPL-04 keeps them in the view's per-entity map).
 Compacting ticks to `u32` needs a clamp pass that turns baselines older than the ring into none.
 If delta encodes dominate `bench_repl_150x60`, coalesce baselines: delta against an acked tick
-other clients share, which means keeping more than the newest acked tick per entry.
+other clients share, which means keeping more than the newest acked tick per entry. A spawn wave
+allocates twice per component per entity in the state history; size an entity's buffers once.
 
 **Spec.** Task slicing step 10.
 
