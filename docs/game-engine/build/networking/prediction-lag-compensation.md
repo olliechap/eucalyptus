@@ -780,7 +780,7 @@ the dilated tick clock (NETC-01 review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-08, GAME-13, PHYS-19 | todo |
+| P3b | L | PHYS-08, GAME-38, PHYS-19 | todo |
 
 **Goal.** `LagCompensator` checks `HitClaim`s against rewound hitboxes (≤ 250 ms) and returns
 `HitVerdict`s, with sub-tick fire times.
@@ -797,7 +797,7 @@ the dilated tick clock (NETC-01 review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-06, NETC-14 | todo |
+| P3b | M | NETC-06, NETC-14, GAME-39 | todo |
 
 **Goal.** Projectile lag compensation, a cap on how much the shooter is favoured, and the cover rule.
 
