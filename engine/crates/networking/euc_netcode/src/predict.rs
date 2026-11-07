@@ -182,9 +182,15 @@ pub(crate) trait Erased: Send + Sync {
     fn pending_tick(&self, entity: Entity) -> Option<u64>;
     /// Whether the history value at the pending tick matches the server's.
     fn matches(&self, entity: Entity, history: &ColumnSnapshot) -> bool;
-    /// Whether `server`'s pending value matches `copy`'s history value (NETC-16): `None` when
-    /// `server` has no pending value or `copy` none in `history`, so there is nothing to compare.
-    fn matches_copy(&self, server: Entity, copy: Entity, history: &ColumnSnapshot) -> Option<bool>;
+    /// How `server`'s pending value at `tick` compares with `copy`'s value in `history`, the
+    /// history at `tick` (NETC-16).
+    fn compare_copy(
+        &self,
+        server: Entity,
+        copy: Entity,
+        tick: u64,
+        history: &ColumnSnapshot,
+    ) -> CopyCompare;
     /// Writes the pending server value into the world; returns its body pose.
     fn write(&self, world: &mut World, entity: Entity) -> Option<BodyPose>;
     /// The visual error between `before` (a snapshot) and the world's value now.
@@ -265,9 +271,26 @@ impl<T: PredictedComponent> Erased for Typed<T> {
         }
     }
 
-    fn matches_copy(&self, server: Entity, copy: Entity, history: &ColumnSnapshot) -> Option<bool> {
-        let (_, _, value) = self.pending.get(&server.to_bits())?;
-        Some(T::matches(history.get::<T>(copy)?, value))
+    fn compare_copy(
+        &self,
+        server: Entity,
+        copy: Entity,
+        tick: u64,
+        history: &ColumnSnapshot,
+    ) -> CopyCompare {
+        let Some(predicted) = history.get::<T>(copy) else {
+            return CopyCompare::Absent;
+        };
+        match self.pending.get(&server.to_bits()) {
+            Some((_, t, value)) if *t == tick => {
+                if T::matches(predicted, value) {
+                    CopyCompare::Matches
+                } else {
+                    CopyCompare::Differs
+                }
+            }
+            _ => CopyCompare::Unsent,
+        }
     }
 
     fn write(&self, world: &mut World, entity: Entity) -> Option<BodyPose> {
@@ -317,6 +340,17 @@ pub struct Prediction {
     pub(crate) names: Vec<&'static str>,
     /// Local components a matched spawn's server entity takes from its copy on adoption.
     pub(crate) carried: Vec<(&'static str, CarryFn)>,
+}
+
+/// How one predicted component of a matched spawn compares (NETC-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyCompare {
+    /// The copy does not hold it at that tick.
+    Absent,
+    /// The copy holds it, and the server sent no value of it at that tick: not compared.
+    Unsent,
+    Matches,
+    Differs,
 }
 
 /// Moves one local component from a predicted spawn's copy (first) to the server's entity.

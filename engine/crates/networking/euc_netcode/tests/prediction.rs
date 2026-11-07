@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use euc_ecs::{Component, Entity, Resource, With, World, WorldDesc};
+use euc_ecs::{ChildOf, Component, Entity, Resource, With, World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
@@ -24,7 +24,9 @@ use euc_netcode::{
     PredictionContext, PredictionServer, ServerStateOutcome, ServerStateTick, ServerTimingReport,
     SmoothingConfig, SpawnKey, VisualError,
 };
-use euc_physics::{BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
+use euc_physics::{
+    BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef, VisualOffset,
+};
 use euc_reflect::Reflect;
 use euc_replication::{
     replication_channels, NetClass, NetClassDesc, NetReplicate, Owner, Replicated,
@@ -168,6 +170,16 @@ struct Shot {
 }
 impl Component for Shot {}
 
+/// A second predicted component a shot may carry (NETC-16): set at the spawn and never changed,
+/// so the server sends it once.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+#[predicted]
+struct ShotTag {
+    n: u8,
+}
+impl Component for ShotTag {}
+
 const FIRE_EVERY: u64 = 40;
 const SHOT_LIFE: u16 = 20;
 
@@ -180,6 +192,8 @@ struct Shots {
     despawn: bool,
     /// Added to a shot's x at its spawn: a server whose spawn differs from the prediction.
     skew: f32,
+    /// A `ShotTag` each shot gets at its spawn.
+    tag: Option<u8>,
 }
 impl Resource for Shots {}
 
@@ -232,6 +246,7 @@ fn prediction() -> Prediction {
         }
     });
     p.register::<Shot>();
+    p.register::<ShotTag>();
     p.add_system("fire", |world: &mut World, cx: &PredictionContext<'_>| {
         let Some(rules) = world.resource::<Shots>().copied() else {
             return;
@@ -257,6 +272,9 @@ fn prediction() -> Prediction {
                     },
                 )
                 .unwrap();
+            if let Some(n) = rules.tag {
+                world.insert(shot, ShotTag { n }).unwrap();
+            }
             if let Some(class) = rules.server {
                 // The spawn carries the pawn's owner already.
                 assert_eq!(world.get::<Owner>(shot), world.get::<Owner>(e));
@@ -421,6 +439,7 @@ fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     b.register::<PawnState>().unwrap();
     b.register::<Shot>().unwrap();
     b.register::<SpawnKey>().unwrap();
+    b.register::<ShotTag>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     b.register_class(NetClassDesc::new("shot", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
@@ -1759,6 +1778,7 @@ impl Scene {
             spawn: server_spawns,
             despawn: server_despawns,
             skew: 0.0,
+            tag: None,
         });
         for c in &mut self.clients {
             c.world.insert_resource(Shots {
@@ -1766,6 +1786,7 @@ impl Scene {
                 spawn: true,
                 despawn: true,
                 skew: 0.0,
+                tag: None,
             });
             c.world.insert_resource(Fired::default());
         }
@@ -2101,6 +2122,116 @@ fn a_matched_shot_that_differs_still_resimulates() {
             }
         }
         assert!(checked >= 1, "client {i}");
+    }
+}
+
+/// What presentation hung on a predicted shot, a trail, and the shot's visual offset reach the
+/// server's shot that replaces it (NETC-16), whether it is adopted or re-simulated: the trail
+/// lives on as its child, and the offset carries on easing from where it was.
+#[test]
+fn what_presentation_attached_moves_to_the_server_entity() {
+    for skew in [0.0, 1.0] {
+        let mut s = Scene::new(clean, PredictionConfig::default());
+        s.run(60);
+        s.shots(true, true);
+        s.server_world.resource_mut::<Shots>().unwrap().skew = skew;
+        // Per client: each copy's trail, and its offset after the last step.
+        let mut trails: Vec<BTreeMap<u64, Entity>> = vec![BTreeMap::new(); 2];
+        let mut offsets: Vec<BTreeMap<u64, NetVisualOffset>> = vec![BTreeMap::new(); 2];
+        let mut moved = 0;
+        for _ in 0..400 {
+            s.step();
+            for (i, c) in s.clients.iter_mut().enumerate() {
+                for m in c.predict.last_report().spawns_matched.clone() {
+                    let trail = trails[i][&m.local.to_bits()];
+                    assert!(c.world.is_alive(trail), "skew {skew}: {m:?}");
+                    assert_eq!(c.world.get::<ChildOf>(trail), Some(&ChildOf(m.server)));
+                    let mut eased = offsets[i][&m.local.to_bits()];
+                    if !eased.is_settled() {
+                        eased.decay(DT as f32);
+                    }
+                    assert_eq!(
+                        c.world.get::<NetVisualOffset>(m.server),
+                        Some(&eased),
+                        "skew {skew}"
+                    );
+                    moved += 1;
+                }
+                let copies: Vec<Entity> = c
+                    .world
+                    .query::<(Entity, &PredictedSpawn)>()
+                    .iter(&c.world)
+                    .map(|(e, _)| e)
+                    .collect();
+                for copy in copies {
+                    trails[i].entry(copy.to_bits()).or_insert_with(|| {
+                        let trail = c.world.spawn();
+                        c.world.insert(trail, ChildOf(copy)).unwrap();
+                        let offset = NetVisualOffset {
+                            translation: Vec3::new(0.0, 0.3, 0.0),
+                            ..NetVisualOffset::default()
+                        };
+                        c.world.insert(copy, offset).unwrap();
+                        c.world.insert(copy, VisualOffset::default()).unwrap();
+                        trail
+                    });
+                    offsets[i].insert(
+                        copy.to_bits(),
+                        *c.world.get::<NetVisualOffset>(copy).unwrap(),
+                    );
+                }
+            }
+        }
+        assert!(moved >= 8, "skew {skew}: {moved}");
+    }
+}
+
+/// NETC-16: a shot is adopted only when every predicted component its copy holds was compared.
+/// One whose second component differs only in its first state (sent once) is corrected, never
+/// adopted; one whose server never sends the second component is not adopted either.
+#[test]
+fn a_component_the_server_did_not_send_blocks_adoption() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    s.shots(true, true);
+    s.server_world.resource_mut::<Shots>().unwrap().tag = Some(2);
+    for c in &mut s.clients {
+        c.world.resource_mut::<Shots>().unwrap().tag = Some(1);
+    }
+    let mut checked = 0;
+    for _ in 0..400 {
+        s.step();
+        for (i, c) in s.clients.iter().enumerate() {
+            // Every server shot the client predicts holds the server's tag.
+            for m in &c.predict.last_report().spawns_matched {
+                assert_eq!(
+                    c.world.get::<ShotTag>(m.server),
+                    Some(&ShotTag { n: 2 }),
+                    "client {i}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 8, "{checked}");
+    for (i, c) in s.clients.iter().enumerate() {
+        let stats = c.predict.stats();
+        assert!(stats.spawns_confirmed >= 8, "client {i}: {stats:?}");
+        assert_eq!(stats.spawns_adopted, 0, "client {i}: {stats:?}");
+    }
+    // A server whose state never carries the tag: the tag is never compared, so nothing is
+    // adopted on the strength of `Shot` alone.
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    s.shots(true, true);
+    for c in &mut s.clients {
+        c.world.resource_mut::<Shots>().unwrap().tag = Some(1);
+    }
+    s.run(400);
+    for (i, c) in s.clients.iter().enumerate() {
+        let stats = c.predict.stats();
+        assert!(stats.spawns_confirmed >= 8, "client {i}: {stats:?}");
+        assert_eq!(stats.spawns_adopted, 0, "client {i}: {stats:?}");
     }
 }
 

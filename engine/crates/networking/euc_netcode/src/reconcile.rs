@@ -12,10 +12,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use euc_ecs::{ColumnSnapshot, Component, Entity, RollbackSet, With, World};
+use euc_ecs::{ChildOf, Children, ColumnSnapshot, Component, Entity, RollbackSet, With, World};
 use euc_input::InputFrame;
 use euc_kernel::JobSystem;
-use euc_physics::{BodyHandle, BodyKind, PhysicsSnapshot, PhysicsSnapshotFilter, PhysicsWorld};
+use euc_physics::{
+    BodyHandle, BodyKind, PhysicsSnapshot, PhysicsSnapshotFilter, PhysicsWorld, VisualOffset,
+};
 use euc_replication::{
     ComponentNetId, NetEntity, Owner, RegisteredComponent, ReplicationClient, ReplicationError,
     ReplicationServer, ReplicationSink, SinkRemoval, SinkValue,
@@ -23,10 +25,10 @@ use euc_replication::{
 use euc_transport::ConnectionId;
 
 use crate::predict::{
-    BodyPose, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
+    BodyPose, CopyCompare, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
     PredictionContext, ServerStateOutcome, ServerStateTick,
 };
-use crate::smooth::{smooth, SmoothingConfig};
+use crate::smooth::{smooth, NetVisualOffset, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
 use crate::{InputHistory, NetcodeError, PredictedStep, ServerTimingReport, VisualError};
 
@@ -542,6 +544,7 @@ impl PredictionClient {
         for c in lock(&self.shared).iter() {
             c.copy(world, copy, proxy);
         }
+        Self::hand_over(world, copy, proxy);
         for (_, carry) in &self.prediction.carried {
             carry(world, copy, proxy);
         }
@@ -553,6 +556,24 @@ impl PredictionClient {
         let _ = world.despawn(copy);
         let _ = world.remove::<Unspawned>(proxy);
         let _ = world.insert(proxy, Predicted);
+    }
+
+    /// What presentation attached to a predicted spawn's copy goes to the server's entity that
+    /// replaces it, before the copy is despawned (which would take its children with it): its
+    /// children, re-parented, and its visual offsets, which netcode owns, so the drawn pose
+    /// does not jump.
+    fn hand_over(world: &mut World, copy: Entity, proxy: Entity) {
+        if let Some(children) = world.get::<Children>(copy).map(|c| c.0.clone()) {
+            for child in children {
+                let _ = world.insert(child, ChildOf(proxy));
+            }
+        }
+        if let Some(offset) = world.get::<NetVisualOffset>(copy).copied() {
+            let _ = world.insert(proxy, offset);
+        }
+        if let Some(offset) = world.get::<VisualOffset>(copy).copied() {
+            let _ = world.insert(proxy, offset);
+        }
     }
 
     /// Whether a matched server entity's newest state equals its copy's history at that state's
@@ -578,15 +599,18 @@ impl PredictionClient {
             return None;
         }
         let slot = self.slot(t)?;
-        let mut compared = false;
-        for c in shared.iter().filter(|c| c.pending_tick(proxy) == Some(t)) {
-            match c.matches_copy(proxy, copy, &slot.columns) {
-                Some(true) => compared = true,
-                Some(false) => return Some((t, false)),
-                None => {}
+        // Every predicted component the copy holds is compared, or none is trusted: one the
+        // server did not send at `t` could differ and, never sent again, stay wrong.
+        let (mut matched, mut unsent) = (false, false);
+        for c in shared.iter() {
+            match c.compare_copy(proxy, copy, t, &slot.columns) {
+                CopyCompare::Differs => return Some((t, false)),
+                CopyCompare::Unsent => unsent = true,
+                CopyCompare::Matches => matched = true,
+                CopyCompare::Absent => {}
             }
         }
-        compared.then_some((t, true))
+        (matched && !unsent).then_some((t, true))
     }
 
     fn predicted_bodies(&mut self, world: &mut World) {
@@ -874,6 +898,9 @@ impl PredictionClient {
                 self.adopt(world, copy, proxy);
                 self.stats.spawns_adopted += 1;
             } else if !snap && from >= oldest && self.slot(from).is_some() {
+                // The re-simulation spawns the server's entity in the copy's place, and the copy
+                // goes after it.
+                Self::hand_over(world, copy, proxy);
                 spawn_from = Some(spawn_from.map_or(from, |f| f.min(from)));
                 if let Some((t, false)) = compared {
                     let _ = world.insert(proxy, state(t, ServerStateOutcome::Corrected));

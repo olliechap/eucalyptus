@@ -636,6 +636,29 @@ fn rebind_moves_captured_values_to_another_entity() {
     }
 }
 
+/// Unscoped, the old entity is still alive after a rebind but no longer captured: a restore
+/// writes its values to the new entity and leaves it as it is.
+#[test]
+fn rebind_in_an_unscoped_snapshot_leaves_the_old_entity_alone() {
+    let (mut world, _) = world();
+    let entities = populate(&mut world, 4);
+    let mut snap = world.capture_columns(&set(&world)).unwrap();
+    assert!(snap.rebind(entities[3], entities[1]));
+    assert_eq!(snap.entities(), &[entities[0], entities[1], entities[2]]);
+    for e in &entities {
+        world.get_mut::<Pos>(*e).unwrap().0 += 10;
+    }
+    let report = world.restore_columns(&snap).unwrap();
+    assert_eq!((report.restored, report.dead), (3, 0));
+    let pos: Vec<i32> = entities
+        .iter()
+        .map(|e| world.get::<Pos>(*e).unwrap().0)
+        .collect();
+    assert_eq!(pos, vec![0, 3, 2, 13], "1 took 3's values; 3 kept its own");
+    assert_eq!(world.get::<Stun>(entities[1]), Some(&Stun(3)));
+    assert_eq!(world.get::<Vel>(entities[1]), Some(&Vel(-3)));
+}
+
 #[test]
 fn snapshot_get_reads_captured_values() {
     let (mut world, _) = world();

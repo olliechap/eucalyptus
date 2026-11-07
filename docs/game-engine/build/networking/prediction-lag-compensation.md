@@ -824,8 +824,12 @@ the dilated tick clock (NETC-01 review).
 >   `ReconcileReport::spawns_matched`. Long term, replication binds the server's net id to the
 >   existing local entity (a `ReplicationClient` map rebind), so a confirmed spawn keeps its
 >   `Entity`. NETC-16 took the other half: a match adopts the server's entity in place, with the
->   copy's history and no rollback. The `Entity` still changes at a match, so the map rebind is
->   still open here.
+>   copy's history and no rollback. The `Entity` still changes at a match. The map rebind is still
+>   open here, for keeping one `Entity` so presentation and gameplay references survive a match
+>   without following `spawns_matched`.
+> - From NETC-16's review (PR #368): a predicted spawn with a body is not adopted (the physics
+>   history is kept by body, not by entity). Adopting one needs a body-keyed rebind in the physics
+>   snapshot, when a predicted spawn with a body exists.
 > - Expiry is the rewind window (250 ms at 60 Hz). Above about 250 ms RTT a genuine spawn expires
 >   before its server entity arrives and then reappears unmatched: key expiry off the server tick
 >   heard (spawn tick plus a margin), with a floor of the RTT.
@@ -1233,16 +1237,33 @@ unless it is the same entity.
     that the per-match rollback had been hiding.
 - `euc_gameplay_net` carries `ProjectileShot` and `ExternalStep`, so an adopted projectile flies
   on.
+- **From the review (`reviews/netc16-pr368-review.md`):**
+  - Before the copy goes, both on adoption and on the rollback path, netcode moves what
+    presentation attached to the server's entity. The copy's children are re-parented (a despawn
+    would take them with it), and the copy's `NetVisualOffset` and `VisualOffset` move over, so
+    the drawn pose eases on from where it was.
+  - A spawn is adopted only when every predicted component its copy holds was compared at that
+    tick. If one was not sent at that tick, the match takes the rollback path.
+  - `ColumnSnapshot::rebind` documents that in an unscoped snapshot the old entity stays alive but
+    is no longer captured, so a restore leaves it alone.
 - **Still open.** A confirmed spawn still changes `Entity` at the match: presentation follows
   `spawns_matched` until NETC-07's map rebind.
 - **Tests**
   - `euc_ecs` `tests/rollback.rs`: `rebind_moves_captured_values_to_another_entity` (table and
-    sparse scopes; to a new entity and over a captured one).
+    sparse scopes; to a new entity and over a captured one) and
+    `rebind_in_an_unscoped_snapshot_leaves_the_old_entity_alone`.
   - `euc_netcode` `tests/prediction.rs`:
     - `matched_shots_are_adopted_without_rolling_back`: every match adopted, zero rollbacks, and
       the server's entity holds the history from the spawn tick to the newest.
     - `a_matched_shot_that_differs_still_resimulates`: the server's shot skewed by 1 m; one
       rollback a match, and the client then predicts the server's shot.
+    - `what_presentation_attached_moves_to_the_server_entity`: run both adopted and skewed. A
+      trail child of the copy is alive under the server's entity, and the server's entity's
+      offset is the copy's, eased by one frame.
+    - `a_component_the_server_did_not_send_blocks_adoption`: a second predicted component.
+      - When it differs only in its first state, the match is corrected and the server's tag
+        holds.
+      - When the server never sends it, nothing is adopted.
   - `euc_gameplay_net` `tests/projectile.rs`:
     - `an_automatic_projectile_weapon_never_rolls_back` (600 rounds a minute: 10 spawns, 10
       adopted, zero rollbacks, every flight matching);
@@ -1250,7 +1271,9 @@ unless it is the same entity.
   - **Mutation-checked:**
     - with no carry, three projectile tests fail;
     - with no ring rebind, the adoption test fails;
-    - adopting a mismatch fails the mismatch test.
+    - adopting a mismatch fails the mismatch test;
+    - no re-parenting, or no offset moved, fails the attachment test;
+    - adopting with a component unsent fails the second-component test.
 
 ## Module rules for implementers
 

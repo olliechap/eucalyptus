@@ -274,7 +274,8 @@ impl ColumnSnapshot {
     /// Makes `from`'s captured values `to`'s, as if `to` had held them at the capture: a restore
     /// then writes them to `to` and skips `from`. Values `to` already had in the capture are
     /// replaced. Returns whether `from` was captured (with this generation); if not, nothing
-    /// changes.
+    /// changes. In an unscoped snapshot `from` is then no longer captured though it may still be
+    /// alive, so a restore leaves it as it is.
     ///
     /// For a caller that replaces one entity with another and keeps its history, such as
     /// netcode adopting the server's copy of a predicted spawn (NETC-16). Allocates nothing:
