@@ -209,6 +209,9 @@
         // Iso frames upload into the canvas's streaming textures and draw with its passes (iso
         // spec, Design; ISO-02). The renderer never depends on euc_iso.
         ("euc_iso", "euc_renderer"),
+        // Iso frames draw the tilemap's exploration masks as a dither (iso spec, Integration
+        // points; ISO-06). The tilemap never depends on euc_iso.
+        ("euc_iso", "euc_tilemap"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),

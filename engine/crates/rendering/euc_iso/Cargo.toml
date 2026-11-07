@@ -17,6 +17,8 @@ euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 # Frames upload into streaming canvas textures (REND-27); a 2D build links it without the 3D stack.
 euc_renderer = { workspace = true }
+# Exploration masks drawn as a dither over baked chunks (TILE-08, ISO-06).
+euc_tilemap = { workspace = true }
 
 [dev-dependencies]
 # The iso camera feeds the top-down follow camera its target in screen pixels (ISO-01).

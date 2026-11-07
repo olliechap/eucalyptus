@@ -9,12 +9,14 @@
 
 #![forbid(unsafe_code)]
 
+mod bake;
 mod figure;
 mod frame;
 mod passes;
 mod projection;
 mod shade;
 
+pub use bake::{draw_explore_mask, BakeReport, ChunkCache, ChunkKey};
 pub use figure::{
     rotation_about, Bone, BonePose, ClipPlayer, FigureClip, FigureError, FigureKey, FigureNotify,
     FigurePlacement, FigureTrack, Part, PartShape, Rig, MAX_BONES, MAX_LOOPS_PER_TICK,
@@ -26,6 +28,8 @@ pub use shade::{
     bayer_threshold, lightness, IsoShading, Palette, Ramp, Sun, BAYER4, DITHER, MAX_RAMP_STEPS,
 };
 
+#[cfg(test)]
+mod bake_tests;
 #[cfg(test)]
 mod figure_tests;
 #[cfg(test)]

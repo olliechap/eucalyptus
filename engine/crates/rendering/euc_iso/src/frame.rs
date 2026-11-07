@@ -319,7 +319,7 @@ fn prepare<'a>(
     let basis = proj.basis();
     let mut preps = Vec::with_capacity(draws.len());
     for d in draws {
-        if let Some(p) = prepare_one(&basis, d, width as i32, height as i32) {
+        if let Some(p) = prepare_one(&basis, d, [0, 0, width as i32, height as i32]) {
             preps.push(p);
         }
     }
@@ -335,7 +335,7 @@ fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 
-fn prepare_one<'a>(basis: &IsoBasis, d: &Draw<'a>, w: i32, h: i32) -> Option<Prep<'a>> {
+fn prepare_one<'a>(basis: &IsoBasis, d: &Draw<'a>, bounds: [i32; 4]) -> Option<Prep<'a>> {
     let ppm = basis.pixels_per_metre;
     let (shape, center, radius) = match d.prim {
         Prim::Box { center, half, yaw } => {
@@ -429,8 +429,7 @@ fn prepare_one<'a>(basis: &IsoBasis, d: &Draw<'a>, w: i32, h: i32) -> Option<Pre
                     at[0] + image.width as i32,
                     at[1] + image.height as i32,
                 ],
-                w,
-                h,
+                bounds,
             )?;
             let feet_depth = basis.depth(feet);
             // A vertical card: a pixel up the screen is 1 / (ppm cos pitch) metres up and
@@ -475,8 +474,7 @@ fn prepare_one<'a>(basis: &IsoBasis, d: &Draw<'a>, w: i32, h: i32) -> Option<Pre
             (s.x + r).ceil() as i32 + 1,
             (s.y + r).ceil() as i32 + 1,
         ],
-        w,
-        h,
+        bounds,
     )?;
     Some(Prep {
         bbox,
@@ -486,8 +484,24 @@ fn prepare_one<'a>(basis: &IsoBasis, d: &Draw<'a>, w: i32, h: i32) -> Option<Pre
     })
 }
 
-fn clip(b: [i32; 4], w: i32, h: i32) -> Option<[i32; 4]> {
-    let c = [b[0].max(0), b[1].max(0), b[2].min(w), b[3].min(h)];
+/// The pixels `prim` may cover at `basis`, as x0, y0, x1, y1 with the ends exclusive, or `None`
+/// for a primitive that draws nothing.
+pub(crate) fn screen_bounds(basis: &IsoBasis, prim: &Prim<'_>) -> Option<[i32; 4]> {
+    let d = Draw {
+        prim: *prim,
+        paint: Paint::Flat([0; 4]),
+    };
+    let wide = 1 << 28;
+    prepare_one(basis, &d, [-wide, -wide, wide, wide]).map(|p| p.bbox)
+}
+
+fn clip(b: [i32; 4], bounds: [i32; 4]) -> Option<[i32; 4]> {
+    let c = [
+        b[0].max(bounds[0]),
+        b[1].max(bounds[1]),
+        b[2].min(bounds[2]),
+        b[3].min(bounds[3]),
+    ];
     (c[0] < c[2] && c[1] < c[3]).then_some(c)
 }
 
