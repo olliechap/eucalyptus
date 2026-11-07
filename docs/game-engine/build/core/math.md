@@ -203,7 +203,7 @@ generation; auto-tuned quantisation from replication telemetry.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Scope.** `Vec2` has only `new`, `dot`, `length`, `normalize_or_zero`, `lerp`, `+`, `-` and
 `* f32`, so every top-down game writes its own extension trait first (a 2D game asked on
@@ -217,6 +217,16 @@ known values, `try_normalize` on zero and NaN, and `from_angle`/`to_angle` round
 quadrant boundaries.
 
 **Spec.** The math spec's vector section and its determinism rules.
+
+**Built (review).** In `euc_math`'s `lib.rs`: the constants, `splat`, the lengths and distances,
+`try_normalize` (`None` when the reciprocal of the length is not finite and positive, as `glam`
+does, so a subnormal length counts as zero), `perp`, `from_angle`, `to_angle`, `min`, `max` and
+`abs` on `Vec2`, and one `vector_ops!` macro that gives `Vec2` and `Vec3` `Neg`, `Div<f32>`,
+`f32 * v` and the four assigning operators. Building it found a strict-mode bug: `det::soft::atan2`
+tested `y >= 0.0` on the negative x axis, so `(-0.0, -1.0)` gave π where IEEE and the platform
+`atan2` give -π, and strict and non-strict runs disagreed. It now tests the sign, with a test.
+`from_angle(π)` reads back as -π, because f32 π lies just past π, so the round-trip test compares
+angles round the circle.
 
 ### MATH-10 Poisson-disc sampling
 

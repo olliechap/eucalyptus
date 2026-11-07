@@ -183,7 +183,8 @@ pub mod soft {
         let a = atan64(y / x);
         if x > 0.0 {
             a
-        } else if y >= 0.0 {
+        } else if y.is_sign_positive() {
+            // The sign, not `>= 0.0`, so `(-0.0, -1.0)` gives -π as IEEE atan2 does.
             a + PI
         } else {
             a - PI
@@ -222,6 +223,7 @@ mod tests {
             );
         }
         assert_eq!(soft::atan2(0.0, -1.0), std::f32::consts::PI);
+        assert_eq!(soft::atan2(-0.0, -1.0), -std::f32::consts::PI);
         assert_eq!(soft::atan2(1.0, 0.0), std::f32::consts::FRAC_PI_2);
         assert!(soft::sin(f32::INFINITY).is_nan());
     }
