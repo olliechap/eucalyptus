@@ -1220,7 +1220,7 @@ From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering questio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | todo |
+| P3c | XS | — | review |
 
 **Scope.** `window_to_canvas` and `canvas_to_window` take a `&CanvasFrame` but read only its size
 and scale mode, so a game builds an empty frame each frame to convert the cursor. Add
@@ -1230,6 +1230,14 @@ returns the cursor's canvas pixel for the last canvas frame. Tests: the existing
 pass through both forms; a cursor in the border gives `None`.
 
 **Spec.** The renderer spec's pixel canvas; `canvas/mod.rs`.
+
+**Built (review).** `CanvasLayout` in `canvas/mod.rs`, with `of`, `viewport`, `window_to_canvas`
+and `canvas_to_window`. The free functions over a `CanvasFrame` stay and call it, so callers are
+unchanged. `Canvas2d::layout()` reads the last submitted frame. `Client::cursor_canvas()` takes
+the cursor from the input map (window pixels, physical, as `Client::size` is) and that layout.
+The round-trip test runs both forms. A new test follows the submitted frame. `client_2d`'s
+`cursor_reads_as_a_canvas_pixel` feeds mouse positions to a headless client and checks the
+pixel, the borders, and no frame giving `None`.
 
 ### REND-26 A small built-in pixel font and outlined text
 

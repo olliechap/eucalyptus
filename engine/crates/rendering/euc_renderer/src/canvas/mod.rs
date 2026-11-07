@@ -273,45 +273,81 @@ impl CanvasFrame {
     }
 }
 
-/// Where the canvas lands in an output of `out_w` by `out_h`: x, y, width and height in output
-/// pixels.
-pub fn canvas_viewport(frame: &CanvasFrame, out_w: u32, out_h: u32) -> [f32; 4] {
-    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
-    let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
-    let (sx, sy) = match frame.scale {
-        CanvasScale::Stretch => return [0.0, 0.0, ow, oh],
-        CanvasScale::Fit => {
-            let s = (ow / cw).min(oh / ch);
-            (s, s)
-        }
-        CanvasScale::Integer => {
-            let s = (ow / cw).min(oh / ch).floor().max(1.0);
-            (s, s)
-        }
-    };
-    let (w, h) = (cw * sx, ch * sy);
-    [((ow - w) * 0.5).floor(), ((oh - h) * 0.5).floor(), w, h]
+/// What placing a canvas in a window depends on: its size and scale mode. A game converting the
+/// cursor keeps one of these instead of a whole [`CanvasFrame`]; [`Canvas2d::layout`] gives the
+/// last submitted frame's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanvasLayout {
+    /// The canvas's size in its own pixels.
+    pub width: u32,
+    pub height: u32,
+    pub scale: CanvasScale,
 }
 
-/// The cursor (window pixels) as a canvas pixel, or `None` in the borders.
+impl CanvasLayout {
+    pub fn of(frame: &CanvasFrame) -> Self {
+        Self {
+            width: frame.width,
+            height: frame.height,
+            scale: frame.scale,
+        }
+    }
+
+    /// Where the canvas lands in an output of `out_w` by `out_h`: x, y, width and height in
+    /// output pixels.
+    pub fn viewport(self, out_w: u32, out_h: u32) -> [f32; 4] {
+        let (cw, ch) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        let (ow, oh) = (out_w.max(1) as f32, out_h.max(1) as f32);
+        let (sx, sy) = match self.scale {
+            CanvasScale::Stretch => return [0.0, 0.0, ow, oh],
+            CanvasScale::Fit => {
+                let s = (ow / cw).min(oh / ch);
+                (s, s)
+            }
+            CanvasScale::Integer => {
+                let s = (ow / cw).min(oh / ch).floor().max(1.0);
+                (s, s)
+            }
+        };
+        let (w, h) = (cw * sx, ch * sy);
+        [((ow - w) * 0.5).floor(), ((oh - h) * 0.5).floor(), w, h]
+    }
+
+    /// The cursor (window pixels) as a canvas pixel, or `None` in the borders.
+    pub fn window_to_canvas(self, out_w: u32, out_h: u32, cursor: [f32; 2]) -> Option<[f32; 2]> {
+        let [vx, vy, vw, vh] = self.viewport(out_w, out_h);
+        let (cw, ch) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        let x = (cursor[0] - vx) * cw / vw;
+        let y = (cursor[1] - vy) * ch / vh;
+        (x >= 0.0 && y >= 0.0 && x < cw && y < ch).then_some([x, y])
+    }
+
+    /// A canvas pixel position as a window position, in output pixels.
+    pub fn canvas_to_window(self, out_w: u32, out_h: u32, pixel: [f32; 2]) -> [f32; 2] {
+        let [vx, vy, vw, vh] = self.viewport(out_w, out_h);
+        let (cw, ch) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        [vx + pixel[0] * vw / cw, vy + pixel[1] * vh / ch]
+    }
+}
+
+/// [`CanvasLayout::viewport`] for a frame.
+pub fn canvas_viewport(frame: &CanvasFrame, out_w: u32, out_h: u32) -> [f32; 4] {
+    CanvasLayout::of(frame).viewport(out_w, out_h)
+}
+
+/// [`CanvasLayout::window_to_canvas`] for a frame.
 pub fn window_to_canvas(
     frame: &CanvasFrame,
     out_w: u32,
     out_h: u32,
     cursor: [f32; 2],
 ) -> Option<[f32; 2]> {
-    let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
-    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
-    let x = (cursor[0] - vx) * cw / vw;
-    let y = (cursor[1] - vy) * ch / vh;
-    (x >= 0.0 && y >= 0.0 && x < cw && y < ch).then_some([x, y])
+    CanvasLayout::of(frame).window_to_canvas(out_w, out_h, cursor)
 }
 
-/// A canvas pixel position as a window position, in output pixels.
+/// [`CanvasLayout::canvas_to_window`] for a frame.
 pub fn canvas_to_window(frame: &CanvasFrame, out_w: u32, out_h: u32, pixel: [f32; 2]) -> [f32; 2] {
-    let [vx, vy, vw, vh] = canvas_viewport(frame, out_w, out_h);
-    let (cw, ch) = (frame.width.max(1) as f32, frame.height.max(1) as f32);
-    [vx + pixel[0] * vw / cw, vy + pixel[1] * vh / ch]
+    CanvasLayout::of(frame).canvas_to_window(out_w, out_h, pixel)
 }
 
 /// A texture to upload: its id, size, texels (RGBA, or one index a texel) and whether it is
@@ -441,6 +477,11 @@ impl Canvas2d {
     /// A texture's size.
     pub fn texture_size(&self, texture: CanvasTexture) -> Option<(u32, u32)> {
         self.0.lock().ok()?.sizes.get(&texture.0).copied()
+    }
+
+    /// The size and scale mode of the frame submitted last, or `None` before the first.
+    pub fn layout(&self) -> Option<CanvasLayout> {
+        self.0.lock().ok()?.frame.as_ref().map(CanvasLayout::of)
     }
 
     /// The frame to draw from now on, until the next submit.
@@ -1380,15 +1421,43 @@ mod tests {
     }
 
     #[test]
+    fn canvas_layout_follows_the_last_submitted_frame() {
+        let canvas = Canvas2d::default();
+        assert_eq!(canvas.layout(), None);
+        let mut frame = CanvasFrame::new(320, 180);
+        frame.scale = CanvasScale::Fit;
+        canvas.submit(frame);
+        let layout = canvas.layout().expect("a frame was submitted");
+        assert_eq!(
+            layout,
+            CanvasLayout {
+                width: 320,
+                height: 180,
+                scale: CanvasScale::Fit
+            }
+        );
+        // 1280x800 fits 320x180 at 4x, with 40-pixel bands above and below.
+        assert_eq!(
+            layout.window_to_canvas(1280, 800, [4.0, 44.0]),
+            Some([1.0, 1.0])
+        );
+        assert_eq!(layout.window_to_canvas(1280, 800, [640.0, 20.0]), None);
+    }
+
+    #[test]
     fn window_to_canvas_round_trips() {
         for scale in [CanvasScale::Integer, CanvasScale::Fit, CanvasScale::Stretch] {
             let mut frame = CanvasFrame::new(160, 144);
             frame.scale = scale;
             for (w, h) in [(1280, 720), (160, 144), (333, 1000)] {
                 let [vx, vy, vw, vh] = canvas_viewport(&frame, w, h);
+                let layout = CanvasLayout::of(&frame);
+                assert_eq!(layout.viewport(w, h), [vx, vy, vw, vh]);
                 for pixel in [[0.0, 0.0], [12.5, 80.25], [159.5, 143.5]] {
                     let window = canvas_to_window(&frame, w, h, pixel);
+                    assert_eq!(layout.canvas_to_window(w, h, pixel), window);
                     let back = window_to_canvas(&frame, w, h, window).expect("inside");
+                    assert_eq!(layout.window_to_canvas(w, h, window), Some(back));
                     assert!(
                         (back[0] - pixel[0]).abs() < 1e-3 && (back[1] - pixel[1]).abs() < 1e-3,
                         "{scale:?} {w}x{h} {pixel:?} -> {window:?} -> {back:?}"
@@ -1397,6 +1466,7 @@ mod tests {
                 // The borders, and the far edges, give `None`.
                 if vx >= 1.0 {
                     assert_eq!(window_to_canvas(&frame, w, h, [vx - 0.5, vy + 1.0]), None);
+                    assert_eq!(layout.window_to_canvas(w, h, [vx - 0.5, vy + 1.0]), None);
                 }
                 if vy >= 1.0 {
                     assert_eq!(window_to_canvas(&frame, w, h, [vx + 1.0, vy - 0.5]), None);

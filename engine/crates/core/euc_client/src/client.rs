@@ -1036,6 +1036,16 @@ impl Client {
         println!("shot {}", path.display());
     }
 
+    /// The cursor as a pixel of the canvas frame the game submitted last, from `(0, 0)` at its
+    /// top left. `None` with no canvas, before the first frame, before the cursor has moved
+    /// over the window, or with the cursor in the borders.
+    pub fn cursor_canvas(&self) -> Option<[f32; 2]> {
+        let cursor = self.input.map().cursor(PLAYER)?;
+        let layout = self.features.canvas.as_ref()?.layout()?;
+        let (w, h) = self.size();
+        layout.window_to_canvas(w, h, [cursor.x, cursor.y])
+    }
+
     /// Draws the canvas the game last submitted, with the UI on top, as [`Client::render`]
     /// does for a 3D game. A 2D client has no camera. A client with both draws the world from
     /// a stand-in camera behind a canvas frame that covers it; to show the world, submit an
