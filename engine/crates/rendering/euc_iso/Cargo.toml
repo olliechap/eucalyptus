@@ -11,11 +11,16 @@ side = "client"
 ships = true
 
 [dependencies]
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
+# Frames upload into streaming canvas textures (REND-27); a 2D build links it without the 3D stack.
+euc_renderer = { workspace = true }
 
 [dev-dependencies]
 # The iso camera feeds the top-down follow camera its target in screen pixels (ISO-01).
 euc_gameplay_topdown = { workspace = true }
+# The 500-primitive frame budget (ISO-02).
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

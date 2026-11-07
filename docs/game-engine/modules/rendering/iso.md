@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_iso` (not created yet; ISO-01 adds it) |
+| Crate(s) | `euc_iso` |
 | Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md) |
 | Used by | 2D games drawn in a fixed projected view: isometric and dimetric pixel art, pixel dioramas, tactics maps. The first ask came from a 2D isometric game in its own repository (2026-11-07), which built a CPU version of most of this module itself |
 | Phase first needed | P3c (2D games), Ollie 2026-11-07 |
@@ -22,11 +22,20 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** In `euc_iso`: the projection (`IsoProjection` with yaw, pitch, pixels a metre and
+origin; `world_to_screen`, `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`
+trigonometry, a 2:1 dimetric and a top-down preset) and `IsoCamera`, which a game drives with
+`euc_gameplay_topdown::FollowCamera2d` in screen pixels and which snaps its origin to whole
+pixels (ISO-01, review). The CPU reference rasteriser: `IsoFrame` (colour, depth, a coarse normal
+and a paint per pixel) draws boxes, spheres, capsules, cylinders, roofs and upright sprites,
+traced analytically per pixel with a depth test, on one thread or in bands of rows over
+`JobSystem::parallel_chunks_mut` with the same result in every kernel mode, and uploads into a
+streaming canvas texture (ISO-02, review).
 
-**Still to do.** Everything: no crate exists. A 2D game in its own repository draws this look today
-with its own CPU rasteriser (about 700 lines) and uploads each frame to the pixel canvas as one
-texture; that is the reference this module generalises.
+**Still to do.** Ramps and dither, shadows, edges and ambient occlusion, bone figures, chunk
+baking and the GPU path (ISO-03 to ISO-07). A 2D game in its own repository draws this look
+today with its own CPU rasteriser (about 700 lines); that is the reference this module
+generalises.
 
 ## Purpose and scope
 
@@ -105,6 +114,14 @@ Names are a sketch; the build spec's WPs bind them.
   target in screen pixels.
 - **Tilemap:** collision and exploration masks stay on the ground plane; the module draws them.
 - **Runtime kernel:** `parallel_for` (KERN-21) splits rows over the job pool.
+
+## Performance budgets
+
+Measured on the reference machine (README §2.1), optimised. Benches in `euc_iso/tests`.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| A 480 × 270 frame of 500 primitives drawn over a four-worker pool | ≤ 4 ms | 12 ms | `bench_iso_frame_500_prims` |
 
 ## Evolution path
 

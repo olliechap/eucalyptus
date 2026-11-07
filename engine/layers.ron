@@ -206,6 +206,9 @@
         // Canvas particles push the canvas's quads (VFX spec, Crate(s); renderer spec, Used by;
         // VFX-19). They never depend on euc_vfx, and euc_vfx never depends on them.
         ("euc_vfx_canvas", "euc_renderer"),
+        // Iso frames upload into the canvas's streaming textures and draw with its passes (iso
+        // spec, Design; ISO-02). The renderer never depends on euc_iso.
+        ("euc_iso", "euc_renderer"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),

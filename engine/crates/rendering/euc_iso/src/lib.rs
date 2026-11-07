@@ -2,13 +2,18 @@
 //!
 //! The ground is still a plane: movement, collision and pathing stay in the top-down crates
 //! (`euc_tilemap`, `euc_gameplay_topdown`). This crate projects the world to canvas pixels and
-//! back ([`IsoProjection`], [`IsoCamera`]). Module spec: `docs/game-engine/modules/rendering/iso.md`.
+//! back ([`IsoProjection`], [`IsoCamera`]) and draws depth-tested primitives into an
+//! [`IsoFrame`] on the CPU, the reference every faster path is checked against. Module spec: `docs/game-engine/modules/rendering/iso.md`.
 
 #![forbid(unsafe_code)]
 
+mod frame;
 mod projection;
 
+pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod tests;

@@ -1356,7 +1356,10 @@ name = "euc_iso"
 version = "0.1.0"
 dependencies = [
  "euc_gameplay_topdown",
+ "euc_kernel",
  "euc_math",
+ "euc_renderer",
+ "euc_verify_harness",
 ]
 
 [[package]]
