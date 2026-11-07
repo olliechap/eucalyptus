@@ -1253,7 +1253,7 @@ text.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+|| P3c | S | — | todo |
 
 **Scope.** A game that draws its whole frame on the CPU calls `Canvas2d::update_texture` every
 frame with a fresh `Vec`, which the canvas keeps as its device-loss copy. Add a streaming

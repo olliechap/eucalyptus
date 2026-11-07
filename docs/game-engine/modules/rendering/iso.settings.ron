@@ -13,7 +13,7 @@
             kind: Toggle,
             default: true,
             scope: Game,
-            phase: 4,
+            phase: 3,
             spec: "Purpose and scope",
         ),
         (
@@ -24,7 +24,7 @@
             kind: Toggle,
             default: true,
             scope: Game,
-            phase: 4,
+            phase: 3,
             spec: "Purpose and scope",
         ),
     ],

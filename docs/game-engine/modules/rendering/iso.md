@@ -17,7 +17,7 @@
 | Crate(s) | `euc_iso` (not created yet; ISO-01 adds it) |
 | Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md) |
 | Used by | 2D games drawn in a fixed projected view: isometric and dimetric pixel art, pixel dioramas, tactics maps. The first ask came from a 2D isometric game in its own repository (2026-11-07), which built a CPU version of most of this module itself |
-| Phase first needed | When a projected 2D game needs it (see the build spec for the milestone) |
+| Phase first needed | P3c (2D games), Ollie 2026-11-07 |
 | Status | Design |
 
 ## Implementation status
@@ -108,7 +108,7 @@ Names are a sketch; the build spec's WPs bind them.
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | When a projected 2D game needs it | Projection and picking, CPU primitives with depth, ramps and dither, shadows and edges, bone figures, chunk baking | A game's frame no longer fits the CPU budget, or wants larger canvases |
+| v1 | P3c (2D games) | Projection and picking, CPU primitives with depth, ramps and dither, shadows and edges, bone figures, chunk baking | A game's frame no longer fits the CPU budget, or wants larger canvases |
 | v2 | When a game needs it | GPU path checked against the CPU reference, agent surface | — |
 
 ## Open questions

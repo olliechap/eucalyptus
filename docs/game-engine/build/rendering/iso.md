@@ -5,7 +5,7 @@
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3, not created yet) |
 | Level now | — |
-| Next level | v1 when a projected 2D game needs it |
+| Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `33ddbfb` |
 
 ## Where the code stands
@@ -24,7 +24,7 @@ These are outline WPs: expand each against the code before it starts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MATH-09 | todo |
+| P3c | S | MATH-09 | todo |
 
 **Scope.** Create `crates/rendering/euc_iso` (L3, a row in `engine/layers.ron` with the peer edge
 to `euc_renderer`, `ships` on the client side, no world features). Add `IsoProjection`
@@ -40,7 +40,7 @@ passes within half a pixel of it, deterministic results in strict mode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-01, REND-27, KERN-21 | todo |
+| P3c | M | ISO-01, REND-27, KERN-21 | todo |
 
 **Scope.** `IsoFrame` (colour, depth and a coarse normal at canvas size) and `draw` for boxes,
 spheres, capsules, cylinders, roofs and upright sprites, rasterised analytically per pixel with a
@@ -54,7 +54,7 @@ every kernel mode; a 480×270 frame of 500 primitives under an `euc_verify` budg
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-02 | todo |
+| P3c | S | ISO-02 | todo |
 
 **Scope.** `Ramp` (a few colour steps, built by hand or generated with a hue shift toward warm
 lights and cool shadows) and shading from the coarse normal and a sun direction into ramp steps,
@@ -67,7 +67,7 @@ monotonic in lightness; dither patterns are stable as the camera moves by whole 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-03 | todo |
+| P3c | M | ISO-03 | todo |
 
 **Scope.** Long hard shadows from one sun direction (casters projected onto the ground and onto
 other primitives through the depth buffer), depth-edge outlines and rims (`iso.edge_outlines`,
@@ -80,7 +80,7 @@ scene with each pass on and off.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-02 | todo |
+| P3c | M | ISO-02 | todo |
 
 **Scope.** A small rig (bones with lengths and primitives attached) posed per frame from keyed
 poses, drawn as ISO-02 primitives, so one rig gives every facing; timed notifies on clips (a
@@ -94,7 +94,7 @@ their frame at any frame rate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-04 | todo |
+| P3c | M | ISO-04 | todo |
 
 **Scope.** Static scenery drawn once per world chunk into cached colour and depth rasters the
 first time a chunk comes near the view, kept (with a memory budget and eviction), and composed
@@ -108,7 +108,7 @@ texel for texel; eviction under budget; a mask hides unseen ground.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ISO-06 | todo |
+| P3c | L | ISO-06 | todo |
 
 **Scope.** The same frame on the GPU, checked against the CPU reference, once the module spec's
 Open question on how is decided by a person. Split before it starts.
