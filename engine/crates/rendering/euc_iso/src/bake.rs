@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use euc_kernel::JobSystem;
 use euc_math::{Vec2, Vec3};
 use euc_reflect::settings::SettingValue;
 use euc_tilemap::ExploreMask;
@@ -16,7 +17,10 @@ use crate::frame::{
 };
 use crate::ground::{GroundPaint, GroundSample};
 use crate::layers::unseen;
+use crate::passes::{mark_shadows, ShadowPass, ShadowReceivers, SunView};
 use crate::projection::{IsoBasis, IsoProjection};
+use crate::shade::Sun;
+use crate::BAND_ROWS;
 
 /// `iso.flutter_fps`: how many times a second baked scenery's sway steps.
 pub const FLUTTER_FPS: &str = "iso.flutter_fps";
@@ -143,6 +147,8 @@ struct Baked {
     texels: Vec<Texel>,
     /// The under layer, when the cache keeps one; otherwise empty.
     under: Vec<Texel>,
+    /// The ground layer (ISO-19), when the cache keeps one; otherwise empty.
+    ground: Vec<Texel>,
     /// Swaying texels, composed with an offset each flutter step.
     flutter: Vec<FlutterTexel>,
     /// The frame it was last composed in.
@@ -151,7 +157,7 @@ struct Baked {
 
 impl Baked {
     fn bytes(&self) -> usize {
-        (self.texels.len() + self.under.len()) * std::mem::size_of::<Texel>()
+        (self.texels.len() + self.under.len() + self.ground.len()) * std::mem::size_of::<Texel>()
             + self.flutter.len() * std::mem::size_of::<FlutterTexel>()
     }
 
@@ -182,6 +188,9 @@ impl Baked {
         let at = self.at;
         let mut painted = 0;
         let mut layer = |texels: &mut [Texel]| {
+            if texels.is_empty() {
+                return;
+            }
             for y in y0..y1 {
                 for x in x0..x1 {
                     let t = &mut texels[y as usize * w + x as usize];
@@ -207,9 +216,8 @@ impl Baked {
             }
         };
         layer(&mut self.texels);
-        if !self.under.is_empty() {
-            layer(&mut self.under);
-        }
+        layer(&mut self.under);
+        layer(&mut self.ground);
         painted
     }
 }
@@ -254,6 +262,9 @@ pub struct ChunkCache {
     flutter_fps: f32,
     flutter_step: u32,
     decals: Vec<Decal>,
+    ground_layer: bool,
+    /// The sun and receivers of baked shadows (ISO-16), when the cache bakes them.
+    shadows: Option<(Sun, ShadowReceivers)>,
 }
 
 impl ChunkCache {
@@ -282,6 +293,61 @@ impl ChunkCache {
             flutter_fps: Self::DEFAULT_FLUTTER_FPS,
             flutter_step: 0,
             decals: Vec::new(),
+            ground_layer: false,
+            shadows: None,
+        }
+    }
+
+    /// Bakes a ground layer with every chunk (ISO-19): the ground pass's texels kept apart,
+    /// composed into frames that keep one ([`IsoFrame::with_ground_layer`]), so a fall-through
+    /// always ends on ground. Only [`ChunkCache::update_with_ground`] fills it. Drops what is
+    /// baked.
+    pub fn with_ground_layer(mut self) -> Self {
+        self.ground_layer = true;
+        self.baked.clear();
+        self
+    }
+
+    pub fn has_ground_layer(&self) -> bool {
+        self.ground_layer
+    }
+
+    /// Bakes each chunk's shadows from `sun` with it (ISO-16): the chunk's own static
+    /// primitives and those of the chunks round it, as far as a shadow of
+    /// [`ChunkCache::max_height`] reaches, cast on the chunk's texels that `receivers` names, in
+    /// every layer. Composed frames then carry them, and only moving casters need a pass each
+    /// frame: [`IsoFrame::shadows_with`] with [`ShadowPass::keep`]. Drops what is baked.
+    ///
+    /// A baked shadow falls only on baked texels: a moving receiver (a figure in a house's
+    /// shadow) is not shaded by static casters unless the frame's pass lists them too.
+    pub fn with_baked_shadows(mut self, sun: Sun, receivers: ShadowReceivers) -> Self {
+        self.shadows = Some((sun, receivers));
+        self.baked.clear();
+        self
+    }
+
+    /// The sun and receivers the cache bakes shadows with, when it does.
+    pub fn baked_shadows(&self) -> Option<(&Sun, &ShadowReceivers)> {
+        self.shadows.as_ref().map(|(s, r)| (s, r))
+    }
+
+    /// How many chunks away a caster's baked shadow may fall: a shadow of the tallest scenery
+    /// reaches `max_height × horizontal / vertical` of the sun's direction. 0 without baked
+    /// shadows.
+    pub fn shadow_reach(&self) -> u32 {
+        let Some((sun, _)) = &self.shadows else {
+            return 0;
+        };
+        let d = sun.direction.normalize_or_zero();
+        if d.z <= 0.02 {
+            return 0;
+        }
+        let reach = self.max_height * Vec2::new(d.x, d.y).length() / d.z;
+        let chunks = (reach / self.chunk_size).ceil();
+        if chunks.is_finite() {
+            chunks.clamp(0.0, 64.0) as u32
+        } else {
+            0
         }
     }
 
@@ -341,9 +407,15 @@ impl ChunkCache {
         self.baked.clear();
     }
 
-    /// Drops one chunk's raster, so the next update redraws it.
+    /// Drops one chunk's raster, so the next update redraws it. With baked shadows, the chunks
+    /// its scenery may shade ([`ChunkCache::shadow_reach`]) are dropped too.
     pub fn invalidate(&mut self, key: ChunkKey) {
-        self.baked.remove(&key);
+        let r = self.shadow_reach() as i32;
+        for y in key.y - r..=key.y + r {
+            for x in key.x - r..=key.x + r {
+                self.baked.remove(&ChunkKey { x, y });
+            }
+        }
     }
 
     /// Applies [`FLUTTER_FPS`]. True when the key is it and the value is a positive number.
@@ -482,6 +554,7 @@ impl ChunkCache {
         let near = self.chunks_near(proj, view, margin);
         let mut report = BakeReport::default();
         let mut draws: Vec<Draw<'s>> = Vec::new();
+        let mut casters: Vec<Draw<'s>> = Vec::new();
         for &key in &near {
             if let Some(b) = self.baked.get_mut(&key) {
                 b.used = self.frame;
@@ -489,9 +562,22 @@ impl ChunkCache {
             }
             draws.clear();
             scenery(key, &mut draws);
+            if self.shadows.is_some() {
+                casters.clear();
+                casters.extend_from_slice(&draws);
+                let r = self.shadow_reach() as i32;
+                for y in key.y - r..=key.y + r {
+                    for x in key.x - r..=key.x + r {
+                        if (x, y) != (key.x, key.y) {
+                            scenery(ChunkKey { x, y }, &mut casters);
+                        }
+                    }
+                }
+            }
             let baked = self.bake(
                 key,
                 &draws,
+                &casters,
                 ground.as_mut().map(|g| &mut **g as GroundFn<'_>),
             );
             self.baked.insert(key, baked);
@@ -520,7 +606,13 @@ impl ChunkCache {
         report
     }
 
-    fn bake(&self, key: ChunkKey, draws: &[Draw<'_>], ground: Option<GroundFn<'_>>) -> Baked {
+    fn bake(
+        &self,
+        key: ChunkKey,
+        draws: &[Draw<'_>],
+        casters: &[Draw<'_>],
+        ground: Option<GroundFn<'_>>,
+    ) -> Baked {
         // A raster covering every pixel the primitives, and the chunk's ground, reach.
         let basis = self.projection.basis();
         let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
@@ -555,6 +647,7 @@ impl ChunkCache {
                 height: 0,
                 texels: Vec::new(),
                 under: Vec::new(),
+                ground: Vec::new(),
                 flutter: Vec::new(),
                 used: self.frame,
             };
@@ -565,6 +658,9 @@ impl ChunkCache {
         } else {
             IsoFrame::new(w, h)
         };
+        if self.ground_layer {
+            frame = frame.with_ground_layer();
+        }
         let proj = IsoProjection {
             origin: Vec2::new(-lo[0] as f32, -lo[1] as f32),
             ..self.projection
@@ -581,18 +677,34 @@ impl ChunkCache {
         } else {
             frame.draw(&proj, draws);
         }
+        let shadows = self.shadows.as_ref().map(|(sun, receivers)| {
+            (
+                SunView::of(sun, proj.pixels_per_metre, casters),
+                ShadowPass::new(receivers.clone()),
+            )
+        });
+        let basis_at = proj.basis();
+        let shade = |texels: &mut [Texel]| {
+            if let Some((view, pass)) = &shadows {
+                mark_shadows(texels, w, &basis_at, view.as_ref(), pass);
+            }
+        };
         let flutter = if swaying {
-            self.bake_flutter(&proj, draws, w, h)
+            self.bake_flutter(&proj, draws, w, h, &shade)
         } else {
             Vec::new()
         };
-        let (texels, under) = frame.into_layers();
+        let [mut texels, mut under, mut ground_layer] = frame.into_all_layers();
+        for layer in [&mut texels, &mut under, &mut ground_layer] {
+            shade(layer);
+        }
         let mut baked = Baked {
             at: lo,
             width: w,
             height: h,
             texels,
             under,
+            ground: ground_layer,
             flutter,
             used: self.frame,
         };
@@ -602,13 +714,15 @@ impl ChunkCache {
         baked
     }
 
-    /// The texels of the swaying primitives, drawn one sway at a time so each keeps its own.
+    /// The texels of the swaying primitives, drawn one sway at a time so each keeps its own,
+    /// with their baked shadows marked by `shade`.
     fn bake_flutter(
         &self,
         proj: &IsoProjection,
         draws: &[Draw<'_>],
         w: u32,
         h: u32,
+        shade: &dyn Fn(&mut [Texel]),
     ) -> Vec<FlutterTexel> {
         let mut sways: Vec<Sway> = draws.iter().filter_map(|d| d.sway).collect();
         sways.sort_by_key(|s| (s.phase, s.amplitude));
@@ -621,6 +735,7 @@ impl ChunkCache {
             group.clear();
             group.extend(draws.iter().filter(|d| d.sway == Some(sway)).copied());
             frame.draw(proj, &group);
+            shade(frame.texels_mut());
             for (i, t) in frame.texels().iter().enumerate() {
                 if !t.is_empty() {
                     out.push(FlutterTexel {
@@ -640,63 +755,153 @@ impl ChunkCache {
     /// the dynamic primitives over it with [`IsoFrame::draw`]: the result is the frame a full
     /// redraw of the same chunks' scenery (in key order) and the dynamic primitives gives.
     ///
-    /// A frame with an under layer gets the chunks' under layers too. Swaying texels are added
-    /// after the rasters, moved sideways by [`sway_offset`] at the cache's flutter step.
+    /// A frame with an under layer gets the chunks' under layers too, and one with a ground
+    /// layer their ground layers (ISO-19). Swaying texels are added after the rasters, moved
+    /// sideways by [`sway_offset`] at the cache's flutter step.
     pub fn compose(&mut self, frame: &mut IsoFrame, proj: &IsoProjection) {
         frame.clear();
-        let (fw, fh) = (frame.width() as i32, frame.height() as i32);
-        let (ox, oy) = (proj.origin.x.floor() as i32, proj.origin.y.floor() as i32);
+        self.touch();
+        let at = ComposeAt::new(frame, proj, self.flutter_step);
+        let (top, under, ground) = frame.all_layers_mut();
+        compose_rows(&self.baked, &at, 0, top, under, ground);
+    }
+
+    /// [`ChunkCache::compose`] with the frame's rows split into bands of [`BAND_ROWS`] over
+    /// `jobs` (ISO-17). Each band composes every chunk in key order, so the frame is the same
+    /// as [`ChunkCache::compose`]'s, texel for texel, in every kernel mode.
+    pub fn compose_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        frame: &mut IsoFrame,
+        proj: &IsoProjection,
+    ) {
+        frame.clear();
+        self.touch();
         let width = frame.width() as usize;
-        let step = self.flutter_step;
-        let (top, mut under) = frame.layers_mut();
+        if width == 0 {
+            return;
+        }
+        let at = &ComposeAt::new(frame, proj, self.flutter_step);
+        let baked = &self.baked;
+        match frame.all_layers_mut() {
+            (top, None, None) => jobs.parallel_rows(width, BAND_ROWS, top, |row, t| {
+                compose_rows(baked, at, row, t, None, None)
+            }),
+            (top, Some(under), None) => {
+                jobs.parallel_rows(width, BAND_ROWS, (top, under), |row, (t, u)| {
+                    compose_rows(baked, at, row, t, Some(u), None)
+                })
+            }
+            (top, None, Some(ground)) => {
+                jobs.parallel_rows(width, BAND_ROWS, (top, ground), |row, (t, g)| {
+                    compose_rows(baked, at, row, t, None, Some(g))
+                })
+            }
+            (top, Some(under), Some(ground)) => {
+                jobs.parallel_rows(width, BAND_ROWS, (top, under, ground), |row, (t, u, g)| {
+                    compose_rows(baked, at, row, t, Some(u), Some(g))
+                })
+            }
+        }
+    }
+
+    /// Marks every chunk used in this frame.
+    fn touch(&mut self) {
         for b in self.baked.values_mut() {
             b.used = self.frame;
-            // The raster's corner in this frame's pixels.
-            let (bx, by) = (b.at[0] + ox, b.at[1] + oy);
-            let x0 = bx.max(0);
-            let x1 = (bx + b.width as i32).min(fw);
-            let y0 = by.max(0);
-            let y1 = (by + b.height as i32).min(fh);
-            if x0 < x1 && y0 < y1 {
-                let has_under = !b.under.is_empty();
-                for y in y0..y1 {
-                    let src = ((y - by) as usize) * b.width as usize;
-                    let dst = y as usize * width;
-                    for x in x0..x1 {
-                        let si = src + (x - bx) as usize;
-                        let di = dst + x as usize;
-                        let s = &b.texels[si];
-                        match under.as_deref_mut() {
-                            None => {
-                                if s.depth > top[di].depth {
-                                    top[di] = *s;
-                                }
+        }
+    }
+}
+
+/// Where a compose writes: the frame's size, the floored origin and the flutter step.
+struct ComposeAt {
+    width: usize,
+    fw: i32,
+    fh: i32,
+    origin: [i32; 2],
+    step: u32,
+}
+
+impl ComposeAt {
+    fn new(frame: &IsoFrame, proj: &IsoProjection, step: u32) -> Self {
+        Self {
+            width: frame.width() as usize,
+            fw: frame.width() as i32,
+            fh: frame.height() as i32,
+            origin: [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32],
+            step,
+        }
+    }
+}
+
+/// Composes every baked chunk, in key order, into a band of a frame's rows starting at frame
+/// row `y0`: the top layer and, when the frame keeps them, the under and ground layers.
+fn compose_rows(
+    baked: &BTreeMap<ChunkKey, Baked>,
+    at: &ComposeAt,
+    y0: usize,
+    top: &mut [Texel],
+    mut under: Option<&mut [Texel]>,
+    mut ground: Option<&mut [Texel]>,
+) {
+    let width = at.width;
+    if width == 0 {
+        return;
+    }
+    let (band_lo, band_hi) = (y0 as i32, (y0 + top.len() / width) as i32);
+    let [ox, oy] = at.origin;
+    for b in baked.values() {
+        // The raster's corner in the frame's pixels.
+        let (bx, by) = (b.at[0] + ox, b.at[1] + oy);
+        let x0 = bx.max(0);
+        let x1 = (bx + b.width as i32).min(at.fw);
+        let y_lo = by.max(0).max(band_lo);
+        let y_hi = (by + b.height as i32).min(at.fh).min(band_hi);
+        if x0 < x1 && y_lo < y_hi {
+            let has_under = !b.under.is_empty();
+            let has_ground = !b.ground.is_empty();
+            for y in y_lo..y_hi {
+                let src = ((y - by) as usize) * b.width as usize;
+                let dst = (y - band_lo) as usize * width;
+                for x in x0..x1 {
+                    let si = src + (x - bx) as usize;
+                    let di = dst + x as usize;
+                    let s = &b.texels[si];
+                    match under.as_deref_mut() {
+                        None => {
+                            if s.depth > top[di].depth {
+                                top[di] = *s;
                             }
-                            Some(u) => {
-                                if !s.is_empty() {
-                                    insert(&mut top[di], Some(&mut u[di]), *s);
-                                }
-                                if has_under && !b.under[si].is_empty() {
-                                    insert(&mut top[di], Some(&mut u[di]), b.under[si]);
-                                }
+                        }
+                        Some(u) => {
+                            if !s.is_empty() {
+                                insert(&mut top[di], Some(&mut u[di]), *s);
+                            }
+                            if has_under && !b.under[si].is_empty() {
+                                insert(&mut top[di], Some(&mut u[di]), b.under[si]);
                             }
                         }
                     }
+                    if let Some(g) = ground.as_deref_mut().filter(|_| has_ground)
+                        && b.ground[si].depth > g[di].depth
+                    {
+                        g[di] = b.ground[si];
+                    }
                 }
             }
-            for f in &b.flutter {
-                let x = bx + f.x + sway_offset(f.sway.phase, step, f.sway.amplitude);
-                let y = by + f.y;
-                if x < 0 || y < 0 || x >= fw || y >= fh {
-                    continue;
-                }
-                let di = y as usize * width + x as usize;
-                insert(
-                    &mut top[di],
-                    under.as_deref_mut().map(|u| &mut u[di]),
-                    f.texel,
-                );
+        }
+        for f in &b.flutter {
+            let x = bx + f.x + sway_offset(f.sway.phase, at.step, f.sway.amplitude);
+            let y = by + f.y;
+            if x < 0 || y < band_lo || x >= at.fw || y >= band_hi.min(at.fh) {
+                continue;
             }
+            let di = (y - band_lo) as usize * width + x as usize;
+            insert(
+                &mut top[di],
+                under.as_deref_mut().map(|u| &mut u[di]),
+                f.texel,
+            );
         }
     }
 }

@@ -61,7 +61,24 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Textured ground (grass, road, moving water) under everything | `IsoFrame::draw_ground` with `GroundPaint`, `repaint_animated`; `ChunkCache::update_with_ground` |
 | Roofs thinning round the player, a silhouette through walls | `IsoFrame::cut_near` / `CutAway`, `IsoFrame::xray` with `XRay` |
 | A keyed clip on the arms over procedural legs | `blend_poses` with a `BoneMask` (`Rig::subtree_mask`), `FigureClip::sample_over` |
+| Night: an ambient colour and pools of light round the player and flares | `euc_iso::IsoLights` with `PointLight`s, `IsoFrame::light` (or `light_parallel`); `light_rgba` for figures drawn without depth |
+| A roof's gable ends or a box's walls in another paint | `Draw::with_side_paint` |
+| Shadows only on the ground, or added to shadows already marked | `IsoFrame::shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`, `ShadowPass::keeping` |
+| Shadows of static scenery without drawing every caster each frame | `ChunkCache::with_baked_shadows`, then `shadows_with(.., keeping())` for the moving casters |
+| `compose` over the job pool | `ChunkCache::compose_parallel` |
+| Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
+| Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
+
+## Sound
+
+| Need | Use |
+|---|---|
+| Chip-tune music built in code | `euc_audio_chip::ChipSong` and `load_song` (looping media) |
+| Sound effects made on the chip at start, no files | `ChipSynth::render_frames` (a closure writes the registers each frame) and `euc_audio_chip::load_effect` |
+| Play media louder or quieter, panned left or right, at another pitch | `AudioEngine::play_media_with` with `PlayOptions` |
+| Sounds placed in the world, quieter with distance, with variation | load the media under a name (`load_media` or `load_effect`), name it in a `SoundEvent` of a `SoundBank`, `post` it on an emitter; `ListenerPose::overhead` for a top-down or iso listener |
+| Crossfading music | `AudioEngine::stop(instance, fade_ms)` and a second `play_media` |
 
 ## Input
 

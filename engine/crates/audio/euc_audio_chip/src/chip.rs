@@ -469,6 +469,42 @@ impl ChipSynth {
         (out[0], out[1])
     }
 
+    /// Renders a sound effect made in code (AUD-13): `frames` sequencer frames (about 59.7 a
+    /// second, [`crate::FRAME_CLOCKS`] chip clocks each), calling `f(self, frame)` at the start
+    /// of each to write the registers (a sweep, a noise pitch moving every frame), then
+    /// rendering that frame's samples. Returns interleaved stereo at the chip's sample rate, the
+    /// same samples at the same rate however the effect is split. Load it with
+    /// [`crate::load_effect`] or `AudioEngine::load_media` (2 channels).
+    pub fn render_frames(
+        &mut self,
+        frames: u32,
+        mut f: impl FnMut(&mut ChipSynth, u32),
+    ) -> Vec<f32> {
+        let rate = i64::from(self.sample_rate);
+        let frame_units = i64::from(crate::FRAME_CLOCKS) * rate;
+        let sample_units = i64::from(CHIP_CLOCK_HZ);
+        let total = (i64::from(frames) * frame_units + sample_units - 1) / sample_units;
+        let mut out = Vec::with_capacity(usize::try_from(total).unwrap_or(0) * 2);
+        // The first frame's registers are written before the first sample.
+        let mut clock = frame_units;
+        let mut frame = 0u32;
+        loop {
+            if clock >= frame_units {
+                if frame == frames {
+                    break;
+                }
+                clock -= frame_units;
+                f(self, frame);
+                frame += 1;
+            }
+            clock += sample_units;
+            let (l, r) = self.sample();
+            out.push(l);
+            out.push(r);
+        }
+        out
+    }
+
     /// Renders interleaved stereo into `out` (two samples per frame).
     pub fn render(&mut self, out: &mut [f32]) {
         for frame in out.as_chunks_mut::<2>().0 {

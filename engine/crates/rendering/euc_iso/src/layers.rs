@@ -33,26 +33,36 @@ fn floored(proj: &IsoProjection) -> [i32; 2] {
 /// Call after drawing (and [`crate::ChunkCache::compose`]) and before the shading passes, then
 /// [`crate::draw_explore_mask`] after the shading. Without an under layer, or where the under
 /// texel is empty, the pixel stays and the mask fogs it. Only one layer falls through: an under
-/// texel that is itself anchored and unseen is fogged by the mask.
+/// texel that is itself anchored and unseen is fogged by the mask, unless the frame keeps a
+/// ground layer (ISO-19): then a pixel whose under texel is empty or unseen too falls through
+/// to the ground there.
 pub fn reveal_anchors(frame: &mut IsoFrame, proj: &IsoProjection, mask: &ExploreMask) -> u32 {
     let origin = floored(proj);
     let width = frame.width().max(1);
-    let (top, under) = frame.layers_mut();
+    let (top, under, ground) = frame.all_layers_mut();
     let Some(under) = under else {
         return 0;
     };
     let mut fell = 0;
     for (i, (t, u)) in top.iter_mut().zip(under.iter_mut()).enumerate() {
         let Some(anchor) = t.anchor else { continue };
-        if u.is_empty() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        if !unseen(mask, anchor, x, y, origin) {
             continue;
         }
-        let (x, y) = (i as u32 % width, i as u32 / width);
-        if unseen(mask, anchor, x, y, origin) {
-            *t = *u;
-            *u = Texel::EMPTY;
-            fell += 1;
+        let under_hidden = u.is_empty() || u.anchor.is_some_and(|a| unseen(mask, a, x, y, origin));
+        match ground.as_deref().map(|g| g[i]) {
+            Some(g) if under_hidden && !g.is_empty() => {
+                *t = g;
+                *u = Texel::EMPTY;
+            }
+            _ if u.is_empty() => continue,
+            _ => {
+                *t = *u;
+                *u = Texel::EMPTY;
+            }
         }
+        fell += 1;
     }
     fell
 }
@@ -136,7 +146,8 @@ impl IsoFrame {
     }
 
     /// Cuts away the surfaces `cut` describes: each cut pixel falls through to the under layer
-    /// (and that becomes empty), or empties when the frame keeps none. Call after drawing and
+    /// (and that becomes empty), or empties when the frame keeps none. Where the under texel is
+    /// empty and the frame keeps a ground layer (ISO-19), it falls through to the ground. Call after drawing and
     /// before the shading passes. Returns the pixels cut.
     pub fn cut_away(&mut self, proj: &IsoProjection, cut: &CutAway) -> u32 {
         let (w, h) = (self.width(), self.height());
@@ -149,7 +160,7 @@ impl IsoFrame {
         let x1 = ((cut.center.x + cut.radii.x).ceil().max(0.0) as u32).min(w);
         let y0 = ((cut.center.y - cut.radii.y).floor().max(0.0) as u32).min(h);
         let y1 = ((cut.center.y + cut.radii.y).ceil().max(0.0) as u32).min(h);
-        let (top, mut under) = self.layers_mut();
+        let (top, mut under, ground) = self.all_layers_mut();
         let mut cut_count = 0;
         for y in y0..y1 {
             for x in x0..x1 {
@@ -166,12 +177,13 @@ impl IsoFrame {
                 if world_point(&basis, x, y, t.depth).z <= cut.above {
                     continue;
                 }
+                let g = ground.as_deref().map_or(Texel::EMPTY, |g| g[i]);
                 match under.as_deref_mut() {
-                    Some(u) => {
+                    Some(u) if !u[i].is_empty() || g.is_empty() => {
                         *t = u[i];
                         u[i] = Texel::EMPTY;
                     }
-                    None => *t = Texel::EMPTY,
+                    _ => *t = g,
                 }
                 cut_count += 1;
             }

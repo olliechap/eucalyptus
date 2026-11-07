@@ -243,6 +243,8 @@ struct GameVoice {
     priority: VoicePriority,
     gain: f32,
     pitch: f32,
+    /// Left (-1) to right (1) on the front pair, for 2D voices (AUD-13); 0 is centred.
+    pan: f32,
     looping: bool,
     position: f64,
     /// The frame up to which a virtual voice's position is counted.
@@ -299,6 +301,31 @@ pub struct OutputInfo {
     pub sample_rate: u32,
     pub channels: u16,
     pub buffer_frames: Option<u32>,
+}
+
+/// How [`AudioEngine::play_media_with`] plays media (AUD-13).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayOptions {
+    /// Linear gain.
+    pub volume: f32,
+    /// Left (-1) to right (1) on the front pair; 0 is centred. The far side fades and the
+    /// near side keeps its level.
+    pub pan: f32,
+    /// A playback-rate factor: 2 is an octave up, 0.5 an octave down (clamped to 1/16 to 16).
+    pub pitch: f32,
+    /// Loops from the media's loop point.
+    pub looping: bool,
+}
+
+impl Default for PlayOptions {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pan: 0.0,
+            pitch: 1.0,
+            looping: false,
+        }
+    }
 }
 
 /// The audio engine's game-thread handle.
@@ -1086,6 +1113,7 @@ impl AudioEngine {
                 priority,
                 gain: db_to_gain(pick.volume_db),
                 pitch: semitones(pick.pitch_semitones),
+                pan: 0.0,
                 looping: pick.looping,
                 position: 0.0,
                 clock: now.max(start_frame.unwrap_or(0)),
@@ -1272,7 +1300,11 @@ impl AudioEngine {
         self.bus(bus)?;
         let rate = self.config.sample_rate;
         let media = self.attach_media(None, samples, 1, rate, 0, true)?;
-        Ok(self.start_2d(media, bus, volume, false))
+        let options = PlayOptions {
+            volume,
+            ..PlayOptions::default()
+        };
+        Ok(self.start_2d(media, bus, &options))
     }
 
     /// Plays loaded media on `bus` at linear `volume`, 2D, looping when `looping` (from the
@@ -1284,20 +1316,39 @@ impl AudioEngine {
         volume: f32,
         looping: bool,
     ) -> Result<EventInstance, AudioError> {
+        self.play_media_with(
+            media,
+            bus,
+            &PlayOptions {
+                volume,
+                looping,
+                ..PlayOptions::default()
+            },
+        )
+    }
+
+    /// Plays loaded media on `bus`, 2D, with a volume, a pan across the front pair and a pitch
+    /// (AUD-13): a sound made in code, placed left or right of the screen and varied in pitch
+    /// without an event. For a sound that should follow a moving source, load the media under a
+    /// name and post a bank event on an emitter instead.
+    pub fn play_media_with(
+        &mut self,
+        media: MediaId,
+        bus: BusId,
+        options: &PlayOptions,
+    ) -> Result<EventInstance, AudioError> {
         self.bus(bus)?;
         if self.media_ref(media).is_none() {
             return Err(AudioError::Config(format!("no media {}", media.0)));
         }
-        Ok(self.start_2d(media, bus, volume, looping))
+        Ok(self.start_2d(media, bus, options))
     }
 
-    fn start_2d(
-        &mut self,
-        media: MediaId,
-        bus: BusId,
-        volume: f32,
-        looping: bool,
-    ) -> EventInstance {
+    fn start_2d(&mut self, media: MediaId, bus: BusId, options: &PlayOptions) -> EventInstance {
+        let finite = |v: f32, or: f32| if v.is_finite() { v } else { or };
+        let (volume, looping) = (options.volume, options.looping);
+        let pan = finite(options.pan, 0.0).clamp(-1.0, 1.0);
+        let pitch = finite(options.pitch, 1.0).clamp(1.0 / 16.0, 16.0);
         let id = self.next_instance;
         self.next_instance += 1;
         let now = self.now();
@@ -1319,7 +1370,8 @@ impl AudioEngine {
             bus,
             priority: VoicePriority::Normal,
             gain: if volume.is_finite() { volume } else { 0.0 },
-            pitch: 1.0,
+            pitch,
+            pan,
             looping,
             position: 0.0,
             clock: now,
@@ -1868,12 +1920,20 @@ impl AudioEngine {
                 }
             }
             _ => {
-                if media.channels() == 2 {
-                    gains[0][0] = 1.0;
-                    gains[1][1.min(self.channels - 1)] = 1.0;
+                // A pan balances the front pair: the far side fades, the near side stays whole,
+                // so a centred voice is unchanged.
+                let (l, r) = if v.pan == 0.0 || self.channels < 2 {
+                    (1.0, 1.0)
                 } else {
-                    gains[0][0] = 1.0;
-                    gains[0][1.min(self.channels - 1)] = 1.0;
+                    ((1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0))
+                };
+                let right = 1.min(self.channels - 1);
+                if media.channels() == 2 {
+                    gains[0][0] = l;
+                    gains[1][right] = r;
+                } else {
+                    gains[0][0] = l;
+                    gains[0][right] = r;
                 }
             }
         }

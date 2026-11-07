@@ -4,9 +4,9 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, and ISO-08 to ISO-12 from the second round of feedback); GPU path in review (ISO-07a to ISO-07e) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third); GPU path in review (ISO-07a to ISO-07e) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
-| Checked against | `main` at `33ddbfb` |
+| Checked against | `main` at `f19fc89` |
 
 ## Where the code stands
 
@@ -23,7 +23,11 @@
   fall-through under layer (ISO-08), swaying texels and decals in baked chunks (ISO-09), a
   ground pass (ISO-10), cut-away and x-ray (ISO-11), and pose blending with a bone mask
   (ISO-12).
-- **Missing:** nothing in P3c. ISO-08 to ISO-11 on the GPU (ISO-13, P4).
+- **Built (review):** on the CPU path, from the game's third round of feedback: darkness and
+  pools of light (ISO-14), a side paint for upright faces and shadow receivers (ISO-15), shadows
+  baked with their chunks (ISO-16), compose over the job pool (ISO-17), surface grain on ramps
+  (ISO-18), and a ground layer under the top and under layers (ISO-19).
+- **Missing:** nothing in P3c. ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU (ISO-13, P4).
 
 ## Work packages
 
@@ -756,23 +760,334 @@ the clip keys them, and posed leg tips match the code's).
 **Built (review).** As above, in `figure.rs`; `FigureClip::sample` now shares the per-track
 sampling with `sample_over`, unchanged in result. Tests as listed.
 
-### ISO-13 ISO-08 to ISO-11 on the GPU
+### ISO-13 ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-08, ISO-09, ISO-10, ISO-11 | todo |
+| P4 | L | ISO-08, ISO-09, ISO-10, ISO-11, ISO-14, ISO-15, ISO-16, ISO-18, ISO-19 | todo |
 
 **Scope.** The GPU path matches the CPU per pixel today, but the features of ISO-08 to ISO-11
-are CPU only: `gpu_instances` ignores anchors and sways, and `GpuChunkCache` bakes a swaying
-draw still and has no under layer, decals or ground. Bring them to the GPU, each checked against
-the CPU as ISO-07a to ISO-07e are: anchors in the surface target and a second depth layer (or
-depth peel) with the fall-through rule, `reveal_anchors` and the anchor-aware mask; flutter
-texels and decals in `GpuChunkCache`; the ground pass with its animated flag; cut-away and x-ray
-passes. Tests: per-pixel comparison with the CPU for each on the scenes of ISO-08 to ISO-11,
-within ISO-07d's tolerances, skipping without an adapter.
+and ISO-14 to ISO-19 are CPU only: `gpu_instances` ignores anchors, sways and side paints, and
+`GpuChunkCache` bakes a swaying draw still and has no under or ground layer, decals, ground or
+baked shadows. Bring them to the GPU, each checked against the CPU as ISO-07a to ISO-07e are:
+anchors in the surface target and a second depth layer (or depth peel) with the fall-through
+rule, `reveal_anchors` and the anchor-aware mask, and a ground layer under both; flutter texels
+and decals in `GpuChunkCache`; the ground pass with its animated flag; cut-away and x-ray passes;
+the side paint in the instance data; shadow receivers and baked shadows in `IsoGpuPasses` and
+`GpuChunkCache`; ramp grain in the ramp pass; the ambient and point lights in the composite.
+Tests: per-pixel comparison with the CPU for each on the scenes of ISO-08 to ISO-11 and ISO-14
+to ISO-19, within ISO-07d's tolerances, skipping without an adapter.
 
 **Spec.** The iso module spec's design ("One reference, two paths") and Implementation status;
-ISO-07a to ISO-07e and ISO-08 to ISO-11 above.
+ISO-07a to ISO-07e, ISO-08 to ISO-11 and ISO-14 to ISO-19 above.
+
+## From the third round of feedback (ISO-14 to ISO-19)
+
+A 2D isometric game moved its map onto `IsoFrame` and `ChunkCache` behind a flag and measured
+the frame at 9 to 15 ms against its own renderer's 3 to 7 ms at 480 × 270, most of it in the sun
+shadows (2.5 to 6.7 ms) and in `compose` on one thread (2.4 to 4 ms). These WPs answer the six
+items that keep it on its old renderer. Each is CPU only and off by default, so frames that do
+not use them are unchanged, byte for byte; ISO-13 brings them to the GPU.
+
+### ISO-14 Darkness and pools of light
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-03 | review |
+
+**Goal.** Dusk and night over a run: the picture dims and cools, with soft pools of light round
+the player and each flare, given in world metres so the projection squashes them for free.
+
+**Read first.** ISO-03 above; `shade.rs` (`bayer_threshold`); KERN-22 `parallel_rows`.
+
+**Change.** `light.rs` (new).
+
+**API.**
+
+```rust
+pub struct PointLight { pub position: Vec3, pub radius: f32, pub inner: f32, pub color: [f32; 3] }
+impl PointLight {
+    pub fn new(position: Vec3, radius: f32) -> Self;
+    pub fn with_color(self, color: [f32; 3]) -> Self;
+    pub fn with_inner(self, inner: f32) -> Self;
+    pub fn strength(&self, p: Vec3) -> f32;
+}
+pub struct IsoLights { pub ambient: [f32; 3], pub lights: Vec<PointLight>, pub bands: u8 }
+impl IsoLights {
+    pub fn new(ambient: [f32; 3]) -> Self;
+    pub fn with_bands(self, bands: u8) -> Self;
+    pub fn add(&mut self, light: PointLight);
+    pub fn is_daylight(&self) -> bool;
+    pub fn at(&self, p: Vec3, threshold: Option<f32>) -> [f32; 3];
+}
+impl IsoFrame {
+    pub fn light(&mut self, proj: &IsoProjection, lights: &IsoLights);
+    pub fn light_parallel(&mut self, jobs: &JobSystem, proj: &IsoProjection, lights: &IsoLights);
+}
+pub fn light_rgba(rgba: &mut [u8], width: u32, proj: &IsoProjection, height: f32, lights: &IsoLights);
+```
+
+**Steps.**
+1. A light is full strength inside `inner × radius` metres and fades by a smoothstep to nothing
+   at `radius`, measured in 3D from each texel's world point, so a pool lies on the ground and
+   climbs the walls beside it.
+2. Each pixel takes, per channel, the brightest of the ambient and every light at its
+   strength, and its colour is multiplied by that. `bands` cuts the falloff into steps dithered
+   on the world-fixed Bayer matrix.
+3. `light` runs last, after shading, edges and the mask; `light_parallel` splits rows over the
+   job pool; `light_rgba` lights a picture without depth (the game's own figures) by the plane at
+   a height.
+
+**Tests.** `light_tests.rs`: `daylight_changes_nothing`;
+`a_pool_lights_round_its_light_and_the_rest_darkens_to_the_ambient`;
+`the_brightest_light_wins_per_channel`; `bands_cut_a_pool_into_steps_dithered_at_their_edges`;
+`parallel_lighting_equals_lighting_on_one_thread`;
+`a_picture_without_depth_is_lit_by_the_plane_under_it`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`; `cargo clippy -p euc_iso --all-targets -- -D warnings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Lighting is cosmetic; one multiply a pixel, so it costs what one pass over the frame
+costs (the game measured 1.5 ms for its own on one thread).
+
+**Built (review).** As above, in `light.rs`. Tests as listed. The canvas's own 2D lights stay
+as they were; these are for an iso frame.
+
+### ISO-15 Side paint and shadow receivers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-04, ISO-10 | review |
+
+**Goal.** A gabled roof's ends in the wall's colour without an extra primitive, and shadows
+from rough stand-in casters that fall only where they should (the ground), not on the props'
+own faces; and a shadow pass that adds to marks already made, framed on its casters, so a few
+moving casters cost little.
+
+**Read first.** ISO-04 and ISO-10 above; `frame.rs`, `passes.rs`, `ground.rs`.
+
+**Change.** `frame.rs` (`Draw::side`, `Texel::GROUND`), `ground.rs` (sets the flag), `passes.rs`
+(`ShadowReceivers`, `ShadowPass`, `shadows_with`).
+
+**API.**
+
+```rust
+impl<'a> Draw<'a> { pub const fn with_side_paint(self, side: Paint) -> Self; } // field `side`
+impl Texel { pub const GROUND: u8; pub fn is_ground(&self) -> bool; }
+pub enum ShadowReceivers { All, Ground, Paints(Vec<u16>) }
+impl ShadowReceivers { pub fn receives(&self, texel: &Texel) -> bool; }
+pub struct ShadowPass { pub receivers: ShadowReceivers, pub keep: bool }
+impl ShadowPass { pub fn new(receivers: ShadowReceivers) -> Self; pub fn keeping(self) -> Self; }
+impl IsoFrame {
+    pub fn shadows_with(&mut self, proj: &IsoProjection, sun: &Sun, casters: &[Draw<'_>],
+        pass: &ShadowPass) -> u32;
+}
+```
+
+**Steps.**
+1. A texel whose surface normal is horizontal (a box's walls, a roof's gable ends, a cylinder's
+   side) takes the draw's side paint when it has one. Spheres, capsules and sprites ignore it.
+2. The ground pass flags its texels `Texel::GROUND`.
+3. `shadows_with` frames the sun's view on the casters' bounds rather than the frame's, marks
+   only the receivers in every layer the frame keeps, and either replaces marks (clearing
+   non-receivers) or keeps them and adds. `shadows` is unchanged.
+
+**Tests.** `round3_tests.rs`: `side_paint_colours_upright_faces_only`;
+`shadow_receivers_keep_to_the_ground_or_to_paints`;
+`a_keeping_pass_adds_to_the_marks_already_there`;
+`shadows_framed_on_the_casters_match_the_whole_frame_pass` (only shadow-edge texels differ).
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** Flat paints share one code, so `Paints` tells ramps apart, not flat colours; the
+ground flag is set by the ground pass only, so a ground made of boxes needs `Paints`.
+
+**Built (review).** As above. Tests as listed. Every earlier golden passes unchanged.
+
+### ISO-16 Baked shadows of static scenery
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-15, ISO-06 | review |
+
+**Goal.** Shadows of static props baked with each chunk, so only moving casters are drawn from
+the sun each frame.
+
+**Read first.** ISO-06, ISO-15 above; `bake.rs`, `passes.rs`.
+
+**Change.** `bake.rs`.
+
+**API.**
+
+```rust
+impl ChunkCache {
+    pub fn with_baked_shadows(self, sun: Sun, receivers: ShadowReceivers) -> Self;
+    pub fn baked_shadows(&self) -> Option<(&Sun, &ShadowReceivers)>;
+    pub fn shadow_reach(&self) -> u32;
+}
+```
+
+**Steps.**
+1. `shadow_reach` is how many chunks a shadow of `max_height` reaches along the sun:
+   `ceil(max_height × horizontal / vertical / chunk_size)`.
+2. A chunk bakes its own primitives and, as casters only, those of every chunk within reach
+   (the scenery callback is asked for them), and marks the shadows on its receivers in every
+   layer and on its swaying texels.
+3. `invalidate` drops the chunks within reach too, since their shadows may include the changed
+   chunk's casters.
+4. Each frame the game composes and runs `shadows_with(.., ShadowPass::new(r).keeping())` over
+   its moving casters only.
+
+**Tests.** `round3_tests.rs`: `the_shadow_reach_follows_the_sun_and_the_tallest_scenery`;
+`baked_shadows_match_a_live_pass_and_reach_across_chunks` (colours equal, marks differ only on
+shadow edges, a post's shadow falls into the next chunk);
+`a_moving_caster_adds_its_shadow_to_the_baked_ones`;
+`invalidating_a_chunk_drops_the_chunks_its_shadow_reaches`.
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** A baked shadow falls only on baked texels: a figure standing in a house's shadow is
+not shaded by it unless the frame's pass lists the house too. The sun is fixed per cache; a new
+sun needs a new cache.
+
+**Built (review).** As above. Tests as listed.
+
+### ISO-17 Compose over the job pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-06, KERN-22 | review |
+
+**Goal.** `compose` split by row bands over the job pool, as `draw_parallel` is.
+
+**Read first.** ISO-06 above; `bake.rs`; KERN-22 `parallel_rows`.
+
+**Change.** `bake.rs`.
+
+**API.**
+
+```rust
+impl ChunkCache {
+    pub fn compose_parallel(&mut self, jobs: &JobSystem, frame: &mut IsoFrame, proj: &IsoProjection);
+}
+```
+
+**Steps.** One row-band routine composes every chunk in key order (rasters, then that chunk's
+swaying texels) into a band's rows of each layer; `compose` runs it over the whole frame and
+`compose_parallel` over bands of `BAND_ROWS` with `parallel_rows`.
+
+**Tests.** `round3_tests.rs`: `parallel_compose_equals_compose_in_every_layer_and_mode` (top,
+under and ground layers with flutter texels and baked shadows, in all four kernel modes).
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** The same texels in every mode; `compose` is the same routine, so its earlier tests
+cover it.
+
+**Built (review).** As above. Tests as listed.
+
+### ISO-18 Surface grain on ramp paint
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-03 | review |
+
+**Goal.** Planks along a wall, tile courses on a roof and bark from noise in the ramp-step choice,
+so ramp-painted surfaces do not read as an even checker.
+
+**Read first.** ISO-03 above; `shade.rs`; `euc_math::Noise`.
+
+**Change.** `shade.rs`.
+
+**API.**
+
+```rust
+pub struct Grain { pub cell: Vec2, pub strength: f32, pub seed: u64 }
+impl Grain {
+    pub fn new(cell: Vec2, strength: f32) -> Self;
+    pub fn with_seed(self, seed: u64) -> Self;
+    pub fn offset(&self, p: Vec3, normal: Vec3) -> f32;
+}
+impl Ramp { pub fn with_grain(self, grain: Grain) -> Self; pub fn grain(&self) -> Option<&Grain>; }
+pub type StepOffset<'a> = &'a (dyn Fn(u16, Vec3, Vec3) -> f32 + Sync);
+impl IsoFrame {
+    pub fn shade_with(&mut self, proj: &IsoProjection, palette: &Palette, sun: &Sun,
+        shading: &IsoShading, offset: StepOffset<'_>);
+}
+```
+
+**Steps.**
+1. The grain's value noise lies on the surface: along the face (the horizontal direction across
+   an upright or sloped face, world `x` on a flat one) by `cell.x` metres a cell, and up it by
+   `cell.y`, so it follows a wall at any yaw. It moves the step by up to `strength` steps.
+2. `shade` adds a ramp's grain to the light level, in steps; `shade_with` adds the game's own
+   offset from a callback too.
+
+**Tests.** `round3_tests.rs`: `grain_lies_along_the_surface_at_any_yaw`;
+`a_grained_ramp_varies_its_steps_and_stays_fixed_to_the_world`.
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** `Ramp` and `Palette` lose `Eq` (the grain holds floats); nothing in the workspace
+used it. A ramp without grain shades as before, bit for bit.
+
+**Built (review).** As above. Tests as listed.
+
+### ISO-19 A ground layer under the two
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-08, ISO-10 | review |
+
+**Goal.** Where an unseen tree stands in front of an unseen house, the pixel still falls through
+to ground, not fog.
+
+**Read first.** ISO-08, ISO-10, ISO-11 above; `frame.rs`, `ground.rs`, `layers.rs`, `bake.rs`.
+
+**Change.** `frame.rs`, `ground.rs`, `layers.rs`, `bake.rs`.
+
+**API.**
+
+```rust
+impl IsoFrame {
+    pub fn with_ground_layer(self) -> Self;
+    pub fn has_ground_layer(&self) -> bool;
+    pub fn ground(&self) -> Option<&[Texel]>;
+}
+impl ChunkCache { pub fn with_ground_layer(self) -> Self; pub fn has_ground_layer(&self) -> bool; }
+```
+
+**Steps.**
+1. A frame with a ground layer keeps each ground-pass texel there as well as in the top and
+   under layers; only `draw_ground` writes it, and `repaint_animated` recolours it.
+2. `reveal_anchors`: an unseen top texel whose under texel is empty or anchored and unseen too
+   falls to the ground layer's texel. `cut_away`: a cut pixel with an empty under texel takes
+   the ground layer's.
+3. `ChunkCache::with_ground_layer` bakes and composes the layer.
+
+**Tests.** `round3_tests.rs`: `a_ground_layer_keeps_the_ground_under_everything`;
+`an_unseen_tree_before_an_unseen_shed_falls_through_to_ground`;
+`a_cut_away_falls_to_ground_where_the_under_layer_is_empty`;
+`a_baked_ground_layer_equals_a_live_one_and_water_repaints_in_it`.
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** A third layer of 28-byte texels, counted in the cache's bytes; frames without it are
+unchanged.
+
+**Built (review).** As above. Tests as listed.
 
 ## Module rules for implementers
 

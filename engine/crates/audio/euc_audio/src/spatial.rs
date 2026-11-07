@@ -102,6 +102,24 @@ impl Default for ListenerPose {
 }
 
 impl ListenerPose {
+    /// A listener looking straight down on a 2D game's ground plane (`z` up) from `position`
+    /// (AUD-13): `screen_up` is the ground direction that is up the screen (for a camera with
+    /// no yaw, `+y` or `-y`), so a sound to the screen's right pans right. Its distance gain
+    /// is measured in the plane, so place it at the player's height.
+    pub fn overhead(position: WorldPos, screen_up: Vec3) -> Self {
+        let up = Vec3::new(screen_up.x, screen_up.y, 0.0).normalize_or_zero();
+        Self {
+            position,
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            up: if up == Vec3::ZERO {
+                Vec3::new(0.0, 1.0, 0.0)
+            } else {
+                up
+            },
+            velocity: Vec3::ZERO,
+        }
+    }
+
     /// `world` (a direction or offset) in listener axes: x right, y up, z forward.
     pub fn to_local(&self, world: Vec3) -> Vec3 {
         let forward = self.forward.normalize_or_zero();

@@ -65,10 +65,30 @@ off by default so frames that do not use it are unchanged:
 - `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
   code poses the rest.
 
+On the CPU path, from the game's third round of feedback (ISO-14 to ISO-19, review), each off by
+default:
+- Darkness and pools of light: `IsoLights` (an ambient colour and `PointLight`s in world metres,
+  optionally cut into dithered bands) applied by `IsoFrame::light` or `light_parallel` after
+  shading, and by `light_rgba` to a picture without depth.
+- `Draw::with_side_paint` for a box's walls, a roof's gable ends and a cylinder's side; ground
+  texels flagged `Texel::GROUND`; `IsoFrame::shadows_with` with a `ShadowPass` that marks only
+  the chosen `ShadowReceivers` (all, ground, or paints) and can keep the marks already made,
+  with the sun's view framed on the casters.
+- `ChunkCache::with_baked_shadows`: each chunk bakes the shadows of its own scenery and its
+  neighbours' within `shadow_reach`, so only moving casters need a pass each frame.
+- `ChunkCache::compose_parallel`: compose by row bands over the job pool, the same texels as
+  `compose`.
+- `Grain` on a `Ramp`: value noise along the surface moves the shaded step, and
+  `IsoFrame::shade_with` adds a game's own offset.
+- A ground layer (`IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer`) keeps the
+  ground pass under the top and under layers, so `reveal_anchors` and `cut_away` always fall
+  through to ground.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
-before the frame and only the copy is in the pass). ISO-08 to ISO-11 on the GPU (ISO-13, P4):
-the GPU path ignores anchors and sways and has no under layer, decals, ground pass, cut-away
-or x-ray yet.
+before the frame and only the copy is in the pass). ISO-08 to ISO-11 and ISO-14 to ISO-19 on the
+GPU (ISO-13, P4): the GPU path ignores anchors, sways and side paints and has no under or ground
+layer, decals, ground pass, cut-away, x-ray, shadow receivers, baked shadows, grain or lights
+yet.
 
 ## Purpose and scope
 
@@ -101,7 +121,8 @@ This module owns, for the lean 2D client and without the 3D world stack:
    falling through to what is behind them while unseen; roofs in front of a point thinned to a
    dither (`iso.cut_away_density`); figures behind something drawn as a dithered silhouette.
 
-Out of scope: perspective cameras, lighting beyond one sun and the canvas's own 2D lights, and
+Out of scope: perspective cameras, lighting beyond one sun, an ambient colour with point lights
+(ISO-14) and the canvas's own 2D lights, and
 anything that needs meshes (the [voxel](voxel.md) module turns pixel art into meshes for the 3D
 renderer; this module stays on the canvas). Fog of war is data in the tilemap module (TILE-08);
 this module only draws it, as a dither.
