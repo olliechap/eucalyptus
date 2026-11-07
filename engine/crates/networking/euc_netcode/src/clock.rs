@@ -345,14 +345,25 @@ impl ClockSync {
     /// Nudges the clock's time scale, then keeps the scale the clock took, so
     /// [`Self::time_dilation`] reports what the kernel runs. Returns that scale.
     pub fn apply(&mut self, clock: &mut TickClock) -> f64 {
-        let wanted = if matches!(self.pending, Pending::Hold(_)) {
+        clock.nudge_time_scale(self.wanted_scale());
+        self.took_scale(clock.time_scale())
+    }
+
+    /// The time scale the controller wants: 1.0 while holding. In a kernel frame the client
+    /// plugin asks for it with `PhaseContext::request_time_scale_nudge` (NETC-13), and
+    /// [`Self::took_scale`] records what the clock ran with.
+    pub fn wanted_scale(&self) -> f64 {
+        if matches!(self.pending, Pending::Hold(_)) {
             1.0
         } else {
             self.wanted
-        };
-        clock.nudge_time_scale(wanted);
-        let took = clock.time_scale();
-        self.scale = if took.is_finite() { took } else { 1.0 };
+        }
+    }
+
+    /// Records the scale the kernel's clock runs with (after its clamp), for `advance` and
+    /// [`Self::time_dilation`]. Returns it, or 1.0 for a non-finite value.
+    pub fn took_scale(&mut self, scale: f64) -> f64 {
+        self.scale = if scale.is_finite() { scale } else { 1.0 };
         self.scale
     }
 

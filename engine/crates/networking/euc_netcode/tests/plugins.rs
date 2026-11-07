@@ -1,0 +1,1006 @@
+//! NETC-13: the kernel plugins. One server and two clients, each its own `App` with the
+//! transport, replication and netcode plugins, stepped frame by frame over the loopback link.
+//! Input goes through the real `input` channel and the server's jitter buffers, clock sync
+//! steers each client's lead from the timing reports, and the world schedule (sync_in, step,
+//! sync_out) runs from a `Tick` callback at order 0, as a game runs it.
+//!
+//! Each client owns a pawn: a dynamic body with no gravity, driven from the owner's input before
+//! the step and read back after it into `PawnState` and the pawn's `WorldTransform`. On each
+//! client the other pawn is a kinematic proxy the game moves to its newest server pose.
+
+use std::sync::{Arc, Mutex};
+
+use euc_ecs::{Component, Entity, With, World, WorldDesc};
+use euc_input::{ActionEdge, InputFrame, InputSchema, SubTick};
+use euc_kernel::{App, AppDesc, AppMode, FramePhase};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_netcode::{
+    netcode_channels, InputRequest, NetVisualOffset, NetcodeClient, NetcodeClientPlugin,
+    NetcodeConfig, NetcodeServerPlugin, Predicted, PredictedComponent, PredictedPose, Prediction,
+    PredictionContext, VisualError, SERVER_AFTER, SERVER_BEFORE,
+};
+use euc_physics::{
+    drawn_transform, BodyDesc, BodyHandle, BodyKind, ColliderDesc, PhysicsPlugin, PhysicsWorld,
+    PhysicsWorldDesc, ShapeRef, StepMode, VisualOffset, WorldTransform, STEP, SYNC_IN, SYNC_OUT,
+};
+use euc_reflect::Reflect;
+use euc_replication::{
+    replication_channels, NetClassDesc, NetReplicate, NetRole, Owner, Replicated, ReplicationHost,
+    ReplicationPlugin, ReplicationRegistry, ReplicationServer,
+};
+use euc_transport::{
+    ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
+    LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner, NetInstant, TokenMinter,
+    TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
+};
+
+const PROTOCOL: u64 = 0x4555_435f_4e45_5443;
+const START: NetInstant = NetInstant::from_secs(1_000);
+const SERVER_PORT: u16 = 40_000;
+const HZ: u32 = 60;
+const DT: f64 = 1.0 / 60.0;
+const SPEED: f32 = 4.0;
+
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+#[predicted(pose)]
+struct PawnState {
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
+    x: f32,
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
+    z: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    #[predict(tolerance = 0.02)]
+    vx: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    #[predict(tolerance = 0.02)]
+    vz: f32,
+}
+impl Component for PawnState {}
+
+impl PredictedPose for PawnState {
+    fn pose_error(old: &Self, new: &Self) -> VisualError {
+        VisualError {
+            translation: Vec3::new(new.x - old.x, 0.0, new.z - old.z),
+            rotation: Quat::IDENTITY,
+        }
+    }
+
+    fn pose_body(&self) -> Option<euc_netcode::BodyPose> {
+        Some(euc_netcode::BodyPose {
+            position: pos(self),
+            rotation: Quat::IDENTITY,
+            linear: Vec3::new(self.vx, 0.0, self.vz),
+            angular: Vec3::ZERO,
+        })
+    }
+}
+
+fn pos(s: &PawnState) -> WorldPos {
+    WorldPos(DVec3::new(f64::from(s.x), 0.0, f64::from(s.z)))
+}
+
+fn schema() -> InputSchema {
+    InputSchema::new(&["jump"], &[("move_x", 8), ("move_y", 8)]).unwrap()
+}
+
+/// Client `c`'s axes at `tick`: a different slow curve each; the pawns never meet.
+fn curve(c: usize, tick: u64) -> (f32, f32) {
+    let t = tick as f32 * (0.04 + 0.013 * c as f32);
+    (t.sin(), (t * 0.7 + c as f32).cos())
+}
+
+fn predicted(world: &mut World) -> Vec<Entity> {
+    let mut out: Vec<Entity> = world
+        .query_filtered::<Entity, With<Predicted>>()
+        .iter(world)
+        .collect();
+    out.sort_unstable_by_key(|e| e.to_bits());
+    out
+}
+
+fn pawns(world: &mut World) -> Vec<Entity> {
+    let mut out: Vec<Entity> = world
+        .query_filtered::<Entity, With<PawnState>>()
+        .iter(world)
+        .collect();
+    out.sort_unstable_by_key(|e| e.to_bits());
+    out
+}
+
+fn body(world: &World, e: Entity) -> Option<BodyHandle> {
+    world.resource::<PhysicsWorld>()?.body_of(e)
+}
+
+/// Input sets the pawn's velocity before the step; the body is read back after it, into
+/// `PawnState` and the pawn's `WorldTransform`.
+fn prediction() -> Prediction {
+    let mut p = Prediction::new();
+    p.register::<PawnState>();
+    p.add_system("drive", |world: &mut World, cx: &PredictionContext<'_>| {
+        for e in predicted(world) {
+            let Some(mut s) = world.get::<PawnState>(e).copied() else {
+                continue;
+            };
+            let (ax, az) = cx
+                .input(world, e)
+                .map_or((0.0, 0.0), |f| (f.axes[0], f.axes[1]));
+            s.vx = ax * SPEED;
+            s.vz = az * SPEED;
+            if let Some(b) = body(world, e) {
+                let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+                physics
+                    .set_velocity(b, Vec3::new(s.vx, 0.0, s.vz), Vec3::ZERO)
+                    .unwrap();
+            }
+            world.insert(e, s).unwrap();
+        }
+    });
+    p.add_after_physics(
+        "read_back",
+        |world: &mut World, _cx: &PredictionContext<'_>| {
+            for e in predicted(world) {
+                let Some(b) = body(world, e) else { continue };
+                let physics = world.resource::<PhysicsWorld>().unwrap();
+                let (at, _) = physics.body_pose(b).unwrap();
+                let (lin, _) = physics.body_velocity(b).unwrap();
+                let s = PawnState {
+                    x: at.0.x as f32,
+                    z: at.0.z as f32,
+                    vx: lin.x,
+                    vz: lin.z,
+                };
+                world.insert(e, s).unwrap();
+                world.insert(e, WorldTransform::at(pos(&s))).unwrap();
+            }
+        },
+    );
+    p
+}
+
+fn physics_desc(deterministic: bool) -> PhysicsWorldDesc {
+    PhysicsWorldDesc {
+        deterministic,
+        tick_hz: HZ,
+        ..PhysicsWorldDesc::default()
+    }
+}
+
+fn add_pawn_body(world: &mut World, e: Entity, dynamic: bool) {
+    let s = *world.get::<PawnState>(e).unwrap();
+    let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+    let desc = if dynamic {
+        BodyDesc::dynamic(pos(&s))
+    } else {
+        BodyDesc::kinematic(pos(&s))
+    };
+    let b = physics
+        .create_body(&BodyDesc {
+            gravity_scale: 0.0,
+            angular_damping: 0.0,
+            can_sleep: false,
+            entity: Some(e),
+            ..desc
+        })
+        .unwrap();
+    physics
+        .attach_collider(b, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+        .unwrap();
+}
+
+fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
+    let mut b = ReplicationRegistry::builder();
+    b.register::<PawnState>().unwrap();
+    b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
+    Arc::new(b.finish(world).unwrap())
+}
+
+fn layout() -> ChannelLayout {
+    replication_channels(netcode_channels(ChannelLayout::builder(), &schema()))
+        .build()
+        .unwrap()
+}
+
+fn server_key() -> Key {
+    Key::derive("euc netcode plugin tests", b"server")
+}
+
+fn addr(port: u16) -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+fn token_for(client: u64) -> ConnectToken {
+    let mut nonce = [0u8; 24];
+    nonce[..8].copy_from_slice(&client.to_le_bytes());
+    TokenMinter::new(PROTOCOL, server_key())
+        .mint(TokenParams {
+            client_id: ClientId(client),
+            server_addrs: vec![addr(SERVER_PORT)],
+            created: START.as_secs(),
+            expires: START.as_secs() + 30,
+            timeout_s: 0,
+            user_data: [client as u8; USER_DATA_BYTES],
+            client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
+            server_to_client_key: Key::derive("s2c", &client.to_le_bytes()),
+            nonce,
+        })
+        .unwrap()
+}
+
+fn link(seed: u64, loss: f32) -> NetConditioner {
+    NetConditioner::symmetric(
+        LinkModel {
+            latency_ms: 30.0,
+            jitter: JitterModel::Normal { sigma_ms: 4.0 },
+            loss: LossModel::Random { p: loss },
+            ..LinkModel::default()
+        },
+        seed,
+    )
+}
+
+fn app() -> App {
+    App::new(AppDesc {
+        mode: AppMode::Test,
+        tick_rate: HZ,
+        ..AppDesc::default()
+    })
+    .unwrap()
+}
+
+/// The game's world schedule, at `Tick` order 0.
+fn run_schedule(app: &mut App, world: &Arc<Mutex<World>>) {
+    let world = Arc::clone(world);
+    app.frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, 0, "game.schedule", move |_| {
+            world.lock().unwrap().run_schedule();
+        });
+}
+
+/// What a client's input source was asked: (predicted tick, local tick, edges it carried).
+type Asked = Arc<Mutex<Vec<(u64, u64, usize)>>>;
+
+/// The local tick the game presses `jump` on: the clients are still connecting, so it holds.
+const JUMP_AT: u64 = 3;
+
+struct Client {
+    app: App,
+    endpoint: Arc<Mutex<Endpoint>>,
+    world: Arc<Mutex<World>>,
+    netcode: NetcodeClient,
+    asked: Asked,
+}
+
+struct Scene {
+    _net: LoopbackNet,
+    server: App,
+    server_world: Arc<Mutex<World>>,
+    server_core: Arc<Mutex<ReplicationServer>>,
+    server_endpoint: Arc<Mutex<Endpoint>>,
+    clients: Vec<Client>,
+    pawns: Vec<Entity>,
+    /// Each client's request for its own time scale, every frame, after netcode's.
+    forced_scale: Vec<Option<f64>>,
+}
+
+/// One frame's check on a client's world.
+type Probe<'a> = &'a mut dyn FnMut(usize, &mut World);
+
+impl Scene {
+    fn new(loss: f32, forced_scale: [Option<f64>; 2], deterministic: bool) -> Self {
+        let net = LoopbackNet::new();
+        // Server.
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+        desc.server_info = 60;
+        let endpoint = Arc::new(Mutex::new(
+            Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap(),
+        ));
+        let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let mut world = World::new(WorldDesc::default());
+        PhysicsPlugin::new(physics_desc(deterministic))
+            .install(&mut world)
+            .unwrap();
+        let reg = registry(&mut world);
+        let class = reg.class("pawn").unwrap();
+        let mut spawned = Vec::new();
+        for x in [-5.0, 5.0] {
+            let e = world.spawn();
+            world
+                .insert(
+                    e,
+                    NetReplicate {
+                        class,
+                        template: None,
+                    },
+                )
+                .unwrap();
+            world
+                .insert(
+                    e,
+                    PawnState {
+                        x,
+                        z: 0.0,
+                        vx: 0.0,
+                        vz: 0.0,
+                    },
+                )
+                .unwrap();
+            add_pawn_body(&mut world, e, true);
+            spawned.push(e);
+        }
+        let server_world = Arc::new(Mutex::new(world));
+        let mut server = app();
+        let transport = TransportPlugin::new(
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            NetClock::Simulated { start: START },
+        );
+        server.add_plugin(&transport).unwrap();
+        let host = ReplicationHost::new(
+            Arc::clone(&server_world),
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            reg,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+        server.add_plugin(&replication).unwrap();
+        let netcode = NetcodeServerPlugin::new(
+            &replication,
+            prediction(),
+            schema(),
+            transport.poll_time(),
+            NetcodeConfig::default(),
+        )
+        .unwrap();
+        netcode.install(&mut server).unwrap();
+        // Before a pawn has an owner, the server walks it along x, so proxies have to follow.
+        let walk = Arc::clone(&server_world);
+        server
+            .frame_loop_mut()
+            .add_phase_callback(FramePhase::Tick, -5, "game.walk", move |_| {
+                let mut w = walk.lock().unwrap();
+                for e in pawns(&mut w) {
+                    if w.get::<Owner>(e).is_some() {
+                        continue;
+                    }
+                    let b = body(&w, e).unwrap();
+                    let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+                    physics
+                        .set_velocity(b, Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO)
+                        .unwrap();
+                    let (at, _) = physics.body_pose(b).unwrap();
+                    let s = PawnState {
+                        x: at.0.x as f32,
+                        z: at.0.z as f32,
+                        vx: 1.0,
+                        vz: 0.0,
+                    };
+                    w.insert(e, s).unwrap();
+                }
+            });
+        run_schedule(&mut server, &server_world);
+        let server_core = replication.server().unwrap();
+
+        // Clients.
+        let mut clients = Vec::new();
+        for (i, forced) in forced_scale.into_iter().enumerate() {
+            let id = i as u64 + 1;
+            let mut desc = EndpointDesc::client(PROTOCOL, layout());
+            desc.conditioner = Some(link(i as u64 + 7, loss));
+            let mut endpoint = Endpoint::loopback(desc, &net, addr(41_000 + i as u16)).unwrap();
+            endpoint.connect(START, token_for(id)).unwrap();
+            let endpoint = Arc::new(Mutex::new(endpoint));
+            let events = Arc::new(Mutex::new(TransportEvents::default()));
+            let mut world = World::new(WorldDesc::default());
+            PhysicsPlugin::new(physics_desc(deterministic))
+                .with_step_mode(StepMode::External)
+                .install(&mut world)
+                .unwrap();
+            let reg = registry(&mut world);
+            let world = Arc::new(Mutex::new(world));
+            let mut app = app();
+            let transport = TransportPlugin::new(
+                Arc::clone(&endpoint),
+                Arc::clone(&events),
+                NetClock::Simulated { start: START },
+            );
+            app.add_plugin(&transport).unwrap();
+            let host = ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg)
+                .unwrap();
+            let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
+            app.add_plugin(&replication).unwrap();
+            // The game samples devices every kernel tick, before netcode's, and keeps the
+            // edges until the source is next asked: an edge in a held tick is not lost.
+            let edges: Arc<Mutex<Vec<ActionEdge>>> = Arc::default();
+            let pressed = Arc::clone(&edges);
+            app.frame_loop_mut().add_phase_callback(
+                FramePhase::Tick,
+                -20,
+                "game.sample",
+                move |ctx| {
+                    if ctx.tick.0 == JUMP_AT {
+                        pressed.lock().unwrap().push(ActionEdge {
+                            button: 0,
+                            pressed: true,
+                            sub_tick: SubTick(128),
+                        });
+                    }
+                },
+            );
+            let asked: Asked = Arc::default();
+            let log = Arc::clone(&asked);
+            let source = move |req: &InputRequest, out: &mut InputFrame| {
+                let mut edges = edges.lock().unwrap();
+                log.lock()
+                    .unwrap()
+                    .push((req.predicted_tick, req.local_tick, edges.len()));
+                for e in edges.drain(..) {
+                    out.buttons |= u64::from(e.pressed) << e.button;
+                    out.edges.push(e);
+                }
+                let (x, z) = curve(i, req.predicted_tick);
+                out.axes[0] = x;
+                out.axes[1] = z;
+                true
+            };
+            let netcode = NetcodeClientPlugin::new(
+                &replication,
+                prediction(),
+                schema(),
+                source,
+                NetcodeConfig::default(),
+            )
+            .unwrap();
+            netcode.install(&mut app).unwrap();
+            // The game, after netcode's reconcile: remote pawns are kinematic proxies at their
+            // newest server pose, and a pawn the client owns, or will own, is a dynamic body.
+            let (game, core) = (Arc::clone(&world), replication.client().unwrap());
+            app.frame_loop_mut().add_phase_callback(
+                FramePhase::NetReceive,
+                30,
+                "game.proxies",
+                move |_| {
+                    let core = core.lock().unwrap();
+                    let mut w = game.lock().unwrap();
+                    for e in pawns(&mut w) {
+                        let s = *w.get::<PawnState>(e).unwrap();
+                        let owned = core
+                            .map()
+                            .net(e)
+                            .and_then(|net| core.ownership(net))
+                            .is_some_and(|o| o.owned || o.pending.is_some_and(|(p, _)| p));
+                        let kind = body(&w, e)
+                            .and_then(|b| w.resource::<PhysicsWorld>().unwrap().body_kind(b));
+                        let dynamic = kind == Some(BodyKind::Dynamic);
+                        if kind.is_some() && dynamic != owned {
+                            let b = body(&w, e).unwrap();
+                            let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+                            physics.destroy_body(b).unwrap();
+                        }
+                        match body(&w, e) {
+                            None => add_pawn_body(&mut w, e, owned),
+                            Some(b) if !owned => {
+                                let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+                                physics
+                                    .set_kinematic_target(b, pos(&s), Quat::IDENTITY)
+                                    .unwrap();
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                },
+            );
+            app.frame_loop_mut().add_phase_callback(
+                FramePhase::NetReceive,
+                40,
+                "test.scale",
+                move |ctx| {
+                    if let Some(scale) = forced {
+                        ctx.request_time_scale_nudge(scale);
+                    }
+                },
+            );
+            run_schedule(&mut app, &world);
+            clients.push(Client {
+                app,
+                endpoint,
+                world,
+                netcode: netcode.handle(),
+                asked,
+            });
+        }
+        Self {
+            _net: net,
+            server,
+            server_world,
+            server_core,
+            server_endpoint: endpoint,
+            clients,
+            pawns: spawned,
+            forced_scale: forced_scale.to_vec(),
+        }
+    }
+
+    /// One frame on the server, then on each client, then `probe` on each client's world.
+    fn frame(&mut self, probe: Probe<'_>) {
+        self.server.step_frames(1, DT);
+        for (i, c) in self.clients.iter_mut().enumerate() {
+            c.app.step_frames(1, DT);
+            probe(i, &mut c.world.lock().unwrap());
+        }
+    }
+
+    fn frames(&mut self, n: u32) {
+        for _ in 0..n {
+            self.frame(&mut |_, _| {});
+        }
+    }
+
+    fn conn(&self, i: usize) -> Option<ConnectionId> {
+        let id = ClientId(i as u64 + 1);
+        self.server_endpoint
+            .lock()
+            .unwrap()
+            .connections()
+            .find(|c| c.client_id() == id && c.is_connected())
+            .map(|c| c.id())
+    }
+
+    /// Frames until both clients are connected and hear the server.
+    fn connect(&mut self) {
+        for _ in 0..300 {
+            if (0..2).all(|i| self.conn(i).is_some()) && self.synced() {
+                return;
+            }
+            self.frames(1);
+        }
+        let conns: Vec<bool> = (0..2).map(|i| self.conn(i).is_some()).collect();
+        let syncs: Vec<_> = self
+            .clients
+            .iter()
+            .map(|c| c.netcode.clock_sync().map(|s| (s.is_synced(), s.lead_ms())))
+            .collect();
+        let states: Vec<Vec<_>> = self
+            .clients
+            .iter()
+            .map(|c| {
+                c.endpoint
+                    .lock()
+                    .unwrap()
+                    .connections()
+                    .map(|c| c.state())
+                    .collect()
+            })
+            .collect();
+        let server: Vec<_> = self
+            .server_endpoint
+            .lock()
+            .unwrap()
+            .connections()
+            .map(|c| c.state())
+            .collect();
+        panic!("the clients did not connect: {conns:?} {syncs:?} {states:?} {server:?}");
+    }
+
+    fn synced(&self) -> bool {
+        self.clients
+            .iter()
+            .all(|c| c.netcode.clock_sync().is_some_and(|s| s.is_synced()))
+    }
+
+    /// Gives each client its pawn.
+    fn own(&mut self) {
+        let conns: Vec<ConnectionId> = (0..2).map(|i| self.conn(i).unwrap()).collect();
+        let mut w = self.server_world.lock().unwrap();
+        for (i, conn) in conns.into_iter().enumerate() {
+            w.insert(self.pawns[i], Owner(conn)).unwrap();
+        }
+    }
+
+    /// Client `i`'s proxy of server pawn `k`.
+    fn proxy(&self, i: usize, k: usize) -> Option<Entity> {
+        let net = self.server_core.lock().unwrap().net_entity(self.pawns[k])?;
+        self.clients[i]
+            .netcode
+            .inspect(|_, w, _| {
+                w.query_filtered::<(Entity, &euc_replication::NetId), ()>()
+                    .iter(w)
+                    .find(|(_, id)| id.0 == net)
+                    .map(|(e, _)| e)
+            })
+            .flatten()
+    }
+}
+
+/// With nothing predicted (before any client owns a pawn, through `Hold` and `Step` ticks),
+/// each remote pawn's kinematic proxy reaches its newest server pose every frame (R6).
+#[test]
+fn proxies_follow_replication_with_nothing_predicted() {
+    let mut s = Scene::new(0.0, [None, None], true);
+    let mut checked = 0u32;
+    let mut held = 0u32;
+    for _ in 0..240 {
+        let holds: Vec<u64> = s
+            .clients
+            .iter()
+            .map(|c| c.netcode.step_counts().holds)
+            .collect();
+        s.frame(&mut |_, w| {
+            for e in pawns(w) {
+                let Some(b) = body(w, e) else { continue };
+                let target = pos(w.get::<PawnState>(e).unwrap());
+                let (at, _) = w.resource::<PhysicsWorld>().unwrap().body_pose(b).unwrap();
+                assert!((at.0.x - target.0.x).abs() < 1e-6, "{at:?} vs {target:?}");
+                checked += 1;
+            }
+            assert!(predicted(w).is_empty());
+        });
+        for (c, before) in s.clients.iter().zip(holds) {
+            if c.netcode.step_counts().holds > before {
+                held += 1;
+            }
+        }
+    }
+    assert!(checked > 400, "{checked}");
+    assert!(held > 0, "some frames held");
+    // The proxies moved: the server walked the pawns along x.
+    let w = s.clients[0].world.lock().unwrap();
+    let mut w = w;
+    let moved = pawns(&mut w)
+        .into_iter()
+        .any(|e| w.get::<PawnState>(e).unwrap().x.abs() > 5.5);
+    assert!(moved);
+}
+
+/// The lead settles, ticks advance through `Hold`, `Resync` and `Step`, the source is asked
+/// once per predicted tick and never on `Hold`, and each own pawn is predicted on its own
+/// frame for the tick: no input delay.
+#[test]
+fn clients_predict_their_pawns_through_the_plugins() {
+    let mut s = Scene::new(0.0, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(240);
+    // Settled: over two more seconds the lead stays put, the clock runs undilated and nothing
+    // rolls back. Clock sync steers the server's margin
+    // to its target; the lead it estimates sits about a frame under its target, because a
+    // report waits for the client's next frame.
+    let rollbacks = |s: &Scene, i: usize| {
+        s.clients[i]
+            .netcode
+            .inspect(|p, _, _| p.stats().rollbacks)
+            .unwrap()
+    };
+    let before: Vec<u64> = (0..2).map(|i| rollbacks(&s, i)).collect();
+    let mut leads = [Vec::new(), Vec::new()];
+    for _ in 0..120 {
+        s.frames(1);
+        for (i, c) in s.clients.iter().enumerate() {
+            let sync = c.netcode.clock_sync().unwrap();
+            leads[i].push(sync.lead_ms() - sync.lead_target_ms());
+            assert_eq!(c.app.clock().time_scale(), 1.0, "client {i}");
+        }
+    }
+    for (i, c) in s.clients.iter().enumerate() {
+        assert_eq!(rollbacks(&s, i), before[i], "client {i}");
+        let (lo, hi) = leads[i]
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), l| (lo.min(*l), hi.max(*l)));
+        assert!(
+            lo > -34.0 && hi < 17.0 && hi - lo < 34.0,
+            "client {i}: {lo}..{hi}"
+        );
+        let counts = c.netcode.step_counts();
+        assert!(
+            counts.holds > 0 && counts.resyncs > 0 && counts.steps > 300,
+            "{counts:?}"
+        );
+        // One request per predicted tick, the predicted ticks increasing.
+        let asked = c.asked.lock().unwrap();
+        assert_eq!(asked.len() as u64, counts.steps + counts.resyncs);
+        assert!(asked.windows(2).all(|w| w[1].0 > w[0].0));
+        assert!(asked.windows(2).all(|w| w[1].1 > w[0].1));
+        // The press came in a held tick and went out with the first predicted frame.
+        assert!(asked[0].1 > JUMP_AT, "{:?}", asked[0]);
+        assert_eq!(asked[0].2, 1);
+        assert!(asked[1..].iter().all(|a| a.2 == 0));
+    }
+    for i in 0..2 {
+        let own = s.proxy(i, i).unwrap();
+        let ok = s.clients[i]
+            .netcode
+            .inspect(|predict, w, history| {
+                assert_eq!(
+                    predicted(w),
+                    vec![own],
+                    "client {i} predicts its own pawn only"
+                );
+                let newest = predict.newest_tick().unwrap();
+                for p in newest - 8..=newest {
+                    let frame = history.get(p).expect("the frame for the tick");
+                    let state = predict.predicted_at::<PawnState>(own, p).unwrap();
+                    // The tick's own frame moved the pawn: no added delay.
+                    assert!((state.vx - frame.axes[0] * SPEED).abs() < 1e-3, "tick {p}");
+                    assert!((state.vz - frame.axes[1] * SPEED).abs() < 1e-3, "tick {p}");
+                }
+                // Re-simulation from the oldest tick held is bit-identical.
+                let from = newest - 10;
+                let before: Vec<PawnState> = (from..=newest)
+                    .map(|p| predict.predicted_at::<PawnState>(own, p).unwrap())
+                    .collect();
+                predict.resimulate(w, history, from).unwrap();
+                let after: Vec<PawnState> = (from..=newest)
+                    .map(|p| predict.predicted_at::<PawnState>(own, p).unwrap())
+                    .collect();
+                assert_eq!(before, after);
+                true
+            })
+            .unwrap();
+        assert!(ok);
+    }
+    // The server took real inputs and the clients' predictions match it at wire precision.
+    let server_state: Vec<PawnState> = {
+        let w = s.server_world.lock().unwrap();
+        s.pawns
+            .iter()
+            .map(|&p| *w.get::<PawnState>(p).unwrap())
+            .collect()
+    };
+    let server_tick = s.server.clock().tick().0;
+    for (i, server) in server_state.iter().enumerate() {
+        let own = s.proxy(i, i).unwrap();
+        let theirs = s.clients[i]
+            .netcode
+            .inspect(|predict, _, _| predict.predicted_at::<PawnState>(own, server_tick))
+            .unwrap()
+            .expect("the server's tick is in the ring");
+        assert!(
+            PawnState::matches(&theirs, server),
+            "client {i}: {theirs:?} vs {server:?}"
+        );
+    }
+}
+
+/// A client whose clock runs nudged to 1.05 still predicts what the server simulates: the
+/// predicted tick's `dt` is the unscaled `1 / rate`. Physics runs with `deterministic: false`
+/// here: deterministic physics steps its own fixed `dt` and ignores the one it is given, so a
+/// nudge leaking into the predicted `dt` would pass unseen.
+#[test]
+fn a_nudged_client_predicts_what_the_server_simulates() {
+    let mut s = Scene::new(0.0, [Some(1.05), None], false);
+    s.connect();
+    s.own();
+    s.frames(240);
+    let own = s.proxy(0, 0).unwrap();
+    let stats = |s: &Scene| {
+        s.clients[0]
+            .netcode
+            .inspect(|predict, _, _| predict.stats().clone())
+            .unwrap()
+    };
+    let before = stats(&s);
+    let mut compared = 0;
+    for _ in 0..120 {
+        s.frames(1);
+        assert_eq!(s.forced_scale[0], Some(1.05));
+        assert_eq!(s.clients[0].app.clock().time_scale(), 1.05);
+        let server_tick = s.server.clock().tick().0;
+        let server = *s
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<PawnState>(s.pawns[0])
+            .unwrap();
+        let theirs = s.clients[0]
+            .netcode
+            .inspect(|predict, _, _| predict.predicted_at::<PawnState>(own, server_tick))
+            .unwrap();
+        if let Some(theirs) = theirs {
+            assert!(
+                PawnState::matches(&theirs, &server),
+                "{theirs:?} vs {server:?}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 40, "{compared}");
+    let after = stats(&s);
+    assert_eq!(after.rollbacks, before.rollbacks, "{after:?}");
+    assert!(after.compared > before.compared + 100, "{after:?}");
+}
+
+/// A correction is drawn through physics' `VisualOffset`: the drawn pose is the simulated pose
+/// plus netcode's offset on every frame, and the server's teleport of a pawn shows as an offset
+/// that eases.
+#[test]
+fn corrections_are_drawn_through_the_visual_offset() {
+    let mut s = Scene::new(0.0, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(120);
+    // The server moves pawn 0 by 0.5 m: client 0 mispredicted.
+    {
+        let mut w = s.server_world.lock().unwrap();
+        let e = s.pawns[0];
+        let b = body(&w, e).unwrap();
+        let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+        let (at, rot) = physics.body_pose(b).unwrap();
+        let moved = WorldPos(DVec3::new(at.0.x + 0.5, at.0.y, at.0.z));
+        physics.teleport_body(b, moved, rot).unwrap();
+    }
+    let own = s.proxy(0, 0).unwrap();
+    let mut offsets = Vec::new();
+    for _ in 0..60 {
+        s.frame(&mut |i, w| {
+            if i != 0 {
+                return;
+            }
+            let net = *w.get::<NetVisualOffset>(own).unwrap();
+            let drawn_offset = *w.get::<VisualOffset>(own).unwrap();
+            assert_eq!(drawn_offset.translation, net.translation);
+            assert_eq!(drawn_offset.rotation, net.rotation);
+            let sim = *w.get::<WorldTransform>(own).unwrap();
+            let drawn = drawn_transform(w, own).unwrap();
+            let t = net.translation;
+            assert_eq!(drawn.position.0.x, sim.position.0.x + f64::from(t.x));
+            assert_eq!(drawn.position.0.z, sim.position.0.z + f64::from(t.z));
+            offsets.push(t.length());
+        });
+    }
+    let peak = offsets.iter().copied().fold(0.0f32, f32::max);
+    assert!(
+        peak > 0.3,
+        "the correction was eased, not snapped: {offsets:?}"
+    );
+    assert!(*offsets.last().unwrap() < 1e-3, "it settled: {offsets:?}");
+    // Settled, the offsets stay on the predicted pawn at zero.
+    let w = s.clients[0].world.lock().unwrap();
+    assert!(w.get::<NetVisualOffset>(own).unwrap().is_settled());
+    assert_eq!(w.get::<VisualOffset>(own), Some(&VisualOffset::default()));
+}
+
+/// The server's schedule: sync_in, netcode's before list, the step, its after list, sync_out.
+#[test]
+fn the_server_schedule_runs_netcode_around_the_physics_step() {
+    let mut s = Scene::new(0.0, [None, None], true);
+    s.frames(2);
+    let w = s.server_world.lock().unwrap();
+    let order: Vec<&str> = w.last_plan().iter().flatten().copied().collect();
+    let at = |name: &str| order.iter().position(|n| *n == name).unwrap();
+    assert!(at(SYNC_IN) < at(SERVER_BEFORE), "{order:?}");
+    assert!(at(SERVER_BEFORE) < at(STEP), "{order:?}");
+    assert!(at(STEP) < at(SERVER_AFTER), "{order:?}");
+    assert!(at(SERVER_AFTER) < at(SYNC_OUT), "{order:?}");
+}
+
+/// Install refuses a client world whose physics steps itself, and rates that differ.
+#[test]
+fn install_refuses_full_physics_and_mismatched_rates() {
+    let net = LoopbackNet::new();
+    let client = |mode: StepMode, physics_hz: u32| {
+        let endpoint = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, layout()),
+            &net,
+            addr(42_000 + physics_hz as u16 + mode as u16),
+        )
+        .unwrap();
+        let mut world = World::new(WorldDesc::default());
+        PhysicsPlugin::new(PhysicsWorldDesc {
+            tick_hz: physics_hz,
+            ..physics_desc(true)
+        })
+        .with_step_mode(mode)
+        .install(&mut world)
+        .unwrap();
+        let reg = registry(&mut world);
+        let host = ReplicationHost::new(
+            Arc::new(Mutex::new(world)),
+            Arc::new(Mutex::new(endpoint)),
+            Arc::default(),
+            reg,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
+        NetcodeClientPlugin::new(
+            &replication,
+            prediction(),
+            schema(),
+            |_: &InputRequest, _: &mut InputFrame| false,
+            NetcodeConfig::default(),
+        )
+    };
+    let full = client(StepMode::Full, HZ).unwrap_err().to_string();
+    assert!(full.contains("StepMode::External"), "{full}");
+    let rate = client(StepMode::External, 30).unwrap_err().to_string();
+    assert!(rate.contains("30 Hz"), "{rate}");
+    // The kernel's rate is checked at install.
+    let plugin = client(StepMode::External, HZ).unwrap();
+    let mut slow = App::new(AppDesc {
+        mode: AppMode::Test,
+        tick_rate: 30,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    let kernel = plugin.install(&mut slow).unwrap_err().to_string();
+    assert!(kernel.contains("kernel ticks at 30 Hz"), "{kernel}");
+    // A server world that never steps is refused.
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(physics_desc(true))
+        .with_step_mode(StepMode::External)
+        .install(&mut world)
+        .unwrap();
+    let reg = registry(&mut world);
+    let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+    let endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap();
+    let host = ReplicationHost::new(
+        Arc::new(Mutex::new(world)),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::default(),
+        reg,
+    )
+    .unwrap();
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    let server = NetcodeServerPlugin::new(
+        &replication,
+        prediction(),
+        schema(),
+        Arc::new(Mutex::new(START)),
+        NetcodeConfig::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        server.contains("server's physics must be StepMode::Full"),
+        "{server}"
+    );
+}
+
+/// At 5% loss each way, inputs and snapshots go missing: the server fills in inputs, the clients
+/// roll back through the plugins, and every client still predicts what the server simulates once
+/// the corrections are in.
+#[test]
+fn clients_recover_from_loss_through_rollback() {
+    let mut s = Scene::new(0.05, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(600);
+    for i in 0..2 {
+        let stats = s.clients[i]
+            .netcode
+            .inspect(|predict, _, _| predict.stats().clone())
+            .unwrap();
+        assert!(
+            stats.rollbacks > 0 && stats.ticks_resimulated > 0,
+            "client {i}: {stats:?}"
+        );
+    }
+    // Each client's prediction at the server's tick matches what the server simulated.
+    let mut checked = 0;
+    let server_tick = s.server.clock().tick().0;
+    for i in 0..2 {
+        let server = *s
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<PawnState>(s.pawns[i])
+            .unwrap();
+        let own = s.proxy(i, i).unwrap();
+        if let Some(theirs) = s.clients[i]
+            .netcode
+            .inspect(|predict, _, _| predict.predicted_at::<PawnState>(own, server_tick))
+            .unwrap()
+        {
+            assert!(
+                PawnState::matches(&theirs, &server),
+                "client {i}: {theirs:?} vs {server:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 2);
+}

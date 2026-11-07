@@ -968,6 +968,32 @@ pub struct PhaseContext<'a> {
     pub frame: &'a FrameTime,
     pub clock: &'a TickClock,
     pub ticks_this_frame: u32,
+    requests: &'a mut ClockRequests,
+}
+
+impl PhaseContext<'_> {
+    /// Asks for the tick clock's time scale to be `scale` (clock sync's nudge). [`App`] applies
+    /// it through [`TickClock::nudge_time_scale`] after the phase, so it is clamped there and
+    /// takes effect at the next frame's `advance`; of several requests in a frame, the last one
+    /// wins.
+    pub fn request_time_scale_nudge(&mut self, scale: f64) {
+        self.requests.nudge = Some(scale);
+    }
+}
+
+/// Changes to the tick clock that phase callbacks ask for, which [`App`] applies after each
+/// phase. Callbacks see the clock read-only, so the clock keeps one owner. Only the time-scale
+/// nudge exists; any later clock request (a server's tick rate on connect, a pause) goes here.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClockRequests {
+    nudge: Option<f64>,
+}
+
+impl ClockRequests {
+    /// The time scale asked for and not yet applied.
+    pub fn pending_nudge(&self) -> Option<f64> {
+        self.nudge
+    }
 }
 
 pub type PhaseFn = Box<dyn FnMut(&mut PhaseContext<'_>) + Send>;
@@ -983,6 +1009,7 @@ struct PhaseCallback {
 #[derive(Default)]
 pub struct FrameLoop {
     callbacks: Vec<PhaseCallback>,
+    requests: ClockRequests,
     frame: u64,
     ran: Vec<&'static str>,
     latency: LatencyLog,
@@ -1057,6 +1084,7 @@ impl FrameLoop {
                 frame,
                 clock,
                 ticks_this_frame: ticks,
+                requests: &mut self.requests,
             };
             (callback.run)(&mut ctx);
             self.ran.push(callback.name);
@@ -1314,6 +1342,13 @@ impl App {
         &mut self.frames
     }
 
+    /// Applies what the last phase's callbacks asked of the clock ([`ClockRequests`]).
+    fn apply_clock_requests(&mut self) {
+        if let Some(scale) = self.frames.requests.nudge.take() {
+            self.clock.nudge_time_scale(scale);
+        }
+    }
+
     /// Run `n` frames of `frame_dt` seconds each through every phase.
     pub fn step_frames(&mut self, n: u32, frame_dt: f64) {
         self.frames.ran.clear();
@@ -1337,6 +1372,7 @@ impl App {
                         let tick = Tick(first + offset);
                         self.frames
                             .run_phase(phase, tick, &frame, &self.clock, ticks);
+                        self.apply_clock_requests();
                     }
                     if let Some(clock) = &self.latency_clock {
                         self.frames.mark(LatencyPoint::SimEnd, clock());
@@ -1350,6 +1386,7 @@ impl App {
                     let tick = self.clock.tick();
                     self.frames
                         .run_phase(phase, tick, &frame, &self.clock, ticks);
+                    self.apply_clock_requests();
                 }
             }
         }
@@ -1373,6 +1410,7 @@ impl App {
             let tick = self.clock.step();
             self.frames
                 .run_phase(FramePhase::Tick, tick, &frame, &self.clock, 1);
+            self.apply_clock_requests();
         }
     }
 
@@ -1404,6 +1442,7 @@ impl App {
             FramePhase::AgentSync,
         ] {
             self.frames.run_phase(phase, tick, &frame, &self.clock, 1);
+            self.apply_clock_requests();
         }
         tick
     }
@@ -2033,6 +2072,52 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// A nudge asked for in `NetReceive` is applied after the phase, clamped by the kernel, and
+    /// changes the next frame's `advance`, not the current one's (NETC-13).
+    #[test]
+    fn a_requested_nudge_applies_after_the_phase_and_is_clamped() {
+        let mut app = App::new(AppDesc::default()).unwrap();
+        let ask = Arc::new(Mutex::new(None::<f64>));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (a, sn) = (Arc::clone(&ask), Arc::clone(&seen));
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::NetReceive,
+            0,
+            "test.nudge",
+            move |ctx| {
+                if let Some(scale) = a.lock().unwrap().take() {
+                    ctx.request_time_scale_nudge(scale);
+                    ctx.request_time_scale_nudge(scale);
+                }
+            },
+        );
+        app.frame_loop_mut()
+            .add_phase_callback(FramePhase::Tick, 0, "test.scale", move |ctx| {
+                sn.lock().unwrap().push(ctx.clock.time_scale())
+            });
+        let dt = 1.0 / f64::from(app.clock().tick_rate());
+        app.step_frames(1, dt);
+        let before = app.clock().tick().0;
+        // Asked in this frame's `NetReceive`: this frame's ticks were already counted at 1.0.
+        *ask.lock().unwrap() = Some(1.5);
+        app.step_frames(1, dt);
+        assert_eq!(app.clock().tick().0, before + 1);
+        let bound = 1.0 + DEFAULT_MAX_TIME_SCALE_NUDGE;
+        assert_eq!(app.clock().time_scale(), bound, "clamped");
+        assert_eq!(seen.lock().unwrap().last().copied(), Some(bound));
+        assert_eq!(
+            app.frame_loop().requests.pending_nudge(),
+            None,
+            "applied once"
+        );
+        // At 1.05 the clock runs fast: 20 frames of one tick's time make 21 ticks.
+        app.step_frames(20, dt);
+        assert_eq!(app.clock().tick().0, before + 1 + 21);
+        *ask.lock().unwrap() = Some(f64::NAN);
+        app.step_frames(1, dt);
+        assert_eq!(app.clock().time_scale(), 1.0, "a non-finite request resets");
     }
 
     #[test]

@@ -576,6 +576,8 @@ pub struct PhysicsWorld {
     rewind_jump_all: bool,
     /// Buffers `step_subset` reuses, so a run allocates only while they grow.
     subset: SubsetScratch,
+    /// Whether the `physics.step` system steps this world (NETC-13).
+    step_mode: crate::ecs::StepMode,
 }
 
 /// What one `step_subset` call swaps and puts back.
@@ -808,6 +810,7 @@ impl PhysicsWorld {
             rewind_jumps: BTreeSet::new(),
             rewind_jump_all: false,
             subset: SubsetScratch::default(),
+            step_mode: crate::ecs::StepMode::Full,
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
@@ -1602,6 +1605,16 @@ impl PhysicsWorld {
         self.break_joints(dt);
         self.finish_step(None);
         self.record_rewind();
+    }
+
+    /// Whether the ECS `physics.step` system steps this world: [`crate::StepMode::Full`] unless
+    /// the [`crate::PhysicsPlugin`] that installed it said otherwise.
+    pub fn step_mode(&self) -> crate::ecs::StepMode {
+        self.step_mode
+    }
+
+    pub(crate) fn set_step_mode(&mut self, mode: crate::ecs::StepMode) {
+        self.step_mode = mode;
     }
 
     /// One tick in which only the listed dynamic `bodies` move, for client prediction to

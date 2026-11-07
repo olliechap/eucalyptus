@@ -21,6 +21,8 @@ pub struct TransportPlugin {
     endpoint: Arc<Mutex<Endpoint>>,
     events: Arc<Mutex<TransportEvents>>,
     clock: NetClock,
+    /// The time of the newest poll.
+    time: Arc<Mutex<NetInstant>>,
 }
 
 /// The plugin's name in the kernel.
@@ -32,11 +34,23 @@ impl TransportPlugin {
         events: Arc<Mutex<TransportEvents>>,
         clock: NetClock,
     ) -> Self {
+        let time = Arc::new(Mutex::new(match clock {
+            NetClock::Wall => NetInstant::now(),
+            NetClock::Simulated { start } => start,
+        }));
         Self {
             endpoint,
             events,
             clock,
+            time,
         }
+    }
+
+    /// The time the plugin passed to the newest `poll` (this frame's, once `transport.poll` has
+    /// run), on the endpoint's clock. Netcode's server reads it to put each input's
+    /// `received_at` on the tick grid (NETC-13).
+    pub fn poll_time(&self) -> Arc<Mutex<NetInstant>> {
+        Arc::clone(&self.time)
     }
 }
 
@@ -46,10 +60,7 @@ impl EnginePlugin for TransportPlugin {
     }
 
     fn build(&self, app: &mut App) {
-        let time = Arc::new(Mutex::new(match self.clock {
-            NetClock::Wall => NetInstant::now(),
-            NetClock::Simulated { start } => start,
-        }));
+        let time = Arc::clone(&self.time);
         let clock = self.clock;
         let (endpoint, events, now) = (
             Arc::clone(&self.endpoint),

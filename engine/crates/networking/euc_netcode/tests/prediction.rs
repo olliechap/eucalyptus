@@ -1520,7 +1520,12 @@ fn camera_attached_entities_never_smooth() {
     s.run(250);
     let c = &s.clients[0];
     assert!(c.corrections.iter().any(|e| *e > 0.05));
-    assert!(c.world.get::<NetVisualOffset>(own).is_none());
+    // The offset lives as long as `Predicted` (NETC-13) and stays at zero.
+    assert!(c.world.get::<NetVisualOffset>(own).unwrap().is_settled());
+    assert_eq!(
+        c.world.get::<euc_physics::VisualOffset>(own),
+        Some(&euc_physics::VisualOffset::default())
+    );
     // Unsmoothed, the drawn pose jumps by the whole correction.
     assert!(c.drawn_jumps.iter().any(|j| *j > 0.05));
 }

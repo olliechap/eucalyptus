@@ -16,6 +16,8 @@
 //!   snaps, and [`PredictionContext::first_time_predicted`] keeps one-shot effects out of
 //!   re-simulation.
 //! - NETC-12: `#[derive(PredictedComponent)]`, below.
+//! - NETC-13: the kernel plugins, [`NetcodeClientPlugin`] and [`NetcodeServerPlugin`], which run
+//!   all of the above in the frame beside replication's.
 //!
 //! # Deriving `PredictedComponent`
 //!
@@ -106,6 +108,7 @@ mod buffer;
 mod channels;
 mod clock;
 mod input;
+mod plugin;
 mod predict;
 mod reconcile;
 mod report;
@@ -124,6 +127,11 @@ pub use euc_netcode_macros::PredictedComponent;
 pub use input::{
     decode_input_message, InputHistory, InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
 };
+pub use plugin::{
+    InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
+    NetcodeServerPlugin, ServerInputs, StepCounts, NETCODE_PLUGIN, NETCODE_TICK_ORDER,
+    SERVER_AFTER, SERVER_BEFORE,
+};
 pub use predict::{
     BodyPose, HostOwned, Predicted, PredictedComponent, PredictedPose, Prediction,
     PredictionContext, PredictionSystem, VisualError,
@@ -135,7 +143,9 @@ pub use reconcile::{
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
 };
-pub use smooth::{decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
+pub use smooth::{
+    decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig, VisualDecay,
+};
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -162,6 +172,9 @@ pub enum NetcodeError {
     /// `ServerInputBuffer::take` was called with a tick other than the one after the last.
     #[error("input buffer take for tick {got}, expected {expected}")]
     NonConsecutiveTake { expected: u64, got: u64 },
+    /// A kernel plugin refused to install: the world, layout, physics or tick rates do not fit.
+    #[error("netcode plugin: {0}")]
+    Plugin(String),
 }
 
 /// The furthest ahead of the server a client's input may be, in whole ticks:

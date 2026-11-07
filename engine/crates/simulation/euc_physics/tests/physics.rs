@@ -1333,3 +1333,82 @@ fn debug_draw_line_counts_on_a_fixture_scene() {
     assert_eq!(DebugView::from_setting("islands"), Some(DebugView::OFF));
     assert_eq!(DebugView::from_setting("wireframe"), None);
 }
+
+/// `StepMode::External` keeps the three systems in order, but `physics.step` steps nothing:
+/// the syncs still create bodies and publish what an external `step_subset` moved (NETC-13).
+#[test]
+fn external_step_mode_keeps_the_syncs_and_steps_nothing() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc())
+        .with_step_mode(StepMode::External)
+        .install(&mut ecs)
+        .unwrap();
+    assert_eq!(
+        ecs.resource::<PhysicsWorld>().unwrap().step_mode(),
+        StepMode::External
+    );
+    let names: Vec<&str> = ecs.system_names().collect();
+    let at = |n: &str| names.iter().position(|s| *s == n).unwrap();
+    assert!(
+        at(SYNC_IN) < at(STEP) && at(STEP) < at(SYNC_OUT),
+        "{names:?}"
+    );
+    let ball = ecs.spawn();
+    ecs.insert(ball, WorldTransform::at(wp(0.0, 4.0, 0.0)))
+        .unwrap();
+    ecs.insert(ball, RigidBody::dynamic()).unwrap();
+    ecs.insert(ball, Collider::new(ShapeRef::sphere(0.5)))
+        .unwrap();
+    for _ in 0..10 {
+        ecs.run_schedule();
+    }
+    let physics = ecs.resource::<PhysicsWorld>().unwrap();
+    let body = physics.body_of(ball).expect("sync_in made the body");
+    assert_eq!(physics.tick(), 0, "nothing stepped");
+    assert_eq!(
+        ecs.get::<WorldTransform>(ball).unwrap().position,
+        wp(0.0, 4.0, 0.0)
+    );
+    // Stepped from outside, the next schedule run publishes the move.
+    let jobs = JobSystem::new(0);
+    ecs.resource_mut::<PhysicsWorld>()
+        .unwrap()
+        .step_subset(&jobs, 1.0 / 60.0, &[body])
+        .unwrap();
+    ecs.run_schedule();
+    assert!(ecs.get::<WorldTransform>(ball).unwrap().position.0.y < 4.0);
+    // `new` keeps `Full`.
+    assert_eq!(PhysicsPlugin::new(desc()).step_mode, StepMode::Full);
+}
+
+/// The drawn pose adds the render-only offset; simulation never sees it.
+#[test]
+fn the_drawn_transform_adds_the_visual_offset() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    let e = ecs.spawn();
+    ecs.insert(e, WorldTransform::at(wp(1.0, 2.0, 3.0)))
+        .unwrap();
+    assert_eq!(
+        drawn_transform(&ecs, e),
+        Some(WorldTransform::at(wp(1.0, 2.0, 3.0)))
+    );
+    let turn = Quat::from_axis_angle(Vec3::Y, 0.5);
+    ecs.insert(
+        e,
+        VisualOffset {
+            translation: Vec3::new(0.5, 0.0, -1.0),
+            rotation: turn,
+        },
+    )
+    .unwrap();
+    let drawn = drawn_transform(&ecs, e).unwrap();
+    assert_eq!(drawn.position, wp(1.5, 2.0, 2.0));
+    assert!((drawn.rotation.y - turn.y).abs() < 1e-6 && (drawn.rotation.w - turn.w).abs() < 1e-6);
+    assert_eq!(
+        ecs.get::<WorldTransform>(e).unwrap().position,
+        wp(1.0, 2.0, 3.0)
+    );
+    let none = ecs.spawn();
+    assert_eq!(drawn_transform(&ecs, none), None);
+}

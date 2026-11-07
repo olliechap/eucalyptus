@@ -22,9 +22,11 @@
 
 ## Implementation status
 
-**Not started.** No crate exists. A 2D game in its own repository draws this look today with its
-own CPU rasteriser (about 700 lines) and uploads each frame to the pixel canvas as one texture;
-that is the reference this module generalises.
+**Done.** Not started.
+
+**Still to do.** Everything: no crate exists. A 2D game in its own repository draws this look today
+with its own CPU rasteriser (about 700 lines) and uploads each frame to the pixel canvas as one
+texture; that is the reference this module generalises.
 
 ## Purpose and scope
 

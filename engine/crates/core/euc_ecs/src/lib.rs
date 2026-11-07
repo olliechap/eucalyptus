@@ -1361,6 +1361,28 @@ impl World {
         );
     }
 
+    /// Adds a `Tick` system that runs after the one named `after` and before the one named
+    /// `before`, whatever order the three were added in (NETC-13: netcode's server systems
+    /// between `physics.sync_in`, `physics.step` and `physics.sync_out`).
+    pub fn add_system_between(
+        &mut self,
+        after: &'static str,
+        before: &'static str,
+        desc: SystemDesc,
+        system: impl FnMut(&mut World) + Send + 'static,
+    ) {
+        self.systems.push(SystemEntry {
+            desc,
+            label: ScheduleLabel::Tick,
+            before: Some(before),
+            after: Some(after),
+            run_if: None,
+            body: Body::Legacy(Box::new(system)),
+            access: None,
+            nanos: 0,
+        });
+    }
+
     pub fn add_scheduled_system(
         &mut self,
         label: ScheduleLabel,
@@ -2159,17 +2181,20 @@ impl World {
         };
         for &index in &nodes {
             let system = &self.systems[index];
-            // An edge from the system that must run first to the one that follows it.
-            let edge = match (system.before, system.after) {
-                (Some(name), _) => named(name).map(|later| (index, later)),
-                (_, Some(name)) => named(name).map(|earlier| (earlier, index)),
-                _ => None,
-            };
-            let Some((first, then)) = edge else {
-                continue;
-            };
-            outgoing.entry(first).or_default().push(then);
-            *indegree.entry(then).or_default() += 1;
+            // Edges from the system that must run first to the one that follows it: one per
+            // anchor, two for a system added between two others.
+            let edges = [
+                system
+                    .before
+                    .and_then(|name| named(name).map(|later| (index, later))),
+                system
+                    .after
+                    .and_then(|name| named(name).map(|earlier| (earlier, index))),
+            ];
+            for (first, then) in edges.into_iter().flatten() {
+                outgoing.entry(first).or_default().push(then);
+                *indegree.entry(then).or_default() += 1;
+            }
         }
         let mut ready: Vec<usize> = nodes
             .iter()

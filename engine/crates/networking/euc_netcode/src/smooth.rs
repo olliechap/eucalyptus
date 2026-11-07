@@ -7,8 +7,9 @@
 //! (a teleport or respawn) clears the offset so the drawn pose snaps too. Entities carrying
 //! [`NoVisualSmoothing`] (camera-attached weapons) never get an offset.
 
-use euc_ecs::{Component, Entity, With, World};
+use euc_ecs::{Component, Entity, QueryState, World};
 use euc_math::{DVec3, Quat, WorldPos};
+use euc_physics::VisualOffset;
 
 use crate::VisualError;
 
@@ -33,8 +34,10 @@ impl Default for SmoothingConfig {
     }
 }
 
-/// Render-only offset from the simulated pose to the drawn one, decaying toward zero. Nothing in
-/// the simulation reads it; the transform extraction draws `render(position, rotation)`.
+/// Netcode's smoothing state: the render-only offset from the simulated pose to the drawn one,
+/// decaying toward zero. Nothing in the simulation reads it. Netcode copies it into physics'
+/// [`VisualOffset`], which presentation draws (`euc_physics::drawn_transform`). A predicted
+/// entity carries both for as long as it is predicted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NetVisualOffset {
     pub translation: euc_math::Vec3,
@@ -171,28 +174,51 @@ impl NetVisualOffset {
     }
 }
 
-/// Decays every [`NetVisualOffset`] by one render frame of `dt_s` seconds, and removes settled
-/// ones. Runs on the render clock, never in prediction or re-simulation.
-pub fn decay_visual_offsets(world: &mut World, dt_s: f32) {
-    let mut holders: Vec<Entity> = world
-        .query_filtered::<Entity, With<NetVisualOffset>>()
-        .iter(world)
-        .collect();
-    holders.sort_unstable_by_key(|e| e.to_bits());
-    for e in holders {
-        let Some(mut offset) = world.get::<NetVisualOffset>(e).copied() else {
-            continue;
-        };
-        offset.decay(dt_s);
-        if offset.is_settled() {
-            let _ = world.remove::<NetVisualOffset>(e);
-        } else {
-            let _ = world.insert(e, offset);
+/// The offsets' decay on the render clock: one typed query, kept across frames, over every
+/// entity carrying both offsets. A steady frame allocates nothing, and nothing is inserted or
+/// removed: a settled offset stays, at zero, as long as the entity is predicted (NETC-13).
+#[derive(Default)]
+pub struct VisualDecay {
+    query: Option<QueryState<(&'static mut NetVisualOffset, &'static mut VisualOffset)>>,
+}
+
+impl std::fmt::Debug for VisualDecay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisualDecay").finish_non_exhaustive()
+    }
+}
+
+impl VisualDecay {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Decays every [`NetVisualOffset`] by one render frame of `dt_s` seconds (the real frame
+    /// time, never the tick's) and writes it into the entity's physics [`VisualOffset`], which
+    /// presentation draws.
+    pub fn run(&mut self, world: &mut World, dt_s: f32) {
+        let query = self.query.get_or_insert_with(|| QueryState::new(world));
+        for (net, drawn) in query.iter_mut(world) {
+            if !net.is_settled() {
+                net.decay(dt_s);
+            }
+            let (translation, rotation) = (net.translation, net.rotation);
+            if drawn.translation != translation || drawn.rotation != rotation {
+                drawn.translation = translation;
+                drawn.rotation = rotation;
+            }
         }
     }
 }
 
-/// Adds `error` to `entity`'s offset, unless it carries [`NoVisualSmoothing`].
+/// [`VisualDecay::run`] with a query made for this call. Runs on the render clock, never in
+/// prediction or re-simulation.
+pub fn decay_visual_offsets(world: &mut World, dt_s: f32) {
+    VisualDecay::new().run(world, dt_s);
+}
+
+/// Adds `error` to `entity`'s offset in place, unless it carries [`NoVisualSmoothing`] or is not
+/// predicted (it has no offset).
 pub(crate) fn smooth(
     world: &mut World,
     entity: Entity,
@@ -202,18 +228,32 @@ pub(crate) fn smooth(
     if world.get::<NoVisualSmoothing>(entity).is_some() {
         return;
     }
-    let mut offset = world
-        .get::<NetVisualOffset>(entity)
-        .copied()
-        .unwrap_or(NetVisualOffset {
-            half_life_s: config.half_life_ms as f32 / 1000.0,
-            ..NetVisualOffset::default()
-        });
+    let Some(offset) = world.get_mut::<NetVisualOffset>(entity) else {
+        return;
+    };
     offset.half_life_s = config.half_life_ms as f32 / 1000.0;
     offset.add(error, config);
-    if offset.is_settled() {
-        let _ = world.remove::<NetVisualOffset>(entity);
-    } else {
-        let _ = world.insert(entity, offset);
+    let (translation, rotation) = (offset.translation, offset.rotation);
+    if let Some(drawn) = world.get_mut::<VisualOffset>(entity) {
+        drawn.translation = translation;
+        drawn.rotation = rotation;
     }
+}
+
+/// Gives a newly predicted entity both offsets, at zero.
+pub(crate) fn attach_offsets(world: &mut World, entity: Entity, config: &SmoothingConfig) {
+    let _ = world.insert(
+        entity,
+        NetVisualOffset {
+            half_life_s: config.half_life_ms as f32 / 1000.0,
+            ..NetVisualOffset::default()
+        },
+    );
+    let _ = world.insert(entity, VisualOffset::default());
+}
+
+/// Drops both offsets when the entity leaves prediction; what was left of a correction goes.
+pub(crate) fn detach_offsets(world: &mut World, entity: Entity) {
+    let _ = world.remove::<NetVisualOffset>(entity);
+    let _ = world.remove::<VisualOffset>(entity);
 }

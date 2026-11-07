@@ -98,6 +98,11 @@ impl ReplicationPlugin {
         self
     }
 
+    /// What the plugin runs on, for plugins that run beside it (netcode, NETC-13).
+    pub fn host(&self) -> &ReplicationHost {
+        &self.host
+    }
+
     pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>> {
         match &self.core {
             Core::Server(s) => Some(Arc::clone(s)),
