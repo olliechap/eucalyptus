@@ -1,0 +1,19 @@
+{
+  "crate": "euc_tilemap",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_tilemap::bench_path_cost_500_blockers",
+      "metric": "`path_cost` on all 16,384 cells of a 128 × 128 map with 500 blockers",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.01,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/tilemap.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

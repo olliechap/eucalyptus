@@ -1770,6 +1770,7 @@ version = "0.1.0"
 dependencies = [
  "euc_math",
  "euc_reflect",
+ "euc_verify_harness",
  "ron",
  "serde",
  "thiserror 2.0.21",

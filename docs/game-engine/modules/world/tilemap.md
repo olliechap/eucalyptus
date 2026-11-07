@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-19 |
 | Author | Claude Opus 5.5 |
-| Last updated | 2026-10-30 |
+| Last updated | 2026-11-07 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -25,6 +25,8 @@
 **Done.** v1 is built in `euc_tilemap`. `TileSet` cuts an image into equal tiles, gives each tile flags the game defines, and lists `TileAnimation`s (a tile drawn as a cycle of other tiles); it is a versioned RON asset that `validate` checks on load. `Metatiles` group tiles into larger stamps (the 2x2 or 4x4 blocks many 2D games store maps in). `TileLayer` is a rectangle of tiles, built directly or by `from_metatiles`, with `get` and `set`. `TilePattern` repeats a small grid forever, for the border around a map; `Metatiles::pattern` makes one from a block. `TileLayer::visible` and `TilePattern::visible` list the tiles a pixel rectangle sees, with animation applied and their pixel positions, and `TileSet::source_rect` says where each tile is in the image, so a game hands them to the renderer's canvas. A 2D game drew every one of its maps, their connected neighbours and their borders with it. `TileMap` holds named `MapLayer`s kept in draw order (stable for equal orders), each with its own parallax, and `TileMap::visible` lists one `DrawPass`: layers below order 0 and unflagged tiles draw below sprites, layers above 0 and tiles carrying the game's above flag on any layer draw above them (TILE-01, review). `tile.animate` is read: off, every animated tile draws its first frame.
 
 **Done (collision grid, TILE-06, review).** `collision.rs` holds kinematic queries over cell grids. `CellClass` says what a cell value means (solid, blocks rays, speed multiplier, path cost), and `CellClasses` is the game's table of the 256 values: every value starts `SOLID`, so an unknown value fails closed, and it serialises as a map of only the values that differ. `CellGrid` is a rectangle of values, filled, read from one channel of RGBA8 (`from_channel`, for a data image the asset pipeline cooks exactly) or from a tile layer's flags through the game's function (`from_layer`). `CollisionWorld` keeps grids as chunks in a `BTreeMap` keyed by chunk coordinate, in world metres (x right, y down), with cells of missing chunks reading as the world's `outside` value, beside oriented-box `Blocker`s in generation-checked slots whose axes are made once with `euc_math::det`. It answers `cell_at`, `cell_center`, `value`, `class_at`, `path_cost` (none under a blocker's box), `raycast` (grid DDA over cells that block rays plus ray-versus-box, nearest hit with the crossed face's normal; a ray through the exact corner of four cells stops if either cell beside the corner blocks, so sight is the same both ways), `line_of_sight`, and `move_circle`, which moves in sub-steps of at most half the radius (at most 64; a longer step is clamped, reported blocked and asserted in debug builds; the radius is clamped to 64 cells), x then y, pushing out of the deepest contact among solid cells and blockers first, along the least penetration, and undoing an axis step it cannot resolve. So a circle slides along walls at the same speed in every direction (a neighbouring cell's corner at a seam never pushes it sideways), never squeezes into a gap narrower than itself, and never passes through a one-cell wall. A blocker's negative half-extents are its size. A value that is not finite asserts in debug builds; in release a bad angle alone gives the square covering every rotation, and a bad centre or size leaves the blocker inert (it blocks nothing, since no box is a closed answer to it). Queries use only + − × ÷ and `sqrt`, iterate in a fixed order and do not allocate. What a pawn does on contact is the gameplay framework's.
+
+**Done (blocker index, TILE-07, review).** `CollisionWorld` keeps an index of blocker slots in square buckets of `INDEX_BUCKET_CELLS` (8) cells, independent of the collision chunks so a map loaded as one chunk is indexed as finely as a streamed one. `add_blocker`, `remove_blocker` and the new `move_blocker` (which keeps the id) list a blocker in every bucket its bounds cover, padded by 1% of a cell; one covering more than 256 buckets goes in a list every query tests. `path_cost` looks in one bucket, `move_circle`'s contacts in the buckets the circle's bounds cover (each blocker taken once), and `raycast` walks the buckets along the ray, clipped to the indexed area, until a bucket starts past the nearest hit. Equal depths or distances go to the lower slot, so every result is the same as testing every blocker in slot order, as a seeded comparison against that scan checks. Queries still do not allocate; `path_cost` on every cell of a 128 × 128 map with 500 blockers is benched (Performance budgets).
 
 **Done (exploration masks, TILE-08, review).** `ExploreMask` (`explore.rs`) is a chunked grid of 0..=255 seen values in world metres. Its cell size is chosen per mask, its chunks are square, and a chunk is made when a reveal first reaches it. `reveal_circle(center, radius, falloff)` gives 255 within `radius - falloff`, falling linearly to 0 at the radius, and only ever raises values. A reveal visits about (2 × radius / cell size)² cells, so a radius over `MAX_REVEAL_RADIUS_CELLS` (1024 cells) changes nothing. `reveal_visible` does the same, limited to cells a `CollisionWorld` lets the centre see: a cell counts when the line to its point nearest the centre is clear, so a wall's face is revealed and the ground behind it is not. `value` and `value_at` read the mask. `mark` and `changed_since` list the chunks written after a mark (`ExploreMark::START` lists them all), and `chunk_values` hands a chunk to a renderer. `snapshot` gives a serde `ExploreSnapshot` for saves, and `restore` checks it. The mask is data only; drawing it is the game's job.
 
@@ -92,6 +94,14 @@ impl TileLayer {
     pub fn visible(&self, set: &TileSet, view: PixelRect, origin: (i32, i32), tick: u64) -> Vec<TileDraw>;
 }
 ```
+
+## Performance budgets
+
+Measured on the reference machine (README §2.1), optimised. Benches in `euc_tilemap/tests`.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| `path_cost` on all 16,384 cells of a 128 × 128 map with 500 blockers | ≤ 2 ms | 10 ms | `bench_path_cost_500_blockers` |
 
 ## Evolution path
 

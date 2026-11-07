@@ -18,7 +18,8 @@
   (TILE-01, review).
 - `src/collision.rs` (TILE-06, review): `CellClasses`, `CellGrid` (from an image channel or a tile
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
-  `line_of_sight`, `class_at` and `path_cost`. The crate depends on `euc_math`.
+  `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
+  (TILE-07, review). The crate depends on `euc_math`.
 - **Missing:** object layers, Tiled and LDtk import, autotiling,
   collision shapes, chunked layers, the agent surface, the editor paint tool.
 
@@ -258,7 +259,7 @@ tests. The spec calls these kinematic queries; nothing here is a rigid-body engi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | TILE-06 | todo |
+| P3c | M | TILE-06 | review |
 
 **Scope.** `CollisionWorld`'s `move_circle`, `raycast`, `line_of_sight` and `path_cost` scan
 every blocker, and `path_cost` runs once per cell during a search, so a map with hundreds of
@@ -269,6 +270,30 @@ unchanged; a randomised comparison against the linear scan on a seeded map; a bu
 `euc_verify` for `path_cost` with 500 blockers.
 
 **Spec.** The tilemap spec's collision section; `collision.rs`.
+
+**Built (review).** Provisional on: TILE-06 (review).
+- **Buckets, not chunks.** The index uses square buckets of `INDEX_BUCKET_CELLS` (8) cells
+  rather than the collision chunks: a map loaded with `CollisionWorld::single` is one chunk, so
+  indexing by chunk would not help the common 2D case. A blocker is listed in every bucket its
+  bounds cover (padded by 1% of a cell); one covering more than 256 buckets goes in a list every
+  query tests, so a huge box cannot fill thousands of buckets.
+- **Move.** `move_blocker(id, blocker)` is new: it re-lists the blocker and keeps its id.
+- **Same results.** `path_cost` reads one bucket; contacts read the buckets a circle's bounds
+  cover, each blocker once; rays walk buckets along the ray, clipped to the indexed area, and
+  stop when a bucket starts past the nearest hit. Equal depths and distances go to the lower
+  slot, so results equal the slot-order scan wherever the buckets are visited from.
+- **Tests:**
+  - every existing collision test, unchanged;
+  - a seeded comparison against the scan (a test-only copy with every blocker in the
+    tested-by-all list): 4 streamed 64 × 64 maps with 320 blockers, copies, huge boxes,
+    removals, moves and reused slots, and 1,500 rays, sight lines, path costs and circle moves
+    each, including rays along bucket edges and through bucket corners;
+  - ties across buckets for rays and contacts, which fail if the slot rule is dropped;
+  - the index after moves, removals, a stale id and a huge box.
+- **Budget.** `bench_path_cost_500_blockers` (`tests/bench_path_cost.rs`) calls `path_cost` on
+  every cell of a 128 × 128 map with 500 blockers: 1.4 ms median optimised here, against a
+  2 ms target and 10 ms hard limit in the spec's new Performance budgets table, with the
+  baseline from `budgets-sync --write`.
 
 ### TILE-08 Exploration masks
 
