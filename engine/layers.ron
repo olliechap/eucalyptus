@@ -72,6 +72,9 @@
         "euc_vfx_graph": 3,
         // CPU particles for the 2D canvas, outside the 3D stack so a 2D build links them (VFX-19).
         "euc_vfx_canvas": 3,
+        // Isometric and dimetric pixel rendering for 2D games: projection, picking and CPU
+        // primitives with depth drawn into canvas textures, outside the 3D stack (iso spec; ISO-01).
+        "euc_iso": 3,
         "euc_geometry": 3,
         "euc_char_render": 3,
         "euc_lighting": 3,

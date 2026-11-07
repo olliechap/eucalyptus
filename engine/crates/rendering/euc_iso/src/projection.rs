@@ -1,0 +1,211 @@
+//! The fixed orthographic projection and the camera that moves it in whole pixels.
+
+use euc_math::{det, Vec2, Vec3};
+
+/// A fixed orthographic view of the world: ground plane `x`, `y` (x right and y down when `yaw`
+/// is 0, as in the top-down crates), `z` up, in metres.
+///
+/// `yaw` turns the ground about `z` (radians, from +x toward +y). `pitch` is the camera's
+/// elevation above the ground plane (radians): `π/2` looks straight down, `π/6` is the classic
+/// 2:1 dimetric view. Screen pixels are canvas pixels, x right and y down, with `origin` the
+/// pixel where the world origin lands.
+///
+/// The trigonometry goes through [`euc_math::det`], so in strict mode every result is the same
+/// bits on every platform and picking can feed simulation (an aim point).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IsoProjection {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub pixels_per_metre: f32,
+    pub origin: Vec2,
+}
+
+/// The projection's sines and cosines, computed once for many points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IsoBasis {
+    pub cos_yaw: f32,
+    pub sin_yaw: f32,
+    pub cos_pitch: f32,
+    pub sin_pitch: f32,
+    pub pixels_per_metre: f32,
+    pub origin: Vec2,
+}
+
+/// The lowest pitch `screen_to_plane` accepts: below it the ground plane is nearly edge on and a
+/// pixel covers an unbounded stretch of ground.
+pub const MIN_PITCH: f32 = 0.01;
+
+impl IsoProjection {
+    /// The classic 2:1 dimetric pixel-art view: the ground turned 45° and seen from 30° above,
+    /// so a ground tile's diamond is twice as wide as it is tall.
+    pub fn dimetric_2to1(pixels_per_metre: f32) -> Self {
+        Self {
+            yaw: std::f32::consts::FRAC_PI_4,
+            pitch: std::f32::consts::FRAC_PI_6,
+            pixels_per_metre,
+            origin: Vec2::ZERO,
+        }
+    }
+
+    /// A straight-down view with x right and y down, matching the top-down crates.
+    pub fn top_down(pixels_per_metre: f32) -> Self {
+        Self {
+            yaw: 0.0,
+            pitch: std::f32::consts::FRAC_PI_2,
+            pixels_per_metre,
+            origin: Vec2::ZERO,
+        }
+    }
+
+    pub fn basis(&self) -> IsoBasis {
+        IsoBasis {
+            cos_yaw: det::cos(self.yaw),
+            sin_yaw: det::sin(self.yaw),
+            cos_pitch: det::cos(self.pitch),
+            sin_pitch: det::sin(self.pitch),
+            pixels_per_metre: self.pixels_per_metre,
+            origin: self.origin,
+        }
+    }
+
+    /// The canvas pixel `p` lands on (not rounded).
+    pub fn world_to_screen(&self, p: Vec3) -> Vec2 {
+        self.basis().world_to_screen(p)
+    }
+
+    /// How near `p` is to the camera, in metres along the view: larger is nearer.
+    pub fn depth(&self, p: Vec3) -> f32 {
+        self.basis().depth(p)
+    }
+
+    /// The ground-plane point (`x`, `y`) whose point at `height` lands on `pixel`: picking at a
+    /// gun's muzzle height, not only on the ground. The pitch is clamped to at least
+    /// [`MIN_PITCH`].
+    pub fn screen_to_plane(&self, pixel: Vec2, height: f32) -> Vec2 {
+        self.basis().screen_to_plane(pixel, height)
+    }
+}
+
+impl IsoBasis {
+    /// The ground turned by the yaw: `x` is screen right, `y` points toward the viewer.
+    #[inline]
+    pub fn turn(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.cos_yaw * x - self.sin_yaw * y,
+            self.sin_yaw * x + self.cos_yaw * y,
+        )
+    }
+
+    /// The inverse of [`turn`](Self::turn).
+    #[inline]
+    pub fn unturn(&self, u: f32, v: f32) -> (f32, f32) {
+        (
+            self.cos_yaw * u + self.sin_yaw * v,
+            -self.sin_yaw * u + self.cos_yaw * v,
+        )
+    }
+
+    /// Screen position in metres before scaling and the origin: right and down.
+    #[inline]
+    pub fn view_xy(&self, p: Vec3) -> (f32, f32) {
+        let (u, v) = self.turn(p.x, p.y);
+        (u, v * self.sin_pitch - p.z * self.cos_pitch)
+    }
+
+    #[inline]
+    pub fn world_to_screen(&self, p: Vec3) -> Vec2 {
+        let (sx, sy) = self.view_xy(p);
+        Vec2::new(
+            self.origin.x + sx * self.pixels_per_metre,
+            self.origin.y + sy * self.pixels_per_metre,
+        )
+    }
+
+    #[inline]
+    pub fn depth(&self, p: Vec3) -> f32 {
+        let (_, v) = self.turn(p.x, p.y);
+        v * self.cos_pitch + p.z * self.sin_pitch
+    }
+
+    /// The world direction from the scene toward the camera (unit length).
+    pub fn toward_camera(&self) -> Vec3 {
+        let (x, y) = self.unturn(0.0, self.cos_pitch);
+        Vec3::new(x, y, self.sin_pitch)
+    }
+
+    pub fn screen_to_plane(&self, pixel: Vec2, height: f32) -> Vec2 {
+        let ppm = self.pixels_per_metre;
+        let sx = (pixel.x - self.origin.x) / ppm;
+        let sy = (pixel.y - self.origin.y) / ppm;
+        let sin_pitch = if self.sin_pitch.abs() < MIN_PITCH {
+            MIN_PITCH.copysign(self.sin_pitch)
+        } else {
+            self.sin_pitch
+        };
+        let v = (sy + height * self.cos_pitch) / sin_pitch;
+        let (x, y) = self.unturn(sx, v);
+        Vec2::new(x, y)
+    }
+}
+
+/// An [`IsoProjection`] that follows a target in screen pixels.
+///
+/// The follow itself is `euc_gameplay_topdown::FollowCamera2d`, which works in any unit; this
+/// crate sits a layer below gameplay, so the game owns the follow camera and drives it in
+/// pixels: `follow.update(cam.target_px(pos), dt)` then `cam.look_at_px(follow.center)`.
+/// The origin snaps to whole pixels so dither patterns stay fixed to the world as it scrolls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IsoCamera {
+    /// The projection with the world origin at the canvas origin; `origin` is ignored.
+    pub projection: IsoProjection,
+    /// The canvas size in pixels.
+    pub view: Vec2,
+    /// The screen pixel (in the unshifted projection) at the view's centre.
+    pub center_px: Vec2,
+}
+
+impl IsoCamera {
+    pub fn new(projection: IsoProjection, view: Vec2) -> Self {
+        Self {
+            projection: IsoProjection {
+                origin: Vec2::ZERO,
+                ..projection
+            },
+            view,
+            center_px: Vec2::ZERO,
+        }
+    }
+
+    /// The target's position in unshifted screen pixels, for the follow camera.
+    pub fn target_px(&self, p: Vec3) -> Vec2 {
+        IsoProjection {
+            origin: Vec2::ZERO,
+            ..self.projection
+        }
+        .world_to_screen(p)
+    }
+
+    /// Centres the view on `center` (unshifted screen pixels).
+    pub fn look_at_px(&mut self, center: Vec2) {
+        self.center_px = center;
+    }
+
+    /// The projection to draw and pick with: its origin puts `center_px` at the view's centre,
+    /// floored to a whole pixel.
+    pub fn view_projection(&self) -> IsoProjection {
+        let half = self.view * 0.5;
+        IsoProjection {
+            origin: Vec2::new(
+                (half.x - self.center_px.x).floor(),
+                (half.y - self.center_px.y).floor(),
+            ),
+            ..self.projection
+        }
+    }
+
+    /// The view's top-left corner in whole unshifted screen pixels.
+    pub fn origin_px(&self) -> [i32; 2] {
+        let o = self.view_projection().origin;
+        [-o.x as i32, -o.y as i32]
+    }
+}

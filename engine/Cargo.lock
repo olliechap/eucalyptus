@@ -1352,6 +1352,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_iso"
+version = "0.1.0"
+dependencies = [
+ "euc_gameplay_topdown",
+ "euc_math",
+]
+
+[[package]]
 name = "euc_kernel"
 version = "0.1.0"
 dependencies = [

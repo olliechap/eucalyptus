@@ -116,6 +116,10 @@ Names are a sketch; the build spec's WPs bind them.
 ## Open questions
 
 - Whether the GPU path draws primitives analytically in a fragment shader or rasterises small
-  meshes through the 3D renderer without the world stack. Open.
+  meshes through the 3D renderer without the world stack. Decided (Ollie, 2026-11-07): analytic,
+  as instanced quads with analytic depth in the fragment shader, depth-tested in the canvas pass,
+  so the canvas's lights, grade and HUD keep working and the 3D world stack stays unlinked.
 - Whether figures from bones share `euc_animation`'s skeleton and clip types (and its notifies) or
-  stay a light 2D rig of their own. Open.
+  stay a light 2D rig of their own. Decided (Ollie, 2026-11-07): a light rig in `euc_iso`, with
+  notifies that follow `euc_animation`'s rule (each fires once per crossing at any frame rate).
+  `euc_animation` links the asset pipeline and physics, which a lean 2D client must not.

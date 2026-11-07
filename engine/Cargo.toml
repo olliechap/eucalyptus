@@ -24,6 +24,7 @@ members = [
     "crates/rendering/euc_vfx",
     "crates/rendering/euc_vfx_graph",
     "crates/rendering/euc_vfx_canvas",
+    "crates/rendering/euc_iso",
     "crates/rendering/euc_geometry",
     "crates/rendering/euc_char_render",
     "crates/rendering/euc_lighting",
@@ -114,6 +115,7 @@ euc_post = { path = "crates/rendering/euc_post" }
 euc_vfx = { path = "crates/rendering/euc_vfx" }
 euc_vfx_graph = { path = "crates/rendering/euc_vfx_graph" }
 euc_vfx_canvas = { path = "crates/rendering/euc_vfx_canvas" }
+euc_iso = { path = "crates/rendering/euc_iso" }
 euc_geometry = { path = "crates/rendering/euc_geometry" }
 euc_char_render = { path = "crates/rendering/euc_char_render" }
 euc_lighting = { path = "crates/rendering/euc_lighting" }
