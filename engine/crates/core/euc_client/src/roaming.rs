@@ -11,7 +11,8 @@
 //! the stored one. With `settings.roaming` off nothing is read or written.
 //!
 //! The sync never blocks: [`ProfileRoaming::step`] polls the call in flight, as a game does each
-//! frame. Saving the merged settings to disk stays with the game ([`SettingsStore::save`]).
+//! frame. Saving the merged settings to disk stays with the game: when a finished sync reports
+//! [`RoamingSync::changed`], call [`SettingsStore::save`] (and apply the settings again).
 
 use std::task::Poll;
 
@@ -43,6 +44,9 @@ pub enum RoamingError {
 pub struct RoamingSync {
     /// The merge, by category; `None` when the account had no profile stored.
     pub merged: Option<RoamingReport>,
+    /// Whether the merge changed this machine's profile: the game saves and applies the
+    /// settings again when it did.
+    pub changed: bool,
     /// Whether the merged profile was written to the account.
     pub wrote: bool,
     /// The account's profile revision after the sync.
@@ -62,6 +66,7 @@ pub struct ProfileRoaming {
     state: State,
     tries: u32,
     merged: Option<RoamingReport>,
+    changed: bool,
 }
 
 impl Default for ProfileRoaming {
@@ -76,6 +81,7 @@ impl ProfileRoaming {
             state: State::Idle,
             tries: 0,
             merged: None,
+            changed: false,
         }
     }
 
@@ -96,6 +102,7 @@ impl ProfileRoaming {
         }
         self.tries = 0;
         self.merged = None;
+        self.changed = false;
         self.read(online)
     }
 
@@ -177,8 +184,13 @@ impl ProfileRoaming {
                     })));
                 }
             };
+            let before = settings.export_roaming().ok();
             match settings.import_roaming(text) {
-                Ok(report) => self.merged = Some(report),
+                Ok(report) => {
+                    // An earlier try's merge counts too: changed stays set.
+                    self.changed |= settings.export_roaming().ok() != before;
+                    self.merged = Some(report);
+                }
                 Err(SettingsError::RoamingOff) => return Poll::Ready(Err(RoamingError::Off)),
                 Err(e) => return Poll::Ready(Err(RoamingError::Settings(e))),
             }
@@ -203,6 +215,7 @@ impl ProfileRoaming {
     fn finish(&mut self, wrote: bool, revision: u64) -> RoamingSync {
         RoamingSync {
             merged: self.merged.take(),
+            changed: std::mem::take(&mut self.changed),
             wrote,
             revision,
             tries: self.tries,

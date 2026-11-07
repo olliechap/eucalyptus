@@ -105,6 +105,7 @@ fn the_profile_roams_between_two_machines() {
         .unwrap();
     let first = sync(&mut home_online, &mut home.store).unwrap();
     assert_eq!(first.merged, None, "nothing was stored yet");
+    assert!(!first.changed);
     assert!(first.wrote);
     assert_eq!((first.revision, first.tries), (1, 1));
     let doc = stored(&mut home_online);
@@ -129,6 +130,7 @@ fn the_profile_roams_between_two_machines() {
         "{merged:?}"
     );
     assert!(second.wrote, "its newer audio goes up");
+    assert!(second.changed, "the subtitles came down");
     assert_eq!(second.revision, 2);
     assert_eq!(
         away.store.get("ui.subtitles.size"),
@@ -143,6 +145,9 @@ fn the_profile_roams_between_two_machines() {
     // nothing new writes nothing.
     let third = sync(&mut home_online, &mut home.store).unwrap();
     assert!(!third.wrote, "{third:?}");
+    assert!(third.changed, "the audio came down");
+    let fourth = sync(&mut home_online, &mut home.store).unwrap();
+    assert!(!fourth.wrote && !fourth.changed, "{fourth:?}");
     assert_eq!(third.revision, 2);
     assert_eq!(
         home.store.get("snd.music_db"),

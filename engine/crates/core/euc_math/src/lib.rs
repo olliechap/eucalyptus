@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bits;
+pub mod bounds;
 pub mod det;
 pub mod distributions;
 pub mod fp;
@@ -21,6 +22,7 @@ pub mod sight;
 pub mod spline;
 
 pub use bits::{BitError, BitReader, BitWriter};
+pub use bounds::{error_bounds, BoundUnit, ErrorBound};
 pub use distributions::{poisson_disc, MAX_POISSON_CELLS};
 pub use fp::{apply_settings, assert_fp_environment, fp_environment, FpProblem};
 pub use glyph_grid::{GlyphGrid, GridGlyph};

@@ -4,8 +4,9 @@
 //! already give the same bits everywhere. Transcendentals are where platforms differ: the
 //! standard library calls the platform's libm. [`soft`] holds implementations built only from
 //! IEEE basic operations in `f64`, so they return identical bits on every platform.
-//! [`set_strict`] makes [`sin`], [`cos`] and [`atan2`] use them process-wide; otherwise they
-//! call the platform's faster functions.
+//! [`set_strict`] makes [`sin`], [`cos`], [`atan2`], [`exp`], [`ln`] and [`pow`] use them
+//! process-wide; otherwise they call the platform's faster functions. Each one's tested error
+//! bound is a row of [`crate::error_bounds`].
 //!
 //! [`det_sum`] adds with a fixed pairwise tree, so the result does not depend on how a slice
 //! was produced or split between jobs.
@@ -48,6 +49,31 @@ pub fn atan2(y: f32, x: f32) -> f32 {
         soft::atan2(y, x)
     } else {
         y.atan2(x)
+    }
+}
+
+pub fn exp(x: f32) -> f32 {
+    if is_strict() {
+        soft::exp(x)
+    } else {
+        x.exp()
+    }
+}
+
+/// The natural logarithm.
+pub fn ln(x: f32) -> f32 {
+    if is_strict() {
+        soft::ln(x)
+    } else {
+        x.ln()
+    }
+}
+
+pub fn pow(x: f32, y: f32) -> f32 {
+    if is_strict() {
+        soft::pow(x, y)
+    } else {
+        x.powf(y)
     }
 }
 
@@ -191,8 +217,143 @@ pub mod soft {
         }
     }
 
+    // Cody-Waite split of ln 2: HI has trailing zero bits so `k * HI` is exact for |k| < 2^11.
+    const LN2_HI: f64 = 6.931_471_803_691_238e-1;
+    const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+    const LN2: f64 = std::f64::consts::LN_2;
+
+    /// `2^k` for `k` in the normal exponent range.
+    fn pow2(k: i64) -> f64 {
+        f64::from_bits(((k + 1023) as u64) << 52)
+    }
+
+    /// `e^x`. Overflows to infinity above about 709.78 and flushes to 0 below about -745.1.
+    pub fn exp64(x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x > 709.79 {
+            return f64::INFINITY;
+        }
+        if x < -745.2 {
+            return 0.0;
+        }
+        // x = k ln2 + r with |r| <= ln2 / 2.
+        let k = (x / LN2).round();
+        let r = (x - k * LN2_HI) - k * LN2_LO;
+        // Taylor terms to r^14; the truncation error is below 5e-18 for |r| <= 0.35.
+        let mut p = 1.0 / 87_178_291_200.0;
+        for n in (1..=13).rev() {
+            p = p * r + 1.0 / factorial(n);
+        }
+        let e = p * r + 1.0;
+        let k = k as i64;
+        // Two steps keep 2^k normal down to the subnormal results and up to the largest.
+        if k < -1000 {
+            e * pow2(k + 1000) * pow2(-1000)
+        } else if k > 1000 {
+            e * pow2(k - 1000) * pow2(1000)
+        } else {
+            e * pow2(k)
+        }
+    }
+
+    /// `n!` for small `n`, exactly: every value up to 13! is an integer below 2^53.
+    fn factorial(n: u32) -> f64 {
+        (1..=n).fold(1.0, |acc, i| acc * f64::from(i))
+    }
+
+    /// The natural logarithm: NaN below 0, -infinity at 0.
+    pub fn ln64(x: f64) -> f64 {
+        if x.is_nan() || x < 0.0 {
+            return f64::NAN;
+        }
+        if x == 0.0 {
+            return f64::NEG_INFINITY;
+        }
+        if x.is_infinite() {
+            return f64::INFINITY;
+        }
+        // x = m 2^e with m in [sqrt(1/2), sqrt(2)); subnormals are scaled up first.
+        let (x, mut e) = if x < f64::MIN_POSITIVE {
+            (x * pow2(54), -54i64)
+        } else {
+            (x, 0)
+        };
+        let bits = x.to_bits();
+        e += ((bits >> 52) & 0x7ff) as i64 - 1023;
+        let mut m = f64::from_bits((bits & ((1u64 << 52) - 1)) | (1023u64 << 52));
+        if m > std::f64::consts::SQRT_2 {
+            m *= 0.5;
+            e += 1;
+        }
+        // ln m = 2 atanh(s) with s = (m - 1) / (m + 1), |s| <= 0.172: odd terms to s^25.
+        let f = m - 1.0;
+        let s = f / (2.0 + f);
+        let s2 = s * s;
+        let mut p = 1.0 / 25.0;
+        for n in (0..12).rev() {
+            p = p * s2 + 1.0 / f64::from(2 * n + 1);
+        }
+        let ln_m = 2.0 * s * p;
+        let e = e as f64;
+        e * LN2_HI + (e * LN2_LO + ln_m)
+    }
+
     pub fn sin(x: f32) -> f32 {
         sin64(f64::from(x)) as f32
+    }
+
+    pub fn exp(x: f32) -> f32 {
+        exp64(f64::from(x)) as f32
+    }
+
+    pub fn ln(x: f32) -> f32 {
+        ln64(f64::from(x)) as f32
+    }
+
+    /// `x^y` with IEEE `pow`'s special cases: `pow(x, 0)` and `pow(1, y)` are 1 even for NaN, a
+    /// negative base takes an integer power only (an odd one keeps the sign), and the zero and
+    /// infinite cases follow C's `powf`. Otherwise `e^(y ln |x|)` in `f64`.
+    pub fn pow(x: f32, y: f32) -> f32 {
+        if y == 0.0 || x == 1.0 {
+            return 1.0;
+        }
+        if x.is_nan() || y.is_nan() {
+            return f32::NAN;
+        }
+        let integer = y.fract() == 0.0;
+        // Every f32 at or above 2^24 is even.
+        let odd = integer && y.abs() < 16_777_216.0 && (y as i64) % 2 != 0;
+        if y.is_infinite() {
+            let a = x.abs();
+            return if a == 1.0 {
+                1.0
+            } else if (a > 1.0) == (y > 0.0) {
+                f32::INFINITY
+            } else {
+                0.0
+            };
+        }
+        if x == 0.0 || x.is_infinite() {
+            // 0^y and inf^y: 0 or infinity, signed only for an odd power of a negative base.
+            let big = (x == 0.0) == (y < 0.0);
+            let mag = if big { f32::INFINITY } else { 0.0 };
+            return if odd && x.is_sign_negative() {
+                -mag
+            } else {
+                mag
+            };
+        }
+        if x < 0.0 && !integer {
+            return f32::NAN;
+        }
+        let r = exp64(f64::from(y) * ln64(f64::from(x.abs()))) as f32;
+        if x < 0.0 && odd {
+            -r
+        } else {
+            r
+        }
     }
 
     pub fn cos(x: f32) -> f32 {
@@ -207,6 +368,10 @@ pub mod soft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GOLDEN_EXP: u64 = 0xc66c_88d5_4e03_21f0;
+    const GOLDEN_LN: u64 = 0x6e6c_5417_1985_51ad;
+    const GOLDEN_POW: u64 = 0x0504_23ea_4412_3600;
     use crate::{Rng, StreamId};
 
     #[test]
@@ -229,6 +394,62 @@ mod tests {
     }
 
     #[test]
+    fn exp_ln_and_pow_follow_ieee_special_cases() {
+        let nan = f32::NAN;
+        let inf = f32::INFINITY;
+        assert_eq!(soft::exp(0.0), 1.0);
+        assert_eq!(soft::exp(-inf), 0.0);
+        assert_eq!(soft::exp(inf), inf);
+        assert_eq!(soft::exp(89.0), inf);
+        assert_eq!(soft::exp(-104.0), 0.0);
+        assert!(soft::exp(nan).is_nan());
+        assert_eq!(soft::ln(1.0), 0.0);
+        assert_eq!(soft::ln(0.0), -inf);
+        assert_eq!(soft::ln(-0.0), -inf);
+        assert_eq!(soft::ln(inf), inf);
+        assert!(soft::ln(-1.0).is_nan());
+        assert!(soft::ln(nan).is_nan());
+        assert_eq!(
+            soft::ln(f32::from_bits(1)).to_bits(),
+            f32::from_bits(1).ln().to_bits(),
+            "the smallest subnormal"
+        );
+        let cases: [(f32, f32); 24] = [
+            (nan, 0.0),
+            (1.0, nan),
+            (2.0, nan),
+            (-8.0, 1.0 / 3.0),
+            (-2.0, 3.0),
+            (-2.0, 2.0),
+            (-2.0, -3.0),
+            (0.0, 3.0),
+            (-0.0, 3.0),
+            (-0.0, 2.0),
+            (-0.0, -3.0),
+            (0.0, -2.0),
+            (inf, 2.0),
+            (inf, -2.0),
+            (-inf, 3.0),
+            (-inf, 2.0),
+            (-inf, -3.0),
+            (-1.0, inf),
+            (0.5, inf),
+            (0.5, -inf),
+            (2.0, inf),
+            (2.0, -inf),
+            (-3.0, 1e30),
+            (10.0, 50.0),
+        ];
+        for (x, y) in cases {
+            let (got, want) = (soft::pow(x, y), x.powf(y));
+            assert!(
+                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                "pow({x}, {y}) = {got}, std {want}"
+            );
+        }
+    }
+
+    #[test]
     fn soft_functions_are_pinned() {
         // Golden bits: these must never change without a reviewed golden update.
         assert_eq!(soft::sin(1.0).to_bits(), 1.0f32.sin().to_bits());
@@ -239,11 +460,45 @@ mod tests {
         );
     }
 
+    /// FNV-1a over the result bits of `f` at 1,000 fixed inputs per range.
+    fn golden(ranges: &[(f32, f32)], f: impl Fn(f32) -> f32) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &(lo, hi) in ranges {
+            for i in 0..1000 {
+                let x = lo + (hi - lo) * (i as f32 / 999.0);
+                for b in f(x).to_bits().to_le_bytes() {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        h
+    }
+
+    #[test]
+    fn exp_ln_and_pow_are_pinned() {
+        // Golden bits at 1,000 inputs per function and range: these must never change without
+        // a reviewed golden update.
+        let exp = golden(&[(-103.0, 88.0)], soft::exp);
+        let ln = golden(&[(1e-30, 1e-3), (1e-3, 4.0), (4.0, 1e30)], soft::ln);
+        let pow = golden(&[(0.01, 8.0)], |x| soft::pow(x, 2.75))
+            ^ golden(&[(-20.0, 20.0)], |y| soft::pow(1.7, y))
+            ^ golden(&[(-6.0, -1.0)], |x| soft::pow(x.round(), 3.0));
+        assert_eq!(
+            [exp, ln, pow],
+            [GOLDEN_EXP, GOLDEN_LN, GOLDEN_POW],
+            "{exp:#x} {ln:#x} {pow:#x}"
+        );
+    }
+
     #[test]
     fn strict_switches_and_sums_are_order_fixed() {
         let _strict = STRICT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         set_strict(true);
         assert_eq!(sin(0.3).to_bits(), soft::sin(0.3).to_bits());
+        assert_eq!(exp(0.3).to_bits(), soft::exp(0.3).to_bits());
+        assert_eq!(ln(0.3).to_bits(), soft::ln(0.3).to_bits());
+        assert_eq!(pow(0.3, 1.5).to_bits(), soft::pow(0.3, 1.5).to_bits());
         set_strict(false);
         let values: Vec<f32> = (0..1000).map(|i| (i as f32).sqrt() * 0.1).collect();
         assert_eq!(

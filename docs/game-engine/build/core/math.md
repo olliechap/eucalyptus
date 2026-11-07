@@ -154,7 +154,7 @@ impl Spline {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | MATH-02 | todo |
+| P3b | M | MATH-02 | review |
 
 **Goal.** Strict mode covers `exp`, `ln` and `pow` with bit-identical results on every target, and
 one function reports every approximation's tested error bound.
@@ -165,6 +165,35 @@ one function reports every approximation's tested error bound.
 **Done when.** `cargo test -p euc_math`; `cargo run -p xtask -- ci`.
 
 **Review.** Implementations from IEEE basic operations only, like `det::soft`.
+
+**Built (review).**
+- `det::exp`, `det::ln` and `det::pow` dispatch on strict mode like `sin`, `cos` and `atan2`.
+  Their `det::soft` implementations, `exp64` and `ln64`, use IEEE basic operations in `f64`
+  only:
+  - `exp64`: a Cody-Waite reduction by ln 2, Taylor terms to r¹⁴, and 2ᵏ built from bits in
+    two steps near the ends of the range.
+  - `ln64`: the exponent split from the bits (subnormals scaled first), a mantissa in
+    [√½, √2), and 2 atanh(s) to s²⁵.
+  - `pow`: `e^(y ln|x|)` in `f64`, with C `powf`'s special cases. `pow(x, 0)` and `pow(1, y)`
+    are 1 even for NaN, a negative base takes integer powers only, and the zero and infinite
+    cases are signed by an odd power.
+  - A test checks 24 special cases bit for bit against `powf`, and the edges of `exp` and `ln`.
+- Golden bits: an FNV hash of the result bits at 1,000 inputs per function and range. `exp`
+  is pinned over [-103, 88]. `ln` is pinned over three ranges from 1e-30 to 1e30. `pow` is
+  pinned for a varying base, a varying exponent, and negative integer bases.
+- `euc_math::error_bounds()` (new `bounds` module) returns one `ErrorBound` row per
+  approximation: the function, the domain, the unit (`Ulp` or `Degrees`) and the bound.
+  - Strict `sin`, `cos`, `atan2`, `exp`, `ln` and `pow` are bounded at 1 ulp, against the
+    platform's `f64` function rounded to `f32`.
+  - `OctNormal16` and `OctNormal32` are bounded at 1° and 0.004°.
+  - `QuantizedQuat` at each width is bounded by `max_error_degrees`.
+  - `every_bound_holds_at_a_million_inputs` measures every row at 10⁶ inputs.
+    `every_bound_holds_at_ten_million_inputs` (ignored) does the same at 10⁷.
+- The 10⁷ run measured 0 ulps for all six functions, so the 1 ulp bound has margin.
+  `OctNormal16` reached 0.950°, `OctNormal32` 0.0037° and W47 0.0078°. W29 reached 0.4997°
+  against its 0.5° bound, the closest row.
+- Not built: the `math.error_bounds` agent tool and the `xtask math-report` table. Both can
+  read `error_bounds()`.
 
 ### MATH-06 `f64` world v2: `DAabb`, `QuantizedWorldPos`, SoA kernels
 

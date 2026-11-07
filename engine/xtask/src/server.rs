@@ -33,7 +33,8 @@ pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-exe
 /// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of
 /// the 3D world stack (KERN-16), no post stack (the settings' post-rule locks are behind its
 /// `post` feature, which `world` turns on) and no TLS (telemetry's HTTPS upload is the client's
-/// `https` feature; KERN-19). Neither the client nor the cook
+/// `https` feature; KERN-19), and no online SDK (profile roaming is its `online` feature; SET-05).
+/// Neither the client nor the cook
 /// links libopus without default features (AUD-12), or the mesh and scene importers and the
 /// collider cook (KERN-18). The renderer reads cooked records from `euc_asset_format` and links
 /// the pipeline only under `tools`, so its own row keeps the cook out of its normal build, and
@@ -62,6 +63,7 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "euc_tls",
             "rustls",
             "ring",
+            "euc_online",
         ],
     ),
     (
