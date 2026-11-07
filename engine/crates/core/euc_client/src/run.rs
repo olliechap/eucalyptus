@@ -41,7 +41,8 @@ pub trait Game {
 /// With `desc.offscreen` (a `--shot` run), there is no event loop and no window: the game runs
 /// on a headless GPU device ([`Client::headless`]), frame after frame, until it returns false,
 /// so a screenshot works on a machine that cannot open a window. A run with frame shots
-/// ([`ClientDesc::shots`]) ends once the last is saved, and fails when the game stops first.
+/// ([`ClientDesc::shots`]) ends once the last is saved, and fails when the game stops first or
+/// a shot's frame ends without a draw.
 ///
 /// ```no_run
 /// use euc_client::{Camera, Client, ClientDesc, Game};
@@ -100,6 +101,15 @@ where
     let result = loop {
         match frame(&mut client, &mut game) {
             Ok(true) if client.frame_shots_done() => break Ok(()),
+            // A shot's frame went by without a draw: fail rather than spin, or shoot a later
+            // frame than the one asked for.
+            Ok(true) if let Some(shot) = client.missed_shot() => {
+                break Err(format!(
+                    "frame {} was not drawn (shot {})",
+                    shot.frame,
+                    shot.path.display()
+                ));
+            }
             Ok(true) => {}
             Ok(false) => break Ok(()),
             Err(e) => break Err(e),

@@ -723,6 +723,14 @@ impl Client {
         self.shots.first()
     }
 
+    /// The first frame shot whose frame has passed without a draw: once the frame being drawn
+    /// is done, a shot at it or before it that is still waiting can never be taken.
+    pub fn missed_shot(&self) -> Option<&FrameShot> {
+        self.shots
+            .first()
+            .filter(|shot| self.frames > 0 && shot.frame <= self.frame_index())
+    }
+
     /// How long to wait before the next frame: zero unless frames are capped
     /// ([`Pacing::FrameCap`]) and the last one started less than a frame ago.
     pub fn until_next_frame(&self) -> Duration {

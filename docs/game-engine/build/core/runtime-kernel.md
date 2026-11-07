@@ -832,7 +832,8 @@ spec's screenshot comparisons.
   counted by `begin_frame` (`Client::frame_index`, from 0). An offscreen client with frame shots
   steps 1/60 s; the first draw of a shot's frame is saved after it renders, through the same
   capture as `--shot`. `run` stops after the last shot and fails, naming it, when the game quits
-  first.
+  first, or when a shot's frame ends without a draw (`Client::missed_shot`), so a game idle on
+  that frame fails instead of spinning, and no later frame is shot in its place.
 - **Replay.** `Input::replay` feeds one recorded sample a frame through `InputRuntime::feed` in
   place of the devices, and `begin_frame` takes the frame's time from the gap to the sample
   before (the fixed step for the first and past the end), so a dt-driven game steps as the
@@ -841,7 +842,8 @@ spec's screenshot comparisons.
   failure fails the run.
 - **Tests.** `tests/frame_shots.rs`, in both builds: two shots at frames 3 and 7 in one run (the
   square's position in each PNG gives its frame; the run ends on frame 7; time is 8/60 s), a shot
-  past the game's last frame fails, a replayed session presses on frames 5, 12 and 13 (a release
+  past the game's last frame fails, a game that skips its draw on the shot frame fails with
+  `frame 3 was not drawn`, a replayed session presses on frames 5, 12 and 13 (a release
   and press on one sample included), its time follows the recording, what that run records
   replays to the same sequence, and an unreadable `.mrec` stops the client before the game. The
   flag parsing is unit-tested in `args.rs`. The usage string and `docs/games.md` are updated.

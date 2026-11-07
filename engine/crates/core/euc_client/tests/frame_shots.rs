@@ -50,6 +50,8 @@ type Log = Arc<Mutex<Frames>>;
 struct Walker {
     square: CanvasTexture,
     log: Log,
+    /// A frame the game does not draw, as a game idle on that frame would.
+    skip: Option<u64>,
 }
 
 impl Game for Walker {
@@ -59,6 +61,9 @@ impl Game for Walker {
         let jumped = client.input.map().pressed(PLAYER, JUMP.id);
         let index = client.frame_index();
         self.log.lock().unwrap().push((index, client.time, jumped));
+        if self.skip == Some(index) {
+            return Ok(true);
+        }
         let mut frame = CanvasFrame::new(320, 180);
         frame.push(CanvasQuad::new(
             self.square,
@@ -72,6 +77,10 @@ impl Game for Walker {
 }
 
 fn walk(desc: ClientDesc) -> (Result<(), String>, Frames) {
+    walk_skipping(desc, None)
+}
+
+fn walk_skipping(desc: ClientDesc, skip: Option<u64>) -> (Result<(), String>, Frames) {
     let log: Log = Arc::default();
     let game_log = log.clone();
     let result = run(desc, move |client| {
@@ -79,6 +88,7 @@ fn walk(desc: ClientDesc) -> (Result<(), String>, Frames) {
         Ok(Walker {
             square,
             log: game_log,
+            skip,
         })
     });
     let log = log.lock().unwrap().clone();
@@ -125,6 +135,18 @@ fn two_shots_in_one_run_land_at_their_frames() {
         "{err}"
     );
     assert!(!never.exists());
+    // A frame the game does not draw fails the run on that frame, naming it and the shot,
+    // rather than waiting for ever or shooting a later frame.
+    let skipped = dir.join("skipped.png");
+    let arg = format!("{}@3", skipped.display());
+    let (result, log) = walk_skipping(desc(&["--shot", &arg]), Some(3));
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("frame 3 was not drawn") && err.contains("skipped.png"),
+        "{err}"
+    );
+    assert_eq!(log.len(), 4);
+    assert!(!skipped.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
