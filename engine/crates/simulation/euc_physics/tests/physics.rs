@@ -1412,3 +1412,63 @@ fn the_drawn_transform_adds_the_visual_offset() {
     let none = ecs.spawn();
     assert_eq!(drawn_transform(&ecs, none), None);
 }
+
+/// NETC-15: a child is drawn rigidly with its nearest ancestor's offset, the offset's turn
+/// pivoting about that ancestor; its own offset wins over an ancestor's.
+#[test]
+fn a_child_is_drawn_with_its_ancestors_offset() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    let pawn = ecs.spawn();
+    ecs.insert(pawn, WorldTransform::at(wp(10.0, 0.0, 0.0)))
+        .unwrap();
+    let arm = ecs.spawn();
+    ecs.insert(arm, WorldTransform::at(wp(11.0, 1.0, 0.0)))
+        .unwrap();
+    ecs.insert(arm, euc_ecs::ChildOf(pawn)).unwrap();
+    let hand = ecs.spawn();
+    ecs.insert(hand, WorldTransform::at(wp(12.0, 1.0, 0.0)))
+        .unwrap();
+    ecs.insert(hand, euc_ecs::ChildOf(arm)).unwrap();
+    // Without an offset anywhere, the drawn pose is the simulated one.
+    assert_eq!(
+        drawn_transform(&ecs, hand),
+        Some(WorldTransform::at(wp(12.0, 1.0, 0.0)))
+    );
+    // A quarter turn about +Y and half a metre along +Z on the pawn.
+    let turn = Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2);
+    ecs.insert(
+        pawn,
+        VisualOffset {
+            translation: Vec3::new(0.0, 0.0, 0.5),
+            rotation: turn,
+        },
+    )
+    .unwrap();
+    let drawn = drawn_transform(&ecs, hand).unwrap();
+    // The hand is 2 m along +X from the pawn: turned, 2 m along -Z, then shifted 0.5 m.
+    let d = drawn.position.relative_to(wp(10.0, 1.0, -1.5));
+    assert!(d.length() < 1e-5, "{:?}", drawn.position);
+    assert!((drawn.rotation.y - turn.y).abs() < 1e-6 && (drawn.rotation.w - turn.w).abs() < 1e-6);
+    // The arm's own offset is nearer, so it wins for the arm and the hand.
+    ecs.insert(
+        arm,
+        VisualOffset {
+            translation: Vec3::new(0.0, -1.0, 0.0),
+            rotation: Quat::IDENTITY,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        drawn_transform(&ecs, hand).unwrap().position,
+        wp(12.0, 0.0, 0.0)
+    );
+    assert_eq!(
+        drawn_transform(&ecs, arm).unwrap().position,
+        wp(11.0, 0.0, 0.0)
+    );
+    assert_eq!(
+        ecs.get::<WorldTransform>(hand).unwrap().position,
+        wp(12.0, 1.0, 0.0)
+    );
+}

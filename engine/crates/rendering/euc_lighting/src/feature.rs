@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
 use euc_math::{Quat, Vec3};
-use euc_physics::WorldTransform;
+use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
 use euc_renderer::shaders::VIEW_WGSL;
@@ -1148,8 +1148,7 @@ impl RenderFeature for LightingFeature {
     fn extract(&mut self, world: &World, out: &mut RenderWorld) {
         let mut ecs = Vec::new();
         for e in world.entities_with::<PointLight>() {
-            let (Some(light), Some(t)) =
-                (world.get::<PointLight>(e), world.get::<WorldTransform>(e))
+            let (Some(light), Some(t)) = (world.get::<PointLight>(e), drawn_transform(world, e))
             else {
                 continue;
             };
@@ -1160,8 +1159,7 @@ impl RenderFeature for LightingFeature {
             ));
         }
         for e in world.entities_with::<SpotLight>() {
-            let (Some(light), Some(t)) =
-                (world.get::<SpotLight>(e), world.get::<WorldTransform>(e))
+            let (Some(light), Some(t)) = (world.get::<SpotLight>(e), drawn_transform(world, e))
             else {
                 continue;
             };
@@ -1172,8 +1170,7 @@ impl RenderFeature for LightingFeature {
             ));
         }
         for e in world.entities_with::<AreaLight>() {
-            let (Some(light), Some(t)) =
-                (world.get::<AreaLight>(e), world.get::<WorldTransform>(e))
+            let (Some(light), Some(t)) = (world.get::<AreaLight>(e), drawn_transform(world, e))
             else {
                 continue;
             };
@@ -1187,8 +1184,7 @@ impl RenderFeature for LightingFeature {
             let Some(light) = world.get::<DirectionalLight>(e) else {
                 continue;
             };
-            let rotation = world
-                .get::<WorldTransform>(e)
+            let rotation = drawn_transform(world, e)
                 .map(|t| t.rotation)
                 .unwrap_or(Quat::IDENTITY);
             let common = world.get::<LightCommon>(e).copied().unwrap_or_default();

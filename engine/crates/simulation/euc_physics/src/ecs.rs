@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use euc_ecs::{Component, Entity, Resource, SystemDesc, World};
+use euc_ecs::{ChildOf, Component, Entity, Resource, SystemDesc, World};
 use euc_kernel::JobSystem;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
@@ -98,10 +98,40 @@ impl Default for VisualOffset {
 
 impl Component for VisualOffset {}
 
-/// The pose drawn for `entity`: its [`WorldTransform`] with its [`VisualOffset`], if any.
+/// The most `ChildOf` links [`drawn_transform`] climbs to find an offset.
+const DRAWN_DEPTH: usize = 16;
+
+/// The pose drawn for `entity`: its [`WorldTransform`] with the [`VisualOffset`] of the nearest
+/// of itself and its `ChildOf` ancestors that has one (NETC-15). An ancestor's offset moves the
+/// entity rigidly with it, its rotation turning about the ancestor's position, so a socket, a
+/// light or an emitter on a smoothed pawn is drawn where the pawn is. Presentation reads this
+/// (the camera rig's target, the audio listener and emitters, lights and effects); movement,
+/// AI, physics and hit registration read `WorldTransform`.
 pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> {
     let t = world.get::<WorldTransform>(entity)?;
-    Some(t.drawn(world.get::<VisualOffset>(entity)))
+    let mut at = entity;
+    for _ in 0..DRAWN_DEPTH {
+        if let Some(offset) = world.get::<VisualOffset>(at) {
+            if at == entity {
+                return Some(t.drawn(Some(offset)));
+            }
+            let Some(pivot) = world.get::<WorldTransform>(at) else {
+                break;
+            };
+            let arm = offset
+                .rotation
+                .rotate(t.position.relative_to(pivot.position));
+            return Some(WorldTransform {
+                position: pivot.position.offset(offset.translation + arm),
+                rotation: quat_mul_normalized(offset.rotation, t.rotation),
+            });
+        }
+        match world.get::<ChildOf>(at) {
+            Some(ChildOf(parent)) => at = *parent,
+            None => break,
+        }
+    }
+    Some(*t)
 }
 
 fn quat_mul_normalized(a: Quat, b: Quat) -> Quat {

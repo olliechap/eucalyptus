@@ -1053,7 +1053,7 @@ overrules.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-13 | todo |
+| P3b | S | NETC-13 | review |
 
 **Goal.** Presentation reads the drawn pose: the camera rig's target, the audio listener and
 emitters (`euc_audio_world`), and VFX and light attachments read `drawn_transform`. Movement, AI,
@@ -1063,6 +1063,31 @@ physics and hit registration keep `WorldTransform`.
 of a correction; an emitter on it is heard at its drawn pose.
 
 **Done when.** `cargo test` for the touched crates; `cargo run -p xtask -- ci`.
+
+**Built (review).** `euc_physics::drawn_transform` now takes the `VisualOffset` of the nearest of
+the entity and its `ChildOf` ancestors (16 links at most): an ancestor's offset moves the entity
+rigidly, its translation added and its turn about the ancestor's position, so sockets, lights and
+emitters on a smoothed pawn are drawn with it (`euc_char_render`'s extraction gets the same).
+Readers:
+- **Camera.** `euc_gameplay`'s `frame_rig` shifts the pose's shoulder and eye by the target's drawn
+  offset before the rig updates, so tick and per-frame presentation both frame the drawn pawn; the
+  third-person sweep starts from the shifted shoulder. Shots keep the simulated eye (`eye_of`), and
+  the look's rotation is not smoothed.
+- **Audio.** `AudioWorld::sync` places the listener and every emitter at its drawn pose; velocity
+  by difference uses the drawn positions, and a `Velocity` component still wins.
+- **VFX.** Spawned and `Emitter` effects follow their target's drawn pose. An occluding effect
+  keeps the simulated pose, which is where its gameplay volume is (VFX-11).
+- **Lights.** Point, spot, area and directional lights are extracted at their drawn pose.
+
+Tests: `the_camera_follows_the_drawn_pawn` (`euc_gameplay/tests/present.rs`, first and third
+person: after a correction's offset the view moves by exactly the offset, rotation unchanged, and
+the simulated pawn matches a twin without the offset), `an_emitter_is_heard_at_its_drawn_pose`
+(`euc_audio_world`, the listener, a pawn emitter and a `ChildOf` socket emitter),
+`only_cosmetic_effects_follow_the_drawn_pose` (`euc_vfx/tests/smoke.rs`) and
+`a_child_is_drawn_with_its_ancestors_offset` (`euc_physics`). The offset is written by hand in
+these tests, as netcode writes it; NETC-13's tests cover netcode writing it. Not tested: lights
+at their drawn pose, which use the same `drawn_transform` call with no test of their own.
+Provisional on: NETC-13 (review).
 
 ## Module rules for implementers
 

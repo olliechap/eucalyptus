@@ -1,7 +1,8 @@
 //! Light components and the resolved [`LightDesc`] the feature uploads.
 //!
 //! An entity is a light when it has [`PointLight`], [`SpotLight`], [`AreaLight`] or
-//! [`DirectionalLight`] and a `euc_physics::WorldTransform`; [`LightCommon`] is optional. A
+//! [`DirectionalLight`] and a `euc_physics::WorldTransform`; [`LightCommon`] is optional. A light
+//! is drawn at its drawn pose (`euc_physics::drawn_transform`, with netcode's smoothing, NETC-15). A
 //! light points along its entity's local −Z, like a camera: spot and area lights shine that way
 //! and the sun's light travels that way. [`SkyLight`] on any entity sets the ambient sky.
 //! [`EmissiveMeshLight`] makes a drawn GPU-scene instance a light.

@@ -345,8 +345,8 @@ fn camera(world: &mut World) {
 }
 
 /// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the
-/// followed pawn's tick view (yaw, pitch) when given. Reads the pawn's state; writes only the
-/// rig and the view, both cosmetic.
+/// followed pawn's tick view (yaw, pitch) when given. Reads the pawn's state, framed at its
+/// drawn pose; writes only the rig and the view, both cosmetic.
 pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, dt: f32) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
@@ -394,9 +394,14 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
         let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
         t.position.offset(Vec3::UP * (rig.params.eye_height - drop))
     });
+    // The camera frames the pawn where it is drawn (NETC-15): netcode's smoothing offset moves
+    // the shoulder and eye with the drawn pawn, so a correction moves both by the same amount.
+    // Shots still leave from the simulated eye (`eye_of`).
+    let drawn = euc_physics::drawn_transform(world, target)
+        .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
     let pose = CameraPose {
-        shoulder: pose.shoulder,
-        eye,
+        shoulder: pose.shoulder.offset(drawn),
+        eye: eye.offset(drawn),
         yaw,
         pitch,
         aim: if aim_rig.aim.is_some() {
