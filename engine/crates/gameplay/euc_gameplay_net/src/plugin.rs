@@ -17,7 +17,9 @@ use euc_physics::{
 };
 use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
 
-use crate::mirror::{load_movement, NetAimStance, NetPawn, NetPawnMotion, NetPawnRig};
+use crate::mirror::{
+    load_movement, NetAimStance, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig,
+};
 use crate::weapon::{NetLoadout, NetWeapon, NetWeaponBinding, NetWeaponSeed};
 
 /// Which side a world is.
@@ -103,6 +105,7 @@ impl GameplayNetPlugin {
         builder.register::<NetPawnMotion>()?;
         builder.register::<NetAimStance>()?;
         builder.register::<NetPawnRig>()?;
+        builder.register::<NetMovementParams>()?;
         builder.register::<NetWeaponBinding>()?;
         builder.register::<NetWeaponSeed>()?;
         builder.register::<NetWeapon>()?;
@@ -136,16 +139,17 @@ impl GameplayNetPlugin {
         prediction.register::<NetPawn>();
         prediction.register::<NetPawnMotion>();
         prediction.register::<NetAimStance>();
+        prediction.register::<NetMovementParams>();
         prediction.register::<NetLoadout>();
         prediction.register::<NetWeapon>();
         prediction.register::<crate::NetProjectile>();
         let intent = Arc::new(self.intent.clone());
         let params = self.params.clone();
+        let server = self.side == NetSide::Server;
         prediction.add_system(PAWN_STEP, move |world, cx| {
-            step_pawns(world, cx, &intent, &params);
+            step_pawns(world, cx, &intent, &params, server);
         });
         let slots = self.intent.slot_buttons();
-        let server = self.side == NetSide::Server;
         prediction.add_system(WEAPON_STEP, move |world, cx| {
             crate::weapon::step_weapons(world, cx, &slots, server);
         });
@@ -192,10 +196,18 @@ pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Optio
     let stance = world.get::<AimStance>(pawn).copied().unwrap_or_default();
     let eye = world.get::<PawnEye>(pawn).copied().unwrap_or_default();
     let rig = world.get::<AimRig>(pawn).copied().unwrap_or_default();
+    let params = world
+        .get::<MovementParams>(pawn)
+        .cloned()
+        .or_else(|| world.resource::<NetPawnParams>().map(|p| p.0.clone()))
+        .unwrap_or_default();
     world.insert(pawn, NetPawn::capture(&m, feet)).ok()?;
     world.insert(pawn, NetPawnMotion::capture(&m)).ok()?;
     world.insert(pawn, NetAimStance::capture(&stance)).ok()?;
     world.insert(pawn, NetPawnRig::capture(&eye, &rig)).ok()?;
+    world
+        .insert(pawn, NetMovementParams::capture(&params))
+        .ok()?;
     world.insert(pawn, rig).ok()?;
     if stepped_by_prediction(world, pawn) {
         world.insert(pawn, ExternalStep).ok()?;
@@ -238,6 +250,7 @@ fn step_pawns(
     cx: &PredictionContext<'_>,
     intent: &NetIntent,
     default_params: &MovementParams,
+    server: bool,
 ) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
@@ -272,10 +285,7 @@ fn step_pawns(
             let _ = world.insert(e, NetAimStance::capture(&s));
             let _ = world.insert(e, s);
         }
-        let params = world
-            .get::<MovementParams>(e)
-            .cloned()
-            .unwrap_or_else(|| default_params.clone());
+        let (params, before) = step_params(world, e, default_params, server);
         let mut filter = QueryFilter::default();
         if let Some(body) = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e)) {
             filter = filter.exclude_body(body);
@@ -296,13 +306,54 @@ fn step_pawns(
         let stored = NetPawn::capture(&m, feet);
         let _ = world.insert(e, stored);
         let _ = world.insert(e, NetPawnMotion::capture(&m));
-        write_caches(world, e, &stored, m, &params, was);
+        let reshape = reshaped(before.as_ref(), &params, m.crouched);
+        write_caches(world, e, &stored, m, &params, was, reshape);
         let _ = world.insert(e, PawnInput(frame_intent));
     }
 }
 
+/// The params a pawn steps with this tick, and the ones it stepped with before (GAME-40).
+///
+/// On the server the pawn's `MovementParams` is the source: the game changes it, and its
+/// `NetMovementParams` is written from it here, only when it differs, so it is sent only then
+/// and the snapshot of this tick carries the params this tick was stepped with. On a client the
+/// mirror is the source: its value at the tick being simulated (prediction keeps its history)
+/// is loaded into the pawn's `MovementParams`, so a re-simulation steps each tick with its own.
+fn step_params(
+    world: &mut World,
+    e: Entity,
+    default_params: &MovementParams,
+    server: bool,
+) -> (MovementParams, Option<MovementParams>) {
+    let own = world.get::<MovementParams>(e).cloned();
+    let net = world
+        .get::<NetMovementParams>(e)
+        .map(NetMovementParams::load);
+    if server {
+        let params = own.unwrap_or_else(|| default_params.clone());
+        if net.as_ref() != Some(&params) {
+            let _ = world.insert(e, NetMovementParams::capture(&params));
+        }
+        (params, net)
+    } else {
+        let params = net
+            .or_else(|| own.clone())
+            .unwrap_or_else(|| default_params.clone());
+        if own.as_ref() != Some(&params) {
+            let _ = world.insert(e, params.clone());
+        }
+        (params, own)
+    }
+}
+
+/// Whether a pawn's capsule changes shape when its params change from `before` to `params`.
+fn reshaped(before: Option<&MovementParams>, params: &MovementParams, crouched: bool) -> bool {
+    before.is_some_and(|b| b.shape(crouched) != params.shape(crouched))
+}
+
 /// Writes a pawn's gameplay components from its newest mirror: its transform at the mirror's
-/// feet and yaw, its movement state, and its capsule when it crouched or stood.
+/// feet and yaw, its movement state, and its capsule when it crouched or stood or its params
+/// changed its shape (`reshape`).
 fn write_caches(
     world: &mut World,
     e: Entity,
@@ -310,8 +361,9 @@ fn write_caches(
     m: CharacterMovement,
     params: &MovementParams,
     was_crouched: bool,
+    reshape: bool,
 ) {
-    if m.crouched != was_crouched {
+    if m.crouched != was_crouched || reshape {
         let _ = world.insert(e, pawn_capsule(params, m.crouched));
     }
     let _ = world.insert(
@@ -397,6 +449,7 @@ fn publish_rigs(world: &mut World) {
         if world.get::<NetPawnRig>(e) != Some(&net) {
             let _ = world.insert(e, net);
         }
+        publish_params(world, e);
         if world.get::<NetPawn>(e).is_some() && world.get::<ExternalStep>(e).is_none() {
             publish_mirrors(world, e);
         }
@@ -404,10 +457,28 @@ fn publish_rigs(world: &mut World) {
     crate::weapon::publish_weapons(world);
 }
 
+/// A pawn's `NetMovementParams` follows its `MovementParams`, written only when it changed. The
+/// pawn step does the same for the pawns prediction steps, so a change made after this system
+/// still reaches the tick it is stepped in.
+fn publish_params(world: &mut World, e: Entity) {
+    let Some(params) = world.get::<MovementParams>(e) else {
+        return;
+    };
+    if world
+        .get::<NetMovementParams>(e)
+        .is_some_and(|net| net.load() == *params)
+    {
+        return;
+    }
+    let net = NetMovementParams::capture(params);
+    let _ = world.insert(e, net);
+}
+
 /// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a
 /// kinematic body and capsule, movement state, `ExternalStep`) the first time; its `PawnEye` and
 /// `AimRig` follow `NetPawnRig`; and a pawn the client does not predict is moved to its newest
-/// server state.
+/// server state, with the params of its newest `NetMovementParams`. Its params are
+/// `NetPawnParams` until the first `NetMovementParams` arrives.
 fn follow_pawns(world: &mut World) {
     let params = world
         .resource::<NetPawnParams>()
@@ -434,8 +505,9 @@ fn follow_pawns(world: &mut World) {
         let fresh = world.get::<CharacterMovement>(e).is_none();
         if fresh {
             let params = world
-                .get::<euc_gameplay::MovementParams>(e)
-                .cloned()
+                .get::<NetMovementParams>(e)
+                .map(NetMovementParams::load)
+                .or_else(|| world.get::<MovementParams>(e).cloned())
                 .unwrap_or_else(|| params.clone());
             let m = load_movement(&pawn, world.get::<NetPawnMotion>(e), &params);
             let _ = world.insert(e, RigidBody::kinematic());
@@ -443,21 +515,27 @@ fn follow_pawns(world: &mut World) {
             let _ = world.insert(e, ExternalStep);
             let _ = world.insert(e, PawnInput::default());
             let _ = world.insert(e, params.clone());
-            write_caches(world, e, &pawn, m, &params, pawn.crouched);
+            write_caches(world, e, &pawn, m, &params, pawn.crouched, false);
             continue;
         }
         if world.get::<Predicted>(e).is_some() {
             continue;
         }
+        let own = world.get::<MovementParams>(e).cloned();
         let params = world
-            .get::<MovementParams>(e)
-            .cloned()
+            .get::<NetMovementParams>(e)
+            .map(NetMovementParams::load)
+            .or_else(|| own.clone())
             .unwrap_or_else(|| params.clone());
+        if own.as_ref() != Some(&params) {
+            let _ = world.insert(e, params.clone());
+        }
         let was = world
             .get::<CharacterMovement>(e)
             .is_some_and(|c| c.crouched);
         let m = load_movement(&pawn, world.get::<NetPawnMotion>(e), &params);
-        write_caches(world, e, &pawn, m, &params, was);
+        let reshape = reshaped(own.as_ref(), &params, m.crouched);
+        write_caches(world, e, &pawn, m, &params, was, reshape);
         if let Some(stance) = world.get::<NetAimStance>(e).copied() {
             let _ = world.insert(e, stance.load());
         }

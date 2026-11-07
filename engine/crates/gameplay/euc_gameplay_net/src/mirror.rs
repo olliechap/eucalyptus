@@ -512,6 +512,100 @@ impl NetPawnRig {
     }
 }
 
+/// Declares [`NetMovementParams`] from the list of `MovementParams` fields. `load` builds the
+/// params with no `..`, so a field added to `MovementParams` and not listed here is a compile
+/// error rather than a value that silently stays at its default on clients.
+macro_rules! movement_params_mirror {
+    (f32: [$($f:ident),* $(,)?], u32: [$($t:ident),* $(,)?]) => {
+        /// A pawn's `MovementParams` on the wire (GAME-40): sent to every client, reliably as
+        /// snapshot state, and only when it changes, as `NetPawnRig` is. It is predicted, so the
+        /// owner's history holds the params of each tick and a rollback that crosses a change
+        /// re-simulates each tick with its own. Every field travels exactly (raw `f32` bits):
+        /// the params gate branches and set speeds, and the server steps with these values.
+        ///
+        /// The server publishes it from the pawn's `MovementParams`, which stays the source
+        /// there; a client's pawn step and `gameplay_net.follow_pawns` load it into the pawn's
+        /// `MovementParams`. Until it arrives a client uses `NetPawnParams`.
+        #[derive(
+            Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq,
+        )]
+        #[replicated(stream = snapshot, condition = All)]
+        #[predicted]
+        pub struct NetMovementParams {
+            $(pub $f: f32,)*
+            $(pub $t: u32,)*
+        }
+
+        impl NetMovementParams {
+            pub fn capture(p: &MovementParams) -> Self {
+                Self {
+                    $($f: p.$f,)*
+                    $($t: p.$t,)*
+                }
+            }
+
+            pub fn load(&self) -> MovementParams {
+                MovementParams {
+                    $($f: self.$f,)*
+                    $($t: self.$t,)*
+                }
+            }
+        }
+    };
+}
+
+movement_params_mirror!(
+    f32: [
+        radius,
+        standing_half_height,
+        crouch_half_height,
+        skin,
+        max_slope_deg,
+        step_height_m,
+        snap_down,
+        walk_speed,
+        sprint_speed,
+        crouch_speed,
+        accel_time,
+        stop_time,
+        turn_time,
+        gravity,
+        max_fall_speed,
+        air_control,
+        jump_height,
+        coyote_time,
+        jump_buffer,
+        slide_min_speed,
+        slide_boost,
+        slide_friction,
+        slide_end_speed,
+        slide_max_time,
+        vault_min_height,
+        vault_max_height,
+        vault_max_depth,
+        vault_probe_distance,
+        vault_duration,
+        mantle_duration,
+        vault_clearance,
+        climb_speed,
+        climb_lateral_speed,
+        stamina_max,
+        stamina_drain_moving,
+        stamina_drain_idle,
+        hang_regen,
+        stamina_resume,
+        stamina_ground_regen,
+        ladder_speed,
+        ladder_snap_time,
+        ladder_exit_margin,
+        ladder_drain_moving,
+        ladder_drain_idle,
+    ],
+    u32: [climbable_tag, ladder_tag]
+);
+
+impl Component for NetMovementParams {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,6 +685,19 @@ mod tests {
             (back.side - stance.side).abs() < 0.002
                 && (back.aim_blend - stance.aim_blend).abs() < 0.001
         );
+    }
+
+    #[test]
+    fn movement_params_round_trip_exactly() {
+        let params = MovementParams {
+            jump_height: 2.345_678,
+            ladder_tag: 77,
+            radius: 0.1 + 0.2,
+            ..MovementParams::default()
+        };
+        let net = NetMovementParams::capture(&params);
+        assert_eq!(net.load(), params);
+        assert_eq!(on_grid(&net), net, "every field travels exactly");
     }
 
     #[test]

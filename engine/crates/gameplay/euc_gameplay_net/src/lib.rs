@@ -9,7 +9,8 @@
 //! - On the server, the game spawns a pawn as usual (`spawn_player`) and calls
 //!   [`make_networked`] with its replication class, then gives it an `Owner`. Its mirrors
 //!   ([`NetPawn`], [`NetPawnMotion`], [`NetAimStance`], [`NetPawnRig`]) are now its state, and
-//!   `ExternalStep` keeps `gameplay.movement` off it.
+//!   `ExternalStep` keeps `gameplay.movement` off it. Its `MovementParams` stay the server's to
+//!   change: [`NetMovementParams`] carries them to every client when they change (GAME-40).
 //! - [`GameplayNetPlugin::register`] adds the predicted mirrors and the `gameplay_net.pawn`
 //!   step to the `Prediction` both sides' netcode plugins take, so the server steps owned pawns
 //!   with their owners' input and each client predicts its own. The step loads the mirrors into
@@ -40,7 +41,8 @@ mod projectile;
 mod weapon;
 
 pub use mirror::{
-    load_movement, on_grid, NetAimStance, NetMode, NetPawn, NetPawnMotion, NetPawnRig, NetShoulder,
+    load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
+    NetPawnRig, NetShoulder,
 };
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
