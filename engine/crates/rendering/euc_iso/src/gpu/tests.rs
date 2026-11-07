@@ -126,9 +126,13 @@ fn instances_are_laid_out_and_bounded_like_the_cpu_preps() {
     let draws = scene(&img);
     let (w, h) = (160, 90);
     let built = gpu_instances(&proj(w, h, 12.0).basis(), &draws, w, h);
-    // The sprite waits for ISO-07b; every other primitive lands on the canvas.
-    assert_eq!(built.skipped_sprites, 1);
-    assert_eq!(built.instances.len(), draws.len() - 1);
+    // Every primitive lands on the canvas, the sprite too, with its image in the atlas.
+    assert_eq!(built.skipped_sprites, 0);
+    assert_eq!(built.instances.len(), draws.len());
+    assert_eq!(
+        [built.atlas.width, built.atlas.height],
+        [img.width, img.height]
+    );
     let mut bytes = Vec::new();
     for i in &built.instances {
         let [x0, y0, x1, y1] = i.bbox;
@@ -160,7 +164,6 @@ fn the_gpu_draws_the_generated_scene_as_the_cpu_does() {
     let gpu = IsoGpu::new(&device).expect("pipeline");
     let img = person();
     let mut draws = scene(&img);
-    draws.retain(|d| !matches!(d.prim, Prim::Sprite { .. }));
     // One ramp paint, so paint codes and the unshaded black travel too.
     draws[2].paint = Paint::Ramp(3);
     let (a, drawn) = both(&gpu, &proj(160, 90, 12.0), &draws, 160, 90);

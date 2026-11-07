@@ -974,3 +974,94 @@ fn a_refused_streaming_texture_stays_queued_without_blocking_the_others() {
     );
     let _ = device.take_validation_errors();
 }
+
+/// ISO-07c: a painted texture is filled on the GPU each frame, before the quads that sample
+/// it: by a render pass into it, or by a copy from a plain RGBA8 texture, which keeps the bytes.
+#[test]
+fn painted_textures_fill_on_the_gpu_before_the_quads() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use euc_rhi::{ColorAttachment, RenderPassDesc, TextureDesc, TextureRegion, TextureUsage};
+
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let (mut r, canvas, view) = canvas_2d(&device, 4, 1);
+    let paints = Arc::new(AtomicU32::new(0));
+    let counted = paints.clone();
+    let cleared = canvas
+        .create_painted_texture(2, 1, move |p| {
+            // Red on the first frame, green after.
+            let again = counted.fetch_add(1, Ordering::Relaxed) > 0;
+            let colour = if again {
+                [0.0, 1.0, 0.0, 1.0]
+            } else {
+                [1.0, 0.0, 0.0, 1.0]
+            };
+            assert_eq!((p.width, p.height), (2, 1));
+            p.encoder.begin_render_pass(&RenderPassDesc {
+                label: "test.paint".into(),
+                color: vec![ColorAttachment::clear(p.target, colour)],
+                depth: None,
+                timestamps: None,
+            });
+            p.encoder.end_render_pass();
+        })
+        .unwrap();
+    let source = device
+        .create_texture(&TextureDesc::d2(
+            "test.paint.source",
+            2,
+            1,
+            Format::Rgba8Unorm,
+            TextureUsage::SAMPLED | TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+        ))
+        .unwrap();
+    device
+        .write_texture(
+            source,
+            &TextureRegion::full(2, 1),
+            &[10, 120, 200, 255, 0, 0, 0, 0],
+            None,
+        )
+        .unwrap();
+    let copied = canvas
+        .create_painted_texture(2, 1, move |p| {
+            p.encoder.copy_texture(
+                source,
+                &TextureRegion::full(2, 1),
+                p.target,
+                &TextureRegion::full(2, 1),
+            );
+        })
+        .unwrap();
+    assert!(canvas.is_painted(copied));
+    let mut frame = CanvasFrame::new(4, 1);
+    frame.clear = [0.0, 0.0, 1.0, 1.0];
+    frame.push(CanvasQuad::new(cleared, [0, 0, 2, 1], [0, 0]));
+    frame.push(CanvasQuad::new(copied, [0, 0, 2, 1], [2, 0]));
+    canvas.submit(frame);
+    let image = capture(&mut r, &view);
+    assert_eq!(rgb(&image, 4, 0, 0), [255, 0, 0], "painted by a pass");
+    assert_eq!(rgb(&image, 4, 2, 0), [10, 120, 200], "copied byte for byte");
+    assert_eq!(
+        rgb(&image, 4, 3, 0),
+        [0, 0, 255],
+        "a transparent copied texel"
+    );
+    assert!(r.graph_json().unwrap().contains(Canvas2dFeature::PAINT));
+    // The next frame paints again, before its quads.
+    let image = capture(&mut r, &view);
+    assert_eq!(rgb(&image, 4, 1, 0), [0, 255, 0], "painted again");
+    assert_eq!(paints.load(Ordering::Relaxed), 2);
+    // Removed, it is no longer painted and the pass goes.
+    canvas.remove_texture(cleared);
+    canvas.remove_texture(copied);
+    canvas.submit(CanvasFrame::new(4, 1));
+    capture(&mut r, &view);
+    assert_eq!(paints.load(Ordering::Relaxed), 2);
+    assert!(!r.graph_json().unwrap().contains(Canvas2dFeature::PAINT));
+    assert!(device.take_validation_errors().is_empty());
+    device.destroy_texture(source);
+}

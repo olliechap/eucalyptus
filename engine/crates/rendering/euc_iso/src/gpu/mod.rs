@@ -5,21 +5,30 @@
 //! traces the same rays from the same instance data, and its tests compare the two pixel by
 //! pixel. It writes what an [`IsoFrame`](crate::IsoFrame) holds before shading: a colour, the
 //! depth, the coarse normal and the paint code, which [`IsoGpu::read_texels`] reads back as
-//! [`Texel`]s. Upright sprites are not drawn yet (ISO-07b), and nothing here draws into the
-//! canvas pass yet (ISO-07c).
+//! [`Texel`]s. Upright sprites read their texels from an atlas the draw packs and uploads
+//! when the images change (ISO-07b). [`IsoGpuCanvas`] shows a frame in the canvas pass
+//! through a painted canvas texture (ISO-07c).
 
+mod canvas;
+mod chunks;
 mod instances;
+mod passes;
 
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BufferDesc, BufferUsage, ColorAttachment, ColorTarget, CompareFunction,
     DepthAttachment, DepthState, Device, Format, GraphicsPipelineDesc, PipelineDesc,
     PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, RhiValidationError, ShaderLibrary,
-    ShaderStages, Texture, TextureDesc, TextureUsage, ValidationKind, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    ShaderStages, Texture, TextureDesc, TextureRegion, TextureUsage, ValidationKind,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-pub use instances::{gpu_instances, IsoInstance, IsoInstances, INSTANCE_BYTES};
+pub use canvas::IsoGpuCanvas;
+pub use chunks::{GpuChunkCache, CHUNKS_SHADER, GPU_BAKED_TEXEL_BYTES};
+pub use instances::{
+    gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
+};
+pub use passes::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
 
 use crate::frame::{Draw, Texel};
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
@@ -41,6 +50,8 @@ pub struct IsoGpu {
     device: Device,
     pipeline: PipelineHandle,
     layout: BindGroupLayout,
+    /// The uploaded sprite atlas and its hash, kept while the images stay the same.
+    atlas: std::sync::Mutex<Option<(u64, Texture)>>,
 }
 
 /// Offscreen targets of canvas size that [`IsoGpu::draw`] fills.
@@ -83,7 +94,7 @@ impl IsoGpuFrame {
 pub struct IsoGpuReport {
     /// Instances drawn: draws that land on the canvas.
     pub instances: usize,
-    /// Upright sprites left out (ISO-07b draws them).
+    /// Upright sprites left out because the atlas would pass [`MAX_ATLAS_SIDE`].
     pub skipped_sprites: usize,
 }
 
@@ -92,11 +103,14 @@ impl IsoGpu {
     pub fn new(device: &Device) -> Result<Self, RhiError> {
         let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "iso.gpu",
-            vec![BindGroupLayoutEntry::new(
-                0,
-                ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                BindingType::UniformBuffer,
-            )],
+            vec![
+                BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                    BindingType::UniformBuffer,
+                ),
+                BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D_UINT),
+            ],
         ))?;
         let library = ShaderLibrary::new();
         let mut desc = GraphicsPipelineDesc::new("iso.gpu.prims", library.stage(ISO_SHADER, "vs"));
@@ -139,7 +153,40 @@ impl IsoGpu {
             device: device.clone(),
             pipeline,
             layout,
+            atlas: std::sync::Mutex::new(None),
         })
+    }
+
+    /// The atlas texture for `atlas`, uploading it only when it differs from the last one.
+    fn atlas_texture(&self, atlas: &SpriteAtlas) -> Result<Texture, RhiError> {
+        let hash = atlas.hash();
+        let mut kept = self
+            .atlas
+            .lock()
+            .map_err(|_| invalid("the sprite atlas lock is poisoned"))?;
+        if let Some((h, tex)) = *kept {
+            if h == hash {
+                return Ok(tex);
+            }
+            self.device.destroy_texture(tex);
+            *kept = None;
+        }
+        let tex = self.device.create_texture(&TextureDesc::d2(
+            "iso.gpu.atlas",
+            atlas.width,
+            atlas.height,
+            Format::R32Uint,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        let bytes: Vec<u8> = atlas.texels.iter().flat_map(|t| t.to_le_bytes()).collect();
+        self.device.write_texture(
+            tex,
+            &TextureRegion::full(atlas.width, atlas.height),
+            &bytes,
+            None,
+        )?;
+        *kept = Some((hash, tex));
+        Ok(tex)
     }
 
     pub fn device(&self) -> &Device {
@@ -192,6 +239,21 @@ impl IsoGpu {
     ) -> Result<IsoGpuReport, RhiError> {
         let basis = proj.basis();
         let built = gpu_instances(&basis, draws, frame.width, frame.height);
+        let range = DepthRange::of(&built.instances);
+        self.record(frame, &basis, &built, range, true)
+    }
+
+    /// Draws `built` into `frame` with the depth test mapping `range` into 0..1, clearing
+    /// first or drawing over what the frame holds (whose depths must be mapped by the same
+    /// range).
+    pub(crate) fn record(
+        &self,
+        frame: &mut IsoGpuFrame,
+        basis: &IsoBasis,
+        built: &IsoInstances,
+        range: DepthRange,
+        clear: bool,
+    ) -> Result<IsoGpuReport, RhiError> {
         let report = IsoGpuReport {
             instances: built.instances.len(),
             skipped_sprites: built.skipped_sprites,
@@ -200,7 +262,8 @@ impl IsoGpu {
         for i in &built.instances {
             i.write_bytes(&mut bytes);
         }
-        let globals = globals(&basis, frame, &built.instances);
+        let atlas = self.atlas_texture(&built.atlas)?;
+        let globals = globals(basis, frame, range);
         let uniform = self.device.create_buffer_init(
             &BufferDesc::new(
                 "iso.gpu.globals",
@@ -221,11 +284,22 @@ impl IsoGpu {
         self.device.submit_with("iso.gpu.draw", |enc| {
             enc.begin_render_pass(&RenderPassDesc {
                 label: "iso.gpu.prims".into(),
-                color: vec![
-                    ColorAttachment::clear(frame.color, [0.0; 4]),
-                    ColorAttachment::clear(frame.surface, [0.0; 4]),
-                ],
-                depth: Some(DepthAttachment::clear(frame.depth, 0.0)),
+                color: if clear {
+                    vec![
+                        ColorAttachment::clear(frame.color, [0.0; 4]),
+                        ColorAttachment::clear(frame.surface, [0.0; 4]),
+                    ]
+                } else {
+                    vec![
+                        ColorAttachment::load(frame.color),
+                        ColorAttachment::load(frame.surface),
+                    ]
+                },
+                depth: Some(if clear {
+                    DepthAttachment::clear(frame.depth, 0.0)
+                } else {
+                    DepthAttachment::load(frame.depth)
+                }),
                 timestamps: None,
             });
             if let Some(vertices) = vertices {
@@ -235,11 +309,14 @@ impl IsoGpu {
                     &BindGroupDesc::sequential(
                         "iso.gpu",
                         self.layout,
-                        vec![BindingResource::Buffer {
-                            buffer: uniform,
-                            offset: 0,
-                            size: None,
-                        }],
+                        vec![
+                            BindingResource::Buffer {
+                                buffer: uniform,
+                                offset: 0,
+                                size: None,
+                            },
+                            BindingResource::Texture(atlas),
+                        ],
                     ),
                 );
                 enc.set_vertex_buffer(0, vertices, 0);
@@ -309,7 +386,47 @@ fn attribute(location: u32, format: VertexFormat, offset: u32) -> VertexAttribut
 
 /// The shader's uniforms: the basis, the view, the direction toward the camera, and the
 /// canvas size with the depth range the depth test maps into 0..1.
-fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, instances: &[IsoInstance]) -> Vec<u8> {
+/// The depths a frame's depth test maps into 0..1: `lo` maps to 0 (the cleared value) and
+/// `lo + 1 / scale` to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthRange {
+    pub lo: f32,
+    pub scale: f32,
+}
+
+impl DepthRange {
+    /// A range over `lo` to `hi` with a metre of margin each side, which keeps every drawn
+    /// depth above the cleared 0.
+    pub fn new(lo: f32, hi: f32) -> Self {
+        let (lo, hi) = (lo - 1.0, hi + 1.0);
+        if lo.is_finite() && hi.is_finite() && hi > lo {
+            Self {
+                lo,
+                scale: 1.0 / (hi - lo),
+            }
+        } else {
+            Self {
+                lo: 0.0,
+                scale: 1.0,
+            }
+        }
+    }
+
+    /// The range every instance's depths fall in.
+    pub fn of(instances: &[IsoInstance]) -> Self {
+        let lo = instances
+            .iter()
+            .map(IsoInstance::floor_depth)
+            .fold(f32::INFINITY, f32::min);
+        let hi = instances
+            .iter()
+            .map(|i| i.extra[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        Self::new(lo, hi)
+    }
+}
+
+fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, range: DepthRange) -> Vec<u8> {
     // As IsoBasis::screen_to_plane clamps it.
     let sin_pitch = if basis.sin_pitch.abs() < MIN_PITCH {
         MIN_PITCH.copysign(basis.sin_pitch)
@@ -317,22 +434,7 @@ fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, instances: &[IsoInstance]) -> 
         basis.sin_pitch
     };
     let toward = basis.toward_camera();
-    // A metre of margin each side keeps every drawn depth above the cleared 0.
-    let lo = instances
-        .iter()
-        .map(IsoInstance::floor_depth)
-        .fold(f32::INFINITY, f32::min)
-        - 1.0;
-    let hi = instances
-        .iter()
-        .map(|i| i.extra[0])
-        .fold(f32::NEG_INFINITY, f32::max)
-        + 1.0;
-    let (lo, scale) = if lo.is_finite() && hi.is_finite() && hi > lo {
-        (lo, 1.0 / (hi - lo))
-    } else {
-        (0.0, 1.0)
-    };
+    let (lo, scale) = (range.lo, range.scale);
     let values: [f32; 16] = [
         basis.cos_yaw,
         basis.sin_yaw,
@@ -356,3 +458,8 @@ fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, instances: &[IsoInstance]) -> 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod chunks_tests;
+#[cfg(test)]
+mod sprite_tests;

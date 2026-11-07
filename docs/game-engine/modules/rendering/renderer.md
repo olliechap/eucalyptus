@@ -204,6 +204,15 @@ A sprite's emissive mask is usually a second texture in the colour sheet's layou
 the sheet and swaps its texture (`let mut mask = sheet.clone(); mask.texture = mask_tex;`), and
 `mask.quad(...)` then gives the matching frame and anchor; no separate mask type is needed.
 
+**Painted textures (ISO-07c).** `Canvas2d::create_painted_texture(width, height, painter)` adds a
+canvas texture (`PAINTED_FORMAT`, RGBA8 sRGB; sampled, copy destination and colour target) that a
+peer crate fills on the GPU: each frame the canvas draws, its first pass `renderer.canvas2d.paint`
+calls every painter with a `CanvasPaint` (the frame's command encoder outside a render pass, the
+device, the target texture and its size), before the ink, light and quad passes. Quads, ink
+stamps and emissive masks use it like any canvas texture. It keeps no CPU copy: after a device
+loss it is made again, transparent, and the same painter fills it. The renderer knows nothing of
+what a painter draws; `euc_iso`'s GPU path is the first user (peer edge iso → renderer).
+
 ### Render graph compile
 
 ```text

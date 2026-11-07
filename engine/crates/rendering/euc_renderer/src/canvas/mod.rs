@@ -38,6 +38,7 @@ mod gpu;
 mod grade;
 mod ink;
 mod light;
+mod paint;
 mod palette;
 mod sheet;
 mod stream;
@@ -49,6 +50,7 @@ use gpu::*;
 pub use grade::CanvasGrade;
 pub use ink::{soft_disc_rgba, InkLayer, MAX_INK_LAYERS, SOFT_DISC_SIZE};
 pub use light::{light_at, CanvasLight, CanvasLighting};
+pub use paint::{CanvasPaint, PAINTED_FORMAT};
 pub use palette::{cycle_palette, CanvasPalette, PALETTE_ENTRIES};
 pub use sheet::{
     DirectionOrder, SheetClip, SheetFrame, SpriteSheet, MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES,
@@ -379,6 +381,10 @@ struct Shared {
     streams: HashMap<u32, stream::Stream>,
     /// Streaming textures to create on the device before the next frame, transparent.
     stream_creates: Vec<u32>,
+    /// Painted textures (ISO-07c): filled on the GPU each frame by a peer's painter.
+    painted: HashMap<u32, paint::Painted>,
+    /// Painted textures to create on the device before the next frame.
+    paint_creates: Vec<u32>,
 }
 
 impl Shared {
@@ -443,6 +449,12 @@ impl Canvas2d {
                 texture.0
             ));
         }
+        if s.painted.contains_key(&texture.0) {
+            return Err(format!(
+                "canvas texture {} is painted on the GPU",
+                texture.0
+            ));
+        }
         if s.indexed.contains_key(&texture.0) {
             return Err(format!(
                 "canvas texture {} is indexed; use update_indexed_texture",
@@ -465,8 +477,10 @@ impl Canvas2d {
             s.copies.remove(&texture.0);
             s.indexed.remove(&texture.0);
             s.streams.remove(&texture.0);
+            s.painted.remove(&texture.0);
             s.uploads.retain(|&id| id != texture.0);
             s.stream_creates.retain(|&id| id != texture.0);
+            s.paint_creates.retain(|&id| id != texture.0);
             s.removed.push(texture.0);
         }
     }
@@ -481,7 +495,7 @@ impl Canvas2d {
                 .sizes
                 .keys()
                 .copied()
-                .filter(|id| !s.streams.contains_key(id))
+                .filter(|id| !s.streams.contains_key(id) && !s.painted.contains_key(id))
                 .collect();
             ids.sort_unstable();
             s.uploads = ids;
@@ -491,6 +505,9 @@ impl Canvas2d {
             for stream in s.streams.values_mut() {
                 stream.forget();
             }
+            let mut painted: Vec<u32> = s.painted.keys().copied().collect();
+            painted.sort_unstable();
+            s.paint_creates = painted;
             s.removed.clear();
             let mut palettes: Vec<u32> = s.palettes.keys().copied().collect();
             palettes.sort_unstable();
@@ -596,6 +613,8 @@ impl Canvas2dFeature {
     pub const TARGET: &'static str = "renderer.canvas2d.target";
     /// The light buffer and the pass that fills it, on a lit frame.
     pub const LIGHT: &'static str = "renderer.canvas2d.light";
+    /// The pass that runs the painters of painted textures, first among the canvas's passes.
+    pub const PAINT: &'static str = "renderer.canvas2d.paint";
 
     pub fn new() -> Self {
         Self {
@@ -795,13 +814,17 @@ impl RenderFeature for Canvas2dFeature {
         }
         drop(gpu);
         match &self.gpu {
-            Some(gpu) => stream::upload(&self.canvas, gpu),
+            Some(gpu) => {
+                // Both run, so a refused painted texture does not hold back the streams.
+                let painted = paint::create(&self.canvas, gpu);
+                stream::upload(&self.canvas, gpu).and(painted)
+            }
             None => Ok(()),
         }
     }
 
-    /// The ink layers' coverage passes, the quads into a canvas-sized target, then the target
-    /// scaled to the output.
+    /// The painters, the ink layers' coverage passes, the quads into a canvas-sized target,
+    /// then the target scaled to the output.
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         if view.kind != ViewKind::Main {
             return;
@@ -816,6 +839,10 @@ impl RenderFeature for Canvas2dFeature {
             Ok(s) => s.known(),
             Err(_) => return,
         };
+        let painters = paint::painters(&self.canvas);
+        if !painters.is_empty() {
+            paint::add_pass(graph, gpu.clone(), painters);
+        }
         let layers = drawn_inks(&frame);
         if !self.warned_inks
             && frame.inks.iter().filter(|l| !l.stamps.is_empty()).count() > layers.len()

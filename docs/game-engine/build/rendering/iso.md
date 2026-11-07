@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06); GPU path started (ISO-07a) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06); GPU path in review (ISO-07a to ISO-07e) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `33ddbfb` |
 
@@ -17,8 +17,9 @@
   from it: each WP builds from the spec and proves itself with generated scenes.
 - **Built (review):** analytic primitives on the GPU into offscreen targets, matching the CPU
   (ISO-07a).
-- **Missing:** GPU sprites, the canvas pass, GPU shading passes and GPU baking (ISO-07b to
-  ISO-07e).
+- **Built (review):** GPU sprites, the GPU frame shown through the canvas pass, shading passes
+  and baking (ISO-07b to ISO-07e).
+- **Missing:** nothing in P3c.
 
 ## Work packages
 
@@ -269,13 +270,13 @@ Differences from the scope:
   small follow-up.
 - `IsoGpu::draw` clears the frame first, since the depth mapping is per frame; it does not add
   onto an earlier draw as `IsoFrame::draw` can.
-- The targets are offscreen; the canvas pass is ISO-07c.
+- The targets are offscreen; the canvas pass is ISO-07c (built: `IsoGpuCanvas`).
 
 ### ISO-07b Upright sprites on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-07a | todo |
+| P3c | S | ISO-07a | review |
 
 **Scope.** Sprite images packed into an atlas texture, uploaded when a frame's images change.
 Sprites are drawn as instances whose fragment reads the texel, drops alpha under 128, and gives
@@ -285,11 +286,25 @@ is hidden row by row on the GPU as on the CPU.
 
 **Spec.** The iso module spec's primitives item; ISO-02's sprite rule.
 
+**Built (review).** `gpu_instances` packs each distinct sprite image (by address) once into a
+`SpriteAtlas`, stacked top to bottom as RGBA8 in `u32`s up to `MAX_ATLAS_SIDE` (8192) texels
+tall; `IsoGpu` keeps the uploaded `R32Uint` texture and uploads again only when the atlas's
+hash changes. A sprite instance carries the CPU's preparation (`frame.rs`'s `prepare_one`, now
+`pub(crate)` and shared): its corner, feet row, feet depth, depth rise per row and normal. The
+fragment reads the texel, drops alpha under 128 and writes the rising card depth. A sprite past
+the atlas cap is skipped and counted in `skipped_sprites`.
+
+Tests (`gpu/sprite_tests.rs`, `gpu/tests.rs`): the atlas holds each image once, with copies
+reading the same rows; 24 sprites of two images over a floor match the CPU (on lavapipe no
+pixel differs, depth exact) and a second draw reuses the atlas with the same result; a sprite
+behind a low wall is hidden row by row as on the CPU, row for row; the generated scene now
+includes its sprite.
+
 ### ISO-07c GPU frames in the canvas pass
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07a, REND-27 | todo |
+| P3c | M | ISO-07a, REND-27 | review |
 
 **Scope.** The GPU frame drawn inside the pixel canvas's pass instead of uploaded from the CPU. A
 small additive hook in `euc_renderer`'s canvas, named in both module specs, lets a peer record a
@@ -302,11 +317,31 @@ light over it match the CPU-upload capture; the lean 2D client links no world cr
 **Spec.** The iso module spec's "Output is canvas textures" and Integration points; the renderer
 spec's pixel canvas (REND-25 to REND-27).
 
+**Built (review).** In `euc_renderer`'s canvas, painted textures (`canvas/paint.rs`):
+`Canvas2d::create_painted_texture(w, h, painter)` adds an RGBA8 sRGB canvas texture that
+`painter(&mut CanvasPaint { encoder, device, target, width, height })` fills on the GPU each
+frame. It runs in `renderer.canvas2d.paint` (`Canvas2dFeature::PAINT`), the first canvas pass,
+before the ink, light and quad passes, in the frame's encoder. The texture has no CPU copy: it is
+made again, transparent, after a device loss, and `update_texture`/`write_texture` refuse it. In
+`euc_iso::gpu` (`canvas.rs`): `IsoGpuCanvas::new(Arc<IsoGpu>, &Canvas2d, w, h)`, `texture()`,
+`draw(proj, draws)`, `read_texels()`, `remove(canvas)`; its painter copies the `Rgba8Unorm`
+colour target into the painted texture byte for byte. Measured on lavapipe through a forward2d
+capture at 2x: the generated scene (160 × 90) from the GPU path equals the CPU `IsoFrame::upload`
+capture in every pixel, with and without a canvas light and HUD text over it. No crate added;
+`check-deps` and `check-server` pass.
+
+Differences from the scope:
+- The iso draw is submitted by `IsoGpu::draw` just before the renderer's frame; only the copy is
+  recorded in the canvas pass. Recording the draw in the painter needs `IsoGpu::draw` split into
+  an encode and a submit.
+- After a device loss the painted texture is transparent until the game makes its
+  `IsoGpuCanvas` again on the new device.
+
 ### ISO-07d Shading, shadows, edges and AO on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07c, ISO-04 | todo |
+| P3c | M | ISO-07c, ISO-04 | review |
 
 **Scope.** Ramps with the world-fixed Bayer dither, sun-view depth shadows, depth-edge outlines
 and rims, and ambient occlusion as full-screen passes over the GPU surface target, honouring
@@ -317,11 +352,34 @@ by whole pixels.
 
 **Spec.** The iso module spec's shading item; `iso.settings.ron`.
 
+**Built (review).** In `src/gpu/passes.rs` and `passes.wgsl`: `IsoGpuPasses` runs the CPU's
+shading passes as full-screen fragment passes over an `IsoGpuFrame`'s surface target, in the
+CPU's order. `shadows` draws the casters with the ISO-07a pipeline from `sun_projection`'s view
+into a second frame and marks pixels whose rebuilt world point that view sees something nearer
+the sun than (two sun texels of slack). `ambient_occlusion` rebuilds the world points eight
+neighbours away as the CPU does. Both write an `IsoGpuLight` target (`Rg8Unorm`: shadowed flag,
+occlusion byte). `shade` picks ramp steps from a palette storage buffer with the 4×4 Bayer
+dither indexed from the projection's floored origin (`iso.dither`), shows magenta for a missing
+ramp and leaves flat paints alone. `edges` recolours the nearer side of depth jumps with
+outlines and rims when `iso.edge_outlines` is on. `read_light` reads the light target back.
+
+Measured on lavapipe: with no pass, dither, shadows, edges, AO and all four, no pixel's colour,
+shadow flag or occlusion differs from the CPU on the tower scene (128 × 96), every primitive
+kind (160 × 90, with a flat paint and a missing ramp) and the 500-primitive crowd (480 × 270,
+no pass and all four; occlusion within 1). A floor 0.4 of a step between two steps matches
+exactly. The dither is unchanged as the camera scrolls by whole pixels. The tolerances (0.5% of
+pixels per pass, 0.1% where both sides shade the same inputs) leave room for other GPUs.
+
+Difference from the scope: the sun view frames the canvas between the casters' depth range
+rather than the frame's drawn points, so nothing is read back. Its origin is whole pixels either
+way, so it samples the CPU's texel grid. A receiver that is not a caster and lies deeper than
+every caster stays lit.
+
 ### ISO-07e Baked chunks and the frame budget on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07d, ISO-06 | todo |
+| P3c | M | ISO-07d, ISO-06 | review |
 
 **Scope.** ISO-06's cached chunk rasters kept as GPU textures. Dynamic primitives are
 depth-tested against them, the exploration mask dither is applied, and eviction stays under the
@@ -330,6 +388,29 @@ memory budget. A bench draws a 480 × 270 frame of 500 primitives plus baked gro
 frame within tolerance; eviction under budget; the bench reports against its budget.
 
 **Spec.** The iso module spec's baking item and Performance budgets; TILE-08.
+
+**Built (review).** In `src/gpu/chunks.rs` and `chunks.wgsl`: `GpuChunkCache` follows
+`ChunkCache`'s rules (the same chunks near the view, one raster per chunk covering all its
+primitives' pixels, least recently used chunks not near the view freed over a byte budget at
+24 bytes a pixel) with each chunk drawn once by `IsoGpu` into textures that stay on the device.
+`compose` copies the rasters into a frame in key order through a depth-tested pass, with one
+depth range over the chunks and the dynamic primitives, then draws the dynamic primitives over
+them (`IsoGpu::draw` gained a `DepthRange` and a draw that loads rather than clears).
+`draw_explore_mask` uploads the TILE-08 mask's cells under the view and dithers unseen ground
+to fog from rebuilt world points, as `draw_explore_mask` does on the CPU. The bench
+`bench_iso_gpu_frame_500_prims` (baked ground and 500 dynamic primitives at 480 × 270, waiting
+for the GPU) has its budget in the module spec, 2 ms target and 8 ms limit for the reference
+machine's GPU; on lavapipe, a software rasteriser on the CPU, it measured 17.6 ms.
+
+Tests (`gpu/chunks_tests.rs`, `tests/bench_gpu_frame.rs`): at three camera positions a composed
+GPU frame equals a full GPU redraw (no pixel differs, depth exact) and the CPU cache's frame (no
+pixel differs, depth within 5e-5 m), baking the same chunks as the CPU; scrolling 30 views under
+a three-view budget stays under it and never frees a chunk in view; the GPU mask matches the CPU
+on every pixel.
+
+Difference from the scope: shading (ISO-07d) runs on the composed `IsoGpuFrame` like on any
+other; the cache keeps unshaded rasters, as the CPU cache does, so dynamic casters still shadow
+baked ground.
 
 ## Module rules for implementers
 
