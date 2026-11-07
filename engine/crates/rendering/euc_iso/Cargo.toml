@@ -17,6 +17,9 @@ euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 # Frames upload into streaming canvas textures (REND-27); a 2D build links it without the 3D stack.
 euc_renderer = { workspace = true }
+# The GPU path's pipeline and offscreen targets (ISO-07a). The renderer links it already, so a
+# 2D build gains no crate.
+euc_rhi = { workspace = true }
 # Exploration masks drawn as a dither over baked chunks (TILE-08, ISO-06).
 euc_tilemap = { workspace = true }
 

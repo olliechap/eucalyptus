@@ -1360,6 +1360,7 @@ dependencies = [
  "euc_math",
  "euc_reflect",
  "euc_renderer",
+ "euc_rhi",
  "euc_tilemap",
  "euc_verify_harness",
 ]
