@@ -66,6 +66,10 @@ impl GridPathFollower {
     /// 1, 2, ... round the goal cell; cells are square). Ties in distance to `to` go to the cell
     /// nearest `from`, then to the first in ring order, so the choice is deterministic. With no
     /// enterable cell in reach, or a `max_ring` of 0, the answer is `Unreachable`.
+    ///
+    /// The search reads up to `(2 × max_ring + 1)²` cells, all of them when nothing in reach is
+    /// enterable (a goal far off the map), so keep `max_ring` to the size of the obstacles a goal
+    /// can sit in: a few cells.
     pub fn plan_near(
         &mut self,
         world: &(impl TopDownGrid + ?Sized),
