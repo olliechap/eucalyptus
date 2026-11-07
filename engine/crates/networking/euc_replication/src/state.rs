@@ -239,6 +239,9 @@ pub struct SendReport {
     /// Owned entities sent past the resend-until-acked cap (8 per client per tick), which
     /// resend only on loss.
     pub owned_resends_deferred: u32,
+    /// Entities the reliable path (`Despawn`, `Spawn`, `EventState`) looked at, over every
+    /// client: with nothing changed, none (REPL-20).
+    pub reliable_visits: u32,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`

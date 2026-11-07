@@ -1640,7 +1640,7 @@ a game spawns its replicated level entities on the server only, and clients rece
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-21 | todo |
+| P3b | M | REPL-21 | review |
 
 **Goal.** A server send does per-client work in proportion to what changed, on the reliable path too.
 - `Despawn`s come from the tick's retired list, `Spawn`s from the tick's new entities, and
@@ -1667,6 +1667,31 @@ a game spawns its replicated level entities on the server only, and clients rece
 
 **Review.** Nothing reliable is lost or reordered under `WouldBlock`. A new client still gets every
 spawned entity.
+
+**Built (review).**
+- `server.rs`: `ClientView::walked` replaces the table-epoch check. The first send walks the table;
+  after that `Despawn`s come from `retired_now` (what this send's `retire` took out, sorted) and
+  `Spawn`s from `new`, merged with the view's `pending_despawn` and `pending_spawn`. A write that
+  `WouldBlock` refuses puts the rest of the list in pending; one that fails or is too big puts
+  itself there, so it is tried again next send as the walk did. The table epoch is gone.
+- Shared per tick, by NetEntity index stamped with the tick (`FactsAt`, no hash map, so no
+  determinism lint): each `Spawn` message and its components per (entity, owned), and each
+  entity's filtered `StateBuf` and snapshot body bits per (entity, owns). The oversize verdict is
+  that body against each client's limit. Per client: the filter lookup, the compare against its
+  reliable records, and the record update.
+- `SendReport::reliable_visits`: entities the `Despawn`, `Spawn` and `EventState` steps looked at,
+  over every client.
+- Tests: every oracle test unchanged in both modes, and `every_payload_sent_is_pinned` unchanged.
+  `a_quiet_tick_visits_no_entity`: 3 clients and 200 entities, then a quiet tick visits 0, a tick
+  with one spawn visits at most 2 per client (the old walk visited the whole table for every
+  client), and the next quiet tick 0 again.
+- Bench (release, the same container, the same hour): `bench_repl_16x60` median 0.6 ms (means
+  0.62 ms, and 0.63 and 0.66 ms on `main`). The profile split, from temporary timers that are not
+  committed: gather 0.10 ms, the reliable checks 0.20 ms, the snapshot send path 0.33 ms; client
+  receive 0.58 ms. The bench changes state and not membership, so its walk was already skipped by
+  REPL-21's epoch check and its reliable cost is the per-client compare of 200 changed entities'
+  event streams with each client's records. It is under the 1.0 ms re-plan line, so REPL-07 keeps
+  its scope.
 
 ### REPL-21 Dense per-client records and the snapshot send path
 

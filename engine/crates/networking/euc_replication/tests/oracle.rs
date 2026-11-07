@@ -252,6 +252,44 @@ fn late_joiner_gets_everything_in(mode: SendMode) {
 }
 
 #[test]
+fn a_quiet_tick_visits_no_entity() {
+    // REPL-20: once every client has every entity, the reliable path looks only at what
+    // changed: nothing on a quiet tick, and only the new entity when one spawns.
+    let mut s = Session::new(3);
+    s.connect_all();
+    for i in 0..200 {
+        let e = s.spawn();
+        insert_bulk(&mut s.server.world, e, 2, i as i64);
+        s.server.world.insert(e, Label(i as u32)).unwrap();
+    }
+    for _ in 0..600 {
+        s.step();
+        if s.check_all().is_ok() && s.clients.iter().all(|c| c.core.map().len() == 200) {
+            break;
+        }
+    }
+    s.check_all().unwrap();
+    // Settle what the spawns left to look at once.
+    for _ in 0..3 {
+        s.step();
+    }
+    s.step();
+    assert_eq!(s.last_send.reliable_visits, 0, "{:?}", s.last_send);
+    let e = s.spawn();
+    s.server.world.insert(e, Label(9_999)).unwrap();
+    s.step();
+    assert!(
+        s.last_send.reliable_visits <= 3 * 2,
+        "a spawn is looked at by each client's spawn and EventState steps: {:?}",
+        s.last_send
+    );
+    s.step();
+    s.step();
+    assert_eq!(s.last_send.reliable_visits, 0, "{:?}", s.last_send);
+    s.check_all().unwrap();
+}
+
+#[test]
 fn oversize_entity_goes_on_events() {
     let mut s = Session::new(2);
     s.connect_all();
