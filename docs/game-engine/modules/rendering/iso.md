@@ -129,6 +129,7 @@ Measured on the reference machine (README §2.1), optimised. Benches in `euc_iso
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
 | A 480 × 270 frame of 500 primitives drawn over a four-worker pool | ≤ 4 ms | 12 ms | `bench_iso_frame_500_prims` |
+| A 480 × 270 GPU frame of baked ground and 500 dynamic primitives, waiting for the GPU | ≤ 2 ms | 8 ms | `bench_iso_gpu_frame_500_prims` |
 
 ## Evolution path
 
