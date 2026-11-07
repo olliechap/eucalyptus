@@ -360,7 +360,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-08 | todo |
+| P3b | M | PHYS-08 | review |
 
 **Goal.** Rewound hit checks meet the 16-client lag-compensation row: one server tick of 16 views
 and 40 rays in ≤ 0.1 ms, with no change to results, the API or the 1 MiB memory pin.
@@ -398,6 +398,37 @@ over 100 steady ticks.
 
 **Review.** Results identical to PHYS-08's; no allocation per member on the view path; no map
 lookup per collider on the record or build path.
+
+**Built.** A `RewoundView`'s dynamic tree is `RewoundEntries`: the interval's tree, the view's
+fraction and one `OnceLock<QueryEntry>` per member in a single boxed slice. A query walks the
+interval's body leaves, tests each member's interval bounds (the box around its two centres grown
+by its bounding radius, computed from the slot entries, not stored), and only then poses it once;
+`collider_info` and `triangles` fill what they reach and `collider_count` fills nothing. Slot
+entries carry their side-table index (44 bytes each, was 40) and sit behind an `Arc`, so an interval holds its two slots'
+entries and the side table by `Arc` and keeps only a next-slot index per member. The side table
+is a slab (`Arc<Vec<_>>`, copied only when a collider joins while a tree shares it) with each
+record's age beside it; `push` takes a collider's record from the previous slot by a forward
+cursor, and only a collider new to the window looks up the handle index or reads its metadata.
+`build_interval` groups members by body with one sort of `(body, member)` keys, skipped when they
+are already in order. `hit_index` holds each collider's body and kind. Removed cover is a
+`CoverTree` of its own with each record's `[since, removed_at)`, rebuilt only when cover changes,
+so removing cover no longer drops the interval trees. Every `tests/rewind.rs` test is unchanged
+and green; `a_lazy_view_hits_what_an_eager_one_does` (in `src/rewind.rs`) compares 1,000 random
+rays at each of 20 view times against every entry posed up front, with turning cuboid hitboxes and
+removed cover. Memory at 16 × 20 × 33 with every tree built is 684,720 B (was about 0.98 MB) and
+steady over 100 ticks.
+
+Benches on a 4-vCPU cloud VM in release (three runs each): `bench_rewind_rays_16` 0.020–0.034 ms
+(was 0.27–0.48 ms); `bench_rewind_view_320` (one warm view) 0.4–0.6 µs; `bench_rewind_interval_320`
+(the first view in the interval the last step opened, cold after the step) 7.9–9.7 µs, about
+4.9 µs warm; `bench_rewind_record_320` (recording one slot, no step, in `src/rewind.rs`) 7.1 µs;
+`bench_rewind_rays` 0.20–0.24 ms on 4 workers (was 0.32–0.50 ms) and 0.24–0.31 ms serial.
+
+Still open:
+- `bench_rewind_rays` is over 0.15 ms on 4 workers. What is left is the ray cost itself: 500 rays
+  through the live `SceneQuery` narrow phase at 3,000 hitboxes, rays not batched in Morton order,
+  and four workers on a 4-vCPU VM.
+- Person check: the benches on the reference machine.
 
 Still open:
 - Person check: the rewind benches on the reference machine (14 workers).

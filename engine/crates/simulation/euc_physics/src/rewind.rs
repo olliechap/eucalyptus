@@ -12,7 +12,10 @@
 //! rewound hitboxes and the removed cover at the view time, with every [`SceneQuery`] query.
 //! The tree over the hitboxes belongs to the interval between two slots and holds each collider
 //! at every fraction; it is built the first time a view needs that interval and shared by every
-//! view in it, so a view only interpolates poses. Nothing here touches the live world.
+//! view in it. A view interpolates a hitbox only when a query reaches its interval bounds, once
+//! (PHYS-19). Removed cover has a small tree of its own, each record with its `[since,
+//! removed_at)`, so removing cover never drops the interval trees. Nothing here touches the live
+//! world.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -25,6 +28,8 @@ use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::shape::SharedShape;
 
 use crate::convert::mquat;
+use rapier3d::parry::query::Ray as PRay;
+
 use crate::query::{LeafGroups, QueryEntry, QueryFilter, QueryTree, Ray, RayHit, SceneQuery};
 use crate::types::{
     BodyHandle, BodyKind, ColliderHandle, CollisionLayer, PhysicsError, PhysicsMaterialId,
@@ -47,7 +52,8 @@ pub struct RewindStats {
     pub memory_bytes: usize,
 }
 
-/// One recorded collider pose: local `f32` translation and rotation, 28 bytes.
+/// One recorded collider pose: local `f32` translation and rotation and its side-table record,
+/// 44 bytes.
 #[derive(Clone, Copy, Debug)]
 struct SlotEntry {
     collider: ColliderHandle,
@@ -56,6 +62,8 @@ struct SlotEntry {
     /// The body was teleported or restored since the previous slot: interpolating into this
     /// entry keeps the earlier pose, so no hitbox is swept between the two places.
     jump: bool,
+    /// The collider's side-table record: an index into `RewindBuffer::records`.
+    rec: u32,
 }
 
 impl SlotEntry {
@@ -70,7 +78,8 @@ impl SlotEntry {
 #[derive(Default)]
 struct Slot {
     tick: u64,
-    entries: Vec<SlotEntry>,
+    /// Shared with the interval trees that read it; written only while it is the newest slot.
+    entries: Arc<Vec<SlotEntry>>,
     /// The tree for the interval from this slot to the next one (or this slot alone while it is
     /// the newest).
     interval: OnceLock<Arc<Interval>>,
@@ -99,12 +108,21 @@ pub(crate) struct ColliderRecord {
     pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
+#[derive(Clone)]
 struct TableEntry {
+    collider: ColliderHandle,
     record: Arc<ColliderRecord>,
     /// Radius of the shape's bounding sphere about its local origin.
     radius: f32,
+}
+
+/// What changes about a side-table record as ticks pass, apart from the shared table.
+#[derive(Clone, Copy)]
+struct RecordAge {
     /// The newest slot that holds the collider.
     last_tick: u64,
+    /// Whether the record is in use; a free one is in `RewindBuffer::free`.
+    live: bool,
 }
 
 struct Cover {
@@ -116,23 +134,171 @@ struct Cover {
     entry: Arc<QueryEntry>,
 }
 
-enum Member {
-    /// A recorded collider: its entry in the interval's first slot, and in the next slot when
-    /// it is there and continuous.
-    Hit {
-        a: u32,
-        b: Option<u32>,
-        record: Arc<ColliderRecord>,
-    },
-    Cover(Arc<QueryEntry>),
+/// Marks a member with no continuous entry in the interval's next slot.
+const NO_NEXT: u32 = u32::MAX;
+
+/// The tree for one interval between two slots. Member `i` is the first slot's entry `i`
+/// (entries are in handle order); the two slots' entries are shared, not copied, so a view
+/// needs nothing else.
+struct Interval {
+    a: Arc<Vec<SlotEntry>>,
+    b: Option<Arc<Vec<SlotEntry>>>,
+    /// Per member: its entry in `b` when it is there and continuous, else [`NO_NEXT`].
+    next: Vec<u32>,
+    /// The side table as it was when the tree was built: member `i`'s record is
+    /// `table[a[i].rec]`.
+    table: Arc<Vec<TableEntry>>,
+    /// One leaf per body.
+    bvh: Option<Bvh>,
+    groups: LeafGroups,
 }
 
-struct Interval {
-    /// Sorted by collider handle; a view's entries are in the same order, one per member.
-    members: Vec<Member>,
-    /// One leaf per body (its recorded colliders) and one per removed cover.
-    bvh: Option<Arc<Bvh>>,
-    groups: Arc<LeafGroups>,
+impl Interval {
+    fn poses(&self, i: usize) -> (&SlotEntry, Option<&SlotEntry>) {
+        let a = &self.a[i];
+        let b = match (self.next[i], &self.b) {
+            (NO_NEXT, _) | (_, None) => None,
+            (j, Some(b)) => b.get(j as usize),
+        };
+        (a, b)
+    }
+
+    /// Member `i` at every fraction: the box around the segment between its two centres,
+    /// grown by its bounding radius.
+    fn bounds(&self, i: usize) -> Aabb {
+        let (a, b) = self.poses(i);
+        let ca = Vector::new(a.t[0], a.t[1], a.t[2]);
+        let cb = b.map_or(ca, |b| Vector::new(b.t[0], b.t[1], b.t[2]));
+        let grow = Vector::splat(self.table[a.rec as usize].radius);
+        Aabb::new(ca.min(cb) - grow, ca.max(cb) + grow)
+    }
+
+    fn entry(&self, i: usize, fraction: f32) -> QueryEntry {
+        let (a, b) = self.poses(i);
+        query_entry(
+            a.collider,
+            &self.table[a.rec as usize].record,
+            interpolate(a, b, fraction),
+        )
+    }
+
+    fn memory_bytes(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            + self.next.capacity() * size_of::<u32>()
+            + self.bvh.as_ref().map_or(0, |b| b.total_memory_size())
+            + self.groups.memory_bytes()
+    }
+}
+
+/// Removed cover in a tree of its own: each record with the ticks it was there.
+struct CoverTree {
+    entries: Vec<Arc<QueryEntry>>,
+    /// `[since, removed_at)` per entry.
+    ranges: Vec<(u64, u64)>,
+    bvh: Option<Bvh>,
+}
+
+impl CoverTree {
+    fn at(&self, i: usize, tick: u64) -> Option<&QueryEntry> {
+        let (since, removed_at) = *self.ranges.get(i)?;
+        (since <= tick && removed_at > tick).then(|| &*self.entries[i])
+    }
+
+    fn memory_bytes(&self) -> usize {
+        use std::mem::size_of;
+        size_of::<Self>()
+            + self.entries.capacity() * size_of::<Arc<QueryEntry>>()
+            + self.ranges.capacity() * size_of::<(u64, u64)>()
+            + self.bvh.as_ref().map_or(0, |b| b.total_memory_size())
+    }
+}
+
+/// A rewound view's colliders: the interval's hitboxes, each posed at the view's fraction the
+/// first time a query reaches its interval bounds, and the cover there at the view's tick.
+pub(crate) struct RewoundEntries {
+    interval: Arc<Interval>,
+    fraction: f32,
+    cells: Box<[OnceLock<QueryEntry>]>,
+    cover: Option<Arc<CoverTree>>,
+    tick: u64,
+    len: usize,
+}
+
+impl RewoundEntries {
+    fn hit(&self, i: usize) -> &QueryEntry {
+        self.cells[i].get_or_init(|| self.interval.entry(i, self.fraction))
+    }
+
+    fn members(&self, leaf: u32) -> impl Iterator<Item = usize> + '_ {
+        self.interval.groups.leaf(leaf).iter().map(|i| *i as usize)
+    }
+
+    pub(crate) fn by_aabb<'a>(
+        &'a self,
+        aabb: &'a Aabb,
+    ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        let hits = self
+            .interval
+            .bvh
+            .iter()
+            .flat_map(move |bvh| bvh.intersect_aabb(aabb))
+            .flat_map(move |leaf| self.members(leaf))
+            // A body's leaf bounds all its hitboxes over the interval: test each member's own
+            // interval bounds before posing it, then its posed bounds.
+            .filter(move |&i| self.interval.bounds(i).intersects(aabb))
+            .map(move |i| self.hit(i))
+            .filter(move |e| e.aabb.intersects(aabb));
+        let cover = self.cover.iter().flat_map(move |c| {
+            c.bvh
+                .iter()
+                .flat_map(move |bvh| bvh.intersect_aabb(aabb))
+                .filter_map(move |i| c.at(i as usize, self.tick))
+        });
+        hits.chain(cover)
+    }
+
+    pub(crate) fn by_ray<'a>(
+        &'a self,
+        ray: &'a PRay,
+        max: f32,
+    ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        use rapier3d::parry::query::RayCast;
+        let hits = self
+            .interval
+            .bvh
+            .iter()
+            .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
+            .flat_map(move |leaf| self.members(leaf))
+            .filter(move |&i| self.interval.bounds(i).intersects_local_ray(ray, max))
+            .map(move |i| self.hit(i))
+            .filter(move |e| e.aabb.intersects_local_ray(ray, max));
+        let cover = self.cover.iter().flat_map(move |c| {
+            c.bvh
+                .iter()
+                .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
+                .filter_map(move |i| c.at(i as usize, self.tick))
+        });
+        hits.chain(cover)
+    }
+
+    pub(crate) fn find(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
+        if let Ok(i) = self
+            .interval
+            .a
+            .binary_search_by_key(&collider, |e| e.collider)
+        {
+            return Some(self.hit(i));
+        }
+        let c = self.cover.as_ref()?;
+        (0..c.entries.len())
+            .filter(|&i| c.entries[i].collider == collider)
+            .find_map(|i| c.at(i, self.tick))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
 }
 
 /// Recorded poses of hit-relevant colliders for the last `physics.rewind_ticks` ticks, and the
@@ -147,8 +313,22 @@ pub struct RewindBuffer {
     spare: Vec<Slot>,
     /// The tick the window would start at while it is empty.
     empty_at: u64,
-    table: BTreeMap<ColliderHandle, TableEntry>,
+    /// The side table: one record per collider in the window, by index (`SlotEntry::rec`).
+    /// Shared with the interval trees, so building one copies nothing per member; written only
+    /// when a collider joins the window.
+    records: Arc<Vec<TableEntry>>,
+    /// Beside each record: when it was last recorded, and whether it is in use.
+    ages: Vec<RecordAge>,
+    /// Free record indices.
+    free: Vec<u32>,
+    /// The record of each collider in the window, for a collider new to a slot.
+    index: BTreeMap<ColliderHandle, u32>,
+    /// Where `push` is in the previous slot's entries: a collider already there takes its
+    /// record from it, with no lookup.
+    cursor: usize,
     cover: Vec<Cover>,
+    /// The tree over `cover`, built when a view first needs it.
+    cover_tree: OnceLock<Arc<CoverTree>>,
     dropped: u64,
 }
 
@@ -161,8 +341,13 @@ impl RewindBuffer {
             slots: VecDeque::new(),
             spare: Vec::new(),
             empty_at: tick + 1,
-            table: BTreeMap::new(),
+            records: Arc::new(Vec::new()),
+            ages: Vec::new(),
+            free: Vec::new(),
+            index: BTreeMap::new(),
+            cursor: 0,
             cover: Vec::new(),
+            cover_tree: OnceLock::new(),
             dropped: 0,
         }
     }
@@ -188,25 +373,22 @@ impl RewindBuffer {
             .iter()
             .chain(&self.spare)
             .map(|s| {
-                let tree = s.interval.get().map_or(0, |i| {
-                    size_of::<Interval>()
-                        + size_of::<LeafGroups>()
-                        + 3 * ARC
-                        + i.members.capacity() * size_of::<Member>()
-                        + i.bvh.as_ref().map_or(0, |b| b.total_memory_size())
-                        + i.groups.memory_bytes()
-                });
-                s.entries.capacity() * size_of::<SlotEntry>() + tree
+                let tree = s.interval.get().map_or(0, |i| i.memory_bytes() + ARC);
+                s.entries.capacity() * size_of::<SlotEntry>() + ARC + tree
             })
             .sum::<usize>()
             + (self.slots.capacity() + self.spare.capacity()) * size_of::<Slot>();
-        // B-tree nodes fill about half when handles arrive in order: two entry slots each,
-        // plus the shared record.
-        let table = self.table.len()
-            * (size_of::<(ColliderHandle, TableEntry)>() * 2 + size_of::<ColliderRecord>() + ARC);
+        // B-tree nodes fill about half when handles arrive in order: two entry slots each.
+        let table = ARC
+            + self.records.capacity()
+                * (size_of::<TableEntry>() + size_of::<ColliderRecord>() + ARC)
+            + self.ages.capacity() * size_of::<RecordAge>()
+            + self.free.capacity() * size_of::<u32>()
+            + self.index.len() * size_of::<(ColliderHandle, u32)>() * 2;
         // Each removed cover keeps its query entry behind an `Arc`.
         let cover = self.cover.capacity() * size_of::<Cover>()
-            + self.cover.len() * (size_of::<QueryEntry>() + ARC);
+            + self.cover.len() * (size_of::<QueryEntry>() + ARC)
+            + self.cover_tree.get().map_or(0, |t| t.memory_bytes() + ARC);
         RewindStats {
             slots: self.slots.len() as u32,
             colliders: self.slots.back().map_or(0, |s| s.entries.len() as u32),
@@ -231,9 +413,12 @@ impl RewindBuffer {
             self.spare.pop().unwrap_or_default()
         };
         slot.tick = tick;
-        slot.entries.clear();
-        slot.entries.reserve_exact(expected.min(self.max_colliders));
+        // Its old interval tree shares its entries; drop it before writing them.
         slot.interval = OnceLock::new();
+        let entries = Arc::make_mut(&mut slot.entries);
+        entries.clear();
+        entries.reserve_exact(expected.min(self.max_colliders));
+        self.cursor = 0;
         // The previous newest slot's interval now has a next slot.
         if let Some(prev) = self.slots.back_mut() {
             prev.interval = OnceLock::new();
@@ -243,42 +428,87 @@ impl RewindBuffer {
     }
 
     /// Adds a collider's pose to the slot [`RewindBuffer::begin`] started. Colliders must come
-    /// in handle order; past the budget they are dropped and counted.
+    /// in handle order; past the budget they are dropped and counted. `record` is called only
+    /// for a collider new to the window; a collider it gives no record for is not recorded.
     pub(crate) fn push(
         &mut self,
         collider: ColliderHandle,
         pose: &Pose,
         jump: bool,
-        record: impl FnOnce() -> ColliderRecord,
+        record: impl FnOnce() -> Option<ColliderRecord>,
     ) {
-        let Some(slot) = self.slots.back_mut() else {
+        let n = self.slots.len();
+        let Some(slot) = self.slots.back() else {
             return;
         };
         if slot.entries.len() >= self.max_colliders {
             self.dropped += 1;
             return;
         }
-        let r = pose.rotation;
-        slot.entries.push(SlotEntry {
-            collider,
-            t: [pose.translation.x, pose.translation.y, pose.translation.z],
-            q: [r.x, r.y, r.z, r.w],
-            jump,
-        });
         let tick = slot.tick;
-        self.table
-            .entry(collider)
-            .and_modify(|e| e.last_tick = tick)
-            .or_insert_with(|| {
-                let record = record();
-                let local = record.shape.compute_local_aabb();
-                let radius = local.mins.abs().max(local.maxs.abs()).length();
-                TableEntry {
-                    record: Arc::new(record),
-                    radius,
-                    last_tick: tick,
-                }
+        // A collider in the previous slot takes its record from there: both are in handle
+        // order, so the cursor only moves forward.
+        let mut rec = None;
+        if n >= 2 {
+            let prev = &self.slots[n - 2].entries;
+            while prev.get(self.cursor).is_some_and(|e| e.collider < collider) {
+                self.cursor += 1;
+            }
+            rec = prev
+                .get(self.cursor)
+                .filter(|e| e.collider == collider)
+                .map(|e| e.rec);
+        }
+        let rec = match rec.or_else(|| self.index.get(&collider).copied()) {
+            Some(rec) => rec,
+            None => match record() {
+                Some(record) => self.insert_record(collider, record),
+                None => return,
+            },
+        };
+        if let Some(e) = self.ages.get_mut(rec as usize) {
+            e.last_tick = tick;
+        }
+        let r = pose.rotation;
+        if let Some(slot) = self.slots.back_mut() {
+            Arc::make_mut(&mut slot.entries).push(SlotEntry {
+                collider,
+                t: [pose.translation.x, pose.translation.y, pose.translation.z],
+                q: [r.x, r.y, r.z, r.w],
+                jump,
+                rec,
             });
+        }
+    }
+
+    fn insert_record(&mut self, collider: ColliderHandle, record: ColliderRecord) -> u32 {
+        let local = record.shape.compute_local_aabb();
+        let radius = local.mins.abs().max(local.maxs.abs()).length();
+        let entry = TableEntry {
+            collider,
+            record: Arc::new(record),
+            radius,
+        };
+        let age = RecordAge {
+            last_tick: 0,
+            live: true,
+        };
+        // Copies the table only while an interval tree still shares it.
+        let records = Arc::make_mut(&mut self.records);
+        let rec = match self.free.pop() {
+            Some(rec) => {
+                records[rec as usize] = entry;
+                self.ages[rec as usize] = age;
+                rec
+            }
+            None => {
+                records.push(entry);
+                self.ages.push(age);
+                (records.len() - 1) as u32
+            }
+        };
+        self.index.insert(collider, rec);
+        rec
     }
 
     /// Keeps a removed hit-relevant static, at its last pose, until `removed_at` leaves the
@@ -304,8 +534,7 @@ impl RewindBuffer {
             removed_at,
             entry: Arc::new(entry),
         });
-        // Every interval before `removed_at` now holds it.
-        self.drop_trees();
+        self.cover_tree = OnceLock::new();
     }
 
     /// After a restore to `tick`: drops newer slots, clears the window unless it holds `tick - 1`
@@ -328,19 +557,20 @@ impl RewindBuffer {
         }
         self.cover
             .retain(|c| c.removed_at <= tick || !undone(&c.entry));
+        self.cover_tree = OnceLock::new();
+        // A forgotten record leaves the index, so a reused handle gets a record of its own, but
+        // stays in the table until older slots that hold it leave the window.
         let newest = self.slots.back();
-        self.table.retain(|handle, e| {
-            if e.last_tick < tick {
-                return true;
+        for (rec, (e, age)) in self.records.iter().zip(&mut self.ages).enumerate() {
+            if !age.live || age.last_tick < tick {
+                continue;
             }
-            let kept = newest.is_some_and(|s| {
-                s.entries
-                    .binary_search_by(|x| x.collider.cmp(handle))
-                    .is_ok()
-            });
-            e.last_tick = tick.saturating_sub(1);
-            kept
-        });
+            let kept = newest.is_some_and(|s| s.find(e.collider).is_some());
+            age.last_tick = tick.saturating_sub(1);
+            if !kept && self.index.get(&e.collider) == Some(&(rec as u32)) {
+                self.index.remove(&e.collider);
+            }
+        }
         self.drop_trees();
     }
 
@@ -358,11 +588,23 @@ impl RewindBuffer {
         }
     }
 
-    /// Forgets table entries and cover that left the window.
+    /// Forgets side-table records and cover that left the window.
     fn evict(&mut self) {
         let oldest = self.oldest_tick();
-        self.table.retain(|_, e| e.last_tick >= oldest);
+        for (rec, (e, age)) in self.records.iter().zip(&mut self.ages).enumerate() {
+            if age.live && age.last_tick < oldest {
+                age.live = false;
+                self.free.push(rec as u32);
+                if self.index.get(&e.collider) == Some(&(rec as u32)) {
+                    self.index.remove(&e.collider);
+                }
+            }
+        }
+        let before = self.cover.len();
         self.cover.retain(|c| c.removed_at > oldest);
+        if self.cover.len() != before {
+            self.cover_tree = OnceLock::new();
+        }
     }
 
     // -------------------------------------------------------------- querying
@@ -424,37 +666,34 @@ impl RewindBuffer {
             "rewind views use the world origin"
         );
         let i = self.index_of(view_time)?;
-        let interval = self.slots[i]
-            .interval
-            .get_or_init(|| Arc::new(self.build_interval(i)));
-        let (a, b) = (&self.slots[i], self.slots.get(i + 1));
-        let entries: Vec<QueryEntry> = interval
-            .members
+        let interval = Arc::clone(
+            self.slots[i]
+                .interval
+                .get_or_init(|| Arc::new(self.build_interval(i))),
+        );
+        let tick = view_time.tick;
+        let cover = (!self.cover.is_empty())
+            .then(|| Arc::clone(self.cover_tree.get_or_init(|| Arc::new(self.build_cover()))));
+        let n = interval.a.len();
+        let len = n + self
+            .cover
             .iter()
-            .map(|member| match member {
-                Member::Hit {
-                    a: ai,
-                    b: bi,
-                    record,
-                } => {
-                    let ea = &a.entries[*ai as usize];
-                    let eb = bi.and_then(|j| b.map(|s| &s.entries[j as usize]));
-                    let pose = interpolate(ea, eb, view_time.fraction);
-                    query_entry(ea.collider, record, pose)
-                }
-                Member::Cover(entry) => QueryEntry::clone(entry),
-            })
-            .collect();
+            .filter(|c| c.since <= tick && c.removed_at > tick)
+            .count();
+        let entries = RewoundEntries {
+            cells: (0..n).map(|_| OnceLock::new()).collect(),
+            interval,
+            fraction: view_time.fraction,
+            cover,
+            tick,
+            len,
+        };
         Ok(RewoundView {
             query: SceneQuery {
                 origin: statics.origin,
-                tick: view_time.tick,
+                tick,
                 statics: Arc::clone(&statics.statics),
-                dynamics: Arc::new(QueryTree::with_bvh(
-                    entries,
-                    interval.bvh.clone(),
-                    Arc::clone(&interval.groups),
-                )),
+                dynamics: Arc::new(QueryTree::rewound(entries)),
                 moves: Arc::new(BTreeMap::new()),
                 batch_bucket: statics.batch_bucket,
             },
@@ -479,98 +718,85 @@ impl RewindBuffer {
 
     /// The tree for the interval from slot `i` to slot `i + 1`: every collider in slot `i`,
     /// bounded by the box around the segment between its two centres grown by its bounding
-    /// radius, one leaf per body; and one leaf per cover still there at slot `i`'s tick.
+    /// radius, one leaf per body.
     fn build_interval(&self, i: usize) -> Interval {
-        let a = &self.slots[i];
-        let b = self.slots.get(i + 1);
-        let mut members: Vec<(ColliderHandle, Member)> = Vec::with_capacity(a.entries.len());
-        // Per member: its group key (a body, or a cover's own collider) and bounds.
-        let mut keyed: Vec<((u64, bool), Aabb)> = Vec::with_capacity(a.entries.len());
+        let a = Arc::clone(&self.slots[i].entries);
+        let b = self.slots.get(i + 1).map(|s| Arc::clone(&s.entries));
+        let n = a.len();
+        let mut next = Vec::with_capacity(n);
+        let mut keys: Vec<(u64, u32)> = Vec::with_capacity(n);
         let mut j = 0usize;
-        for (ai, ea) in a.entries.iter().enumerate() {
-            let mut bi = None;
-            if let Some(b) = b {
-                while j < b.entries.len() && b.entries[j].collider < ea.collider {
+        for (ai, ea) in a.iter().enumerate() {
+            let mut k = NO_NEXT;
+            if let Some(b) = &b {
+                while b.get(j).is_some_and(|e| e.collider < ea.collider) {
                     j += 1;
                 }
-                if j < b.entries.len() && b.entries[j].collider == ea.collider && !b.entries[j].jump
+                if b.get(j)
+                    .is_some_and(|e| e.collider == ea.collider && !e.jump)
                 {
-                    bi = Some(j as u32);
+                    k = j as u32;
                 }
             }
-            // Every recorded collider has a table entry.
-            let Some(e) = self.table.get(&ea.collider) else {
-                continue;
-            };
-            let (radius, body) = (e.radius, e.record.body.to_bits());
-            let ca = Vector::new(ea.t[0], ea.t[1], ea.t[2]);
-            let cb = bi
-                .and_then(|k| b.map(|s| &s.entries[k as usize]))
-                .map_or(ca, |eb| Vector::new(eb.t[0], eb.t[1], eb.t[2]));
-            let grow = Vector::splat(radius);
-            keyed.push((
-                (body, false),
-                Aabb::new(ca.min(cb) - grow, ca.max(cb) + grow),
-            ));
-            members.push((
-                ea.collider,
-                Member::Hit {
-                    a: ai as u32,
-                    b: bi,
-                    record: Arc::clone(&e.record),
-                },
-            ));
+            next.push(k);
+            // Every recorded collider has a live record while it is in the window.
+            let e = &self.records[ea.rec as usize];
+            keys.push((e.record.body.to_bits(), ai as u32));
         }
-        for c in self
-            .cover
-            .iter()
-            .filter(|c| c.since <= a.tick && c.removed_at > a.tick)
-        {
-            keyed.push(((c.entry.collider.to_bits(), true), c.entry.aabb));
-            members.push((c.entry.collider, Member::Cover(Arc::clone(&c.entry))));
-        }
-        // Members in handle order: the order of a view's entries.
-        let mut order: Vec<usize> = (0..members.len()).collect();
-        order.sort_by_key(|&k| members[k].0);
-        let mut taken: Vec<Option<(ColliderHandle, Member)>> =
-            members.into_iter().map(Some).collect();
-        let members: Vec<Member> = order
-            .iter()
-            .filter_map(|&k| taken[k].take().map(|(_, m)| m))
-            .collect();
-        // Leaves: one per group key, in key order, holding entry indices in handle order.
-        let mut leaves: BTreeMap<(u64, bool), (Aabb, Vec<u32>)> = BTreeMap::new();
-        for (entry, &k) in order.iter().enumerate() {
-            let (key, bounds) = keyed[k];
-            leaves
-                .entry(key)
-                .and_modify(|(b, items)| {
-                    *b = b.merged(&bounds);
-                    items.push(entry as u32);
-                })
-                .or_insert_with(|| (bounds, vec![entry as u32]));
+        let mut interval = Interval {
+            a,
+            b,
+            next,
+            table: Arc::clone(&self.records),
+            bvh: None,
+            groups: LeafGroups::default(),
+        };
+        // Leaves: one per body, in body order, holding member indices in handle order. A body's
+        // colliders usually have consecutive handles, so the keys are often in order already.
+        if !keys.is_sorted() {
+            keys.sort_unstable();
         }
         let mut groups = LeafGroups {
-            starts: Vec::with_capacity(leaves.len() + 1),
-            items: Vec::with_capacity(members.len()),
+            starts: Vec::new(),
+            items: Vec::with_capacity(n),
         };
-        let mut boxes = Vec::with_capacity(leaves.len());
-        for (bounds, items) in leaves.into_values() {
-            groups.starts.push(groups.items.len() as u32);
-            groups.items.extend(items);
-            boxes.push(bounds);
+        let mut boxes: Vec<Aabb> = Vec::new();
+        let mut body = None;
+        for (key, m) in keys {
+            let bounds = interval.bounds(m as usize);
+            if body == Some(key) {
+                if let Some(last) = boxes.last_mut() {
+                    *last = last.merged(&bounds);
+                }
+            } else {
+                body = Some(key);
+                groups.starts.push(groups.items.len() as u32);
+                boxes.push(bounds);
+            }
+            groups.items.push(m);
         }
         groups.starts.push(groups.items.len() as u32);
-        let bvh = (!boxes.is_empty()).then(|| {
-            Arc::new(Bvh::from_iter(
+        interval.bvh = (!boxes.is_empty())
+            .then(|| Bvh::from_iter(BvhBuildStrategy::Binned, boxes.into_iter().enumerate()));
+        interval.groups = groups;
+        interval
+    }
+
+    /// The tree over every removed cover in the window, one leaf each.
+    fn build_cover(&self) -> CoverTree {
+        let entries: Vec<Arc<QueryEntry>> =
+            self.cover.iter().map(|c| Arc::clone(&c.entry)).collect();
+        let ranges = self.cover.iter().map(|c| (c.since, c.removed_at)).collect();
+        let bvh = (!entries.is_empty()).then(|| {
+            Bvh::from_iter(
                 BvhBuildStrategy::Binned,
-                boxes.into_iter().enumerate(),
-            ))
+                entries.iter().enumerate().map(|(i, e)| (i, e.aabb)),
+            )
         });
-        Interval {
-            members,
+        CoverTree {
+            entries,
+            ranges,
             bvh,
-            groups: Arc::new(groups),
         }
     }
 }
@@ -682,5 +908,185 @@ impl std::fmt::Debug for RewoundView {
             .field("view_time", &self.view_time)
             .field("colliders", &self.query.collider_count())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_kernel::{JobSystem, TickTime};
+    use euc_math::{DVec3, Quat, Vec3, WorldPos};
+
+    use super::*;
+    use crate::{BodyDesc, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
+
+    fn wp(x: f64, y: f64, z: f64) -> WorldPos {
+        WorldPos(DVec3::new(x, y, z))
+    }
+
+    /// The same view with every entry posed up front and a tree over each entry: what views
+    /// were before PHYS-19.
+    fn eager(buf: &RewindBuffer, statics: &SceneQuery, t: TickTime) -> SceneQuery {
+        let i = buf.index_of(t).unwrap();
+        let interval = buf.build_interval(i);
+        let mut entries: Vec<QueryEntry> = (0..interval.a.len())
+            .map(|m| interval.entry(m, t.fraction))
+            .collect();
+        entries.extend(
+            buf.cover
+                .iter()
+                .filter(|c| c.since <= t.tick && c.removed_at > t.tick)
+                .map(|c| QueryEntry::clone(&c.entry)),
+        );
+        SceneQuery {
+            origin: statics.origin,
+            tick: t.tick,
+            statics: Arc::clone(&statics.statics),
+            dynamics: Arc::new(QueryTree::new(entries)),
+            moves: Arc::new(BTreeMap::new()),
+            batch_bucket: statics.batch_bucket,
+        }
+    }
+
+    #[test]
+    fn a_lazy_view_hits_what_an_eager_one_does() {
+        let jobs = JobSystem::new(0);
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            gravity: Vec3::ZERO,
+            rewind_ticks: 32,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        // Turning players of cuboid hitboxes, so rotation shows in every hit.
+        let mut bodies = Vec::new();
+        for p in 0..8 {
+            let body = w
+                .create_body(&BodyDesc::kinematic(wp(f64::from(p) * 3.0, 0.0, 0.0)))
+                .unwrap();
+            for b in 0..6 {
+                w.attach_collider(
+                    body,
+                    &ColliderDesc {
+                        hit_relevant: true,
+                        local: euc_math::Transform {
+                            translation: Vec3::new(0.4, 0.3 * b as f32, 0.0),
+                            ..euc_math::Transform::IDENTITY
+                        },
+                        ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.3, 0.1, 0.05)))
+                    },
+                )
+                .unwrap();
+            }
+            bodies.push(body);
+        }
+        // Hit-relevant walls, half of them removed mid-window: removed cover.
+        let walls: Vec<_> = (0..6)
+            .map(|k| {
+                let body = w
+                    .create_body(&BodyDesc::new(
+                        crate::BodyKind::Static,
+                        wp(f64::from(k) * 4.0, 0.5, 4.0),
+                    ))
+                    .unwrap();
+                w.attach_collider(
+                    body,
+                    &ColliderDesc {
+                        hit_relevant: true,
+                        ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(1.0, 1.0, 0.2)))
+                    },
+                )
+                .unwrap();
+                body
+            })
+            .collect();
+        for t in 1..=40u64 {
+            for (p, body) in bodies.iter().enumerate() {
+                let x = p as f64 * 3.0 + 0.05 * t as f64;
+                let turn = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.2 * t as f32);
+                w.set_kinematic_target(*body, wp(x, 0.0, 0.0), turn)
+                    .unwrap();
+            }
+            if t == 25 {
+                for wall in walls.iter().step_by(2) {
+                    w.destroy_body(*wall).unwrap();
+                }
+            }
+            w.step(&jobs, 1.0 / 60.0);
+        }
+        let live = w.query();
+        let buf = w.rewind().unwrap();
+        let (oldest, newest) = (buf.oldest_tick(), buf.newest_tick());
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let filter = QueryFilter::default();
+        let mut hits = 0;
+        for v in 0..20u64 {
+            let tick = oldest + v * (newest - oldest) / 20;
+            let t = TickTime::new(tick, next() * 0.999);
+            let view = buf.view_at(&live, t).unwrap();
+            let reference = eager(buf, &live, t);
+            assert_eq!(view.collider_count(), reference.collider_count());
+            for _ in 0..1000 {
+                let from = wp(
+                    f64::from(next() * 30.0 - 3.0),
+                    f64::from(next() * 2.0 - 0.5),
+                    -5.0,
+                );
+                let dir = Vec3::new(next() - 0.5, next() * 0.4 - 0.2, 1.0).normalize_or_zero();
+                let ray = Ray::new(from, dir, 20.0);
+                let (a, b) = (
+                    view.raycast(&ray, &filter),
+                    reference.raycast(&ray, &filter),
+                );
+                assert_eq!(a, b, "view {t:?}, ray {ray:?}");
+                hits += usize::from(a.is_some());
+            }
+        }
+        assert!(hits > 2000, "{hits} hits");
+    }
+
+    /// Recording one slot at 16 clients of 20 hitboxes, with no step around it (PHYS-19).
+    #[test]
+    #[ignore = "a benchmark"]
+    fn bench_rewind_record_320() {
+        let jobs = JobSystem::new(0);
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            gravity: Vec3::ZERO,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        for p in 0..16 {
+            let body = w
+                .create_body(&BodyDesc::kinematic(wp(f64::from(p), 0.0, 0.0)))
+                .unwrap();
+            for b in 0..20 {
+                w.attach_collider(
+                    body,
+                    &ColliderDesc {
+                        hit_relevant: true,
+                        local: euc_math::Transform {
+                            translation: Vec3::new(0.0, 0.1 * b as f32, 0.0),
+                            ..euc_math::Transform::IDENTITY
+                        },
+                        ..ColliderDesc::new(ShapeRef::sphere(0.12))
+                    },
+                )
+                .unwrap();
+            }
+        }
+        w.step(&jobs, 1.0 / 60.0);
+        for _ in 0..40 {
+            w.record_rewind_next();
+        }
+        euc_verify_harness::bench::measure("euc_physics::bench_rewind_record_320", || {
+            w.record_rewind_next();
+        });
+        assert_eq!(w.rewind().unwrap().stats().colliders, 320);
     }
 }
