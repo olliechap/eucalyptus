@@ -1,0 +1,219 @@
+//! Predicted spawns and despawns (NETC-14): the ECS-10 contract's design.
+//!
+//! A prediction system spawns through [`PredictionContext::spawn`] with a key gameplay derives
+//! (for example from the input tick and an ability slot) for the entity it spawns `by` (the
+//! pawn or weapon). On the server that spawns an entity carrying [`SpawnKey`], which replicates,
+//! and `by`'s `Owner` or `HostOwned`. On a client it spawns a local predicted entity carrying
+//! [`PredictedSpawn`]. When the server's entity with the same key arrives owned by this client,
+//! it waits out of prediction until the next `reconcile`, which re-simulates from the tick
+//! before the spawn with the server's entity in the copy's place; every later spawn under that
+//! key reaches the server's entity. The local entity is then gone: handles to it dangle, and
+//! `ReconcileReport::spawns_matched` names both, so presentation moves what it attached in the
+//! same frame. (Long term, replication rebinds the server's id to the local entity; NETC-07.)
+//!
+//! A predicted spawn is never matched by its `Entity`, only by its key. A rollback past it takes
+//! it out of prediction, and re-simulation's spawn under its key brings the same entity back
+//! (a local spawn re-simulation does not repeat is despawned), so handles, children and effects
+//! on it survive corrections. One the server never spawns is despawned when its tick leaves the
+//! rewind window.
+//!
+//! [`PredictionContext::despawn`] despawns at once on the server. On a client it is deferred: the
+//! entity loses [`Predicted`], so it leaves prediction queries, and gains [`PredictedDespawn`].
+//! The server confirms by despawning it; a server state at or after the despawn tick overrules
+//! it, and the entity is predicted again from that state. A rollback to before the despawn tick
+//! undoes it. A local predicted spawn despawned this way goes when the tick leaves the window.
+//! The entity stays in the world, and other gameplay queries still see it: presentation filters
+//! `Without<PredictedDespawn>`.
+//!
+//! Spawned entities have no physics body from netcode; one a game gives them is the game's to
+//! remove with the entity.
+
+use std::collections::BTreeMap;
+
+use euc_ecs::{Component, Entity, Resource, World};
+use euc_reflect::Reflect;
+use euc_replication::Replicated;
+use euc_transport::NetCodec;
+
+use euc_replication::Owner;
+
+use crate::predict::{HostOwned, Inputs, Predicted, PredictionContext};
+
+/// The key the owning client predicted a server entity under. The server's
+/// [`PredictionContext::spawn`] adds it; register it with replication on both sides.
+#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq, Eq)]
+#[replicated(stream = snapshot, condition = All)]
+pub struct SpawnKey {
+    pub key: u32,
+}
+
+impl Component for SpawnKey {}
+
+/// A client's predicted spawn that no server entity has matched yet: its key and the tick it
+/// was spawned at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PredictedSpawn {
+    pub key: u32,
+    pub tick: u64,
+}
+
+impl Component for PredictedSpawn {}
+
+/// A client's predicted despawn waiting for the server: the tick it was despawned at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PredictedDespawn {
+    pub tick: u64,
+}
+
+impl Component for PredictedDespawn {}
+
+/// Out of prediction until a spawn under its key reaches it: a server entity whose local copy
+/// it is about to replace, or any predicted spawn during re-simulation of the ticks before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Unspawned;
+
+impl Component for Unspawned {}
+
+/// The keys a server entity matched on this client, with their spawn ticks, while those ticks
+/// are in the rewind window.
+#[derive(Default, Debug)]
+pub(crate) struct SpawnLedger {
+    pub(crate) confirmed: BTreeMap<u32, u64>,
+}
+
+impl Resource for SpawnLedger {}
+
+/// Entities holding `T`, with it, in entity order.
+pub(crate) fn with<T: Component + Copy>(world: &mut World) -> Vec<(Entity, T)> {
+    let mut out: Vec<(Entity, T)> = world
+        .query::<(Entity, &T)>()
+        .iter(world)
+        .map(|(e, t)| (e, *t))
+        .collect();
+    out.sort_unstable_by_key(|(e, _)| e.to_bits());
+    out
+}
+
+/// The server entity on this client under `key`: owned (predicted, or held back during
+/// re-simulation) and not a local copy.
+pub(crate) fn server_entity(world: &mut World, key: u32) -> Option<Entity> {
+    with::<SpawnKey>(world)
+        .into_iter()
+        .filter(|(e, k)| {
+            k.key == key
+                && world.get::<PredictedSpawn>(*e).is_none()
+                && (world.get::<Predicted>(*e).is_some() || world.get::<Unspawned>(*e).is_some())
+        })
+        .map(|(e, _)| e)
+        .next()
+}
+
+/// The owner an entity carries on the server: its connection, or the host.
+fn owner_of(world: &World, e: Entity) -> (Option<Owner>, bool) {
+    (
+        world.get::<Owner>(e).copied(),
+        world.get::<HostOwned>(e).is_some(),
+    )
+}
+
+impl PredictionContext<'_> {
+    /// Spawns the entity a prediction system predicts under `key`, for `by` (the pawn or weapon
+    /// whose owner predicts it). The key is unique per owner within the rewind window.
+    ///
+    /// On the server: a new entity with [`SpawnKey`] and `by`'s `Owner` or `HostOwned`, which
+    /// the owner's client matches; a second live entity with the same owner and key is refused
+    /// (`None`, with a warning). On a client: the server's entity under the key when it is here,
+    /// else the local predicted spawn under it (the same entity across rollbacks), else a new
+    /// one with [`Predicted`] and [`PredictedSpawn`]. `None` on a client when the server's entity
+    /// under a matched key is gone. The caller sets its components either way, so re-simulation
+    /// reproduces them.
+    pub fn spawn(&self, world: &mut World, by: Entity, key: u32) -> Option<Entity> {
+        if let Inputs::Server { .. } = self.inputs {
+            let owner = owner_of(world, by);
+            let taken = with::<SpawnKey>(world)
+                .into_iter()
+                .any(|(e, k)| k.key == key && owner_of(world, e) == owner);
+            if taken {
+                tracing::warn!(
+                    "netcode: a second spawn under key {key} for the same owner was refused"
+                );
+                return None;
+            }
+            let e = world.spawn();
+            let _ = world.insert(e, SpawnKey { key });
+            match owner {
+                (Some(o), _) => {
+                    let _ = world.insert(e, o);
+                }
+                (None, true) => {
+                    let _ = world.insert(e, HostOwned);
+                }
+                (None, false) => {}
+            }
+            return Some(e);
+        }
+        let confirmed = world
+            .resource::<SpawnLedger>()
+            .is_some_and(|l| l.confirmed.contains_key(&key));
+        if let Some(e) = server_entity(world, key) {
+            if world.get::<Unspawned>(e).is_some() {
+                let _ = world.remove::<Unspawned>(e);
+                let _ = world.insert(e, Predicted);
+            }
+            if !confirmed {
+                ledger(world).confirmed.insert(key, self.tick);
+            }
+            return Some(e);
+        }
+        if confirmed {
+            return None;
+        }
+        if let Some((e, _)) = with::<PredictedSpawn>(world)
+            .into_iter()
+            .find(|(_, s)| s.key == key)
+        {
+            // Back from a rollback: the same entity, spawned again at this tick.
+            if world.get::<Unspawned>(e).is_some() {
+                let _ = world.remove::<Unspawned>(e);
+                let _ = world.insert(e, Predicted);
+                let _ = world.insert(
+                    e,
+                    PredictedSpawn {
+                        key,
+                        tick: self.tick,
+                    },
+                );
+            }
+            return Some(e);
+        }
+        let e = world.spawn();
+        let _ = world.insert(e, Predicted);
+        let _ = world.insert(
+            e,
+            PredictedSpawn {
+                key,
+                tick: self.tick,
+            },
+        );
+        Some(e)
+    }
+
+    /// Despawns `entity`: at once on the server; deferred on a client (see the module docs).
+    pub fn despawn(&self, world: &mut World, entity: Entity) {
+        if let Inputs::Server { .. } = self.inputs {
+            let _ = world.despawn(entity);
+            return;
+        }
+        if world.get::<Predicted>(entity).is_some() {
+            let _ = world.remove::<Predicted>(entity);
+            let _ = world.insert(entity, PredictedDespawn { tick: self.tick });
+        }
+    }
+}
+
+pub(crate) fn ledger(world: &mut World) -> &mut SpawnLedger {
+    if world.resource::<SpawnLedger>().is_none() {
+        world.insert_resource(SpawnLedger::default());
+    }
+    world.resource_mut::<SpawnLedger>().expect("inserted above")
+}

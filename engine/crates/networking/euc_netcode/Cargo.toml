@@ -18,6 +18,7 @@ euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_netcode_macros = { workspace = true }
 euc_physics = { workspace = true }
+euc_reflect = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 thiserror = { workspace = true }
@@ -26,7 +27,6 @@ tracing = { workspace = true }
 [dev-dependencies]
 # tests/alloc.rs counts allocations.
 euc_memory = { workspace = true }
-euc_reflect = { workspace = true }
 euc_verify_harness = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.

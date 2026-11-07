@@ -168,6 +168,8 @@ pub(crate) trait Erased: Send + Sync {
     fn entities(&self, out: &mut Vec<Entity>);
     /// Whether `entity` has this component and it carries the entity's pose.
     fn carries_pose(&self, world: &World, entity: Entity) -> bool;
+    /// Copies the component from `from` to `to`, when `from` has it.
+    fn copy(&self, world: &mut World, from: Entity, to: Entity);
 }
 
 struct Typed<T: PredictedComponent> {
@@ -260,6 +262,12 @@ impl<T: PredictedComponent> Erased for Typed<T> {
 
     fn entities(&self, out: &mut Vec<Entity>) {
         out.extend(self.pending.values().map(|p| p.0));
+    }
+
+    fn copy(&self, world: &mut World, from: Entity, to: Entity) {
+        if let Some(v) = world.get::<T>(from).copied() {
+            let _ = world.insert(to, v);
+        }
     }
 }
 

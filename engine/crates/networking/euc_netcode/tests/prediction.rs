@@ -19,15 +19,17 @@ use euc_input::{InputFrame, InputSchema};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
     decay_visual_offsets, send_timing_report, take_timing_report, HostOwned, InputHistory,
-    NetVisualOffset, NoVisualSmoothing, Predicted, PredictedComponent, PredictedPose,
-    PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionContext,
-    PredictionServer, ServerTimingReport, SmoothingConfig, VisualError,
+    NetVisualOffset, NoVisualSmoothing, Predicted, PredictedComponent, PredictedDespawn,
+    PredictedPose, PredictedSpawn, PredictedStep, Prediction, PredictionClient, PredictionConfig,
+    PredictionContext, PredictionServer, ServerTimingReport, SmoothingConfig, SpawnKey,
+    VisualError,
 };
 use euc_physics::{BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
 use euc_reflect::Reflect;
 use euc_replication::{
-    replication_channels, NetClassDesc, NetReplicate, Owner, Replicated, ReplicationChannels,
-    ReplicationClient, ReplicationCommandsExt, ReplicationRegistry, ReplicationServer,
+    replication_channels, NetClass, NetClassDesc, NetReplicate, Owner, Replicated,
+    ReplicationChannels, ReplicationClient, ReplicationCommandsExt, ReplicationRegistry,
+    ReplicationServer,
 };
 use euc_transport::{
     Channel, ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc,
@@ -153,6 +155,37 @@ fn script(c: usize, tick: u64, schema: &InputSchema) -> InputFrame {
     frame(curves()(c, tick), tick, schema)
 }
 
+/// A predicted shot (NETC-14): spawned under a key every `FIRE_EVERY` ticks by each predicted
+/// pawn, flying along x, and despawned at `SHOT_LIFE` ticks old.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+#[predicted]
+struct Shot {
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
+    x: f32,
+    age: u16,
+}
+impl Component for Shot {}
+
+const FIRE_EVERY: u64 = 40;
+const SHOT_LIFE: u16 = 20;
+
+/// Whether a world fires shots, and how: only scenes that insert it do.
+#[derive(Clone, Copy)]
+struct Shots {
+    /// The server's world: shots get `NetReplicate` and the pawn's `Owner`.
+    server: Option<NetClass>,
+    spawn: bool,
+    despawn: bool,
+}
+impl Resource for Shots {}
+
+/// The keys a client fired the first time it predicted them: one-shot effects play once a key.
+#[derive(Default)]
+struct Fired(Vec<u32>);
+impl Resource for Fired {}
+
 fn predicted(world: &mut World) -> Vec<Entity> {
     let mut out: Vec<Entity> = world
         .query_filtered::<Entity, With<Predicted>>()
@@ -194,6 +227,59 @@ fn prediction() -> Prediction {
                 }
             }
             world.insert(e, s).unwrap();
+        }
+    });
+    p.register::<Shot>();
+    p.add_system("fire", |world: &mut World, cx: &PredictionContext<'_>| {
+        let Some(rules) = world.resource::<Shots>().copied() else {
+            return;
+        };
+        if !cx.tick.is_multiple_of(FIRE_EVERY) || !rules.spawn {
+            return;
+        }
+        for e in predicted(world) {
+            let Some(s) = world.get::<PawnState>(e).copied() else {
+                continue;
+            };
+            // The key a game would derive from the input tick and the weapon slot.
+            let key = cx.tick as u32;
+            let Some(shot) = cx.spawn(world, e, key) else {
+                continue;
+            };
+            world.insert(shot, Shot { x: s.x, age: 0 }).unwrap();
+            if let Some(class) = rules.server {
+                // The spawn carries the pawn's owner already.
+                assert_eq!(world.get::<Owner>(shot), world.get::<Owner>(e));
+                world
+                    .insert(
+                        shot,
+                        NetReplicate {
+                            class,
+                            template: None,
+                        },
+                    )
+                    .unwrap();
+            } else if cx.first_time_predicted
+                && let Some(log) = world.resource_mut::<Fired>()
+            {
+                log.0.push(key);
+            }
+        }
+    });
+    p.add_system("fly", |world: &mut World, cx: &PredictionContext<'_>| {
+        let Some(rules) = world.resource::<Shots>().copied() else {
+            return;
+        };
+        for e in predicted(world) {
+            let Some(mut shot) = world.get::<Shot>(e).copied() else {
+                continue;
+            };
+            shot.x += 0.25;
+            shot.age += 1;
+            world.insert(e, shot).unwrap();
+            if shot.age >= SHOT_LIFE && rules.despawn {
+                cx.despawn(world, e);
+            }
         }
     });
     p.add_after_physics(
@@ -323,7 +409,10 @@ fn add_ball(physics: &mut PhysicsWorld) -> BodyHandle {
 fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     let mut b = ReplicationRegistry::builder();
     b.register::<PawnState>().unwrap();
+    b.register::<Shot>().unwrap();
+    b.register::<SpawnKey>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
+    b.register_class(NetClassDesc::new("shot", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
 }
 
@@ -1643,4 +1732,269 @@ fn a_camera_attached_weapon_follows_the_smoothed_camera() {
         (weapon_shift - camera_shift).length() < 1e-5,
         "{weapon_shift:?} {camera_shift:?}"
     );
+}
+
+// ------------------------------------------------------------- NETC-14: predicted spawns
+
+impl Scene {
+    /// Turns shots on: the clients predict them, and the server spawns and despawns them as
+    /// told.
+    fn shots(&mut self, server_spawns: bool, server_despawns: bool) {
+        // Registration order fixes class ids, so any world's registry names the same class.
+        let class = registry(&mut World::new(WorldDesc::default()))
+            .class("shot")
+            .expect("registered");
+        self.server_world.insert_resource(Shots {
+            server: Some(class),
+            spawn: server_spawns,
+            despawn: server_despawns,
+        });
+        for c in &mut self.clients {
+            c.world.insert_resource(Shots {
+                server: None,
+                spawn: true,
+                despawn: true,
+            });
+            c.world.insert_resource(Fired::default());
+        }
+    }
+}
+
+/// Each key among the client's own shots: local predicted spawns and owned server shots.
+fn own_shot_keys(world: &mut World) -> Vec<u32> {
+    let mut keys: Vec<u32> = world
+        .query::<(Entity, &PredictedSpawn)>()
+        .iter(world)
+        .map(|(_, s)| s.key)
+        .collect();
+    let owned: Vec<(Entity, u32)> = world
+        .query::<(Entity, &SpawnKey)>()
+        .iter(world)
+        .map(|(e, k)| (e, k.key))
+        .collect();
+    for (e, k) in owned {
+        if world.get::<Predicted>(e).is_some() || world.get::<PredictedDespawn>(e).is_some() {
+            keys.push(k);
+        }
+    }
+    keys.sort_unstable();
+    keys
+}
+
+/// Spawned under its key on both sides, the server's shot replaces the client's prediction,
+/// which is never matched by `Entity`; the server's despawn confirms the predicted one.
+#[test]
+fn a_predicted_shot_is_confirmed_by_its_key() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(true, true);
+    s.run(200);
+    // Mid-life: each client's newest shot is on the server and has reached the client.
+    while s.tick % FIRE_EVERY != 12 {
+        s.step();
+    }
+    let ring = s.clients[0].predict.config().ring_ticks() as u64;
+    for i in 0..2 {
+        let tick = s.tick;
+        let conn = s.conn(i).unwrap();
+        let c = &mut s.clients[i];
+        let stats = c.predict.stats().clone();
+        assert!(stats.spawns_confirmed >= 4, "client {i}: {stats:?}");
+        assert_eq!(stats.spawns_expired, 0, "client {i}");
+        // Shots take no ownership change: a predicted despawn keeps the client's own.
+        assert_eq!(stats.late_ownership, 0, "client {i}: {stats:?}");
+        // One own shot per key: a prediction and the server's shot are never both here.
+        let mut keys = own_shot_keys(&mut c.world);
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "client {i}: {keys:?}");
+        // A local shot left is one the server has not sent yet.
+        let newest = c.predict.newest_tick().unwrap();
+        for (_, p) in c.world.query::<(Entity, &PredictedSpawn)>().iter(&c.world) {
+            assert!(p.tick + ring > newest, "client {i}: {p:?}");
+        }
+        // Every despawn the client predicted, the server confirmed.
+        for (_, d) in c
+            .world
+            .query::<(Entity, &PredictedDespawn)>()
+            .iter(&c.world)
+        {
+            assert!(d.tick + ring > newest, "client {i}: {d:?}");
+        }
+        // Each live server shot this client owns is predicted, and what the client predicted
+        // for the server's tick is the server's state.
+        let server_shots: Vec<(Entity, Shot)> = s
+            .server_world
+            .query::<(Entity, &Shot)>()
+            .iter(&s.server_world)
+            .map(|(e, sh)| (e, *sh))
+            .collect();
+        let mut checked = 0;
+        for (e, sv) in server_shots {
+            if s.server_world.get::<Owner>(e) != Some(&Owner(conn)) {
+                continue;
+            }
+            let Some(proxy) = s.proxy(i, e) else { continue };
+            let c = &s.clients[i];
+            assert!(c.world.get::<Predicted>(proxy).is_some(), "client {i}");
+            if let Some(p) = c.predict.predicted_at::<Shot>(proxy, tick) {
+                assert!(Shot::matches(&p, &sv), "client {i}: {p:?} {sv:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 1, "client {i}");
+    }
+}
+
+/// A shot the server never spawns is removed once its tick leaves the window.
+#[test]
+fn a_shot_the_server_never_spawns_is_removed_after_the_window() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(false, true);
+    s.run(200);
+    let ring = s.clients[0].predict.config().ring_ticks() as u64;
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        let stats = c.predict.stats().clone();
+        assert!(stats.spawns_expired >= 4, "client {i}: {stats:?}");
+        assert_eq!(stats.spawns_confirmed, 0, "client {i}");
+        let newest = c.predict.newest_tick().unwrap();
+        for (_, p) in c.world.query::<(Entity, &PredictedSpawn)>().iter(&c.world) {
+            assert!(p.tick + ring > newest, "client {i}: {p:?}");
+        }
+        assert!(own_shot_keys(&mut c.world).len() <= 1, "client {i}");
+    }
+}
+
+/// A rollback past a predicted spawn takes it out of prediction, and re-simulation spawns it
+/// again under its key: the same entity, bit-identical.
+#[test]
+fn a_rollback_past_a_predicted_spawn_keeps_its_entity() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    // No server shots, so nothing matches the prediction while it is checked.
+    s.shots(false, true);
+    while s.clients[0].predict.newest_tick().unwrap() % FIRE_EVERY != 4 {
+        s.step();
+    }
+    let c = &mut s.clients[0];
+    let newest = c.predict.newest_tick().unwrap();
+    let find = |world: &mut World| -> Vec<(Entity, PredictedSpawn, Shot)> {
+        world
+            .query::<(Entity, &PredictedSpawn, &Shot)>()
+            .iter(world)
+            .map(|(e, p, sh)| (e, *p, *sh))
+            .collect()
+    };
+    let before = find(&mut c.world);
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0].1.tick, newest - 4);
+    let ticks = c
+        .predict
+        .resimulate(&mut c.world, &c.history, newest - 6)
+        .expect("in the ring");
+    assert_eq!(ticks, 6);
+    let after = find(&mut c.world);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].0, before[0].0, "the same entity");
+    assert!(c.world.get::<Predicted>(after[0].0).is_some());
+    assert_eq!(after[0].1, before[0].1);
+    assert_eq!(after[0].2.x.to_bits(), before[0].2.x.to_bits());
+    assert_eq!(after[0].2.age, before[0].2.age);
+    // A rollback that stays after the spawn keeps the entity.
+    c.predict
+        .resimulate(&mut c.world, &c.history, newest - 2)
+        .expect("in the ring");
+    assert_eq!(find(&mut c.world)[0].0, after[0].0);
+}
+
+/// The server keeps a shot the client predicted gone: its state at or after the despawn tick
+/// overrules the despawn, and the client predicts the shot on from it.
+#[test]
+fn a_predicted_despawn_the_server_overrules() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(true, false);
+    s.run(200);
+    for i in 0..2 {
+        let conn = s.conn(i).unwrap();
+        let stats = s.clients[i].predict.stats().clone();
+        assert!(stats.despawns_overruled >= 1, "client {i}: {stats:?}");
+        assert_eq!(stats.late_ownership, 0, "client {i}: {stats:?}");
+        // Every server shot this client owns, older than its life, is still on the client.
+        let old: Vec<Entity> = s
+            .server_world
+            .query::<(Entity, &Shot)>()
+            .iter(&s.server_world)
+            .filter(|(_, sh)| sh.age > SHOT_LIFE + 10)
+            .map(|(e, _)| e)
+            .collect();
+        let mut seen = 0;
+        for e in old {
+            if s.server_world.get::<Owner>(e) != Some(&Owner(conn)) {
+                continue;
+            }
+            let proxy = s.proxy(i, e).expect("the client keeps the shot");
+            assert!(s.clients[i].world.is_alive(proxy));
+            seen += 1;
+        }
+        assert!(seen >= 2, "client {i}: {seen}");
+    }
+}
+
+/// After every step, each client holds one own shot per key, a server shot under a key waits out
+/// of prediction until it replaces the local one, and each key fired its one-shot effect once.
+#[test]
+fn one_own_shot_per_key_on_every_step() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(true, true);
+    let mut matched = 0;
+    for step in 0..400 {
+        s.step();
+        for (i, c) in s.clients.iter_mut().enumerate() {
+            let mut keys = own_shot_keys(&mut c.world);
+            let n = keys.len();
+            keys.dedup();
+            assert_eq!(keys.len(), n, "client {i}, step {step}: {keys:?}");
+            matched += c.predict.last_report().spawns_matched.len();
+            for m in &c.predict.last_report().spawns_matched {
+                assert!(!c.world.is_alive(m.local), "client {i}: {m:?}");
+                assert!(
+                    c.world.get::<Predicted>(m.server).is_some(),
+                    "client {i}: {m:?}"
+                );
+            }
+        }
+    }
+    assert!(matched >= 8, "{matched}");
+    for (i, c) in s.clients.iter().enumerate() {
+        let fired = &c.world.resource::<Fired>().unwrap().0;
+        let mut once = fired.clone();
+        once.dedup();
+        assert_eq!(&once, fired, "client {i}: a key fired twice");
+        assert!(fired.len() >= 8, "client {i}: {fired:?}");
+    }
+}
+
+/// The server refuses a second live spawn under the same owner and key.
+#[test]
+fn the_server_refuses_a_second_spawn_under_one_key() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    let conns = BTreeMap::new();
+    let w = &mut s.server_world;
+    let pawn = s.pawns[0];
+    let mut p = Prediction::new();
+    let spawned = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let out = std::sync::Arc::clone(&spawned);
+    p.add_system(
+        "twice",
+        move |world: &mut World, cx: &PredictionContext<'_>| {
+            for _ in 0..2 {
+                out.lock().unwrap().push(cx.spawn(world, pawn, 7));
+            }
+        },
+    );
+    let mut server = PredictionServer::new(p);
+    server.run_before_physics(w, 1, &conns, None);
+    let got = spawned.lock().unwrap().clone();
+    assert!(got[0].is_some() && got[1].is_none(), "{got:?}");
+    let e = got[0].unwrap();
+    assert_eq!(w.get::<Owner>(e), w.get::<Owner>(pawn));
+    assert_eq!(w.get::<SpawnKey>(e), Some(&SpawnKey { key: 7 }));
 }

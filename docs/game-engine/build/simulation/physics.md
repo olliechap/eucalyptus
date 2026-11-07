@@ -428,9 +428,6 @@ Still open:
 - `bench_rewind_rays` is over 0.15 ms on 4 workers. What is left is the ray cost itself: 500 rays
   through the live `SceneQuery` narrow phase at 3,000 hitboxes, rays not batched in Morton order,
   and four workers on a 4-vCPU VM.
-- Person check: the benches on the reference machine.
-
-Still open:
 - Person check: the rewind benches on the reference machine (14 workers).
 
 ### PHYS-17 Snapshot and restore cost

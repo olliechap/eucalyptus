@@ -16,6 +16,10 @@
 //!   snaps, and [`PredictionContext::first_time_predicted`] keeps one-shot effects out of
 //!   re-simulation.
 //! - NETC-12: `#[derive(PredictedComponent)]`, below.
+//! - NETC-14: predicted spawns and despawns: [`PredictionContext::spawn`] under a key gameplay
+//!   derives, matched to the server's entity by its [`SpawnKey`] and never by `Entity`, and
+//!   [`PredictionContext::despawn`], deferred on a client until the server confirms or
+//!   overrules it.
 //! - NETC-13: the kernel plugins, [`NetcodeClientPlugin`] and [`NetcodeServerPlugin`], which run
 //!   all of the above in the frame beside replication's.
 //!
@@ -113,6 +117,7 @@ mod predict;
 mod reconcile;
 mod report;
 mod smooth;
+mod spawn;
 
 pub use buffer::{
     InputBufferConfig, InputBufferStats, ReceiveOutcome, ServerInputBuffer, TakenInput,
@@ -138,7 +143,7 @@ pub use predict::{
 };
 pub use reconcile::{
     send_timing_report, take_timing_report, PredictionClient, PredictionConfig, PredictionServer,
-    PredictionStats, ReconcileReport,
+    PredictionStats, ReconcileReport, SpawnMatch,
 };
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
@@ -146,6 +151,7 @@ pub use report::{
 pub use smooth::{
     decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig, VisualDecay,
 };
+pub use spawn::{PredictedDespawn, PredictedSpawn, SpawnKey};
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
