@@ -229,7 +229,7 @@ stays in `euc_knowledge`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REFL-09 | todo |
+| P3b | M | REFL-09 | review |
 
 **Goal.** `SessionValues`: a map of `Session` setting values checked against the catalogue (the key
 exists, its scope is `Session`, the value fits its kind), layered last over a game's resolved values.
@@ -245,6 +245,30 @@ crate reads is reported, and one a crate reads passes.
 **Done when.** `cargo test -p euc_reflect`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No `Session` value is ever written to a file; `settings_set` still refuses `Session` keys.
+
+**Built (review).**
+- `euc_reflect::settings::SessionValues` holds a session's values for `Session` settings:
+  - `set(catalogue, key, value)` checks that the key exists, that it is a `Session` setting, that
+    it is live (as `settings_set` requires), and that the value fits its kind and is offered.
+  - `from_values` checks a whole map before open and returns every problem.
+  - `open()` fixes the `restart` settings; a later change to one is refused, and setting the same
+    value again is not a change.
+  - `apply(&mut Resolved)` layers the values last, with a new `Source::Session`.
+  - Nothing writes a file. `settings_set` and `config_dir(Session)` are unchanged, so a
+    `Session` key is still refused there.
+- The catalogue check's blanket refusal of live `Session` settings is gone. A live one now
+  falls under the usual rule in `euc_knowledge::settings::check_project`: some source file of
+  the module's crates must name it. A value file holding a `Session` key stays an error, as a
+  key of another scope.
+- `settings.md` §3, §6 and §7 take the ruling's text, and §6 names `SessionValues`.
+- Tests:
+  - `euc_reflect`: session values override resolved values; another scope, an unknown key, a bad
+    value and a setting not built yet are refused; a `restart` setting is fixed at open; a
+    catalogue with live `Session` settings has no problems; a value file with a `Session` key is
+    reported.
+  - `euc_knowledge`: a one-module project in a temporary folder, with a live `Session` setting
+    its crate names (no problem) and one it does not ("no source file").
+- No `Session` row turns live here: each module does that in its own next WP, after MCP-22.
 
 ### REFL-11 Object-safe `Reflect`
 

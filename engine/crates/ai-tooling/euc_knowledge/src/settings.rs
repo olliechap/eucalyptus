@@ -153,6 +153,61 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
     }
 
+    /// A one-module project in a temporary folder: `net-demo` owns `euc_net_demo`, declares
+    /// two live `Session` settings, and its crate's source names only the first.
+    fn session_project() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("euc_session_check_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let specs = root.join("docs/game-engine/modules/networking");
+        fs::create_dir_all(&specs).unwrap();
+        fs::write(
+            specs.join("net-demo.md"),
+            "# Net demo (`euc_net_demo`)\n\n| Field | Value |\n|---|---|\n| Crate(s) | `euc_net_demo` |\n\n## What to build\n",
+        )
+        .unwrap();
+        let setting = |key: &str| {
+            format!(
+                "(key: \"{key}\", name: \"N\", help: \"H.\", kind: Toggle, default: false, scope: Session, phase: 3, live: true, spec: \"What to build\")"
+            )
+        };
+        fs::write(
+            specs.join("net-demo.settings.ron"),
+            format!(
+                "(module: \"net-demo\", prefixes: [\"demo.\"], settings: [{}, {}])",
+                setting("demo.read"),
+                setting("demo.unread")
+            ),
+        )
+        .unwrap();
+        let src = root.join("engine/crates/networking/euc_net_demo/src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("lib.rs"),
+            "pub const READ: &str = \"demo.read\";\n",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn a_live_session_setting_needs_a_crate_that_reads_it() {
+        // REFL-10: no blanket refusal of live `Session` settings; the usual rule applies.
+        let root = session_project();
+        let problems = check_project(&root).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let about = |key: &str| -> Vec<String> {
+            problems
+                .iter()
+                .filter(|p| p.key.as_deref() == Some(key))
+                .map(|p| p.message.clone())
+                .collect()
+        };
+        assert_eq!(about("demo.read"), Vec::<String>::new());
+        let unread = about("demo.unread");
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        assert!(unread[0].contains("no source file"), "{unread:?}");
+    }
+
     #[test]
     fn the_engine_settings_catalogue_is_sound() {
         let root = engine_root();

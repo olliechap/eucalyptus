@@ -113,7 +113,7 @@ setting says so and why. A later change to that value is a normal settings chang
 | `Game` | With one game, shared through git | The studio's Settings page for that game; `settings_set` |
 | `Project` | For the whole project, shared through git | The studio's Settings page; `settings_set` |
 | `Studio` | One person's studio preferences | The studio only. Agents can read them |
-| `Session` | Nowhere. Set in a running session and gone when it ends | Play and headless sessions, when they exist |
+| `Session` | Nowhere. Set in a running session and gone when it ends | The session's values: what Play or `session_open` opens it with, and `session_set` while it runs |
 
 A `Game` setting with `player` set is also a row in the game's settings menu. The game's saved
 value is what a new player starts with.
@@ -169,9 +169,20 @@ stays greyed out until its option says `live: true`. To make a setting work:
 2. Set `live: true` in the module's settings file.
 3. Run the checks. The check fails if no source file of the module's crates names the key.
 
-Until session values exist (REFL-10), the check refuses a live `Session` setting: nothing in the
-engine can set one yet, so a live one would pretend to work. A crate may already read a `Session`
-key; it goes live once REFL-10 and MCP-22 have landed.
+A `Session` setting is never saved. It takes its value from the session: the values a session opens
+with (the studio's Play, `session_open`'s `settings`, a test, or a server's launch arguments), or
+`session_set` while it runs. A `Session` setting with `restart` is fixed when the session opens.
+Like any other setting it is `live` once a crate reads it, from the session's resolved values.
+
+A setting that weakens security (accepting dev tokens, skipping validation) is a `Session` setting
+with `restart`. Its crate reads it only in builds with the `tools` feature, never from saved or
+remote values, and has a test that a build without `tools` ignores it; telemetry's `LOCKED_CVARS`
+lists it.
+
+In code, `euc_reflect::settings::SessionValues` holds a session's values (REFL-10). It checks each
+one against the catalogue (the key exists, it is a `Session` setting, it is live, the value fits
+its kind), refuses a change to a `restart` setting once the session is open, and layers the values
+last over the resolved values, as `Source::Session`. It writes no file.
 
 ## 7. Checks
 
@@ -186,7 +197,8 @@ cargo run -p xtask -- check-settings rhi        # one module's problems
 spec with no settings file, a duplicate key or prefix, a key outside its module's prefixes, a
 default or tier value outside its kind, a rule naming a setting that does not exist, a `spec`
 heading the spec does not have, a preset whose defaults break a rule, a live setting no crate
-reads, a saved value its declaration does not accept, a saved value that is not offered, and a
+reads, a saved value its declaration does not accept, a value file holding a `Session` key
+(reported as a key of another scope), a saved value that is not offered, and a
 `first_launch` that is not an option of a player profile choice.
 
 It also checks `docs/game-engine/new-game.ron`, the questions a new game is made from: every

@@ -910,12 +910,6 @@ impl Catalogue {
                 {
                     report(key, "unit is empty".into());
                 }
-                if setting.live && setting.scope == Scope::Session {
-                    report(
-                        key,
-                        "session settings arrive with Play; none is live".into(),
-                    );
-                }
             }
         }
         for (module, setting) in self.settings() {
@@ -1149,6 +1143,8 @@ pub enum Source {
     Default,
     Preset(Tier),
     Saved,
+    /// The session's own value ([`SessionValues`]), layered over everything else.
+    Session,
 }
 
 impl Source {
@@ -1157,6 +1153,7 @@ impl Source {
             Source::Default => "default",
             Source::Preset(_) => "preset",
             Source::Saved => "saved",
+            Source::Session => "session",
         }
     }
 }
@@ -1176,6 +1173,107 @@ impl Resolved {
 
     pub fn source(&self, key: &str) -> Option<Source> {
         self.values.get(key).map(|(_, source)| *source)
+    }
+}
+
+/// A running session's values for `Session` settings: what Play, `session_open`, a test or a
+/// server's launch arguments open it with, and changes while it runs. They are layered last over
+/// the game's resolved values ([`Self::apply`]) and never saved: nothing here writes a file.
+///
+/// Every value is checked against the catalogue: the key exists, it is a `Session` setting, the
+/// engine reads it (`live`), and the value fits its kind. A setting with `restart` is fixed once
+/// the session opens ([`Self::open`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionValues {
+    values: Values,
+    open: bool,
+}
+
+impl SessionValues {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Checks every value of `values`, as [`Self::set`] does, before the session opens. On a
+    /// refusal nothing is kept and every problem is returned.
+    pub fn from_values(catalogue: &Catalogue, values: &Values) -> Result<Self, Vec<Problem>> {
+        let mut session = Self::new();
+        let problems: Vec<Problem> = values
+            .iter()
+            .filter_map(|(key, value)| {
+                session
+                    .set(catalogue, key, value.clone())
+                    .err()
+                    .map(|message| Problem {
+                        module: catalogue
+                            .owner(key)
+                            .map(|m| m.module.clone())
+                            .unwrap_or_default(),
+                        key: Some(key.clone()),
+                        message,
+                    })
+            })
+            .collect();
+        if problems.is_empty() {
+            Ok(session)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// Sets `key` for this session, after the catalogue checks. Once the session is open a
+    /// setting with `restart` refuses a change.
+    pub fn set(
+        &mut self,
+        catalogue: &Catalogue,
+        key: &str,
+        value: SettingValue,
+    ) -> Result<(), String> {
+        let Some(setting) = catalogue.setting(key) else {
+            return Err("no module declares this setting".into());
+        };
+        if setting.scope != Scope::Session {
+            return Err(format!(
+                "is a {} setting, not a session one",
+                setting.scope.as_str()
+            ));
+        }
+        if !setting.live {
+            return Err("is not built yet, so the engine ignores it".into());
+        }
+        let value = setting.kind.accept(&value)?;
+        setting.settable(&value)?;
+        if self.open && setting.restart && self.get(key) != Some(&value) {
+            return Err("is fixed when the session opens".into());
+        }
+        self.values.set(key, value);
+        Ok(())
+    }
+
+    /// Marks the session open: from now on a `restart` setting keeps its value.
+    pub fn open(&mut self) {
+        self.open = true;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn get(&self, key: &str) -> Option<&SettingValue> {
+        self.values.get(key)
+    }
+
+    pub fn values(&self) -> &Values {
+        &self.values
+    }
+
+    /// Layers the session's values over `resolved`, as [`Source::Session`].
+    pub fn apply(&self, resolved: &mut Resolved) {
+        for (key, value) in self.values.iter() {
+            resolved
+                .values
+                .insert(key.clone(), (value.clone(), Source::Session));
+        }
     }
 }
 
@@ -1363,6 +1461,161 @@ mod tests {
     ],
 )
 "#;
+
+    const NET: &str = r#"
+(
+    module: "transport",
+    prefixes: ["net."],
+    settings: [
+        (
+            key: "net.dev_tokens",
+            name: "Dev tokens",
+            help: "Accepts dev connect tokens for the session.",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            restart: true,
+            phase: 3,
+            live: true,
+            spec: "What to build",
+        ),
+        (
+            key: "net.lag_ms",
+            name: "Added lag",
+            help: "Delays every packet.",
+            kind: Int(min: 0, max: 500),
+            default: 0,
+            unit: "ms",
+            scope: Session,
+            phase: 3,
+            live: true,
+            spec: "What to build",
+        ),
+        (
+            key: "net.later",
+            name: "Later",
+            help: "Not read yet.",
+            kind: Toggle,
+            default: false,
+            scope: Session,
+            phase: 6,
+            spec: "What to build",
+        ),
+    ],
+)
+"#;
+
+    fn session_catalogue() -> Catalogue {
+        Catalogue::new(
+            [RHI, NET]
+                .iter()
+                .map(|text| ModuleSettings::from_ron(text).unwrap())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn session_values_override_resolved_values() {
+        let catalogue = session_catalogue();
+        let mut saved = Values::new();
+        saved.set("rhi.frames_in_flight", SettingValue::Int(3));
+        let mut resolved = catalogue.resolve(&saved, None);
+        let mut session = SessionValues::new();
+        session
+            .set(&catalogue, "net.lag_ms", SettingValue::Int(120))
+            .unwrap();
+        session.apply(&mut resolved);
+        assert_eq!(resolved.get("net.lag_ms"), Some(&SettingValue::Int(120)));
+        assert_eq!(resolved.source("net.lag_ms"), Some(Source::Session));
+        assert_eq!(
+            resolved.get("net.dev_tokens"),
+            Some(&SettingValue::Bool(false))
+        );
+        assert_eq!(resolved.source("net.dev_tokens"), Some(Source::Default));
+        assert_eq!(resolved.source("rhi.frames_in_flight"), Some(Source::Saved));
+    }
+
+    #[test]
+    fn session_values_refuse_other_scopes_unknown_keys_and_bad_values() {
+        let catalogue = session_catalogue();
+        let mut session = SessionValues::new();
+        let err = session
+            .set(&catalogue, "rhi.frames_in_flight", SettingValue::Int(2))
+            .unwrap_err();
+        assert!(err.contains("game setting"), "{err}");
+        let err = session
+            .set(&catalogue, "net.nope", SettingValue::Bool(true))
+            .unwrap_err();
+        assert!(err.contains("no module"), "{err}");
+        assert!(session
+            .set(&catalogue, "net.lag_ms", SettingValue::Int(900))
+            .is_err());
+        assert!(session
+            .set(&catalogue, "net.lag_ms", SettingValue::Text("x".into()))
+            .is_err());
+        let err = session
+            .set(&catalogue, "net.later", SettingValue::Bool(true))
+            .unwrap_err();
+        assert!(err.contains("not built yet"), "{err}");
+        assert!(session.values().is_empty());
+
+        let mut values = Values::new();
+        values.set("net.lag_ms", SettingValue::Int(40));
+        values.set("rhi.frames_in_flight", SettingValue::Int(2));
+        let problems = SessionValues::from_values(&catalogue, &values).unwrap_err();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].key.as_deref(), Some("rhi.frames_in_flight"));
+    }
+
+    #[test]
+    fn a_restart_setting_is_fixed_when_the_session_opens() {
+        let catalogue = session_catalogue();
+        let mut values = Values::new();
+        values.set("net.dev_tokens", SettingValue::Bool(true));
+        let mut session = SessionValues::from_values(&catalogue, &values).unwrap();
+        session
+            .set(&catalogue, "net.dev_tokens", SettingValue::Bool(false))
+            .unwrap();
+        session.open();
+        let err = session
+            .set(&catalogue, "net.dev_tokens", SettingValue::Bool(true))
+            .unwrap_err();
+        assert!(err.contains("fixed when the session opens"), "{err}");
+        assert_eq!(
+            session.get("net.dev_tokens"),
+            Some(&SettingValue::Bool(false))
+        );
+        // The same value is not a change; a setting without `restart` still changes.
+        session
+            .set(&catalogue, "net.dev_tokens", SettingValue::Bool(false))
+            .unwrap();
+        session
+            .set(&catalogue, "net.lag_ms", SettingValue::Int(80))
+            .unwrap();
+        assert_eq!(session.get("net.lag_ms"), Some(&SettingValue::Int(80)));
+    }
+
+    #[test]
+    fn a_live_session_setting_is_not_refused_by_the_catalogue() {
+        // The usual rule applies instead: a live setting needs a crate that reads it, which
+        // the project check (euc_knowledge) looks for.
+        let problems = session_catalogue().problems();
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn a_value_file_holding_a_session_key_stays_an_error() {
+        let catalogue = session_catalogue();
+        let mut values = Values::new();
+        values.set("net.lag_ms", SettingValue::Int(10));
+        let problems = catalogue.value_problems(&values, Scope::Game);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.message.contains("is a session setting, not a game one")),
+            "{problems:?}"
+        );
+    }
 
     fn catalogue() -> Catalogue {
         Catalogue::new(
