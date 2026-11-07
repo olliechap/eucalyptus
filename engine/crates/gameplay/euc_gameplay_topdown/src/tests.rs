@@ -1168,3 +1168,86 @@ fn movers_take_any_top_down_world() {
     );
     assert!(matches!(path, GridPath::Found(_)), "{path:?}");
 }
+
+#[test]
+fn follower_plans_to_the_edge_of_a_wide_blocked_goal() {
+    // A 3x3 crate with the goal at its centre, (5.5, 3.5).
+    let w = world(&[
+        "...........",
+        "...........",
+        "....###....",
+        "....###....",
+        "....###....",
+        "...........",
+        "...........",
+    ]);
+    let to = Vec2::new(5.5, 3.5);
+    let mut follower = GridPathFollower::new(100);
+    // `plan` looks one ring out, which is all crate.
+    assert_eq!(
+        follower.plan(&w, Vec2::new(0.5, 3.5), to, 0.3, 1000),
+        GridPath::Unreachable
+    );
+    // Two rings reach the crate's edge. The four sides tie on distance to `to`, so the one
+    // nearest the walker wins: the left from the left, the right from the right.
+    for (from, edge) in [
+        (Vec2::new(0.5, 3.5), Vec2::new(3.5, 3.5)),
+        (Vec2::new(10.5, 3.5), Vec2::new(7.5, 3.5)),
+        (Vec2::new(5.5, 0.5), Vec2::new(5.5, 1.5)),
+        (Vec2::new(5.5, 6.5), Vec2::new(5.5, 5.5)),
+    ] {
+        assert!(matches!(
+            follower.plan_near(&w, from, to, 0.3, 1000, 2),
+            GridPath::Found(_)
+        ));
+        assert_eq!(*follower.points().last().unwrap(), edge, "from {from:?}");
+    }
+    // A goal off-centre goes to the side it is nearest, wherever the walker is.
+    follower.plan_near(&w, Vec2::new(0.5, 3.5), Vec2::new(6.3, 3.6), 0.3, 1000, 4);
+    assert_eq!(*follower.points().last().unwrap(), Vec2::new(7.5, 3.5));
+}
+
+#[test]
+fn follower_looks_past_the_first_ring_with_a_candidate() {
+    // A 7x7 block round the goal (6.5, 6.5) with its top-left cell (3, 3) open. That ring-3
+    // corner is 4.24 cells from the goal; the open cells straight out at ring 4 are 4.0, so
+    // the search must go one ring further than the first ring with a candidate.
+    let mut rows = vec![".............".to_string(); 13];
+    for row in rows.iter_mut().take(10).skip(3) {
+        row.replace_range(3..10, "#######");
+    }
+    rows[3].replace_range(3..4, ".");
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let w = world(&rows);
+    let (from, to) = (Vec2::new(0.5, 6.5), Vec2::new(6.5, 6.5));
+    let mut follower = GridPathFollower::new(100);
+    assert!(matches!(
+        follower.plan_near(&w, from, to, 0.3, 1000, 6),
+        GridPath::Found(_)
+    ));
+    // Four ring-4 cells tie at 4.0; the walker is to the left.
+    assert_eq!(*follower.points().last().unwrap(), Vec2::new(2.5, 6.5));
+    // Held to three rings, the corner is all there is.
+    follower.plan_near(&w, from, to, 0.3, 1000, 3);
+    assert_eq!(*follower.points().last().unwrap(), Vec2::new(3.5, 3.5));
+}
+
+#[test]
+fn follower_is_unreachable_with_nothing_enterable_in_reach() {
+    let w = world(&[
+        ".......", ".#####.", ".#####.", ".#####.", ".#####.", ".#####.", ".......",
+    ]);
+    let mut follower = GridPathFollower::new(100);
+    let (from, to) = (Vec2::new(0.5, 0.5), Vec2::new(3.5, 3.5));
+    for ring in [0, 1, 2] {
+        assert_eq!(
+            follower.plan_near(&w, from, to, 0.3, 1000, ring),
+            GridPath::Unreachable,
+            "ring {ring}"
+        );
+    }
+    assert!(matches!(
+        follower.plan_near(&w, from, to, 0.3, 1000, 3),
+        GridPath::Found(_)
+    ));
+}
