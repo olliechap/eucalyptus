@@ -15,6 +15,8 @@ struct Globals {
     canvas: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> g: Globals;
+// Sprite texels, RGBA8 packed in a u32 with red in the low byte (ISO-07b).
+@group(0) @binding(1) var atlas: texture_2d<u32>;
 
 struct Instance {
     @location(0) bbox: vec4<f32>,
@@ -67,6 +69,8 @@ const KIND_PLANES: u32 = 0u;
 const KIND_SPHERE: u32 = 1u;
 const KIND_CAPSULE: u32 = 2u;
 const KIND_CYLINDER: u32 = 3u;
+const KIND_SPRITE: u32 = 4u;
+const FLAT_PAINT: u32 = 1u;
 
 // A hit: s along the ray (negative for none) and the surface normal (not normalised).
 struct Hit {
@@ -231,8 +235,31 @@ struct FsOut {
     @builtin(frag_depth) depth: f32,
 }
 
+// An upright sprite as the CPU draws it (frame.rs `hit`): the texel under the pixel, a hole
+// under alpha 128, and depth rising row by row above the feet.
+fn sprite(in: VsOut) -> FsOut {
+    let px = vec2<i32>(floor(in.clip.xy));
+    let t = px - vec2<i32>(in.p0.xy);
+    let c = textureLoad(atlas, vec2<i32>(in.p0.zw) + t, 0).x;
+    if ((c >> 24u) < 128u) {
+        discard;
+    }
+    let up = f32(max(i32(in.p1.z) - px.y, 0));
+    let d = in.p1.w + in.p2.w * up;
+    let q = vec3<i32>(round_away(clamp(in.p2.xyz, vec3<f32>(-1.0), vec3<f32>(1.0)) * 127.0));
+    let packed = (u32(q.x) & 0xffu) | ((u32(q.y) & 0xffu) << 8u) | ((u32(q.z) & 0xffu) << 16u);
+    var out: FsOut;
+    out.color = vec4<f32>(unpack4x8unorm(c).rgb, 1.0);
+    out.surface = vec4<u32>(bitcast<u32>(d), packed, FLAT_PAINT, 1u);
+    out.depth = clamp((d - g.canvas.z) * g.canvas.w, 0.0, 1.0);
+    return out;
+}
+
 @fragment
 fn fs(in: VsOut) -> FsOut {
+    if (in.info.x == KIND_SPRITE) {
+        return sprite(in);
+    }
     let toward = g.toward.xyz;
     let down = -toward;
     let top = in.extra.x;

@@ -5,8 +5,8 @@
 //! traces the same rays from the same instance data, and its tests compare the two pixel by
 //! pixel. It writes what an [`IsoFrame`](crate::IsoFrame) holds before shading: a colour, the
 //! depth, the coarse normal and the paint code, which [`IsoGpu::read_texels`] reads back as
-//! [`Texel`]s. Upright sprites are not drawn yet (ISO-07b), and nothing here draws into the
-//! canvas pass yet (ISO-07c).
+//! [`Texel`]s. Upright sprites read their texels from an atlas the draw packs and uploads
+//! when the images change (ISO-07b). Nothing here draws into the canvas pass yet (ISO-07c).
 
 mod instances;
 
@@ -15,11 +15,13 @@ use euc_rhi::{
     BindingType, BufferDesc, BufferUsage, ColorAttachment, ColorTarget, CompareFunction,
     DepthAttachment, DepthState, Device, Format, GraphicsPipelineDesc, PipelineDesc,
     PipelineHandle, PipelineStatus, RenderPassDesc, RhiError, RhiValidationError, ShaderLibrary,
-    ShaderStages, Texture, TextureDesc, TextureUsage, ValidationKind, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    ShaderStages, Texture, TextureDesc, TextureRegion, TextureUsage, ValidationKind,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-pub use instances::{gpu_instances, IsoInstance, IsoInstances, INSTANCE_BYTES};
+pub use instances::{
+    gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
+};
 
 use crate::frame::{Draw, Texel};
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
@@ -41,6 +43,8 @@ pub struct IsoGpu {
     device: Device,
     pipeline: PipelineHandle,
     layout: BindGroupLayout,
+    /// The uploaded sprite atlas and its hash, kept while the images stay the same.
+    atlas: std::sync::Mutex<Option<(u64, Texture)>>,
 }
 
 /// Offscreen targets of canvas size that [`IsoGpu::draw`] fills.
@@ -83,7 +87,7 @@ impl IsoGpuFrame {
 pub struct IsoGpuReport {
     /// Instances drawn: draws that land on the canvas.
     pub instances: usize,
-    /// Upright sprites left out (ISO-07b draws them).
+    /// Upright sprites left out because the atlas would pass [`MAX_ATLAS_SIDE`].
     pub skipped_sprites: usize,
 }
 
@@ -92,11 +96,14 @@ impl IsoGpu {
     pub fn new(device: &Device) -> Result<Self, RhiError> {
         let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "iso.gpu",
-            vec![BindGroupLayoutEntry::new(
-                0,
-                ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                BindingType::UniformBuffer,
-            )],
+            vec![
+                BindGroupLayoutEntry::new(
+                    0,
+                    ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                    BindingType::UniformBuffer,
+                ),
+                BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D_UINT),
+            ],
         ))?;
         let library = ShaderLibrary::new();
         let mut desc = GraphicsPipelineDesc::new("iso.gpu.prims", library.stage(ISO_SHADER, "vs"));
@@ -139,7 +146,40 @@ impl IsoGpu {
             device: device.clone(),
             pipeline,
             layout,
+            atlas: std::sync::Mutex::new(None),
         })
+    }
+
+    /// The atlas texture for `atlas`, uploading it only when it differs from the last one.
+    fn atlas_texture(&self, atlas: &SpriteAtlas) -> Result<Texture, RhiError> {
+        let hash = atlas.hash();
+        let mut kept = self
+            .atlas
+            .lock()
+            .map_err(|_| invalid("the sprite atlas lock is poisoned"))?;
+        if let Some((h, tex)) = *kept {
+            if h == hash {
+                return Ok(tex);
+            }
+            self.device.destroy_texture(tex);
+            *kept = None;
+        }
+        let tex = self.device.create_texture(&TextureDesc::d2(
+            "iso.gpu.atlas",
+            atlas.width,
+            atlas.height,
+            Format::R32Uint,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        let bytes: Vec<u8> = atlas.texels.iter().flat_map(|t| t.to_le_bytes()).collect();
+        self.device.write_texture(
+            tex,
+            &TextureRegion::full(atlas.width, atlas.height),
+            &bytes,
+            None,
+        )?;
+        *kept = Some((hash, tex));
+        Ok(tex)
     }
 
     pub fn device(&self) -> &Device {
@@ -200,6 +240,7 @@ impl IsoGpu {
         for i in &built.instances {
             i.write_bytes(&mut bytes);
         }
+        let atlas = self.atlas_texture(&built.atlas)?;
         let globals = globals(&basis, frame, &built.instances);
         let uniform = self.device.create_buffer_init(
             &BufferDesc::new(
@@ -235,11 +276,14 @@ impl IsoGpu {
                     &BindGroupDesc::sequential(
                         "iso.gpu",
                         self.layout,
-                        vec![BindingResource::Buffer {
-                            buffer: uniform,
-                            offset: 0,
-                            size: None,
-                        }],
+                        vec![
+                            BindingResource::Buffer {
+                                buffer: uniform,
+                                offset: 0,
+                                size: None,
+                            },
+                            BindingResource::Texture(atlas),
+                        ],
                     ),
                 );
                 enc.set_vertex_buffer(0, vertices, 0);
@@ -356,3 +400,6 @@ fn globals(basis: &IsoBasis, frame: &IsoGpuFrame, instances: &[IsoInstance]) -> 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sprite_tests;

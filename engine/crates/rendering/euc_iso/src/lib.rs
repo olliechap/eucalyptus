@@ -24,8 +24,8 @@ pub use figure::{
 };
 pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
 pub use gpu::{
-    gpu_instances, IsoGpu, IsoGpuFrame, IsoGpuReport, IsoInstance, IsoInstances, COLOR_FORMAT,
-    DEPTH_FORMAT, INSTANCE_BYTES, ISO_SHADER, SURFACE_FORMAT,
+    gpu_instances, IsoGpu, IsoGpuFrame, IsoGpuReport, IsoInstance, IsoInstances, SpriteAtlas,
+    COLOR_FORMAT, DEPTH_FORMAT, INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
 };
 pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};

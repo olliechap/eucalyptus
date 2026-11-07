@@ -271,7 +271,7 @@ impl IsoFrame {
     }
 }
 
-enum Shape<'a> {
+pub(crate) enum Shape<'a> {
     /// A convex polyhedron: `n · p <= d` inside every plane.
     Planes {
         planes: [(Vec3, f32); 6],
@@ -301,13 +301,13 @@ enum Shape<'a> {
     },
 }
 
-struct Prep<'a> {
+pub(crate) struct Prep<'a> {
     /// x0, y0, x1, y1 in pixels, the ends exclusive, clipped to the frame.
-    bbox: [i32; 4],
+    pub(crate) bbox: [i32; 4],
     /// A depth above the primitive, where each pixel's ray starts.
-    top: f32,
-    shape: Shape<'a>,
-    paint: Paint,
+    pub(crate) top: f32,
+    pub(crate) shape: Shape<'a>,
+    pub(crate) paint: Paint,
 }
 
 fn prepare<'a>(
@@ -335,7 +335,11 @@ fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 
-fn prepare_one<'a>(basis: &IsoBasis, d: &Draw<'a>, bounds: [i32; 4]) -> Option<Prep<'a>> {
+pub(crate) fn prepare_one<'a>(
+    basis: &IsoBasis,
+    d: &Draw<'a>,
+    bounds: [i32; 4],
+) -> Option<Prep<'a>> {
     let ppm = basis.pixels_per_metre;
     let (shape, center, radius) = match d.prim {
         Prim::Box { center, half, yaw } => {
