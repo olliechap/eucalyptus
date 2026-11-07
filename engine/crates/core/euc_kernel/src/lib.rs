@@ -8,6 +8,30 @@
 //!
 //! [`pie`] is the game's side of Play in the studio: the `--pie` flags, the control channel
 //! over stdin and stdout, and a gate for pause and step.
+//!
+//! # Splitting work over the pool
+//!
+//! [`JobSystem::scope`] runs jobs that borrow local data. [`JobSystem::parallel_for`] and
+//! [`JobSystem::parallel_chunks_mut`] are built on it. This one draws a CPU frame by bands of
+//! rows:
+//!
+//! ```
+//! use euc_kernel::JobSystem;
+//!
+//! let jobs = JobSystem::new(4);
+//! let (width, height) = (320, 180);
+//! let mut pixels = vec![0u32; width * height];
+//! // Eight rows per job; `offset` is the index of the band's first pixel.
+//! jobs.parallel_chunks_mut(&mut pixels, width * 8, |offset, band| {
+//!     for (i, px) in band.iter_mut().enumerate() {
+//!         let (x, y) = ((offset + i) % width, (offset + i) / width);
+//!         *px = 0xff00_0000 | ((x * 255 / width) as u32) << 16 | ((y * 255 / height) as u32) << 8;
+//!     }
+//! });
+//! assert_eq!(pixels[width * height - 1] >> 16 & 0xff, 254);
+//! ```
+//!
+//! In the single-thread deterministic mode the same calls run on the caller's thread.
 
 #![deny(unsafe_code)]
 

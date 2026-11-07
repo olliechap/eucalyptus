@@ -812,7 +812,7 @@ spec's screenshot comparisons.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | todo |
+| P3c | XS | — | review |
 
 **Scope.** `JobSystem::scope` already lets jobs borrow stack data, but game code that wants to
 split rows of a CPU-drawn frame over the pool has no helper or example. Add
@@ -822,6 +822,16 @@ that fills an image by rows. Tests: every index visited once, results identical 
 mode, a panic in one chunk reaches the caller.
 
 **Spec.** The runtime-kernel spec's job system and its modes; `scope.rs`.
+
+**Built (review).** In `scope.rs`: `parallel_for(&self, range: Range<usize>, chunk, f: impl Fn(usize)
++ Sync)` and `parallel_chunks_mut<T: Send>(&self, slice, chunk, f: impl Fn(usize, &mut [T]) +
+Sync)`, where the `usize` is the part's first index in the slice. Both spawn one
+`euc.kernel.parallel` job per chunk on `scope`, so the existing soundness argument and panic
+handling carry over. A chunk of 0 counts as 1, and work that fits in one chunk runs inline
+without a scope. The pool runs scoped jobs on the caller when it has no workers, so the
+single-thread deterministic and shuffle modes need no separate path. The crate docs' example
+fills a 320 × 180 image by eight-row bands.
+
 
 ## Module rules for implementers
 
