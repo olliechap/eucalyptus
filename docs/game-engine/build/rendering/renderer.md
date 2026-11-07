@@ -1243,7 +1243,7 @@ pixel, the borders, and no frame giving `None`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Scope.** `BitmapFont::new` takes any glyph size from a game's own texture, but the only
 built-in font is the 8×8 debug font, which is large on a 480×270 canvas, and text has no way to
@@ -1256,6 +1256,27 @@ ASCII, quad counts with each style, and a golden of one outlined string.
 
 **Spec.** The renderer spec's pixel canvas (fonts); `canvas/font.rs`; the UI runtime spec on HUD
 text.
+
+**Built (review).** In `canvas/font.rs`:
+- **Font.** `SMALL_GLYPHS` is 95 glyphs drawn for this engine, three bits by six rows each. No
+  font was copied, so there is no licence to check. `BitmapFont::small` uploads it as 16 × 6
+  cells of 4 × 6.
+- **Styles.** `TextStyle { tint, effect, background }` (with `new`, `outlined`, `shadowed` and
+  `boxed`) is the input to `BitmapFont::styled_quads`. `quads` keeps its signature and is the
+  plain style.
+- **Background box.** The box is the font's new `solid` cell, stretched with `sized`. Both
+  built-in fonts fill grid cell 95 (free in both) for it, and the source rect stays one texel
+  inside the cell.
+- **Spec note.** The renderer spec now says that HUD text at window resolution goes through
+  `euc_ui`, which draws after the canvas.
+
+Tests:
+- `small_font_covers_printable_ascii_with_distinct_glyphs`: every printable character has a
+  glyph, every glyph but space has ink, and no two glyphs are alike.
+- `styles_add_their_quads`: 5, 10, 45 and 46 quads for plain, shadow, outline and outline with
+  box; the plain style equals `quads`; the box rectangle; no box without a `solid` cell.
+- `an_outlined_string_matches_its_golden`: a CPU raster of "Hi!" outlined, compared to an ASCII
+  golden.
 
 ### REND-27 Streaming canvas textures
 

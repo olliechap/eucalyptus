@@ -43,7 +43,7 @@ mod sheet;
 mod vertices;
 
 pub use blend::CanvasBlend;
-pub use font::BitmapFont;
+pub use font::{BitmapFont, TextBackground, TextEffect, TextStyle};
 use gpu::*;
 pub use grade::CanvasGrade;
 pub use ink::{soft_disc_rgba, InkLayer, MAX_INK_LAYERS, SOFT_DISC_SIZE};
