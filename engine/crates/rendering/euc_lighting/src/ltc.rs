@@ -182,7 +182,7 @@ pub fn disc_integral(center: Vec3, axis1: Vec3, axis2: Vec3) -> f32 {
     }
     let mut v3 = v1.cross(v2);
     if center.dot(v3) < 0.0 {
-        v3 = v3 * -1.0;
+        v3 *= -1.0;
     }
     let l = v3.dot(center);
     if l.abs() < 1e-12 {

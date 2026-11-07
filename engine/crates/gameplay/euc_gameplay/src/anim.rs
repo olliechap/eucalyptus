@@ -115,7 +115,7 @@ pub(crate) fn root_motion(world: &mut World) {
             .rotation
             .rotate(delta.translation());
         if let Some(r) = world.get_mut::<RootMotion>(pawn) {
-            r.displacement = r.displacement + d;
+            r.displacement += d;
             // A turn about +Y is the same in the character's frame and the world's.
             r.yaw += delta.yaw_rad;
         }

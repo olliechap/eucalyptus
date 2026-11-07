@@ -146,7 +146,7 @@ impl NavMesh {
         let mut sum = Vec3::ZERO;
         for &i in &np.verts[..n] {
             let v = tile.verts[usize::from(i)];
-            sum = sum + Vec3::new(v[0], v[1], v[2]);
+            sum += Vec3::new(v[0], v[1], v[2]);
         }
         let mid = sum * (1.0 / n as f32);
         Some(tile.origin().offset(tile.closest_local(p, mid)))

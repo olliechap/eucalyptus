@@ -170,7 +170,7 @@ impl Particles {
     pub fn step(&mut self, dt: f32) {
         let dt = dt.max(0.0);
         for particle in &mut self.items {
-            particle.position = particle.position + particle.velocity * dt;
+            particle.position += particle.velocity * dt;
             particle.life -= dt;
         }
         self.items.retain(|particle| particle.life > 0.0);

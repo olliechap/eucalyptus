@@ -40,7 +40,7 @@ impl Scene {
     pub fn step(&mut self, dt: f32) {
         let dt = dt.max(0.0);
         for body in &mut self.bodies {
-            body.position = body.position + body.velocity * dt;
+            body.position += body.velocity * dt;
         }
         let count = self.bodies.len();
         for i in 0..count {
@@ -49,7 +49,7 @@ impl Scene {
             }
         }
         for character in &mut self.characters {
-            character.position = character.position + character.velocity * dt;
+            character.position += character.velocity * dt;
         }
     }
 
@@ -97,7 +97,7 @@ impl Scene {
             return;
         };
         character.velocity = wish;
-        character.position = character.position + wish * dt.max(0.0);
+        character.position += wish * dt.max(0.0);
         let position = character.position;
         let radius = character.radius;
         for body in &self.bodies {
@@ -107,7 +107,7 @@ impl Scene {
             if len < reach && len > f32::EPSILON {
                 let push = delta.normalize_or_zero() * (reach - len);
                 if let Some(character) = self.characters.get_mut(index) {
-                    character.position = character.position + push;
+                    character.position += push;
                 }
             }
         }
@@ -155,8 +155,8 @@ impl Scene3 {
     pub fn step(&mut self, dt: f32) {
         let dt = dt.max(0.0);
         for sphere in &mut self.spheres {
-            sphere.velocity = sphere.velocity + self.gravity * dt;
-            sphere.position = sphere.position + sphere.velocity * dt;
+            sphere.velocity += self.gravity * dt;
+            sphere.position += sphere.velocity * dt;
         }
         let count = self.spheres.len();
         for i in 0..count {
@@ -165,7 +165,7 @@ impl Scene3 {
             }
         }
         for capsule in &mut self.capsules {
-            capsule.position = capsule.position + capsule.velocity * dt;
+            capsule.position += capsule.velocity * dt;
         }
     }
 
@@ -202,7 +202,7 @@ impl Scene3 {
             return;
         };
         capsule.velocity = wish;
-        capsule.position = capsule.position + wish * dt.max(0.0);
+        capsule.position += wish * dt.max(0.0);
         let position = capsule.position;
         let radius = capsule.radius;
         for sphere in &self.spheres {
@@ -212,7 +212,7 @@ impl Scene3 {
             if len < reach && len > f32::EPSILON {
                 let push = delta.normalize_or_zero() * (reach - len);
                 if let Some(capsule) = self.capsules.get_mut(index) {
-                    capsule.position = capsule.position + push;
+                    capsule.position += push;
                 }
             }
         }
@@ -233,8 +233,8 @@ fn separate_spheres(spheres: &mut [Sphere], i: usize, j: usize) {
     }
     let left = spheres[i].inverse_mass / inv;
     let right = spheres[j].inverse_mass / inv;
-    spheres[i].position = spheres[i].position - push * left;
-    spheres[j].position = spheres[j].position + push * right;
+    spheres[i].position -= push * left;
+    spheres[j].position += push * right;
 }
 
 fn separate(bodies: &mut [Body], i: usize, j: usize) {
@@ -251,8 +251,8 @@ fn separate(bodies: &mut [Body], i: usize, j: usize) {
     }
     let left = bodies[i].inverse_mass / inv;
     let right = bodies[j].inverse_mass / inv;
-    bodies[i].position = bodies[i].position - push * left;
-    bodies[j].position = bodies[j].position + push * right;
+    bodies[i].position -= push * left;
+    bodies[j].position += push * right;
 }
 
 #[cfg(test)]

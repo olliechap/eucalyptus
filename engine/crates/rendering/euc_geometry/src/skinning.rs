@@ -418,7 +418,7 @@ pub fn morph_point(point: Vec3, vertex: usize, targets: &MorphTargets, weights: 
     let mut out = point;
     for (t, w) in targets.targets.iter().zip(weights) {
         let d = t.positions[vertex];
-        out = out + Vec3::new(d[0], d[1], d[2]) * *w;
+        out += Vec3::new(d[0], d[1], d[2]) * *w;
     }
     out
 }
@@ -1323,7 +1323,7 @@ pub fn skin_point(point: Vec3, joints: &[Transform], weights: SkinWeights) -> Ve
         let Some(transform) = joints.get(*joint as usize) else {
             continue;
         };
-        out = out + transform.transform_point(point) * (weight / sum);
+        out += transform.transform_point(point) * (weight / sum);
     }
     out
 }
@@ -1345,7 +1345,7 @@ pub fn skin_normal(normal: Vec3, joints: &[Transform], weights: SkinWeights) -> 
             normal.y * safe_inverse(t.scale.y),
             normal.z * safe_inverse(t.scale.z),
         );
-        out = out + t.rotation.rotate(scaled) * (weight / sum);
+        out += t.rotation.rotate(scaled) * (weight / sum);
     }
     let n = out.normalize_or_zero();
     if n == Vec3::ZERO {
@@ -1373,7 +1373,7 @@ pub fn skin_tangent(tangent: Vec3, joints: &[Transform], weights: SkinWeights) -
             tangent.y * t.scale.y,
             tangent.z * t.scale.z,
         );
-        out = out + t.rotation.rotate(scaled) * (weight / sum);
+        out += t.rotation.rotate(scaled) * (weight / sum);
     }
     let along = out.normalize_or_zero();
     if along == Vec3::ZERO {

@@ -172,7 +172,7 @@ impl MeshData {
         for tri in self.indices.as_chunks::<3>().0 {
             let n = (v(tri[1]) - v(tri[0])).cross(v(tri[2]) - v(tri[0]));
             for &i in tri {
-                normals[i as usize] = normals[i as usize] + n;
+                normals[i as usize] += n;
             }
         }
         normals
