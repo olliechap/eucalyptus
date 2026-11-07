@@ -26,7 +26,9 @@ mod explore;
 pub use collision::{
     Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
 };
-pub use explore::{ExploreMark, ExploreMask, ExploreSnapshot, MAX_EXPLORE_CHUNK};
+pub use explore::{
+    ExploreMark, ExploreMask, ExploreSnapshot, MAX_EXPLORE_CHUNK, MAX_REVEAL_RADIUS_CELLS,
+};
 
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};

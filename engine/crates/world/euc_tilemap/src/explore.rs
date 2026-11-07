@@ -16,6 +16,11 @@ use crate::{CollisionWorld, TilemapError};
 /// The most cells a mask chunk may hold on a side.
 pub const MAX_EXPLORE_CHUNK: u32 = 1024;
 
+/// The largest reveal radius, in cells. A reveal visits about `(2 × radius / cell_size)²` cells,
+/// so this bounds one call to about four million; a larger radius (a vision-radius typo such as
+/// `1e7`) changes nothing instead of hanging or exhausting memory.
+pub const MAX_REVEAL_RADIUS_CELLS: f32 = 1024.0;
+
 #[derive(Clone, Debug, PartialEq)]
 struct MaskChunk {
     /// Row by row, `chunk × chunk` values.
@@ -139,13 +144,17 @@ impl ExploreMask {
     /// Reveals every cell whose centre lies within `radius` of `center`: 255 within
     /// `radius - falloff`, then falling linearly to 0 at `radius` (`falloff` is clamped to
     /// `[0, radius]`; 0 is a hard edge). Values only rise. Returns whether any cell changed.
+    ///
+    /// A call visits about `(2 × radius / cell_size)²` cells. A radius over
+    /// [`MAX_REVEAL_RADIUS_CELLS`] cells, or one that is not finite and positive, changes nothing.
     pub fn reveal_circle(&mut self, center: Vec2, radius: f32, falloff: f32) -> bool {
         self.reveal(center, radius, falloff, |_| true)
     }
 
     /// [`ExploreMask::reveal_circle`], limited to the cells `world` lets `center` see: a cell
     /// counts when the line from `center` to the point of the cell nearest it is clear, so the
-    /// face of a wall is seen and what is behind it is not.
+    /// face of a wall is seen and what is behind it is not. It costs a raycast per cell the
+    /// circle covers, and takes the same radius cap.
     pub fn reveal_visible(
         &mut self,
         center: Vec2,
@@ -165,6 +174,7 @@ impl ExploreMask {
             );
             let delta = near - center;
             let len = delta.length();
+            // The cell holding `center` gives a zero-length ray, which hits nothing: it is seen.
             match world.raycast(center, delta, len) {
                 None => true,
                 // The ray may meet the cell's own wall face just before `near`.
@@ -181,6 +191,9 @@ impl ExploreMask {
         mut seen: impl FnMut((i32, i32)) -> bool,
     ) -> bool {
         if !(radius.is_finite() && radius > 0.0) || !center.x.is_finite() || !center.y.is_finite() {
+            return false;
+        }
+        if radius / self.cell_size > MAX_REVEAL_RADIUS_CELLS {
             return false;
         }
         let falloff = if falloff.is_finite() {
@@ -317,6 +330,16 @@ mod tests {
         // Bad input changes nothing.
         assert!(!mask.reveal_circle(Vec2::new(f32::NAN, 0.0), 2.0, 0.0));
         assert!(!mask.reveal_circle(Vec2::ZERO, -1.0, 0.0));
+        let chunks = mask.chunks().count();
+        // A radius past the cap (a typo such as 1e7) is refused at once and makes no chunks.
+        assert!(!mask.reveal_circle(Vec2::new(100.0, 100.0), 1e7, 0.0));
+        assert!(!mask.reveal_circle(Vec2::new(100.0, 100.0), MAX_REVEAL_RADIUS_CELLS + 1.0, 0.0));
+        assert_eq!(mask.chunks().count(), chunks);
+        let mut half = ExploreMask::new(0.5, 64).unwrap();
+        // The cap is in cells: 1024 cells of 0.5 m is 512 m.
+        assert!(!half.reveal_circle(Vec2::ZERO, 513.0, 0.0));
+        assert!(half.reveal_circle(Vec2::ZERO, 512.0, 0.0));
+        assert_eq!(half.value((1000, 0)), 255);
         assert!(ExploreMask::new(0.0, 8).is_err());
         assert!(ExploreMask::new(1.0, 0).is_err());
     }
