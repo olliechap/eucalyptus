@@ -35,6 +35,7 @@ use winit::window::{CursorGrabMode, Window};
 
 use crate::audio::Audio;
 use crate::features::{check_pipeline, Features};
+use crate::input::FIXED_STEP_NS;
 use crate::input::{Input, InputDesc, PLAYER};
 use crate::overlay::Overlay;
 use crate::play::WindowPlay;
@@ -48,6 +49,14 @@ pub const OFFSCREEN_VIEW: ViewId = ViewId(1);
 /// The longest frame [`Client::begin_frame`] reports, in seconds, so a stall does not throw
 /// the game forward.
 pub const MAX_FRAME_S: f32 = 0.1;
+
+/// A screenshot the client takes itself: frame `frame` of the run, counting from 0, saved to
+/// `path` (`--shot PATH@FRAME`, KERN-20).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameShot {
+    pub path: PathBuf,
+    pub frame: u64,
+}
 
 /// How a game's client starts.
 pub struct ClientDesc {
@@ -102,6 +111,13 @@ pub struct ClientDesc {
     /// passes `OverlaySettings::from_lookup` of its config for the setting's default, the
     /// frame page. The key works either way.
     pub overlay: OverlaySettings,
+    /// Frames to save, in frame order, on an offscreen client: the frames step 1/60 s apart,
+    /// and [`crate::run`] ends after the last (KERN-20).
+    pub shots: Vec<FrameShot>,
+    /// A recorded input session (`.mrec`) fed in from frame 0 ([`Input::replay`]).
+    pub replay: Option<PathBuf>,
+    /// Where to save this run's input as a recording when it stops.
+    pub record: Option<PathBuf>,
 }
 
 impl ClientDesc {
@@ -129,6 +145,9 @@ impl ClientDesc {
                 page: None,
                 ..OverlaySettings::default()
             },
+            shots: Vec::new(),
+            replay: None,
+            record: None,
         }
     }
 
@@ -234,6 +253,13 @@ pub struct Client {
     play: Option<WindowPlay>,
     /// The frame time [`Client::begin_frame`] took this frame, for the sound's idle mix.
     frame_dt: Option<f32>,
+    /// Frames begun so far; the frame being drawn is this less one.
+    frames: u64,
+    /// Frame shots still to take, in frame order, and whether any were asked for.
+    shots: Vec<FrameShot>,
+    frame_shots: bool,
+    /// Where this run's input recording goes when it stops.
+    record: Option<PathBuf>,
     latency: LatencyLog,
     /// The RHI's low-latency provider, the latency log's pacing hook (RHI-07).
     low_latency: Arc<FallbackLatency>,
@@ -372,7 +398,16 @@ impl Client {
         )
         .map_err(|e| e.to_string())?;
         let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
-        let input = Input::new(desc.input, !desc.offscreen, |k| settings.value(k));
+        let mut input = Input::new(desc.input, !desc.offscreen, |k| settings.value(k));
+        if let Some(path) = &desc.replay {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let recording = euc_input::InputRecording::decode(&bytes)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            input.replay(recording);
+        }
+        if desc.record.is_some() {
+            input.record();
+        }
         match (input.pad_backend(), input.pad_error()) {
             (euc_platform::GamepadBackend::Native, _) => eprintln!("{program}: gamepads: SDL3"),
             (euc_platform::GamepadBackend::Gilrs, Some(e)) => {
@@ -442,6 +477,10 @@ impl Client {
             device_lost: None,
             frame_dt: None,
             overlay: Overlay::new(&desc.overlay),
+            frames: 0,
+            frame_shots: desc.offscreen && !desc.shots.is_empty(),
+            shots: desc.shots,
+            record: desc.record,
         })
     }
 
@@ -499,7 +538,15 @@ impl Client {
         // The game reads this frame's input from here on.
         let now = now_ns();
         self.latency.mark(LatencyPoint::InputSample, now);
-        let dt = self.pacer.pace(seconds(now)).dt as f32;
+        let mut dt = self.pacer.pace(seconds(now)).dt as f32;
+        // A replay steps as the recorded run did, and a run that takes frame shots on a fixed
+        // step, so the same frame shows the same thing every run (KERN-20).
+        if let Some(replayed) = self.input.replay_dt() {
+            dt = replayed.clamp(0.0, MAX_FRAME_S);
+        } else if self.frame_shots {
+            dt = FIXED_STEP_NS as f32 * 1e-9;
+        }
+        self.frames += 1;
         if let Some(play) = &mut self.play {
             play.poll();
         }
@@ -636,6 +683,44 @@ impl Client {
         if let Some(play) = &self.play {
             play.finish(result);
         }
+    }
+
+    /// Ends a run: saves the input recording `--record` asked for, then tells Play. Returns
+    /// the run's result, or why the recording was not saved.
+    pub fn finish_run(&mut self, result: Result<(), String>) -> Result<(), String> {
+        let mut result = result;
+        if let (Some(path), Some(recording)) = (self.record.take(), self.input.take_recording()) {
+            match std::fs::write(&path, recording.encode()) {
+                Ok(()) => println!(
+                    "recorded {} ({} frames)",
+                    path.display(),
+                    recording.samples.len()
+                ),
+                Err(e) => {
+                    if result.is_ok() {
+                        result = Err(format!("{}: {e}", path.display()));
+                    }
+                }
+            }
+        }
+        self.finish_play(&result);
+        result
+    }
+
+    /// The frame being drawn, counting from 0: the frames [`Client::begin_frame`] has begun,
+    /// less one. A frame shot at `N` saves frame `N`.
+    pub fn frame_index(&self) -> u64 {
+        self.frames.saturating_sub(1)
+    }
+
+    /// Whether the frame shots asked for are all taken: an offscreen run then ends.
+    pub fn frame_shots_done(&self) -> bool {
+        self.frame_shots && self.shots.is_empty()
+    }
+
+    /// The first frame shot not taken yet, for a run that ended before it.
+    pub fn pending_shot(&self) -> Option<&FrameShot> {
+        self.shots.first()
     }
 
     /// How long to wait before the next frame: zero unless frames are capped
@@ -884,7 +969,7 @@ impl Client {
                 self.renderer.device().pipeline_cache().mark_first_frame();
                 match capture {
                     Some(path) => self.save_capture(path),
-                    None => Ok(()),
+                    None => self.take_frame_shot(),
                 }
             }
         }
@@ -979,6 +1064,18 @@ impl Client {
             .map_err(|e| e.to_string())?;
         let rgba = image.to_rgba8().ok_or("capture is not 8-bit RGBA")?;
         Ok((image.width, image.height, rgba))
+    }
+
+    /// Saves this frame when a frame shot asks for it: once, on the first draw of the frame.
+    fn take_frame_shot(&mut self) -> Result<(), String> {
+        if self.frames == 0 || self.shots.first().map(|shot| shot.frame) != Some(self.frame_index())
+        {
+            return Ok(());
+        }
+        let shot = self.shots.remove(0);
+        self.save_capture(&shot.path)?;
+        println!("shot {} (frame {})", shot.path.display(), shot.frame);
+        Ok(())
     }
 
     fn save_capture(&self, path: &Path) -> Result<(), String> {
