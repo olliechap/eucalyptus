@@ -765,6 +765,11 @@ the dilated tick clock (NETC-01 review).
 > until two states bracket render time; netcode may seed the buffer from the reconciler's
 > server states.
 
+> **From NETC-13's expansion review.** The REPL-22 note has NETC-05 write the sampled value
+> into the world, and NETC-03's test assumes a remote pawn's proxy sits at its newest server
+> pose: these conflict on `WorldTransform`. Decide in NETC-05's expansion. `VisualOffset` lets
+> the proxy stay at the newest pose while the interpolated pose is drawn.
+
 **Tests.** `bench_interp_450`; starvation counter on the `cross_continent` conditioner profile.
 
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
@@ -839,6 +844,10 @@ catch-up; owned vehicle prediction.
 **Tests.** The `good_wifi` bot soak measures the budget row "Misprediction visible snaps
 (> 5 cm) ≤ 1% of corrections".
 
+> **From NETC-13's expansion review.** The predicted tick still allocates: `update_predicted`'s
+> `Vec`s, `holding()`, and moving `PhysicsWorld` out of and back into the world each `predict`.
+> No KERN-10 no-allocation test covers the server path. Make both paths allocation-free here.
+
 **Spec.** Task slicing step 9; Evolution path v2.
 
 ### NETC-11 v3: 128 Hz pockets and handoff
@@ -898,16 +907,38 @@ namespaces (`euc_reflect_macros/src/foreign.rs`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-03 | todo |
+| P3b | L | NETC-03 | review |
 
 **Goal.** `NetcodeClientPlugin` and `NetcodeServerPlugin` run netcode in the frame: the
 `NetReceive` and `NetSend` systems, the `ClockSync` feed (`take_timing_report`, then
 `on_server_report`, `advance` and `apply`), the `describe_layout` log on
 `Disconnected(LayoutMismatch)`, each input message's `arrival_tick` from `Packet.received_at`,
 and on the server the input take by `Owner` and the timing report into the owner slot before
-`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order. It also draws
-NETC-04's smoothing: it runs `decay_visual_offsets` on the render clock and has the transform
-extraction draw `NetVisualOffset::render`.
+`NetSend`. The From NETC-01 and From NETC-02 notes under NETC-03 give the order. It draws
+NETC-04's smoothing through physics' render-only `VisualOffset`.
+
+> **Resolution (delegated review, 2026-11-06)** of the expansion
+> (`reviews/netc13-expansion-review.md`):
+> - Kernel: `PhaseContext::request_time_scale_nudge` records into a kernel `ClockRequests`;
+>   `App` applies it through `nudge_time_scale` after the phase, effective at the next
+>   `advance`.
+> - Physics: `PhysicsPlugin::with_step_mode(StepMode::External)` keeps `physics.step` as a
+>   do-nothing anchor (`PhysicsWorld::step_mode`). The client plugin refuses `Full`. On the
+>   server, `netcode.server.before` runs after `physics.sync_in` and before `physics.step`, and
+>   `netcode.server.after` runs after `physics.step` and before `physics.sync_out`.
+> - The client predicts from its `Tick` callback at `NETCODE_TICK_ORDER` (-10), before the world
+>   schedule (order 0).
+> - On every client tick, kinematic proxies reach their targets.
+> - Lock order: replication core → netcode state → world → endpoint → events.
+> - Prediction `dt` is the unscaled `1 / rate`. Install is refused when `tick_hz`, the kernel
+>   rate and the physics rate differ.
+> - Input: the `InputSource` trait (`fill(&InputRequest, &mut InputFrame) -> bool`). It is
+>   called once per predicted tick, never on `Hold`. `false` pushes a neutral frame.
+> - Drawing: `VisualOffset` and `drawn_transform` sit beside `WorldTransform`, and simulation
+>   never reads them. Netcode writes the offset for predicted entities. `euc_char_render`
+>   extraction draws `drawn_transform`.
+> - Both offset components live as long as `Predicted`. Decay is a typed query in `Extract`
+>   (order -100) on `FrameTime.dt`, with no insert, remove or allocation.
 
 > **From NETC-04's review.** `decay_visual_offsets` collects a `Vec` a frame and inserts and
 > removes the component as offsets come and settle. NETC-13 makes it allocation-free (a scratch
@@ -920,12 +951,73 @@ extraction draw `NetVisualOffset::render`.
 
 **Tests.** One server and two clients in kernel loops on loopback: the lead settles, predicted
 ticks advance through `Step`, `Resync` and `Hold`, and a pawn is predicted with no added input
-delay. The drawn transform of a corrected pawn equals its simulated pose plus its
-`NetVisualOffset`.
+delay.
+- The drawn transform of a corrected pawn equals its simulated pose plus its offset, through
+  `euc_char_render`'s `extract` into a `RenderWorld`.
+- A steady frame of decay allocates nothing and inserts or removes nothing.
+- NETC-03's scripts run through the plugins, with the world schedule running `sync_in` and
+  `sync_out`, and re-simulate bit-identically.
+- A client nudged to 1.05 predicts bit-identically to one at 1.0.
+- The server schedule order is sync_in, before, step, after, sync_out.
+- Install refuses `Full` on a client and mismatched rates.
+- Edges in a `Hold` tick arrive in the next predicted frame.
+- With nothing predicted, a proxy's body follows replication.
+- A nudge requested in `NetReceive` changes the next frame's `advance` and is clamped.
 
-**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_netcode -p euc_physics -p euc_kernel -p euc_char_render`;
+`cargo run -p xtask -- ci`.
 
-**Review.** The order of systems matches the notes; no async runtime.
+**Review.** The order of systems matches the notes; no async runtime; no `euc_renderer` →
+`euc_netcode` edge; no simulation path reads `VisualOffset`.
+
+**Built (review).** `euc_netcode/src/plugin.rs`, `tests/plugins.rs` and `tests/alloc.rs`, with
+the kernel's `ClockRequests`, physics' `StepMode`, `VisualOffset` and `drawn_transform`, ECS's
+`World::add_system_between`, transport's `TransportPlugin::poll_time`, replication's
+`ReplicationPlugin::host` and the host's accessors, and `euc_char_render`'s extraction of the drawn
+pose. No `layers.ron` change.
+- **Client.** `NetcodeClientPlugin::new(&replication, prediction, schema, source, config)`
+  installs the prediction sink and refuses a non-client replication plugin, physics missing or in
+  `Full`, a layout without the `input` channel, and rates that differ; `install` checks the
+  kernel's rate. `NetReceive` (order 20, after replication's): the scale the kernel ran with,
+  the timing report (`on_server_report`, `ack_through`), `reconcile`, then
+  `request_time_scale_nudge(wanted_scale())`; the `describe_layout` warning on
+  `Disconnected(LayoutMismatch)`. `Tick` at `NETCODE_TICK_ORDER` (-10): `advance`; on `Hold`
+  the kinematic proxies step (`step_subset` with no predicted body) and the source is not asked;
+  otherwise a neutral frame, `InputSource::fill`, quantised, into the history, and `advance`.
+  `NetSend` (order -20, before transport's flush): the input message. `Extract` (-100):
+  `VisualDecay` on `FrameTime.dt`. `NetcodeClient` is the handle for tools and tests.
+- **Server.** `NetcodeServerPlugin::new(&replication, prediction, schema, poll_time, config)`;
+  `with_host_input` for a listen server's own pawn. `NetReceive` (20): each input message into
+  its connection's `ServerInputBuffer`, its arrival tick from `Packet.received_at` against the
+  poll time. `Tick` (-10): each buffer's `take` into the `ServerInputs` resource. The world
+  schedule's `netcode.server.before` and `netcode.server.after` (`add_system_between`) run
+  `PredictionServer` around `physics.step`. `NetSend` (-20): the timing report into the owner
+  slot.
+- **Drawing.** `NetVisualOffset` and physics' `VisualOffset` are attached and detached with
+  `Predicted`; `smooth` adds in place and `VisualDecay` (a cached typed query) settles both to
+  zero. `decay_visual_offsets` stays as a one-shot wrapper.
+- **Debug check (NETC-12's review).** Reconcile warns once, in debug builds, when two predicted
+  components of one entity both return a `visual_error` or a `body_pose`.
+- **Tests.** `tests/plugins.rs` runs one server and two clients, each an `App` with the
+  transport, replication and netcode plugins over the loopback link with a 30 ms conditioner.
+  Over two settled seconds the lead varies by under two ticks and stays within two ticks under
+  its target (the estimate reads about a frame low because a report waits for the client's next
+  frame), the clock runs at 1.0 and nothing rolls back. The source is asked once per `Step` or
+  `Resync` and never on `Hold`; a press sampled in a held tick goes out with the first predicted
+  frame; each own pawn moves on its tick's own frame; re-simulation from ten ticks back is
+  bit-identical; and both clients' predictions match the server at its tick. A teleport on the
+  server is drawn through `VisualOffset` (drawn = simulated + offset every frame) and eases to
+  zero. Install refuses `Full` and mismatched rates; the server schedule order is checked; with
+  nothing predicted the proxies reach their targets every frame, `Hold` frames included.
+  `tests/alloc.rs`: 600 steady decay frames allocate nothing and change no archetype. The kernel
+  test covers a nudge from `NetReceive` (applied after the phase, clamped), and
+  `euc_char_render`'s `extraction_draws_the_visual_offset` the extraction.
+- **Deviations.** The nudged client is checked against the server (every tick it still holds
+  matches at wire precision, with no rollback over two seconds at 1.05), not against a second
+  client at 1.0: two clients' predictions differ in when inputs reach the server, not in
+  simulation. The drawn-pose scene test reads `drawn_transform`; extraction into a `RenderWorld`
+  is `euc_char_render`'s unit test. The predicted tick's allocation count is not recorded yet
+  (the NETC-10 note).
 
 ### NETC-14 Predicted spawns and despawns
 
@@ -946,6 +1038,21 @@ overrules.
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** Re-simulation never matches a spawn by `Entity`.
+
+### NETC-15 Drawn-pose readers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | NETC-13 | todo |
+
+**Goal.** Presentation reads the drawn pose: the camera rig's target, the audio listener and
+emitters (`euc_audio_world`), and VFX and light attachments read `drawn_transform`. Movement, AI,
+physics and hit registration keep `WorldTransform`.
+
+**Tests.** A smoothed pawn moves by the same amount as the camera that follows it on the frame
+of a correction; an emitter on it is heard at its drawn pose.
+
+**Done when.** `cargo test` for the touched crates; `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 

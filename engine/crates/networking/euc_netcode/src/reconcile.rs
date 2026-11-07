@@ -178,6 +178,8 @@ pub struct PredictionClient {
     before: ColumnSnapshot,
     bodies: Vec<BodyHandle>,
     entities: Vec<Entity>,
+    /// Whether the debug check of two pose-carrying components on one entity has warned.
+    warned_two_poses: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for PredictionClient {
@@ -212,6 +214,7 @@ impl PredictionClient {
             before: ColumnSnapshot::new(),
             bodies: Vec::new(),
             entities: Vec::new(),
+            warned_two_poses: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -338,8 +341,10 @@ impl PredictionClient {
             };
             if owned && !has {
                 let _ = world.insert(entity, Predicted);
+                crate::smooth::attach_offsets(world, entity, &self.config.smoothing);
             } else if !owned && has {
                 let _ = world.remove::<Predicted>(entity);
+                crate::smooth::detach_offsets(world, entity);
                 for c in lock(&self.shared).iter_mut() {
                     c.release(entity);
                 }
@@ -493,6 +498,7 @@ impl PredictionClient {
             .iter()
             .filter_map(|c| c.write(world, entity))
             .collect();
+        self.check_one_pose(entity, poses.len());
         for pose in poses {
             Self::set_body(world, entity, pose);
         }
@@ -658,13 +664,32 @@ impl PredictionClient {
     /// the capture before them, summed.
     fn visual_error(&self, world: &World, entity: Entity) -> VisualError {
         let mut total = VisualError::default();
+        let mut carriers = 0;
         for c in lock(&self.shared).iter() {
             if let Some(err) = c.visual_error(world, entity, &self.before) {
+                carriers += 1;
                 total.translation = total.translation + err.translation;
                 total.rotation = crate::smooth::compose(err.rotation, total.rotation);
             }
         }
+        self.check_one_pose(entity, carriers);
         total
+    }
+
+    /// The debug check of NETC-12's rule that exactly one predicted component of an entity
+    /// carries its pose: warns once when two give a `visual_error` or a `body_pose`.
+    fn check_one_pose(&self, entity: Entity, carriers: usize) {
+        if cfg!(debug_assertions)
+            && carriers > 1
+            && !self
+                .warned_two_poses
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!(
+                "netcode: {carriers} predicted components of {entity:?} carry its pose; exactly \
+                 one may (#[predicted(pose)])"
+            );
+        }
     }
 }
 

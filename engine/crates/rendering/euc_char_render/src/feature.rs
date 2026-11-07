@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use euc_ecs::{Entity, QueryState, World};
 use euc_geometry::{MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
-use euc_physics::WorldTransform;
+use euc_physics::{VisualOffset, WorldTransform};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, model_word, ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
@@ -1341,6 +1341,7 @@ impl RenderFeature for CharacterFeature {
             Entity,
             &SkinnedCharacter,
             &WorldTransform,
+            Option<&VisualOffset>,
             Option<&CharacterPose>,
             Option<&CharacterMorphWeights>,
             Option<&CharacterSkin>,
@@ -1348,14 +1349,18 @@ impl RenderFeature for CharacterFeature {
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
             .map(
-                |(entity, character, transform, pose, morphs, skin)| ExtractedCharacter {
-                    entity: entity.to_bits(),
-                    character: *character,
-                    position: transform.position,
-                    rotation: transform.rotation,
-                    rows: pose.map(|p| p.rows.clone()),
-                    morph_weights: morphs.map(|m| m.0.clone()),
-                    skin: skin.map(|s| s.0),
+                |(entity, character, transform, offset, pose, morphs, skin)| {
+                    // The drawn pose: the simulated one plus any render-only offset (NETC-13).
+                    let drawn = transform.drawn(offset);
+                    ExtractedCharacter {
+                        entity: entity.to_bits(),
+                        character: *character,
+                        position: drawn.position,
+                        rotation: drawn.rotation,
+                        rows: pose.map(|p| p.rows.clone()),
+                        morph_weights: morphs.map(|m| m.0.clone()),
+                        skin: skin.map(|s| s.0),
+                    }
                 },
             )
             .collect();
@@ -1686,6 +1691,41 @@ impl RenderFeature for CharacterFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Extraction draws the drawn pose: the simulated `WorldTransform` plus the render-only
+    /// `VisualOffset` netcode writes (NETC-13), and the pose itself without one.
+    #[test]
+    fn extraction_draws_the_visual_offset() {
+        use euc_ecs::WorldDesc;
+        use euc_math::{DVec3, Vec3};
+        let mut world = World::new(WorldDesc::default());
+        let at = |x: f64| WorldPos(DVec3::new(x, 1.0, 0.0));
+        let character = SkinnedCharacter::new(CharacterMeshId(0), MaterialId(0));
+        let plain = world.spawn();
+        world.insert(plain, character).unwrap();
+        world.insert(plain, WorldTransform::at(at(2.0))).unwrap();
+        let smoothed = world.spawn();
+        world.insert(smoothed, character).unwrap();
+        world.insert(smoothed, WorldTransform::at(at(5.0))).unwrap();
+        let turn = Quat::from_axis_angle(Vec3::Y, 0.25);
+        let offset = VisualOffset {
+            translation: Vec3::new(-0.25, 0.0, 0.0),
+            rotation: turn,
+        };
+        world.insert(smoothed, offset).unwrap();
+        let mut feature = CharacterFeature::new();
+        let mut out = RenderWorld::new();
+        feature.extract(&world, &mut out);
+        let got = &out.get::<CharacterExtract>().unwrap().characters;
+        let find = |e: Entity| got.iter().find(|c| c.entity == e.to_bits()).unwrap();
+        assert_eq!(find(plain).position, at(2.0));
+        assert_eq!(find(plain).rotation, Quat::IDENTITY);
+        let drawn = euc_physics::drawn_transform(&world, smoothed).unwrap();
+        assert_eq!(find(smoothed).position, at(4.75));
+        assert_eq!(find(smoothed).position, drawn.position);
+        assert_eq!(find(smoothed).rotation, drawn.rotation);
+        assert!((find(smoothed).rotation.y - turn.y).abs() < 1e-6);
+    }
 
     #[test]
     fn profile_palette_colours_are_far_apart_and_from_grey() {

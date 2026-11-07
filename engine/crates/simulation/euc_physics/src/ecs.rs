@@ -56,6 +56,73 @@ impl Default for WorldTransform {
 
 impl Component for WorldTransform {}
 
+impl WorldTransform {
+    /// The pose drawn for this simulated one: `offset`'s translation added and its rotation
+    /// applied before (`drawn = offset.rotation · rotation`). No offset draws the pose itself.
+    pub fn drawn(&self, offset: Option<&VisualOffset>) -> WorldTransform {
+        let Some(o) = offset else {
+            return *self;
+        };
+        let t = o.translation;
+        WorldTransform {
+            position: WorldPos(euc_math::DVec3::new(
+                self.position.0.x + f64::from(t.x),
+                self.position.0.y + f64::from(t.y),
+                self.position.0.z + f64::from(t.z),
+            )),
+            rotation: quat_mul_normalized(o.rotation, self.rotation),
+        }
+    }
+}
+
+/// A render-only offset from an entity's simulated [`WorldTransform`] to the pose drawn, for
+/// presentation smoothing (netcode's corrections, later interpolation). Simulation never reads
+/// it: `physics.sync_in`, queries, movement and hit registration use `WorldTransform`, and
+/// presentation draws [`drawn_transform`]. One system writes it per entity (netcode for
+/// predicted entities; NETC-05 for interpolated ones).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualOffset {
+    pub translation: Vec3,
+    /// Applied before the simulated rotation.
+    pub rotation: Quat,
+}
+
+impl Default for VisualOffset {
+    fn default() -> Self {
+        Self {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+        }
+    }
+}
+
+impl Component for VisualOffset {}
+
+/// The pose drawn for `entity`: its [`WorldTransform`] with its [`VisualOffset`], if any.
+pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> {
+    let t = world.get::<WorldTransform>(entity)?;
+    Some(t.drawn(world.get::<VisualOffset>(entity)))
+}
+
+fn quat_mul_normalized(a: Quat, b: Quat) -> Quat {
+    let q = Quat {
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    };
+    let n = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
+    if n <= f32::EPSILON {
+        return Quat::IDENTITY;
+    }
+    Quat {
+        x: q.x / n,
+        y: q.y / n,
+        z: q.z / n,
+        w: q.w / n,
+    }
+}
+
 /// Velocity written back by physics for dynamic and kinematic bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Velocity {
@@ -216,20 +283,45 @@ pub(crate) struct EcsLinks {
     pub errors: BTreeMap<u64, PhysicsError>,
 }
 
+/// Whether the ECS `physics.step` system steps the world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepMode {
+    /// `physics.step` steps the whole world each tick.
+    #[default]
+    Full,
+    /// `physics.step` stays registered, as the anchor other systems order against, and does
+    /// nothing: something else steps the world (netcode's client predicts with `step_subset`).
+    /// `physics.sync_in` and `physics.sync_out` still run.
+    External,
+}
+
 /// Registers components and systems on a world.
 pub struct PhysicsPlugin {
     pub desc: PhysicsWorldDesc,
+    /// [`StepMode::Full`] from [`PhysicsPlugin::new`].
+    pub step_mode: StepMode,
 }
 
 impl PhysicsPlugin {
     pub fn new(desc: PhysicsWorldDesc) -> Self {
-        Self { desc }
+        Self {
+            desc,
+            step_mode: StepMode::Full,
+        }
+    }
+
+    /// Sets who steps the world (NETC-13): a networked client's world is `External`.
+    pub fn with_step_mode(mut self, mode: StepMode) -> Self {
+        self.step_mode = mode;
+        self
     }
 
     /// Inserts the [`PhysicsWorld`] resource (and an inline [`SimJobs`] if none is present),
     /// registers the reflected components and adds the three systems.
     pub fn install(&self, world: &mut World) -> Result<(), PhysicsError> {
-        world.insert_resource(PhysicsWorld::new(self.desc.clone())?);
+        let mut physics = PhysicsWorld::new(self.desc.clone())?;
+        physics.set_step_mode(self.step_mode);
+        world.insert_resource(physics);
         if world.resource::<SimJobs>().is_none() {
             world.insert_resource(SimJobs::new(0));
         }
@@ -322,6 +414,12 @@ fn inputs_view(inputs: &[BodyInput]) -> Vec<InputView<'_>> {
 }
 
 fn step(world: &mut World) {
+    if world
+        .resource::<PhysicsWorld>()
+        .is_none_or(|p| p.step_mode() == StepMode::External)
+    {
+        return;
+    }
     let jobs = world
         .resource::<SimJobs>()
         .map(|j| Arc::clone(&j.0))

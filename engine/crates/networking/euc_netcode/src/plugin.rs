@@ -1,0 +1,843 @@
+//! The kernel plugins (NETC-13): netcode in the frame, beside replication's.
+//!
+//! **Client** ([`NetcodeClientPlugin`]):
+//! - `NetReceive`, after replication's receive: record the time scale the clock ran with, take
+//!   the server's timing report from the owner slot into [`ClockSync`] (and ack the input
+//!   history), reconcile, and ask the kernel for clock sync's scale
+//!   (`PhaseContext::request_time_scale_nudge`), which takes effect at the next frame's `advance`.
+//!   A `Disconnected(LayoutMismatch)` logs [`describe_layout`].
+//! - `Tick`, at [`NETCODE_TICK_ORDER`] (before the world schedule, which games run at order 0):
+//!   one [`ClockSync::advance`] per kernel tick. `Step` and `Resync` take the frame for the
+//!   predicted tick from the game's [`InputSource`], push it to the history and predict; `Hold`
+//!   predicts nothing and calls no source. Every tick, held or not, kinematic proxies reach
+//!   their targets (`step_subset` moves them; on `Hold` with an empty list). Prediction's `dt` is
+//!   the unscaled `1 / tick_hz`, never the nudged tick length.
+//! - `NetSend`, before replication and `transport.flush`: the input message, when a tick was
+//!   predicted this frame.
+//! - `Extract`, at order -100: the visual offsets decay by the real frame time
+//!   ([`VisualDecay`]), with no allocation and nothing inserted or removed.
+//!
+//! **Server** ([`NetcodeServerPlugin`]):
+//! - `NetReceive`, after replication: a [`ServerInputBuffer`] per connection; each `input`
+//!   message's `arrival_tick` is its `received_at` on the tick grid (the tick plus the fraction
+//!   since this frame's poll, which is the tick's start).
+//! - `Tick`, at [`NETCODE_TICK_ORDER`]: each connection's frame for the tick (and the host's, from
+//!   its [`InputSource`]) into the [`ServerInputs`] resource, reused.
+//! - The world schedule: [`SERVER_BEFORE`] after `physics.sync_in` and before `physics.step`, and
+//!   [`SERVER_AFTER`] after `physics.step` and before `physics.sync_out`, run the game's
+//!   [`Prediction`] with those inputs.
+//! - `NetSend`, before replication's send: each connection's timing report into its owner slot.
+//!
+//! Lock order, in every callback: the replication core, then netcode's state, then the world,
+//! then the endpoint, then the events. The server's [`PredictionServer`] is locked inside the
+//! world schedule, so only after the world.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use euc_ecs::{SystemDesc, World};
+use euc_input::{InputFrame, InputSchema};
+use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
+use euc_physics::{
+    PhysicsWorld, StepMode, PHYSICS_ACCESS, STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,
+};
+use euc_replication::{
+    ReplicationClient, ReplicationHost, ReplicationPlugin, ReplicationServer, REPLICATION_PLUGIN,
+};
+use euc_transport::{
+    ChannelId, ConnectionId, DisconnectReason, Endpoint, NetInstant, TransportEvents,
+    TransportStats,
+};
+
+use crate::{
+    describe_layout, send_timing_report, take_timing_report, ClockSync, ClockSyncConfig,
+    InputBufferConfig, InputHistory, InputSender, NetcodeChannels, NetcodeError, PredictedStep,
+    Prediction, PredictionClient, PredictionConfig, PredictionServer, ServerInputBuffer,
+    VisualDecay,
+};
+
+/// The plugins' name in the kernel: a process is a client or a server.
+pub const NETCODE_PLUGIN: &str = "euc.netcode";
+
+/// Netcode's `Tick` callback runs before the world schedule, which games run at order 0, so
+/// `physics.sync_out` publishes the tick's predicted pose in the same frame.
+pub const NETCODE_TICK_ORDER: i32 = -10;
+
+/// The server's prediction systems in the world schedule.
+pub const SERVER_BEFORE: &str = "netcode.server.before";
+pub const SERVER_AFTER: &str = "netcode.server.after";
+
+/// After replication's receive (order 10) in `NetReceive`.
+const RECEIVE_ORDER: i32 = 20;
+/// Before replication's send (order -10) and `transport.flush` (order 0) in `NetSend`.
+const SEND_ORDER: i32 = -20;
+/// Early in `Extract`, before the features read the drawn pose.
+const DECAY_ORDER: i32 = -100;
+
+/// What an [`InputSource`] is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InputRequest {
+    /// The tick the frame is for: the predicted tick on a client, the server tick for a host.
+    pub predicted_tick: u64,
+    /// The kernel tick running.
+    pub local_tick: u64,
+}
+
+/// Where a client's (or a listen-server host's) frames come from: the local player's assembler,
+/// a bot, a replay or a test script. Called once per predicted tick and never on `Hold`, so in a
+/// networked client it is the only consumer of the local player's assembler. Returning false
+/// pushes a neutral frame, so the history has no gaps.
+pub trait InputSource: Send {
+    /// Fills `out` (a neutral frame for the tick, with the schema's axes) for `req`.
+    fn fill(&mut self, req: &InputRequest, out: &mut InputFrame) -> bool;
+}
+
+impl<F> InputSource for F
+where
+    F: FnMut(&InputRequest, &mut InputFrame) -> bool + Send,
+{
+    fn fill(&mut self, req: &InputRequest, out: &mut InputFrame) -> bool {
+        self(req, out)
+    }
+}
+
+/// The resolved netcode settings both plugins take. Nothing reads settings yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NetcodeConfig {
+    pub prediction: PredictionConfig,
+    pub clock: ClockSyncConfig,
+    pub input_buffer: InputBufferConfig,
+    /// Frames the client's input history holds.
+    pub input_history: usize,
+    /// The input message's base redundancy (`InputSender`).
+    pub input_redundancy: u8,
+}
+
+impl Default for NetcodeConfig {
+    fn default() -> Self {
+        Self {
+            prediction: PredictionConfig::default(),
+            clock: ClockSyncConfig::default(),
+            input_buffer: InputBufferConfig::default(),
+            input_history: 128,
+            input_redundancy: 3,
+        }
+    }
+}
+
+impl NetcodeConfig {
+    /// Every tick rate netcode has, which must agree with the kernel's and physics'.
+    fn tick_hz(&self) -> Result<u32, NetcodeError> {
+        let hz = self.prediction.tick_hz;
+        if self.clock.tick_hz != hz || self.input_buffer.tick_hz != hz {
+            return Err(NetcodeError::Plugin(format!(
+                "netcode tick rates differ: prediction {hz} Hz, clock sync {} Hz, input buffer {} Hz",
+                self.clock.tick_hz, self.input_buffer.tick_hz
+            )));
+        }
+        Ok(hz)
+    }
+}
+
+fn poisoned(what: &str) {
+    tracing::warn!("netcode skipped a frame: the {what} lock is poisoned");
+}
+
+fn lock<'a, T>(m: &'a Mutex<T>, what: &str) -> Option<MutexGuard<'a, T>> {
+    match m.lock() {
+        Ok(g) => Some(g),
+        Err(_) => {
+            poisoned(what);
+            None
+        }
+    }
+}
+
+/// Checks the physics world: installed, in `mode` if given, at `hz`.
+fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), NetcodeError> {
+    let physics = world.resource::<PhysicsWorld>().ok_or_else(|| {
+        NetcodeError::Plugin("install euc_physics' PhysicsPlugin on the world first".to_string())
+    })?;
+    if let Some(mode) = mode
+        && physics.step_mode() != mode
+    {
+        return Err(NetcodeError::Plugin(format!(
+            "the client's physics must be StepMode::{mode:?}, not {:?}: netcode steps the \
+             predicted bodies itself (PhysicsPlugin::with_step_mode)",
+            physics.step_mode()
+        )));
+    }
+    if physics.desc().tick_hz != hz {
+        return Err(NetcodeError::Plugin(format!(
+            "physics runs at {} Hz and netcode at {hz} Hz",
+            physics.desc().tick_hz
+        )));
+    }
+    Ok(())
+}
+
+fn check_kernel(app: &App, hz: u32) -> Result<(), NetcodeError> {
+    let kernel = app.clock().tick_rate();
+    if kernel != hz {
+        return Err(NetcodeError::Plugin(format!(
+            "the kernel ticks at {kernel} Hz and netcode at {hz} Hz"
+        )));
+    }
+    Ok(())
+}
+
+fn log_layout_mismatch(events: &TransportEvents, endpoint: &Endpoint) {
+    for (_, reason) in &events.disconnected {
+        if *reason == DisconnectReason::LayoutMismatch {
+            tracing::warn!(
+                "netcode: disconnected for a layout mismatch; ours is {}",
+                describe_layout(endpoint.layout())
+            );
+        }
+    }
+}
+
+// ---------- client ----------
+
+/// How many kernel ticks went each way, for tools and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepCounts {
+    pub steps: u64,
+    pub resyncs: u64,
+    pub holds: u64,
+}
+
+struct ClientState {
+    sync: ClockSync,
+    predict: PredictionClient,
+    history: InputHistory,
+    sender: InputSender,
+    schema: InputSchema,
+    input: ChannelId,
+    source: Box<dyn InputSource>,
+    frame: InputFrame,
+    message: Vec<u8>,
+    decay: VisualDecay,
+    jobs: JobSystem,
+    tick_dt: f64,
+    /// Whether a tick was predicted since the last send.
+    send: bool,
+    counts: StepCounts,
+}
+
+/// The client's half. Build it with [`NetcodeClientPlugin::new`] and add it with
+/// [`NetcodeClientPlugin::install`], after the transport and replication plugins.
+pub struct NetcodeClientPlugin {
+    host: ReplicationHost,
+    core: Arc<Mutex<ReplicationClient>>,
+    state: Arc<Mutex<ClientState>>,
+    hz: u32,
+}
+
+impl std::fmt::Debug for NetcodeClientPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetcodeClientPlugin")
+            .field("hz", &self.hz)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NetcodeClientPlugin {
+    /// Installs the prediction sink in `replication`'s client core. Refuses a replication
+    /// plugin that is not a client, a world without physics, physics in `StepMode::Full`, a
+    /// channel layout without netcode's channel, and tick rates that differ.
+    pub fn new(
+        replication: &ReplicationPlugin,
+        prediction: Prediction,
+        schema: InputSchema,
+        source: impl InputSource + 'static,
+        config: NetcodeConfig,
+    ) -> Result<Self, NetcodeError> {
+        let core = replication.client().ok_or_else(|| {
+            NetcodeError::Plugin("the replication plugin does not run a client".to_string())
+        })?;
+        let hz = config.tick_hz()?;
+        let host = replication.host().clone();
+        let input = {
+            let world = host.world().lock().map_err(|_| poisoned_error("world"))?;
+            check_physics(&world, hz, Some(StepMode::External))?;
+            let endpoint = host
+                .endpoint()
+                .lock()
+                .map_err(|_| poisoned_error("endpoint"))?;
+            NetcodeChannels::from_layout(endpoint.layout(), &schema)?.input
+        };
+        let predict = PredictionClient::new(prediction, config.prediction);
+        {
+            let mut core = core.lock().map_err(|_| poisoned_error("client"))?;
+            predict
+                .install(&mut core)
+                .map_err(|e| NetcodeError::Plugin(format!("the prediction sink: {e}")))?;
+        }
+        let axes = schema.axes().len();
+        let state = ClientState {
+            sync: ClockSync::new(config.clock)?,
+            predict,
+            history: InputHistory::new(config.input_history),
+            sender: InputSender::new(config.input_redundancy),
+            schema,
+            input,
+            source: Box::new(source),
+            frame: InputFrame::new(0, axes),
+            message: Vec::new(),
+            decay: VisualDecay::new(),
+            jobs: JobSystem::new(0),
+            tick_dt: 1.0 / f64::from(hz),
+            send: false,
+            counts: StepCounts::default(),
+        };
+        Ok(Self {
+            host,
+            core,
+            state: Arc::new(Mutex::new(state)),
+            hz,
+        })
+    }
+
+    /// Checks the kernel's tick rate, then adds the plugin.
+    pub fn install(&self, app: &mut App) -> Result<(), NetcodeError> {
+        check_kernel(app, self.hz)?;
+        app.add_plugin(self)
+            .map_err(|e| NetcodeError::Plugin(e.to_string()))
+    }
+
+    /// A handle on the running client, for tools and tests.
+    pub fn handle(&self) -> NetcodeClient {
+        NetcodeClient {
+            state: Arc::clone(&self.state),
+            world: Arc::clone(self.host.world()),
+        }
+    }
+}
+
+fn poisoned_error(what: &str) -> NetcodeError {
+    NetcodeError::Plugin(format!("the {what} lock is poisoned"))
+}
+
+/// The connection to the server, if connected.
+fn server_connection(endpoint: &Endpoint) -> Option<ConnectionId> {
+    endpoint
+        .connections()
+        .find(|c| c.is_connected())
+        .map(|c| c.id())
+}
+
+impl EnginePlugin for NetcodeClientPlugin {
+    fn name(&self) -> &'static str {
+        NETCODE_PLUGIN
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[REPLICATION_PLUGIN]
+    }
+
+    fn build(&self, app: &mut App) {
+        let (host, core, state) = (
+            self.host.clone(),
+            Arc::clone(&self.core),
+            Arc::clone(&self.state),
+        );
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::NetReceive,
+            RECEIVE_ORDER,
+            "netcode.client.receive",
+            move |ctx| {
+                let Some(mut core) = lock(&core, "client") else {
+                    return;
+                };
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                let Some(mut world) = lock(host.world(), "world") else {
+                    return;
+                };
+                let Some(endpoint) = lock(host.endpoint(), "endpoint") else {
+                    return;
+                };
+                let Some(events) = lock(host.events(), "events") else {
+                    return;
+                };
+                log_layout_mismatch(&events, &endpoint);
+                let st = &mut *st;
+                st.sync.took_scale(ctx.clock.time_scale());
+                match take_timing_report(&mut core) {
+                    Some(Ok(report)) => {
+                        let none = TransportStats::default();
+                        let stats = server_connection(&endpoint)
+                            .and_then(|c| endpoint.connection(c))
+                            .map_or(&none, |c| c.stats());
+                        st.sync.on_server_report(&report, stats);
+                        st.history.ack_through(report.last_input_tick_applied);
+                    }
+                    Some(Err(e)) => tracing::warn!("netcode: a bad timing report: {e}"),
+                    None => {}
+                }
+                st.predict.reconcile(&mut world, &st.history);
+                ctx.request_time_scale_nudge(st.sync.wanted_scale());
+            },
+        );
+        let (host, core, state) = (
+            self.host.clone(),
+            Arc::clone(&self.core),
+            Arc::clone(&self.state),
+        );
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Tick,
+            NETCODE_TICK_ORDER,
+            "netcode.client.tick",
+            move |ctx| {
+                let Some(mut core) = lock(&core, "client") else {
+                    return;
+                };
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                let Some(mut world) = lock(host.world(), "world") else {
+                    return;
+                };
+                let st = &mut *st;
+                let step = st.sync.advance();
+                let tick = match step {
+                    PredictedStep::Step { tick } => {
+                        st.counts.steps += 1;
+                        tick
+                    }
+                    PredictedStep::Resync { tick } => {
+                        st.counts.resyncs += 1;
+                        tick
+                    }
+                    PredictedStep::Hold => {
+                        st.counts.holds += 1;
+                        // Nothing predicted: kinematic proxies still reach their targets.
+                        if let Some(physics) = world.resource_mut::<PhysicsWorld>()
+                            && let Err(e) = physics.step_subset(&st.jobs, st.tick_dt, &[])
+                        {
+                            tracing::warn!("netcode: a held tick's physics failed: {e}");
+                        }
+                        return;
+                    }
+                };
+                reset_frame(&mut st.frame, tick);
+                let req = InputRequest {
+                    predicted_tick: tick,
+                    local_tick: ctx.tick.0,
+                };
+                if !st.source.fill(&req, &mut st.frame) {
+                    reset_frame(&mut st.frame, tick);
+                }
+                st.frame.tick = tick;
+                let frame = st.frame.quantized(&st.schema);
+                if let Err(e) = st.history.push(frame.clone()) {
+                    tracing::warn!("netcode: input history refused tick {tick}: {e}");
+                }
+                st.predict
+                    .advance(&mut world, &mut core, step, Some(&frame));
+                st.send = true;
+            },
+        );
+        let (host, state) = (self.host.clone(), Arc::clone(&self.state));
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::NetSend,
+            SEND_ORDER,
+            "netcode.client.send",
+            move |_| {
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                if !std::mem::take(&mut st.send) {
+                    return;
+                }
+                let Some(mut endpoint) = lock(host.endpoint(), "endpoint") else {
+                    return;
+                };
+                let Some(conn) = server_connection(&endpoint) else {
+                    return;
+                };
+                let st = &mut *st;
+                st.message.clear();
+                let none = TransportStats::default();
+                let stats = endpoint.connection(conn).map_or(&none, |c| c.stats());
+                match st
+                    .sender
+                    .encode(&st.history, stats, &st.schema, &mut st.message)
+                {
+                    Ok(0) => {}
+                    Ok(_) => {
+                        if let Some(c) = endpoint.connections_mut().find(|c| c.id() == conn)
+                            && let Err(e) = c.send(st.input, &st.message)
+                        {
+                            tracing::warn!("netcode: input send failed: {e:?}");
+                        }
+                    }
+                    Err(e) => tracing::warn!("netcode: input encode failed: {e}"),
+                }
+            },
+        );
+        let (host, state) = (self.host.clone(), Arc::clone(&self.state));
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Extract,
+            DECAY_ORDER,
+            "netcode.client.decay",
+            move |ctx| {
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                let Some(mut world) = lock(host.world(), "world") else {
+                    return;
+                };
+                st.decay.run(&mut world, ctx.frame.dt as f32);
+            },
+        );
+    }
+}
+
+/// A neutral frame for `tick`, keeping the buffers.
+fn reset_frame(frame: &mut InputFrame, tick: u64) {
+    let axes = frame.axes.len();
+    frame.tick = tick;
+    frame.buttons = 0;
+    frame.edges.clear();
+    frame.axes.clear();
+    frame.axes.resize(axes, 0.0);
+    frame.view = Default::default();
+    frame.aim_assist = Default::default();
+    frame.flags = Default::default();
+}
+
+/// The running client, shared with its plugin's callbacks. Each call locks netcode's state
+/// (and the world where it says so); call between frames.
+#[derive(Clone)]
+pub struct NetcodeClient {
+    state: Arc<Mutex<ClientState>>,
+    world: Arc<Mutex<World>>,
+}
+
+impl std::fmt::Debug for NetcodeClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetcodeClient").finish_non_exhaustive()
+    }
+}
+
+impl NetcodeClient {
+    /// Clock sync as it stands.
+    pub fn clock_sync(&self) -> Option<ClockSync> {
+        Some(lock(&self.state, "netcode")?.sync.clone())
+    }
+
+    pub fn step_counts(&self) -> StepCounts {
+        lock(&self.state, "netcode").map_or_else(StepCounts::default, |s| s.counts)
+    }
+
+    /// The newest predicted tick.
+    pub fn newest_tick(&self) -> Option<u64> {
+        lock(&self.state, "netcode")?.predict.newest_tick()
+    }
+
+    /// Runs `f` on the predictor, the world and the input history: netcode's state, then the
+    /// world, locked.
+    pub fn inspect<R>(
+        &self,
+        f: impl FnOnce(&mut PredictionClient, &mut World, &InputHistory) -> R,
+    ) -> Option<R> {
+        let mut st = lock(&self.state, "netcode")?;
+        let mut world = lock(&self.world, "world")?;
+        let st = &mut *st;
+        Some(f(&mut st.predict, &mut world, &st.history))
+    }
+}
+
+// ---------- server ----------
+
+/// Each connection's frame for the tick being simulated, and the host's: a world resource the
+/// server's prediction systems read, reused tick to tick.
+#[derive(Debug, Default)]
+pub struct ServerInputs {
+    pub tick: u64,
+    pub by_connection: BTreeMap<ConnectionId, InputFrame>,
+    pub host: Option<InputFrame>,
+}
+
+impl euc_ecs::Resource for ServerInputs {}
+
+struct ServerState {
+    buffers: BTreeMap<ConnectionId, ServerInputBuffer>,
+    config: InputBufferConfig,
+    schema: InputSchema,
+    input: ChannelId,
+    host: Option<Box<dyn InputSource>>,
+    host_frame: InputFrame,
+    poll_time: Arc<Mutex<NetInstant>>,
+    tick_us: f64,
+}
+
+/// The server's half (dedicated or listen). Build it with [`NetcodeServerPlugin::new`] after
+/// installing physics on the world, and add it with [`NetcodeServerPlugin::install`].
+pub struct NetcodeServerPlugin {
+    host: ReplicationHost,
+    core: Arc<Mutex<ReplicationServer>>,
+    state: Arc<Mutex<ServerState>>,
+    hz: u32,
+}
+
+impl std::fmt::Debug for NetcodeServerPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetcodeServerPlugin")
+            .field("hz", &self.hz)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NetcodeServerPlugin {
+    /// Adds [`SERVER_BEFORE`] and [`SERVER_AFTER`] to the world schedule around the physics
+    /// step, and the [`ServerInputs`] resource. `poll_time` is the transport plugin's
+    /// (`TransportPlugin::poll_time`). Refuses a replication plugin that is not a server, a world
+    /// without physics, a layout without netcode's channel, and tick rates that differ.
+    pub fn new(
+        replication: &ReplicationPlugin,
+        prediction: Prediction,
+        schema: InputSchema,
+        poll_time: Arc<Mutex<NetInstant>>,
+        config: NetcodeConfig,
+    ) -> Result<Self, NetcodeError> {
+        let core = replication.server().ok_or_else(|| {
+            NetcodeError::Plugin("the replication plugin does not run a server".to_string())
+        })?;
+        let hz = config.tick_hz()?;
+        // Refuse a bad buffer config now rather than on the first connect.
+        ServerInputBuffer::new(config.input_buffer, &schema)?;
+        let host = replication.host().clone();
+        let input = {
+            let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
+            check_physics(&world, hz, None)?;
+            let endpoint = host
+                .endpoint()
+                .lock()
+                .map_err(|_| poisoned_error("endpoint"))?;
+            let input = NetcodeChannels::from_layout(endpoint.layout(), &schema)?.input;
+            install_server_systems(&mut world, PredictionServer::new(prediction));
+            input
+        };
+        let axes = schema.axes().len();
+        let state = ServerState {
+            buffers: BTreeMap::new(),
+            config: config.input_buffer,
+            schema,
+            input,
+            host: None,
+            host_frame: InputFrame::new(0, axes),
+            poll_time,
+            tick_us: 1e6 / f64::from(hz),
+        };
+        Ok(Self {
+            host,
+            core,
+            state: Arc::new(Mutex::new(state)),
+            hz,
+        })
+    }
+
+    /// A listen server's host input: its frame for each server tick.
+    pub fn with_host_input(self, source: impl InputSource + 'static) -> Self {
+        if let Ok(mut st) = self.state.lock() {
+            st.host = Some(Box::new(source));
+        }
+        self
+    }
+
+    /// Checks the kernel's tick rate, then adds the plugin.
+    pub fn install(&self, app: &mut App) -> Result<(), NetcodeError> {
+        check_kernel(app, self.hz)?;
+        app.add_plugin(self)
+            .map_err(|e| NetcodeError::Plugin(e.to_string()))
+    }
+}
+
+/// The two prediction systems, between the physics systems.
+fn install_server_systems(world: &mut World, server: PredictionServer) {
+    let server = Arc::new(Mutex::new(server));
+    world.insert_resource(ServerInputs::default());
+    let access: &'static [&'static str] = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
+    let before = Arc::clone(&server);
+    world.add_system_between(
+        SYNC_IN,
+        STEP,
+        SystemDesc {
+            name: SERVER_BEFORE,
+            reads: &[],
+            writes: access,
+        },
+        move |world: &mut World| {
+            let Some(mut server) = lock(&before, "prediction") else {
+                return;
+            };
+            let Some(inputs) = world.remove_resource::<ServerInputs>() else {
+                return;
+            };
+            server.run_before_physics(
+                world,
+                inputs.tick,
+                &inputs.by_connection,
+                inputs.host.as_ref(),
+            );
+            world.insert_resource(inputs);
+        },
+    );
+    world.add_system_between(
+        STEP,
+        SYNC_OUT,
+        SystemDesc {
+            name: SERVER_AFTER,
+            reads: &[],
+            writes: access,
+        },
+        move |world: &mut World| {
+            let Some(mut server) = lock(&server, "prediction") else {
+                return;
+            };
+            let Some(inputs) = world.remove_resource::<ServerInputs>() else {
+                return;
+            };
+            server.run_after_physics(
+                world,
+                inputs.tick,
+                &inputs.by_connection,
+                inputs.host.as_ref(),
+            );
+            world.insert_resource(inputs);
+        },
+    );
+}
+
+impl EnginePlugin for NetcodeServerPlugin {
+    fn name(&self) -> &'static str {
+        NETCODE_PLUGIN
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        &[REPLICATION_PLUGIN]
+    }
+
+    fn build(&self, app: &mut App) {
+        let (host, state) = (self.host.clone(), Arc::clone(&self.state));
+        let core = Arc::clone(&self.core);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::NetReceive,
+            RECEIVE_ORDER,
+            "netcode.server.receive",
+            move |ctx| {
+                // The core is not used here; it is locked first all the same, for the order.
+                let Some(_core) = lock(&core, "server") else {
+                    return;
+                };
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                let Some(endpoint) = lock(host.endpoint(), "endpoint") else {
+                    return;
+                };
+                let Some(events) = lock(host.events(), "events") else {
+                    return;
+                };
+                log_layout_mismatch(&events, &endpoint);
+                let st = &mut *st;
+                for (conn, _) in &events.disconnected {
+                    st.buffers.remove(conn);
+                }
+                for conn in &events.connected {
+                    match ServerInputBuffer::new(st.config, &st.schema) {
+                        Ok(b) => {
+                            st.buffers.insert(*conn, b);
+                        }
+                        Err(e) => tracing::warn!("netcode: no input buffer: {e}"),
+                    }
+                }
+                let now = st.poll_time.lock().map(|t| *t).ok();
+                let tick = ctx.tick.0;
+                for msg in events.messages.iter().filter(|m| m.channel == st.input) {
+                    // This frame's poll is the start of `tick` on the grid.
+                    let behind_us = now.map_or(0.0, |now| {
+                        now.as_micros()
+                            .saturating_sub(msg.packet.received_at.as_micros())
+                            as f64
+                    });
+                    let arrival = tick as f64 - behind_us / st.tick_us;
+                    if let Some(buffer) = st.buffers.get_mut(&msg.connection) {
+                        buffer.receive(&msg.payload, arrival, tick);
+                    }
+                }
+            },
+        );
+        let (host, state) = (self.host.clone(), Arc::clone(&self.state));
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Tick,
+            NETCODE_TICK_ORDER,
+            "netcode.server.take",
+            move |ctx| {
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                let Some(mut world) = lock(host.world(), "world") else {
+                    return;
+                };
+                let st = &mut *st;
+                let tick = ctx.tick.0;
+                let Some(inputs) = world.resource_mut::<ServerInputs>() else {
+                    return;
+                };
+                inputs.tick = tick;
+                inputs.by_connection.clear();
+                for (conn, buffer) in &mut st.buffers {
+                    match buffer.take(tick) {
+                        Ok(taken) => {
+                            inputs.by_connection.insert(*conn, taken.frame().clone());
+                        }
+                        Err(e) => tracing::warn!("netcode: input take: {e}"),
+                    }
+                }
+                inputs.host = match &mut st.host {
+                    Some(source) => {
+                        reset_frame(&mut st.host_frame, tick);
+                        let req = InputRequest {
+                            predicted_tick: tick,
+                            local_tick: tick,
+                        };
+                        if !source.fill(&req, &mut st.host_frame) {
+                            reset_frame(&mut st.host_frame, tick);
+                        }
+                        st.host_frame.tick = tick;
+                        Some(st.host_frame.quantized(&st.schema))
+                    }
+                    None => None,
+                };
+            },
+        );
+        let state = Arc::clone(&self.state);
+        let core = Arc::clone(&self.core);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::NetSend,
+            SEND_ORDER,
+            "netcode.server.report",
+            move |ctx| {
+                let Some(mut core) = lock(&core, "server") else {
+                    return;
+                };
+                let Some(mut st) = lock(&state, "netcode") else {
+                    return;
+                };
+                for (conn, buffer) in &mut st.buffers {
+                    let report = buffer.timing_report(ctx.tick.0);
+                    if let Err(e) = send_timing_report(&mut core, *conn, &report) {
+                        tracing::debug!("netcode: no timing report for {conn:?}: {e}");
+                    }
+                }
+            },
+        );
+    }
+}

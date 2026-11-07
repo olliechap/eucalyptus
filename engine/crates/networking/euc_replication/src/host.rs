@@ -107,6 +107,24 @@ impl std::fmt::Debug for ReplicationHost {
 }
 
 impl ReplicationHost {
+    /// The world replication runs on. Lock order: a core, then this, then the endpoint, then
+    /// the events.
+    pub fn world(&self) -> &Arc<Mutex<World>> {
+        &self.world
+    }
+
+    pub fn endpoint(&self) -> &Arc<Mutex<Endpoint>> {
+        &self.endpoint
+    }
+
+    pub fn events(&self) -> &Arc<Mutex<TransportEvents>> {
+        &self.events
+    }
+
+    pub fn registry(&self) -> &Arc<ReplicationRegistry> {
+        &self.registry
+    }
+
     /// `WrongWorld` if `registry` was finished in another world; `Layout` if the endpoint's
     /// layout fails [`ReplicationChannels::from_layout`]. `events` must be the `Arc`
     /// `euc_transport::TransportPlugin` polls into, or replication never sees a message. Logs a

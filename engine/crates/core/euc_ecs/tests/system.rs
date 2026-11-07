@@ -293,3 +293,24 @@ fn systems_see_changes_from_earlier_systems() {
     // The first run sees the insert; every later run sees the last run's write.
     assert_eq!(world.resource::<Log>().unwrap().0, ["1", "1"]);
 }
+
+/// A system added between two others keeps both edges, whatever the insertion order (NETC-13).
+#[test]
+fn a_system_between_two_keeps_both_edges() {
+    let names =
+        |w: &World| -> Vec<&'static str> { w.last_plan().iter().flatten().copied().collect() };
+    let desc = |name| euc_ecs::SystemDesc {
+        name,
+        reads: &[],
+        writes: &["x"],
+    };
+    // Added first, so insertion order alone would run it first.
+    let mut w = World::new(WorldDesc::default());
+    w.add_system_between("in", "step", desc("mid"), |_| {});
+    w.add_system_with(desc("in"), |_| {});
+    w.add_system_before("out", desc("step"), |_| {});
+    w.add_system_between("step", "out", desc("late"), |_| {});
+    w.add_system_with(desc("out"), |_| {});
+    w.run_schedule();
+    assert_eq!(names(&w), ["in", "mid", "step", "late", "out"]);
+}
