@@ -14,6 +14,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/rendering/iso.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_iso::bench_iso_gpu_frame_500_prims",
+      "metric": "A 480 × 270 GPU frame of baked ground and 500 dynamic primitives, waiting for the GPU",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.002,
+      "hard_limit": 0.008,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/iso.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

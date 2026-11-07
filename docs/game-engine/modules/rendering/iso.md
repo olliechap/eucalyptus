@@ -41,8 +41,14 @@
 The GPU path's first part (ISO-07a, review): `IsoGpu` draws the same primitives as instanced
 quads with analytic depth into offscreen targets, matching the CPU per pixel on lavapipe.
 
-**Still to do.** GPU sprites, drawing GPU frames in the canvas pass, the shading passes and
-baking on the GPU (ISO-07b to ISO-07e).
+The rest of the GPU path (ISO-07b to ISO-07e, review): sprites read from an atlas uploaded when
+the images change; `IsoGpuCanvas` shows a GPU frame in the canvas through a painted canvas
+texture; `IsoGpuPasses` runs ramps with the dither, sun-view shadows, ambient occlusion and edges
+on the GPU; `GpuChunkCache` keeps baked chunk rasters on the device and draws exploration masks.
+Each matches the CPU per pixel on lavapipe.
+
+**Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
+before the frame and only the copy is in the pass).
 
 ## Purpose and scope
 
@@ -116,7 +122,7 @@ Names are a sketch; the build spec's WPs bind them.
 ## Integration points
 
 - **Renderer (pixel canvas):** output textures, streaming upload (REND-27), HUD text over the
-  picture (REND-26), cursor to canvas pixel (REND-25).
+  picture (REND-26), cursor to canvas pixel (REND-25), painted canvas textures (the GPU path, ISO-07c).
 - **Top-down gameplay:** `FollowCamera2d` already works in any unit; the iso camera feeds it the
   target in screen pixels.
 - **Tilemap:** collision and exploration masks stay on the ground plane; the module draws them.

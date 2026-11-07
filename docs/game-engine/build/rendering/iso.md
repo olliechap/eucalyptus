@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06); GPU path started (ISO-07a) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06); GPU path in review (ISO-07a to ISO-07e) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `33ddbfb` |
 
@@ -17,8 +17,9 @@
   from it: each WP builds from the spec and proves itself with generated scenes.
 - **Built (review):** analytic primitives on the GPU into offscreen targets, matching the CPU
   (ISO-07a).
-- **Built (review):** GPU sprites, shading passes and baking (ISO-07b, ISO-07d, ISO-07e).
-- **Missing:** the canvas pass (ISO-07c).
+- **Built (review):** GPU sprites, the GPU frame shown through the canvas pass, shading passes
+  and baking (ISO-07b to ISO-07e).
+- **Missing:** nothing in P3c.
 
 ## Work packages
 
@@ -269,7 +270,7 @@ Differences from the scope:
   small follow-up.
 - `IsoGpu::draw` clears the frame first, since the depth mapping is per frame; it does not add
   onto an earlier draw as `IsoFrame::draw` can.
-- The targets are offscreen; the canvas pass is ISO-07c.
+- The targets are offscreen; the canvas pass is ISO-07c (built: `IsoGpuCanvas`).
 
 ### ISO-07b Upright sprites on the GPU
 
@@ -303,7 +304,7 @@ includes its sprite.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07a, REND-27 | todo |
+| P3c | M | ISO-07a, REND-27 | review |
 
 **Scope.** The GPU frame drawn inside the pixel canvas's pass instead of uploaded from the CPU. A
 small additive hook in `euc_renderer`'s canvas, named in both module specs, lets a peer record a
@@ -315,6 +316,26 @@ light over it match the CPU-upload capture; the lean 2D client links no world cr
 
 **Spec.** The iso module spec's "Output is canvas textures" and Integration points; the renderer
 spec's pixel canvas (REND-25 to REND-27).
+
+**Built (review).** In `euc_renderer`'s canvas, painted textures (`canvas/paint.rs`):
+`Canvas2d::create_painted_texture(w, h, painter)` adds an RGBA8 sRGB canvas texture that
+`painter(&mut CanvasPaint { encoder, device, target, width, height })` fills on the GPU each
+frame. It runs in `renderer.canvas2d.paint` (`Canvas2dFeature::PAINT`), the first canvas pass,
+before the ink, light and quad passes, in the frame's encoder. The texture has no CPU copy: it is
+made again, transparent, after a device loss, and `update_texture`/`write_texture` refuse it. In
+`euc_iso::gpu` (`canvas.rs`): `IsoGpuCanvas::new(Arc<IsoGpu>, &Canvas2d, w, h)`, `texture()`,
+`draw(proj, draws)`, `read_texels()`, `remove(canvas)`; its painter copies the `Rgba8Unorm`
+colour target into the painted texture byte for byte. Measured on lavapipe through a forward2d
+capture at 2x: the generated scene (160 × 90) from the GPU path equals the CPU `IsoFrame::upload`
+capture in every pixel, with and without a canvas light and HUD text over it. No crate added;
+`check-deps` and `check-server` pass.
+
+Differences from the scope:
+- The iso draw is submitted by `IsoGpu::draw` just before the renderer's frame; only the copy is
+  recorded in the canvas pass. Recording the draw in the painter needs `IsoGpu::draw` split into
+  an encode and a submit.
+- After a device loss the painted texture is transparent until the game makes its
+  `IsoGpuCanvas` again on the new device.
 
 ### ISO-07d Shading, shadows, edges and AO on the GPU
 
