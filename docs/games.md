@@ -121,6 +121,22 @@ Long sounds then cook to IMA ADPCM instead of Opus. A game that names `euc_audio
 `device` feature. Opus media in such a build fails with an error that names the feature, and a
 cook that would write Opus fails with one that names the feature and the setting.
 
+## Screenshots after play
+
+`ClientArgs` gives every game's window these flags (`euc_client::CLIENT_USAGE`):
+
+- `--shot PATH` alone: one settled screenshot, which the game draws (the starters' scenes do), then quit.
+- `--shot PATH --shot-at N`, or `--shot PATH@N`: frame `N` of an offscreen run, counting from 0. Frames step 1/60 s apart, so the same frame shows the same thing every run. Repeat `--shot` with its own `@N` for several shots in one run; the run ends after the last.
+- `--record FILE.mrec`: save this run's input when it stops, such as while you play to a state in a window.
+- `--replay FILE.mrec`: feed that recording from frame 0, one sample a frame, so the game reaches the same state without an autopilot of its own.
+
+```bash
+cargo run -p my_game -- --record menu.mrec
+cargo run -p my_game -- --replay menu.mrec --shot title.png@0 --shot options.png@240
+```
+
+A game's `start` and `frame` need nothing for these: the client counts frames, takes the shots and feeds the input. A game that reads the wall clock rather than `Client::time` will not repeat.
+
 ## Type paths
 
 The engine names a reflected type by its path, `TypeInfo::path`: the world, snapshots,

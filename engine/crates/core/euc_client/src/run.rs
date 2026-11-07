@@ -40,7 +40,9 @@ pub trait Game {
 ///
 /// With `desc.offscreen` (a `--shot` run), there is no event loop and no window: the game runs
 /// on a headless GPU device ([`Client::headless`]), frame after frame, until it returns false,
-/// so a screenshot works on a machine that cannot open a window.
+/// so a screenshot works on a machine that cannot open a window. A run with frame shots
+/// ([`ClientDesc::shots`]) ends once the last is saved, and fails when the game stops first or
+/// a shot's frame ends without a draw.
 ///
 /// ```no_run
 /// use euc_client::{Camera, Client, ClientDesc, Game};
@@ -83,10 +85,10 @@ where
         Some(e) => Err(e),
         None => Ok(()),
     };
-    if let Some((client, _)) = &runner.running {
-        client.finish_play(&result);
+    match &mut runner.running {
+        Some((client, _)) => client.finish_run(result),
+        None => result,
     }
-    result
 }
 
 /// Runs a game offscreen, as [`run`] does for `desc.offscreen`: no winit type is made here.
@@ -98,13 +100,31 @@ where
     let (mut client, mut game) = start_game(Client::headless(desc)?, make)?;
     let result = loop {
         match frame(&mut client, &mut game) {
+            Ok(true) if client.frame_shots_done() => break Ok(()),
+            // A shot's frame went by without a draw: fail rather than spin, or shoot a later
+            // frame than the one asked for.
+            Ok(true) if let Some(shot) = client.missed_shot() => {
+                break Err(format!(
+                    "frame {} was not drawn (shot {})",
+                    shot.frame,
+                    shot.path.display()
+                ));
+            }
             Ok(true) => {}
             Ok(false) => break Ok(()),
             Err(e) => break Err(e),
         }
     };
-    client.finish_play(&result);
-    result
+    let result = match (result, client.pending_shot()) {
+        (Ok(()), Some(shot)) => Err(format!(
+            "the game stopped at frame {} before the shot at frame {} ({})",
+            client.frame_index(),
+            shot.frame,
+            shot.path.display()
+        )),
+        (result, _) => result,
+    };
+    client.finish_run(result)
 }
 
 /// Makes the game in a new client: `make`, the player's settings, then [`Game::start`].

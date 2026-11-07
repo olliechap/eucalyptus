@@ -1,7 +1,8 @@
 //! The player's input: raw devices, the game's action map, the menu bridge and prompt labels.
 
 use euc_input::{
-    ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRuntime, PlayerSlot,
+    ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRecording, InputRuntime,
+    PlayerSlot,
 };
 use euc_platform::{now_ns, GamepadBackend, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY};
 use euc_reflect::settings::SettingValue;
@@ -32,6 +33,19 @@ pub struct Input {
     actions: Vec<ActionId>,
     /// Why SDL gamepads did not start, kept across the gilrs fallback.
     pad_error: Option<String>,
+    /// A recorded session fed in place of the devices, one sample a frame (KERN-20).
+    replay: Option<Replay>,
+}
+
+/// The fixed frame step of a replay past its end, and of a run that takes frame shots.
+pub(crate) const FIXED_STEP_NS: u64 = 16_666_667;
+
+struct Replay {
+    recording: InputRecording,
+    /// The sample the next frame feeds.
+    next: usize,
+    /// The time of the last sample fed, which a replay past its end steps on from.
+    last_ns: Option<u64>,
 }
 
 impl Input {
@@ -88,7 +102,49 @@ impl Input {
             runtime: InputRuntime::new(map),
             bridge: UiInputBridge::new(PLAYER),
             actions: ids,
+            replay: None,
         }
+    }
+
+    /// Feeds `recording` from the next frame on, one sample a frame, in place of the devices;
+    /// past its end each frame feeds nothing, [`FIXED_STEP_NS`] after the last. A recording made
+    /// with the same actions and contexts gives the same actions on the same frames.
+    pub fn replay(&mut self, recording: InputRecording) {
+        self.replay = Some(Replay {
+            recording,
+            next: 0,
+            last_ns: None,
+        });
+    }
+
+    /// Whether a replay is feeding input.
+    pub fn replaying(&self) -> bool {
+        self.replay.is_some()
+    }
+
+    /// The seconds the next replayed frame lasts: the gap between its sample and the one
+    /// before, so a replay steps as the recorded run did, or the fixed step at the first sample
+    /// and past the end. `None` without a replay.
+    pub fn replay_dt(&self) -> Option<f32> {
+        let replay = self.replay.as_ref()?;
+        let samples = &replay.recording.samples;
+        let step = FIXED_STEP_NS as f32 * 1e-9;
+        Some(match (replay.next, samples.get(replay.next)) {
+            (next, Some(sample)) if next > 0 => {
+                sample.now_ns.saturating_sub(samples[next - 1].now_ns) as f32 * 1e-9
+            }
+            _ => step,
+        })
+    }
+
+    /// Starts recording what every frame samples, for [`Self::take_recording`].
+    pub fn record(&mut self) {
+        self.runtime.recorder.start(0, 0);
+    }
+
+    /// The recording [`Self::record`] started, ended.
+    pub fn take_recording(&mut self) -> Option<InputRecording> {
+        self.runtime.recorder.stop()
     }
 
     /// Why SDL gamepads are not running, when they are not (gilrs may be running instead:
@@ -112,9 +168,26 @@ impl Input {
     }
 
     /// Samples devices for this frame. With a menu open the menu context takes everything.
+    /// A replay feeds its next sample instead.
     pub fn sample(&mut self, menu_open: bool) {
         self.bridge.sync(&mut self.runtime.map, menu_open);
-        self.runtime.sample(&mut self.raw, now_ns());
+        let Some(replay) = &mut self.replay else {
+            self.runtime.sample(&mut self.raw, now_ns());
+            return;
+        };
+        match replay.recording.samples.get(replay.next) {
+            Some(sample) => {
+                self.runtime
+                    .feed(&sample.devices, &sample.events, sample.now_ns);
+                replay.last_ns = Some(sample.now_ns);
+                replay.next += 1;
+            }
+            None => {
+                let now = replay.last_ns.map_or(0, |t| t + FIXED_STEP_NS);
+                self.runtime.feed(&[], &[], now);
+                replay.last_ns = Some(now);
+            }
+        }
     }
 
     pub fn map(&self) -> &ActionMap {

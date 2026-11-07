@@ -61,7 +61,8 @@ mod telemetry;
 pub use args::{parse_size, ClientArgs, CLIENT_USAGE};
 pub use audio::{bank_media, Audio};
 pub use client::{
-    Camera, Client, ClientDesc, DeviceLost, SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
+    Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW,
+    WINDOW_VIEW,
 };
 pub use content::{content_source, packaged_content};
 pub use euc_asset_pipeline::{Content, ContentSource};

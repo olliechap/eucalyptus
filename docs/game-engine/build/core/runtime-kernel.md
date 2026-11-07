@@ -808,7 +808,7 @@ post; the telemetry spec's transports (TELE-03); AGENTS.md on TLS.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | todo |
+| P3c | M | KERN-17 | review |
 
 **Scope.** `--shot PATH` saves one frame at start, so an agent checking anything that needs play
 (exploration, a menu three screens in) has to build an autopilot into its game. Extend
@@ -822,6 +822,31 @@ frame. Update the client usage string and `docs/games.md`.
 
 **Spec.** KERN-17 (offscreen shots); the input spec's recording and replay; the verification
 spec's screenshot comparisons.
+
+**Built (review).** Provisional on: KERN-17 (review).
+- **Flags.** A lone `--shot PATH` stays the game's own settled shot, so existing games and the
+  starters are unchanged. `--shot-at N` gives the frame of the one `--shot` without its own
+  `@N`; two bare shots without it, `--shot-at` with none or two, two shots on one frame and a
+  bad frame are errors. Only digits after the last `@` make a frame.
+- **Frames.** `ClientDesc::shots`, `replay` and `record`; `FrameShot` is exported. Frames are
+  counted by `begin_frame` (`Client::frame_index`, from 0). An offscreen client with frame shots
+  steps 1/60 s; the first draw of a shot's frame is saved after it renders, through the same
+  capture as `--shot`. `run` stops after the last shot and fails, naming it, when the game quits
+  first, or when a shot's frame ends without a draw (`Client::missed_shot`), so a game idle on
+  that frame fails instead of spinning, and no later frame is shot in its place.
+- **Replay.** `Input::replay` feeds one recorded sample a frame through `InputRuntime::feed` in
+  place of the devices, and `begin_frame` takes the frame's time from the gap to the sample
+  before (the fixed step for the first and past the end), so a dt-driven game steps as the
+  recorded run did. `--record` runs input's recorder from the first sample, and
+  `Client::finish_run` writes the `.mrec` for both the window and offscreen runs; a write
+  failure fails the run.
+- **Tests.** `tests/frame_shots.rs`, in both builds: two shots at frames 3 and 7 in one run (the
+  square's position in each PNG gives its frame; the run ends on frame 7; time is 8/60 s), a shot
+  past the game's last frame fails, a game that skips its draw on the shot frame fails with
+  `frame 3 was not drawn`, a replayed session presses on frames 5, 12 and 13 (a release
+  and press on one sample included), its time follows the recording, what that run records
+  replays to the same sequence, and an unreadable `.mrec` stops the client before the game. The
+  flag parsing is unit-tested in `args.rs`. The usage string and `docs/games.md` are updated.
 
 ### KERN-21 A parallel-for over the job pool
 

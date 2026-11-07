@@ -2,20 +2,35 @@
 
 use std::path::PathBuf;
 
-use crate::client::ClientDesc;
+use crate::client::{ClientDesc, FrameShot};
 
 /// What `--help` says about the flags [`ClientArgs::take`] reads.
-pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH]";
+pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--replay FILE.mrec] [--record FILE.mrec]";
 
-/// The window's flags: `--size WxH` opens a window of that size instead of the player's display
-/// settings, `--silent` plays no sound, and `--shot PATH` asks for one settled screenshot drawn
-/// offscreen and saved to `PATH`, after which the game quits. What the shot shows is the
-/// game's to decide; [`crate::EmptyScene`] shows its scene.
+/// The window's flags:
+///
+/// - `--size WxH` opens a window of that size instead of the player's display settings.
+/// - `--silent` plays no sound.
+/// - `--shot PATH` alone asks for one settled screenshot drawn offscreen and saved to `PATH`,
+///   after which the game quits. What the shot shows is the game's to decide;
+///   [`crate::EmptyScene`] shows its scene.
+/// - `--shot PATH --shot-at N`, or `--shot PATH@N`, saves frame `N` (counting from 0) of an
+///   offscreen run instead: the game plays on a fixed 1/60 s step until then, so the shot is
+///   the same every run (KERN-20). `--shot` may repeat, each with its own `@N`, and the run
+///   ends after the last.
+/// - `--replay FILE` feeds a recorded input session (`.mrec`) into the game from frame 0, one
+///   recorded sample a frame, so it reaches the state a player left before a shot.
+/// - `--record FILE` saves this run's input as one, when the game stops.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClientArgs {
     pub size: Option<(u32, u32)>,
     pub silent: bool,
+    /// A lone `--shot PATH` without a frame: the game's own settled shot.
     pub shot: Option<PathBuf>,
+    /// Shots the client takes at given frames, in frame order.
+    pub shots: Vec<FrameShot>,
+    pub replay: Option<PathBuf>,
+    pub record: Option<PathBuf>,
 }
 
 impl ClientArgs {
@@ -23,14 +38,48 @@ impl ClientArgs {
     pub fn take(args: impl IntoIterator<Item = String>) -> Result<(Self, Vec<String>), String> {
         let mut out = Self::default();
         let mut rest = Vec::new();
+        let mut shots: Vec<(PathBuf, Option<u64>)> = Vec::new();
+        let mut shot_at = None;
         let mut it = args.into_iter();
         while let Some(arg) = it.next() {
             let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
             match arg.as_str() {
                 "--silent" => out.silent = true,
-                "--shot" => out.shot = Some(PathBuf::from(value("--shot")?)),
+                "--shot" => shots.push(parse_shot(&value("--shot")?)?),
+                "--shot-at" => shot_at = Some(parse_frame(&value("--shot-at")?)?),
                 "--size" => out.size = Some(parse_size(&value("--size")?)?),
+                "--replay" => out.replay = Some(PathBuf::from(value("--replay")?)),
+                "--record" => out.record = Some(PathBuf::from(value("--record")?)),
                 _ => rest.push(arg),
+            }
+        }
+        let bare = shots.iter().filter(|(_, frame)| frame.is_none()).count();
+        match (shot_at, bare, shots.len()) {
+            // The game's own settled shot, as before frame shots.
+            (None, 1, 1) => out.shot = shots.pop().map(|(path, _)| path),
+            (None, 0, _) => {}
+            (None, _, _) => {
+                return Err("several --shot flags need a frame each: --shot PATH@FRAME".into());
+            }
+            (Some(_), 0, _) => {
+                return Err("--shot-at needs a --shot PATH without its own @FRAME".into());
+            }
+            (Some(_), 1, _) => {}
+            (Some(_), _, _) => {
+                return Err("--shot-at gives one frame; give the others PATH@FRAME".into());
+            }
+        }
+        if out.shot.is_none() {
+            out.shots = shots
+                .into_iter()
+                .map(|(path, frame)| FrameShot {
+                    path,
+                    frame: frame.or(shot_at).unwrap_or(0),
+                })
+                .collect();
+            out.shots.sort_by_key(|shot| shot.frame);
+            if let Some(pair) = out.shots.windows(2).find(|w| w[0].frame == w[1].frame) {
+                return Err(format!("two shots at frame {}", pair[0].frame));
             }
         }
         Ok((out, rest))
@@ -46,11 +95,34 @@ impl ClientArgs {
             desc.display = false;
         }
         desc.silent |= self.silent;
-        if self.shot.is_some() {
+        if self.shot.is_some() || !self.shots.is_empty() {
             desc.offscreen = true;
             desc.display = false;
         }
+        desc.shots = self.shots.clone();
+        desc.replay = self.replay.clone();
+        desc.record = self.record.clone();
     }
+}
+
+/// `PATH` or `PATH@FRAME`. Only digits after the last `@` make a frame, so a path with an `@`
+/// of its own still reads as a path.
+fn parse_shot(text: &str) -> Result<(PathBuf, Option<u64>), String> {
+    if let Some((path, frame)) = text.rsplit_once('@')
+        && !frame.is_empty()
+        && frame.bytes().all(|b| b.is_ascii_digit())
+    {
+        if path.is_empty() {
+            return Err(format!("--shot {text}: no path before @"));
+        }
+        return Ok((PathBuf::from(path), Some(parse_frame(frame)?)));
+    }
+    Ok((PathBuf::from(text), None))
+}
+
+fn parse_frame(text: &str) -> Result<u64, String> {
+    text.parse()
+        .map_err(|e| format!("a shot's frame is a whole number, not {text:?}: {e}"))
 }
 
 /// `1920x1080` as a size.
@@ -91,6 +163,72 @@ mod tests {
         let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
         none.apply(&mut desc);
         assert!(rest.is_empty() && desc.display && !desc.offscreen && !desc.silent);
+    }
+
+    #[test]
+    fn shots_at_frames_replays_and_recordings_parse() {
+        let at = |path: &str, frame| FrameShot {
+            path: PathBuf::from(path),
+            frame,
+        };
+        // One shot at a frame, by --shot-at or by @.
+        let (args, rest) =
+            ClientArgs::take(strings(&["--shot", "a.png", "--shot-at", "120", "--x"])).unwrap();
+        assert_eq!(
+            (args.shot, args.shots, rest),
+            (None, vec![at("a.png", 120)], strings(&["--x"]))
+        );
+        let (args, _) = ClientArgs::take(strings(&["--shot", "a.png@120"])).unwrap();
+        assert_eq!(args.shots, [at("a.png", 120)]);
+        // Several, sorted by frame; --shot-at fills in the one without its own frame.
+        let (args, _) = ClientArgs::take(strings(&[
+            "--shot",
+            "late.png@300",
+            "--shot",
+            "early.png",
+            "--shot-at",
+            "30",
+            "--shot",
+            "mid.png@90",
+        ]))
+        .unwrap();
+        assert_eq!(
+            args.shots,
+            [at("early.png", 30), at("mid.png", 90), at("late.png", 300)]
+        );
+        // A path with an @ of its own stays a path.
+        let (args, _) = ClientArgs::take(strings(&["--shot", "me@home.png"])).unwrap();
+        assert_eq!(args.shot, Some(PathBuf::from("me@home.png")));
+        let (args, _) = ClientArgs::take(strings(&["--shot", "me@home.png@5"])).unwrap();
+        assert_eq!(args.shots, [at("me@home.png", 5)]);
+        // Replay and record, and what apply hands the client.
+        let (args, _) = ClientArgs::take(strings(&[
+            "--replay", "in.mrec", "--record", "out.mrec", "--shot", "a.png@2",
+        ]))
+        .unwrap();
+        let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
+        args.apply(&mut desc);
+        assert!(desc.offscreen && !desc.display);
+        assert_eq!(desc.shots, [at("a.png", 2)]);
+        assert_eq!(desc.replay, Some(PathBuf::from("in.mrec")));
+        assert_eq!(desc.record, Some(PathBuf::from("out.mrec")));
+        // Recording alone keeps the window.
+        let (args, _) = ClientArgs::take(strings(&["--record", "out.mrec"])).unwrap();
+        let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
+        args.apply(&mut desc);
+        assert!(!desc.offscreen && desc.display);
+        // What is wrong is said.
+        for bad in [
+            &["--shot", "a.png", "--shot", "b.png"][..],
+            &["--shot-at", "3"],
+            &["--shot", "a.png", "--shot", "b.png", "--shot-at", "3"],
+            &["--shot", "a.png@1", "--shot", "b.png@1"],
+            &["--shot", "a.png", "--shot-at", "-1"],
+            &["--shot", "@4"],
+            &["--replay"],
+        ] {
+            assert!(ClientArgs::take(strings(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
