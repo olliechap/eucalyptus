@@ -823,7 +823,9 @@ the dilated tick clock (NETC-01 review).
 > - A confirmed spawn changes `Entity`: the server's entity replaces the local one, reported in
 >   `ReconcileReport::spawns_matched`. Long term, replication binds the server's net id to the
 >   existing local entity (a `ReplicationClient` map rebind), so a confirmed spawn keeps its
->   `Entity`. NETC-16 does this, with adoption in place instead of a rollback.
+>   `Entity`. NETC-16 took the other half: a match adopts the server's entity in place, with the
+>   copy's history and no rollback. The `Entity` still changes at a match, so the map rebind is
+>   still open here.
 > - Expiry is the rewind window (250 ms at 60 Hz). Above about 250 ms RTT a genuine spawn expires
 >   before its server entity arrives and then reappears unmatched: key expiry off the server tick
 >   heard (spawn tick plus a margin), with a floor of the RTT.
@@ -1186,7 +1188,7 @@ reader. Provisional on: NETC-13 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-14 | todo |
+| P3b | M | NETC-14 | review |
 
 **Goal.** A predicted spawn whose server state, at its tick, matches the local copy's history is
 adopted in place, with no rollback: the server's entity takes the copy's place in the history
@@ -1203,6 +1205,52 @@ matched, zero rollbacks; a match whose state differs still re-simulates; GAME-39
 
 **Review.** History after adoption is the server entity's; no handle to the local copy survives
 unless it is the same entity.
+
+**Built.** Provisional on: NETC-14 (`review`).
+- `reconcile` compares a matched server entity's newest state with its copy's history at that
+  state's tick. If every component that state carries matches, the server's entity is adopted in
+  place, with no rollback. It takes:
+  - the copy's predicted components;
+  - the local components a game names with the new `Prediction::carry::<T>()`;
+  - the copy's values in every slot of the ring, through the new `ColumnSnapshot::rebind` in
+    `euc_ecs`.
+
+  The copy is then despawned, so the ring holds no handle to it. `ServerStateTick` says `Matched`,
+  and `PredictionStats::spawns_adopted` counts these.
+- **A mismatch** re-simulates from the tick before the spawn, as before. The server's state is now
+  also written at its tick in that re-simulation, so a differing spawn converges in one rollback.
+  It is labelled `Corrected`.
+- **Nothing to compare** (an entity with a body, whose history the ring keeps by body and not by
+  entity, or a state outside the ring): it re-simulates as before.
+- **To compare, the server entity needs a state with a tick.** The sink now also keeps the values
+  of an entity waiting to replace its copy (`Unspawned`) as pending, while still writing them to the
+  world as before. A match waits for such a state while the copy is still inside the window.
+- **Beyond the WP, a fix to NETC-14.**
+  - The server's `PredictionContext::spawn` now makes an owned spawn `Predicted` at once, as the
+    client's copy is. Before, it became predicted only on the server's next tick, so the systems
+    after the spawning one stepped it on the client and not on the server.
+  - The two sides then differed by one step at the spawn. That made every match a real mismatch
+    that the per-match rollback had been hiding.
+- `euc_gameplay_net` carries `ProjectileShot` and `ExternalStep`, so an adopted projectile flies
+  on.
+- **Still open.** A confirmed spawn still changes `Entity` at the match: presentation follows
+  `spawns_matched` until NETC-07's map rebind.
+- **Tests**
+  - `euc_ecs` `tests/rollback.rs`: `rebind_moves_captured_values_to_another_entity` (table and
+    sparse scopes; to a new entity and over a captured one).
+  - `euc_netcode` `tests/prediction.rs`:
+    - `matched_shots_are_adopted_without_rolling_back`: every match adopted, zero rollbacks, and
+      the server's entity holds the history from the spawn tick to the newest.
+    - `a_matched_shot_that_differs_still_resimulates`: the server's shot skewed by 1 m; one
+      rollback a match, and the client then predicts the server's shot.
+  - `euc_gameplay_net` `tests/projectile.rs`:
+    - `an_automatic_projectile_weapon_never_rolls_back` (600 rounds a minute: 10 spawns, 10
+      adopted, zero rollbacks, every flight matching);
+    - `predicted_projectiles_match_server_spawns` now asserts zero rollbacks.
+  - **Mutation-checked:**
+    - with no carry, three projectile tests fail;
+    - with no ring rebind, the adoption test fails;
+    - adopting a mismatch fails the mismatch test.
 
 ## Module rules for implementers
 

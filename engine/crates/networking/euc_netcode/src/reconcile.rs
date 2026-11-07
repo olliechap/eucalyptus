@@ -120,6 +120,9 @@ pub struct PredictionStats {
     pub resyncs: u64,
     /// Predicted spawns a server entity matched by key (NETC-14).
     pub spawns_confirmed: u64,
+    /// Of those, the ones adopted in place without a rollback: the server's state matched the
+    /// copy's history at its tick (NETC-16).
+    pub spawns_adopted: u64,
     /// Predicted spawns no server entity matched before their tick left the window.
     pub spawns_expired: u64,
     /// Predicted despawns a server state at or after the despawn tick overruled.
@@ -160,6 +163,12 @@ impl ReplicationSink for PredictionSink {
             {
                 shared[k].on_server(entity, tick, &value);
             } else {
+                // A server entity waiting to replace its predicted copy is written as before,
+                // and its value is kept with its tick too, for `reconcile` to compare with the
+                // copy's history (NETC-16).
+                if world.get::<Unspawned>(entity).is_some() {
+                    shared[k].on_server(entity, tick, &value);
+                }
                 shared[k].insert(world, entity, &value);
             }
         }
@@ -484,10 +493,13 @@ impl PredictionClient {
     }
 
     /// Local predicted spawns whose server entity has arrived owned, with the tick each was
-    /// spawned at; their keys go in the ledger.
+    /// spawned at; their keys go in the ledger. A server entity with no state since it arrived
+    /// waits for one, so it can be compared with the copy's history (NETC-16), while the copy
+    /// stays in the window past `newest`'s next tick.
     fn matched_spawns(
         &mut self,
         world: &mut World,
+        newest: u64,
         report: &mut ReconcileReport,
     ) -> Vec<(Entity, Entity, u64)> {
         let copies = spawn::with::<PredictedSpawn>(world);
@@ -502,6 +514,14 @@ impl PredictionClient {
                 continue;
             }
             if let Some((copy, s)) = copies.iter().find(|(_, s)| s.key == key.key) {
+                let stays = s.tick + self.ring.len() as u64 > newest + 1;
+                if stays
+                    && !lock(&self.shared)
+                        .iter()
+                        .any(|c| c.pending_tick(proxy).is_some())
+                {
+                    continue;
+                }
                 spawn::ledger(world).confirmed.insert(key.key, s.tick);
                 self.stats.spawns_confirmed += 1;
                 report.spawns_matched.push(SpawnMatch {
@@ -516,14 +536,57 @@ impl PredictionClient {
     }
 
     /// Puts a matched server entity in its local copy's place without re-simulating: it takes
-    /// the copy's predicted components, and the copy goes.
-    fn adopt(&self, world: &mut World, copy: Entity, proxy: Entity) {
+    /// the copy's predicted components, the local components `Prediction::carry` names and the
+    /// copy's history in the ring, and the copy goes. No handle to the copy survives.
+    fn adopt(&mut self, world: &mut World, copy: Entity, proxy: Entity) {
         for c in lock(&self.shared).iter() {
             c.copy(world, copy, proxy);
+        }
+        for (_, carry) in &self.prediction.carried {
+            carry(world, copy, proxy);
+        }
+        for slot in &mut self.ring {
+            if slot.tick.is_some() {
+                slot.columns.rebind(copy, proxy);
+            }
         }
         let _ = world.despawn(copy);
         let _ = world.remove::<Unspawned>(proxy);
         let _ = world.insert(proxy, Predicted);
+    }
+
+    /// Whether a matched server entity's newest state equals its copy's history at that state's
+    /// tick (NETC-16): `Some((tick, true))` to adopt it in place, `Some((tick, false))` for a
+    /// mismatch to correct, `None` when nothing can be compared (no state with a tick yet, a tick
+    /// outside the history, or a body, whose history the ring keeps by body and not by entity).
+    fn compare_spawn(
+        &self,
+        world: &World,
+        copy: Entity,
+        proxy: Entity,
+        oldest: u64,
+        newest: u64,
+    ) -> Option<(u64, bool)> {
+        if let Some(physics) = world.resource::<PhysicsWorld>()
+            && (physics.body_of(copy).is_some() || physics.body_of(proxy).is_some())
+        {
+            return None;
+        }
+        let shared = lock(&self.shared);
+        let t = shared.iter().filter_map(|c| c.pending_tick(proxy)).max()?;
+        if t < oldest || t > newest {
+            return None;
+        }
+        let slot = self.slot(t)?;
+        let mut compared = false;
+        for c in shared.iter().filter(|c| c.pending_tick(proxy) == Some(t)) {
+            match c.matches_copy(proxy, copy, &slot.columns) {
+                Some(true) => compared = true,
+                Some(false) => return Some((t, false)),
+                None => {}
+            }
+        }
+        compared.then_some((t, true))
     }
 
     fn predicted_bodies(&mut self, world: &mut World) {
@@ -792,14 +855,30 @@ impl PredictionClient {
             }
             self.capture(world, newest);
         }
-        // Local predicted spawns whose server entity is here: re-simulate from the tick before
-        // the spawn with the server's entity in its place, or, without that history, put it in
-        // the copy's place now.
+        // Local predicted spawns whose server entity is here (NETC-16): one whose server state
+        // equals the copy's history at its tick is put in the copy's place now, history and all;
+        // one that differs re-simulates from the tick before the spawn with the server's entity
+        // in its place and its state written at its tick; one with nothing to compare
+        // re-simulates the same way, or, without that history, is put in the copy's place now.
         let mut spawn_from: Option<u64> = None;
-        for (copy, proxy, at) in self.matched_spawns(world, &mut report) {
+        for (copy, proxy, at) in self.matched_spawns(world, newest, &mut report) {
             let from = at.saturating_sub(1);
-            if !snap && from >= oldest && self.slot(from).is_some() {
+            let compared = if snap {
+                None
+            } else {
+                self.compare_spawn(world, copy, proxy, oldest, newest)
+            };
+            let state = |tick, outcome| ServerStateTick { tick, outcome };
+            if let Some((t, true)) = compared {
+                let _ = world.insert(proxy, state(t, ServerStateOutcome::Matched));
+                self.adopt(world, copy, proxy);
+                self.stats.spawns_adopted += 1;
+            } else if !snap && from >= oldest && self.slot(from).is_some() {
                 spawn_from = Some(spawn_from.map_or(from, |f| f.min(from)));
+                if let Some((t, false)) = compared {
+                    let _ = world.insert(proxy, state(t, ServerStateOutcome::Corrected));
+                    wrong.push((proxy, t));
+                }
             } else {
                 self.adopt(world, copy, proxy);
             }

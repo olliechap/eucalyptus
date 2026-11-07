@@ -579,6 +579,63 @@ fn rollback_removals_follow_component_id_then_index() {
     assert_eq!(records, expected);
 }
 
+/// A rebound capture restores the moved values on the new entity and skips the old one; values
+/// the new entity already had in the capture are replaced, and ascending index order holds.
+#[test]
+fn rebind_moves_captured_values_to_another_entity() {
+    for sparse in [false, true] {
+        let (mut world, _) = world();
+        let entities = populate(&mut world, 6);
+        let mark = |world: &mut World, e: Entity| {
+            if sparse {
+                world.insert(e, Local).unwrap()
+            } else {
+                world.insert(e, Predicted).unwrap()
+            }
+        };
+        for i in [1, 3, 4] {
+            mark(&mut world, entities[i]);
+        }
+        let builder = RollbackSet::builder().with::<Pos>().with::<Stun>();
+        let set = if sparse {
+            builder.scope::<Local>()
+        } else {
+            builder.scope::<Predicted>()
+        }
+        .bind(&world)
+        .unwrap();
+        let mut snap = world.capture_columns(&set).unwrap();
+        // 4 to 0: across the others, to an entity not captured.
+        assert!(snap.rebind(entities[4], entities[0]));
+        assert_eq!(snap.entities(), &[entities[0], entities[1], entities[3]]);
+        assert_eq!(snap.get::<Pos>(entities[0]), Some(&Pos(4)));
+        assert_eq!(snap.get::<Stun>(entities[0]), None, "4 had no Stun");
+        assert_eq!(snap.get::<Stun>(entities[3]), Some(&Stun(3)));
+        assert_eq!(snap.get::<Pos>(entities[4]), None);
+        // 1 to 3: over a captured entity.
+        assert!(snap.rebind(entities[1], entities[3]));
+        assert_eq!(snap.entities(), &[entities[0], entities[3]]);
+        assert_eq!(snap.get::<Pos>(entities[3]), Some(&Pos(1)));
+        assert_eq!(snap.get::<Stun>(entities[3]), None, "1 had no Stun");
+        // Not captured: nothing changes.
+        assert!(!snap.rebind(entities[5], entities[2]));
+        assert_eq!(snap.entities(), &[entities[0], entities[3]]);
+
+        for e in &entities {
+            world.get_mut::<Pos>(*e).unwrap().0 += 10;
+        }
+        let report = world.restore_columns(&snap).unwrap();
+        assert_eq!((report.restored, report.dead), (2, 0), "sparse {sparse}");
+        let pos: Vec<i32> = entities
+            .iter()
+            .map(|e| world.get::<Pos>(*e).unwrap().0)
+            .collect();
+        assert_eq!(pos, vec![4, 11, 12, 1, 14, 15], "sparse {sparse}");
+        assert_eq!(world.get::<Stun>(entities[3]), None, "sparse {sparse}");
+        assert_eq!(world.get::<Stun>(entities[0]), None, "sparse {sparse}");
+    }
+}
+
 #[test]
 fn snapshot_get_reads_captured_values() {
     let (mut world, _) = world();

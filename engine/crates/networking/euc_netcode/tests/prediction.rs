@@ -178,6 +178,8 @@ struct Shots {
     server: Option<NetClass>,
     spawn: bool,
     despawn: bool,
+    /// Added to a shot's x at its spawn: a server whose spawn differs from the prediction.
+    skew: f32,
 }
 impl Resource for Shots {}
 
@@ -246,7 +248,15 @@ fn prediction() -> Prediction {
             let Some(shot) = cx.spawn(world, e, key) else {
                 continue;
             };
-            world.insert(shot, Shot { x: s.x, age: 0 }).unwrap();
+            world
+                .insert(
+                    shot,
+                    Shot {
+                        x: s.x + rules.skew,
+                        age: 0,
+                    },
+                )
+                .unwrap();
             if let Some(class) = rules.server {
                 // The spawn carries the pawn's owner already.
                 assert_eq!(world.get::<Owner>(shot), world.get::<Owner>(e));
@@ -1748,12 +1758,14 @@ impl Scene {
             server: Some(class),
             spawn: server_spawns,
             despawn: server_despawns,
+            skew: 0.0,
         });
         for c in &mut self.clients {
             c.world.insert_resource(Shots {
                 server: None,
                 spawn: true,
                 despawn: true,
+                skew: 0.0,
             });
             c.world.insert_resource(Fired::default());
         }
@@ -1969,6 +1981,126 @@ fn one_own_shot_per_key_on_every_step() {
         once.dedup();
         assert_eq!(&once, fired, "client {i}: a key fired twice");
         assert!(fired.len() >= 8, "client {i}: {fired:?}");
+    }
+}
+
+/// NETC-16: on a clean link the server's shot equals the prediction at its tick, so each match
+/// adopts the server's entity in place, history and all, with no rollback; the copy leaves no
+/// history behind.
+#[test]
+fn matched_shots_are_adopted_without_rolling_back() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    // Past the start's settling, as `a_clean_link_never_rolls_back` measures.
+    s.run(60);
+    let base: Vec<u64> = s
+        .clients
+        .iter()
+        .map(|c| c.predict.stats().rollbacks)
+        .collect();
+    s.shots(true, true);
+    let mut adopted = 0;
+    for _ in 0..400 {
+        s.step();
+        for (i, c) in s.clients.iter_mut().enumerate() {
+            let newest = c.predict.newest_tick().unwrap();
+            for m in c.predict.last_report().spawns_matched.clone() {
+                adopted += 1;
+                // The key is the spawn tick here: the server's entity holds the copy's history
+                // from it to the newest tick, and the copy holds none.
+                let at = u64::from(m.key);
+                for t in at..=newest {
+                    assert!(
+                        c.predict.predicted_at::<Shot>(m.server, t).is_some(),
+                        "client {i}, tick {t}: {m:?}"
+                    );
+                    assert!(c.predict.predicted_at::<Shot>(m.local, t).is_none());
+                }
+                assert!(!c.world.is_alive(m.local));
+                assert!(c.world.get::<Predicted>(m.server).is_some());
+                assert_eq!(
+                    c.world.get::<ServerStateTick>(m.server).map(|s| s.outcome),
+                    Some(ServerStateOutcome::Matched)
+                );
+            }
+        }
+    }
+    assert!(adopted >= 8, "{adopted}");
+    for (i, c) in s.clients.iter().enumerate() {
+        let stats = c.predict.stats();
+        assert!(stats.spawns_confirmed >= 4, "client {i}: {stats:?}");
+        assert_eq!(stats.spawns_adopted, stats.spawns_confirmed, "client {i}");
+        assert_eq!(stats.rollbacks, base[i], "client {i}: {stats:?}");
+        // Each key still fired its one-shot effect once.
+        let fired = &c.world.resource::<Fired>().unwrap().0;
+        let mut once = fired.clone();
+        once.dedup();
+        assert_eq!(&once, fired, "client {i}");
+    }
+}
+
+/// NETC-16: a server shot that differs from the prediction at its tick is not adopted: the
+/// client re-simulates from before the spawn with the server's state written at its tick, and
+/// predicts the server's shot from then on.
+#[test]
+fn a_matched_shot_that_differs_still_resimulates() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let base: Vec<u64> = s
+        .clients
+        .iter()
+        .map(|c| c.predict.stats().rollbacks)
+        .collect();
+    s.shots(true, true);
+    s.server_world.resource_mut::<Shots>().unwrap().skew = 1.0;
+    let mut corrected = 0;
+    for _ in 0..400 {
+        s.step();
+        for c in &s.clients {
+            let r = c.predict.last_report();
+            for m in &r.spawns_matched {
+                assert!(r.rollbacks >= 1, "{r:?}");
+                assert_eq!(
+                    c.world.get::<ServerStateTick>(m.server).map(|s| s.outcome),
+                    Some(ServerStateOutcome::Corrected)
+                );
+                corrected += 1;
+            }
+        }
+    }
+    assert!(corrected >= 8, "{corrected}");
+    // Mid-life: each client's newest shot is on the server and has reached the client.
+    while s.tick % FIRE_EVERY != 12 {
+        s.step();
+    }
+    for (i, base) in base.into_iter().enumerate() {
+        let conn = s.conn(i).unwrap();
+        let stats = s.clients[i].predict.stats().clone();
+        assert_eq!(stats.spawns_adopted, 0, "client {i}: {stats:?}");
+        // One rollback a match: the server's state is written at its tick in that re-simulation.
+        assert_eq!(
+            stats.rollbacks - base,
+            stats.spawns_confirmed,
+            "client {i}: {stats:?}"
+        );
+        let tick = s.tick;
+        let server_shots: Vec<(Entity, Shot)> = s
+            .server_world
+            .query::<(Entity, &Shot)>()
+            .iter(&s.server_world)
+            .map(|(e, sh)| (e, *sh))
+            .collect();
+        let mut checked = 0;
+        for (e, sv) in server_shots {
+            if s.server_world.get::<Owner>(e) != Some(&Owner(conn)) {
+                continue;
+            }
+            let Some(proxy) = s.proxy(i, e) else { continue };
+            if let Some(p) = s.clients[i].predict.predicted_at::<Shot>(proxy, tick) {
+                assert!(Shot::matches(&p, &sv), "client {i}: {p:?} {sv:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 1, "client {i}");
     }
 }
 

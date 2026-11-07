@@ -182,6 +182,9 @@ pub(crate) trait Erased: Send + Sync {
     fn pending_tick(&self, entity: Entity) -> Option<u64>;
     /// Whether the history value at the pending tick matches the server's.
     fn matches(&self, entity: Entity, history: &ColumnSnapshot) -> bool;
+    /// Whether `server`'s pending value matches `copy`'s history value (NETC-16): `None` when
+    /// `server` has no pending value or `copy` none in `history`, so there is nothing to compare.
+    fn matches_copy(&self, server: Entity, copy: Entity, history: &ColumnSnapshot) -> Option<bool>;
     /// Writes the pending server value into the world; returns its body pose.
     fn write(&self, world: &mut World, entity: Entity) -> Option<BodyPose>;
     /// The visual error between `before` (a snapshot) and the world's value now.
@@ -262,6 +265,11 @@ impl<T: PredictedComponent> Erased for Typed<T> {
         }
     }
 
+    fn matches_copy(&self, server: Entity, copy: Entity, history: &ColumnSnapshot) -> Option<bool> {
+        let (_, _, value) = self.pending.get(&server.to_bits())?;
+        Some(T::matches(history.get::<T>(copy)?, value))
+    }
+
     fn write(&self, world: &mut World, entity: Entity) -> Option<BodyPose> {
         let (_, _, v) = self.pending.get(&entity.to_bits())?;
         if world.insert(entity, *v).is_err() {
@@ -307,12 +315,21 @@ pub struct Prediction {
     pub(crate) after_physics: Vec<(&'static str, PredictionSystem)>,
     pub(crate) components: Vec<Box<dyn Erased>>,
     pub(crate) names: Vec<&'static str>,
+    /// Local components a matched spawn's server entity takes from its copy on adoption.
+    pub(crate) carried: Vec<(&'static str, CarryFn)>,
 }
+
+/// Moves one local component from a predicted spawn's copy (first) to the server's entity.
+pub(crate) type CarryFn = Box<dyn Fn(&mut World, Entity, Entity) + Send + Sync>;
 
 impl std::fmt::Debug for Prediction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Prediction")
             .field("components", &self.names)
+            .field(
+                "carried",
+                &self.carried.iter().map(|c| c.0).collect::<Vec<_>>(),
+            )
             .field(
                 "before_physics",
                 &self.before_physics.iter().map(|s| s.0).collect::<Vec<_>>(),
@@ -359,6 +376,26 @@ impl Prediction {
                 pending: BTreeMap::new(),
                 released: BTreeSet::new(),
             }));
+        }
+        self
+    }
+
+    /// Registers a local component of predicted spawns that is neither predicted nor replicated
+    /// (a projectile's flight parameters, a step marker): when a client adopts the server's
+    /// entity in its predicted copy's place without re-simulating (NETC-16), the server's entity
+    /// takes it from the copy. A re-simulation sets it through the spawning system instead.
+    /// Registering one twice does nothing.
+    pub fn carry<T: Component + Clone>(&mut self) -> &mut Self {
+        let name = std::any::type_name::<T>();
+        if !self.carried.iter().any(|c| c.0 == name) {
+            self.carried.push((
+                name,
+                Box::new(|world: &mut World, from: Entity, to: Entity| {
+                    if let Some(v) = world.get::<T>(from).cloned() {
+                        let _ = world.insert(to, v);
+                    }
+                }),
+            ));
         }
         self
     }
