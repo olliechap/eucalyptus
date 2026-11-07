@@ -292,7 +292,8 @@ mod sys {
     }
 }
 
-#[cfg(test)]
+// Miri has no `mmap` with `PROT_NONE`, so these run natively only (MEM-10).
+#[cfg(all(test, not(miri)))]
 mod tests {
     use super::*;
     use crate::budget::test_budgets as budgets;

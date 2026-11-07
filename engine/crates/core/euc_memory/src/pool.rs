@@ -157,6 +157,20 @@ mod tests {
         let _ = (h2, h3);
     }
 
+    #[test]
+    fn a_stale_release_after_reuse_keeps_the_new_value() {
+        let mut pool = Pool::new(MemTag::Editor, 1, Some(1));
+        let old = pool.acquire(1u32).unwrap();
+        assert_eq!(pool.release(old), Ok(1));
+        // The one slot is handed out again, under a new generation.
+        let new = pool.acquire(2u32).unwrap();
+        assert_eq!(pool.release(old), Err(MemoryError::BadHandle));
+        assert_eq!(pool.get(new), Some(&2), "the stale release took nothing");
+        assert_eq!(pool.len(), 1);
+        assert!(pool.acquire(3u32).is_err(), "and freed no slot");
+        assert_eq!(pool.release(new), Ok(2));
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     fn pool_guard_detects_double_free() {

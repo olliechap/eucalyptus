@@ -23,6 +23,7 @@ fn main() {
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
         Some("determinism") => check_determinism(),
+        Some("miri") => miri(),
         Some("check-plan") => check_plan(),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
@@ -45,6 +46,7 @@ fn main() {
                 "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
+            eprintln!("       cargo run -p xtask -- miri");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
@@ -229,6 +231,46 @@ fn check_determinism() {
             eprintln!("ci: determinism failed");
             std::process::exit(1);
         }
+    }
+}
+
+/// The nightly that runs Miri: the one place it is pinned (MEM-10).
+const MIRI_TOOLCHAIN: &str = "nightly-2026-11-01";
+
+/// Runs `euc_memory`'s library tests under Miri on [`MIRI_TOOLCHAIN`], the only check that sees
+/// the global allocator's header arithmetic go wrong. With that nightly or its Miri missing, it
+/// says so and passes, as ci does for cargo-deny.
+fn miri() {
+    let rustup = |args: &[&str]| {
+        let mut command = std::process::Command::new("rustup");
+        command
+            .args(["run", MIRI_TOOLCHAIN, "cargo"])
+            .args(args)
+            .current_dir(workspace_root())
+            // The outer cargo's toolchain must not leak into the nightly's.
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .env_remove("RUSTC")
+            .env_remove("CARGO");
+        command
+    };
+    let installed = rustup(&["miri", "--version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !installed {
+        println!("Miri on {MIRI_TOOLCHAIN} is not installed, so the Miri tests were not run");
+        println!(
+            "(rustup toolchain install {MIRI_TOOLCHAIN} --profile minimal --component miri,rust-src)"
+        );
+        return;
+    }
+    let ok = rustup(&["miri", "test", "-p", "euc_memory", "--lib"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_memory failed under Miri");
+        std::process::exit(1);
     }
 }
 

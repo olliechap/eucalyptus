@@ -248,7 +248,7 @@ they reserve (the arena and virtual tests already did).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-01 | todo |
+| M1 | S | MEM-01 | review |
 
 **Scope.** A Miri job: under `cfg(miri)` the allocator's backend becomes `System`, and `xtask ci`
 runs `cargo +nightly miri test -p euc_memory --lib` when Miri is installed, skipping the `virtual`
@@ -261,6 +261,16 @@ drift. Update the module spec's line that Miri cannot run.
 
 **Spec.** Module spec invariants 1 and 5 and Testing; `reviews/mem01-04-protected-review.md`, MEM-01
 named fixes and the surviving mutants (follow-up F2).
+
+**Built (review).** As scoped. The nightly is `MIRI_TOOLCHAIN` in `xtask/src/main.rs`
+(`nightly-2026-11-01`); `xtask miri` runs it through `rustup run`, and the `miri` step in
+`ci/pre-merge.ron` calls it. Under Miri 27 tests pass and 3 are ignored, in about four minutes.
+`header_tag` aborts in debug builds on a bad magic. The kernel's job workers call
+`flush_thread_counters` as they exit, which is a one-line change in `euc_kernel`; other threads keep
+the documented drift. New tests: `plain_alloc_at_the_threshold_carries_a_header`,
+`a_stale_release_after_reuse_keeps_the_new_value` and
+`aligned_block_returns_the_charge_when_the_allocation_fails` (ignored under Miri, which reports an
+allocation of `1 << 62` as resource exhaustion).
 
 ### MEM-11 VirtualRange commit fallback and tests
 

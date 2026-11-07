@@ -11,13 +11,18 @@
 //! - Each thread counts in its own counters and adds them to the process totals when a tag's
 //!   count or bytes pass a threshold, so [`tag_stats`] can lag by a few operations per thread.
 //!   [`flush_thread_counters`] adds the calling thread's counters now; a thread should call it
-//!   before it exits, since what it has not added is not counted.
+//!   before it exits, since what it has not added is not counted. The kernel's job workers call
+//!   it as they exit (MEM-10); another thread that exits without it leaves up to 64 KiB, or 127
+//!   operations, per tag out of the totals.
+//! - Under Miri the backend is the system allocator, since Miri cannot run mimalloc's C code;
+//!   everything above it, the header arithmetic included, is the same code (MEM-10).
 //! - With a leak sample rate set, it also records sampled blocks for [`crate::LeakTracker`].
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
+#[cfg(not(miri))]
 use mimalloc::MiMalloc;
 
 use crate::{leak, MemTag};
@@ -35,7 +40,10 @@ const FLUSH_BYTES: i64 = 64 * 1024;
 const FLUSH_COUNT: u32 = 128;
 const TAGS: usize = 256;
 
+#[cfg(not(miri))]
 static BACKEND: MiMalloc = MiMalloc;
+#[cfg(miri)]
+static BACKEND: System = System;
 
 /// What [`EucAllocator`] has counted for one tag across the process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,11 +249,12 @@ unsafe fn write_header(base: *mut u8, offset: usize, tag: MemTag, size: usize) -
 unsafe fn header_tag(ptr: *mut u8) -> MemTag {
     // SAFETY: `write_header` put the header in the `HEADER` bytes before `ptr`, aligned.
     let word = unsafe { ptr.sub(HEADER).cast::<u64>().read() };
-    debug_assert_eq!(
-        word & !0xFF,
-        MAGIC,
-        "freed a large block EucAllocator did not make"
-    );
+    // A bad free is already undefined behaviour; a debug build stops on it. It aborts rather
+    // than panics: unwinding out of a global allocator is undefined, and a panic message
+    // allocates (MEM-10).
+    if cfg!(debug_assertions) && word & !0xFF != MAGIC {
+        std::process::abort();
+    }
     MemTag(word as u8)
 }
 
@@ -592,6 +601,35 @@ mod tests {
         assert_eq!(after.live_bytes, before.live_bytes);
         assert_eq!(after.allocations, before.allocations + 16);
         assert_eq!(after.frees, after.allocations);
+    }
+
+    #[test]
+    fn plain_alloc_at_the_threshold_carries_a_header() {
+        let tag = MemTag(244);
+        let before = stats(tag);
+        // `alloc`, not `alloc_zeroed`: each has its own threshold test.
+        let layout = Layout::from_size_align(LARGE_ALLOCATION, 8).unwrap();
+        let ptr = with_tag(tag, || {
+            // SAFETY: the layout has a non-zero size.
+            unsafe { ALLOCATOR.alloc(layout) }
+        });
+        assert!(!ptr.is_null());
+        // SAFETY: `ptr` is a live block of `layout`, freed once on this thread.
+        unsafe {
+            assert_eq!(
+                header_tag(ptr),
+                tag,
+                "a block of exactly the threshold is large"
+            );
+            ALLOCATOR.dealloc(ptr, layout);
+        }
+        let after = stats(tag);
+        assert_eq!(after.live_bytes, before.live_bytes);
+        assert_eq!(
+            after.frees,
+            before.frees + 1,
+            "the free charged the header's tag"
+        );
     }
 
     #[test]
