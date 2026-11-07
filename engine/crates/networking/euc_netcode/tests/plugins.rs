@@ -15,9 +15,10 @@ use euc_input::{ActionEdge, InputFrame, InputSchema, SubTick};
 use euc_kernel::{App, AppDesc, AppMode, FramePhase};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
-    netcode_channels, InputRequest, NetVisualOffset, NetcodeClient, NetcodeClientPlugin,
-    NetcodeConfig, NetcodeServerPlugin, Predicted, PredictedComponent, PredictedPose, Prediction,
-    PredictionContext, VisualError, SERVER_AFTER, SERVER_BEFORE,
+    hermite, netcode_channels, InputRequest, Interpolated, InterpolationClock, NetVisualOffset,
+    NetcodeClient, NetcodeClientPlugin, NetcodeConfig, NetcodeServerPlugin, Predicted,
+    PredictedComponent, PredictedPose, Prediction, PredictionContext, VisualError, SERVER_AFTER,
+    SERVER_BEFORE,
 };
 use euc_physics::{
     drawn_transform, BodyDesc, BodyHandle, BodyKind, ColliderDesc, PhysicsPlugin, PhysicsWorld,
@@ -30,8 +31,8 @@ use euc_replication::{
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
-    LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner, NetInstant, TokenMinter,
-    TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
+    LinkModel, LoopbackNet, LossModel, NetClock, NetCodec, NetConditioner, NetInstant, Outage,
+    TokenMinter, TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
 };
 
 const PROTOCOL: u64 = 0x4555_435f_4e45_5443;
@@ -78,6 +79,29 @@ impl PredictedPose for PawnState {
     }
 }
 
+impl Interpolated for PawnState {
+    fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self {
+        Self {
+            x: hermite(a.x, a.vx, b.x, b.vx, t, dt_s),
+            z: hermite(a.z, a.vz, b.z, b.vz, t, dt_s),
+            vx: a.vx + (b.vx - a.vx) * t,
+            vz: a.vz + (b.vz - a.vz) * t,
+        }
+    }
+
+    fn extrapolate(last: &Self, dt_s: f32) -> Self {
+        Self {
+            x: last.x + last.vx * dt_s,
+            z: last.z + last.vz * dt_s,
+            ..*last
+        }
+    }
+
+    fn pose(&self) -> Option<(WorldPos, Quat)> {
+        Some((pos(self), Quat::IDENTITY))
+    }
+}
+
 fn pos(s: &PawnState) -> WorldPos {
     WorldPos(DVec3::new(f64::from(s.x), 0.0, f64::from(s.z)))
 }
@@ -118,7 +142,7 @@ fn body(world: &World, e: Entity) -> Option<BodyHandle> {
 /// `PawnState` and the pawn's `WorldTransform`.
 fn prediction() -> Prediction {
     let mut p = Prediction::new();
-    p.register::<PawnState>();
+    p.interpolate::<PawnState>();
     p.add_system("drive", |world: &mut World, cx: &PredictionContext<'_>| {
         for e in predicted(world) {
             let Some(mut s) = world.get::<PawnState>(e).copied() else {
@@ -290,6 +314,14 @@ type Probe<'a> = &'a mut dyn FnMut(usize, &mut World);
 
 impl Scene {
     fn new(loss: f32, forced_scale: [Option<f64>; 2], deterministic: bool) -> Self {
+        Self::with_links(&|i| link(i as u64 + 7, loss), forced_scale, deterministic)
+    }
+
+    fn with_links(
+        links: &dyn Fn(usize) -> NetConditioner,
+        forced_scale: [Option<f64>; 2],
+        deterministic: bool,
+    ) -> Self {
         let net = LoopbackNet::new();
         // Server.
         let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
@@ -390,7 +422,7 @@ impl Scene {
         for (i, forced) in forced_scale.into_iter().enumerate() {
             let id = i as u64 + 1;
             let mut desc = EndpointDesc::client(PROTOCOL, layout());
-            desc.conditioner = Some(link(i as u64 + 7, loss));
+            desc.conditioner = Some(links(i));
             let mut endpoint = Endpoint::loopback(desc, &net, addr(41_000 + i as u16)).unwrap();
             endpoint.connect(START, token_for(id)).unwrap();
             let endpoint = Arc::new(Mutex::new(endpoint));
@@ -456,8 +488,8 @@ impl Scene {
             )
             .unwrap();
             netcode.install(&mut app).unwrap();
-            // The game, after netcode's reconcile: remote pawns are kinematic proxies at their
-            // newest server pose, and a pawn the client owns, or will own, is a dynamic body.
+            // The game, after netcode's reconcile: remote pawns are kinematic proxies whose
+            // `WorldTransform` is their newest server pose (drawn at the interpolated one), and a pawn the client owns, or will own, is a dynamic body.
             let (game, core) = (Arc::clone(&world), replication.client().unwrap());
             app.frame_loop_mut().add_phase_callback(
                 FramePhase::NetReceive,
@@ -488,6 +520,7 @@ impl Scene {
                                 physics
                                     .set_kinematic_target(b, pos(&s), Quat::IDENTITY)
                                     .unwrap();
+                                w.insert(e, WorldTransform::at(pos(&s))).unwrap();
                             }
                             Some(_) => {}
                         }
@@ -1003,4 +1036,186 @@ fn clients_recover_from_loss_through_rollback() {
         }
     }
     assert_eq!(checked, 2);
+}
+
+/// The ring of client `i`'s remote pawn's drawn and simulated poses, one entry a frame.
+#[derive(Default)]
+struct Path {
+    drawn: Vec<(f64, f64)>,
+    simulated: Vec<(f64, f64)>,
+}
+
+impl Path {
+    fn push(&mut self, w: &World, e: Entity) {
+        let d = drawn_transform(w, e).unwrap().position.0;
+        let t = w.get::<WorldTransform>(e).unwrap().position.0;
+        self.drawn.push((d.x, d.z));
+        self.simulated.push((t.x, t.z));
+    }
+
+    /// Mean size of the frame-to-frame change in velocity: how unevenly the path moves.
+    fn roughness(path: &[(f64, f64)]) -> f64 {
+        let n = path.len().saturating_sub(2).max(1);
+        path.windows(3)
+            .map(|w| {
+                let ax = w[2].0 - 2.0 * w[1].0 + w[0].0;
+                let az = w[2].1 - 2.0 * w[1].1 + w[0].1;
+                (ax * ax + az * az).sqrt()
+            })
+            .sum::<f64>()
+            / n as f64
+    }
+}
+
+/// NETC-05 on the `cross_continent` profile (75 ms each way, 6 ms jitter, burst loss up, 1% loss
+/// down) for a minute: each client draws the other's pawn from its interpolation buffer, render
+/// time starves on at most 1% of frames (the spec's budget), the delay stays within its bounds,
+/// and the drawn path is far smoother than the newest-state path the proxy simulates.
+#[test]
+fn remote_pawns_are_interpolated_on_cross_continent() {
+    let mut s = Scene::with_links(
+        &|i| NetConditioner {
+            seed: 7 + i as u64,
+            ..NetConditioner::profile("cross_continent").unwrap()
+        },
+        [None, None],
+        true,
+    );
+    s.connect();
+    s.frames(60);
+    s.own();
+    let remote: Vec<Entity> = (0..2).map(|i| s.proxy(i, 1 - i).unwrap()).collect();
+    let mut paths = [Path::default(), Path::default()];
+    for _ in 0..3600 {
+        s.frame(&mut |i, w| {
+            paths[i].push(w, remote[i]);
+        });
+    }
+    for (i, c) in s.clients.iter().enumerate() {
+        let (stats, delay) = c
+            .netcode
+            .inspect(|_, w, _| {
+                let clock = w.resource::<InterpolationClock>().unwrap();
+                (clock.stats(), clock.delay_ms())
+            })
+            .unwrap();
+        assert!(stats.frames > 3000, "client {i}: {stats:?}");
+        assert!(
+            stats.starved_fraction() <= 0.01,
+            "client {i}: starved on {:.2}% of frames: {stats:?}, delay {delay} ms",
+            stats.starved_fraction() * 100.0
+        );
+        assert!((16.0..=100.0).contains(&delay), "client {i}: {delay}");
+        assert!(stats.samples >= 3600, "client {i}: {stats:?}");
+        // Skip the first second after taking ownership.
+        let (drawn, simulated) = (
+            Path::roughness(&paths[i].drawn[60..]),
+            Path::roughness(&paths[i].simulated[60..]),
+        );
+        assert!(
+            drawn < simulated * 0.25,
+            "client {i}: drawn {drawn} vs simulated {simulated}"
+        );
+    }
+}
+
+/// When a client takes over a pawn it was drawing from its buffer, the drawn pose eases from
+/// where it was drawn (behind the server) to the predicted pose (ahead of it) instead of
+/// jumping, and settles there.
+#[test]
+fn taking_over_a_remote_pawn_eases_its_drawn_pose() {
+    let mut s = Scene::with_links(
+        &|i| NetConditioner {
+            seed: 7 + i as u64,
+            ..NetConditioner::profile("cross_continent").unwrap()
+        },
+        [None, None],
+        true,
+    );
+    s.connect();
+    s.frames(120);
+    let own: Vec<Entity> = (0..2).map(|i| s.proxy(i, i).unwrap()).collect();
+    let mut paths = [Path::default(), Path::default()];
+    let mut took: [Option<usize>; 2] = [None, None];
+    s.own();
+    for f in 0..240 {
+        s.frame(&mut |i, w| {
+            paths[i].push(w, own[i]);
+            if took[i].is_none() && w.get::<Predicted>(own[i]).is_some() {
+                took[i] = Some(f);
+                assert!(w.get::<NetVisualOffset>(own[i]).is_some());
+            }
+        });
+    }
+    for (i, p) in paths.iter().enumerate() {
+        let k = took[i].expect("the client took its pawn over");
+        let dist =
+            |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+        // Drawn at the predicted pose at once, it would have jumped this far.
+        let jump = dist(p.simulated[k], p.drawn[k - 1]);
+        let step = dist(p.drawn[k], p.drawn[k - 1]);
+        assert!(
+            jump > 0.03,
+            "client {i}: the predicted pose is ahead: {jump}"
+        );
+        assert!(
+            step < 1e-3,
+            "client {i}: drawn {step} m on the frame it took over"
+        );
+        let settled = dist(*p.drawn.last().unwrap(), *p.simulated.last().unwrap());
+        assert!(settled < 1e-3, "client {i}: {settled}");
+    }
+}
+
+/// A 300 ms outage of the server's stream: render time runs past the newest server tick for
+/// most of it, every such frame counts as starved, the delay goes to its ceiling within 100 ms,
+/// and once states flow again it shrinks back slowly.
+#[test]
+fn an_outage_starves_and_the_delay_grows_to_its_ceiling() {
+    let mut s = Scene::with_links(
+        &|i| {
+            let mut c = link(i as u64 + 7, 0.0);
+            c.downstream.outages = vec![Outage {
+                start_s: 6.0,
+                duration_s: 0.3,
+            }];
+            c
+        },
+        [None, None],
+        true,
+    );
+    s.connect();
+    let mut delays: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
+    for _ in 0..600 {
+        s.frame(&mut |i, w| {
+            delays[i].push(w.resource::<InterpolationClock>().unwrap().delay_ms());
+        });
+    }
+    for (i, c) in s.clients.iter().enumerate() {
+        let stats = c
+            .netcode
+            .inspect(|_, w, _| w.resource::<InterpolationClock>().unwrap().stats())
+            .unwrap();
+        // 300 ms is 18 frames, less the delay of about 30 ms.
+        assert!(
+            (12..=20).contains(&stats.starved_frames),
+            "client {i}: {stats:?}"
+        );
+        let d = &delays[i];
+        let peak = d
+            .iter()
+            .position(|&x| x >= 99.99)
+            .expect("reached the ceiling");
+        let before = d[..peak].iter().rposition(|&x| x < 60.0).unwrap();
+        assert!(
+            peak - before <= 7,
+            "client {i}: grew over {} frames",
+            peak - before
+        );
+        let last = *d.last().unwrap();
+        assert!(
+            last < 100.0 && last > 90.0,
+            "client {i}: shrinking slowly: {last}"
+        );
+    }
 }

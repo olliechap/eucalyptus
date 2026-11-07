@@ -25,7 +25,9 @@ use euc_gameplay::{
 use std::ops::RangeInclusive;
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_netcode::{BodyPose, PredictedComponent, PredictedPose, VisualError};
+use euc_netcode::{
+    hermite, lerp_angle, BodyPose, Interpolated, PredictedComponent, PredictedPose, VisualError,
+};
 use euc_physics::LayerMask;
 use euc_reflect::Reflect;
 use euc_replication::Replicated;
@@ -235,6 +237,39 @@ impl PredictedPose for NetPawn {
             linear: self.velocity(),
             angular: Vec3::ZERO,
         })
+    }
+}
+
+/// Remote pawns are drawn between received states (NETC-05): position by Hermite with the
+/// velocities at both ends, yaw the short way round, and the discrete fields (mode, grounded,
+/// crouched, hanging) stepping at the later state's tick. Past the newest state a pawn runs on at
+/// its velocity, as far as the extrapolation cap.
+impl Interpolated for NetPawn {
+    fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self {
+        let lerp = |x: f32, y: f32| x + (y - x) * t;
+        Self {
+            x: hermite(a.x, a.vx, b.x, b.vx, t, dt_s),
+            y: hermite(a.y, a.vy, b.y, b.vy, t, dt_s),
+            z: hermite(a.z, a.vz, b.z, b.vz, t, dt_s),
+            yaw: lerp_angle(a.yaw, b.yaw, t),
+            vx: lerp(a.vx, b.vx),
+            vy: lerp(a.vy, b.vy),
+            vz: lerp(a.vz, b.vz),
+            ..*a
+        }
+    }
+
+    fn extrapolate(last: &Self, dt_s: f32) -> Self {
+        Self {
+            x: last.x + last.vx * dt_s,
+            y: last.y + last.vy * dt_s,
+            z: last.z + last.vz * dt_s,
+            ..*last
+        }
+    }
+
+    fn pose(&self) -> Option<(WorldPos, Quat)> {
+        Some((self.feet(), self.rotation()))
     }
 }
 

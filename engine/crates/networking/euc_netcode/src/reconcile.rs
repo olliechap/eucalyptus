@@ -24,6 +24,7 @@ use euc_replication::{
 };
 use euc_transport::ConnectionId;
 
+use crate::interp::{InterpolationClock, SampleFrame};
 use crate::predict::{
     BodyPose, CopyCompare, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
     PredictionContext, ServerStateOutcome, ServerStateTick,
@@ -171,7 +172,7 @@ impl ReplicationSink for PredictionSink {
                 if world.get::<Unspawned>(entity).is_some() {
                     shared[k].on_server(entity, tick, &value);
                 }
-                shared[k].insert(world, entity, &value);
+                shared[k].insert(world, entity, tick, &value);
             }
         }
     }
@@ -285,6 +286,35 @@ impl PredictionClient {
     /// The newest predicted tick.
     pub fn newest_tick(&self) -> Option<u64> {
         self.newest
+    }
+
+    /// One frame of interpolation (NETC-05): the world's [`InterpolationClock`] steps its delay
+    /// by the frame's real time `frame_dt_s` and works out render time, then each interpolated
+    /// component samples its remote entities' buffers there into their `VisualOffset`. An
+    /// entity the client predicts now loses its buffer, and the offset it was drawn with becomes
+    /// its smoothing offset. Nothing without a clock, or before the first server tick.
+    pub fn interpolate(&mut self, world: &mut World, frame_dt_s: f64) {
+        let Some(clock) = world.resource_mut::<InterpolationClock>() else {
+            return;
+        };
+        clock.advance(frame_dt_s);
+        let (Some(render_tick), cap_s) = (clock.render_tick(), clock.extrapolate_cap_s()) else {
+            return;
+        };
+        let mut frame = SampleFrame::default();
+        for (_, sampler) in &mut self.prediction.samplers {
+            sampler.run(
+                world,
+                render_tick,
+                cap_s,
+                &self.config.smoothing,
+                &mut frame,
+            );
+        }
+        if let Some(clock) = world.resource_mut::<InterpolationClock>() {
+            frame.starved = frame.primed && clock.starved();
+            clock.record(&frame);
+        }
     }
 
     /// One kernel tick of clock sync's [`PredictedStep`]: predict the tick, drop the history and

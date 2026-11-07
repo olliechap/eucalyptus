@@ -742,7 +742,7 @@ a test.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04, REPL-22 | todo |
+| P3b | M | REPL-04, REPL-22 | review |
 
 **Goal.** `InterpolationBuffer` for remote pawns and props with adaptive delay and a starvation
 counter.
@@ -781,6 +781,89 @@ the dilated tick clock (NETC-01 review).
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** Extrapolation capped.
+
+**Built.** Provisional on: REPL-04 and REPL-22 (`review`).
+- **`src/interp.rs` (new).**
+  - `Interpolated` (`interpolate(a, b, t, dt_s)`, `extrapolate(last, dt_s)`, and `pose()`, which
+    the module spec's signature lacks: the pose the sampler draws). It is written by hand until the
+    `#[interpolated]` derive; `hermite` and `lerp_angle` are the helpers.
+  - `InterpolationBuffer<T>`: a component holding a ring of 8 `(tick, arrival, state)`, in tick
+    order. A repeated tick replaces; an out-of-order one goes in its place; one older than a full
+    ring is dropped; it never allocates. `sample(server_tick, cap_s)` gives `Sampled::Interpolated`
+    between two states (held at the oldest before it), or `Extrapolated { value, age_s }` past the
+    newest, run on by at most the cap.
+  - `InterpolationClock`: a world resource the client plugin inserts, one per client, with
+    `InterpolationConfig` (`interp_delay_min_ms` 16, `max_ms` 100, `extrapolate_cap_ms.pawn` 100)
+    from `NetcodeConfig::interpolation`. `render_tick()` is the fractional server tick being
+    drawn, which NETC-06's view time reads, rather than the spec's
+    `ClockSync::interpolation_time()`.
+- **The render clock.** Render time advances on the real frame time, never on the dilated tick
+  clock. The plugin's `netcode.client.render_clock` (`NetReceive` order 5, before replication's
+  receive) moves it on, so a frame's states arrive at the frame's time. Server time is the
+  newest server tick heard (`ReplicationClient::server_tick`), averaged against its arrival on
+  that clock.
+  - The delay targets 1.5 × the send interval + 2σ of arrival jitter, within the bounds.
+  - While the buffers starve it grows to the ceiling within 100 ms. When healthy it shrinks
+    toward the target by 2 ms/s, and grows to a higher target at the fast rate.
+  - Render time never goes back: a growing delay holds it still until states catch up.
+  - A server tick a second or more off the estimate restarts it.
+- **Starvation is per client, counted against the newest server tick heard.** Replication sends
+  an entity only when it changed (REPL-04), so a still entity's newest state stays put while
+  newer snapshots arrive. A per-entity count would call it starved; it is extrapolated (with no
+  velocity it holds) and counted in `extrapolated`, not as starvation.
+  - A frame counts once some entity has had two states bracket render time.
+  - `InterpolationStats` has `frames`, `starved_frames`, `samples`, `extrapolated` and `capped`.
+- **The prediction sink feeds the buffers.** `Prediction::interpolate::<T>()` registers a
+  predicted component as interpolated too. The sink's non-predicted branch then pushes every value
+  it gets, changed or not, into the entity's buffer at the value's tick (REPL-22's note). An entity
+  the client predicts has no buffer.
+- **`WorldTransform` decided: the simulation keeps the newest server pose; the interpolated pose
+  is drawn.**
+  - Each frame, at `Extract` after the decay, `PredictionClient::interpolate` samples each remote
+    entity's buffer at render time. It writes physics' `VisualOffset` as the offset from its
+    `WorldTransform` to the sampled pose, with any `NetVisualOffset` on top.
+  - NETC-03's kinematic proxies, movement and hit registration keep reading `WorldTransform`, and
+    presentation reads `drawn_transform` (NETC-15).
+  - A server entity waiting to replace a predicted spawn (`Unspawned`) is not drawn.
+- **Handovers ease, from NETC-03's note.**
+  - An interpolated entity the client starts to predict loses its buffer. Its smoothing offset is
+    set so it is drawn where it was last drawn, then decays.
+  - An entity the client stops predicting has its `NetVisualOffset` set on its first draw, so it
+    eases from where it was drawn.
+- **Gameplay.** `euc_gameplay_net` interpolates `NetPawn` (Hermite position with the velocities;
+  yaw the short way; mode, grounded, crouched and hanging step at the later tick) and
+  `NetProjectile`. A client's `follow_pawns` gives each remote projectile a `WorldTransform` at its
+  newest state, so other players' projectiles are drawn (GAME-39's note).
+- **Tests.**
+  - Unit tests in `src/interp.rs`: Hermite and angles, buffer order and sampling, the extrapolation
+    cap, delay settling, growth and shrinking, jitter and send rate, and the restart.
+  - `tests/plugins.rs`:
+    - `remote_pawns_are_interpolated_on_cross_continent`: one minute on the `cross_continent`
+      profile. 5 and 1 frames starved of 3,658 (0.14% and 0.03%, budget 1%). Delay 32 and 35 ms.
+      The drawn path's roughness is 0.12× and 0.10× the newest-state path's.
+    - `an_outage_starves_and_the_delay_grows_to_its_ceiling`: 300 ms down. 16 starved frames, the
+      delay at 100 ms within 5 frames, then shrinking.
+    - `taking_over_a_remote_pawn_eases_its_drawn_pose`: the drawn pose does not move on the frame
+      the client takes over, and settles on the predicted pose.
+  - `euc_gameplay_net`:
+    - `a_remote_pawn_is_drawn_at_render_time`: the drawn feet are within 2 cm of the server's path
+      at render time, behind the newest state while moving.
+    - `another_players_projectiles_are_drawn_at_render_time`.
+  - Mutations caught: no leave offset, no drawn offset, starvation never counted, and no growth
+    on starvation.
+  - `tests/alloc.rs`: steady interpolation of 64 entities allocates nothing.
+  - `bench_interp_450`: 450 entities, a state for each pushed and each drawn, 0.094 ms median in
+    release (budget 0.15 ms).
+- **Still open.**
+  - The spec's per-class delay multiplier for entities updated at lower rates.
+  - Blending out the extrapolation error over 150 ms when data resumes.
+  - A swept check of extrapolation against static collision.
+  - Per-class caps: everything uses the pawn cap.
+  - The `#[interpolated]` derive.
+  - The input message's interp delay (NETC-06's message version).
+  - Seeding a buffer from the reconciler's states when an entity leaves prediction.
+  - Nothing reads `netcode.interp_delay_*` or `extrapolate_cap_ms` from settings yet;
+    `NetcodeConfig` passes them.
 
 ### NETC-06 Lag compensation and hit verdicts
 

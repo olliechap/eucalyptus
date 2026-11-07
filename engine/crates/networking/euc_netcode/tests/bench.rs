@@ -9,6 +9,8 @@ use euc_netcode::{InputBufferConfig, InputHistory, InputSender, ServerInputBuffe
 use euc_transport::TransportStats;
 use euc_verify_harness::bench::measure;
 
+mod interp_fixture;
+
 const CLIENTS: usize = 150;
 
 fn schema() -> InputSchema {
@@ -106,4 +108,34 @@ fn bench_input_buffer_150() {
         f.tick();
     }
     measure("euc_netcode::bench_input_buffer_150", || f.tick());
+}
+
+#[test]
+fn interp_fixture_smoke() {
+    let mut f = interp_fixture::Fixture::new(450);
+    for _ in 0..30 {
+        f.frame();
+    }
+    let clock = f
+        .world
+        .resource::<euc_netcode::InterpolationClock>()
+        .unwrap();
+    let stats = clock.stats();
+    assert_eq!(stats.starved_frames, 0, "{stats:?}");
+    assert_eq!(stats.samples, 450 * 90);
+    assert_eq!(stats.extrapolated, 0);
+    assert!(f
+        .entities
+        .iter()
+        .all(|&e| f.world.get::<euc_physics::VisualOffset>(e).is_some()));
+}
+
+/// Module spec, Performance budgets: "Client interpolation of 150 remote pawns + 300
+/// vehicles/props per frame", ≤ 0.15 ms (hard 0.3 ms). One frame: the clock steps, a state for
+/// each of the 450 entities goes into its buffer, and each is sampled and drawn.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_interp_450() {
+    let mut f = interp_fixture::Fixture::new(450);
+    measure("euc_netcode::bench_interp_450", || f.frame());
 }
