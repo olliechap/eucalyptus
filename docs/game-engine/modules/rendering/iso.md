@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_iso` (not created yet; ISO-01 adds it) |
+| Crate(s) | `euc_iso` |
 | Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md) |
 | Used by | 2D games drawn in a fixed projected view: isometric and dimetric pixel art, pixel dioramas, tactics maps. The first ask came from a 2D isometric game in its own repository (2026-11-07), which built a CPU version of most of this module itself |
 | Phase first needed | P3c (2D games), Ollie 2026-11-07 |
@@ -22,11 +22,27 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01 to ISO-06, review):
+- The projection (`IsoProjection`: yaw, pitch, pixels a metre and origin; `world_to_screen`,
+  `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`; 2:1 dimetric and top-down
+  presets) and `IsoCamera`, which a game drives with `FollowCamera2d` in screen pixels and which
+  snaps its origin to whole pixels.
+- `IsoFrame`: boxes, roofs, spheres, capsules, cylinders and upright sprites traced per pixel with
+  a depth test, on one thread or in row bands over the job pool with the same result in every
+  kernel mode, uploaded into a streaming canvas texture.
+- Shading: generated or hand-made colour `Ramp`s, one `Sun`, and a world-fixed 4×4 Bayer dither
+  (`iso.dither`); shadows from a sun-view depth frame, depth-edge outlines and rims
+  (`iso.edge_outlines`), and ambient occlusion from rebuilt world points.
+- Figures: a light bone `Rig` posed from keyed `FigureClip`s, with notifies that fire once per
+  crossing at any frame rate, drawn as primitives at any facing.
+- `ChunkCache`: static scenery baked per chunk under a memory budget and composed under dynamic
+  primitives texel for texel, and TILE-08 exploration masks drawn as a dither.
 
-**Still to do.** Everything: no crate exists. A 2D game in its own repository draws this look today
-with its own CPU rasteriser (about 700 lines) and uploads each frame to the pixel canvas as one
-texture; that is the reference this module generalises.
+The GPU path's first part (ISO-07a, review): `IsoGpu` draws the same primitives as instanced
+quads with analytic depth into offscreen targets, matching the CPU per pixel on lavapipe.
+
+**Still to do.** GPU sprites, drawing GPU frames in the canvas pass, the shading passes and
+baking on the GPU (ISO-07b to ISO-07e).
 
 ## Purpose and scope
 
@@ -106,6 +122,14 @@ Names are a sketch; the build spec's WPs bind them.
 - **Tilemap:** collision and exploration masks stay on the ground plane; the module draws them.
 - **Runtime kernel:** `parallel_for` (KERN-21) splits rows over the job pool.
 
+## Performance budgets
+
+Measured on the reference machine (README §2.1), optimised. Benches in `euc_iso/tests`.
+
+| Metric | Target | Hard limit | How measured |
+|---|---|---|---|
+| A 480 × 270 frame of 500 primitives drawn over a four-worker pool | ≤ 4 ms | 12 ms | `bench_iso_frame_500_prims` |
+
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
@@ -116,6 +140,10 @@ Names are a sketch; the build spec's WPs bind them.
 ## Open questions
 
 - Whether the GPU path draws primitives analytically in a fragment shader or rasterises small
-  meshes through the 3D renderer without the world stack. Open.
+  meshes through the 3D renderer without the world stack. Decided (Ollie, 2026-11-07): analytic,
+  as instanced quads with analytic depth in the fragment shader, depth-tested in the canvas pass,
+  so the canvas's lights, grade and HUD keep working and the 3D world stack stays unlinked.
 - Whether figures from bones share `euc_animation`'s skeleton and clip types (and its notifies) or
-  stay a light 2D rig of their own. Open.
+  stay a light 2D rig of their own. Decided (Ollie, 2026-11-07): a light rig in `euc_iso`, with
+  notifies that follow `euc_animation`'s rule (each fires once per crossing at any frame rate).
+  `euc_animation` links the asset pipeline and physics, which a lean 2D client must not.

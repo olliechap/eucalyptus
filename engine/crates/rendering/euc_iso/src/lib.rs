@@ -1,0 +1,47 @@
+//! Isometric and dimetric pixel rendering for 2D games drawn from a fixed projected camera.
+//!
+//! The ground is still a plane: movement, collision and pathing stay in the top-down crates
+//! (`euc_tilemap`, `euc_gameplay_topdown`). This crate projects the world to canvas pixels and
+//! back ([`IsoProjection`], [`IsoCamera`]) and draws depth-tested primitives into an
+//! [`IsoFrame`] on the CPU, the reference every faster path is checked against: ramps and
+//! dither ([`Ramp`], [`IsoFrame::shade`]), shadows, edges and ambient occlusion, and figures
+//! posed from bones ([`Rig`]). Module spec: `docs/game-engine/modules/rendering/iso.md`.
+
+#![forbid(unsafe_code)]
+
+mod bake;
+mod figure;
+mod frame;
+mod gpu;
+mod passes;
+mod projection;
+mod shade;
+
+pub use bake::{draw_explore_mask, BakeReport, ChunkCache, ChunkKey};
+pub use figure::{
+    rotation_about, Bone, BonePose, ClipPlayer, FigureClip, FigureError, FigureKey, FigureNotify,
+    FigurePlacement, FigureTrack, Part, PartShape, Rig, MAX_BONES, MAX_LOOPS_PER_TICK,
+};
+pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
+pub use gpu::{
+    gpu_instances, IsoGpu, IsoGpuFrame, IsoGpuReport, IsoInstance, IsoInstances, COLOR_FORMAT,
+    DEPTH_FORMAT, INSTANCE_BYTES, ISO_SHADER, SURFACE_FORMAT,
+};
+pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
+pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
+pub use shade::{
+    bayer_threshold, lightness, IsoShading, Palette, Ramp, Sun, BAYER4, DITHER, MAX_RAMP_STEPS,
+};
+
+#[cfg(test)]
+mod bake_tests;
+#[cfg(test)]
+mod figure_tests;
+#[cfg(test)]
+mod frame_tests;
+#[cfg(test)]
+mod passes_tests;
+#[cfg(test)]
+mod shade_tests;
+#[cfg(test)]
+mod tests;

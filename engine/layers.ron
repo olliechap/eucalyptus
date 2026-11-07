@@ -72,6 +72,9 @@
         "euc_vfx_graph": 3,
         // CPU particles for the 2D canvas, outside the 3D stack so a 2D build links them (VFX-19).
         "euc_vfx_canvas": 3,
+        // Isometric and dimetric pixel rendering for 2D games: projection, picking and CPU
+        // primitives with depth drawn into canvas textures, outside the 3D stack (iso spec; ISO-01).
+        "euc_iso": 3,
         "euc_geometry": 3,
         "euc_char_render": 3,
         "euc_lighting": 3,
@@ -203,6 +206,12 @@
         // Canvas particles push the canvas's quads (VFX spec, Crate(s); renderer spec, Used by;
         // VFX-19). They never depend on euc_vfx, and euc_vfx never depends on them.
         ("euc_vfx_canvas", "euc_renderer"),
+        // Iso frames upload into the canvas's streaming textures and draw with its passes (iso
+        // spec, Design; ISO-02). The renderer never depends on euc_iso.
+        ("euc_iso", "euc_renderer"),
+        // Iso frames draw the tilemap's exploration masks as a dither (iso spec, Integration
+        // points; ISO-06). The tilemap never depends on euc_iso.
+        ("euc_iso", "euc_tilemap"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),
