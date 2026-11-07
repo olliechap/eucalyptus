@@ -7,6 +7,11 @@
 //! World space is metres, x right and y down; cell rows grow down. Queries run on the fixed
 //! tick: they use only + − × ÷ and `sqrt`, iterate in a fixed order and never allocate. This is
 //! not a rigid-body engine: what a pawn does on contact is the gameplay framework's.
+//!
+//! Blockers are kept in an index of square buckets of [`INDEX_BUCKET_CELLS`] cells (TILE-07),
+//! so a query tests only the blockers whose bounds share a bucket with the shape, ray or cell it
+//! asks about. Results are the same as testing every blocker in slot order: ties go to the lower
+//! slot, whatever order the buckets are visited in.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +30,12 @@ const MAX_PUSHES: u32 = 16;
 const MAX_RADIUS_CELLS: f32 = 64.0;
 /// The most cells one ray crosses.
 const MAX_RAY_CELLS: u32 = 1 << 20;
+/// Cells on a side of a blocker-index bucket. Buckets are independent of the collision chunks,
+/// so a map loaded as one chunk is indexed as finely as a streamed one.
+pub const INDEX_BUCKET_CELLS: u32 = 8;
+/// A blocker whose bounds cover more buckets than this is kept in a list every query tests,
+/// so a huge box costs one test per query instead of an entry in thousands of buckets.
+const MAX_BUCKETS_PER_BLOCKER: i64 = 256;
 
 /// What one cell value means. The game fills the table; the engine names no classes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,6 +244,39 @@ struct Slot {
     used: bool,
     /// `None` for a blocker that is in use but inert: one with a value that is not finite.
     shape: Option<Shape>,
+    /// Where the index keeps it; `None` while it has no shape.
+    span: Option<Span>,
+}
+
+/// The buckets a blocker is listed in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Span {
+    /// Every bucket from `lo` to `hi`, inclusive.
+    Buckets((i32, i32), (i32, i32)),
+    /// The list every query tests.
+    Wide,
+}
+
+/// Blocker slots by bucket, each list in slot order.
+#[derive(Clone, Debug, Default)]
+struct BlockerIndex {
+    buckets: BTreeMap<(i32, i32), Vec<u32>>,
+    wide: Vec<u32>,
+    /// The smallest and largest bucket keys ever listed, inclusive. It only grows, so it may
+    /// cover empty buckets after a removal; rays use it to skip open ground.
+    bounds: Option<((i32, i32), (i32, i32))>,
+}
+
+fn insert_sorted(list: &mut Vec<u32>, slot: u32) {
+    if let Err(at) = list.binary_search(&slot) {
+        list.insert(at, slot);
+    }
+}
+
+fn remove_sorted(list: &mut Vec<u32>, slot: u32) {
+    if let Ok(at) = list.binary_search(&slot) {
+        list.remove(at);
+    }
 }
 
 /// Cells in world metres (x right, y down), in chunks of `chunk` cells keyed by chunk
@@ -245,6 +289,7 @@ pub struct CollisionWorld {
     outside: u8,
     chunks: BTreeMap<(i32, i32), CellGrid>,
     blockers: Vec<Slot>,
+    index: BlockerIndex,
 }
 
 impl CollisionWorld {
@@ -258,6 +303,7 @@ impl CollisionWorld {
             outside,
             chunks: BTreeMap::new(),
             blockers: Vec::new(),
+            index: BlockerIndex::default(),
         }
     }
 
@@ -316,29 +362,263 @@ impl CollisionWorld {
                     generation: 0,
                     used: false,
                     shape: None,
+                    span: None,
                 });
                 self.blockers.len() - 1
             }
         };
-        let slot = &mut self.blockers[index];
-        slot.used = true;
-        slot.shape = shape;
+        self.blockers[index].used = true;
+        self.place(index as u32, shape);
         BlockerId {
             index: index as u32,
-            generation: slot.generation,
+            generation: self.blockers[index].generation,
         }
     }
 
     /// Removes a blocker; false when the id is stale or was never added.
     pub fn remove_blocker(&mut self, id: BlockerId) -> bool {
-        match self.blockers.get_mut(id.index as usize) {
-            Some(slot) if slot.generation == id.generation && slot.used => {
-                slot.used = false;
-                slot.shape = None;
-                slot.generation = slot.generation.wrapping_add(1);
-                true
+        if !self.is_live(id) {
+            return false;
+        }
+        self.place(id.index, None);
+        let slot = &mut self.blockers[id.index as usize];
+        slot.used = false;
+        slot.generation = slot.generation.wrapping_add(1);
+        true
+    }
+
+    /// Moves, turns or resizes a blocker in place, keeping its id; false when the id is stale.
+    /// The new value is taken as [`CollisionWorld::add_blocker`] takes one.
+    pub fn move_blocker(&mut self, id: BlockerId, blocker: Blocker) -> bool {
+        if !self.is_live(id) {
+            return false;
+        }
+        debug_assert!(
+            [
+                blocker.center.x,
+                blocker.center.y,
+                blocker.half_extents.x,
+                blocker.half_extents.y,
+                blocker.angle,
+            ]
+            .iter()
+            .all(|v| v.is_finite()),
+            "move_blocker: every value must be finite: {blocker:?}"
+        );
+        self.place(id.index, Shape::of(blocker));
+        true
+    }
+
+    fn is_live(&self, id: BlockerId) -> bool {
+        self.blockers
+            .get(id.index as usize)
+            .is_some_and(|slot| slot.used && slot.generation == id.generation)
+    }
+
+    /// Gives a slot a new shape, moving its index entries.
+    fn place(&mut self, slot: u32, shape: Option<Shape>) {
+        match self.blockers[slot as usize].span.take() {
+            Some(Span::Wide) => remove_sorted(&mut self.index.wide, slot),
+            Some(Span::Buckets(lo, hi)) => {
+                for x in lo.0..=hi.0 {
+                    for y in lo.1..=hi.1 {
+                        if let Some(list) = self.index.buckets.get_mut(&(x, y)) {
+                            remove_sorted(list, slot);
+                            if list.is_empty() {
+                                self.index.buckets.remove(&(x, y));
+                            }
+                        }
+                    }
+                }
             }
-            _ => false,
+            None => {}
+        }
+        let span = shape.map(|shape| self.span_of(&shape));
+        match span {
+            Some(Span::Wide) => insert_sorted(&mut self.index.wide, slot),
+            Some(Span::Buckets(lo, hi)) => {
+                for x in lo.0..=hi.0 {
+                    for y in lo.1..=hi.1 {
+                        insert_sorted(self.index.buckets.entry((x, y)).or_default(), slot);
+                    }
+                }
+                self.index.bounds = Some(match self.index.bounds {
+                    None => (lo, hi),
+                    Some((a, b)) => (
+                        (a.0.min(lo.0), a.1.min(lo.1)),
+                        (b.0.max(hi.0), b.1.max(hi.1)),
+                    ),
+                });
+            }
+            None => {}
+        }
+        let entry = &mut self.blockers[slot as usize];
+        entry.shape = shape;
+        entry.span = span;
+    }
+
+    /// The side of a bucket in metres.
+    fn bucket_size(&self) -> f32 {
+        self.cell_size * INDEX_BUCKET_CELLS as f32
+    }
+
+    /// The bucket holding `p`; coordinates past `i32` saturate.
+    fn bucket_at(&self, p: Vec2) -> (i32, i32) {
+        let size = self.bucket_size();
+        ((p.x / size).floor() as i32, (p.y / size).floor() as i32)
+    }
+
+    /// The buckets a shape's bounds cover, padded by 1% of a cell so a contact or hit on a
+    /// bucket edge finds the shape from either side.
+    fn span_of(&self, shape: &Shape) -> Span {
+        let h = shape.blocker.half_extents;
+        let reach = Vec2::new(
+            shape.u.x.abs() * h.x + shape.v.x.abs() * h.y,
+            shape.u.y.abs() * h.x + shape.v.y.abs() * h.y,
+        ) + Vec2::splat(self.cell_size * 0.01);
+        let c = shape.blocker.center;
+        let (lo, hi) = (self.bucket_at(c - reach), self.bucket_at(c + reach));
+        let count =
+            (i64::from(hi.0) - i64::from(lo.0) + 1) * (i64::from(hi.1) - i64::from(lo.1) + 1);
+        if !(reach.x.is_finite() && reach.y.is_finite()) || count > MAX_BUCKETS_PER_BLOCKER {
+            Span::Wide
+        } else {
+            Span::Buckets(lo, hi)
+        }
+    }
+
+    /// Calls `f` once for every blocker whose bounds may meet the box `lo..=hi`, wide ones
+    /// first. The order is not slot order; `f` breaks ties by slot.
+    fn near(&self, lo: Vec2, hi: Vec2, mut f: impl FnMut(u32, &Shape)) {
+        for &slot in &self.index.wide {
+            if let Some(shape) = &self.blockers[slot as usize].shape {
+                f(slot, shape);
+            }
+        }
+        let Some((blo, bhi)) = self.index.bounds else {
+            return;
+        };
+        let (qlo, qhi) = (self.bucket_at(lo), self.bucket_at(hi));
+        let (x0, x1) = (qlo.0.max(blo.0), qhi.0.min(bhi.0));
+        let (y0, y1) = (qlo.1.max(blo.1), qhi.1.min(bhi.1));
+        if x0 > x1 || y0 > y1 {
+            return;
+        }
+        for x in x0..=x1 {
+            for (&(bx, by), list) in self.index.buckets.range((x, y0)..=(x, y1)) {
+                for &slot in list {
+                    let entry = &self.blockers[slot as usize];
+                    let (Some(shape), Some(Span::Buckets(slo, _))) = (&entry.shape, entry.span)
+                    else {
+                        continue;
+                    };
+                    // A blocker in several of these buckets is taken in the first of them only.
+                    if (bx, by) == (slo.0.max(x0), slo.1.max(y0)) {
+                        f(slot, shape);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Calls `f` for every blocker in the buckets a ray from `origin` along the unit `d` crosses,
+    /// nearest bucket first, until a bucket starts past the distance `f` last returned (the
+    /// nearest hit so far, or the ray's limit). A blocker may be offered more than once.
+    fn along(&self, origin: Vec2, d: Vec2, limit: f32, mut f: impl FnMut(u32, &Shape) -> f32) {
+        let mut stop = limit;
+        for &slot in &self.index.wide {
+            if let Some(shape) = &self.blockers[slot as usize].shape {
+                stop = f(slot, shape);
+            }
+        }
+        let Some((blo, bhi)) = self.index.bounds else {
+            return;
+        };
+        let size = self.bucket_size();
+        // Clip the ray to the box of every listed bucket.
+        let (mut t0, mut t1) = (0.0f32, stop);
+        for (o, d, lo, hi) in [
+            (
+                origin.x,
+                d.x,
+                blo.0 as f32 * size,
+                (bhi.0 as f32 + 1.0) * size,
+            ),
+            (
+                origin.y,
+                d.y,
+                blo.1 as f32 * size,
+                (bhi.1 as f32 + 1.0) * size,
+            ),
+        ] {
+            if d == 0.0 {
+                if o < lo || o > hi {
+                    return;
+                }
+                continue;
+            }
+            let (a, b) = ((lo - o) / d, (hi - o) / d);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+        if t0.partial_cmp(&t1).is_none_or(|o| o.is_gt()) {
+            return;
+        }
+        let start = origin + d * t0;
+        let mut bucket = self.bucket_at(start);
+        bucket = (bucket.0.clamp(blo.0, bhi.0), bucket.1.clamp(blo.1, bhi.1));
+        let step = |d: f32| -> i32 {
+            if d > 0.0 {
+                1
+            } else if d < 0.0 {
+                -1
+            } else {
+                0
+            }
+        };
+        let (sx, sy) = (step(d.x), step(d.y));
+        // Where the ray leaves the bucket along an axis, worked out afresh each step.
+        let exit = |o: f32, d: f32, s: i32, c: i32| -> f32 {
+            match s {
+                1 => ((c + 1) as f32 * size - o) / d,
+                -1 => (c as f32 * size - o) / d,
+                _ => f32::INFINITY,
+            }
+        };
+        let mut visit = |bucket: (i32, i32), stop: &mut f32| {
+            if let Some(list) = self.index.buckets.get(&bucket) {
+                for &slot in list {
+                    if let Some(shape) = &self.blockers[slot as usize].shape {
+                        *stop = f(slot, shape);
+                    }
+                }
+            }
+        };
+        let steps =
+            (i64::from(bhi.0) - i64::from(blo.0)) + (i64::from(bhi.1) - i64::from(blo.1)) + 3;
+        for _ in 0..steps {
+            visit(bucket, &mut stop);
+            let (nx, ny) = (
+                exit(origin.x, d.x, sx, bucket.0),
+                exit(origin.y, d.y, sy, bucket.1),
+            );
+            let next = nx.min(ny);
+            if next.partial_cmp(&stop.min(t1)).is_none_or(|o| o.is_gt()) {
+                return;
+            }
+            if nx == ny {
+                // Through a corner: the buckets beside it too.
+                visit((bucket.0 + sx, bucket.1), &mut stop);
+                visit((bucket.0, bucket.1 + sy), &mut stop);
+                bucket = (bucket.0 + sx, bucket.1 + sy);
+            } else if nx < ny {
+                bucket.0 += sx;
+            } else {
+                bucket.1 += sy;
+            }
+            if bucket.0 < blo.0 || bucket.0 > bhi.0 || bucket.1 < blo.1 || bucket.1 > bhi.1 {
+                return;
+            }
         }
     }
 
@@ -379,10 +659,11 @@ impl CollisionWorld {
     pub fn path_cost(&self, cell: (i32, i32)) -> Option<f32> {
         let cost = self.class(cell).path_cost?;
         let center = self.cell_center(cell);
-        let covered = self.shapes().any(|shape| {
+        let mut covered = false;
+        self.near(center, center, |_, shape| {
             let local = shape.local(center);
-            local.x.abs() <= shape.blocker.half_extents.x
-                && local.y.abs() <= shape.blocker.half_extents.y
+            covered |= local.x.abs() <= shape.blocker.half_extents.x
+                && local.y.abs() <= shape.blocker.half_extents.y;
         });
         (!covered).then_some(cost)
     }
@@ -457,16 +738,23 @@ impl CollisionWorld {
         let d = dir * (1.0 / len);
         let cells = self.ray_cells(origin, d, max_distance);
         let limit = cells.map_or(max_distance, |hit| hit.distance);
-        let mut best = cells;
-        for shape in self.shapes().filter(|shape| shape.blocker.blocks_rays) {
-            if let Some(hit) = shape.ray(origin, d)
+        // The nearest hit and the blocker slot it came from (`None` for a cell): a blocker at
+        // the same distance wins only over a later slot, as a scan in slot order gives.
+        let mut best: Option<(RayHit, Option<u32>)> = cells.map(|hit| (hit, None));
+        self.along(origin, d, limit, |slot, shape| {
+            if shape.blocker.blocks_rays
+                && let Some(hit) = shape.ray(origin, d)
                 && hit.distance <= limit
-                && best.is_none_or(|b| hit.distance < b.distance)
+                && best.is_none_or(|(b, from)| {
+                    hit.distance < b.distance
+                        || (hit.distance == b.distance && from.is_some_and(|from| slot < from))
+                })
             {
-                best = Some(hit);
+                best = Some((hit, Some(slot)));
             }
-        }
-        best
+            best.map_or(limit, |(b, _)| b.distance)
+        });
+        best.map(|(hit, _)| hit)
     }
 
     /// True when nothing that blocks rays lies between `a` and `b`.
@@ -477,13 +765,6 @@ impl CollisionWorld {
 
     fn class(&self, cell: (i32, i32)) -> CellClass {
         self.classes.get(self.value(cell))
-    }
-
-    fn shapes(&self) -> impl Iterator<Item = &Shape> {
-        self.blockers
-            .iter()
-            .filter(|slot| slot.used)
-            .filter_map(|slot| slot.shape.as_ref())
     }
 
     /// Grid DDA from `origin` along the unit `d` over cells that block rays.
@@ -572,26 +853,33 @@ impl CollisionWorld {
 
     /// The deepest overlap of a circle with a solid cell or blocker; the first found wins a tie.
     fn deepest(&self, pos: Vec2, radius: f32) -> Option<(Vec2, f32)> {
-        let mut best: Option<(Vec2, f32)> = None;
-        let mut take = |contact: Option<(Vec2, f32)>| {
+        // The deepest contact and the blocker slot it came from (`None` for a cell): equal
+        // depths go to cells, then to the lower slot, as a scan in slot order gives.
+        let mut best: Option<((Vec2, f32), Option<u32>)> = None;
+        let mut take = |contact: Option<(Vec2, f32)>, from: Option<u32>| {
             if let Some(contact) = contact
-                && best.is_none_or(|b| contact.1 > b.1)
+                && best.is_none_or(|(b, by)| {
+                    contact.1 > b.1
+                        || (contact.1 == b.1
+                            && matches!((from, by), (Some(from), Some(by)) if from < by))
+                })
             {
-                best = Some(contact);
+                best = Some((contact, from));
             }
         };
         let (lo, hi) = self.cell_span(pos, radius);
         for row in lo.1..=hi.1 {
             for col in lo.0..=hi.0 {
                 if self.class((col, row)).solid {
-                    take(self.cell_shape((col, row)).push(pos, radius));
+                    take(self.cell_shape((col, row)).push(pos, radius), None);
                 }
             }
         }
-        for shape in self.shapes() {
-            take(shape.push(pos, radius));
-        }
-        best
+        let reach = Vec2::splat(radius);
+        self.near(pos - reach, pos + reach, |slot, shape| {
+            take(shape.push(pos, radius), Some(slot));
+        });
+        best.map(|(contact, _)| contact)
     }
 
     /// True when a circle overlaps any solid cell or blocker.
@@ -606,7 +894,12 @@ impl CollisionWorld {
                 }
             }
         }
-        self.shapes().any(|shape| shape.push(pos, radius).is_some())
+        let reach = Vec2::splat(radius);
+        let mut any = false;
+        self.near(pos - reach, pos + reach, |_, shape| {
+            any = any || shape.push(pos, radius).is_some();
+        });
+        any
     }
 
     /// The cells a circle's bounds cover, inclusive.
@@ -1266,6 +1559,212 @@ mod tests {
         // A circle that fits goes through.
         let thin = world.move_circle(Vec2::new(9.65, 3.0), 0.3, Vec2::new(0.0, 4.0));
         assert!(thin.pos.y > 6.9, "{:?}", thin.pos);
+    }
+
+    impl CollisionWorld {
+        /// The same world with every blocker in the list every query tests: the linear scan in
+        /// slot order the index must agree with.
+        fn linear(&self) -> Self {
+            let mut world = self.clone();
+            world.index = BlockerIndex::default();
+            for (slot, entry) in world.blockers.iter_mut().enumerate() {
+                if entry.shape.is_some() {
+                    entry.span = Some(Span::Wide);
+                    world.index.wide.push(slot as u32);
+                }
+            }
+            world
+        }
+    }
+
+    /// A seeded streamed map: 4x4 chunks of 16x16 cells with scattered walls, slow ground and
+    /// glass, and 300 blockers (some huge, some exact copies so ties happen), then removals and
+    /// moves.
+    fn seeded_world(seed: u64) -> (CollisionWorld, Vec<BlockerId>) {
+        use euc_math::{Rng, StreamId};
+        let mut rng = Rng::stream(seed, StreamId::from_name("tile07"));
+        let mut world = CollisionWorld::new(classes(), 1.0, (16, 16), WALL);
+        for key in 0..16 {
+            let mut grid = CellGrid::filled(16, 16, OPEN);
+            for i in 0..256 {
+                let value = match rng.range_u32(0..40) {
+                    0..=2 => WALL,
+                    3 => GLASS,
+                    4..=6 => SLOW,
+                    _ => OPEN,
+                };
+                grid.set(i % 16, i / 16, value);
+            }
+            world.insert_chunk((key % 4, key / 4), grid).unwrap();
+        }
+        let random = |rng: &mut Rng| {
+            let huge = rng.range_u32(0..50) == 0;
+            // A huge box covers 50 x 50 buckets, past the cap, so it goes in the wide list.
+            let half = if huge { 200.0 } else { 0.1 + rng.f32() * 3.0 };
+            let tall = if huge { 200.0 } else { 0.1 + rng.f32() * 3.0 };
+            Blocker {
+                center: Vec2::new(rng.f32() * 84.0 - 10.0, rng.f32() * 84.0 - 10.0),
+                half_extents: Vec2::new(half, tall),
+                angle: if rng.chance(0.5) {
+                    0.0
+                } else {
+                    rng.f32() * 6.3
+                },
+                blocks_rays: rng.chance(0.7),
+            }
+        };
+        let mut ids = Vec::new();
+        let mut last = random(&mut rng);
+        for _ in 0..300 {
+            if !rng.chance(0.1) {
+                last = random(&mut rng);
+            }
+            ids.push(world.add_blocker(last));
+        }
+        for _ in 0..60 {
+            let id = ids[rng.range_u32(0..ids.len() as u32) as usize];
+            world.remove_blocker(id);
+        }
+        for _ in 0..60 {
+            let id = ids[rng.range_u32(0..ids.len() as u32) as usize];
+            let blocker = random(&mut rng);
+            world.move_blocker(id, blocker);
+        }
+        // Freed slots are reused, so later slots are not always later blockers.
+        for _ in 0..20 {
+            ids.push(world.add_blocker(random(&mut rng)));
+        }
+        (world, ids)
+    }
+
+    #[test]
+    fn the_index_agrees_with_a_linear_scan() {
+        use euc_math::{Rng, StreamId};
+        for seed in 0..4 {
+            let (world, _) = seeded_world(seed);
+            assert!(!world.index.wide.is_empty(), "seed {seed}: no huge blocker");
+            let linear = world.linear();
+            let mut rng = Rng::stream(seed, StreamId::from_name("tile07 queries"));
+            let point = |rng: &mut Rng| Vec2::new(rng.f32() * 84.0 - 10.0, rng.f32() * 84.0 - 10.0);
+            for i in 0..1500 {
+                let a = point(&mut rng);
+                let b = point(&mut rng);
+                let dir = b - a;
+                // Some rays run along a bucket edge, through bucket corners or straight down.
+                let (a, dir) = match i % 10 {
+                    0 => (Vec2::new(16.0, a.y), Vec2::new(0.0, dir.y)),
+                    1 => (Vec2::new(8.0, 8.0), Vec2::new(1.0, 1.0)),
+                    _ => (a, dir),
+                };
+                let max = rng.f32() * 120.0;
+                assert_eq!(
+                    world.raycast(a, dir, max),
+                    linear.raycast(a, dir, max),
+                    "{seed} {i}"
+                );
+                assert_eq!(
+                    world.line_of_sight(a, b),
+                    linear.line_of_sight(a, b),
+                    "{seed} {i}"
+                );
+                let cell = world.cell_at(a);
+                assert_eq!(world.path_cost(cell), linear.path_cost(cell), "{seed} {i}");
+                let radius = 0.1 + rng.f32() * 1.5;
+                let delta = Vec2::new(rng.f32() * 4.0 - 2.0, rng.f32() * 4.0 - 2.0);
+                assert_eq!(
+                    world.move_circle(a, radius, delta),
+                    linear.move_circle(a, radius, delta),
+                    "{seed} {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ties_go_to_the_lower_slot_whatever_bucket_is_visited_first() {
+        let open = || CollisionWorld::single(classes(), 1.0, CellGrid::filled(32, 32, OPEN), WALL);
+        let boxed = |center: Vec2, half: Vec2| Blocker {
+            center,
+            half_extents: half,
+            angle: 0.0,
+            blocks_rays: true,
+        };
+        // A ray along the diagonal meets both boxes 9 / cos 45° along, through different faces.
+        // The higher slot reaches into bucket (0, 1), which the ray visits first.
+        let mut world = open();
+        world.add_blocker(boxed(Vec2::new(9.5, 9.5), Vec2::new(0.5, 0.5)));
+        world.add_blocker(boxed(Vec2::new(8.5, 9.5), Vec2::new(1.5, 0.5)));
+        let hit = world
+            .raycast(Vec2::ZERO, Vec2::new(1.0, 1.0), 100.0)
+            .unwrap();
+        assert_eq!(hit.normal, Vec2::new(-1.0, 0.0), "{hit:?}");
+        assert_eq!(
+            Some(hit),
+            world
+                .linear()
+                .raycast(Vec2::ZERO, Vec2::new(1.0, 1.0), 100.0)
+        );
+        // A circle inside two boxes, 1 m from a face of each: the lower slot's face wins, though
+        // the higher slot's first bucket comes first.
+        let mut world = open();
+        // The circle reaches into bucket (0, 0), where only the higher slot is listed.
+        world.add_blocker(boxed(Vec2::new(9.5, 4.0), Vec2::new(1.0, 2.0)));
+        world.add_blocker(boxed(Vec2::new(9.5, 4.0), Vec2::new(3.0, 1.25)));
+        let pos = Vec2::new(9.5, 4.25);
+        let contact = world.deepest(pos, 1.6).unwrap();
+        assert_eq!(contact, (Vec2::new(1.0, 0.0), 2.6));
+        assert_eq!(Some(contact), world.linear().deepest(pos, 1.6));
+    }
+
+    #[test]
+    fn moving_and_removing_blockers_updates_the_index() {
+        let mut world = walled();
+        let post = Blocker {
+            center: Vec2::new(3.5, 3.5),
+            half_extents: Vec2::new(0.5, 0.5),
+            angle: 0.0,
+            blocks_rays: true,
+        };
+        let id = world.add_blocker(post);
+        assert_eq!(world.path_cost((3, 3)), None);
+        // Moved into another bucket: the old cell is free, the new one is covered.
+        assert!(world.move_blocker(
+            id,
+            Blocker {
+                center: Vec2::new(12.5, 12.5),
+                ..post
+            }
+        ));
+        assert_eq!(world.path_cost((3, 3)), Some(1.0));
+        assert_eq!(world.path_cost((12, 12)), None);
+        let hit = world
+            .raycast(Vec2::new(12.5, 0.5), Vec2::new(0.0, 1.0), 20.0)
+            .unwrap();
+        assert!((hit.distance - 11.5).abs() < 1e-5, "{hit:?}");
+        // Spread over four buckets: listed once per bucket, taken once per query.
+        assert!(world.move_blocker(
+            id,
+            Blocker {
+                center: Vec2::new(8.0, 8.0),
+                ..post
+            }
+        ));
+        assert_eq!(world.index.buckets.len(), 4);
+        assert_eq!(world.path_cost((7, 7)), None);
+        assert!(world.remove_blocker(id));
+        assert!(world.index.buckets.is_empty());
+        assert_eq!(world.path_cost((7, 7)), Some(1.0));
+        // A stale id moves nothing.
+        assert!(!world.move_blocker(id, post));
+        assert_eq!(world.path_cost((3, 3)), Some(1.0));
+        // A huge box goes in the list every query tests.
+        let wide = world.add_blocker(Blocker {
+            half_extents: Vec2::splat(1000.0),
+            ..post
+        });
+        assert_eq!(world.index.wide, [wide.index]);
+        assert!(world.index.buckets.is_empty());
+        assert_eq!(world.path_cost((15, 15)), None);
     }
 
     #[test]
