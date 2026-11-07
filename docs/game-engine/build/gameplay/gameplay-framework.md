@@ -373,25 +373,37 @@ for windowed clients is GAME-29. Provisional on: GAME-12 (review), INPUT-02 (rev
 `euc_transport`, `euc_physics`, `euc_input`, `euc_ecs`, `euc_reflect` and `euc_math`; never on the
 camera crate.
 - Mirrors (`mirror.rs`): `NetPawn` (`#[predicted(pose)]`, All: position at 21 bits over
-  ±1024 m, tolerance 0.002; yaw at 16 bits over `-π..=π`, the 2π span movement keeps
-  `facing_yaw` in, tolerance 0.001; velocity at 16 bits over ±64 m/s, tolerance 0.01; mode,
-  grounded, crouched, hanging exact), `NetPawnMotion` (OwnerOnly, every field lossless and
+  `-1024..=1024 - 2^-10` m, tolerance 0.002; yaw at 16 bits over `-4..=4 - 2^-13`, which holds
+  the `-π..=π` movement keeps `facing_yaw` in, tolerance 0.001; velocity at 16 bits over
+  `-64..=64 - 2^-9` m/s, tolerance 0.01; mode, grounded, crouched, hanging exact; each range a
+  power-of-two grid with zero on it, so a pawn at rest or facing yaw 0 stays exactly so, against
+  the ruling's ±1024, ±π and ±64, which put zero between grid points), `NetPawnMotion` (OwnerOnly, every field lossless and
   compared exactly; each grip and the mantle is a `has_` flag and its fields, and `f64` values
   travel as their bits in an `i64`, since `Reflect` has no `u64`), `NetAimStance` (All; side and
   aim blend at 10 bits, tolerance 0.005) and `NetPawnRig` (All, replicated, not predicted;
   `PawnEye` and every `AimRig` field). `load_movement` builds `CharacterMovement` from them.
-- **The quantised mirrors are stored on their codec grid** (`on_grid`, a codec round trip), on the
-  server and in prediction alike, so every step ends on the grid. Without it a client carries a
-  step of quantisation after each correction and the exact fields that depend on the pose (the
-  ground normal, a mantle path) mispredicted every tick (237 rollbacks over the clean run); with
-  it the clean run has none. This goes beyond the ruling's tolerances; REPL-25's owner-lossless
-  path would make it unnecessary for the owner.
+- **Interim: the quantised mirrors are stored on their codec grid** (`on_grid`, a codec round
+  trip), on the server and in prediction alike, so every step ends on the grid. Without it a
+  client carries a step of quantisation after each correction and the exact fields that depend on
+  the pose (the ground normal, a mantle path) mispredicted every tick (237 rollbacks over the
+  clean run); with it the clean run has none. Accepted for now by the review of #364, and wrong
+  long term because it ties gameplay to the wire format: a coarser replication profile changes
+  how a networked pawn moves, speeds below half a velocity step (about 1 mm/s) are lost, and
+  movement differs from an offline pawn's by up to half a step per field each tick. A field
+  outside its codec range keeps its exact value (the codec clamps it on the wire), so the range
+  is not a wall in the world, but such a pawn mispredicts while it is out there. REPL-25 removes
+  the grid: once the owner receives exact values the mirrors store them unrounded.
 - `GameplayNetPlugin { side, intent, params }`: `register_replication` registers the four mirrors;
   `register(&mut Prediction)` registers the three predicted ones and the `gameplay_net.pawn`
   system, the same on both sides (the server's `NetcodeServerPlugin` and each client's
   `NetcodeClientPlugin` take that `Prediction`); `install(&mut World)` adds the side's world
-  system before `physics.sync_in`: on the server `gameplay_net.publish_rigs` (a pawn's
-  `NetPawnRig` follows its `PawnEye` and `AimRig`, written only on change); on a client
+  systems: on the server `gameplay_net.hand_over` before `gameplay.movement` (a pawn carries
+  `ExternalStep` only while it has an `Owner` or `HostOwned`, so the server's prediction steps it;
+  a pawn with no owner, a bot or a player who left, is stepped by `gameplay.movement` like an
+  offline pawn) and `gameplay_net.publish_rigs` between `gameplay.movement` and
+  `physics.sync_in` (a pawn's `NetPawnRig` follows its `PawnEye` and `AimRig`, and an unowned
+  pawn's `NetPawn`, `NetPawnMotion` and `NetAimStance` follow its gameplay state, each written
+  only on change); on a client, before `physics.sync_in`,
   `gameplay_net.follow_pawns` (a replicated pawn gets a kinematic body, capsule, movement state
   and `ExternalStep` the first time, its eye and rig follow `NetPawnRig`, and a pawn it does not
   predict follows its newest `NetPawn` and `NetAimStance`). `NetIntent` is the game's frame layout
@@ -402,9 +414,13 @@ camera crate.
   caches written (`WorldTransform`, `CharacterMovement`, the capsule on a crouch change,
   `PawnInput`). So `eye_of` and `aim_of` read, through those caches, only mirror state.
 - `make_networked(world, pawn, class)` turns a `spawn_player` pawn into a networked one on the
-  server.
+  server (with `ExternalStep` only when it already has an owner).
+- `NetPawn::pose_error` wraps the yaw difference into `-π..=π`, so a correction across ±π is
+  smoothed the short way rather than as a spin.
 - `euc_gameplay`: `ExternalStep`, a marker `gameplay.movement` skips and whose `PawnInput` and
-  `AimStance` `gameplay.controllers` leaves alone. A climber may stop up to 2 mm below a ladder's
+  `AimStance` `gameplay.controllers` leaves alone. It is not registered for snapshots, so a
+  networked world saved and loaded offline does not leave its pawns unstepped (gameplay saves
+  never held it). A climber may stop up to 2 mm below a ladder's
   exit height and still step off (`LADDER_EXIT_SLACK`, was 0.1 mm), since a position on the
   millimetre grid could not reach 0.1 mm of it and hung at the top.
 - Tests in `euc_gameplay_net/tests/pawn.rs`, each a server and one or two clients on the kernel
@@ -414,17 +430,20 @@ camera crate.
   `NetPawnMotion` is equal at every tick both sides simulated),
   `a_lossy_link_converges_once_input_stops` (50 ms each way, 5% loss),
   `a_server_push_corrects_the_pawn`, `shake_never_reaches_predicted_state` (bit-identical
-  records with a shaking camera on the pawn), `remote_pawn_sees_no_owner_only_state` and
-  `the_gameplay_crates_stay_net_free`; unit tests of the mirrors' round trips.
+  records with a shaking camera on the pawn), `remote_pawn_sees_no_owner_only_state`,
+  `a_pawn_with_no_owner_is_stepped_by_gameplay` (an unowned pawn falls, an owned one is
+  predicted, and one whose owner left falls again and its client follows it) and
+  `the_gameplay_crates_stay_net_free`; unit tests of the mirrors' round trips, zero staying
+  exactly zero, the range constants matching the codec, out-of-range values kept exact, and the
+  yaw wrap.
 
 Still open:
-- Movement params are data, not replicated: a client gives every replicated pawn
-  `NetPawnParams` (or the pawn's own `MovementParams`).
+- Movement params are fixed for a match: they are data, not replicated, and a client gives
+  every replicated pawn `NetPawnParams` (or the pawn's own `MovementParams`). A change on the
+  server mid-match (a buff, a different class) mispredicts until GAME-40 replicates them.
 - Gameplay that moves a pawn by writing its gameplay components (respawn, teleports, root
   motion, a shoulder swap) is overwritten by the mirrors on a networked pawn; it must write the
   mirrors on the server. Root motion is not applied under prediction.
-- Neither velocity range holds zero on its grid, so a pawn at rest carries about 0.001 m/s; REPL-25
-  re-pins the ranges.
 - The ground body is probed with a short ray down from the feet rather than taken from the move's
   contact, so a pawn standing on a moving body's edge may not ride it.
 
@@ -528,6 +547,30 @@ both sides.
 - The server stays authoritative for every outcome.
 - Projectiles spawn only through `spawn()`.
 - Only `NetPawn` and `NetProjectile` carry a pose.
+
+### GAME-40 Replicate a networked pawn's movement params when they change
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-13 | todo |
+
+**Goal.** A networked pawn's `MovementParams` reach its owner and the other clients when the
+server changes them (a buff, a class change, a mode's settings), so movement params need not be
+fixed for a match. From the review of #364 (GAME-13).
+
+**Approach.** A replicated mirror of `MovementParams` (All, reliable, sent only on change, the
+way `NetPawnRig` is), which a client loads into the pawn's `MovementParams` in
+`gameplay_net.follow_pawns`, and which the pawn step reads, so a rollback that crosses the change
+re-simulates with the params of each tick. `NetPawnParams` stays the default until the first
+arrives.
+
+**Tests.** The server changes a pawn's jump speed mid-run: the owner's prediction matches the
+server from the change on, with at most the rollbacks of one correction; a pawn whose params never
+change sends them once.
+
+**Done when.** `cargo test -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Params are sent only on change; nothing in `euc_gameplay` depends on networking.
 
 ### GAME-14 Anti-cheat validation data
 

@@ -74,7 +74,8 @@ impl GameplayPlugin {
         world.register_reflected::<PawnEye>("euc_gameplay::PawnEye");
         world.register_reflected::<AimStance>("euc_gameplay::AimStance");
         world.register_reflected::<Persistent>("euc_gameplay::Persistent");
-        world.register_reflected::<ExternalStep>("euc_gameplay::ExternalStep");
+        // `ExternalStep` is not registered for snapshots: a networked world saved and loaded
+        // offline must not leave its pawns waiting for a step that never comes.
         let desc = |name| SystemDesc {
             name,
             reads: &[],

@@ -6,16 +6,16 @@ use euc_ecs::{Entity, SystemDesc, With, World};
 use euc_gameplay::{
     intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
     ExternalStep, IntentBindings, MoveIntent, MovementParams, PawnEye, PawnInput, PawnStep,
-    GAMEPLAY_ACCESS,
+    GAMEPLAY_ACCESS, MOVEMENT,
 };
 use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
-use euc_netcode::{Predicted, Prediction, PredictionContext};
+use euc_netcode::{HostOwned, Predicted, Prediction, PredictionContext};
 use euc_physics::{
     PhysicsWorld, QueryFilter, Ray, RigidBody, WorldTransform, PHYSICS_ACCESS, SYNC_IN,
     TRANSFORM_ACCESS,
 };
-use euc_replication::{NetClass, NetReplicate, RegistryError, ReplicationRegistryBuilder};
+use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
 
 use crate::mirror::{load_movement, NetAimStance, NetPawn, NetPawnMotion, NetPawnRig};
 
@@ -28,7 +28,11 @@ pub enum NetSide {
 
 /// The prediction system that steps networked pawns.
 pub const PAWN_STEP: &str = "gameplay_net.pawn";
-/// The server's world system that publishes each pawn's eye and aim rig.
+/// The server's world system, before `gameplay.movement`, that hands each pawn to prediction
+/// while it has an owner and back to `gameplay.movement` while it has none.
+pub const HAND_OVER: &str = "gameplay_net.hand_over";
+/// The server's world system, after `gameplay.movement`, that publishes each pawn's eye and aim
+/// rig, and the mirrors of a pawn `gameplay.movement` steps (one with no owner).
 pub const PUBLISH_RIGS: &str = "gameplay_net.publish_rigs";
 /// The client's world system that gives replicated pawns their gameplay components and moves the
 /// ones it does not predict to their newest server state.
@@ -95,9 +99,11 @@ impl GameplayNetPlugin {
         });
     }
 
-    /// Adds this side's resources and world systems: on the server, publishing pawns' rigs; on a
-    /// client, giving replicated pawns their gameplay components and following the ones it does
-    /// not predict. Install it after `euc_physics::PhysicsPlugin`.
+    /// Adds this side's resources and world systems: on the server, handing pawns between
+    /// prediction and `gameplay.movement` by ownership and publishing their rigs and unowned
+    /// pawns' mirrors; on a client, giving replicated pawns their gameplay components and
+    /// following the ones it does not predict. Install it after `euc_physics::PhysicsPlugin` and
+    /// `euc_gameplay::GameplayPlugin`.
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.intent.clone());
         world.insert_resource(NetPawnParams(self.params.clone()));
@@ -107,15 +113,20 @@ impl GameplayNetPlugin {
             writes: &[PHYSICS_ACCESS, TRANSFORM_ACCESS, GAMEPLAY_ACCESS],
         };
         match self.side {
-            NetSide::Server => world.add_system_before(SYNC_IN, desc(PUBLISH_RIGS), publish_rigs),
+            NetSide::Server => {
+                world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
+                world.add_system_between(MOVEMENT, SYNC_IN, desc(PUBLISH_RIGS), publish_rigs);
+            }
             NetSide::Client => world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns),
         }
     }
 }
 
 /// Makes the gameplay pawn `pawn` (from `spawn_player`) a networked pawn of `class`, on the
-/// server: its mirrors from its current state, `ExternalStep` so `gameplay.movement` leaves it
-/// to prediction, and `NetReplicate`. Give it an `Owner` to have its owner predict it.
+/// server: its mirrors from its current state and `NetReplicate`. Give it an `Owner` to have its
+/// owner predict it: while it has one it carries `ExternalStep` (from `make_networked` or
+/// `gameplay_net.hand_over`) and prediction steps it; while it has none, `gameplay.movement`
+/// steps it like an offline pawn (a bot, or a player who left) and its mirrors follow.
 pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Option<()> {
     let m = world.get::<CharacterMovement>(pawn)?.clone();
     let feet = world.get::<WorldTransform>(pawn)?.position;
@@ -127,7 +138,9 @@ pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Optio
     world.insert(pawn, NetAimStance::capture(&stance)).ok()?;
     world.insert(pawn, NetPawnRig::capture(&eye, &rig)).ok()?;
     world.insert(pawn, rig).ok()?;
-    world.insert(pawn, ExternalStep).ok()?;
+    if stepped_by_prediction(world, pawn) {
+        world.insert(pawn, ExternalStep).ok()?;
+    }
     world
         .insert(
             pawn,
@@ -252,8 +265,64 @@ fn write_caches(
     let _ = world.insert(e, m);
 }
 
+/// Whether the server's prediction steps `pawn`: it has an owner (`Owner` or `HostOwned`), so it
+/// is `Predicted` there.
+fn stepped_by_prediction(world: &World, pawn: Entity) -> bool {
+    world.get::<Owner>(pawn).is_some() || world.get::<HostOwned>(pawn).is_some()
+}
+
+/// The server's `gameplay_net.hand_over`: a pawn that gained an owner gets `ExternalStep` (its
+/// mirrors already hold its state, `gameplay_net.publish_rigs` wrote them last frame), and one
+/// that lost its owner loses it, so `gameplay.movement` steps it from its gameplay components.
+fn hand_over(world: &mut World) {
+    let pawns: Vec<Entity> = sorted(
+        world
+            .query_filtered::<Entity, With<NetPawn>>()
+            .iter(world)
+            .collect(),
+    );
+    for e in pawns {
+        let external = world.get::<ExternalStep>(e).is_some();
+        match (stepped_by_prediction(world, e), external) {
+            (true, false) => {
+                publish_mirrors(world, e);
+                let _ = world.insert(e, ExternalStep);
+            }
+            (false, true) => {
+                let _ = world.remove::<ExternalStep>(e);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Writes `pawn`'s mirrors from its gameplay components, each only when it changed.
+fn publish_mirrors(world: &mut World, pawn: Entity) {
+    let (Some(m), Some(t)) = (
+        world.get::<CharacterMovement>(pawn).cloned(),
+        world.get::<WorldTransform>(pawn).copied(),
+    ) else {
+        return;
+    };
+    let net = NetPawn::capture(&m, t.position);
+    if world.get::<NetPawn>(pawn) != Some(&net) {
+        let _ = world.insert(pawn, net);
+    }
+    let motion = NetPawnMotion::capture(&m);
+    if world.get::<NetPawnMotion>(pawn) != Some(&motion) {
+        let _ = world.insert(pawn, motion);
+    }
+    if let Some(stance) = world.get::<AimStance>(pawn) {
+        let net = NetAimStance::capture(stance);
+        if world.get::<NetAimStance>(pawn) != Some(&net) {
+            let _ = world.insert(pawn, net);
+        }
+    }
+}
+
 /// The server's `gameplay_net.publish_rigs`: a pawn's `NetPawnRig` follows its `PawnEye` and
-/// `AimRig`, written only when it changed so it is sent only then.
+/// `AimRig`, written only when it changed so it is sent only then; a pawn `gameplay.movement`
+/// stepped (no `ExternalStep`) has its mirrors written from its new state.
 fn publish_rigs(world: &mut World) {
     let pawns: Vec<Entity> = sorted(
         world
@@ -267,6 +336,9 @@ fn publish_rigs(world: &mut World) {
         let net = NetPawnRig::capture(&eye, &rig);
         if world.get::<NetPawnRig>(e) != Some(&net) {
             let _ = world.insert(e, net);
+        }
+        if world.get::<NetPawn>(e).is_some() && world.get::<ExternalStep>(e).is_none() {
+            publish_mirrors(world, e);
         }
     }
 }

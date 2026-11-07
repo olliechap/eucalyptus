@@ -6,12 +6,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use euc_ecs::{Entity, Event, With, World, WorldDesc};
+use euc_ecs::{Entity, Event, With, Without, World, WorldDesc};
 use euc_gameplay::camera::{CameraRig, Shake};
 use euc_gameplay::harness::{standard_course, Course, FACE_PLUS_X};
 use euc_gameplay::{
-    spawn_player, ControllerKind, GameplayPlugin, IntentBindings, MovementParams, PlayerId,
-    RespawnRules, ShakeAt, ShakeTriggers,
+    spawn_player, CharacterMovement, ControllerKind, ExternalStep, GameplayPlugin, IntentBindings,
+    MovementMode, MovementParams, PlayerId, RespawnRules, ShakeAt, ShakeTriggers,
 };
 use euc_gameplay_net::{
     make_networked, GameplayNetPlugin, NetAimStance, NetIntent, NetMode, NetPawn, NetPawnMotion,
@@ -710,6 +710,75 @@ fn remote_pawn_sees_no_owner_only_state() {
     let at = w.get::<euc_physics::WorldTransform>(r).unwrap().position;
     let net = *w.get::<NetPawn>(r).unwrap();
     assert_eq!(at, net.feet());
+}
+
+/// Lifts the server's pawn `i` three metres off the ground, falling.
+fn lift(scene: &Scene, i: usize) -> f64 {
+    let mut w = scene.server_world.lock().unwrap();
+    let e = scene.pawns[i];
+    let mut t = *w.get::<euc_physics::WorldTransform>(e).unwrap();
+    let ground = t.position.0.y;
+    t.position.0.y += 3.0;
+    w.insert(e, t).unwrap();
+    let mut m = w.get::<CharacterMovement>(e).unwrap().clone();
+    m.grounded = false;
+    m.mode = MovementMode::Falling;
+    w.insert(e, m).unwrap();
+    ground
+}
+
+fn server_pawn(scene: &Scene, i: usize) -> (NetPawn, bool) {
+    let w = scene.server_world.lock().unwrap();
+    let e = scene.pawns[i];
+    (
+        *w.get::<NetPawn>(e).unwrap(),
+        w.get::<ExternalStep>(e).is_some(),
+    )
+}
+
+#[test]
+fn a_pawn_with_no_owner_is_stepped_by_gameplay() {
+    let mut scene = Scene::new(1, CLEAN, false);
+    // Before anyone owns it, gameplay steps it: it falls, and its mirror follows.
+    let (_, external) = server_pawn(&scene, 0);
+    assert!(!external, "an unowned pawn is left to prediction");
+    let ground = lift(&scene, 0);
+    scene.frames(90);
+    let (pawn, _) = server_pawn(&scene, 0);
+    assert!(
+        (f64::from(pawn.y) - ground).abs() < 0.05 && pawn.grounded,
+        "the unowned pawn did not fall: {pawn:?}, ground {ground}"
+    );
+    // Owned, prediction steps it.
+    scene.connect_and_own();
+    assert!(
+        server_pawn(&scene, 0).1,
+        "an owned pawn is stepped by prediction"
+    );
+    // Its owner gone, gameplay steps it again: it falls, and the client follows it.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        w.remove::<Owner>(scene.pawns[0]).unwrap();
+    }
+    scene.frames(2);
+    assert!(
+        !server_pawn(&scene, 0).1,
+        "a pawn that lost its owner stays external"
+    );
+    let ground = lift(&scene, 0);
+    scene.frames(90);
+    let (pawn, _) = server_pawn(&scene, 0);
+    assert!(
+        (f64::from(pawn.y) - ground).abs() < 0.05 && pawn.grounded,
+        "the pawn froze when its owner left: {pawn:?}, ground {ground}"
+    );
+    let mut w = scene.clients[0].world.lock().unwrap();
+    let seen: Vec<NetPawn> = w
+        .query_filtered::<&NetPawn, Without<Predicted>>()
+        .iter(&w)
+        .copied()
+        .collect();
+    assert_eq!(seen, vec![pawn], "the client follows the unowned pawn");
 }
 
 #[test]

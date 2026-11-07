@@ -22,6 +22,8 @@ use euc_gameplay::{
     AimPose, AimRig, AimStance, CharacterMovement, LadderGrip, Mantle, MovementMode,
     MovementParams, PawnEye, Shoulder, WallGrip,
 };
+use std::ops::RangeInclusive;
+
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{BodyPose, PredictedComponent, PredictedPose, VisualError};
 use euc_physics::LayerMask;
@@ -93,31 +95,33 @@ impl From<NetMode> for MovementMode {
 /// The pawn's pose and motion everyone sees, and its pose carrier (NETC-15). Predicted by its
 /// owner.
 ///
-/// Yaw is `CharacterMovement::facing_yaw`, which movement keeps in `-π..=π`: the same 2π span
-/// as the review's `0..2π`, so the same step.
+/// The ranges differ from the ruling's so that each is a power-of-two grid with zero on it
+/// (review of #364): position `-1024..=1024 - 2^-10` (step 2^-10 m), velocity `-64..=64 - 2^-9`
+/// (step 2^-9 m/s) and yaw `-4..=4 - 2^-13` (step 2^-13 rad, over movement's `-π..=π`). A pawn at
+/// rest, or facing yaw 0, stays exactly so.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
 #[replicated(stream = snapshot, condition = All)]
 #[predicted(pose)]
 pub struct NetPawn {
-    #[net(range = -1024.0..=1024.0, bits = 21)]
+    #[net(range = -1024.0..=1023.9990234375, bits = 21)]
     #[predict(tolerance = 0.002)]
     pub x: f32,
-    #[net(range = -1024.0..=1024.0, bits = 21)]
+    #[net(range = -1024.0..=1023.9990234375, bits = 21)]
     #[predict(tolerance = 0.002)]
     pub y: f32,
-    #[net(range = -1024.0..=1024.0, bits = 21)]
+    #[net(range = -1024.0..=1023.9990234375, bits = 21)]
     #[predict(tolerance = 0.002)]
     pub z: f32,
-    #[net(range = -3.1416..=3.1416, bits = 16)]
+    #[net(range = -4.0..=3.999_877_929_687_5, bits = 16)]
     #[predict(tolerance = 0.001)]
     pub yaw: f32,
-    #[net(range = -64.0..=64.0, bits = 16)]
+    #[net(range = -64.0..=63.998046875, bits = 16)]
     #[predict(tolerance = 0.01)]
     pub vx: f32,
-    #[net(range = -64.0..=64.0, bits = 16)]
+    #[net(range = -64.0..=63.998046875, bits = 16)]
     #[predict(tolerance = 0.01)]
     pub vy: f32,
-    #[net(range = -64.0..=64.0, bits = 16)]
+    #[net(range = -64.0..=63.998046875, bits = 16)]
     #[predict(tolerance = 0.01)]
     pub vz: f32,
     pub mode: NetMode,
@@ -128,10 +132,42 @@ pub struct NetPawn {
 
 impl Component for NetPawn {}
 
+/// The position fields' codec range: a power-of-two grid (2^-10 m) with zero on it.
+pub const POSITION_RANGE: RangeInclusive<f32> = -1024.0..=1024.0 - 1.0 / 1024.0;
+/// The velocity fields' codec range: a power-of-two grid (2^-9 m/s) with zero on it, so a pawn
+/// at rest stays exactly at rest.
+pub const VELOCITY_RANGE: RangeInclusive<f32> = -64.0..=64.0 - 1.0 / 512.0;
+/// The yaw field's codec range: wider than movement's `-π..=π` so that it is a power-of-two grid
+/// (2^-13 rad) with zero, a common facing, on it.
+pub const YAW_RANGE: RangeInclusive<f32> = -4.0..=4.0 - 1.0 / 8192.0;
+
+/// `snapped` where `exact` is inside `range`, else `exact`: a value the codec would clamp keeps
+/// its exact value in the simulation rather than being moved onto the range's edge.
+fn keep_outside(exact: f32, snapped: f32, range: &RangeInclusive<f32>) -> f32 {
+    if range.contains(&exact) {
+        snapped
+    } else {
+        exact
+    }
+}
+
+/// `a` wrapped into `-π..=π`.
+fn wrap_angle(a: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let w = (a + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+    if w < -std::f32::consts::PI {
+        w + tau
+    } else {
+        w
+    }
+}
+
 impl NetPawn {
-    /// The mirror of `m` with its feet at `feet`, on the codec's grid ([`on_grid`]).
+    /// The mirror of `m` with its feet at `feet`, on the codec's grid ([`on_grid`]). This is an
+    /// interim measure until REPL-25 sends the owner exact values: a field outside its codec range
+    /// keeps its exact value, which the codec then clamps on the wire.
     pub fn capture(m: &CharacterMovement, feet: WorldPos) -> Self {
-        on_grid(&Self {
+        let exact = Self {
             x: feet.0.x as f32,
             y: feet.0.y as f32,
             z: feet.0.z as f32,
@@ -143,7 +179,18 @@ impl NetPawn {
             grounded: m.grounded,
             crouched: m.crouched,
             hanging: m.hanging,
-        })
+        };
+        let grid = on_grid(&exact);
+        Self {
+            x: keep_outside(exact.x, grid.x, &POSITION_RANGE),
+            y: keep_outside(exact.y, grid.y, &POSITION_RANGE),
+            z: keep_outside(exact.z, grid.z, &POSITION_RANGE),
+            yaw: keep_outside(exact.yaw, grid.yaw, &YAW_RANGE),
+            vx: keep_outside(exact.vx, grid.vx, &VELOCITY_RANGE),
+            vy: keep_outside(exact.vy, grid.vy, &VELOCITY_RANGE),
+            vz: keep_outside(exact.vz, grid.vz, &VELOCITY_RANGE),
+            ..grid
+        }
     }
 
     pub fn feet(&self) -> WorldPos {
@@ -177,7 +224,7 @@ impl PredictedPose for NetPawn {
     fn pose_error(old: &Self, new: &Self) -> VisualError {
         VisualError {
             translation: Vec3::new(new.x - old.x, new.y - old.y, new.z - old.z),
-            rotation: Quat::from_axis_angle(Vec3::UP, new.yaw - old.yaw),
+            rotation: Quat::from_axis_angle(Vec3::UP, wrap_angle(new.yaw - old.yaw)),
         }
     }
 
@@ -544,5 +591,71 @@ mod tests {
             (back.side - stance.side).abs() < 0.002
                 && (back.aim_blend - stance.aim_blend).abs() < 0.001
         );
+    }
+
+    #[test]
+    fn zero_stays_exactly_zero() {
+        let params = MovementParams::default();
+        let mut m = CharacterMovement::new(&params, 0.0);
+        m.velocity = Vec3::ZERO;
+        let pawn = NetPawn::capture(&m, WorldPos(DVec3::new(0.0, 0.0, 0.0)));
+        assert_eq!((pawn.x, pawn.y, pawn.z), (0.0, 0.0, 0.0));
+        assert_eq!((pawn.vx, pawn.vy, pawn.vz), (0.0, 0.0, 0.0));
+        assert_eq!(pawn.yaw, 0.0);
+        // A pawn at rest after a step stays at rest: the grid adds nothing.
+        assert_eq!(NetPawn::capture(&m, pawn.feet()), pawn);
+    }
+
+    #[test]
+    fn the_codec_ranges_match_their_constants() {
+        // The top of each range encodes to itself, and the step past it clamps to it.
+        let params = MovementParams::default();
+        let mut m = CharacterMovement::new(&params, 0.0);
+        let top = *POSITION_RANGE.end();
+        m.velocity = Vec3::new(*VELOCITY_RANGE.end(), *VELOCITY_RANGE.start(), 0.0);
+        let pawn = on_grid(&NetPawn::capture(
+            &m,
+            WorldPos(DVec3::new(
+                f64::from(top),
+                f64::from(*POSITION_RANGE.start()),
+                0.0,
+            )),
+        ));
+        assert_eq!((pawn.x, pawn.y), (top, *POSITION_RANGE.start()));
+        assert_eq!(
+            (pawn.vx, pawn.vy),
+            (*VELOCITY_RANGE.end(), *VELOCITY_RANGE.start())
+        );
+        let mut far = pawn;
+        far.x = 2000.0;
+        far.vx = 80.0;
+        let wire = on_grid(&far);
+        assert_eq!((wire.x, wire.vx), (top, *VELOCITY_RANGE.end()));
+    }
+
+    #[test]
+    fn values_outside_the_codec_range_keep_their_exact_value() {
+        let params = MovementParams::default();
+        let mut m = CharacterMovement::new(&params, 0.0);
+        m.velocity = Vec3::new(-90.0, 0.25, 0.0);
+        let pawn = NetPawn::capture(&m, WorldPos(DVec3::new(1500.0, -2000.5, 3.0)));
+        assert_eq!((pawn.x, pawn.y, pawn.vx), (1500.0, -2000.5, -90.0));
+        // Fields inside the range are still on the grid.
+        assert_eq!((pawn.z, pawn.vy), (3.0, 0.25));
+        assert_eq!(on_grid(&pawn).z, pawn.z);
+    }
+
+    #[test]
+    fn a_yaw_correction_across_pi_takes_the_short_way() {
+        let mut old = NetPawn::capture(
+            &CharacterMovement::new(&MovementParams::default(), 3.1),
+            WorldPos(DVec3::new(0.0, 0.0, 0.0)),
+        );
+        let mut new = old;
+        old.yaw = 3.1;
+        new.yaw = -3.1;
+        let err = NetPawn::pose_error(&old, &new);
+        // cos(half the turn): near 1 for the short 0.08 rad way, near -1 for the 6.2 rad spin.
+        assert!(err.rotation.w > 0.99, "{:?}", err.rotation);
     }
 }

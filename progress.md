@@ -907,7 +907,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - One pawn eye (`PawnEye`, `eye_of`) for the first-person camera, every weapon delivery and bots' aim, standing and crouched; `AimOrigin` deprecated (GAME-26, review).
 - Interaction focus and bots' sight from the pawn's eye, so a crouched pawn focuses and a crouched bot sees from its crouched eye (GAME-27, review).
 - Camera shake: seeded shakes on the rig, a function of presentation time so 60 and 240 Hz presents agree, started from game events through `ShakeTriggers`, scaled by `gameplay.camera.shake_scale` and off under reduced motion; never reaches movement or input (GAME-30, review).
-- Networked pawn in `euc_gameplay_net`: wire mirrors of pawn and aim state, stored on their codec grid, and one registration that runs movement's step on the server and in each client's prediction; no rollbacks over a 600-tick course on a clean link (GAME-13, review).
+- Networked pawn in `euc_gameplay_net`: wire mirrors of pawn and aim state, stored on their codec grid until REPL-25, and one registration that runs movement's step on the server and in each client's prediction while a pawn has an owner (gameplay steps it otherwise); no rollbacks over a 600-tick course on a clean link (GAME-13, review).
 - Grid movement and wandering for tile games, in its own crate `euc_gameplay_grid` (GAME-01, review).
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
 - The `gameplay_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (GAME-25, review).

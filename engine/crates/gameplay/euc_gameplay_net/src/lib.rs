@@ -31,6 +31,6 @@ pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetPawn, NetPawnMotion, NetPawnRig, NetShoulder,
 };
 pub use plugin::{
-    make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, PAWN_STEP,
-    PUBLISH_RIGS,
+    make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
+    PAWN_STEP, PUBLISH_RIGS,
 };

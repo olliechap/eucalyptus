@@ -138,7 +138,8 @@ impl Component for CharacterMovement {}
 /// On a pawn that something other than `gameplay.movement` steps, such as networked prediction
 /// (`euc_gameplay_net`, GAME-13): `gameplay.movement` leaves it alone, and `gameplay.controllers`
 /// writes neither its `PawnInput` nor its [`AimStance`](crate::AimStance). That stepper calls
-/// [`step_movement`] and [`AimStance::advance`](crate::AimStance::advance) itself.
+/// [`step_movement`] and [`AimStance::advance`](crate::AimStance::advance) itself. It is not
+/// registered for snapshots, so a saved world loads with every pawn stepped offline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalStep;
 
