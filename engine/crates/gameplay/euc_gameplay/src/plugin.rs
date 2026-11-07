@@ -20,9 +20,9 @@ use crate::camera::{CameraPose, CameraRig, CameraView};
 use crate::present::CameraPresentation;
 use crate::{
     eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
-    CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, FreeRoam, GameplayError,
-    MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent, PlayerController,
-    RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
+    CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
+    GameplayError, MovementMode, MovementParams, Pawn, PawnEye, PawnInput, PawnStep, Persistent,
+    PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned, RootMotion, Saves,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -74,6 +74,8 @@ impl GameplayPlugin {
         world.register_reflected::<PawnEye>("euc_gameplay::PawnEye");
         world.register_reflected::<AimStance>("euc_gameplay::AimStance");
         world.register_reflected::<Persistent>("euc_gameplay::Persistent");
+        // `ExternalStep` is not registered for snapshots: a networked world saved and loaded
+        // offline must not leave its pawns waiting for a step that never comes.
         let desc = |name| SystemDesc {
             name,
             reads: &[],
@@ -125,6 +127,10 @@ fn controllers(world: &mut World) {
         if world.get::<Pawn>(pawn).is_none() {
             continue;
         }
+        // A pawn stepped elsewhere reads its input there.
+        if world.get::<ExternalStep>(pawn).is_some() {
+            continue;
+        }
         let intent = world
             .get::<ControllerInput>(c)
             .map(|i| i.0)
@@ -140,7 +146,10 @@ fn controllers(world: &mut World) {
         fed.push(pawn.to_bits());
     }
     for pawn in sorted(world.entities_with::<Pawn>()) {
-        if !fed.contains(&pawn.to_bits()) && world.get::<PawnInput>(pawn).is_some() {
+        if !fed.contains(&pawn.to_bits())
+            && world.get::<ExternalStep>(pawn).is_none()
+            && world.get::<PawnInput>(pawn).is_some()
+        {
             let _ = world.insert(pawn, PawnInput::default());
         }
     }
@@ -197,6 +206,7 @@ fn movement(world: &mut World) {
     let dt = physics.desc().tick_dt();
     let jobs: Vec<Job> = sorted(world.entities_with::<CharacterMovement>())
         .into_iter()
+        .filter(|entity| world.get::<ExternalStep>(*entity).is_none())
         .filter_map(|entity| {
             Some(Job {
                 entity,

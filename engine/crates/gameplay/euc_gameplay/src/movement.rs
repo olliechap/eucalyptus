@@ -18,6 +18,10 @@ const UP: Vec3 = Vec3::UP;
 const DOWN: Vec3 = Vec3::new(0.0, -1.0, 0.0);
 /// Steepest surface normal (as `|n.y|`) that still counts as a wall to climb or vault.
 const WALL_NORMAL_Y: f32 = 0.35;
+/// How close below a ladder's exit height a climber may stop and still step off the top. Above a
+/// millimetre, so a pawn whose position is quantised (a networked pawn's position grid is about a
+/// millimetre, GAME-13) still reaches it.
+const LADDER_EXIT_SLACK: f64 = 2e-3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MovementMode {
@@ -130,6 +134,16 @@ pub struct CharacterMovement {
 }
 
 impl Component for CharacterMovement {}
+
+/// On a pawn that something other than `gameplay.movement` steps, such as networked prediction
+/// (`euc_gameplay_net`, GAME-13): `gameplay.movement` leaves it alone, and `gameplay.controllers`
+/// writes neither its `PawnInput` nor its [`AimStance`](crate::AimStance). That stepper calls
+/// [`step_movement`] and [`AimStance::advance`](crate::AimStance::advance) itself. It is not
+/// registered for snapshots, so a saved world loads with every pawn stepped offline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalStep;
+
+impl Component for ExternalStep {}
 
 impl CharacterMovement {
     pub fn new(params: &MovementParams, facing_yaw: f32) -> Self {
@@ -855,7 +869,7 @@ fn ladder_tick(
     }
     let mut up_in = if m.hanging { 0.0 } else { intent.move_axis.y };
     let exit_y = grip.top - f64::from(p.ladder_exit_margin);
-    if up_in > 0.0 && feet.0.y >= exit_y - 1e-4 {
+    if up_in > 0.0 && feet.0.y >= exit_y - LADDER_EXIT_SLACK {
         if let Some(plan) = plan_ledge(s, feet, into, Ledge::Over) {
             m.ladder = None;
             return start_mantle(s, m, plan, into);

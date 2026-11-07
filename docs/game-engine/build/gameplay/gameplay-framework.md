@@ -302,21 +302,275 @@ frame time of 0, NaN, infinity or -1 holds the lag; a cut still snaps. Not built
 turns at the frame rate but follows the pawn at the tick rate; the engine calling `present_cameras`
 for windowed clients is GAME-29. Provisional on: GAME-12 (review), INPUT-02 (review).
 
-### GAME-13 Prediction declarations and keys
+### GAME-13 Networked pawn: `euc_gameplay_net`, wire mirrors and predicted movement
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | NETC-03 | todo |
+| P3b | M | NETC-03, NETC-12, NETC-13, NETC-15, REPL-24 | review |
 
-**Goal.** Movement, weapons and effects declare what they predict; prediction keys tie a client's
-predicted fire and effects to the server's confirmation or rejection. `PawnEye`, `AimRig` and `AimStance` are
-replicated with the pawn, so the server's eye and aim match the client's.
+> **Resolution (delegated review, 2026-11-07).** Split from the L GAME-13 into GAME-13 (pawn),
+> GAME-38 (fire) and GAME-39 (projectiles). The networked declarations live in a new L4 crate,
+> `euc_gameplay_net`, not behind a feature: `euc_gameplay` and `euc_gameplay_weapons` stay net-free.
+> Ruling: `/mnt/project-files/reviews/game13-expansion-review.md`.
 
-**Tests.** The prediction-consistency test; rejected fire rolls back ammo and effects.
+**Goal.** The pawn is predicted for its owner and replicated to everyone else. `PawnEye`, `AimRig` and
+`AimStance` are replicated with the pawn, so the server's eye and aim match the client's.
 
-**Done when.** `cargo test -p euc_gameplay -p euc_netcode`; `cargo run -p xtask -- ci`.
+**Steps.**
+- New crate `euc_gameplay_net` (L4).
+  - Add it to `layers.ron`, with the peer `("euc_gameplay_net", "euc_gameplay")`.
+  - Its edges go down to `euc_netcode`, `euc_replication`, `euc_transport`, `euc_physics`, `euc_input`
+    and L0.
+  - It never depends on `euc_gameplay_camera`.
+- `euc_gameplay` exposes its movement and aim-stance steps as `pub` pure functions over
+  `CharacterMovement`, `AimStance`, the `InputFrame` and the physics world. Its own systems wrap these
+  functions, and offline behaviour does not change.
+- Wire mirrors: `NetPawn` and `NetPawnMotion`.
+  - `NetPawn` is the `#[predicted(pose)]` carrier, condition All: position ±1024 m at 21 bits
+    (tolerance 0.002), yaw 0..2π at 16 bits (tolerance 0.001), velocity ±64 m/s at 16 bits
+    (tolerance 0.01), and mode, grounded, crouched and hanging exact.
+  - `NetPawnMotion` is OwnerOnly: stamina, the three timers, ground_normal, prev_jump, prev_crouch, and
+    the wall, ladder and mantle grips, all lossless and compared exactly.
+- Wire mirrors: `NetAimStance` and `NetPawnRig`.
+  - `NetAimStance` is condition All: shoulder and started exact, side −1..1 and aim_blend 0..1 at
+    10 bits (tolerance 0.005).
+  - `NetPawnRig` is condition All, replicated but not predicted: `PawnEye` and `AimRig`, lossless.
+- `ground_body` is never sent. It is re-derived by the ground probe each time the mirror loads.
+- `GameplayNetPlugin::register(side)`.
+  - It registers the components with replication on both sides.
+  - It adds the movement and aim systems to the server's `GameplaySet::Movement`, and adds the same
+    functions, in the same order, to the client's `Prediction`.
+  - Each system loads the mirror, calls the step and stores the result.
+- `eye_of` and `aim_of` read only `NetPawn`, `NetAimStance` and `NetPawnRig` state, which is what
+  NETC-06 rewinds.
 
-**Review.** The server stays authoritative for every outcome.
+**Tests.**
+- `pawn_prediction_is_consistent`, the prediction-consistency test.
+  - Setup: a client and a server, with a scripted run, jump, crouch, ladder and mantle course of 600
+    ticks.
+  - On a clean link: no mispredictions, and the client's `NetPawn` and `NetPawnMotion` match the
+    server's at every acked tick.
+  - At 100 ms RTT with 5% loss: the two converge within the tolerances once the inputs stop.
+- `a_server_push_corrects_the_pawn`: a server-side impulse mispredicts once, and the client resimulates
+  and matches.
+- `shake_never_reaches_predicted_state`: the consistency run, repeated with camera shake on, gives
+  identical `NetPawn` and `NetAimStance` bytes.
+- `remote_pawn_sees_no_owner_only_state`: a second client receives `NetPawn`, `NetAimStance` and
+  `NetPawnRig`, but no `NetPawnMotion`.
+- `cargo tree -p euc_gameplay` shows no `euc_netcode`, `euc_replication` or `euc_transport`.
+
+**Done when.** `cargo test -p euc_gameplay -p euc_gameplay_net -p euc_netcode`;
+`cargo run -p xtask -- ci`.
+
+**Review.**
+- The server stays authoritative for every outcome.
+- One registration function serves both sides.
+- No world-local handle or `Entity` goes on the wire.
+- The gameplay crates gain no networking edge.
+
+**Built.** New crate `euc_gameplay_net` (L4; `layers.ron` gains it and the peer
+`("euc_gameplay_net", "euc_gameplay")`), depending down on `euc_netcode`, `euc_replication`,
+`euc_transport`, `euc_physics`, `euc_input`, `euc_ecs`, `euc_reflect` and `euc_math`; never on the
+camera crate.
+- Mirrors (`mirror.rs`): `NetPawn` (`#[predicted(pose)]`, All: position at 21 bits over
+  `-1024..=1024 - 2^-10` m, tolerance 0.002; yaw at 16 bits over `-4..=4 - 2^-13`, which holds
+  the `-π..=π` movement keeps `facing_yaw` in, tolerance 0.001; velocity at 16 bits over
+  `-64..=64 - 2^-9` m/s, tolerance 0.01; mode, grounded, crouched, hanging exact; each range a
+  power-of-two grid with zero on it, so a pawn at rest or facing yaw 0 stays exactly so, against
+  the ruling's ±1024, ±π and ±64, which put zero between grid points), `NetPawnMotion` (OwnerOnly, every field lossless and
+  compared exactly; each grip and the mantle is a `has_` flag and its fields, and `f64` values
+  travel as their bits in an `i64`, since `Reflect` has no `u64`), `NetAimStance` (All; side and
+  aim blend at 10 bits, tolerance 0.005) and `NetPawnRig` (All, replicated, not predicted;
+  `PawnEye` and every `AimRig` field). `load_movement` builds `CharacterMovement` from them.
+- **Interim: the quantised mirrors are stored on their codec grid** (`on_grid`, a codec round
+  trip), on the server and in prediction alike, so every step ends on the grid. Without it a
+  client carries a step of quantisation after each correction and the exact fields that depend on
+  the pose (the ground normal, a mantle path) mispredicted every tick (237 rollbacks over the
+  clean run); with it the clean run has none. Accepted for now by the review of #364, and wrong
+  long term because it ties gameplay to the wire format: a coarser replication profile changes
+  how a networked pawn moves, speeds below half a velocity step (about 1 mm/s) are lost, and
+  movement differs from an offline pawn's by up to half a step per field each tick. A field
+  outside its codec range keeps its exact value (the codec clamps it on the wire), so the range
+  is not a wall in the world, but such a pawn mispredicts while it is out there. REPL-25 removes
+  the grid: once the owner receives exact values the mirrors store them unrounded.
+- `GameplayNetPlugin { side, intent, params }`: `register_replication` registers the four mirrors;
+  `register(&mut Prediction)` registers the three predicted ones and the `gameplay_net.pawn`
+  system, the same on both sides (the server's `NetcodeServerPlugin` and each client's
+  `NetcodeClientPlugin` take that `Prediction`); `install(&mut World)` adds the side's world
+  systems: on the server `gameplay_net.hand_over` before `gameplay.movement` (a pawn carries
+  `ExternalStep` only while it has an `Owner` or `HostOwned`, so the server's prediction steps it;
+  a pawn with no owner, a bot or a player who left, is stepped by `gameplay.movement` like an
+  offline pawn) and `gameplay_net.publish_rigs` between `gameplay.movement` and
+  `physics.sync_in` (a pawn's `NetPawnRig` follows its `PawnEye` and `AimRig`, and an unowned
+  pawn's `NetPawn`, `NetPawnMotion` and `NetAimStance` follow its gameplay state, each written
+  only on change); on a client, before `physics.sync_in`,
+  `gameplay_net.follow_pawns` (a replicated pawn gets a kinematic body, capsule, movement state
+  and `ExternalStep` the first time, its eye and rig follow `NetPawnRig`, and a pawn it does not
+  predict follows its newest `NetPawn` and `NetAimStance`). `NetIntent` is the game's frame layout
+  and `IntentBindings`; `NetPawnParams` the movement params a client gives replicated pawns.
+- `gameplay_net.pawn`: per predicted pawn, the owner's `InputFrame` through `intent_from_frame`,
+  `AimStance::advance` (before movement, as `gameplay.controllers` does), the ground body probed
+  straight down (world-local, never sent), `step_movement`, then the mirrors stored and the
+  caches written (`WorldTransform`, `CharacterMovement`, the capsule on a crouch change,
+  `PawnInput`). So `eye_of` and `aim_of` read, through those caches, only mirror state.
+- `make_networked(world, pawn, class)` turns a `spawn_player` pawn into a networked one on the
+  server (with `ExternalStep` only when it already has an owner).
+- `NetPawn::pose_error` wraps the yaw difference into `-π..=π`, so a correction across ±π is
+  smoothed the short way rather than as a spin.
+- `euc_gameplay`: `ExternalStep`, a marker `gameplay.movement` skips and whose `PawnInput` and
+  `AimStance` `gameplay.controllers` leaves alone. It is not registered for snapshots, so a
+  networked world saved and loaded offline does not leave its pawns unstepped (gameplay saves
+  never held it). A climber may stop up to 2 mm below a ladder's
+  exit height and still step off (`LADDER_EXIT_SLACK`, was 0.1 mm), since a position on the
+  millimetre grid could not reach 0.1 mm of it and hung at the top.
+- Tests in `euc_gameplay_net/tests/pawn.rs`, each a server and one or two clients on the kernel
+  plugins over the loopback link, with gameplay and the standard course in every world:
+  `pawn_prediction_is_consistent` (600 scripted ticks through sprint, jump, crouch, ladder and
+  mantle onto the platform; no rollbacks on a clean link; `NetPawn` and `NetAimStance` match and
+  `NetPawnMotion` is equal at every tick both sides simulated),
+  `a_lossy_link_converges_once_input_stops` (50 ms each way, 5% loss),
+  `a_server_push_corrects_the_pawn`, `shake_never_reaches_predicted_state` (bit-identical
+  records with a shaking camera on the pawn), `remote_pawn_sees_no_owner_only_state`,
+  `a_pawn_with_no_owner_is_stepped_by_gameplay` (an unowned pawn falls, an owned one is
+  predicted, and one whose owner left falls again and its client follows it) and
+  `the_gameplay_crates_stay_net_free`; unit tests of the mirrors' round trips, zero staying
+  exactly zero, the range constants matching the codec, out-of-range values kept exact, and the
+  yaw wrap.
+
+Still open:
+- Movement params are fixed for a match: they are data, not replicated, and a client gives
+  every replicated pawn `NetPawnParams` (or the pawn's own `MovementParams`). A change on the
+  server mid-match (a buff, a different class) mispredicts until GAME-40 replicates them.
+- Gameplay that moves a pawn by writing its gameplay components (respawn, teleports, root
+  motion, a shoulder swap) is overwritten by the mirrors on a networked pawn; it must write the
+  mirrors on the server. Root motion is not applied under prediction.
+- The ground body is probed with a short ray down from the feet rather than taken from the move's
+  contact, so a pawn standing on a moving body's edge may not ride it.
+
+### GAME-38 Predicted fire, prediction keys and rejected fire
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | GAME-13, GAME-07, GAME-08, NETC-14 | todo |
+
+**Goal.** A client's fire, ammo, reload and recoil are predicted. Prediction keys tie its cosmetic
+effects to the server's confirmation or rejection, and a rejected shot rolls back ammo and effects.
+
+**Steps.**
+- Add the peer `("euc_gameplay_net", "euc_gameplay_weapons")` to `layers.ron`.
+- Add `SpawnKey::pack(tick, slot)` and `SpawnKey::unpack` to `euc_netcode`.
+  - `pack` places the tick's low 24 bits above an 8-bit slot, with a unit test of the round trip and the
+    wrap.
+  - Update the netcode module spec's Implementation status.
+- `PredictionKey(pub u32)` in `euc_gameplay_net`.
+  - A shot's key is `SpawnKey::pack(input_tick, weapon_slot << 5)`.
+  - `weapon_slot` runs 0..=6; 7 is reserved for abilities and non-weapon effects. `pellet` runs 0..=31.
+  - Debug assertions check both bounds.
+- `euc_gameplay_weapons` exposes its fire, reload and recoil step as a `pub` pure function of the weapon
+  state, the owner's `InputFrame` and `shot_rng(seed, shot_seq)`.
+- Wire mirrors on the weapon entity, whose `Owner` is the controller:
+  - `NetWeaponBinding` (All, set at spawn): the pawn as a `NetEntity`, the slot and the def.
+  - `NetWeaponSeed` (OwnerOnly, set by the server at spawn).
+  - `NetWeapon` (OwnerOnly, predicted):
+    - exact: state, ammo_in_mag, shot_seq, burst_left, last, swing and spray_index;
+    - lossless: cooldown;
+    - recoil pitch and yaw: ±45° at 14 bits;
+    - bloom: 0..15° at 12 bits;
+    - recoil tolerance: 0.01°.
+  - `Weapon.owner` is derived from the binding.
+- Fire registers in `GameplaySet::Weapons` on the server and in `Prediction` on the client.
+  - Cosmetic effects play only when `first_time_predicted` is true, and are recorded in a
+    `PredictedEffects` ledger by key.
+  - A key is confirmed when the server tick passes its tick with no misprediction, or when a
+    resimulation fires it again.
+  - A key is rejected when a resimulation covering its tick does not fire it again. Its effects are then
+    cancelled.
+- Client fire sends a `HitClaim` that carries the key and shot_seq. Damage stays on the server.
+
+**Tests.**
+- `predicted_fire_matches_the_server`: a 3-weapon loadout fires, reloads and swaps over 600 ticks. There
+  are no mispredictions on a clean link, and ammo, shot_seq and recoil match at every acked tick.
+- `rejected_fire_rolls_back_ammo_and_effects`.
+  - Setup: the server empties the magazine before the client's shot arrives.
+  - The client's ammo returns to the server's value.
+  - The shot's key is rejected, its muzzle and sound effects are cancelled, and no `HitClaim` is
+    confirmed.
+- `effects_play_once_across_resimulation`: a forced misprediction resimulates over a confirmed shot, and
+  the effect count stays 1.
+- `spawn_key_pack_round_trips`, in `euc_netcode`.
+
+**Done when.** `cargo test -p euc_gameplay_weapons -p euc_gameplay_net -p euc_netcode`;
+`cargo run -p xtask -- ci`.
+
+**Review.**
+- The server stays authoritative for every outcome.
+- No damage, health or inventory is predicted.
+- A resimulation never replays an effect.
+- The seed goes only to the owner.
+
+### GAME-39 Predicted projectiles through `spawn()`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | GAME-38, GAME-09, NETC-14 | todo |
+
+**Goal.** A client's projectiles are predicted entities that spawn through NETC-14's `spawn()` under
+the shot's key. They are matched to the server's projectiles or expire, and the same sweep code runs on
+both sides.
+
+**Steps.**
+- Projectile spawning, in `run_projectiles` and `spawn_projectile` under prediction, goes through
+  `PredictionContext::spawn(world, pawn, SpawnKey::pack(input_tick, weapon_slot << 5 | pellet))`.
+  `Owner` is copied from the pawn.
+- `NetProjectile` is the `#[predicted(pose)]` carrier, condition All: position ±1024 m at 21 bits
+  (tolerance 0.002), velocity ±512 m/s at 18 bits (tolerance 0.01), and age and pellet exact.
+- `NetProjectileSpec` (All, set at spawn): def, shooter as a `NetEntity`, and shot_seq.
+- The projectile sweep runs in `add_after_physics`, at the same point in the server's schedule.
+- A projectile's impact is cosmetic on the client. The verdict and damage come from the server.
+- Visuals follow `spawns_matched` until replication rebinds a confirmed spawn's `Entity` (NETC-07's note
+  from NETC-14).
+
+**Tests.**
+- `predicted_projectiles_match_server_spawns`: a burst of 3 rockets plus an 8-pellet shotgun shot.
+  - Every client spawn is matched by key in `spawns_matched`, with none unmatched.
+  - Positions are within tolerance at every acked tick.
+- `rejected_shot_projectiles_expire`: in the GAME-38 rejection setup, the client's projectiles expire and
+  despawn, and none reappears.
+- `owned_projectiles_never_starve`: a pawn with 3 weapons and 10 live projectiles.
+  - Each changed owned entity reaches the owner every tick.
+  - Each unchanged weapon reaches it at least every 2 ticks (REPL-24's cap).
+
+**Done when.** `cargo test -p euc_gameplay_weapons -p euc_gameplay_net -p euc_netcode`;
+`cargo run -p xtask -- ci`.
+
+**Review.**
+- The server stays authoritative for every outcome.
+- Projectiles spawn only through `spawn()`.
+- Only `NetPawn` and `NetProjectile` carry a pose.
+
+### GAME-40 Replicate a networked pawn's movement params when they change
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-13 | todo |
+
+**Goal.** A networked pawn's `MovementParams` reach its owner and the other clients when the
+server changes them (a buff, a class change, a mode's settings), so movement params need not be
+fixed for a match. From the review of #364 (GAME-13).
+
+**Approach.** A replicated mirror of `MovementParams` (All, reliable, sent only on change, the
+way `NetPawnRig` is), which a client loads into the pawn's `MovementParams` in
+`gameplay_net.follow_pawns`, and which the pawn step reads, so a rollback that crosses the change
+re-simulates with the params of each tick. `NetPawnParams` stays the default until the first
+arrives.
+
+**Tests.** The server changes a pawn's jump speed mid-run: the owner's prediction matches the
+server from the change on, with at most the rollbacks of one correction; a pawn whose params never
+change sends them once.
+
+**Done when.** `cargo test -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Params are sent only on change; nothing in `euc_gameplay` depends on networking.
 
 ### GAME-14 Anti-cheat validation data
 
@@ -576,7 +830,7 @@ through `PawnEye`, looks from `eye_of`, reports the eye (`CaseRun::eye`) and has
 and VER-04 checking every case's eye. Mutations caught: `eye_of` without the crouch drop, bots
 aiming from a fixed 1.6 m or ignoring `PawnEye`, the camera ignoring `PawnEye` on either
 presentation path, `eye_of` falling back to the camera's eye height, and shots from a fixed 1.6 m.
-The NETC-06 Review and GAME-13 Goal now require the server to use `aim_of` on replicated pawn state
+The NETC-06 Review and GAME-13 Goal (pawn; its fire claims are GAME-38) now require the server to use `aim_of` on replicated pawn state
 and `PawnEye` to be replicated. Provisional on: GAME-07 (review), GAME-12 (review), VER-04 (review).
 
 ### GAME-27 Interaction and bots' sight from the pawn's eye

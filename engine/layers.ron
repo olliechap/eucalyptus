@@ -116,6 +116,10 @@
         "euc_gameplay_topdown": 4,
         "euc_gameplay_camera": 4,
         "euc_gameplay_weapons": 4,
+        // Gameplay's networked declarations: wire mirrors of pawn, aim and weapon state, prediction
+        // keys, and one registration used by the server schedule and the client's Prediction
+        // (gameplay framework spec, crate list; GAME-13). The gameplay crates stay net-free.
+        "euc_gameplay_net": 4,
         "euc_script": 4,
         "euc_narrative": 4,
         // Server validation, detection and review cases (anti-cheat spec, Crate(s); ACHT-01).
@@ -239,6 +243,9 @@
         // GAME-12). The camera crate never depends on euc_gameplay; spectator, replay and photo
         // cameras work without pawns.
         ("euc_gameplay", "euc_gameplay_camera"),
+        // euc_gameplay_net mirrors pawn and aim state and runs movement's step under prediction
+        // (GAME-13). euc_gameplay never depends on euc_gameplay_net.
+        ("euc_gameplay_net", "euc_gameplay"),
         // Narrative saves its mission journal through gameplay's SaveParticipant and asks for
         // checkpoint saves through Saves (narrative spec, Depends on and Integration points;
         // NARR-03). Gameplay never depends on euc_narrative.

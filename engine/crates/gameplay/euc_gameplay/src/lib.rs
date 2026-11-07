@@ -105,8 +105,8 @@ pub use interaction::{
     Interactable, Interacted, Interactor, UseRequest, UseRequests,
 };
 pub use movement::{
-    pawn_capsule, step_movement, CharacterMovement, LadderGrip, Mantle, MovementMode, PawnStep,
-    RootMotion, WallGrip,
+    pawn_capsule, step_movement, CharacterMovement, ExternalStep, LadderGrip, Mantle, MovementMode,
+    PawnStep, RootMotion, WallGrip,
 };
 pub use params::{MovementParams, SETTING_KEYS};
 pub use player::{

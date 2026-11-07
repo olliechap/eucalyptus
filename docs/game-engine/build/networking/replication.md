@@ -1993,6 +1993,12 @@ NETC-03.
 > sink also routes to the reconciler) keep them. A runtime check of nested quantised fields can
 > use reflection's `net.*` attrs at `Prediction::register`.
 
+> **From the review of #364 (GAME-13).** `euc_gameplay_net` stores its quantised pawn mirrors on
+> their codec grid (`on_grid`) as an interim fix for owner mispredictions, which ties gameplay
+> to the wire format. Once the owner gets exact values this WP removes that grid: the mirrors
+> store exact values, `on_grid` and its range constants go, and GAME-13's tests still show no
+> rollbacks on a clean link.
+
 **Tests.** An owned predicted component round-trips bit-exact to its owner and quantised to
 everyone else; the wire digests are re-pinned on purpose.
 

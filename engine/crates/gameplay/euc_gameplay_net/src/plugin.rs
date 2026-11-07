@@ -1,0 +1,404 @@
+//! One registration for both sides (GAME-13).
+
+use std::sync::Arc;
+
+use euc_ecs::{Entity, SystemDesc, With, World};
+use euc_gameplay::{
+    intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
+    ExternalStep, IntentBindings, MoveIntent, MovementParams, PawnEye, PawnInput, PawnStep,
+    GAMEPLAY_ACCESS, MOVEMENT,
+};
+use euc_input::InputFrameAssembler;
+use euc_math::Vec3;
+use euc_netcode::{HostOwned, Predicted, Prediction, PredictionContext};
+use euc_physics::{
+    PhysicsWorld, QueryFilter, Ray, RigidBody, WorldTransform, PHYSICS_ACCESS, SYNC_IN,
+    TRANSFORM_ACCESS,
+};
+use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
+
+use crate::mirror::{load_movement, NetAimStance, NetPawn, NetPawnMotion, NetPawnRig};
+
+/// Which side a world is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetSide {
+    Server,
+    Client,
+}
+
+/// The prediction system that steps networked pawns.
+pub const PAWN_STEP: &str = "gameplay_net.pawn";
+/// The server's world system, before `gameplay.movement`, that hands each pawn to prediction
+/// while it has an owner and back to `gameplay.movement` while it has none.
+pub const HAND_OVER: &str = "gameplay_net.hand_over";
+/// The server's world system, after `gameplay.movement`, that publishes each pawn's eye and aim
+/// rig, and the mirrors of a pawn `gameplay.movement` steps (one with no owner).
+pub const PUBLISH_RIGS: &str = "gameplay_net.publish_rigs";
+/// The client's world system that gives replicated pawns their gameplay components and moves the
+/// ones it does not predict to their newest server state.
+pub const FOLLOW_PAWNS: &str = "gameplay_net.follow_pawns";
+
+/// How a pawn reads its owner's `InputFrame`: the game's frame layout and intent bindings, the
+/// same on the server and every client.
+#[derive(Clone, Debug)]
+pub struct NetIntent {
+    pub layout: InputFrameAssembler,
+    pub bindings: IntentBindings,
+}
+
+impl euc_ecs::Resource for NetIntent {}
+
+/// The movement params a client gives a replicated pawn (they are data, not replicated): the
+/// same asset the server's pawns use.
+#[derive(Clone, Debug, Default)]
+pub struct NetPawnParams(pub MovementParams);
+
+impl euc_ecs::Resource for NetPawnParams {}
+
+/// Gameplay's networked declarations. [`GameplayNetPlugin::register_replication`] and
+/// [`GameplayNetPlugin::register`] are called the same way on the server and every client, so
+/// both run the same systems in the same order; [`GameplayNetPlugin::install`] adds the side's
+/// world systems.
+#[derive(Clone, Debug)]
+pub struct GameplayNetPlugin {
+    pub side: NetSide,
+    pub intent: NetIntent,
+    pub params: MovementParams,
+}
+
+impl GameplayNetPlugin {
+    pub fn new(side: NetSide, intent: NetIntent, params: MovementParams) -> Self {
+        Self {
+            side,
+            intent,
+            params,
+        }
+    }
+
+    /// Registers the mirrors with replication.
+    pub fn register_replication(
+        builder: &mut ReplicationRegistryBuilder,
+    ) -> Result<(), RegistryError> {
+        builder.register::<NetPawn>()?;
+        builder.register::<NetPawnMotion>()?;
+        builder.register::<NetAimStance>()?;
+        builder.register::<NetPawnRig>()?;
+        Ok(())
+    }
+
+    /// Registers the predicted mirrors and the pawn step with `prediction`, which the server's
+    /// `NetcodeServerPlugin` and the client's `NetcodeClientPlugin` each take.
+    pub fn register(&self, prediction: &mut Prediction) {
+        prediction.register::<NetPawn>();
+        prediction.register::<NetPawnMotion>();
+        prediction.register::<NetAimStance>();
+        let intent = Arc::new(self.intent.clone());
+        let params = self.params.clone();
+        prediction.add_system(PAWN_STEP, move |world, cx| {
+            step_pawns(world, cx, &intent, &params);
+        });
+    }
+
+    /// Adds this side's resources and world systems: on the server, handing pawns between
+    /// prediction and `gameplay.movement` by ownership and publishing their rigs and unowned
+    /// pawns' mirrors; on a client, giving replicated pawns their gameplay components and
+    /// following the ones it does not predict. Install it after `euc_physics::PhysicsPlugin` and
+    /// `euc_gameplay::GameplayPlugin`.
+    pub fn install(&self, world: &mut World) {
+        world.insert_resource(self.intent.clone());
+        world.insert_resource(NetPawnParams(self.params.clone()));
+        let desc = |name| SystemDesc {
+            name,
+            reads: &[],
+            writes: &[PHYSICS_ACCESS, TRANSFORM_ACCESS, GAMEPLAY_ACCESS],
+        };
+        match self.side {
+            NetSide::Server => {
+                world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
+                world.add_system_between(MOVEMENT, SYNC_IN, desc(PUBLISH_RIGS), publish_rigs);
+            }
+            NetSide::Client => world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns),
+        }
+    }
+}
+
+/// Makes the gameplay pawn `pawn` (from `spawn_player`) a networked pawn of `class`, on the
+/// server: its mirrors from its current state and `NetReplicate`. Give it an `Owner` to have its
+/// owner predict it: while it has one it carries `ExternalStep` (from `make_networked` or
+/// `gameplay_net.hand_over`) and prediction steps it; while it has none, `gameplay.movement`
+/// steps it like an offline pawn (a bot, or a player who left) and its mirrors follow.
+pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Option<()> {
+    let m = world.get::<CharacterMovement>(pawn)?.clone();
+    let feet = world.get::<WorldTransform>(pawn)?.position;
+    let stance = world.get::<AimStance>(pawn).copied().unwrap_or_default();
+    let eye = world.get::<PawnEye>(pawn).copied().unwrap_or_default();
+    let rig = world.get::<AimRig>(pawn).copied().unwrap_or_default();
+    world.insert(pawn, NetPawn::capture(&m, feet)).ok()?;
+    world.insert(pawn, NetPawnMotion::capture(&m)).ok()?;
+    world.insert(pawn, NetAimStance::capture(&stance)).ok()?;
+    world.insert(pawn, NetPawnRig::capture(&eye, &rig)).ok()?;
+    world.insert(pawn, rig).ok()?;
+    if stepped_by_prediction(world, pawn) {
+        world.insert(pawn, ExternalStep).ok()?;
+    }
+    world
+        .insert(
+            pawn,
+            NetReplicate {
+                class,
+                template: None,
+            },
+        )
+        .ok()
+}
+
+fn sorted(mut ids: Vec<Entity>) -> Vec<Entity> {
+    ids.sort_unstable_by_key(|e| e.to_bits());
+    ids
+}
+
+/// The body a grounded pawn stands on, probed straight down from just above its feet: the
+/// ground handle is world-local, so it is never sent.
+fn probe_ground(
+    query: &euc_physics::SceneQuery,
+    filter: &QueryFilter,
+    m: &CharacterMovement,
+    feet: euc_math::WorldPos,
+) -> Option<euc_physics::BodyHandle> {
+    if !m.grounded {
+        return None;
+    }
+    let ray = Ray::new(feet.offset(Vec3::UP * 0.1), Vec3::new(0.0, -1.0, 0.0), 0.35);
+    query.raycast(&ray, filter).map(|hit| hit.body)
+}
+
+/// `gameplay_net.pawn`: each predicted pawn loads its mirrors, advances its aim stance and runs
+/// movement's step with its owner's input, then stores the result in its mirrors and caches.
+fn step_pawns(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    intent: &NetIntent,
+    default_params: &MovementParams,
+) {
+    let Some(physics) = world.resource::<PhysicsWorld>() else {
+        return;
+    };
+    let query = physics.query();
+    let dt = physics.desc().tick_dt();
+    let pawns: Vec<Entity> = sorted(
+        world
+            .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+            .iter(world)
+            .collect(),
+    );
+    for e in pawns {
+        let (Some(pawn), Some(motion)) = (
+            world.get::<NetPawn>(e).copied(),
+            world.get::<NetPawnMotion>(e).copied(),
+        ) else {
+            continue;
+        };
+        let frame_intent = cx
+            .input(world, e)
+            .map(|f| intent_from_frame(f, &intent.layout, &intent.bindings))
+            .unwrap_or_else(|| MoveIntent::idle_at(pawn.yaw));
+        // The aim stance first, as `gameplay.controllers` advances it before movement.
+        if let Some(stance) = world.get::<NetAimStance>(e).copied() {
+            let rig = world
+                .get::<NetPawnRig>(e)
+                .map(NetPawnRig::rig)
+                .unwrap_or_default();
+            let mut s = stance.load();
+            s.advance(&rig, frame_intent.actions.aim, dt);
+            let _ = world.insert(e, NetAimStance::capture(&s));
+            let _ = world.insert(e, s);
+        }
+        let params = world
+            .get::<MovementParams>(e)
+            .cloned()
+            .unwrap_or_else(|| default_params.clone());
+        let mut filter = QueryFilter::default();
+        if let Some(body) = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e)) {
+            filter = filter.exclude_body(body);
+        }
+        let mut m = load_movement(&pawn, Some(&motion), &params);
+        let feet = pawn.feet();
+        m.ground_body = probe_ground(&query, &filter, &m, feet);
+        let was = world
+            .get::<CharacterMovement>(e)
+            .map_or(m.crouched, |c| c.crouched);
+        let step = PawnStep {
+            query: &query,
+            params: &params,
+            filter,
+            dt,
+        };
+        let feet = step_movement(&step, &mut m, feet, &frame_intent, Vec3::ZERO);
+        let stored = NetPawn::capture(&m, feet);
+        let _ = world.insert(e, stored);
+        let _ = world.insert(e, NetPawnMotion::capture(&m));
+        write_caches(world, e, &stored, m, &params, was);
+        let _ = world.insert(e, PawnInput(frame_intent));
+    }
+}
+
+/// Writes a pawn's gameplay components from its newest mirror: its transform at the mirror's
+/// feet and yaw, its movement state, and its capsule when it crouched or stood.
+fn write_caches(
+    world: &mut World,
+    e: Entity,
+    pawn: &NetPawn,
+    m: CharacterMovement,
+    params: &MovementParams,
+    was_crouched: bool,
+) {
+    if m.crouched != was_crouched {
+        let _ = world.insert(e, pawn_capsule(params, m.crouched));
+    }
+    let _ = world.insert(
+        e,
+        WorldTransform {
+            position: pawn.feet(),
+            rotation: pawn.rotation(),
+        },
+    );
+    let _ = world.insert(e, m);
+}
+
+/// Whether the server's prediction steps `pawn`: it has an owner (`Owner` or `HostOwned`), so it
+/// is `Predicted` there.
+fn stepped_by_prediction(world: &World, pawn: Entity) -> bool {
+    world.get::<Owner>(pawn).is_some() || world.get::<HostOwned>(pawn).is_some()
+}
+
+/// The server's `gameplay_net.hand_over`: a pawn that gained an owner gets `ExternalStep` (its
+/// mirrors already hold its state, `gameplay_net.publish_rigs` wrote them last frame), and one
+/// that lost its owner loses it, so `gameplay.movement` steps it from its gameplay components.
+fn hand_over(world: &mut World) {
+    let pawns: Vec<Entity> = sorted(
+        world
+            .query_filtered::<Entity, With<NetPawn>>()
+            .iter(world)
+            .collect(),
+    );
+    for e in pawns {
+        let external = world.get::<ExternalStep>(e).is_some();
+        match (stepped_by_prediction(world, e), external) {
+            (true, false) => {
+                publish_mirrors(world, e);
+                let _ = world.insert(e, ExternalStep);
+            }
+            (false, true) => {
+                let _ = world.remove::<ExternalStep>(e);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Writes `pawn`'s mirrors from its gameplay components, each only when it changed.
+fn publish_mirrors(world: &mut World, pawn: Entity) {
+    let (Some(m), Some(t)) = (
+        world.get::<CharacterMovement>(pawn).cloned(),
+        world.get::<WorldTransform>(pawn).copied(),
+    ) else {
+        return;
+    };
+    let net = NetPawn::capture(&m, t.position);
+    if world.get::<NetPawn>(pawn) != Some(&net) {
+        let _ = world.insert(pawn, net);
+    }
+    let motion = NetPawnMotion::capture(&m);
+    if world.get::<NetPawnMotion>(pawn) != Some(&motion) {
+        let _ = world.insert(pawn, motion);
+    }
+    if let Some(stance) = world.get::<AimStance>(pawn) {
+        let net = NetAimStance::capture(stance);
+        if world.get::<NetAimStance>(pawn) != Some(&net) {
+            let _ = world.insert(pawn, net);
+        }
+    }
+}
+
+/// The server's `gameplay_net.publish_rigs`: a pawn's `NetPawnRig` follows its `PawnEye` and
+/// `AimRig`, written only when it changed so it is sent only then; a pawn `gameplay.movement`
+/// stepped (no `ExternalStep`) has its mirrors written from its new state.
+fn publish_rigs(world: &mut World) {
+    let pawns: Vec<Entity> = sorted(
+        world
+            .query_filtered::<Entity, With<NetPawnRig>>()
+            .iter(world)
+            .collect(),
+    );
+    for e in pawns {
+        let eye = world.get::<PawnEye>(e).copied().unwrap_or_default();
+        let rig = world.get::<AimRig>(e).copied().unwrap_or_default();
+        let net = NetPawnRig::capture(&eye, &rig);
+        if world.get::<NetPawnRig>(e) != Some(&net) {
+            let _ = world.insert(e, net);
+        }
+        if world.get::<NetPawn>(e).is_some() && world.get::<ExternalStep>(e).is_none() {
+            publish_mirrors(world, e);
+        }
+    }
+}
+
+/// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a
+/// kinematic body and capsule, movement state, `ExternalStep`) the first time; its `PawnEye` and
+/// `AimRig` follow `NetPawnRig`; and a pawn the client does not predict is moved to its newest
+/// server state.
+fn follow_pawns(world: &mut World) {
+    let params = world
+        .resource::<NetPawnParams>()
+        .map(|p| p.0.clone())
+        .unwrap_or_default();
+    let pawns: Vec<Entity> = sorted(
+        world
+            .query_filtered::<Entity, With<NetPawn>>()
+            .iter(world)
+            .collect(),
+    );
+    for e in pawns {
+        let Some(pawn) = world.get::<NetPawn>(e).copied() else {
+            continue;
+        };
+        if let Some(rig) = world.get::<NetPawnRig>(e).copied() {
+            if world.get::<PawnEye>(e) != Some(&rig.eye()) {
+                let _ = world.insert(e, rig.eye());
+            }
+            if world.get::<AimRig>(e) != Some(&rig.rig()) {
+                let _ = world.insert(e, rig.rig());
+            }
+        }
+        let fresh = world.get::<CharacterMovement>(e).is_none();
+        if fresh {
+            let params = world
+                .get::<euc_gameplay::MovementParams>(e)
+                .cloned()
+                .unwrap_or_else(|| params.clone());
+            let m = load_movement(&pawn, world.get::<NetPawnMotion>(e), &params);
+            let _ = world.insert(e, RigidBody::kinematic());
+            let _ = world.insert(e, pawn_capsule(&params, m.crouched));
+            let _ = world.insert(e, ExternalStep);
+            let _ = world.insert(e, PawnInput::default());
+            let _ = world.insert(e, params.clone());
+            write_caches(world, e, &pawn, m, &params, pawn.crouched);
+            continue;
+        }
+        if world.get::<Predicted>(e).is_some() {
+            continue;
+        }
+        let params = world
+            .get::<MovementParams>(e)
+            .cloned()
+            .unwrap_or_else(|| params.clone());
+        let was = world
+            .get::<CharacterMovement>(e)
+            .is_some_and(|c| c.crouched);
+        let m = load_movement(&pawn, world.get::<NetPawnMotion>(e), &params);
+        write_caches(world, e, &pawn, m, &params, was);
+        if let Some(stance) = world.get::<NetAimStance>(e).copied() {
+            let _ = world.insert(e, stance.load());
+        }
+    }
+}
