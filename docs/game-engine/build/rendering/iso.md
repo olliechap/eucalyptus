@@ -1155,8 +1155,8 @@ pass unchanged.
 **Done when.** As ISO-14.
 
 **Review.** On the game's scenes (a local build of its `--iso` path against this branch, 4-core
-container, 2 pool workers, averaged over 60 frames), `compose_parallel` fell from 5.9 to 12.2
-ms to 1.2 to 1.9 ms, and its water repaint from about 4 ms to under 1.
+container, 2 pool workers, averaged over 60 frames), compose with the water repaint after it
+fell from 5.9 to 12.2 ms to 1.5 to 2.5 ms, of which `compose_parallel` is 1.2 to 1.9 ms.
 
 **Built (review).** As above. Tests as listed.
 
