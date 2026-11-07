@@ -54,6 +54,8 @@ mod features;
 mod input;
 mod overlay;
 mod play;
+#[cfg(feature = "online")]
+mod roaming;
 mod run;
 mod starter;
 mod telemetry;
@@ -71,6 +73,8 @@ pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
 pub use overlay::OVERLAY_NODE_ID;
+#[cfg(feature = "online")]
+pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
 #[cfg(feature = "world")]
 pub use starter::EmptyScene;

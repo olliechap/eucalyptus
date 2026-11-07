@@ -12,7 +12,7 @@ side = "client"
 ships = true
 
 [features]
-default = ["world", "opus", "https"]
+default = ["world", "opus", "https", "online"]
 # The 3D world features: skinned characters, materials, lighting and shadows, the sky and fog,
 # particles and post (`WorldFeatures`, `EmptyScene`), and the mesh and scene importers. A 2D game
 # turns default features off and links only the pixel canvas, the UI, input, sound and settings
@@ -35,6 +35,9 @@ https = ["euc_telemetry/https"]
 # Opus sound: the mixer's decoder and the dev cook's encoder, through libopus, which CMake builds
 # (AUD-12). A game that ships no Opus turns default features off and sets `snd.cook_opus: false`.
 opus = ["euc_audio/opus", "euc_asset_pipeline/opus"]
+# Profile roaming through online services (`ProfileRoaming`, SET-05). The online SDK links euc_tls,
+# so a lean client without default features goes without it (KERN-19).
+online = ["dep:euc_online"]
 
 [dependencies]
 euc_asset_pipeline = { workspace = true }
@@ -51,6 +54,8 @@ euc_kernel = { workspace = true }
 euc_lighting = { workspace = true, optional = true }
 euc_materials = { workspace = true, optional = true }
 euc_math = { workspace = true }
+# The profile's roaming bytes through the account (SET-05), a peer at L5.
+euc_online = { workspace = true, optional = true }
 # The installed game's first-launch PSO warm-up (`euc_package::prewarm`, with `world`: it warms
 # the materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true, optional = true }
@@ -64,6 +69,7 @@ euc_settings = { workspace = true }
 euc_telemetry = { workspace = true, default-features = false }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true, optional = true }
+thiserror = { workspace = true }
 winit = { workspace = true }
 
 [dev-dependencies]
@@ -71,6 +77,8 @@ winit = { workspace = true }
 euc_asset_db = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
 euc_audio_codec = { workspace = true }
+# roaming.rs builds an online client on the in-process fake (SET-05).
+euc_transport = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
