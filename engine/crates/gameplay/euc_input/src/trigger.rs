@@ -21,6 +21,9 @@ pub enum Trigger {
     DoubleTap { window_secs: f32 },
     /// Fires on press and then every `interval_secs` while held.
     Pulse { interval_secs: f32 },
+    /// Key repeat, for menus and text (INPUT-15): fires on press, again once held for
+    /// `delay_secs`, then every `interval_secs` while held.
+    Repeat { delay_secs: f32, interval_secs: f32 },
 }
 
 /// Per-binding trigger memory.
@@ -212,6 +215,33 @@ impl Trigger {
                     idle
                 }
             }
+            Trigger::Repeat {
+                delay_secs,
+                interval_secs,
+            } => {
+                if press_ns.is_some() {
+                    out(ActionPhase::Triggered, true)
+                } else if e.actuated {
+                    let delay = secs_to_ns(delay_secs);
+                    let interval = secs_to_ns(interval_secs).max(1);
+                    let elapsed = now_ns.saturating_sub(state.since_ns);
+                    let count = if elapsed < delay {
+                        0
+                    } else {
+                        1 + (elapsed - delay) / interval
+                    };
+                    if count > state.pulses {
+                        state.pulses = count;
+                        out(ActionPhase::Triggered, true)
+                    } else {
+                        out(ActionPhase::Ongoing, false)
+                    }
+                } else if release_ns.is_some() {
+                    out(ActionPhase::Completed, false)
+                } else {
+                    idle
+                }
+            }
         };
         state.was_actuated = e.actuated;
         result
@@ -338,6 +368,26 @@ mod tests {
                 ]
             ),
             [Triggered, Ongoing, Triggered, Ongoing, Triggered]
+        );
+        // Key repeat: the press, nothing until the delay, then every interval.
+        assert_eq!(
+            run(
+                Trigger::Repeat {
+                    delay_secs: 0.4,
+                    interval_secs: 0.1,
+                },
+                &[
+                    (0, press(0)),
+                    (100 * MS, held()),
+                    (300 * MS, held()),
+                    (400 * MS, held()),
+                    (450 * MS, held()),
+                    (500 * MS, held()),
+                    (720 * MS, held()),
+                    (750 * MS, release(740 * MS)),
+                ]
+            ),
+            [Triggered, Ongoing, Ongoing, Triggered, Ongoing, Triggered, Triggered, Completed]
         );
         // A press and release inside one sample still counts.
         assert_eq!(

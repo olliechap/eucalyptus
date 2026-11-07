@@ -165,14 +165,14 @@ fn the_gpu_mask_hides_unseen_ground_as_the_cpu_does() {
         origin: Vec2::new(80.0, 48.0),
         ..IsoProjection::dimetric_2to1(12.0)
     };
-    let ground = [Draw {
-        prim: Prim::Box {
+    let ground = [Draw::new(
+        Prim::Box {
             center: Vec3::new(0.0, 0.0, -0.25),
             half: Vec3::new(20.0, 20.0, 0.25),
             yaw: 0.0,
         },
-        paint: Paint::Flat(GREY),
-    }];
+        Paint::Flat(GREY),
+    )];
     let mut mask = ExploreMask::new(0.5, 16).unwrap();
     mask.reveal_circle(Vec2::ZERO, 3.0, 1.0);
     const FOG: [u8; 4] = [10, 10, 30, 255];

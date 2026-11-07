@@ -82,6 +82,8 @@ The studio (a desktop editor where people direct agents and review their work) a
 on the engine are developed in separate repositories. Each phase of the plan is proven by a game,
 and those games are kept generic in the plan: each is chosen when its phase is built.
 [`docs/games.md`](docs/games.md) says how a game in its own repository depends on the engine.
+[`docs/what-to-use.md`](docs/what-to-use.md) maps what a game needs (noise, collision queries, saves,
+small fonts, key repeat) to what the engine already has.
 
 ## Contributing
 

@@ -119,6 +119,58 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// What [`load_or_quarantine`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Loaded<T> {
+    /// The file read and parsed.
+    Read(T),
+    /// There is no file: a first run.
+    Missing,
+    /// The file did not parse. It was renamed to `moved_to` (the same name with `.bad` added,
+    /// replacing an older one) so the next save does not overwrite it, and `reason` is the
+    /// parse error.
+    Quarantined { reason: String, moved_to: PathBuf },
+}
+
+impl<T> Loaded<T> {
+    /// The parsed value, or `fallback()` for a missing or quarantined file.
+    pub fn or_else(self, fallback: impl FnOnce() -> T) -> T {
+        match self {
+            Loaded::Read(v) => v,
+            _ => fallback(),
+        }
+    }
+}
+
+/// Reads a small save (a profile, a settings file) written with [`write_atomic`] and parses it
+/// with `parse`, setting aside a file that does not parse instead of failing (PLAT-14): a
+/// player whose save broke starts fresh and the broken file stays for a bug report. Read and
+/// rename errors other than a missing file are returned. The format and its version field are
+/// the caller's: with RON, `parse` is `|b| ron::de::from_bytes::<Profile>(b)`.
+pub fn load_or_quarantine<T, E: std::fmt::Display>(
+    path: &Path,
+    parse: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<Loaded<T>, PlatformError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::Missing),
+        Err(err) => return Err(PlatformError::io(path, err)),
+    };
+    match parse(&bytes) {
+        Ok(v) => Ok(Loaded::Read(v)),
+        Err(err) => {
+            let mut bad = path.as_os_str().to_os_string();
+            bad.push(".bad");
+            let bad = PathBuf::from(bad);
+            fs::rename(path, &bad).map_err(|e| PlatformError::io(path, e))?;
+            Ok(Loaded::Quarantined {
+                reason: err.to_string(),
+                moved_to: bad,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +197,38 @@ mod tests {
             read_file(&dir.join("missing")),
             Err(PlatformError::Io { .. })
         ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_does_not_parse_is_set_aside() {
+        let dir = scratch("quarantine");
+        let path = dir.join("profile.ron");
+        let parse = |b: &[u8]| -> Result<u32, String> {
+            std::str::from_utf8(b)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .ok_or_else(|| "not a number".to_string())
+        };
+        assert_eq!(load_or_quarantine(&path, parse).unwrap(), Loaded::Missing);
+        write_atomic(&path, b"42").unwrap();
+        assert_eq!(load_or_quarantine(&path, parse).unwrap(), Loaded::Read(42));
+        write_atomic(&path, b"torn wr").unwrap();
+        let bad = dir.join("profile.ron.bad");
+        assert_eq!(
+            load_or_quarantine(&path, parse).unwrap(),
+            Loaded::Quarantined {
+                reason: "not a number".into(),
+                moved_to: bad.clone(),
+            }
+        );
+        assert!(!path.exists());
+        assert_eq!(read_file(&bad).unwrap(), b"torn wr");
+        // A second broken save replaces the older `.bad`.
+        write_atomic(&path, b"again").unwrap();
+        let again = load_or_quarantine(&path, parse).unwrap();
+        assert_eq!(again.or_else(|| 7), 7);
+        assert_eq!(read_file(&bad).unwrap(), b"again");
         let _ = fs::remove_dir_all(&dir);
     }
 

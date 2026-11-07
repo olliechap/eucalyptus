@@ -22,13 +22,22 @@
 
 mod collision;
 mod explore;
+mod query;
+#[cfg(test)]
+mod query_tests;
+mod stream;
+#[cfg(test)]
+mod stream_tests;
 
 pub use collision::{
     Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
 };
 pub use explore::{
-    ExploreMark, ExploreMask, ExploreSnapshot, MAX_EXPLORE_CHUNK, MAX_REVEAL_RADIUS_CELLS,
+    EdgeNoise, ExploreMark, ExploreMask, ExploreSnapshot, MAX_EXPLORE_CHUNK,
+    MAX_REVEAL_RADIUS_CELLS,
 };
+pub use query::{overlap_arc, overlap_circle, Body, BodyHit, Sector};
+pub use stream::{StreamChanges, StreamedGrid, MAX_STREAM_SPAN};
 
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
@@ -57,6 +66,8 @@ pub enum TilemapError {
     Grid(String),
     #[error("exploration mask: {0}")]
     Explore(String),
+    #[error("streamed grid: {0}")]
+    Stream(String),
 }
 
 /// A rectangle in pixels.

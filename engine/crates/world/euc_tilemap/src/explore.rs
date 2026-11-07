@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use euc_math::Vec2;
+use euc_math::{Noise, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::{CollisionWorld, TilemapError};
@@ -23,10 +23,27 @@ pub const MAX_REVEAL_RADIUS_CELLS: f32 = 1024.0;
 
 #[derive(Clone, Debug, PartialEq)]
 struct MaskChunk {
-    /// Row by row, `chunk × chunk` values.
+    /// Row by row, `chunk × chunk` values: what shows.
     values: Vec<u8>,
+    /// With draw-in on, the values reveals have asked for, which `values` rise toward; empty
+    /// with it off.
+    target: Vec<u8>,
+    /// With draw-in on, true while some value is below its target.
+    settling: bool,
     /// The mask's counter when this chunk last changed.
     changed: u64,
+}
+
+/// A noise term on a reveal's edge (TILE-11), so the rim of what is seen wobbles instead of
+/// being a clean circle: each cell's distance from the reveal's centre is moved by up to
+/// `amplitude` metres, by value noise over world space at `scale` metres a feature, seeded with
+/// `seed`. The field is fixed in the world, so a rim does not crawl while its centre stands
+/// still.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeNoise {
+    pub amplitude: f32,
+    pub scale: f32,
+    pub seed: u64,
 }
 
 /// A point in a mask's history: chunks changed after it are [`ExploreMask::changed_since`] it.
@@ -47,6 +64,11 @@ pub struct ExploreMask {
     chunks: BTreeMap<(i32, i32), MaskChunk>,
     /// Bumped by every mark, so changes after a mark carry a larger number than it.
     counter: u64,
+    /// Values a second shown values rise toward their targets at; `None` shows reveals at once.
+    draw_in: Option<f32>,
+    /// The fraction of a value step [`ExploreMask::advance`] has not spent yet.
+    carry: f32,
+    edge: Option<(EdgeNoise, Noise)>,
 }
 
 /// A mask as a save holds it: the layout and each chunk's values, in key order.
@@ -75,6 +97,104 @@ impl ExploreMask {
             chunk,
             chunks: BTreeMap::new(),
             counter: 1,
+            draw_in: None,
+            carry: 0.0,
+            edge: None,
+        })
+    }
+
+    /// Turns draw-in on (TILE-11) with shown values rising toward what reveals asked for at
+    /// `rate` values a second (255 fills a cell from unseen in one second), through
+    /// [`ExploreMask::advance`]; or off with `None`, which shows every target at once. A rate
+    /// that is not finite and positive turns it off. Reveals then raise targets, and
+    /// [`ExploreMask::value`] and [`ExploreMask::changed_since`] follow the shown values.
+    pub fn set_draw_in(&mut self, rate: Option<f32>) {
+        let rate = rate.filter(|r| r.is_finite() && *r > 0.0);
+        match (self.draw_in.is_some(), rate.is_some()) {
+            (false, true) => {
+                for c in self.chunks.values_mut() {
+                    c.target = c.values.clone();
+                    c.settling = false;
+                }
+            }
+            (true, false) => {
+                let counter = self.counter;
+                for c in self.chunks.values_mut() {
+                    if c.settling {
+                        c.values.copy_from_slice(&c.target);
+                        c.changed = counter;
+                    }
+                    c.target = Vec::new();
+                    c.settling = false;
+                }
+            }
+            _ => {}
+        }
+        self.draw_in = rate;
+        self.carry = 0.0;
+    }
+
+    /// The draw-in rate, values a second, when draw-in is on.
+    pub fn draw_in(&self) -> Option<f32> {
+        self.draw_in
+    }
+
+    /// Sets or clears the noise on reveal edges (TILE-11). It moves where the falloff runs, so
+    /// it matters only to reveals with a falloff or a radius near a cell edge; an amplitude or
+    /// scale that is not finite and positive clears it.
+    pub fn set_edge_noise(&mut self, edge: Option<EdgeNoise>) {
+        self.edge = edge
+            .filter(|e| {
+                e.amplitude.is_finite() && e.amplitude > 0.0 && e.scale.is_finite() && e.scale > 0.0
+            })
+            .map(|e| (e, Noise::new(e.seed)));
+    }
+
+    /// Moves shown values toward their targets by `rate × dt` values (fractions carry over to
+    /// the next call, so the fill speed does not depend on the tick length), marking each chunk
+    /// that changed. Returns whether any value changed. Does nothing with draw-in off or a `dt`
+    /// that is not positive and finite. It visits only chunks still settling.
+    pub fn advance(&mut self, dt: f32) -> bool {
+        let Some(rate) = self.draw_in else {
+            return false;
+        };
+        if !(dt.is_finite() && dt > 0.0) {
+            return false;
+        }
+        let budget = self.carry + rate * dt;
+        let whole = budget.floor();
+        self.carry = budget - whole;
+        if whole < 1.0 {
+            return false;
+        }
+        let step = whole.min(255.0) as u8;
+        let counter = self.counter;
+        let mut any = false;
+        for c in self.chunks.values_mut().filter(|c| c.settling) {
+            let mut settling = false;
+            for (v, &t) in c.values.iter_mut().zip(&c.target) {
+                if *v < t {
+                    *v = v.saturating_add(step).min(t);
+                    settling |= *v < t;
+                    any = true;
+                }
+            }
+            c.settling = settling;
+            c.changed = counter;
+        }
+        any
+    }
+
+    /// What reveals have asked a cell to show: with draw-in on, the value [`ExploreMask::value`]
+    /// is rising toward; with it off, the value itself.
+    pub fn target(&self, cell: (i32, i32)) -> u8 {
+        let (key, index) = self.locate(cell);
+        self.chunks.get(&key).map_or(0, |c| {
+            if self.draw_in.is_some() {
+                c.target[index]
+            } else {
+                c.values[index]
+            }
         })
     }
 
@@ -129,10 +249,25 @@ impl ExploreMask {
         let (key, index) = self.locate(cell);
         let side = self.chunk as usize;
         let counter = self.counter;
+        let draw_in = self.draw_in.is_some();
         let chunk = self.chunks.entry(key).or_insert_with(|| MaskChunk {
             values: vec![0; side * side],
+            target: if draw_in {
+                vec![0; side * side]
+            } else {
+                Vec::new()
+            },
+            settling: false,
             changed: counter,
         });
+        if draw_in {
+            if chunk.target[index] >= value {
+                return false;
+            }
+            chunk.target[index] = value;
+            chunk.settling = true;
+            return true;
+        }
         if chunk.values[index] >= value {
             return false;
         }
@@ -202,12 +337,18 @@ impl ExploreMask {
             0.0
         };
         let full = radius - falloff;
-        let lo = self.cell_at(center - Vec2::splat(radius));
-        let hi = self.cell_at(center + Vec2::splat(radius));
+        let edge = self.edge;
+        let wobble = edge.map_or(0.0, |(e, _)| e.amplitude);
+        let lo = self.cell_at(center - Vec2::splat(radius + wobble));
+        let hi = self.cell_at(center + Vec2::splat(radius + wobble));
         let mut changed = false;
         for y in lo.1..=hi.1 {
             for x in lo.0..=hi.0 {
-                let d = self.cell_center((x, y)).distance(center);
+                let at = self.cell_center((x, y));
+                let mut d = at.distance(center);
+                if let Some((e, noise)) = &edge {
+                    d = (d + e.amplitude * noise.value2(at * (1.0 / e.scale))).max(0.0);
+                }
                 if d > radius {
                     continue;
                 }
@@ -216,7 +357,7 @@ impl ExploreMask {
                 } else {
                     (255.0 * (radius - d) / falloff).round() as u8
                 };
-                if value > self.value((x, y)) && seen((x, y)) {
+                if value > self.target((x, y)) && seen((x, y)) {
                     changed |= self.raise((x, y), value);
                 }
             }
@@ -251,6 +392,65 @@ impl ExploreMask {
         self.chunks.get(&key).map(|c| c.values.as_slice())
     }
 
+    /// A chunk's values as they will settle: its targets with draw-in on.
+    fn settled<'c>(&self, c: &'c MaskChunk) -> &'c [u8] {
+        if self.draw_in.is_some() {
+            &c.target
+        } else {
+            &c.values
+        }
+    }
+
+    /// Takes a chunk out of the mask (TILE-12), for a game that keeps only the chunks near the
+    /// camera and saves the rest: its values as they will settle (a draw-in still running
+    /// finishes), or `None` for a chunk not made. [`ExploreMask::insert_chunk`] puts it back.
+    pub fn take_chunk(&mut self, key: (i32, i32)) -> Option<Vec<u8>> {
+        let c = self.chunks.remove(&key)?;
+        Some(if self.draw_in.is_some() {
+            c.target
+        } else {
+            c.values
+        })
+    }
+
+    /// Puts a chunk's values back (from [`ExploreMask::take_chunk`] or a save), raising the
+    /// chunk's cells to them where they are higher, so reveals made meanwhile are kept. The
+    /// values show at once, even with draw-in on, and the chunk counts as changed. Fails for a
+    /// slice that is not `chunk_size()²` long.
+    pub fn insert_chunk(&mut self, key: (i32, i32), values: &[u8]) -> Result<(), TilemapError> {
+        let side = self.chunk as usize;
+        if values.len() != side * side {
+            return Err(TilemapError::Explore(format!(
+                "chunk {key:?} has {} values, a {side}x{side} chunk holds {}",
+                values.len(),
+                side * side
+            )));
+        }
+        let draw_in = self.draw_in.is_some();
+        let counter = self.counter;
+        let c = self.chunks.entry(key).or_insert_with(|| MaskChunk {
+            values: vec![0; side * side],
+            target: if draw_in {
+                vec![0; side * side]
+            } else {
+                Vec::new()
+            },
+            settling: false,
+            changed: counter,
+        });
+        for (i, &v) in values.iter().enumerate() {
+            c.values[i] = c.values[i].max(v);
+            if draw_in {
+                c.target[i] = c.target[i].max(v);
+            }
+        }
+        if draw_in {
+            c.settling = c.values.iter().zip(&c.target).any(|(v, t)| v < t);
+        }
+        c.changed = counter;
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> ExploreSnapshot {
         ExploreSnapshot {
             cell_size: self.cell_size,
@@ -258,7 +458,7 @@ impl ExploreMask {
             chunks: self
                 .chunks
                 .iter()
-                .map(|(&key, c)| (key, c.values.clone()))
+                .map(|(&key, c)| (key, self.settled(c).to_vec()))
                 .collect(),
         }
     }
@@ -280,6 +480,8 @@ impl ExploreMask {
                 *key,
                 MaskChunk {
                     values: values.clone(),
+                    target: Vec::new(),
+                    settling: false,
                     changed: mask.counter,
                 },
             );

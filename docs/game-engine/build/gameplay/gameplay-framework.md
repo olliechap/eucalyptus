@@ -1048,7 +1048,7 @@ The existing follower tests pass unchanged. New tests:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-34 | todo |
+| P3c | S | GAME-34 | review |
 
 **Scope.** `euc_gameplay` has sprint with stamina for 3D pawns; the top-down `Walker` has
 neither, so a game swaps two `WalkerParams` per tick and writes its own meter. Move stamina into
@@ -1059,6 +1059,61 @@ exhaustion holds until the threshold; the 3D movement tests pass unchanged.
 
 **Spec.** The gameplay-framework spec's movement and attributes sections, and its top-down
 section.
+
+**Built (review).** Moved from P4 to P3c after the second round of feedback from a 2D game
+(2026-11-07). In `euc_gameplay_topdown`:
+- **`Stamina` and `StaminaParams`** (`stamina.rs`): `max`, `drain` and `regen` a second, a
+  `regen_delay_s` after the last use, and an exhausted state from empty until the meter refills
+  to `recover_fraction`. `Stamina::step(params, using, dt) -> bool` drains and grants the action
+  while it can be used and refills otherwise (holding the button while exhausted refills as if
+  at rest); `spend(amount)` takes a one-off cost such as a dodge. Plain arithmetic, serde, no
+  allocation.
+- **`Walker::step_scaled(params, wish, speed_scale, dt, world)`**: `step` with the top speed
+  scaled, for a sprint or a slow; `step` is `step_scaled` with 1.
+- **Not done: sharing with the 3D movement.** `euc_gameplay`'s stamina is climb stamina (hang
+  when empty, resume at `stamina_resume`, ladder drain), a different model, and the top-down
+  crate cannot depend on `euc_gameplay` without pulling physics into the lean 2D client. The 3D
+  movement is unchanged; moving it onto `Stamina` would change its goldens and is left for when
+  3D sprint stamina is built.
+
+Tests (`tests.rs`): `stamina_drains_waits_then_refills`,
+`stamina_exhaustion_holds_until_the_recovery_fraction`, `stamina_spend_and_bad_input`,
+`walker_step_scaled_by_one_is_step_and_a_sprint_is_faster`.
+
+### GAME-37 Top-down perception
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | GAME-34, TILE-06 | review |
+
+**Scope.** Top-down NPCs in every 2D game ask the same questions: can this guard see the player
+(range, a view cone, line of sight), who heard that shot (a radius), and how long before it
+reacts. `euc_behavior`'s perception is for 3D brains over physics. Add a small per-target
+`Perception` to `euc_gameplay_topdown`: sight by range, cone and the world's line of sight, a
+near ring noticed in any direction, hearing events with a radius, a reaction delay before
+awareness, and a last-known position that fades. Tests: range, cone and wall cases; the reaction
+delay and the memory fade over fixed ticks; hearing through walls; deterministic order.
+
+**Spec.** The gameplay-framework spec's top-down section; the behaviour spec's perception (for
+the 3D model it does not replace).
+
+**Built (review).** `perception.rs`:
+- **`TopDownSight`**, the one query perception needs (`line_of_sight`), implemented for
+  `CollisionWorld`.
+- **`PerceptionParams`** (sight range and half angle, near range, reaction and memory seconds)
+  and **`SoundEvent { pos, radius }`**.
+- **`Perception`** for one NPC and one target: `can_see(params, world, eye, facing, target)`
+  (cone by a dot product against `det::cos`, then line of sight), and `step(params, world, eye,
+  facing, target, sounds, dt) -> Awareness`. Sight raises `Noticing` to `Aware` after
+  `reaction_s` in view (a glimpse restarts it); a heard sound (the nearest) moves the
+  last-known point and makes an unaware NPC `Noticing`; with nothing sensed for `memory_s` the
+  NPC forgets. `last_known`, `confidence` (1 falling to 0 over the memory), `sees`, `alert` and
+  `forget`.
+- **`heard_by(sound, listeners, out)`** lists the listeners in earshot, in slice order.
+
+Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
+`awareness_waits_for_the_reaction_then_fades_from_memory`,
+`sounds_are_heard_within_their_radius_through_walls`.
 
 ## Module rules for implementers
 

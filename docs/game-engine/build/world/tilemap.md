@@ -332,7 +332,7 @@ tracking, a snapshot round trip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TILE-07 | todo |
+| P3c | S | TILE-07 | review |
 
 **Scope.** Melee and area attacks ask "what is in this arc in front of me". Add `overlap_circle`
 and `overlap_arc(origin, facing, half_angle, radius)` over blockers (through TILE-07's index),
@@ -341,6 +341,105 @@ returning blocker ids in slot order, with an option to drop those behind a wall 
 occlusion, deterministic order.
 
 **Spec.** The tilemap spec's collision section.
+
+**Built (review).** Moved from P4 to P3c after the second round of feedback from a 2D game
+(2026-11-07), and changed to query the game's **moving bodies**, which is what the game asked
+for: blockers are static props, while what a swing hits is players and NPCs, which a game keeps
+itself. `query.rs`:
+- **`Body { id, pos, radius }`**, a slice the game builds each tick.
+- **`Sector::new(origin, facing, half_angle, radius)`** makes the arc's edges once with
+  `euc_math::det`; `overlaps(center, r)` tests a circle against it with `+ − × ÷` and `sqrt`
+  only (the wedge by a dot product, then the two edges, so a body whose circle crosses an edge
+  counts). A half angle of π is a full circle.
+- **`overlap_circle(bodies, center, radius, out)`** and **`overlap_arc(bodies, arc, out)`** push
+  ids in slice order; **`CollisionWorld::overlap_arc_visible`** keeps only bodies the arc's
+  origin has line of sight to.
+
+Tests (`query_tests.rs`): `circle_overlap_counts_the_body_radius_in_slice_order`,
+`arc_angle_and_radius_edges`, `arc_query_lists_ids_in_order_and_walls_block_the_visible_one`.
+
+### TILE-10 Hitscan against moving bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | TILE-09 | review |
+
+**Scope.** Bullets and pellets want "the first body this ray passes within r of, before the
+first wall". Add a ray-versus-circles query over TILE-09's `Body` slice, stopped by
+`CollisionWorld::raycast`. Tests: nearest body wins, walls and ray-blocking blockers stop it,
+padding, ties, an origin inside a body.
+
+**Spec.** The tilemap spec's collision section.
+
+**Built (review).** `CollisionWorld::raycast_bodies(bodies, origin, dir, max_distance, pad,
+skip) -> Option<BodyHit>` (`query.rs`): the world's raycast bounds the ray, then each body's
+circle grown by `pad` is tested in slice order, the nearest entry winning and ties going to the
+earlier body; `skip` leaves out the shooter. `BodyHit` carries the id, the slice index, the
+distance and the entry point; an origin inside a body is a hit at 0.
+
+Tests (`query_tests.rs`): `ray_hits_the_nearest_body_before_the_wall`,
+`ray_ties_go_to_the_earlier_body_and_an_origin_inside_is_distance_zero`.
+
+### TILE-11 Draw-in and ragged edges for exploration masks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | TILE-08 | review |
+
+**Scope.** Newly seen ground should fill in over about a second, and the rim of what is seen
+should wobble rather than be a clean circle. Give `ExploreMask` an optional draw-in: reveals
+raise a target and `advance(dt)` moves shown values toward it at a rate; and an optional noise
+term on the reveal falloff. Off by default, so existing masks behave as before. Tests: the fill
+rate over fixed ticks, turning draw-in off, snapshots saving targets, a repeatable ragged rim.
+
+**Spec.** The tilemap spec's exploration masks.
+
+**Built (review).** In `explore.rs`:
+- **Draw-in.** `set_draw_in(Some(rate))` keeps a target per value in each chunk; reveals raise
+  targets and `value`, `changed_since` and uploads follow the shown values. `advance(dt)` raises
+  shown values by `rate × dt` (fractions carried, so the fill speed does not depend on the tick)
+  in chunks still settling. `target(cell)` reads what a cell is heading for; `set_draw_in(None)`
+  shows every target at once. Snapshots save targets.
+- **Ragged edge.** `set_edge_noise(Some(EdgeNoise { amplitude, scale, seed }))` moves each cell's
+  distance from a reveal's centre by up to `amplitude` metres of `euc_math` value noise over
+  world space, so the rim is ragged but fixed in the world.
+
+Tests (`stream_tests.rs`): `draw_in_rises_toward_the_target_at_its_rate`,
+`turning_draw_in_off_shows_every_target_and_snapshots_save_targets`,
+`edge_noise_makes_a_ragged_but_repeatable_rim`.
+
+### TILE-12 Streaming helpers for endless 2D maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | TILE-08 | review |
+
+**Scope.** A map with no edge generates regions round the player, adds their collision as they
+arrive (`CollisionWorld::insert_chunk` already takes any key), and keeps the reveal field only
+near the camera. Add a `StreamedGrid` that lists the regions to load within one radius and to
+unload beyond a larger one, and let `ExploreMask` hand a chunk out and take it back, so a game
+saves far chunks and reloads them. `ChunkCache` bakes per chunk already and needs no window.
+Tests: load order, the hysteresis gap, unloads in key order, `forget`, bad layouts; a chunk out
+and back keeps reveals made meanwhile.
+
+**Spec.** The tilemap spec's collision and exploration sections; the iso spec's chunk cache.
+
+**Built (review).**
+- **`StreamedGrid`** (`stream.rs`): square regions of `region_size` metres, loaded while any part
+  is within `load_radius` of the centre and unloaded once all of it is beyond `unload_radius`
+  (at least the load radius, so a player on an edge does not thrash). `update(center, changes)`
+  fills a `StreamChanges` with loads nearest first (ties in key order) and unloads in key order;
+  `forget(key)` drops one without listing it; `region_at`, `region_bounds`, `distance`,
+  `is_loaded`, `loaded`. The unload square is capped at `MAX_STREAM_SPAN` (1024) regions across.
+  It returns lists rather than taking callbacks, so a game can borrow its world while acting on
+  them.
+- **`ExploreMask::take_chunk(key)`** returns a chunk's settled values and removes it;
+  **`insert_chunk(key, values)`** puts them back, raising cells so reveals made while it was
+  away are kept, and marks it changed.
+
+Tests (`stream_tests.rs`): `chunks_leave_and_come_back_without_losing_reveals`,
+`streamed_regions_load_nearest_first_and_unload_past_the_gap`,
+`streamed_grid_rejects_bad_layouts`.
 
 ## Module rules for implementers
 

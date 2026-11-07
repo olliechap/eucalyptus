@@ -77,34 +77,34 @@ fn ramps_refuse_no_steps_or_too_many() {
 }
 
 fn ground(palette_id: u16) -> Draw<'static> {
-    Draw {
-        prim: Prim::Box {
+    Draw::new(
+        Prim::Box {
             center: Vec3::new(0.0, 0.0, -0.5),
             half: Vec3::new(30.0, 30.0, 0.5),
             yaw: 0.0,
         },
-        paint: Paint::Ramp(palette_id),
-    }
+        Paint::Ramp(palette_id),
+    )
 }
 
 fn scene(id: u16) -> Vec<Draw<'static>> {
     vec![
         ground(id),
-        Draw {
-            prim: Prim::Sphere {
+        Draw::new(
+            Prim::Sphere {
                 center: Vec3::new(0.5, 0.3, 1.0),
                 radius: 1.0,
             },
-            paint: Paint::Ramp(id),
-        },
-        Draw {
-            prim: Prim::Box {
+            Paint::Ramp(id),
+        ),
+        Draw::new(
+            Prim::Box {
                 center: Vec3::new(-1.5, -1.0, 0.6),
                 half: Vec3::new(0.6, 0.6, 0.6),
                 yaw: 0.4,
             },
-            paint: Paint::Ramp(id),
-        },
+            Paint::Ramp(id),
+        ),
     ]
 }
 

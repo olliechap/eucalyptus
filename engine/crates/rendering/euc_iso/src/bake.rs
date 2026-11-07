@@ -1,15 +1,25 @@
 //! Chunk baking: static scenery drawn once per world chunk into a cached raster the first time
 //! the chunk comes near the view, kept under a memory budget, and composed each frame under
-//! the dynamic primitives.
+//! the dynamic primitives. Baked chunks may keep an under layer (ISO-08), swaying texels and
+//! decals written after the bake (ISO-09), and baked ground (ISO-10).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use euc_math::Vec2;
+use euc_math::{Vec2, Vec3};
+use euc_reflect::settings::SettingValue;
 use euc_tilemap::ExploreMask;
 
-use crate::frame::{Draw, IsoFrame, Rgba8, Texel};
-use crate::projection::IsoProjection;
-use crate::shade::bayer_threshold;
+use crate::frame::{
+    insert, sway_offset, world_point, world_point_at, Draw, IsoFrame, IsoImage, Paint, Rgba8, Sway,
+    Texel,
+};
+use crate::ground::{GroundPaint, GroundSample};
+use crate::layers::unseen;
+use crate::projection::{IsoBasis, IsoProjection};
+
+/// `iso.flutter_fps`: how many times a second baked scenery's sway steps.
+pub const FLUTTER_FPS: &str = "iso.flutter_fps";
 
 /// A square chunk of the ground plane, by its index: chunk (`x`, `y`) covers
 /// `[x·size, (x+1)·size) × [y·size, (y+1)·size)` metres.
@@ -17,6 +27,110 @@ use crate::shade::bayer_threshold;
 pub struct ChunkKey {
     pub x: i32,
     pub y: i32,
+}
+
+/// A mark written into baked chunks after the bake (ISO-09), such as a stain on the ground. It
+/// paints the baked texels whose world point lies inside its shape on the ground and no higher
+/// than `max_height`, in both layers, without baking again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decal {
+    /// Its centre on the ground, metres.
+    pub center: Vec2,
+    /// The highest world `z`, metres, it paints, so walls and props beside it keep their colour.
+    pub max_height: f32,
+    pub shape: DecalShape,
+}
+
+/// What a [`Decal`] paints.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DecalShape {
+    /// A disc of `radius` metres painted with `paint`: a ramp paint shades with the surface.
+    Disc { radius: f32, paint: Paint },
+    /// An image laid flat on the ground, centred, `metres_per_texel` a texel: texels with alpha
+    /// of 128 or more paint their colour, unshaded.
+    Image {
+        image: Arc<IsoImage>,
+        metres_per_texel: f32,
+    },
+}
+
+impl Decal {
+    /// The default highest `z` a decal paints, metres: the ground and a little above.
+    pub const DEFAULT_MAX_HEIGHT: f32 = 0.05;
+
+    /// A disc on the ground.
+    pub fn disc(center: Vec2, radius: f32, paint: Paint) -> Self {
+        Self {
+            center,
+            max_height: Self::DEFAULT_MAX_HEIGHT,
+            shape: DecalShape::Disc { radius, paint },
+        }
+    }
+
+    /// An image on the ground.
+    pub fn image(center: Vec2, image: Arc<IsoImage>, metres_per_texel: f32) -> Self {
+        Self {
+            center,
+            max_height: Self::DEFAULT_MAX_HEIGHT,
+            shape: DecalShape::Image {
+                image,
+                metres_per_texel,
+            },
+        }
+    }
+
+    pub fn with_max_height(self, max_height: f32) -> Self {
+        Self { max_height, ..self }
+    }
+
+    /// Half its extent on the ground, metres.
+    fn half_extent(&self) -> Vec2 {
+        match &self.shape {
+            DecalShape::Disc { radius, .. } => Vec2::new(radius.abs(), radius.abs()),
+            DecalShape::Image {
+                image,
+                metres_per_texel,
+            } => {
+                Vec2::new(image.width as f32, image.height as f32) * (metres_per_texel.abs() * 0.5)
+            }
+        }
+    }
+
+    /// What it paints at ground point `p`: a colour and a paint code.
+    fn paint_at(&self, p: Vec2) -> Option<(Rgba8, u16)> {
+        match &self.shape {
+            DecalShape::Disc { radius, paint } => {
+                ((p - self.center).length() <= radius.abs()).then(|| (paint.color(), paint.code()))
+            }
+            DecalShape::Image {
+                image,
+                metres_per_texel,
+            } => {
+                if metres_per_texel.is_nan() || *metres_per_texel <= 0.0 {
+                    return None;
+                }
+                let corner = self.center - self.half_extent();
+                let local = (p - corner) * (1.0 / metres_per_texel);
+                let (x, y) = (local.x.floor(), local.y.floor());
+                if !(x >= 0.0 && y >= 0.0 && x < image.width as f32 && y < image.height as f32) {
+                    return None;
+                }
+                let i = (y as usize * image.width as usize + x as usize) * 4;
+                let t = &image.rgba[i..i + 4];
+                (t[3] >= 128).then_some(([t[0], t[1], t[2], 255], Texel::FLAT_PAINT))
+            }
+        }
+    }
+}
+
+/// A texel of a swaying primitive, kept apart from the static raster (ISO-09).
+#[derive(Clone, Copy, Debug)]
+struct FlutterTexel {
+    /// Its pixel in the raster.
+    x: i32,
+    y: i32,
+    texel: Texel,
+    sway: Sway,
 }
 
 /// One chunk's static scenery drawn at the cache's projection, in unshifted screen pixels.
@@ -27,13 +141,76 @@ struct Baked {
     width: u32,
     height: u32,
     texels: Vec<Texel>,
+    /// The under layer, when the cache keeps one; otherwise empty.
+    under: Vec<Texel>,
+    /// Swaying texels, composed with an offset each flutter step.
+    flutter: Vec<FlutterTexel>,
     /// The frame it was last composed in.
     used: u64,
 }
 
 impl Baked {
     fn bytes(&self) -> usize {
-        self.texels.len() * std::mem::size_of::<Texel>()
+        (self.texels.len() + self.under.len()) * std::mem::size_of::<Texel>()
+            + self.flutter.len() * std::mem::size_of::<FlutterTexel>()
+    }
+
+    /// Paints `decal` into the raster's texels. Returns the texels painted.
+    fn apply_decal(&mut self, basis: &IsoBasis, decal: &Decal) -> u32 {
+        if self.width == 0 || self.height == 0 {
+            return 0;
+        }
+        // The decal's screen bounds: its ground square from the ground up to its max height.
+        let half = decal.half_extent();
+        let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            for z in [decal.max_height.min(0.0) - 1.0, decal.max_height] {
+                let c = decal.center + Vec2::new(half.x * sx, half.y * sy);
+                let s = basis.world_to_screen(Vec3::new(c.x, c.y, z));
+                lo = lo.min(s);
+                hi = hi.max(s);
+            }
+        }
+        if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
+            return 0;
+        }
+        let x0 = (lo.x.floor() as i32 - self.at[0]).max(0);
+        let y0 = (lo.y.floor() as i32 - self.at[1]).max(0);
+        let x1 = (hi.x.ceil() as i32 + 1 - self.at[0]).min(self.width as i32);
+        let y1 = (hi.y.ceil() as i32 + 1 - self.at[1]).min(self.height as i32);
+        let w = self.width as usize;
+        let at = self.at;
+        let mut painted = 0;
+        let mut layer = |texels: &mut [Texel]| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let t = &mut texels[y as usize * w + x as usize];
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let p = world_point_at(
+                        basis,
+                        (at[0] + x) as f32 + 0.5,
+                        (at[1] + y) as f32 + 0.5,
+                        t.depth,
+                    );
+                    if p.z > decal.max_height {
+                        continue;
+                    }
+                    if let Some((color, code)) = decal.paint_at(Vec2::new(p.x, p.y)) {
+                        t.color = color;
+                        t.paint = code;
+                        t.flags &= !Texel::ANIMATED;
+                        painted += 1;
+                    }
+                }
+            }
+        };
+        layer(&mut self.texels);
+        if !self.under.is_empty() {
+            layer(&mut self.under);
+        }
+        painted
     }
 }
 
@@ -49,6 +226,8 @@ pub struct BakeReport {
     pub bytes: usize,
 }
 
+type GroundFn<'g> = &'g mut dyn FnMut(GroundSample) -> Option<GroundPaint>;
+
 /// Cached rasters of static scenery by chunk.
 ///
 /// The rasters are drawn with the cache's projection with its origin at zero, so they stay
@@ -56,6 +235,11 @@ pub struct BakeReport {
 /// whose projection differs in anything but a whole-pixel origin needs a [`ChunkCache::clear`].
 /// Each primitive belongs to the one chunk the game lists it under, and that chunk's raster
 /// covers all of its pixels, so a primitive crossing a chunk edge is drawn once.
+///
+/// Off by default, so a cache built with [`ChunkCache::new`] alone bakes as ISO-06 did: an
+/// under layer ([`ChunkCache::with_under_layer`]), baked ground
+/// ([`ChunkCache::update_with_ground`]), swaying primitives ([`Draw::with_sway`]) and decals
+/// ([`ChunkCache::add_decal`]).
 pub struct ChunkCache {
     projection: IsoProjection,
     chunk_size: f32,
@@ -65,9 +249,17 @@ pub struct ChunkCache {
     budget_bytes: usize,
     baked: BTreeMap<ChunkKey, Baked>,
     frame: u64,
+    under_layer: bool,
+    ground_height: f32,
+    flutter_fps: f32,
+    flutter_step: u32,
+    decals: Vec<Decal>,
 }
 
 impl ChunkCache {
+    /// The default [`FLUTTER_FPS`].
+    pub const DEFAULT_FLUTTER_FPS: f32 = 8.0;
+
     /// A cache for `projection` (its origin is ignored) with chunks of `chunk_size` metres.
     pub fn new(
         projection: IsoProjection,
@@ -85,7 +277,32 @@ impl ChunkCache {
             budget_bytes,
             baked: BTreeMap::new(),
             frame: 0,
+            under_layer: false,
+            ground_height: 0.0,
+            flutter_fps: Self::DEFAULT_FLUTTER_FPS,
+            flutter_step: 0,
+            decals: Vec::new(),
         }
+    }
+
+    /// Bakes an under layer with every chunk (ISO-08), composed into frames that keep one, so
+    /// [`crate::reveal_anchors`] and [`IsoFrame::cut_near`] can fall through baked scenery. It
+    /// doubles a raster's bytes. Drops what is baked.
+    pub fn with_under_layer(mut self) -> Self {
+        self.under_layer = true;
+        self.baked.clear();
+        self
+    }
+
+    /// The height of the ground [`ChunkCache::update_with_ground`] bakes, metres (0 unless set).
+    pub fn with_ground_height(mut self, height: f32) -> Self {
+        self.ground_height = if height.is_finite() { height } else { 0.0 };
+        self.baked.clear();
+        self
+    }
+
+    pub fn has_under_layer(&self) -> bool {
+        self.under_layer
     }
 
     pub fn chunk_size(&self) -> f32 {
@@ -129,6 +346,69 @@ impl ChunkCache {
         self.baked.remove(&key);
     }
 
+    /// Applies [`FLUTTER_FPS`]. True when the key is it and the value is a positive number.
+    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key != FLUTTER_FPS {
+            return false;
+        }
+        match value.as_f64() {
+            Some(v) if v.is_finite() && v > 0.0 => {
+                self.flutter_fps = v as f32;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How many times a second the sway steps.
+    pub fn flutter_fps(&self) -> f32 {
+        self.flutter_fps
+    }
+
+    /// The flutter step [`ChunkCache::compose`] moves swaying texels by.
+    pub fn flutter_step(&self) -> u32 {
+        self.flutter_step
+    }
+
+    /// Sets the flutter step directly.
+    pub fn set_flutter_step(&mut self, step: u32) {
+        self.flutter_step = step;
+    }
+
+    /// Sets the flutter step from the frame clock: `floor(time_s × flutter_fps)`.
+    pub fn set_flutter_time(&mut self, time_s: f64) {
+        let step = (time_s * self.flutter_fps as f64).floor();
+        self.flutter_step = if step.is_finite() && step > 0.0 {
+            (step as u64 % (u32::MAX as u64 + 1)) as u32
+        } else {
+            0
+        };
+    }
+
+    /// Writes `decal` into every baked chunk it covers and keeps it, so a chunk baked later (or
+    /// again after eviction) gets it too. Returns the texels painted now.
+    pub fn add_decal(&mut self, decal: Decal) -> u32 {
+        let basis = self.projection.basis();
+        let painted = self
+            .baked
+            .values_mut()
+            .map(|b| b.apply_decal(&basis, &decal))
+            .sum();
+        self.decals.push(decal);
+        painted
+    }
+
+    /// The decals kept, in the order they were added.
+    pub fn decals(&self) -> &[Decal] {
+        &self.decals
+    }
+
+    /// Forgets the decals. Baked rasters keep what they were painted with until they are
+    /// baked again ([`ChunkCache::clear`], [`ChunkCache::invalidate`]).
+    pub fn clear_decals(&mut self) {
+        self.decals.clear();
+    }
+
     /// The chunks whose scenery may show in a `view` of canvas pixels drawn with `proj` (whose
     /// origin is whole pixels), widened by `margin` chunks, in key order.
     pub fn chunks_near(&self, proj: &IsoProjection, view: [u32; 2], margin: u32) -> Vec<ChunkKey> {
@@ -170,7 +450,33 @@ impl ChunkCache {
         proj: &IsoProjection,
         view: [u32; 2],
         margin: u32,
+        scenery: impl FnMut(ChunkKey, &mut Vec<Draw<'s>>),
+    ) -> BakeReport {
+        self.update_inner(proj, view, margin, scenery, None)
+    }
+
+    /// [`ChunkCache::update`], with each new chunk's ground baked first (ISO-10): the plane at
+    /// the cache's ground height over the chunk's square, coloured per pixel by `ground` as
+    /// [`IsoFrame::draw_ground`] colours it. Animated ground keeps its flag in the raster, so
+    /// [`IsoFrame::repaint_animated`] recolours it each frame after [`ChunkCache::compose`].
+    pub fn update_with_ground<'s>(
+        &mut self,
+        proj: &IsoProjection,
+        view: [u32; 2],
+        margin: u32,
+        scenery: impl FnMut(ChunkKey, &mut Vec<Draw<'s>>),
+        mut ground: impl FnMut(GroundSample) -> Option<GroundPaint>,
+    ) -> BakeReport {
+        self.update_inner(proj, view, margin, scenery, Some(&mut ground))
+    }
+
+    fn update_inner<'s>(
+        &mut self,
+        proj: &IsoProjection,
+        view: [u32; 2],
+        margin: u32,
         mut scenery: impl FnMut(ChunkKey, &mut Vec<Draw<'s>>),
+        mut ground: Option<GroundFn<'_>>,
     ) -> BakeReport {
         self.frame += 1;
         let near = self.chunks_near(proj, view, margin);
@@ -183,7 +489,11 @@ impl ChunkCache {
             }
             draws.clear();
             scenery(key, &mut draws);
-            let baked = self.bake(&draws);
+            let baked = self.bake(
+                key,
+                &draws,
+                ground.as_mut().map(|g| &mut **g as GroundFn<'_>),
+            );
             self.baked.insert(key, baked);
             report.baked.push(key);
         }
@@ -210,8 +520,8 @@ impl ChunkCache {
         report
     }
 
-    fn bake(&self, draws: &[Draw<'_>]) -> Baked {
-        // A raster covering every pixel the primitives reach.
+    fn bake(&self, key: ChunkKey, draws: &[Draw<'_>], ground: Option<GroundFn<'_>>) -> Baked {
+        // A raster covering every pixel the primitives, and the chunk's ground, reach.
         let basis = self.projection.basis();
         let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
         for d in draws {
@@ -220,40 +530,125 @@ impl ChunkCache {
                 hi = [hi[0].max(x1), hi[1].max(y1)];
             }
         }
+        if ground.is_some() {
+            let s = self.chunk_size;
+            let base = Vec2::new(key.x as f32 * s, key.y as f32 * s);
+            for c in [(0.0, 0.0), (s, 0.0), (0.0, s), (s, s)] {
+                let p = basis.world_to_screen(Vec3::new(
+                    base.x + c.0,
+                    base.y + c.1,
+                    self.ground_height,
+                ));
+                if p.x.is_finite() && p.y.is_finite() {
+                    lo = [lo[0].min(p.x.floor() as i32), lo[1].min(p.y.floor() as i32)];
+                    hi = [
+                        hi[0].max(p.x.ceil() as i32 + 1),
+                        hi[1].max(p.y.ceil() as i32 + 1),
+                    ];
+                }
+            }
+        }
         if lo[0] >= hi[0] || lo[1] >= hi[1] {
             return Baked {
                 at: [0, 0],
                 width: 0,
                 height: 0,
                 texels: Vec::new(),
+                under: Vec::new(),
+                flutter: Vec::new(),
                 used: self.frame,
             };
         }
         let (w, h) = ((hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32);
-        let mut frame = IsoFrame::new(w, h);
+        let mut frame = if self.under_layer {
+            IsoFrame::with_under_layer(w, h)
+        } else {
+            IsoFrame::new(w, h)
+        };
         let proj = IsoProjection {
             origin: Vec2::new(-lo[0] as f32, -lo[1] as f32),
             ..self.projection
         };
-        frame.draw(&proj, draws);
-        Baked {
+        if let Some(ground) = ground {
+            frame.draw_ground(&proj, self.ground_height, |g| {
+                (self.chunk_of(g.world) == key).then(|| ground(g)).flatten()
+            });
+        }
+        let swaying = draws.iter().any(|d| d.sway.is_some());
+        if swaying {
+            let still: Vec<Draw<'_>> = draws.iter().filter(|d| d.sway.is_none()).copied().collect();
+            frame.draw(&proj, &still);
+        } else {
+            frame.draw(&proj, draws);
+        }
+        let flutter = if swaying {
+            self.bake_flutter(&proj, draws, w, h)
+        } else {
+            Vec::new()
+        };
+        let (texels, under) = frame.into_layers();
+        let mut baked = Baked {
             at: lo,
             width: w,
             height: h,
-            texels: frame.texels().to_vec(),
+            texels,
+            under,
+            flutter,
             used: self.frame,
+        };
+        for decal in &self.decals {
+            baked.apply_decal(&basis, decal);
         }
+        baked
+    }
+
+    /// The texels of the swaying primitives, drawn one sway at a time so each keeps its own.
+    fn bake_flutter(
+        &self,
+        proj: &IsoProjection,
+        draws: &[Draw<'_>],
+        w: u32,
+        h: u32,
+    ) -> Vec<FlutterTexel> {
+        let mut sways: Vec<Sway> = draws.iter().filter_map(|d| d.sway).collect();
+        sways.sort_by_key(|s| (s.phase, s.amplitude));
+        sways.dedup();
+        let mut frame = IsoFrame::new(w, h);
+        let mut group = Vec::new();
+        let mut out = Vec::new();
+        for sway in sways {
+            frame.clear();
+            group.clear();
+            group.extend(draws.iter().filter(|d| d.sway == Some(sway)).copied());
+            frame.draw(proj, &group);
+            for (i, t) in frame.texels().iter().enumerate() {
+                if !t.is_empty() {
+                    out.push(FlutterTexel {
+                        x: (i as u32 % w) as i32,
+                        y: (i as u32 / w) as i32,
+                        texel: *t,
+                        sway,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Empties `frame` and copies every baked chunk into it with a depth test, in key order,
     /// for a frame drawn with `proj` (the cache's projection with a whole-pixel origin). Draw
     /// the dynamic primitives over it with [`IsoFrame::draw`]: the result is the frame a full
     /// redraw of the same chunks' scenery (in key order) and the dynamic primitives gives.
+    ///
+    /// A frame with an under layer gets the chunks' under layers too. Swaying texels are added
+    /// after the rasters, moved sideways by [`sway_offset`] at the cache's flutter step.
     pub fn compose(&mut self, frame: &mut IsoFrame, proj: &IsoProjection) {
         frame.clear();
         let (fw, fh) = (frame.width() as i32, frame.height() as i32);
         let (ox, oy) = (proj.origin.x.floor() as i32, proj.origin.y.floor() as i32);
         let width = frame.width() as usize;
+        let step = self.flutter_step;
+        let (top, mut under) = frame.layers_mut();
         for b in self.baked.values_mut() {
             b.used = self.frame;
             // The raster's corner in this frame's pixels.
@@ -262,28 +657,55 @@ impl ChunkCache {
             let x1 = (bx + b.width as i32).min(fw);
             let y0 = by.max(0);
             let y1 = (by + b.height as i32).min(fh);
-            if x0 >= x1 || y0 >= y1 {
-                continue;
-            }
-            let texels = frame.texels_mut();
-            for y in y0..y1 {
-                let src = ((y - by) as usize) * b.width as usize;
-                let dst = y as usize * width;
-                for x in x0..x1 {
-                    let s = &b.texels[src + (x - bx) as usize];
-                    let d = &mut texels[dst + x as usize];
-                    if s.depth > d.depth {
-                        *d = *s;
+            if x0 < x1 && y0 < y1 {
+                let has_under = !b.under.is_empty();
+                for y in y0..y1 {
+                    let src = ((y - by) as usize) * b.width as usize;
+                    let dst = y as usize * width;
+                    for x in x0..x1 {
+                        let si = src + (x - bx) as usize;
+                        let di = dst + x as usize;
+                        let s = &b.texels[si];
+                        match under.as_deref_mut() {
+                            None => {
+                                if s.depth > top[di].depth {
+                                    top[di] = *s;
+                                }
+                            }
+                            Some(u) => {
+                                if !s.is_empty() {
+                                    insert(&mut top[di], Some(&mut u[di]), *s);
+                                }
+                                if has_under && !b.under[si].is_empty() {
+                                    insert(&mut top[di], Some(&mut u[di]), b.under[si]);
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            for f in &b.flutter {
+                let x = bx + f.x + sway_offset(f.sway.phase, step, f.sway.amplitude);
+                let y = by + f.y;
+                if x < 0 || y < 0 || x >= fw || y >= fh {
+                    continue;
+                }
+                let di = y as usize * width + x as usize;
+                insert(
+                    &mut top[di],
+                    under.as_deref_mut().map(|u| &mut u[di]),
+                    f.texel,
+                );
             }
         }
     }
 }
 
-/// Draws an exploration mask (TILE-08) over a drawn frame as a dither: a pixel whose ground
-/// point's seen value (0 to 255) is below its Bayer threshold turns to `fog`. Unseen ground is
-/// hidden, seen ground shows, and the edge between them dithers. Call after the shading.
+/// Draws an exploration mask (TILE-08) over a drawn frame as a dither: a pixel whose seen
+/// value (0 to 255) is below its Bayer threshold turns to `fog`. The value is read at the
+/// texel's [`Texel::anchor`] when it has one (ISO-08), so an anchored object fogs whole, and at
+/// its ground point otherwise. Unseen ground is hidden, seen ground shows, and the edge between
+/// them dithers. Call after the shading.
 pub fn draw_explore_mask(
     frame: &mut IsoFrame,
     proj: &IsoProjection,
@@ -292,21 +714,21 @@ pub fn draw_explore_mask(
 ) {
     let basis = proj.basis();
     let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
-    let (w, h) = (frame.width(), frame.height());
-    let mut hide = Vec::new();
-    for y in 0..h {
-        for x in 0..w {
-            let Some(p) = frame.world_at(&basis, x, y) else {
-                continue;
-            };
-            let seen = mask.value_at(Vec2::new(p.x, p.y)) as f32 / 255.0;
-            if seen < bayer_threshold(x, y, origin) {
-                hide.push((y * w + x) as usize);
-            }
+    let w = frame.width().max(1);
+    for (i, t) in frame.texels_mut().iter_mut().enumerate() {
+        if t.is_empty() {
+            continue;
         }
-    }
-    let texels = frame.texels_mut();
-    for i in hide {
-        texels[i].color = fog;
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let p = match t.anchor {
+            Some(a) => a,
+            None => {
+                let p = world_point(&basis, x, y, t.depth);
+                Vec2::new(p.x, p.y)
+            }
+        };
+        if unseen(mask, p, x, y, origin) {
+            t.color = fog;
+        }
     }
 }

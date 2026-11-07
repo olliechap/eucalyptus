@@ -72,7 +72,7 @@ pub use raw_mouse::{
     decode_raw_mouse, event_ring, EventConsumer, EventProducer, MouseBackend, RawMouseThread,
     RawOpener, RawSink, RawSource, BACKLOG_LIMIT,
 };
-pub use storage::{known_dir, read_file, write_atomic, KnownDir};
+pub use storage::{known_dir, load_or_quarantine, read_file, write_atomic, KnownDir, Loaded};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
 pub use winit_input::{

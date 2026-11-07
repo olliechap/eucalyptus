@@ -349,6 +349,27 @@ its tests passing unchanged. The tools reach a session through the session acces
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### INPUT-15 Key repeat trigger
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | — | review |
+
+**Scope.** Menus step a selection on press, then repeat after a delay while the key or stick is
+held. `Trigger::Pulse` repeats at one interval from the press; add `Trigger::Repeat { delay_secs,
+interval_secs }`, timed from event timestamps like the other triggers. Tests: the press, nothing
+before the delay, then one fire per interval, then release.
+
+**Spec.** The input spec's triggers; `trigger.rs`.
+
+**Built (review).** `Trigger::Repeat { delay_secs, interval_secs }` in `trigger.rs`: `Triggered`
+on the press, again once held for `delay_secs`, then every `interval_secs`, `Ongoing` between,
+`Completed` on release. It serialises in RON like the other triggers. A `ui` context with
+navigate, confirm and back bound to it is the game's data; the menu widget the feedback also
+asked for is not added, since `euc_ui` draws menus.
+
+Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
+
 ## Module rules for implementers
 
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.

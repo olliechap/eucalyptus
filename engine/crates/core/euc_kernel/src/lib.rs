@@ -48,7 +48,7 @@ pub use agent_surface::{KernelSurface, SessionKernel};
 pub use latency::{
     FramePacingHook, LatencyLog, LatencyMarkers, LatencyPoint, GPU_DONE_DEPTH, LATENCY_SPANS,
 };
-pub use scope::Scope;
+pub use scope::{RowBuffers, Scope};
 pub use server::{
     LoopClock, ManualLoopClock, ManualTime, ServerRunSummary, SystemLoopClock, TickReport,
 };

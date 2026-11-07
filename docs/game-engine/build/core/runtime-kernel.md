@@ -872,6 +872,30 @@ without a scope. The pool runs scoped jobs on the caller when it has no workers,
 single-thread deterministic and shuffle modes need no separate path. The crate docs' example
 fills a 320 × 180 image by eight-row bands.
 
+### KERN-22 Parallel rows over several buffers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | KERN-21 | review |
+
+**Scope.** A CPU-drawn frame is often several per-pixel arrays (colour, depth, a kind, a shade
+flag). `parallel_chunks_mut` splits one slice; splitting four in step needed a struct of all four
+per pixel. Add `JobSystem::parallel_rows(width, rows_per_job, buffers, f)` over a `&mut [T]` or a
+tuple of two to four of them, with no `unsafe`. Tests: four buffers of different element types
+give the same frame in every kernel mode and band height; one and two buffers; empty buffers;
+mismatched lengths panic.
+
+**Spec.** The runtime-kernel spec's job system; `scope.rs`.
+
+**Built (review).** `JobSystem::parallel_rows<B: RowBuffers>(width, rows_per_job, buffers, f:
+impl Fn(usize, B) + Sync)` in `scope.rs`, where the `usize` is the band's first row. The public
+`RowBuffers` trait splits every buffer at the same element with `split_at_mut`; it is
+implemented for `&mut [T]` and tuples of two to four `RowBuffers`. Bands are scoped jobs as in
+`parallel_chunks_mut`, a frame that fits one band runs inline, and it panics on a width of 0,
+buffers of different lengths, or lengths that are not whole rows.
+
+Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
+`parallel_rows_rejects_buffers_of_different_lengths`.
 
 ## Module rules for implementers
 

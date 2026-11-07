@@ -230,13 +230,13 @@ fn a_removed_iso_canvas_frees_its_texture() {
     let tex = layer.texture();
     assert!(canvas.is_painted(tex));
     assert_eq!(canvas.texture_size(tex), Some((8, 4)));
-    let ball = [Draw {
-        prim: Prim::Sphere {
+    let ball = [Draw::new(
+        Prim::Sphere {
             center: euc_math::Vec3::ZERO,
             radius: 1.0,
         },
-        paint: Paint::Flat(crate::frame_tests::BLUE),
-    }];
+        Paint::Flat(crate::frame_tests::BLUE),
+    )];
     let p = IsoProjection {
         origin: Vec2::new(4.0, 2.0),
         ..IsoProjection::dimetric_2to1(2.0)

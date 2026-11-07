@@ -20,6 +20,8 @@ mod camera;
 mod car;
 mod dir8;
 mod follower;
+mod perception;
+mod stamina;
 mod walker;
 mod world;
 
@@ -30,6 +32,8 @@ pub use camera::{world_to_px, FollowCamera2d};
 pub use car::{ArcadeCar, CarInput, CarParams};
 pub use dir8::Dir8;
 pub use follower::GridPathFollower;
+pub use perception::{heard_by, Awareness, Perception, PerceptionParams, SoundEvent, TopDownSight};
+pub use stamina::{Stamina, StaminaParams};
 pub use walker::{Walker, WalkerParams};
 pub use world::{TopDownGrid, TopDownWorld};
 // The types a `TopDownWorld` implementation names, so a game needs no direct dependency on the
