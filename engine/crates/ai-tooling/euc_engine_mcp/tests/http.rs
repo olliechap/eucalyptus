@@ -254,14 +254,57 @@ fn a_harness_session_over_http() {
 #[test]
 fn non_loopback_without_token_refused() {
     let root = temp_root("open");
-    let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-mcp"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_eucalyptus-mcp"));
+    command
         .args(["serve", "--http", "0.0.0.0:0", "--root"])
         .arg(&root)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+        .stdin(Stdio::null());
+    let out = refused_output(command);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("needs a token"), "{stderr}");
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Runs `command` to completion, killing it and failing if it has not exited within 30 s: a
+/// binary that should refuse to start but serves instead must fail the test, not hang it.
+fn refused_output(mut command: std::process::Command) -> std::process::Output {
+    use std::io::Read;
+    let mut child = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 600 polls 50 ms apart: about 30 s.
+    let mut polls = 0;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        polls += 1;
+        if polls > 600 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the binary did not refuse within 30 s; does it serve without a token?");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
+    std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }
 }

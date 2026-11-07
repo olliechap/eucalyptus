@@ -64,6 +64,7 @@ mod plugin;
 mod present;
 mod save;
 pub mod scenario;
+mod shake;
 mod tags;
 
 #[cfg(feature = "tools")]
@@ -77,8 +78,8 @@ pub use attributes::{
     AttributeSetDef, AttributeSlot, ModOp,
 };
 pub use bots::{
-    pull_against, run_bot_controllers, view_dir, BotSteering, BotsPlugin, ViewKick, BLOCKED_TICKS,
-    BOT_CONTROLLERS,
+    pull_against, run_bot_controllers, sync_bot_eyes, view_dir, BotSteering, BotsPlugin, ViewKick,
+    BLOCKED_TICKS, BOT_CONTROLLERS, BOT_EYES,
 };
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
@@ -113,7 +114,8 @@ pub use player::{
     GameMode, MatchState, Pawn, PawnInput, PawnKind, PlayerController, PlayerId,
 };
 pub use plugin::{
-    GameplayPlugin, CAMERA, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, MOVEMENT, RESPAWN, SAVES,
+    GameplayPlugin, CAMERA, CAMERA_SHAKE, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, MOVEMENT,
+    RESPAWN, SAVES,
 };
 pub use present::{present_cameras, CameraPresentation};
 pub use save::{
@@ -126,6 +128,7 @@ pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
     ScenarioStep,
 };
+pub use shake::{CameraClock, ShakeAt, ShakeTriggers};
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
 
 // GAME-22: the camera types used to be re-exported here. `#[deprecated]` has no effect on a

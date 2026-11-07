@@ -2,7 +2,7 @@
 //!
 //! Order each tick: `gameplay.root_motion` → `gameplay.controllers` → `gameplay.movement` →
 //! physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
-//! `gameplay.camera` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
+//! `gameplay.camera_shake` → `gameplay.camera` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
 //! animation plugin is installed).
 
 use std::sync::Arc;
@@ -30,6 +30,8 @@ pub const MOVEMENT: &str = "gameplay.movement";
 pub const CHECKPOINTS: &str = "gameplay.checkpoints";
 pub const RESPAWN: &str = "gameplay.respawn";
 pub const CAMERA: &str = "gameplay.camera";
+/// Starts the shakes the game's [`ShakeTriggers`](crate::ShakeTriggers) map last tick's events to.
+pub const CAMERA_SHAKE: &str = "gameplay.camera_shake";
 pub const SAVES: &str = "gameplay.saves";
 /// Access name every gameplay system writes, so the parallel executor keeps their order.
 pub const GAMEPLAY_ACCESS: &str = "euc_gameplay::Pawns";
@@ -89,6 +91,7 @@ impl GameplayPlugin {
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
         world.add_system_before(SAVES, desc(CAMERA), camera);
+        world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
         world.add_system_with(desc(SAVES), saves);
         world.add_system_before(
             euc_animation::EVALUATE,
@@ -339,6 +342,7 @@ fn camera(world: &mut World) {
         return;
     }
     let dt = tick_dt(world);
+    crate::shake::advance_clock(world, dt);
     for e in sorted(world.entities_with::<CameraRig>()) {
         frame_rig(world, e, None, dt);
     }
@@ -346,7 +350,8 @@ fn camera(world: &mut World) {
 
 /// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the
 /// followed pawn's tick view (yaw, pitch) when given. Reads the pawn's state, framed at its
-/// drawn pose; writes only the rig and the view, both cosmetic.
+/// drawn pose; writes only the rig and the view, both cosmetic. The rig's shakes are drawn at the
+/// [`CameraClock`](crate::CameraClock)'s time.
 pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, dt: f32) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
@@ -410,7 +415,8 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
             0.0
         },
     };
-    let view = rig.update(&query, &filter, &pose, dt);
+    let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
+    let view = rig.update_shaken(&query, &filter, &pose, dt, &shake);
     let _ = world.insert(e, rig);
     let _ = world.insert(e, view);
 }

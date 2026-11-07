@@ -44,7 +44,8 @@ impl Resource for CameraPresentation {}
 ///
 /// Does nothing unless [`CameraPresentation::Frame`] is in the world, so a game cannot move the
 /// rigs twice, once per tick and once per frame. A frame time of 0 (or a NaN, infinite or
-/// negative one) holds the rotation lag where it is. A frame with no physics world does nothing.
+/// negative one) holds the rotation lag where it is. Each call advances the
+/// [`CameraClock`](crate::CameraClock) shakes run on by `frame_dt`. A frame with no physics world does nothing.
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 pub fn present_cameras(world: &mut World, frame_dt: f32, latched: Option<(Entity, &LatchedView)>) {
@@ -61,6 +62,7 @@ pub fn present_cameras(world: &mut World, frame_dt: f32, latched: Option<(Entity
     } else {
         0.0
     };
+    crate::shake::advance_clock(world, dt);
     let mut rigs = world.entities_with::<CameraRig>();
     rigs.sort_by_key(|e| e.to_bits());
     for e in rigs {
