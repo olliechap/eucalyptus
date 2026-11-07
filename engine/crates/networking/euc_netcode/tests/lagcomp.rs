@@ -5,12 +5,20 @@
 
 use euc_kernel::{JobSystem, TickTime};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_netcode::{LagCompensationConfig, LagCompensator, NetcodeError, ViewCheck};
+use euc_netcode::{LagCompensationConfig, LagCompensator, NetcodeError, ViewCheck, ViewMeasure};
 use euc_physics::*;
 use euc_transport::ConnectionId;
 
 const START: u64 = 1000;
 const SHOOTER: ConnectionId = ConnectionId(7);
+
+/// A 200 ms round trip: a measured ceiling of 20 ticks, past the 15-tick window.
+const FAR: ViewMeasure = ViewMeasure {
+    srtt_ms: 200.0,
+    rttvar_ms: 0.0,
+    arrival_lead_ticks: Some(1.0),
+    buffer_target_ticks: 1.0,
+};
 
 fn wp(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
@@ -100,6 +108,8 @@ fn warm(server: &mut Server, lc: &mut LagCompensator, until: u64, lag: f64) {
             SHOOTER,
             tick,
             Some(TickTime::from_ticks_f64(tick as f64 - lag)),
+            &FAR,
+            false,
         );
         server.step();
     }
@@ -112,7 +122,7 @@ fn a_strafing_target_is_hit_where_the_shooter_saw_it() {
     warm(&mut server, &mut lc, START + 40, 6.25);
     let tick = server.tick;
     let claimed = TickTime::from_ticks_f64(tick as f64 - 6.25);
-    let shot = lc.observe(SHOOTER, tick, Some(claimed));
+    let shot = lc.observe(SHOOTER, tick, Some(claimed), &FAR, false);
     assert_eq!(shot.check, ViewCheck::Accepted);
     let view = lc.view_at(&server.physics, tick, shot.view).unwrap();
     // Where the shooter saw it, 6.25 ticks (3.1 m) behind where it is now.
@@ -143,6 +153,8 @@ fn a_backtracked_view_is_clamped_to_the_band() {
         SHOOTER,
         tick,
         Some(TickTime::from_ticks_f64(tick as f64 - 14.0)),
+        &FAR,
+        false,
     );
     assert!(matches!(shot.check, ViewCheck::Clamped { .. }));
     let view = lc.view_at(&server.physics, tick, shot.view).unwrap();
@@ -155,7 +167,7 @@ fn a_backtracked_view_is_clamped_to_the_band() {
 }
 
 #[test]
-fn a_view_past_the_window_is_too_old() {
+fn a_view_past_the_window_rewinds_to_its_oldest_tick() {
     let mut server = Server::new();
     let mut lc = LagCompensator::new(LagCompensationConfig::default());
     // 250 ms is 15 ticks at 60 Hz; 16 is past it before the band has warmed up.
@@ -166,9 +178,18 @@ fn a_view_past_the_window_is_too_old() {
         SHOOTER,
         tick,
         Some(TickTime::from_ticks_f64(tick as f64 - 16.0)),
+        &FAR,
+        false,
     );
+    // It rewinds to the window's oldest tick: the shooter must lead the target.
     assert_eq!(shot.check, ViewCheck::TooOld);
-    assert!(!shot.rewinds());
+    assert_eq!(shot.view, TickTime::new(tick - 15, 0.0));
+    let view = fresh.view_at(&server.physics, tick, shot.view).unwrap();
+    assert_eq!(
+        hits(&view, target_x((tick - 15) as f64)),
+        Some(server.target)
+    );
+    assert_eq!(hits(&view, target_x((tick - 16) as f64)), None);
     // Physics' own window (32 ticks) bounds a direct request too, and so does the present.
     warm(&mut server, &mut lc, START + 60, 6.0);
     let tick = server.tick;
@@ -215,6 +236,8 @@ fn destroyed_cover_still_blocks_a_shot_from_before() {
         SHOOTER,
         tick,
         Some(TickTime::from_ticks_f64(tick as f64 - 6.0)),
+        &FAR,
+        false,
     );
     // The shooter saw tick START + 28, when the wall stood.
     assert_eq!(shot.view, TickTime::new(START + 28, 0.0));

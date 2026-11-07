@@ -436,6 +436,12 @@ impl ServerInputBuffer {
             .count() as f32
     }
 
+    /// How many ticks early this client's newest frame arrived (the margin the jitter estimate
+    /// reads), if one has.
+    pub fn arrival_margin(&self) -> Option<f64> {
+        self.previous_margin
+    }
+
     /// After a take: the view lag (in 1/16 ticks) of the frame it returned, or for a
     /// synthesised frame the last real frame's; `None` before a real frame with one.
     pub fn taken_view_lag(&self) -> Option<u16> {

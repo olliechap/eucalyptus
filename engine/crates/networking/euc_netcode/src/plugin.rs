@@ -59,7 +59,7 @@ use crate::{
     InputBufferConfig, InputHistory, InputSender, InterpolationClock, InterpolationConfig,
     LagCompensationConfig, LagCompensator, NetcodeChannels, NetcodeError, PredictedStep,
     Prediction, PredictionClient, PredictionConfig, PredictionServer, ServerInputBuffer, ShotView,
-    VisualDecay,
+    TakenInput, ViewMeasure, VisualDecay,
 };
 
 /// The plugins' name in the kernel: a process is a client or a server.
@@ -178,6 +178,23 @@ fn lock<'a, T>(m: &'a Mutex<T>, what: &str) -> Option<MutexGuard<'a, T>> {
 }
 
 /// Checks the physics world: installed, in `mode` if given, at `hz`.
+/// Refuses a server whose physics keeps fewer ticks of rewind history than the lag
+/// compensator's window needs (`physics.rewind_ticks` ≥ the window's ticks + 1), so no shot
+/// falls back to the live world for want of history.
+fn check_rewind_window(world: &World, lag: &LagCompensator) -> Result<(), NetcodeError> {
+    let have = world
+        .resource::<PhysicsWorld>()
+        .map_or(0, |p| u32::from(p.desc().rewind_ticks));
+    let need = lag.max_rewind_ticks() + 1;
+    if have < need {
+        return Err(NetcodeError::Plugin(format!(
+            "physics.rewind_ticks is {have}; the server's {} ms rewind window needs at least {need}",
+            lag.config().max_rewind_ms
+        )));
+    }
+    Ok(())
+}
+
 fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), NetcodeError> {
     let physics = world.resource::<PhysicsWorld>().ok_or_else(|| {
         NetcodeError::Plugin("install euc_physics' PhysicsPlugin on the world first".to_string())
@@ -635,6 +652,8 @@ struct ServerState {
     host_frame: InputFrame,
     poll_time: Arc<Mutex<NetInstant>>,
     tick_us: f64,
+    /// Each connection's `(srtt_ms, rttvar_ms)` from its newest receive.
+    rtt: BTreeMap<ConnectionId, (f32, f32)>,
 }
 
 /// The server's half (dedicated or listen). Build it with [`NetcodeServerPlugin::new`] after
@@ -682,8 +701,13 @@ impl NetcodeServerPlugin {
                 .lock()
                 .map_err(|_| poisoned_error("endpoint"))?;
             let input = NetcodeChannels::from_layout(endpoint.layout(), &schema)?.input;
+            let lag = LagCompensator::new(LagCompensationConfig {
+                interp_delay_max_ms: config.interpolation.delay_max_ms,
+                ..config.lag_compensation
+            });
+            check_rewind_window(&world, &lag)?;
             install_server_systems(&mut world, PredictionServer::new(prediction));
-            world.insert_resource(LagCompensator::new(config.lag_compensation));
+            world.insert_resource(lag);
             input
         };
         let axes = schema.axes().len();
@@ -696,6 +720,7 @@ impl NetcodeServerPlugin {
             host_frame: InputFrame::new(0, axes),
             poll_time,
             tick_us: 1e6 / f64::from(hz),
+            rtt: BTreeMap::new(),
         };
         Ok(Self {
             host,
@@ -824,6 +849,14 @@ impl EnginePlugin for NetcodeServerPlugin {
                         buffer.receive(&msg.payload, arrival, tick);
                     }
                 }
+                // Each connection's round trip, for the lag compensator's ceiling.
+                st.rtt.retain(|c, _| st.buffers.contains_key(c));
+                for conn in st.buffers.keys() {
+                    if let Some(c) = endpoint.connection(*conn) {
+                        let stats = c.stats();
+                        st.rtt.insert(*conn, (stats.srtt_ms, stats.rttvar_ms));
+                    }
+                }
             },
         );
         let (host, state) = (self.host.clone(), Arc::clone(&self.state));
@@ -854,11 +887,25 @@ impl EnginePlugin for NetcodeServerPlugin {
                 for (conn, buffer) in &mut st.buffers {
                     match buffer.take(tick) {
                         Ok(taken) => {
-                            inputs.by_connection.insert(*conn, taken.frame().clone());
                             if let Some(lag) = &mut lag {
-                                let view = lag.observe(*conn, tick, buffer.taken_view_time(tick));
+                                let (srtt_ms, rttvar_ms) =
+                                    st.rtt.get(conn).copied().unwrap_or_default();
+                                let measure = ViewMeasure {
+                                    srtt_ms,
+                                    rttvar_ms,
+                                    arrival_lead_ticks: buffer.arrival_margin(),
+                                    buffer_target_ticks: f64::from(buffer.target_ticks()),
+                                };
+                                let view = lag.observe(
+                                    *conn,
+                                    tick,
+                                    buffer.taken_view_time(tick),
+                                    &measure,
+                                    matches!(taken, TakenInput::Synthesized(_)),
+                                );
                                 inputs.views.insert(*conn, view);
                             }
+                            inputs.by_connection.insert(*conn, taken.frame().clone());
                         }
                         Err(e) => tracing::warn!("netcode: input take: {e}"),
                     }

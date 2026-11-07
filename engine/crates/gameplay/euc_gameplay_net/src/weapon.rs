@@ -35,7 +35,7 @@ use euc_gameplay_weapons::{
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
     LagCompensator, Predicted, PredictedComponent, PredictionContext, ServerStateOutcome,
-    ServerStateTick, ShotView, SpawnKey, ViewCheck,
+    ServerStateTick, ShotView, SpawnKey,
 };
 use euc_physics::{PhysicsWorld, SceneQuery};
 use euc_reflect::Reflect;
@@ -742,38 +742,31 @@ fn step_weapons_with(
 }
 
 /// The server's view for a client's hitscan shots on `tick` (NETC-06): the world rewound to the
-/// view time its input carried, as the lag compensator checked it. `None` (the live world) for a
-/// pawn no client owns (the host's, a bot's), and, counted as a live fallback, when the client
-/// sent no view time or no rewound view could be built. A view time past the rewind window
-/// rejects the shots.
+/// view time its input carried, as the lag compensator checked it (clamped, estimated, or held
+/// at the window's oldest tick). `None` (the live world) for a pawn no client owns (the host's,
+/// a bot's), and, counted as a live fallback, before the connection's view times have warmed up
+/// or when no rewound view could be built.
 fn server_hitscan_view(
     world: &mut World,
     pawn: Entity,
     cx: &PredictionContext<'_>,
 ) -> Option<HitscanView> {
-    world.get::<euc_replication::Owner>(pawn)?;
+    let conn = world.get::<euc_replication::Owner>(pawn)?.0;
     let mut lag = world.remove_resource::<LagCompensator>()?;
     let shot = cx.shot_view(world, pawn);
-    let view = match shot {
-        Some(ShotView {
-            check: ViewCheck::TooOld,
-            ..
-        }) => {
-            lag.note_rejected_too_old();
-            Some(HitscanView {
-                owner: pawn,
-                query: None,
-            })
-        }
-        Some(shot) if shot.rewinds() => world
-            .resource::<PhysicsWorld>()
-            .and_then(|physics| lag.view_at(physics, cx.tick, shot.view).ok())
-            .map(|v| HitscanView {
-                owner: pawn,
-                query: Some(SceneQuery::clone(&v)),
-            }),
-        _ => None,
-    };
+    if let Some(shot) = &shot {
+        lag.note_shot(conn, shot);
+    }
+    let view = shot
+        .filter(ShotView::rewinds)
+        .and_then(|shot| {
+            let physics = world.resource::<PhysicsWorld>()?;
+            lag.view_at(physics, cx.tick, shot.view).ok()
+        })
+        .map(|v| HitscanView {
+            owner: pawn,
+            query: Some(SceneQuery::clone(&v)),
+        });
     if view.is_none() {
         lag.note_live_fallback();
     }

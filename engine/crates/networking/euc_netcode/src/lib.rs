@@ -144,8 +144,8 @@ pub use interp::{
     InterpolationConfig, InterpolationStats, Sampled, INTERPOLATION_STATES,
 };
 pub use lagcomp::{
-    LagCompensationConfig, LagCompensationStats, LagCompensator, ShotView, ViewCheck,
-    VIEW_WARMUP_SAMPLES,
+    ConnectionViewStats, LagCompensationConfig, LagCompensationStats, LagCompensator, ShotView,
+    ViewCheck, ViewMeasure, VIEW_WARMUP_SAMPLES,
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,

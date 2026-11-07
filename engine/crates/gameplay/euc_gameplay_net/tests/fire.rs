@@ -341,11 +341,52 @@ fn the_server_traces_client_shots_where_the_client_saw_them() {
         (mean - client_mean).abs() < 0.5,
         "server lag {mean} vs client {client_mean}"
     );
+    // An honest client sits under the ceiling the server measures for it.
+    let c = lc.connection_stats(conn).unwrap();
+    eprintln!("lag {mean:.2}, ceiling {:.2}, {c:?}", c.ceiling_ticks);
+    assert!(
+        mean < c.ceiling_ticks - 1.0,
+        "lag {mean} ceiling {}",
+        c.ceiling_ticks
+    );
+    assert!(c.shots >= 25 && c.synthesized_shots == 0, "{c:?}");
+    // The pawn's capsule is recorded every tick (one hit-relevant collider here).
+    let rewind = w
+        .resource::<euc_physics::PhysicsWorld>()
+        .unwrap()
+        .rewind()
+        .unwrap()
+        .stats();
+    eprintln!("{rewind:?}");
+    assert_eq!((rewind.slots, rewind.colliders, rewind.dropped), (33, 1, 0));
     // 16 automatic shots, 3 single shots and 2 bursts of 3, each its own firing step.
     assert!(s.views >= 25, "{s:?}");
     assert_eq!(
-        (s.live_fallbacks, s.rejected_too_old, s.clamped, s.too_old),
+        (s.live_fallbacks, s.ceiling_clamped, s.clamped, s.too_old),
         (0, 0, 0, 0),
         "{s:?}"
     );
+}
+
+#[test]
+fn a_client_that_stops_sending_view_times_is_still_rewound() {
+    let mut scene = armed(fire_script);
+    scene.connect_and_own();
+    // Warmed up before the script fires; then the client sends no view time with any frame.
+    scene.clients[0]
+        .world
+        .lock()
+        .unwrap()
+        .remove_resource::<euc_netcode::InterpolationClock>()
+        .expect("the client's render clock");
+    scene.frames(SCRIPT + 60);
+    let conn = scene.conn(0).unwrap();
+    let w = scene.server_world.lock().unwrap();
+    let lc = w.resource::<LagCompensator>().unwrap();
+    let s = lc.stats();
+    let c = lc.connection_stats(conn).unwrap();
+    assert!(c.missing > SCRIPT, "{c:?}");
+    // Every firing step traced in a view at the connection's average lag, none live.
+    assert!(s.views >= 25, "{s:?}");
+    assert_eq!(s.live_fallbacks, 0, "{s:?}");
 }

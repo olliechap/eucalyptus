@@ -925,47 +925,78 @@ hitscan in the rewound world. The WP stays in progress until part B.
   `taken_view_time(tick)` is `tick − lag` (a synthesised frame keeps the last real frame's lag).
   The worst-case message grows from 699 to 725 bytes.
 - **`LagCompensator`** (`src/lagcomp.rs`), a server world resource the plugin inserts with
-  `NetcodeConfig::lag_compensation`. Each take, `observe` checks every connection's view time and
-  puts a `ShotView` in `ServerInputs::views`; `PredictionContext::shot_view(world, entity)` gives
-  it to the prediction systems.
-  - It keeps each connection's lag average and mean deviation (gains 0.05 and 0.1). After 16
-    samples a lag outside `average ± (k · deviation + slack)` is moved into that band and counted
-    (`Clamped`): clamped and counted, never rejected, as the spec says. `k` and `slack` are
+  `NetcodeConfig::lag_compensation` (its interpolation ceiling from `NetcodeConfig::interpolation`).
+  Each take, `observe` checks every connection's view time and puts a `ShotView` in
+  `ServerInputs::views`; `PredictionContext::shot_view(world, entity)` gives it to the prediction
+  systems.
+  - **The ceiling, from measurements** (review R1 of #371). The lag is clamped to
+    `(srtt + 2·rttvar + interp_delay_max) · hz + lead + slack`: transport's RTT for the connection,
+    its newest arrival margin held within the server's own buffer target plus a tick (so sending
+    early raises nothing), and the interpolation delay's ceiling. A client claiming the largest lag
+    from connect is clamped there and counted (`ceiling_clamped`); at the defaults a cheat gains at
+    most the gap between its real interpolation delay and 100 ms.
+  - **The band, against sudden jumps.** A plain average and mean deviation for the first 16
+    samples, then gains 0.05 and 0.1. After those, a lag outside `average ± (k · deviation +
+    slack)` is moved into the band, under the ceiling, and counted. `k` and `slack` are
     `netcode.view_time_deviation_k` (2) and `netcode.view_time_slack_ticks` (1), declared in the
     settings file and not read yet. The lag is never under one tick, the newest recorded state.
-  - A clamped lag past `netcode.max_rewind_ms` is `TooOld`, and the shots are rejected. No view
-    time (before the render clock starts) is `Missing`, and the shots trace the live world.
-  - The band, not the spec's `expected ± (2·rttvar + 1 tick)` from transport's RTT: the server
-    does not know the client's interpolation delay, which is part of the lag. A real change of
-    route is clamped for about a second while the band follows it.
+  - **Per-connection signals for anti-cheat (ACHT-01).** `connection_stats(conn)` gives
+    `ConnectionViewStats`: frames observed, clamped, over the ceiling, too old and missing, firing
+    steps and those from synthesised frames (a lag switch's burst), a recent clamp rate over about
+    a second, and the newest ceiling. Clamping is per frame; escalation is anti-cheat's.
+  - **Too old.** A lag past `netcode.max_rewind_ms` rewinds to the window's oldest tick and is
+    counted: the shooter must lead the target (the delegated review's favour-cap ruling of
+    2026-11-07). Rejection as too old is for part B's `HitClaim`s.
+  - **No view time.** Before the warm-up (or before the client's render clock starts) the shots
+    trace the live world and count a live fallback. After it, the connection's average lag stands
+    in, clamped like any other (`Estimated`), so a client cannot pick the rewound or the live world
+    shot by shot.
   - `view_at(physics, tick, view)` maps the server tick onto physics' own step count (the systems
     for tick `S` run before its physics step, so the rewind buffer's newest tick is `S − 1`) and
     returns physics' owned `RewoundView`. It refuses a world with no rewind history
     (`NetcodeError::NoRewind`) and a time outside the window or after `S − 1`
     (`OutsideRewindWindow`, which carries the view's whole tick rather than a `TickTime`, since
     the error type is `Eq`).
-  - `LagCompensationStats` counts observed, clamped, too-old and missing view times, views built
-    and refused, live fallbacks and too-old rejections (part B's verdict stats).
-- **The server's hitscan in the rewound world.** `pawn_capsule` is hit-relevant, so physics
-  records pawns' poses (`physics.rewind_ticks` is 32 by default). For a client-owned pawn's
+  - The server plugin refuses physics whose `physics.rewind_ticks` is under the window's ticks
+    + 1 (16 at 250 ms and 60 Hz), so no shot falls back to live for want of history.
+- **The server's hitscan in the rewound world.** `pawn_capsule` is hit-relevant in every game, so
+  physics records pawns' poses (`physics.rewind_ticks`, 32 by default; 0 is the opt-out). Measured
+  in `euc_gameplay_net`: one pawn is one 44-byte record a tick, and the buffer's 33 slots, side
+  table and cached trees take 4.7 KB, against PHYS-19's memory pin. For a client-owned pawn's
   hitscan shots, `euc_gameplay_net` sets `euc_gameplay_weapons::HitscanView` (the rewound
   `SceneQuery` for that shooter) around the weapon step, and `trace_hitscan` traces in it.
-  - A too-old view sets an empty view, so the shots hit nothing.
-  - With no view time or no view, the shots trace the live world and `live_fallbacks` counts it.
+  - When no view can be built or the connection has not warmed up, the shots trace the live world
+    and `live_fallbacks` counts it. `HitscanView { query: None }` rejects a shooter's shots; part A
+    does not use it.
   - The host's and bots' shots trace the live world, which is what they see.
   - The aim solve's target-point trace still reads the live world (part B).
 - **Tests.**
   - `tests/lagcomp.rs` over a real physics world: a strafing target hit where the shooter saw it
-    and not where it is; a backtracked view clamped to the band; a view past the window too old,
-    and physics' window and the present refused; destroyed cover blocking a shot from before.
-  - Unit tests: view lags round-trip and are bounded, the band follows a real change of lag,
-    and a version 1 peer is refused.
-  - `the_server_traces_client_shots_where_the_client_saw_them` (`euc_gameplay_net`): each frame's
-    lag is its tick less the render tick; the server's lag estimate agrees with the client's
-    within half a tick; all 25 firing steps traced in a rewound view, none clamped or falling back.
-  - `a_hitscan_view_replaces_the_live_world_for_its_shooter` (`euc_gameplay_weapons`).
-- **Part B.** The `HitClaim` message, `HitVerdict`s and `HitResolved`, the client's trace at drawn
-  poses, the aim solve in the rewound view, and the 16-player hit-registration suite.
+    and not where it is; a backtracked view clamped to the band; a view past the window rewound to
+    its oldest tick, and physics' window and the present refused; destroyed cover blocking a shot
+    from before.
+  - Unit tests: the ceiling from measurements with the lead held; the largest lag from connect
+    clamped to the ceiling; a drift of half a tick a second stopped at the ceiling and shown in the
+    connection's counts; a missing view time live until warm, then estimated; the band following a
+    real change of lag; view lags round-tripping and bounded; a version 1 peer refused.
+  - `euc_gameplay_net`:
+    - `the_server_traces_client_shots_where_the_client_saw_them`: each frame's lag is its tick less
+      the render tick; the server's estimate agrees with the client's within half a tick; the
+      honest lag (10.5 ticks at 30 ms each way) sits 3.8 ticks under its ceiling; all 25 firing
+      steps traced in a rewound view, none clamped or falling back.
+    - `a_client_that_stops_sending_view_times_is_still_rewound`.
+  - `a_hitscan_view_replaces_the_live_world_for_its_shooter` (`euc_gameplay_weapons`), and the
+    rewind-window refusal in `install_refuses_full_physics_and_mismatched_rates`.
+- **Part B's Steps.**
+  1. The `HitClaim` message (a later input message version), `HitVerdict`s and `HitResolved`. A
+     claim older than the window is rejected as `TooOld`.
+  2. The client's trace at the drawn poses (targets at `render_tick()`).
+  3. Run `solve_aim` in the shooter's `HitscanView`, so an over-the-shoulder shot converges on the
+     rewound target; test one at a strafing target.
+  4. The 16-player hit-registration suite (≥ 99% agreement at ≤ 150 ms RTT).
+- **Notes from the review, not yet done.** A separate server rewind setting (Valve's
+  `sv_maxunlag`), since `netcode.max_rewind_ms` also sizes the client's prediction ring. Making
+  the two view-time settings live when the plugin reads settings.
 
 ### NETC-07 Projectiles, favour cap and cover rule
 
