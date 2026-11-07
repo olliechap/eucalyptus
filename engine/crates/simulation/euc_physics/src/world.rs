@@ -1607,6 +1607,16 @@ impl PhysicsWorld {
         self.record_rewind();
     }
 
+    /// Whether the ECS `physics.step` system steps this world: [`crate::StepMode::Full`] unless
+    /// the [`crate::PhysicsPlugin`] that installed it said otherwise.
+    pub fn step_mode(&self) -> crate::ecs::StepMode {
+        self.step_mode
+    }
+
+    pub(crate) fn set_step_mode(&mut self, mode: crate::ecs::StepMode) {
+        self.step_mode = mode;
+    }
+
     /// One tick in which only the listed dynamic `bodies` move, for client prediction to
     /// re-simulate its predicted bodies. Statics stay; kinematic bodies go to their targets as in
     /// [`PhysicsWorld::step`], with their [`BodyMove`]s. Every unlisted dynamic body that is awake,
@@ -1633,16 +1643,6 @@ impl PhysicsWorld {
     /// An unknown handle is [`PhysicsError::StaleHandle`], a static or kinematic body
     /// [`PhysicsError::InvalidValue`]; a refusal changes nothing. Order and duplicates in the list
     /// do not matter.
-    /// Whether the ECS `physics.step` system steps this world: [`crate::StepMode::Full`] unless
-    /// the [`crate::PhysicsPlugin`] that installed it said otherwise.
-    pub fn step_mode(&self) -> crate::ecs::StepMode {
-        self.step_mode
-    }
-
-    pub(crate) fn set_step_mode(&mut self, mode: crate::ecs::StepMode) {
-        self.step_mode = mode;
-    }
-
     pub fn step_subset(
         &mut self,
         jobs: &JobSystem,

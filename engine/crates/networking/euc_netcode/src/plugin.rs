@@ -164,9 +164,18 @@ fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), N
         && physics.step_mode() != mode
     {
         return Err(NetcodeError::Plugin(format!(
-            "the client's physics must be StepMode::{mode:?}, not {:?}: netcode steps the \
-             predicted bodies itself (PhysicsPlugin::with_step_mode)",
-            physics.step_mode()
+            "{} physics must be StepMode::{mode:?}, not {:?} ({}; PhysicsPlugin::with_step_mode)",
+            if mode == StepMode::External {
+                "the client's"
+            } else {
+                "the server's"
+            },
+            physics.step_mode(),
+            if mode == StepMode::External {
+                "netcode steps the predicted bodies itself"
+            } else {
+                "the world schedule steps the server's world"
+            }
         )));
     }
     if physics.desc().tick_hz != hz {
@@ -598,7 +607,8 @@ impl NetcodeServerPlugin {
     /// Adds [`SERVER_BEFORE`] and [`SERVER_AFTER`] to the world schedule around the physics
     /// step, and the [`ServerInputs`] resource. `poll_time` is the transport plugin's
     /// (`TransportPlugin::poll_time`). Refuses a replication plugin that is not a server, a world
-    /// without physics, a layout without netcode's channel, and tick rates that differ.
+    /// without physics or with physics in `StepMode::External` (it would never step), a layout
+    /// without netcode's channel, and tick rates that differ.
     pub fn new(
         replication: &ReplicationPlugin,
         prediction: Prediction,
@@ -615,7 +625,7 @@ impl NetcodeServerPlugin {
         let host = replication.host().clone();
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
-            check_physics(&world, hz, None)?;
+            check_physics(&world, hz, Some(StepMode::Full))?;
             let endpoint = host
                 .endpoint()
                 .lock()

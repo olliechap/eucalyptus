@@ -848,6 +848,12 @@ catch-up; owned vehicle prediction.
 > `Vec`s, `holding()`, and moving `PhysicsWorld` out of and back into the world each `predict`.
 > No KERN-10 no-allocation test covers the server path. Make both paths allocation-free here.
 
+> **From NETC-13's PR #341 review.** Also here:
+> - The server's arrival tick treats the poll time as the start of the tick.
+> - `PhysicsPlugin`'s public `step_mode` field breaks struct literals of the plugin: add a
+>   constructor note or make it `#[non_exhaustive]`.
+> - `ServerInputs` is re-boxed and its frames cloned every server tick.
+
 **Spec.** Task slicing step 9; Evolution path v2.
 
 ### NETC-11 v3: 128 Hz pockets and handoff
@@ -986,7 +992,8 @@ pose. No `layers.ron` change.
   otherwise a neutral frame, `InputSource::fill`, quantised, into the history, and `advance`.
   `NetSend` (order -20, before transport's flush): the input message. `Extract` (-100):
   `VisualDecay` on `FrameTime.dt`. `NetcodeClient` is the handle for tools and tests.
-- **Server.** `NetcodeServerPlugin::new(&replication, prediction, schema, poll_time, config)`;
+- **Server.** `NetcodeServerPlugin::new(&replication, prediction, schema, poll_time, config)`
+  refuses physics in `External` (a server world that never steps);
   `with_host_input` for a listen server's own pawn. `NetReceive` (20): each input message into
   its connection's `ServerInputBuffer`, its arrival tick from `Packet.received_at` against the
   poll time. `Tick` (-10): each buffer's `take` into the `ServerInputs` resource. The world
@@ -1007,13 +1014,16 @@ pose. No `layers.ron` change.
   frame; each own pawn moves on its tick's own frame; re-simulation from ten ticks back is
   bit-identical; and both clients' predictions match the server at its tick. A teleport on the
   server is drawn through `VisualOffset` (drawn = simulated + offset every frame) and eases to
-  zero. Install refuses `Full` and mismatched rates; the server schedule order is checked; with
+  zero. At 5% loss each way the clients roll back through the plugins and still match the
+  server at its tick. Install refuses `Full` on a client, `External` on the server and
+  mismatched rates; the server schedule order is checked; with
   nothing predicted the proxies reach their targets every frame, `Hold` frames included.
   `tests/alloc.rs`: 600 steady decay frames allocate nothing and change no archetype. The kernel
   test covers a nudge from `NetReceive` (applied after the phase, clamped), and
   `euc_char_render`'s `extraction_draws_the_visual_offset` the extraction.
 - **Deviations.** The nudged client is checked against the server (every tick it still holds
-  matches at wire precision, with no rollback over two seconds at 1.05), not against a second
+  matches at wire precision, with no rollback over two seconds at 1.05, on
+  `deterministic: false` physics, which steps the `dt` it is given), not against a second
   client at 1.0: two clients' predictions differ in when inputs reach the server, not in
   simulation. The drawn-pose scene test reads `drawn_transform`; extraction into a `RenderWorld`
   is `euc_char_render`'s unit test. The predicted tick's allocation count is not recorded yet

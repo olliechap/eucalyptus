@@ -160,9 +160,9 @@ fn prediction() -> Prediction {
     p
 }
 
-fn physics_desc() -> PhysicsWorldDesc {
+fn physics_desc(deterministic: bool) -> PhysicsWorldDesc {
     PhysicsWorldDesc {
-        deterministic: true,
+        deterministic,
         tick_hz: HZ,
         ..PhysicsWorldDesc::default()
     }
@@ -289,7 +289,7 @@ struct Scene {
 type Probe<'a> = &'a mut dyn FnMut(usize, &mut World);
 
 impl Scene {
-    fn new(loss: f32, forced_scale: [Option<f64>; 2]) -> Self {
+    fn new(loss: f32, forced_scale: [Option<f64>; 2], deterministic: bool) -> Self {
         let net = LoopbackNet::new();
         // Server.
         let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
@@ -300,7 +300,7 @@ impl Scene {
         ));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let mut world = World::new(WorldDesc::default());
-        PhysicsPlugin::new(physics_desc())
+        PhysicsPlugin::new(physics_desc(deterministic))
             .install(&mut world)
             .unwrap();
         let reg = registry(&mut world);
@@ -396,7 +396,7 @@ impl Scene {
             let endpoint = Arc::new(Mutex::new(endpoint));
             let events = Arc::new(Mutex::new(TransportEvents::default()));
             let mut world = World::new(WorldDesc::default());
-            PhysicsPlugin::new(physics_desc())
+            PhysicsPlugin::new(physics_desc(deterministic))
                 .with_step_mode(StepMode::External)
                 .install(&mut world)
                 .unwrap();
@@ -620,7 +620,7 @@ impl Scene {
 /// each remote pawn's kinematic proxy reaches its newest server pose every frame (R6).
 #[test]
 fn proxies_follow_replication_with_nothing_predicted() {
-    let mut s = Scene::new(0.0, [None, None]);
+    let mut s = Scene::new(0.0, [None, None], true);
     let mut checked = 0u32;
     let mut held = 0u32;
     for _ in 0..240 {
@@ -661,7 +661,7 @@ fn proxies_follow_replication_with_nothing_predicted() {
 /// frame for the tick: no input delay.
 #[test]
 fn clients_predict_their_pawns_through_the_plugins() {
-    let mut s = Scene::new(0.0, [None, None]);
+    let mut s = Scene::new(0.0, [None, None], true);
     s.connect();
     s.own();
     s.frames(240);
@@ -766,10 +766,12 @@ fn clients_predict_their_pawns_through_the_plugins() {
 }
 
 /// A client whose clock runs nudged to 1.05 still predicts what the server simulates: the
-/// predicted tick's `dt` is the unscaled `1 / rate`.
+/// predicted tick's `dt` is the unscaled `1 / rate`. Physics runs with `deterministic: false`
+/// here: deterministic physics steps its own fixed `dt` and ignores the one it is given, so a
+/// nudge leaking into the predicted `dt` would pass unseen.
 #[test]
 fn a_nudged_client_predicts_what_the_server_simulates() {
-    let mut s = Scene::new(0.0, [Some(1.05), None]);
+    let mut s = Scene::new(0.0, [Some(1.05), None], false);
     s.connect();
     s.own();
     s.frames(240);
@@ -816,7 +818,7 @@ fn a_nudged_client_predicts_what_the_server_simulates() {
 /// that eases.
 #[test]
 fn corrections_are_drawn_through_the_visual_offset() {
-    let mut s = Scene::new(0.0, [None, None]);
+    let mut s = Scene::new(0.0, [None, None], true);
     s.connect();
     s.own();
     s.frames(120);
@@ -864,7 +866,7 @@ fn corrections_are_drawn_through_the_visual_offset() {
 /// The server's schedule: sync_in, netcode's before list, the step, its after list, sync_out.
 #[test]
 fn the_server_schedule_runs_netcode_around_the_physics_step() {
-    let mut s = Scene::new(0.0, [None, None]);
+    let mut s = Scene::new(0.0, [None, None], true);
     s.frames(2);
     let w = s.server_world.lock().unwrap();
     let order: Vec<&str> = w.last_plan().iter().flatten().copied().collect();
@@ -889,7 +891,7 @@ fn install_refuses_full_physics_and_mismatched_rates() {
         let mut world = World::new(WorldDesc::default());
         PhysicsPlugin::new(PhysicsWorldDesc {
             tick_hz: physics_hz,
-            ..physics_desc()
+            ..physics_desc(true)
         })
         .with_step_mode(mode)
         .install(&mut world)
@@ -925,4 +927,80 @@ fn install_refuses_full_physics_and_mismatched_rates() {
     .unwrap();
     let kernel = plugin.install(&mut slow).unwrap_err().to_string();
     assert!(kernel.contains("kernel ticks at 30 Hz"), "{kernel}");
+    // A server world that never steps is refused.
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(physics_desc(true))
+        .with_step_mode(StepMode::External)
+        .install(&mut world)
+        .unwrap();
+    let reg = registry(&mut world);
+    let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+    let endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap();
+    let host = ReplicationHost::new(
+        Arc::new(Mutex::new(world)),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::default(),
+        reg,
+    )
+    .unwrap();
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    let server = NetcodeServerPlugin::new(
+        &replication,
+        prediction(),
+        schema(),
+        Arc::new(Mutex::new(START)),
+        NetcodeConfig::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        server.contains("server's physics must be StepMode::Full"),
+        "{server}"
+    );
+}
+
+/// At 5% loss each way, inputs and snapshots go missing: the server fills in inputs, the clients
+/// roll back through the plugins, and every client still predicts what the server simulates once
+/// the corrections are in.
+#[test]
+fn clients_recover_from_loss_through_rollback() {
+    let mut s = Scene::new(0.05, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(600);
+    for i in 0..2 {
+        let stats = s.clients[i]
+            .netcode
+            .inspect(|predict, _, _| predict.stats().clone())
+            .unwrap();
+        assert!(
+            stats.rollbacks > 0 && stats.ticks_resimulated > 0,
+            "client {i}: {stats:?}"
+        );
+    }
+    // Each client's prediction at the server's tick matches what the server simulated.
+    let mut checked = 0;
+    let server_tick = s.server.clock().tick().0;
+    for i in 0..2 {
+        let server = *s
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<PawnState>(s.pawns[i])
+            .unwrap();
+        let own = s.proxy(i, i).unwrap();
+        if let Some(theirs) = s.clients[i]
+            .netcode
+            .inspect(|predict, _, _| predict.predicted_at::<PawnState>(own, server_tick))
+            .unwrap()
+        {
+            assert!(
+                PawnState::matches(&theirs, &server),
+                "client {i}: {theirs:?} vs {server:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 2);
 }
