@@ -1273,6 +1273,7 @@ dependencies = [
  "euc_ecs",
  "euc_math",
  "euc_physics",
+ "euc_reflect",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

@@ -32,6 +32,21 @@
             spec: "Character movement",
         ),
         (
+            // The player's comfort choice, so it is a profile row. The spec gives no range; 0 to 2
+            // lets a player turn shake off or up to twice the authored amount (GAME-30).
+            key: "gameplay.camera.shake_scale",
+            name: "Camera shake",
+            help: "Scales camera shake from hits, explosions and landings. 0 turns it off; reduced motion turns it off too.",
+            section: "Camera",
+            kind: Float(min: 0.0, max: 2.0),
+            default: 1.0,
+            scope: Game,
+            player: Profile,
+            phase: 3,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             // The aim rig decides where shots land, so server and clients must agree: session
             // scope. Pawns read AimRig from data until this is read (GAME-12).
             key: "gameplay.aim.shoulder_offset_m",

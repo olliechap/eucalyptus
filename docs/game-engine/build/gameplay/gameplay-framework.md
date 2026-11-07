@@ -650,7 +650,7 @@ still gets tick views; the determinism double run is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-24 | todo |
+| P3b | S | GAME-24 | review |
 
 **Scope.** `euc_gameplay_camera` gains additive shake (rotation, plus translation kept inside the
 collision sweep), as data on the rig: amplitude, frequency and decay per shake. Gameplay's
@@ -664,6 +664,23 @@ times; movement traces and `PawnInput` are bit-identical with and without shake;
 
 **Spec.** This module's spec (camera cosmetic layers, the Decided aim item); post-upscaling's
 reduced-motion profile; player-settings.
+
+**Built.** `euc_gameplay_camera::shake`: `Shake`, `RunningShake`, `ShakeOffset`, `shake_offset`
+(a pure function of presentation time: two seeded sines per channel under an exponential decay,
+with a fade over the last tenth so the end is continuous), and `ShakeSettings` (`from_resolved`,
+`effective`: 0 under reduced motion). `CameraRig::shakes`, `start_shake`, `shake_at` (drops
+finished shakes) and `update_shaken`; `update` is `update_shaken` with no shake. In `euc_gameplay`:
+`CameraClock`, advanced by `gameplay.camera` per tick or by `present_cameras` per frame;
+`ShakeTriggers::on::<E>` and `ShakeAt`; the `gameplay.camera_shake` system (`CAMERA_SHAKE`), before
+`gameplay.camera`, which starts last tick's mapped shakes on the rigs they name. `frame_rig` draws
+each rig's shakes at the clock. The `gameplay.camera.shake_scale` row (Game scope, player
+profile, 0 to 2, live). `euc_gameplay_camera` now depends on `euc_reflect` for the settings
+values. Tests: `tests/shake.rs` (60 vs 240 Hz within 1e-5; traces and `PawnInput` bit-identical
+with and without shake; scale 0 and reduced motion give none; targeting by pawn) and the unit
+tests in `shake.rs`.
+
+Still open: `ShakeSettings` is a resource the game refreshes from its resolved settings; nothing
+in the engine pushes a settings change into it yet.
 
 ### GAME-31 Saves key persistent entities by `EntityGuid`
 

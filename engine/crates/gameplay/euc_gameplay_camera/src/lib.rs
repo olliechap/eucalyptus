@@ -14,6 +14,17 @@
 //! The crate knows nothing of pawns or controllers: gameplay's `gameplay.camera` system builds the
 //! pose, so spectator, replay and photo cameras can use the same rigs. Nothing authoritative
 //! reads [`CameraView`].
+//!
+//! Shake (GAME-30, [`shake`]) is one more cosmetic layer: the rig holds its running shakes, and
+//! [`CameraRig::update_shaken`] turns the view by their offset and moves the point the sweep
+//! starts from, so the camera still stays out of walls.
+
+mod shake;
+
+pub use shake::{
+    shake_offset, RunningShake, Shake, ShakeOffset, ShakeSettings, REDUCED_MOTION_KEY,
+    SHAKE_SCALE_KEY,
+};
 
 use euc_ecs::{Component, Entity};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -146,6 +157,10 @@ pub struct CameraRig {
     /// Cosmetic: it moves the camera, not the aim.
     #[serde(default, with = "serde_math::vec3")]
     pub pivot_offset: Vec3,
+    /// Shakes running on this rig (GAME-30). Cosmetic; [`CameraRig::shake_at`] drops the
+    /// finished ones.
+    #[serde(default)]
+    pub shakes: Vec<RunningShake>,
 }
 
 impl Default for CameraRig {
@@ -158,6 +173,7 @@ impl Default for CameraRig {
             pitch: 0.0,
             started: false,
             pivot_offset: Vec3::ZERO,
+            shakes: Vec::new(),
         }
     }
 }
@@ -215,16 +231,47 @@ impl CameraRig {
         }
     }
 
-    /// Moves the rig `dt` seconds toward framing `pose`. A `dt` of 0 (or NaN, or negative) holds
-    /// the rotation lag where it is; position, collision and, with no `rotation_lag`, the look still
-    /// update. Set `started` to false for a cut (a teleport, a respawn, a new pawn): the next update
-    /// snaps to the pose.
+    /// Starts `shake` on this rig at presentation time `now_s`, seconds.
+    pub fn start_shake(&mut self, shake: Shake, now_s: f64) {
+        self.shakes.push(RunningShake {
+            shake,
+            started_s: now_s,
+        });
+    }
+
+    /// What the running shakes add at presentation time `now_s`, drawn at `scale`; drops the
+    /// shakes that are over.
+    pub fn shake_at(&mut self, now_s: f64, scale: f32) -> ShakeOffset {
+        self.shakes.retain(|s| !s.done(now_s));
+        shake_offset(&self.shakes, now_s, scale)
+    }
+
+    /// [`CameraRig::update_shaken`] with no shake.
     pub fn update(
         &mut self,
         query: &SceneQuery,
         filter: &QueryFilter,
         pose: &CameraPose,
         dt: f32,
+    ) -> CameraView {
+        self.update_shaken(query, filter, pose, dt, &ShakeOffset::default())
+    }
+
+    /// Moves the rig `dt` seconds toward framing `pose`. A `dt` of 0 (or NaN, or negative) holds
+    /// the rotation lag where it is; position, collision and, with no `rotation_lag`, the look still
+    /// update. Set `started` to false for a cut (a teleport, a respawn, a new pawn): the next update
+    /// snaps to the pose.
+    ///
+    /// `shake` turns the view after the look and, in third person, moves the point the sweep
+    /// starts from, so the shaken camera stays out of walls. A first-person camera has no sweep,
+    /// so it only turns. Shake never changes the rig's yaw and pitch, the lag or the pose.
+    pub fn update_shaken(
+        &mut self,
+        query: &SceneQuery,
+        filter: &QueryFilter,
+        pose: &CameraPose,
+        dt: f32,
+        shake: &ShakeOffset,
     ) -> CameraView {
         let p = self.params;
         let pitch = pose
@@ -254,10 +301,15 @@ impl CameraRig {
         } else {
             Vec3::ZERO
         };
+        let shake_move = if shake.translation.length().is_finite() {
+            shake.translation
+        } else {
+            Vec3::ZERO
+        };
         let position = match self.mode {
             CameraMode::FirstPerson => pose.eye,
             CameraMode::ThirdPerson => {
-                let from = pose.shoulder.offset(offset);
+                let from = pose.shoulder.offset(offset + shake_move);
                 let ball = ShapeRef::sphere(p.collision_radius);
                 let filter = &QueryFilter {
                     layers: LayerMask(filter.layers.0 & p.collision_layers.0),
@@ -270,6 +322,15 @@ impl CameraRig {
                     .map_or(dist, |h| h.distance.clamp(0.0, dist));
                 from.offset(back * reach)
             }
+        };
+        let turned = quat_mul(rotation, shake.rotation);
+        let rotation = if [turned.w, turned.x, turned.y, turned.z]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            turned
+        } else {
+            rotation
         };
         CameraView {
             position,
