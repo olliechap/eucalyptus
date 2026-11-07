@@ -30,6 +30,7 @@
 //!   the wire carries.
 
 use euc_input::{AimAssistDelta, InputFrame, InputFrameFlags, InputSchema};
+use euc_kernel::TickTime;
 
 use crate::input::{read_message, Visit};
 use crate::{max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
@@ -137,6 +138,11 @@ pub struct ServerInputBuffer {
     max_lead_ticks: u64,
     /// Frames by `tick % len`; a slot is valid only for the tick its frame carries.
     ring: Vec<Option<InputFrame>>,
+    /// Each slot's view lag (in 1/16 ticks), beside its frame.
+    views: Vec<Option<u16>>,
+    /// The view lag of the frame the last take returned: a real frame's own, or for a
+    /// synthesised one the last real frame's.
+    taken_view: Option<u16>,
     last_taken: Option<u64>,
     /// Bit `d` is the tick `last_taken − d`: synthesised, and late already counted.
     synthesized_bits: u64,
@@ -173,6 +179,8 @@ impl ServerInputBuffer {
             schema: schema.clone(),
             max_lead_ticks,
             ring: vec![None; ring_len],
+            views: vec![None; ring_len],
+            taken_view: None,
             last_taken: None,
             synthesized_bits: 0,
             late_bits: 0,
@@ -219,9 +227,9 @@ impl ServerInputBuffer {
         let lowest_useful = self.lowest_useful(low, high);
         // Decode newest first up to the oldest useful tick, then apply only if the part read
         // was well formed: a malformed message changes nothing but its count.
-        let mut frames: Vec<InputFrame> = Vec::new();
-        let read = read_message(bytes, &self.schema, |frame| {
-            frames.push(frame.clone());
+        let mut frames: Vec<(InputFrame, Option<u16>)> = Vec::new();
+        let read = read_message(bytes, &self.schema, |frame, view| {
+            frames.push((frame.clone(), view));
             if frame.tick <= lowest_useful {
                 Visit::Stop
             } else {
@@ -234,7 +242,7 @@ impl ServerInputBuffer {
         }
         let mut kept = 0;
         let mut newest_in_window = None;
-        for mut frame in frames {
+        for (mut frame, view) in frames {
             if frame.flags.contains(InputFrameFlags::SYNTHESIZED) {
                 frame.flags.0 &= !InputFrameFlags::SYNTHESIZED;
                 self.stats.forged_flags += 1;
@@ -251,6 +259,7 @@ impl ServerInputBuffer {
                     self.stats.duplicates += 1;
                 } else {
                     self.ring[slot] = Some(frame);
+                    self.views[slot] = view;
                     kept += 1;
                 }
             }
@@ -330,6 +339,7 @@ impl ServerInputBuffer {
         let held = self.ring[slot].take();
         let taken = match held {
             Some(frame) if frame.tick == tick => {
+                self.taken_view = self.views[slot];
                 self.stats.real += 1;
                 self.stats.synthesized_streak = 0;
                 self.last_real_tick = tick;
@@ -424,6 +434,19 @@ impl ServerInputBuffer {
             .flatten()
             .filter(|frame| frame.tick >= low)
             .count() as f32
+    }
+
+    /// After a take: the view lag (in 1/16 ticks) of the frame it returned, or for a
+    /// synthesised frame the last real frame's; `None` before a real frame with one.
+    pub fn taken_view_lag(&self) -> Option<u16> {
+        self.taken_view
+    }
+
+    /// After `take(tick)`: the server tick the client was drawing when it made the frame, from
+    /// [`Self::taken_view_lag`].
+    pub fn taken_view_time(&self, tick: u64) -> Option<TickTime> {
+        let lag = f64::from(self.taken_view?) / f64::from(crate::input::VIEW_LAG_STEPS_PER_TICK);
+        Some(TickTime::from_ticks_f64(tick as f64).rewound(lag))
     }
 
     pub fn stats(&self) -> &InputBufferStats {

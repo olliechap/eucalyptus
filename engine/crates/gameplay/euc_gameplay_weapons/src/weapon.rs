@@ -6,7 +6,7 @@ use euc_gameplay::{
     PawnActions, PawnInput, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
-use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray};
+use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, SceneQuery};
 
 use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing};
 use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
@@ -150,7 +150,20 @@ pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
     )
 }
 
-/// The first thing a hitscan ray from `origin` hits, skipping the shooter's own colliders.
+/// Where one shooter's hitscan shots are traced instead of the live world: a networked server
+/// sets it around that shooter's weapon step to a view rewound to what the shooter saw
+/// (NETC-06's lag compensation), and takes it out after. With `query` `None` the shooter's shots
+/// are rejected and hit nothing. Other shooters trace the live world.
+#[derive(Clone)]
+pub struct HitscanView {
+    pub owner: Entity,
+    pub query: Option<SceneQuery>,
+}
+
+impl euc_ecs::Resource for HitscanView {}
+
+/// The first thing a hitscan ray from `origin` hits, skipping the shooter's own colliders. A
+/// [`HitscanView`] for `owner` replaces the live world.
 pub fn trace_hitscan(
     world: &World,
     owner: Entity,
@@ -163,9 +176,13 @@ pub fn trace_hitscan(
     if let Some(body) = physics.body_of(owner) {
         filter = filter.exclude_body(body);
     }
-    let query = physics.query();
     let mut hits = Vec::new();
-    query.raycast_all(&Ray::new(origin, dir, range), &filter, &mut hits);
+    let ray = Ray::new(origin, dir, range);
+    match world.resource::<HitscanView>().filter(|v| v.owner == owner) {
+        Some(HitscanView { query: Some(q), .. }) => q.raycast_all(&ray, &filter, &mut hits),
+        Some(HitscanView { query: None, .. }) => return None,
+        None => physics.query().raycast_all(&ray, &filter, &mut hits),
+    }
     hits.into_iter()
         .find(|h| {
             // Hit-zone colliders on the shooter's own bones are not targets.

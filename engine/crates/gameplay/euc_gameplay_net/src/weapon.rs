@@ -29,13 +29,15 @@ use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
     apply_weapon_step_with, look_from_eye, reserve_for, run_swing, shot_line, step_weapon,
-    trace_hitscan, ActiveWeapon, Delivery, Launch, RecoilState, Swing, Weapon, WeaponEvent,
-    WeaponFired, WeaponId, WeaponLibrary, WeaponState, WeaponStep,
+    trace_hitscan, ActiveWeapon, Delivery, HitscanView, Launch, RecoilState, Swing, Weapon,
+    WeaponEvent, WeaponFired, WeaponId, WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
-    Predicted, PredictedComponent, PredictionContext, ServerStateOutcome, ServerStateTick, SpawnKey,
+    LagCompensator, Predicted, PredictedComponent, PredictionContext, ServerStateOutcome,
+    ServerStateTick, ShotView, SpawnKey, ViewCheck,
 };
+use euc_physics::{PhysicsWorld, SceneQuery};
 use euc_reflect::Reflect;
 use euc_replication::{NetEntity, NetId, Replicated};
 use euc_transport::NetCodec;
@@ -690,7 +692,20 @@ fn step_weapons_with(
             } else {
                 Launch::Spawn
             };
+            let hitscan = matches!(def.delivery, Delivery::Hitscan { .. });
+            let rewound = hitscan && !step.shots.is_empty() && {
+                match server_hitscan_view(world, pawn, cx) {
+                    Some(view) => {
+                        world.insert_resource(view);
+                        true
+                    }
+                    None => false,
+                }
+            };
             apply_weapon_step_with(world, e, &mut w, library, &step, launch);
+            if rewound {
+                world.remove_resource::<HitscanView>();
+            }
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
             // The swing runs on without its sweep: its hits are the server's.
@@ -724,6 +739,46 @@ fn step_weapons_with(
             },
         );
     }
+}
+
+/// The server's view for a client's hitscan shots on `tick` (NETC-06): the world rewound to the
+/// view time its input carried, as the lag compensator checked it. `None` (the live world) for a
+/// pawn no client owns (the host's, a bot's), and, counted as a live fallback, when the client
+/// sent no view time or no rewound view could be built. A view time past the rewind window
+/// rejects the shots.
+fn server_hitscan_view(
+    world: &mut World,
+    pawn: Entity,
+    cx: &PredictionContext<'_>,
+) -> Option<HitscanView> {
+    world.get::<euc_replication::Owner>(pawn)?;
+    let mut lag = world.remove_resource::<LagCompensator>()?;
+    let shot = cx.shot_view(world, pawn);
+    let view = match shot {
+        Some(ShotView {
+            check: ViewCheck::TooOld,
+            ..
+        }) => {
+            lag.note_rejected_too_old();
+            Some(HitscanView {
+                owner: pawn,
+                query: None,
+            })
+        }
+        Some(shot) if shot.rewinds() => world
+            .resource::<PhysicsWorld>()
+            .and_then(|physics| lag.view_at(physics, cx.tick, shot.view).ok())
+            .map(|v| HitscanView {
+                owner: pawn,
+                query: Some(SceneQuery::clone(&v)),
+            }),
+        _ => None,
+    };
+    if view.is_none() {
+        lag.note_live_fallback();
+    }
+    world.insert_resource(lag);
+    view
 }
 
 /// A client's side of one weapon tick: on the tick's first prediction, the shots' cosmetic

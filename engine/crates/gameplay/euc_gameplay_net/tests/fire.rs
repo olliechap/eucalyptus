@@ -14,7 +14,7 @@ use euc_gameplay_net::{
 use euc_gameplay_weapons::{
     ActiveWeapon, Weapon, WeaponDef, WeaponId, WeaponLibrary, WeaponsPlugin,
 };
-use euc_netcode::PredictedComponent;
+use euc_netcode::{LagCompensator, PredictedComponent};
 use euc_replication::ReplicationRegistry;
 
 const AUTO: &str = r#"(
@@ -297,5 +297,55 @@ fn effects_play_once_across_resimulation() {
         server.get::<NetWeapon>(e).unwrap().shot_seq,
         1,
         "the server fired once"
+    );
+}
+
+#[test]
+fn the_server_traces_client_shots_where_the_client_saw_them() {
+    let mut scene = armed(fire_script);
+    scene.connect_and_own();
+    scene.frames(SCRIPT + 60);
+    // The client sends each frame's view lag: its tick less the server tick it drew.
+    let (lags, render) = scene.clients[0]
+        .netcode
+        .inspect(|_, world, history| {
+            let newest = history.newest_tick().unwrap();
+            let lags: Vec<f64> = (newest - 60..=newest)
+                .map(|t| f64::from(history.view_lag(t).expect("a view lag")) / 16.0)
+                .collect();
+            let render = world
+                .resource::<euc_netcode::InterpolationClock>()
+                .and_then(|c| c.render_tick())
+                .unwrap();
+            (lags, (newest, render))
+        })
+        .unwrap();
+    let (newest, render_tick) = render;
+    let last = *lags.last().unwrap();
+    // The newest frame's tick less the render tick when it was made; a frame since that ran no
+    // tick (the clock holding back) has moved render time on by up to a tick.
+    let now = newest as f64 - render_tick;
+    assert!(
+        last >= now - 1.0 / 32.0 && last <= now + 1.0 + 1.0 / 32.0,
+        "the newest frame's lag {last} against its tick {newest} less the render tick {render_tick}"
+    );
+    let client_mean = lags.iter().sum::<f64>() / lags.len() as f64;
+    // The server checked them and traced every one of the client's shots in a rewound view.
+    let conn = scene.conn(0).unwrap();
+    let w = scene.server_world.lock().unwrap();
+    let lc = w.resource::<LagCompensator>().unwrap();
+    let s = lc.stats();
+    let (mean, _, samples) = lc.lag_estimate(conn).unwrap();
+    assert!(samples > 500, "{samples} view times");
+    assert!(
+        (mean - client_mean).abs() < 0.5,
+        "server lag {mean} vs client {client_mean}"
+    );
+    // 16 automatic shots, 3 single shots and 2 bursts of 3, each its own firing step.
+    assert!(s.views >= 25, "{s:?}");
+    assert_eq!(
+        (s.live_fallbacks, s.rejected_too_old, s.clamped, s.too_old),
+        (0, 0, 0, 0),
+        "{s:?}"
     );
 }

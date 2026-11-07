@@ -21,12 +21,13 @@ pub const INPUT_CHANNEL: &str = "input";
 /// Netcode's framing of the input message, beside `euc.input`, which covers the frame codec.
 pub const INPUT_MESSAGE_SCHEMA_NAME: &str = "euc.netcode.input";
 /// Bump on any change to the input message layout.
-pub const INPUT_MESSAGE_SCHEMA_VERSION: u64 = 1;
+/// 2 (NETC-06): each frame carries its view lag. A peer at 1 is refused at connect.
+pub const INPUT_MESSAGE_SCHEMA_VERSION: u64 = 2;
 /// Above every replication channel (its highest is 3): inputs go first in each packet.
 const INPUT_PRIORITY: u8 = 4;
 
 /// Adds `input` (Unreliable, priority 4, `MAX_MESSAGE_BYTES`) and the schemas `euc.input` =
-/// `schema.hash()`, `euc.netcode.input` = 1 and `euc.netcode.timing` = 1. Both ends call it.
+/// `schema.hash()`, `euc.netcode.input` = 2 and `euc.netcode.timing` = 1. Both ends call it.
 pub fn netcode_channels(b: ChannelLayoutBuilder, schema: &InputSchema) -> ChannelLayoutBuilder {
     b.channel(INPUT_CHANNEL, Channel::Unreliable, INPUT_PRIORITY)
         .schema(INPUT_SCHEMA_NAME, schema.hash())
@@ -121,7 +122,7 @@ mod tests {
     #[test]
     fn schema_values_are_pinned() {
         assert_eq!(INPUT_MESSAGE_SCHEMA_NAME, "euc.netcode.input");
-        assert_eq!(INPUT_MESSAGE_SCHEMA_VERSION, 1);
+        assert_eq!(INPUT_MESSAGE_SCHEMA_VERSION, 2);
         assert_eq!(TIMING_REPORT_SCHEMA_VERSION, 1);
     }
 
@@ -134,7 +135,29 @@ mod tests {
         assert!(line.contains(&format!("{:016x}", layout.layout_hash())));
         assert!(line.contains("input"));
         assert!(line.contains("euc.input="));
-        assert!(line.contains("euc.netcode.input=0000000000000001"));
+        assert!(line.contains("euc.netcode.input=0000000000000002"));
         assert!(line.contains("euc.netcode.timing=0000000000000001"));
+    }
+
+    #[test]
+    fn a_version_1_peer_is_refused() {
+        // A build from before view lags: its layout hash differs, so transport refuses the
+        // connect with `LayoutMismatch`, and its layout is refused here too.
+        let v1 = ChannelLayout::builder()
+            .channel(INPUT_CHANNEL, Channel::Unreliable, INPUT_PRIORITY)
+            .schema(INPUT_SCHEMA_NAME, schema().hash())
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
+            .schema(TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION)
+            .build()
+            .unwrap();
+        let v2 = netcode_channels(ChannelLayout::builder(), &schema())
+            .build()
+            .unwrap();
+        assert_ne!(v1.layout_hash(), v2.layout_hash());
+        assert_eq!(
+            NetcodeChannels::from_layout(&v1, &schema()),
+            Err(NetcodeError::Layout("euc.netcode.input is another version"))
+        );
+        assert!(NetcodeChannels::from_layout(&v2, &schema()).is_ok());
     }
 }
