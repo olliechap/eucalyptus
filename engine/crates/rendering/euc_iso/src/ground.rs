@@ -3,8 +3,12 @@
 
 use euc_math::{Vec2, Vec3};
 
-use crate::frame::{insert, world_point, IsoFrame, IsoImage, Paint, Rgba8, Texel};
-use crate::projection::IsoProjection;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use euc_kernel::JobSystem;
+
+use crate::frame::{insert, world_point, IsoFrame, IsoImage, Paint, Rgba8, Texel, BAND_ROWS};
+use crate::projection::{IsoBasis, IsoProjection};
 
 /// One ground pixel the game colours.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,45 +143,127 @@ impl IsoFrame {
     /// Recolours every texel flagged [`Texel::ANIMATED`], in every layer, from `color` at its
     /// ground point: water that moves, without tracing the ground again. Depth and normal stay.
     /// Call each frame after drawing (or composing) and before the shading passes. Returns the
-    /// texels recoloured.
+    /// texels recoloured. A pixel whose layers hold the same ground texel asks `color` once for
+    /// it (ISO-20).
     pub fn repaint_animated(
         &mut self,
         proj: &IsoProjection,
         mut color: impl FnMut(GroundSample) -> Option<Paint>,
     ) -> u32 {
-        let basis = proj.basis();
-        let origin = floored(proj);
-        let w = self.width();
+        let w = self.width() as usize;
         if w == 0 {
             return 0;
         }
-        let mut count = 0;
+        let at = RepaintAt::new(proj);
         let (top, under, ground) = self.all_layers_mut();
-        let mut layer = |texels: &mut [Texel]| {
-            for (i, t) in texels.iter_mut().enumerate() {
-                if t.flags & Texel::ANIMATED == 0 || t.is_empty() {
-                    continue;
-                }
-                let (x, y) = (i as u32 % w, i as u32 / w);
-                let p = world_point(&basis, x, y, t.depth);
-                let sample = GroundSample {
-                    world: Vec2::new(p.x, p.y),
-                    pixel: [x as i32 - origin[0], y as i32 - origin[1]],
-                };
-                if let Some(paint) = color(sample) {
-                    t.color = paint.color();
-                    t.paint = paint.code();
-                    count += 1;
-                }
-            }
-        };
-        layer(top);
-        if let Some(u) = under {
-            layer(u);
-        }
-        if let Some(g) = ground {
-            layer(g);
-        }
-        count
+        repaint_rows(&at, 0, w, top, under, ground, &mut color)
     }
+
+    /// [`IsoFrame::repaint_animated`] with the frame's rows split into bands of [`BAND_ROWS`]
+    /// over `jobs` (ISO-20), so `color` is called from several threads. Each texel is
+    /// recoloured on its own, so the frame is the same in every kernel mode when `color`
+    /// depends only on its sample.
+    pub fn repaint_animated_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        proj: &IsoProjection,
+        color: impl Fn(GroundSample) -> Option<Paint> + Sync,
+    ) -> u32 {
+        let w = self.width() as usize;
+        if w == 0 {
+            return 0;
+        }
+        let at = &RepaintAt::new(proj);
+        let color = &color;
+        let count = &AtomicU32::new(0);
+        let add = |n: u32| {
+            count.fetch_add(n, Ordering::Relaxed);
+        };
+        match self.all_layers_mut() {
+            (top, None, None) => jobs.parallel_rows(w, BAND_ROWS, top, |y0, t| {
+                add(repaint_rows(at, y0, w, t, None, None, &mut |g| color(g)))
+            }),
+            (top, Some(under), None) => {
+                jobs.parallel_rows(w, BAND_ROWS, (top, under), |y0, (t, u)| {
+                    add(repaint_rows(at, y0, w, t, Some(u), None, &mut |g| color(g)))
+                })
+            }
+            (top, None, Some(ground)) => {
+                jobs.parallel_rows(w, BAND_ROWS, (top, ground), |y0, (t, g)| {
+                    add(repaint_rows(at, y0, w, t, None, Some(g), &mut |g| color(g)))
+                })
+            }
+            (top, Some(under), Some(ground)) => {
+                jobs.parallel_rows(w, BAND_ROWS, (top, under, ground), |y0, (t, u, g)| {
+                    add(repaint_rows(at, y0, w, t, Some(u), Some(g), &mut |g| {
+                        color(g)
+                    }))
+                })
+            }
+        }
+        count.load(Ordering::Relaxed)
+    }
+}
+
+/// What a repaint reads besides the texels: the projection's basis and floored origin.
+struct RepaintAt {
+    basis: IsoBasis,
+    origin: [i32; 2],
+}
+
+impl RepaintAt {
+    fn new(proj: &IsoProjection) -> Self {
+        Self {
+            basis: proj.basis(),
+            origin: floored(proj),
+        }
+    }
+}
+
+/// Recolours the animated texels of a band of rows starting at frame row `y0`, in every layer
+/// given. A texel at the depth of one already recoloured at the pixel has the same sample, so
+/// it takes the same paint without asking `color` again. Returns the texels recoloured.
+fn repaint_rows(
+    at: &RepaintAt,
+    y0: usize,
+    width: usize,
+    top: &mut [Texel],
+    mut under: Option<&mut [Texel]>,
+    mut ground: Option<&mut [Texel]>,
+    color: &mut dyn FnMut(GroundSample) -> Option<Paint>,
+) -> u32 {
+    let mut count = 0;
+    for i in 0..top.len() {
+        // The last sample asked at this pixel: its depth and the paint it gave.
+        let mut memo: Option<(f32, Option<Paint>)> = None;
+        let layers = [
+            Some(&mut top[i]),
+            under.as_deref_mut().map(|u| &mut u[i]),
+            ground.as_deref_mut().map(|g| &mut g[i]),
+        ];
+        for t in layers.into_iter().flatten() {
+            if t.flags & Texel::ANIMATED == 0 || t.is_empty() {
+                continue;
+            }
+            let paint = match memo {
+                Some((depth, paint)) if depth == t.depth => paint,
+                _ => {
+                    let (x, y) = ((i % width) as u32, (y0 + i / width) as u32);
+                    let p = world_point(&at.basis, x, y, t.depth);
+                    let paint = color(GroundSample {
+                        world: Vec2::new(p.x, p.y),
+                        pixel: [x as i32 - at.origin[0], y as i32 - at.origin[1]],
+                    });
+                    memo = Some((t.depth, paint));
+                    paint
+                }
+            };
+            if let Some(paint) = paint {
+                t.color = paint.color();
+                t.paint = paint.code();
+                count += 1;
+            }
+        }
+    }
+    count
 }

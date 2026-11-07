@@ -166,9 +166,10 @@ pub(crate) fn mark_shadows(
                 let (x, y) = (i as u32 % w, i as u32 / w);
                 v.blocks(world_point(basis, x, y, t.depth))
             });
-            t.shadowed = blocked || (pass.keep && t.shadowed);
+            let keep = pass.keep && t.shadowed;
+            t.set_shadowed(blocked || keep);
         } else if !pass.keep {
-            t.shadowed = false;
+            t.set_shadowed(false);
         }
         in_shadow += u32::from(t.shadowed);
     }
@@ -328,7 +329,7 @@ impl IsoFrame {
                 };
                 let shadowed = !blocker.is_empty() && blocker.depth > sun_basis.depth(p) + bias;
                 let i = (y * w + x) as usize;
-                self.texels_mut()[i].shadowed = shadowed;
+                self.texels_mut()[i].set_shadowed(shadowed);
             }
         }
     }
@@ -423,7 +424,7 @@ impl IsoFrame {
             }
         }
         for (t, o) in self.texels_mut().iter_mut().zip(out) {
-            t.occlusion = o;
+            t.set_occlusion(o);
         }
     }
 }

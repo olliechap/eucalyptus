@@ -84,6 +84,14 @@ default:
   ground pass under the top and under layers, so `reveal_anchors` and `cut_away` always fall
   through to ground.
 
+On the CPU path, from the fourth round (ISO-20 to ISO-22, review), for speed:
+- `compose` and `compose_parallel` read only a band's own swaying texels and the layers a pixel
+  holds; `IsoFrame::repaint_animated_parallel` recolours moving ground over the job pool.
+- `IsoFrame::shade_parallel` and `shade_with_parallel`.
+- `ChunkCache::shade_baked` (or `shade_baked_parallel`) shades baked chunks once for a still
+  sun and flags their texels `Texel::SHADED`, which `shade` then leaves; a shadow or occlusion
+  pass that changes a texel clears the flag.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
 before the frame and only the copy is in the pass). ISO-08 to ISO-11 and ISO-14 to ISO-19 on the
 GPU (ISO-13, P4): the GPU path ignores anchors, sways and side paints and has no under or ground

@@ -73,6 +73,8 @@ mod passes_tests;
 #[cfg(test)]
 mod round3_tests;
 #[cfg(test)]
+mod round4_tests;
+#[cfg(test)]
 mod shade_tests;
 #[cfg(test)]
 mod tests;
