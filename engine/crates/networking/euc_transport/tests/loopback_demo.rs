@@ -122,6 +122,40 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// Over real UDP, waits until the server's IO threads hold every datagram the clients' links
+/// handed to their sockets. Five seconds of wall time without them is a datagram the OS lost on
+/// localhost, and fails the test.
+///
+/// TRAN-16: the simulated clock does not wait for the OS. On a loaded machine the server's IO
+/// threads were descheduled while the loop ran on, so the last ticks' inputs were still in the
+/// socket when the run ended (ticks 568 to 599 of both clients, with `io_dropped` 0 and no
+/// conditioner loss beyond its 2%), and the run counted them lost. Inputs reach the server
+/// late in wall time, never lost by the transport, so this waits for the OS rather than
+/// loosening the count.
+fn wait_for_server_io(eps: &Endpoints) {
+    let handed: u64 = eps
+        .clients
+        .iter()
+        .map(|c| {
+            let up = c.link_stats().map_or(0, |(up, _)| up.delivered);
+            up - c.socket_info().map_or(0, |s| s.send_dropped)
+        })
+        .sum();
+    let start = std::time::Instant::now();
+    loop {
+        let held = eps.server.counters().datagrams_received + eps.server.queued_datagrams() as u64;
+        if held >= handed {
+            return;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "the server's sockets lost {} of {handed} datagrams sent on localhost",
+            handed - held
+        );
+        std::thread::yield_now();
+    }
+}
+
 fn run(mut eps: Endpoints, seed: u64, udp: bool) -> Report {
     let schema = schema();
     let saddr: SocketAddr = eps.server.local_addr();
@@ -223,7 +257,7 @@ fn run(mut eps: Endpoints, seed: u64, udp: bool) -> Report {
 
         // Server: receive inputs, simulate, send state.
         if udp {
-            std::thread::yield_now();
+            wait_for_server_io(&eps);
         }
         eps.server.poll(now, &mut sev).unwrap();
         for m in &sev.messages {
@@ -315,7 +349,9 @@ fn check(report: &Report, label: &str) {
             report.inputs_sent[i] > 500,
             "{label}: client {i} connected late"
         );
-        // Three frames per packet against 2% loss: every tick's input arrives.
+        // Three frames per packet against 2% loss: every tick's input arrives. Over real UDP
+        // that holds on a loaded machine because the loop waits for the server's IO threads
+        // (`wait_for_server_io`, TRAN-16).
         assert_eq!(
             report.inputs_received[i], report.inputs_sent[i],
             "{label}: client {i} lost inputs"
