@@ -437,3 +437,67 @@ fn cursor_reads_as_a_canvas_pixel() {
     assert_eq!(cursor_at(&mut client, 50.0, 100.0), None, "left border");
     assert_eq!(cursor_at(&mut client, 300.0, 340.0), None, "bottom border");
 }
+
+/// REND-27: a streaming texture draws what was written, a rectangle write changes only its
+/// texels, and after a device loss it is transparent until the next write.
+#[test]
+fn streaming_texture_survives_device_loss_as_transparent() {
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let canvas = client.features.canvas().unwrap().clone();
+    let (tw, th) = (8u32, 4u32);
+    let tex = canvas.create_streaming_texture(tw, th).unwrap();
+    let mut frame = CanvasFrame::new(32, 16);
+    frame.clear = [0.0, 1.0, 0.0, 1.0];
+    frame.push(CanvasQuad::new(tex, [0, 0, tw, th], [0, 0]).sized([32, 16]));
+    let red = [255, 0, 0, 255].repeat((tw * th) as usize);
+    let draw = |client: &mut Client, canvas: &euc_renderer::Canvas2d| {
+        canvas.submit(frame.clone());
+        client.render_2d(None).unwrap();
+        client.capture().unwrap()
+    };
+    // The colour at the middle of texel (tx, ty).
+    let texel = |shot: &(u32, u32, Vec<u8>), tx: u32, ty: u32| {
+        let (w, h, rgba) = shot;
+        let [x, y] = euc_renderer::canvas_to_window(
+            &frame,
+            *w,
+            *h,
+            [tx as f32 * 4.0 + 2.0, ty as f32 * 4.0 + 2.0],
+        );
+        let i = ((y as u32 * w + x as u32) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    // Before any write it is transparent: the green background shows.
+    let shot = draw(&mut client, &canvas);
+    assert_eq!(texel(&shot, 3, 1), [0, 255, 0]);
+    canvas.write_texture(tex, &red).unwrap();
+    let shot = draw(&mut client, &canvas);
+    assert_eq!(texel(&shot, 3, 1), [255, 0, 0]);
+    // A 2x2 blue write at (5, 1) changes those four texels and no others.
+    canvas
+        .write_rect(tex, [5, 1, 2, 2], &[0, 0, 255, 255].repeat(4))
+        .unwrap();
+    let shot = draw(&mut client, &canvas);
+    for ty in 0..th {
+        for tx in 0..tw {
+            let inside = (5..7).contains(&tx) && (1..3).contains(&ty);
+            let want = if inside { [0, 0, 255] } else { [255, 0, 0] };
+            assert_eq!(texel(&shot, tx, ty), want, "texel ({tx}, {ty})");
+        }
+    }
+
+    client
+        .renderer
+        .device()
+        .simulate_loss("driver reset (test)");
+    client.render_2d(None).unwrap();
+    assert!(client.take_device_lost().is_some());
+    // No copy is kept: transparent until the game writes again.
+    let shot = draw(&mut client, &canvas);
+    assert_eq!(texel(&shot, 3, 1), [0, 255, 0]);
+    assert_eq!(texel(&shot, 5, 1), [0, 255, 0]);
+    canvas.write_texture(tex, &red).unwrap();
+    let shot = draw(&mut client, &canvas);
+    assert_eq!(texel(&shot, 5, 1), [255, 0, 0]);
+    assert!(client.renderer.device().take_validation_errors().is_empty());
+}
