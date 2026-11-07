@@ -48,6 +48,12 @@ pub enum MathError {
     RepeatedPoint {
         index: usize,
     },
+    /// `poisson_disc`'s background grid would need more cells than `max` for its bounds and
+    /// distance.
+    GridTooLarge {
+        cells: u64,
+        max: usize,
+    },
 }
 
 impl fmt::Display for MathError {
@@ -65,6 +71,9 @@ impl fmt::Display for MathError {
             MathError::NonFinite(what) => write!(f, "non-finite input: {what}"),
             MathError::RepeatedPoint { index } => {
                 write!(f, "spline points {index} and {} are the same", index + 1)
+            }
+            MathError::GridTooLarge { cells, max } => {
+                write!(f, "a Poisson-disc grid of {cells} cells is more than {max}")
             }
         }
     }

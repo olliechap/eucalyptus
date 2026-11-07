@@ -8,11 +8,11 @@
 
 use std::ops::Range;
 
-use crate::{Rng, Vec2};
+use crate::{MathError, Rng, Vec2};
 
 /// The most cells the background grid may have: `(width / cell) × (height / cell)`, at four
-/// bytes each, so 64 MiB. A `min_distance` that small for its bounds panics instead of exhausting
-/// memory.
+/// bytes each, so 64 MiB. A `min_distance` that small for its bounds is an error instead of
+/// exhausting memory.
 pub const MAX_POISSON_CELLS: usize = 1 << 24;
 
 /// Draws per candidate when sampling the annulus from its square. Each draw lands in the annulus
@@ -29,35 +29,48 @@ const ANNULUS_DRAWS: u32 = 32;
 /// cannot reach (an island cut off by a mask wider than `2 × min_distance`) gets no points.
 ///
 /// Points are returned in generation order: the same `rng` state, inputs and `accept` give the
-/// same points on every platform. Empty bounds, a `min_distance` that is not finite and positive,
-/// or `max_tries` of 0 give no points.
+/// same points on every platform. Bounds with no area, `max_tries` of 0 or an `accept` that
+/// takes nothing give `Ok` with no points.
 ///
-/// # Panics
+/// # Errors
 ///
-/// When the background grid would need more than [`MAX_POISSON_CELLS`] cells.
+/// [`MathError::NonFinite`] when `min_distance` is not finite and positive or a bound is not
+/// finite, and [`MathError::GridTooLarge`] when the background grid would need more than
+/// [`MAX_POISSON_CELLS`] cells. The inputs are usually authored world-generation data, so a bad
+/// value is reported rather than panicking or hiding a NaN behind an empty result.
 pub fn poisson_disc(
     rng: &mut Rng,
     bounds: Range<Vec2>,
     min_distance: f32,
     max_tries: u32,
     mut accept: impl FnMut(Vec2) -> bool,
-) -> Vec<Vec2> {
+) -> Result<Vec<Vec2>, MathError> {
     let (min, max) = (bounds.start, bounds.end);
+    if !(min_distance.is_finite() && min_distance > 0.0) {
+        return Err(MathError::NonFinite(
+            "poisson_disc min_distance must be finite and positive",
+        ));
+    }
+    if ![min.x, min.y, max.x, max.y].iter().all(|v| v.is_finite()) {
+        return Err(MathError::NonFinite("poisson_disc bounds"));
+    }
     let size = max - min;
-    let usable = |v: f32| v.is_finite() && v > 0.0;
-    if !usable(min_distance) || !usable(size.x) || !usable(size.y) || max_tries == 0 {
-        return Vec::new();
+    if !(size.x > 0.0 && size.y > 0.0) || max_tries == 0 {
+        return Ok(Vec::new());
     }
     let r = min_distance;
     let r2 = r * r;
     let cell = r / std::f32::consts::SQRT_2;
     let cols = (size.x / cell).ceil().max(1.0);
     let rows = (size.y / cell).ceil().max(1.0);
-    assert!(
-        f64::from(cols) * f64::from(rows) <= MAX_POISSON_CELLS as f64,
-        "poisson_disc: a min_distance of {r} over {size:?} needs {cols} x {rows} grid cells, more \
-         than {MAX_POISSON_CELLS}"
-    );
+    // Both are at least 1 and at most f32::MAX / cell; through f64 the product cannot overflow.
+    let cells = f64::from(cols) * f64::from(rows);
+    if cells > MAX_POISSON_CELLS as f64 {
+        return Err(MathError::GridTooLarge {
+            cells: cells.min(u64::MAX as f64) as u64,
+            max: MAX_POISSON_CELLS,
+        });
+    }
     let (cols, rows) = (cols as usize, rows as usize);
     let cell_of = |p: Vec2| -> (usize, usize) {
         let cx = (((p.x - min.x) / cell) as usize).min(cols - 1);
@@ -107,7 +120,7 @@ pub fn poisson_disc(
             active.swap_remove(slot);
         }
     }
-    points
+    Ok(points)
 }
 
 /// An offset with length in `[r, 2r]`, drawn uniformly from the square `[-2r, 2r)²` and kept if it
@@ -153,7 +166,7 @@ mod tests {
 
     fn sample(seed: u64, r: f32, accept: impl FnMut(Vec2) -> bool) -> Vec<Vec2> {
         let mut rng = Rng::stream(seed, StreamId(7));
-        poisson_disc(&mut rng, BOUNDS, r, 30, accept)
+        poisson_disc(&mut rng, BOUNDS, r, 30, accept).unwrap()
     }
 
     #[test]
@@ -216,22 +229,45 @@ mod tests {
     }
 
     #[test]
-    fn degenerate_inputs_give_no_points() {
+    fn degenerate_inputs() {
         let mut rng = Rng::stream(1, StreamId(1));
         let unit = Vec2::ZERO..Vec2::ONE;
-        assert!(poisson_disc(&mut rng, unit.clone(), 0.0, 30, |_| true).is_empty());
-        assert!(poisson_disc(&mut rng, unit.clone(), f32::NAN, 30, |_| true).is_empty());
-        assert!(poisson_disc(&mut rng, unit.clone(), 0.1, 0, |_| true).is_empty());
-        assert!(poisson_disc(&mut rng, Vec2::ONE..Vec2::ZERO, 0.1, 30, |_| true).is_empty());
-        assert!(poisson_disc(&mut rng, unit.clone(), 0.1, 30, |_| false).is_empty());
+        let mut run = |bounds: Range<Vec2>, r: f32, tries: u32, take: bool| {
+            poisson_disc(&mut rng, bounds, r, tries, |_| take)
+        };
+        // Bad values are errors.
+        for r in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(
+                matches!(run(unit.clone(), r, 30, true), Err(MathError::NonFinite(_))),
+                "{r}"
+            );
+        }
+        let nan_bounds = Vec2::new(f32::NAN, 0.0)..Vec2::ONE;
+        assert!(matches!(
+            run(nan_bounds, 0.1, 30, true),
+            Err(MathError::NonFinite(_))
+        ));
+        let wide = Vec2::ZERO..Vec2::new(f32::INFINITY, 1.0);
+        assert!(matches!(
+            run(wide, 0.1, 30, true),
+            Err(MathError::NonFinite(_))
+        ));
+        // About 2 x 10^18 cells: 1e6 / (1e-3 / sqrt 2), squared, in f32.
+        let big = run(Vec2::ZERO..Vec2::splat(1e6), 1e-3, 30, true);
+        assert!(
+            matches!(big, Err(MathError::GridTooLarge { cells, max: MAX_POISSON_CELLS })
+                if (1.9e18..2.1e18).contains(&(cells as f64))),
+            "{big:?}"
+        );
+        // Nothing to place is an empty Ok.
+        assert_eq!(run(Vec2::ONE..Vec2::ZERO, 0.1, 30, true), Ok(Vec::new()));
+        assert_eq!(
+            run(Vec2::ZERO..Vec2::new(1.0, 0.0), 0.1, 30, true),
+            Ok(Vec::new())
+        );
+        assert_eq!(run(unit.clone(), 0.1, 0, true), Ok(Vec::new()));
+        assert_eq!(run(unit.clone(), 0.1, 30, false), Ok(Vec::new()));
         // A distance wider than the bounds still places the first point.
-        assert_eq!(poisson_disc(&mut rng, unit, 5.0, 30, |_| true).len(), 1);
-    }
-
-    #[test]
-    #[should_panic(expected = "grid cells")]
-    fn a_grid_too_large_panics() {
-        let mut rng = Rng::stream(1, StreamId(1));
-        let _ = poisson_disc(&mut rng, Vec2::ZERO..Vec2::splat(1e6), 1e-3, 30, |_| true);
+        assert_eq!(run(unit, 5.0, 30, true).map(|p| p.len()), Ok(1));
     }
 }

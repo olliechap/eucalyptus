@@ -248,16 +248,18 @@ fixed seed). Road and lot layout stays with procedural generation.
 spec's scatter section, which will call it.
 
 **Built (review).** `euc_math::distributions::poisson_disc(rng, bounds: Range<Vec2>, min_distance,
-max_tries, accept)`, re-exported from the crate root. Bounds are min inclusive, max exclusive.
-Candidates are drawn in the `[r, 2r]` annulus by rejection from its square, using squared
-lengths only, so the points need no `sin`, `cos` or `sqrt` and are bit-identical on every
-platform without strict mode. `accept` filters the first point too. The pattern grows from one
-seed point, so an accepted region cut off by a mask wider than `2r` gets no points (said in the
-doc comment). Empty bounds, a non-positive or non-finite distance, or `max_tries` of 0 give no
-points. A grid over `MAX_POISSON_CELLS` (2²⁴) panics rather than exhausting memory. Tests cover
-spacing, bounds and a mask over eight seeds; same seed, same bits, with the count and first
-three points pinned; no empty `2r` disc on a 0.1 probe grid; the degenerate inputs; and the
-grid cap.
+max_tries, accept) -> Result<Vec<Vec2>, MathError>`, re-exported from the crate root. Bounds are
+min inclusive, max exclusive. Candidates are drawn in the `[r, 2r]` annulus by rejection from its
+square, using squared lengths only, so the points need no `sin`, `cos` or `sqrt` and are
+bit-identical on every platform without strict mode. `accept` filters the first point too. The
+pattern grows from one seed point, so an accepted region cut off by a mask wider than `2r` gets
+no points (said in the doc comment). The inputs are usually authored world-generation data, so
+bad values are errors (the PR #343 review): `MathError::NonFinite` for a `min_distance` that is
+not finite and positive or a non-finite bound, and the new `MathError::GridTooLarge { cells,
+max }` for a grid over `MAX_POISSON_CELLS` (2²⁴). Bounds with no area, `max_tries` of 0 or an
+`accept` that takes nothing give `Ok` with no points. Tests cover spacing, bounds and a mask over
+eight seeds; same seed, same bits, with the count and first three points pinned; no empty `2r`
+disc on a 0.1 probe grid; and each error and empty case.
 
 
 ## Module rules for implementers

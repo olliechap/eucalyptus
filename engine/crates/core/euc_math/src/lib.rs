@@ -1,7 +1,8 @@
-//! `euc_math`: vectors, matrices ([`matrix`]), transforms, AABBs, world positions, PCG streams derived with SplitMix64,
-//! a stateless hashing RNG, quantisers ([`quant`]), a bit writer and reader ([`bits`]),
-//! deterministic transcendentals ([`det`]), Poisson-disc sampling ([`distributions`]), seeded noise ([`noise`]), splines ([`spline`]) and
-//! fixed-size glyph layout ([`glyph_grid`]).
+//! `euc_math`: vectors, matrices ([`matrix`]), transforms, AABBs, world positions, PCG streams
+//! derived with SplitMix64, a stateless hashing RNG, quantisers ([`quant`]), a bit writer and
+//! reader ([`bits`]), deterministic transcendentals ([`det`]), Poisson-disc sampling
+//! ([`distributions`]), seeded noise ([`noise`]), splines ([`spline`]) and fixed-size glyph layout
+//! ([`glyph_grid`]).
 //!
 //! The full module (SIMD lanes, fixed point) is specified in the math module
 //! doc. This crate implements the public behaviour the rest of the engine calls.
