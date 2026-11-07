@@ -22,6 +22,10 @@
 //!   overrules it.
 //! - NETC-13: the kernel plugins, [`NetcodeClientPlugin`] and [`NetcodeServerPlugin`], which run
 //!   all of the above in the frame beside replication's.
+//! - NETC-05: interpolation of remote entities. An [`Interpolated`] component registered with
+//!   [`Prediction::interpolate`] keeps an [`InterpolationBuffer`] per remote entity, and the
+//!   client plugin draws it at the [`InterpolationClock`]'s render time, whose delay adapts to
+//!   the send rate and jitter and counts starvation.
 //!
 //! # Deriving `PredictedComponent`
 //!
@@ -112,6 +116,7 @@ mod buffer;
 mod channels;
 mod clock;
 mod input;
+mod interp;
 mod plugin;
 mod predict;
 mod reconcile;
@@ -131,6 +136,10 @@ pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC
 pub use euc_netcode_macros::PredictedComponent;
 pub use input::{
     decode_input_message, InputHistory, InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
+};
+pub use interp::{
+    hermite, lerp_angle, Interpolated, InterpolationBuffer, InterpolationClock,
+    InterpolationConfig, InterpolationStats, Sampled, INTERPOLATION_STATES,
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,

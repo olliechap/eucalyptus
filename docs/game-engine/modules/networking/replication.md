@@ -165,7 +165,9 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
   - the full `encoding()`;
   - `changed()` and `owned()`.
 
-  It is decoded on the stack, with no allocation per value.
+  It is decoded on the stack, with no allocation per value. In delta mode an entity is in a
+  snapshot only when it changed, so a still entity's sink gets nothing until it changes
+  (NETC-05 holds it at its newest state).
 - **Presence.** Replication keeps routed components present in the world: it inserts them on
   `Spawn` or when they appear, and removes them on the server's removal (`Server`). The sink owns
   the value.

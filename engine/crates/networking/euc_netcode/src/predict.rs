@@ -15,6 +15,8 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
 use euc_transport::ConnectionId;
 
+use crate::interp::{Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler};
+
 /// Where a predicted component puts its entity's physics body after a correction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyPose {
@@ -176,8 +178,10 @@ pub(crate) trait Erased: Send + Sync {
     /// world whether or not it changed.
     fn release(&mut self, entity: Entity);
     /// Writes `value` into the world for an entity not predicted, as replication would: only a
-    /// changed value, or the first one since the entity left prediction.
-    fn insert(&mut self, world: &mut World, entity: Entity, value: &SinkValue<'_>);
+    /// changed value, or the first one since the entity left prediction. An interpolated
+    /// component's every value, changed or not, also goes into the entity's
+    /// `InterpolationBuffer` at `tick` (NETC-05).
+    fn insert(&mut self, world: &mut World, entity: Entity, tick: u64, value: &SinkValue<'_>);
     /// The newest server value's tick for `entity`.
     fn pending_tick(&self, entity: Entity) -> Option<u64>;
     /// Whether the history value at the pending tick matches the server's.
@@ -206,13 +210,19 @@ pub(crate) trait Erased: Send + Sync {
     fn carries_pose(&self, world: &World, entity: Entity) -> bool;
     /// Copies the component from `from` to `to`, when `from` has it.
     fn copy(&self, world: &mut World, from: Entity, to: Entity);
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
+
+/// Pushes a remote entity's state into its interpolation buffer.
+type PushFn<T> = fn(&mut World, Entity, u64, &T);
 
 struct Typed<T: PredictedComponent> {
     /// Per entity: the newest server value and its tick.
     pending: BTreeMap<u64, (Entity, u64, T)>,
     /// Entities that left prediction and have had no value written since.
     released: BTreeSet<u64>,
+    /// Set when the component is interpolated (NETC-05).
+    push: Option<PushFn<T>>,
 }
 
 impl<T: PredictedComponent> Erased for Typed<T> {
@@ -246,12 +256,16 @@ impl<T: PredictedComponent> Erased for Typed<T> {
         self.released.insert(entity.to_bits());
     }
 
-    fn insert(&mut self, world: &mut World, entity: Entity, value: &SinkValue<'_>) {
+    fn insert(&mut self, world: &mut World, entity: Entity, tick: u64, value: &SinkValue<'_>) {
         let released = self.released.remove(&entity.to_bits());
-        if (value.changed() || released)
-            && let Some(v) = value.downcast_ref::<T>()
-        {
+        let Some(v) = value.downcast_ref::<T>() else {
+            return;
+        };
+        if value.changed() || released {
             let _ = world.insert(entity, *v);
+        }
+        if let Some(push) = self.push {
+            push(world, entity, tick, v);
         }
     }
 
@@ -327,6 +341,31 @@ impl<T: PredictedComponent> Erased for Typed<T> {
             let _ = world.insert(to, v);
         }
     }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Pushes `value` into `entity`'s buffer, at the render clock's time; nothing without an
+/// [`InterpolationClock`] (no client plugin).
+fn push_state<T: PredictedComponent + Interpolated>(
+    world: &mut World,
+    entity: Entity,
+    tick: u64,
+    value: &T,
+) {
+    let Some(clock) = world.resource::<InterpolationClock>() else {
+        return;
+    };
+    let (at, hz) = (clock.now_s(), clock.config().tick_hz);
+    if let Some(buffer) = world.get_mut::<InterpolationBuffer<T>>(entity) {
+        buffer.push(tick, at, *value);
+        return;
+    }
+    let mut buffer = InterpolationBuffer::new(hz);
+    buffer.push(tick, at, *value);
+    let _ = world.insert(entity, buffer);
 }
 
 /// The game's predicted components and prediction systems, registered once and shared by the
@@ -340,6 +379,8 @@ pub struct Prediction {
     pub(crate) names: Vec<&'static str>,
     /// Local components a matched spawn's server entity takes from its copy on adoption.
     pub(crate) carried: Vec<(&'static str, CarryFn)>,
+    /// The interpolated components' samplers (NETC-05).
+    pub(crate) samplers: Vec<(&'static str, Box<dyn Sampler>)>,
 }
 
 /// How one predicted component of a matched spawn compares (NETC-16).
@@ -360,6 +401,10 @@ impl std::fmt::Debug for Prediction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Prediction")
             .field("components", &self.names)
+            .field(
+                "interpolated",
+                &self.samplers.iter().map(|c| c.0).collect::<Vec<_>>(),
+            )
             .field(
                 "carried",
                 &self.carried.iter().map(|c| c.0).collect::<Vec<_>>(),
@@ -409,9 +454,36 @@ impl Prediction {
             self.components.push(Box::new(Typed::<T> {
                 pending: BTreeMap::new(),
                 released: BTreeSet::new(),
+                push: None,
             }));
         }
         self
+    }
+
+    /// Registers a predicted component that remote entities (those the client does not
+    /// predict) are drawn with between received states (NETC-05): each state goes into the
+    /// entity's [`InterpolationBuffer`], and the client plugin samples it every frame at the
+    /// [`InterpolationClock`]'s render time into the entity's `VisualOffset`. Registers it as
+    /// predicted too, if it is not yet. Registering one twice does nothing.
+    pub fn interpolate<T: PredictedComponent + Interpolated>(&mut self) -> &mut Self {
+        self.register::<T>();
+        if self.samplers.iter().any(|s| s.0 == T::NAME) {
+            return self;
+        }
+        let at = self.names.iter().position(|n| *n == T::NAME);
+        if let Some(typed) =
+            at.and_then(|k| self.components[k].as_any_mut().downcast_mut::<Typed<T>>())
+        {
+            typed.push = Some(push_state::<T>);
+            self.samplers
+                .push((T::NAME, Box::new(TypedSampler::<T>::new())));
+        }
+        self
+    }
+
+    /// Whether `T` is interpolated.
+    pub fn interpolates<T: PredictedComponent>(&self) -> bool {
+        self.samplers.iter().any(|s| s.0 == T::NAME)
     }
 
     /// Registers a local component of predicted spawns that is neither predicted nor replicated

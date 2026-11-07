@@ -27,7 +27,11 @@ use euc_gameplay_weapons::{
     ProjectileExpired, ProjectileFate, ProjectileShot, Weapon, WeaponLibrary, WeaponStep,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_netcode::{Predicted, PredictedComponent, PredictedPose, PredictionContext, VisualError};
+use euc_netcode::{
+    hermite, Interpolated, Predicted, PredictedComponent, PredictedPose, PredictionContext,
+    VisualError,
+};
+use euc_physics::WorldTransform;
 use euc_reflect::Reflect;
 use euc_replication::{NetEntity, NetId, NetReplicate, Replicated};
 use euc_transport::NetCodec;
@@ -142,6 +146,55 @@ impl PredictedPose for NetProjectile {
         VisualError {
             translation: Vec3::new(new.x - old.x, new.y - old.y, new.z - old.z),
             rotation: Quat::IDENTITY,
+        }
+    }
+}
+
+/// Other players' projectiles are drawn between received states (NETC-05): position by Hermite
+/// with the velocities at both ends (a curve under gravity), and past the newest state they fly
+/// on at their velocity, as far as the extrapolation cap.
+impl Interpolated for NetProjectile {
+    fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self {
+        let lerp = |x: f32, y: f32| x + (y - x) * t;
+        Self {
+            x: hermite(a.x, a.vx, b.x, b.vx, t, dt_s),
+            y: hermite(a.y, a.vy, b.y, b.vy, t, dt_s),
+            z: hermite(a.z, a.vz, b.z, b.vz, t, dt_s),
+            vx: lerp(a.vx, b.vx),
+            vy: lerp(a.vy, b.vy),
+            vz: lerp(a.vz, b.vz),
+            ..*a
+        }
+    }
+
+    fn extrapolate(last: &Self, dt_s: f32) -> Self {
+        Self {
+            x: last.x + last.vx * dt_s,
+            y: last.y + last.vy * dt_s,
+            z: last.z + last.vz * dt_s,
+            ..*last
+        }
+    }
+
+    fn pose(&self) -> Option<(WorldPos, Quat)> {
+        Some((self.position(), Quat::IDENTITY))
+    }
+}
+
+/// A client's remote projectiles (another player's, which nothing on this client steps): each
+/// gets a `WorldTransform` at its newest server state, the pose it is drawn from (NETC-05).
+pub(crate) fn follow_projectiles(world: &mut World) {
+    let mut remote: Vec<(Entity, WorldPos)> = world
+        .query::<(Entity, &NetProjectile)>()
+        .iter(world)
+        .filter(|(e, _)| world.get::<Predicted>(*e).is_none())
+        .map(|(e, p)| (e, p.position()))
+        .collect();
+    remote.sort_unstable_by_key(|(e, _)| e.to_bits());
+    for (e, at) in remote {
+        let t = WorldTransform::at(at);
+        if world.get::<WorldTransform>(e) != Some(&t) {
+            let _ = world.insert(e, t);
         }
     }
 }

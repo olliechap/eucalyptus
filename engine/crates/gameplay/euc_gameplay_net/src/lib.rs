@@ -31,6 +31,10 @@
 //!   keys through `PredictionContext::spawn` on both sides, carry [`NetProjectile`] and
 //!   [`NetProjectileSpec`], and fly in `gameplay_net.projectiles` after the physics step. Melee
 //!   weapons network too: a swing's start and length are predicted, its hits are the server's.
+//! - Interpolation (NETC-05): [`NetPawn`] and [`NetProjectile`] are registered as interpolated,
+//!   so a client draws other players' pawns and projectiles between their received states at
+//!   its render time, through their `VisualOffset`, while `WorldTransform` stays at the newest
+//!   state; `follow_pawns` gives each remote projectile that `WorldTransform`.
 //!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
