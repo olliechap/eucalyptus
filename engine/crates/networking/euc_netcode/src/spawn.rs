@@ -158,12 +158,16 @@ impl PredictionContext<'_> {
             }
             let e = world.spawn();
             let _ = world.insert(e, SpawnKey { key });
+            // An owned spawn is predicted from its spawn tick, as the client's copy is, so the
+            // systems after the spawning one step it on both sides alike (NETC-16).
             match owner {
                 (Some(o), _) => {
                     let _ = world.insert(e, o);
+                    let _ = world.insert(e, Predicted);
                 }
                 (None, true) => {
                     let _ = world.insert(e, HostOwned);
+                    let _ = world.insert(e, Predicted);
                 }
                 (None, false) => {}
             }

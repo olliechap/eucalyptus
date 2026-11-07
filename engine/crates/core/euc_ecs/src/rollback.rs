@@ -45,6 +45,8 @@ impl Scratch {
 }
 
 type CaptureFn = fn(&World, &CaptureView<'_>, &mut Buffer);
+/// Takes the value at one position out and puts it at another (`true`: over the value there).
+type RelocateFn = fn(&mut Buffer, usize, usize, bool);
 type RestoreFn = fn(&mut World, &[Entity], bool, &(dyn Any + Send + Sync), &mut Scratch);
 
 /// One set type's typed operations.
@@ -58,6 +60,7 @@ struct Entry {
     capture: CaptureFn,
     restore: RestoreFn,
     bytes: fn(&Buffer) -> usize,
+    relocate: RelocateFn,
 }
 
 impl Entry {
@@ -75,6 +78,7 @@ impl Entry {
                     .downcast_ref::<Vec<Option<T>>>()
                     .map_or(0, |values| values.capacity() * size_of::<Option<T>>())
             },
+            relocate: relocate_type::<T>,
         }
     }
 }
@@ -197,6 +201,7 @@ struct SnapColumn {
     type_id: TypeId,
     restore: RestoreFn,
     bytes: fn(&Buffer) -> usize,
+    relocate: RelocateFn,
     /// `Vec<Option<T>>`, one per captured entity.
     values: Buffer,
 }
@@ -262,6 +267,61 @@ impl ColumnSnapshot {
             .downcast_ref::<Vec<Option<T>>>()?
             .get(at)?
             .as_ref()
+    }
+}
+
+impl ColumnSnapshot {
+    /// Makes `from`'s captured values `to`'s, as if `to` had held them at the capture: a restore
+    /// then writes them to `to` and skips `from`. Values `to` already had in the capture are
+    /// replaced. Returns whether `from` was captured (with this generation); if not, nothing
+    /// changes. In an unscoped snapshot `from` is then no longer captured though it may still be
+    /// alive, so a restore leaves it as it is.
+    ///
+    /// For a caller that replaces one entity with another and keeps its history, such as
+    /// netcode adopting the server's copy of a predicted spawn (NETC-16). Allocates nothing:
+    /// the values move within their buffers.
+    pub fn rebind(&mut self, from: Entity, to: Entity) -> bool {
+        let Some(at) = self.position(from) else {
+            return false;
+        };
+        if from == to {
+            return true;
+        }
+        self.entities.remove(at);
+        let (dest, replace) = match self.entities.binary_search_by_key(&to.index, |e| e.index) {
+            Ok(pos) => (pos, true),
+            Err(pos) => (pos, false),
+        };
+        if replace {
+            self.entities[dest] = to;
+        } else {
+            self.entities.insert(dest, to);
+        }
+        for column in &mut self.columns {
+            (column.relocate)(&mut column.values, at, dest, replace);
+        }
+        true
+    }
+
+    /// Where `entity` (this generation) is in the capture.
+    fn position(&self, entity: Entity) -> Option<usize> {
+        let at = self
+            .entities
+            .binary_search_by_key(&entity.index, |e| e.index)
+            .ok()?;
+        (self.entities[at] == entity).then_some(at)
+    }
+}
+
+fn relocate_type<T: Component + Copy>(buffer: &mut Buffer, from: usize, to: usize, replace: bool) {
+    let values = buffer
+        .downcast_mut::<Vec<Option<T>>>()
+        .expect("a rollback buffer holds its own type");
+    let value = values.remove(from);
+    if replace {
+        values[to] = value;
+    } else {
+        values.insert(to, value);
     }
 }
 
@@ -427,6 +487,7 @@ impl World {
                     type_id: entry.type_id,
                     restore: entry.restore,
                     bytes: entry.bytes,
+                    relocate: entry.relocate,
                     values: (entry.new_buffer)(),
                 })
                 .collect();

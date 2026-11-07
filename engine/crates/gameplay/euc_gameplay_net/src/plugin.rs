@@ -143,6 +143,10 @@ impl GameplayNetPlugin {
         prediction.register::<NetLoadout>();
         prediction.register::<NetWeapon>();
         prediction.register::<crate::NetProjectile>();
+        // A projectile's flight and its step marker are local: a client that adopts the server's
+        // projectile in its prediction's place (NETC-16) moves them over.
+        prediction.carry::<euc_gameplay_weapons::ProjectileShot>();
+        prediction.carry::<ExternalStep>();
         let intent = Arc::new(self.intent.clone());
         let params = self.params.clone();
         let server = self.side == NetSide::Server;

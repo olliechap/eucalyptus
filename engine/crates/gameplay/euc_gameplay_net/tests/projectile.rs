@@ -79,7 +79,18 @@ const SLUG: &str = r#"(
     reload_secs: 0.5,
 )"#;
 
-const DEFS: [&str; 5] = [ROCKETS, SHOTGUN, SWORD, SLOW, SLUG];
+/// An automatic launcher at 600 rounds a minute: a projectile every 6 ticks while held.
+const AUTO: &str = r#"(
+    name: "test_auto",
+    fire_mode: Auto,
+    rpm: 600.0,
+    delivery: Projectile(speed_mps: 30.0, gravity_scale: 0.0, radius_m: 0.05, lifetime_s: 1.0),
+    damage: (base: 10.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 30,
+    reload_secs: 0.5,
+)"#;
+
+const DEFS: [&str; 6] = [ROCKETS, SHOTGUN, SWORD, SLOW, SLUG, AUTO];
 
 /// Weapons, combat and the defs, in the same order on every side so their ids agree.
 fn arsenal(world: &mut World) -> Vec<WeaponId> {
@@ -139,6 +150,18 @@ fn effects(scene: &Scene) -> (Vec<ShotImpact>, Vec<PredictedFireCancelled>) {
     )
 }
 
+fn arm_server_auto(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    arm(world, reg, pawns, [5, 1, 2]);
+}
+
+/// The automatic launcher held for a second from script tick 30: ten shots.
+fn hold_fire(t: u64) -> &'static [&'static str] {
+    match t {
+        30..90 => &["fire"],
+        _ => &[],
+    }
+}
+
 fn arm_server_slow(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
     arm(world, reg, pawns, [0, 3, 2]);
 }
@@ -192,6 +215,13 @@ fn armed(
     )
 }
 
+fn rollbacks_and_adopted(scene: &Scene) -> (u64, u64) {
+    scene.clients[0]
+        .netcode
+        .inspect(|p, _, _| (p.stats().rollbacks, p.stats().spawns_adopted))
+        .unwrap()
+}
+
 fn spawn_stats(scene: &Scene) -> (u64, u64) {
     scene.clients[0]
         .netcode
@@ -219,8 +249,9 @@ fn live_projectiles(world: &mut World) -> usize {
 fn predicted_projectiles_match_server_spawns() {
     let mut scene = armed(volley, arm_server);
     scene.connect_and_own();
-    // A matched spawn re-simulates from the tick before it with the server's entity in place;
-    // nothing else does, and no state ever differs.
+    let (base, _) = rollbacks_and_adopted(&scene);
+    // Each matched spawn is adopted in place (NETC-16): nothing rolls back, and no state ever
+    // differs.
     let mut matched = 0;
     for _ in 0..240 {
         scene.frame();
@@ -229,12 +260,13 @@ fn predicted_projectiles_match_server_spawns() {
             r.components_mismatched.is_empty() && r.too_old == 0 && r.ahead == 0,
             "{r:?}"
         );
-        assert!(r.rollbacks == 0 || !r.spawns_matched.is_empty(), "{r:?}");
+        assert_eq!(r.rollbacks, 0, "{r:?}");
         matched += r.spawns_matched.len();
     }
     assert_eq!(matched, 11);
     // Three rockets and eight pellets, each matched by its key, none expired unmatched.
     assert_eq!(spawn_stats(&scene), (11, 0));
+    assert_eq!(rollbacks_and_adopted(&scene), (base, 11));
     let client = scene.clients[0].projectiles.lock().unwrap().clone();
     let server = scene.server_projectiles.lock().unwrap().clone();
     let mut keys: BTreeMap<u32, u32> = BTreeMap::new();
@@ -285,6 +317,40 @@ fn predicted_projectiles_match_server_spawns() {
     assert_eq!((net.shot_seq, net.swinging), (1, false), "one swing, over");
     drop(w);
     // Nothing is left flying on either side.
+    let mut w = scene.clients[0].world.lock().unwrap();
+    assert_eq!(live_projectiles(&mut w), 0);
+}
+
+/// NETC-16: an automatic projectile weapon at 600 rounds a minute on a clean link. Every
+/// spawn is matched and adopted in place, the client never rolls back, and every projectile's
+/// flight matches the server's.
+#[test]
+fn an_automatic_projectile_weapon_never_rolls_back() {
+    let mut scene = armed(hold_fire, arm_server_auto);
+    scene.connect_and_own();
+    let (base, _) = rollbacks_and_adopted(&scene);
+    scene.frames(180);
+    assert_eq!(spawn_stats(&scene), (10, 0), "ten shots, each matched");
+    assert_eq!(rollbacks_and_adopted(&scene), (base, 10));
+    let client = scene.clients[0].projectiles.lock().unwrap().clone();
+    let server = scene.server_projectiles.lock().unwrap().clone();
+    let mut keys: BTreeMap<u32, u32> = BTreeMap::new();
+    for (tick, rows) in &client {
+        let Some(srows) = server.get(tick) else {
+            continue;
+        };
+        for (key, c) in rows {
+            let s = srows
+                .get(key)
+                .unwrap_or_else(|| panic!("tick {tick}: key {key:#x} the server has not"));
+            assert!(NetProjectile::matches(c, s), "tick {tick}: {c:?} {s:?}");
+            *keys.entry(*key).or_default() += 1;
+        }
+    }
+    assert_eq!(keys.len(), 10, "every projectile compared: {keys:?}");
+    // Every projectile flew on after its adoption, a round trip after its spawn, to its hit on
+    // the course 21 ticks out, the same on both sides.
+    assert!(keys.values().all(|n| *n >= 20), "{keys:?}");
     let mut w = scene.clients[0].world.lock().unwrap();
     assert_eq!(live_projectiles(&mut w), 0);
 }
