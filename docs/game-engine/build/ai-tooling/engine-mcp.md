@@ -644,6 +644,14 @@ reads one (the transport follow-up that maps `net.allow_insecure` marks the firs
 studio's Play passing the same map (SHELL-05) is in the studio's repository. Provisional on:
 REFL-10 (review).
 
+**From the MCP-22 review.** A root with no `docs/game-engine/modules/` gets an empty catalogue, so
+every key is refused. That is the safe direction, but the server will run against a game's own
+repository, which has no engine modules, and every engine `Session` key (`net.*`) would be refused
+there. When the root has no engine modules, sessions should check against the engine's own
+settings, embedded at build time as `euc_settings::ENGINE_SETTINGS` is, plus the project's own
+modules. File it as a WP when the first game repository runs the server. Also: print the
+catalogue's load problems to stderr once, when the registry is built.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
