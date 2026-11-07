@@ -1282,7 +1282,7 @@ Tests:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-|| P3c | S | — | todo |
+|| P3c | S | — | review |
 
 **Scope.** A game that draws its whole frame on the CPU calls `Canvas2d::update_texture` every
 frame with a fresh `Vec`, which the canvas keeps as its device-loss copy. Add a streaming
@@ -1294,6 +1294,36 @@ next write; a sub-rectangle write changes only its texels; no allocation per fra
 first (counted with the memory module's tagged allocator).
 
 **Spec.** The renderer spec's pixel canvas and device-loss restore (KERN-17); `canvas/mod.rs`.
+
+**Built (review).** The code is in `canvas/stream.rs`. Each `Stream` holds its size, a full-size
+staging buffer and a dirty rectangle.
+
+Differences from the scope:
+- The scope says "keeps no CPU copy". The staging buffer is the texture's size, so the saving is
+  not memory. It is the `Vec` the game no longer hands over each frame, and the restore it no
+  longer gets: `reupload_all` zeroes the staging and recreates the texture transparent.
+- The upload covers the dirty band's whole rows rather than the exact rectangle. `euc_rhi`'s
+  `write_texture` wants `bytes_per_row × rows` bytes from the slice start, which a sub-rectangle
+  ending on the bottom row of the staging cannot give without repacking. Whole rows read one
+  contiguous slice.
+
+Tests:
+- `stream::tests`: writes land in the staging and grow the band; bad rectangles, lengths and
+  texture kinds are refused; `reupload_all` clears streams and queues their creation; removal
+  forgets them.
+- `client_2d`'s `streaming_texture_survives_device_loss_as_transparent`: transparent before the
+  first write; a 2×2 rectangle write changes exactly its four texels on the GPU; transparent
+  after a simulated loss; red again after the next write.
+- `stream_alloc` (harness off): 600 frames of full and rectangle writes allocate nothing.
+
+The review of PR #345 found one must-fix, M1: a failed device call lost work for good. Now a
+create that fails stays queued, a band whose write fails stays dirty, the rest of the frame's
+work still runs, and `upload` returns the first error. `canvas.rs`'s
+`a_refused_streaming_texture_stays_queued_without_blocking_the_others` makes a stream wider than
+the adapter allows ahead of a normal one. Every frame fails while it is queued, and once it is
+removed the normal stream draws, which the old code dropped. The RHI test device cannot fail one
+`write_texture` on demand, so the band retry has no test of its own.
+
 
 ## Module rules for implementers
 

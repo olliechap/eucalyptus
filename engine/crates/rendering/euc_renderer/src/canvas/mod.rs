@@ -40,6 +40,7 @@ mod ink;
 mod light;
 mod palette;
 mod sheet;
+mod stream;
 mod vertices;
 
 pub use blend::CanvasBlend;
@@ -374,6 +375,10 @@ struct Shared {
     /// Palettes to write before the next frame, each once.
     palette_uploads: Vec<u32>,
     palettes_removed: Vec<u32>,
+    /// Streaming textures (REND-27): no CPU copy for device loss, a reused staging buffer.
+    streams: HashMap<u32, stream::Stream>,
+    /// Streaming textures to create on the device before the next frame, transparent.
+    stream_creates: Vec<u32>,
 }
 
 impl Shared {
@@ -432,6 +437,12 @@ impl Canvas2d {
         if !s.sizes.contains_key(&texture.0) {
             return Err(format!("canvas texture {} does not exist", texture.0));
         }
+        if s.streams.contains_key(&texture.0) {
+            return Err(format!(
+                "canvas texture {} is streaming; use write_texture",
+                texture.0
+            ));
+        }
         if s.indexed.contains_key(&texture.0) {
             return Err(format!(
                 "canvas texture {} is indexed; use update_indexed_texture",
@@ -453,19 +464,33 @@ impl Canvas2d {
         {
             s.copies.remove(&texture.0);
             s.indexed.remove(&texture.0);
+            s.streams.remove(&texture.0);
             s.uploads.retain(|&id| id != texture.0);
+            s.stream_creates.retain(|&id| id != texture.0);
             s.removed.push(texture.0);
         }
     }
 
     /// Marks every live texture for upload from its CPU copy (the last `add_texture` or
-    /// `update_texture` data), and forgets textures freed on the old device. The client calls
-    /// it when it rebuilds the features on a new device.
+    /// `update_texture` data), and forgets textures freed on the old device. Streaming textures
+    /// have no copy: they come back transparent until their next write. The client calls it
+    /// when it rebuilds the features on a new device.
     pub fn reupload_all(&self) {
         if let Ok(mut s) = self.0.lock() {
-            let mut ids: Vec<u32> = s.sizes.keys().copied().collect();
+            let mut ids: Vec<u32> = s
+                .sizes
+                .keys()
+                .copied()
+                .filter(|id| !s.streams.contains_key(id))
+                .collect();
             ids.sort_unstable();
             s.uploads = ids;
+            let mut streams: Vec<u32> = s.streams.keys().copied().collect();
+            streams.sort_unstable();
+            s.stream_creates = streams;
+            for stream in s.streams.values_mut() {
+                stream.forget();
+            }
             s.removed.clear();
             let mut palettes: Vec<u32> = s.palettes.keys().copied().collect();
             palettes.sort_unstable();
@@ -516,6 +541,14 @@ impl Canvas2d {
     pub fn frame(&self) -> Option<CanvasFrame> {
         self.0.lock().ok()?.frame.clone()
     }
+}
+
+/// The canvas's shared state, or the error a poisoned lock gives.
+fn lock_canvas(canvas: &Canvas2d) -> Result<std::sync::MutexGuard<'_, Shared>, String> {
+    canvas
+        .0
+        .lock()
+        .map_err(|_| "canvas lock poisoned".to_string())
 }
 
 fn check_size(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
@@ -760,7 +793,11 @@ impl RenderFeature for Canvas2dFeature {
             gpu.device
                 .write_texture(texture, &TextureRegion::full(entries, 1), &bytes, None)?;
         }
-        Ok(())
+        drop(gpu);
+        match &self.gpu {
+            Some(gpu) => stream::upload(&self.canvas, gpu),
+            None => Ok(()),
+        }
     }
 
     /// The ink layers' coverage passes, the quads into a canvas-sized target, then the target

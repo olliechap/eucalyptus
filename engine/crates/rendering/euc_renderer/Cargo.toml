@@ -55,3 +55,7 @@ unsafe_code = "forbid"
 # lints in clippy.toml do not apply to it.
 disallowed_methods = "allow"
 disallowed_types = "allow"
+
+[[test]]
+name = "stream_alloc"
+harness = false
