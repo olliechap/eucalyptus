@@ -215,7 +215,9 @@ pub enum RawInputKind {
         dx: f32,
         dy: f32,
     },
-    /// The cursor position in window pixels, for UI hit testing.
+    /// The cursor position in physical window pixels (winit's `CursorMoved`, not scaled by
+    /// the window's scale factor), from the top left, for UI hit testing and
+    /// `Client::cursor_canvas`.
     MousePosition {
         x: f32,
         y: f32,

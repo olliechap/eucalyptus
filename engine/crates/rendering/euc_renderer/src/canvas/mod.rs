@@ -479,7 +479,8 @@ impl Canvas2d {
         self.0.lock().ok()?.sizes.get(&texture.0).copied()
     }
 
-    /// The size and scale mode of the frame submitted last, or `None` before the first.
+    /// The size and scale mode of the frame submitted last, or `None` before the first (and
+    /// if the canvas lock is poisoned).
     pub fn layout(&self) -> Option<CanvasLayout> {
         self.0.lock().ok()?.frame.as_ref().map(CanvasLayout::of)
     }
