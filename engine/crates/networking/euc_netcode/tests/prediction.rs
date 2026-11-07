@@ -255,7 +255,10 @@ fn pos(s: &PawnState) -> WorldPos {
 
 /// A pawn's body: dynamic for a pawn its world simulates, kinematic for a remote one.
 fn add_pawn_body(world: &mut World, e: Entity, dynamic: bool) {
-    let s = *world.get::<PawnState>(e).unwrap();
+    // An owned entity with no pawn state (a held weapon) has no body.
+    let Some(&s) = world.get::<PawnState>(e) else {
+        return;
+    };
     let physics = world.resource_mut::<PhysicsWorld>().unwrap();
     let desc = if dynamic {
         BodyDesc::dynamic(pos(&s))
@@ -1520,12 +1523,124 @@ fn camera_attached_entities_never_smooth() {
     s.run(250);
     let c = &s.clients[0];
     assert!(c.corrections.iter().any(|e| *e > 0.05));
-    // The offset lives as long as `Predicted` (NETC-13) and stays at zero.
-    assert!(c.world.get::<NetVisualOffset>(own).unwrap().is_settled());
-    assert_eq!(
-        c.world.get::<euc_physics::VisualOffset>(own),
-        Some(&euc_physics::VisualOffset::default())
-    );
+    // It has no offset at all (NETC-15): a zero one would stop the drawn pose of anything under
+    // it at the simulated pose.
+    assert!(c.world.get::<NetVisualOffset>(own).is_none());
+    assert!(c.world.get::<euc_physics::VisualOffset>(own).is_none());
     // Unsmoothed, the drawn pose jumps by the whole correction.
     assert!(c.drawn_jumps.iter().any(|j| *j > 0.05));
+}
+
+/// Runs the push scene with two owned entities of client 0 that have no pose of their own (a
+/// held weapon, and one on the camera with `NoVisualSmoothing`), hung under its pawn, until the
+/// pawn's drawn pose is off its simulated one. Returns the client's pawn and the two.
+fn owned_children() -> (Scene, Entity, Entity, Entity) {
+    let mut s = Scene::scripted(
+        clean,
+        PredictionConfig::default(),
+        Box::new(|c, _| if c == 0 { (0.0, 0.0) } else { (-1.0, 0.0) }),
+    );
+    let class = registry(&mut World::new(WorldDesc::default()))
+        .class("pawn")
+        .unwrap();
+    let conn = s.conn(0).unwrap();
+    let mut owned = || {
+        let e = s.server_world.spawn();
+        s.server_world
+            .insert(
+                e,
+                NetReplicate {
+                    class,
+                    template: None,
+                },
+            )
+            .unwrap();
+        s.server_world.insert(e, Owner(conn)).unwrap();
+        e
+    };
+    let (held, sight) = (owned(), owned());
+    s.run(30);
+    let own = s.proxy(0, s.pawns[0]).unwrap();
+    let held = s.proxy(0, held).unwrap();
+    let sight = s.proxy(0, sight).unwrap();
+    let w = &mut s.clients[0].world;
+    w.insert(sight, NoVisualSmoothing).unwrap();
+    for (e, x) in [(own, 0.0), (held, 0.5), (sight, 0.25)] {
+        w.insert(
+            e,
+            euc_physics::WorldTransform::at(WorldPos(DVec3::new(x, 1.5, 0.0))),
+        )
+        .unwrap();
+    }
+    w.insert(held, euc_ecs::ChildOf(own)).unwrap();
+    w.insert(sight, euc_ecs::ChildOf(own)).unwrap();
+    for _ in 0..300 {
+        s.step();
+        let w = &s.clients[0].world;
+        let off = w
+            .get::<euc_physics::VisualOffset>(own)
+            .copied()
+            .unwrap_or_default();
+        if off.translation.length() > 0.01 {
+            break;
+        }
+    }
+    (s, own, held, sight)
+}
+
+/// NETC-15: an owned entity with no pose of its own gets no offset, so it is drawn with the
+/// smoothed pawn it hangs from.
+#[test]
+fn an_owned_child_is_drawn_with_its_smoothed_pawn() {
+    let (s, own, held, _) = owned_children();
+    let w = &s.clients[0].world;
+    assert!(w.get::<Predicted>(held).is_some(), "owned, so predicted");
+    assert!(
+        w.get::<euc_physics::VisualOffset>(held).is_none(),
+        "no pose of its own"
+    );
+    let off = w.get::<euc_physics::VisualOffset>(own).copied().unwrap();
+    assert!(
+        off.translation.length() > 0.01,
+        "the pawn is being smoothed: {off:?}"
+    );
+    let pawn = euc_physics::drawn_transform(w, own).unwrap().position;
+    let drawn = euc_physics::drawn_transform(w, held).unwrap().position;
+    let sim = w.get::<euc_physics::WorldTransform>(held).unwrap().position;
+    assert!(
+        (drawn.relative_to(sim) - off.translation).length() < 1e-5,
+        "{drawn:?}"
+    );
+    // It keeps its place on the drawn pawn.
+    let arm = drawn.relative_to(pawn);
+    assert!((arm - Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5, "{arm:?}");
+}
+
+/// NETC-15: a camera-attached weapon (`NoVisualSmoothing`) follows the smoothed camera: it is
+/// drawn with its pawn, which the camera frames at its drawn pose.
+#[test]
+fn a_camera_attached_weapon_follows_the_smoothed_camera() {
+    let (s, own, _, sight) = owned_children();
+    let w = &s.clients[0].world;
+    assert!(w.get::<euc_physics::VisualOffset>(sight).is_none());
+    let off = w.get::<euc_physics::VisualOffset>(own).copied().unwrap();
+    // The camera moves its eye by the pawn's drawn offset (`euc_gameplay`'s `frame_rig`); the
+    // weapon moves by the same.
+    let camera_shift = euc_physics::drawn_transform(w, own)
+        .unwrap()
+        .position
+        .relative_to(w.get::<euc_physics::WorldTransform>(own).unwrap().position);
+    let weapon_shift = euc_physics::drawn_transform(w, sight)
+        .unwrap()
+        .position
+        .relative_to(
+            w.get::<euc_physics::WorldTransform>(sight)
+                .unwrap()
+                .position,
+        );
+    assert!(off.translation.length() > 0.01);
+    assert!(
+        (weapon_shift - camera_shift).length() < 1e-5,
+        "{weapon_shift:?} {camera_shift:?}"
+    );
 }

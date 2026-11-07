@@ -284,6 +284,20 @@ fn an_emitter_is_heard_at_its_drawn_pose() {
         world.get::<WorldTransform>(pawn).unwrap().position,
         wp(0.0, 0.0, -4.0)
     );
+
+    // The offset easing out is not motion: speed by difference comes from the simulated pose,
+    // so a still pawn whose drawn pose moves 0.25 m in 0.1 s has no Doppler.
+    world.get_mut::<VisualOffset>(pawn).unwrap().translation = Vec3::ZERO;
+    world.get_mut::<VisualOffset>(me).unwrap().translation = Vec3::ZERO;
+    sync.update(&world, &mut audio, 0.1);
+    assert_eq!(audio.emitter(pawn).unwrap().position, wp(0.0, 0.0, -4.0));
+    assert_eq!(audio.emitter(pawn).unwrap().velocity, Vec3::ZERO);
+    assert_eq!(audio.listener().velocity, Vec3::ZERO);
+    // A simulated move still is.
+    world.get_mut::<WorldTransform>(pawn).unwrap().position = wp(1.0, 0.0, -4.0);
+    sync.update(&world, &mut audio, 0.1);
+    let v = audio.emitter(pawn).unwrap().velocity;
+    assert!((v - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-4, "{v:?}");
 }
 
 #[test]

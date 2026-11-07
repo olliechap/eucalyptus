@@ -323,35 +323,40 @@ impl AudioWorld {
             .iter(world)
             .map(|(e, l)| (e, *l))
             .min_by_key(|(e, l)| (u8::MAX - l.priority, l.split_screen_slot, e.to_bits()));
+        // Placed at the drawn pose (NETC-15), moving at the simulated pose's speed: a smoothing
+        // offset easing out is not motion, and Doppler on it would bend the pitch.
         self.listener = listener.and_then(|(e, _)| {
+            let sim = world.get::<WorldTransform>(e)?.position;
             let t = drawn_transform(world, e)?;
             let last = self.listener.filter(|(was, _)| *was == e).map(|(_, p)| p);
             audio.set_listener(ListenerPose {
                 position: t.position,
                 forward: t.rotation.rotate(Vec3::FORWARD),
                 up: t.rotation.rotate(Vec3::UP),
-                velocity: velocity(e, t.position, last),
+                velocity: velocity(e, sim, last),
             });
-            Some((e, t.position))
+            Some((e, sim))
         });
 
         let mut seen = BTreeMap::new();
         for (e, emitter, t) in
             QueryState::<(Entity, &AudioEmitter, &WorldTransform)>::new(world).iter(world)
         {
-            // Heard where it is drawn: netcode's smoothing offset, if any (NETC-15).
+            // Heard where it is drawn, with netcode's smoothing offset if any (NETC-15), at the
+            // simulated pose's speed.
+            let sim = t.position;
             let t = &drawn_transform(world, e).unwrap_or(*t);
             let last = self.emitters.get(&e.to_bits()).copied();
             audio.set_emitter(
                 e,
                 EmitterPose {
                     position: t.position,
-                    velocity: velocity(e, t.position, last),
+                    velocity: velocity(e, sim, last),
                     forward: t.rotation.rotate(Vec3::FORWARD),
                     size_m: emitter.size_m,
                 },
             );
-            seen.insert(e.to_bits(), t.position);
+            seen.insert(e.to_bits(), sim);
         }
         for gone in self.emitters.keys().filter(|k| !seen.contains_key(k)) {
             if let Some(e) = Entity::from_bits(*gone) {

@@ -44,6 +44,12 @@ pub struct VisualError {
 /// `NetCodec` (a nested struct of ranged `f32`s) compares by `==` and so rolls back every tick
 /// until REPL-25; split it into ranged `f32` fields, or write `matches` by hand.
 pub trait PredictedComponent: Replicated + Copy {
+    /// Whether this component carries its entity's pose (`#[predicted(pose)]`). Only an entity
+    /// with a pose carrier gets a smoothing offset when it becomes predicted; any other entity
+    /// (an owned weapon, a socket) has none and is drawn with its nearest smoothed `ChildOf`
+    /// ancestor (`euc_physics::drawn_transform`, NETC-15).
+    const CARRIES_POSE: bool = false;
+
     /// Whether `predicted` is close enough to `server` that no rollback is needed.
     fn matches(predicted: &Self, server: &Self) -> bool;
 
@@ -160,6 +166,8 @@ pub(crate) trait Erased: Send + Sync {
     ) -> Option<VisualError>;
     fn clear(&mut self);
     fn entities(&self, out: &mut Vec<Entity>);
+    /// Whether `entity` has this component and it carries the entity's pose.
+    fn carries_pose(&self, world: &World, entity: Entity) -> bool;
 }
 
 struct Typed<T: PredictedComponent> {
@@ -244,6 +252,10 @@ impl<T: PredictedComponent> Erased for Typed<T> {
 
     fn clear(&mut self) {
         self.pending.clear();
+    }
+
+    fn carries_pose(&self, world: &World, entity: Entity) -> bool {
+        T::CARRIES_POSE && world.get::<T>(entity).is_some()
     }
 
     fn entities(&self, out: &mut Vec<Entity>) {

@@ -466,6 +466,7 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
     };
     let pose_fns = pose.then(|| {
         quote! {
+            const CARRIES_POSE: bool = true;
             fn visual_error(
                 old: &Self,
                 new: &Self,

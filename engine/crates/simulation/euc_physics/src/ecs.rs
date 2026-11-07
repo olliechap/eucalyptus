@@ -98,15 +98,17 @@ impl Default for VisualOffset {
 
 impl Component for VisualOffset {}
 
-/// The most `ChildOf` links [`drawn_transform`] climbs to find an offset.
+/// The most `ChildOf` links [`drawn_transform`] climbs to find an offset. ECS refuses cycles, so
+/// this only bounds the walk; past it a failed check is recorded (`euc_diagnostics`).
 const DRAWN_DEPTH: usize = 16;
 
 /// The pose drawn for `entity`: its [`WorldTransform`] with the [`VisualOffset`] of the nearest
 /// of itself and its `ChildOf` ancestors that has one (NETC-15). An ancestor's offset moves the
 /// entity rigidly with it, its rotation turning about the ancestor's position, so a socket, a
 /// light or an emitter on a smoothed pawn is drawn where the pawn is. Presentation reads this
-/// (the camera rig's target, the audio listener and emitters, lights and effects); movement,
-/// AI, physics and hit registration read `WorldTransform`.
+/// (the camera rig's target, the audio listener and emitters, lights and cosmetic effects);
+/// movement, AI, physics, hit registration and anything that shows gameplay state (occluding
+/// smoke, hit volumes) read `WorldTransform`.
 pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> {
     let t = world.get::<WorldTransform>(entity)?;
     let mut at = entity;
@@ -116,7 +118,7 @@ pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> 
                 return Some(t.drawn(Some(offset)));
             }
             let Some(pivot) = world.get::<WorldTransform>(at) else {
-                break;
+                return Some(*t);
             };
             let arm = offset
                 .rotation
@@ -128,9 +130,13 @@ pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> 
         }
         match world.get::<ChildOf>(at) {
             Some(ChildOf(parent)) => at = *parent,
-            None => break,
+            None => return Some(*t),
         }
     }
+    // Deeper than any rig: drawn at the simulated pose, and the failed check says so.
+    euc_diagnostics::record_check_failure(
+        "drawn_transform: more than 16 ChildOf links; drawn at the simulated pose",
+    );
     Some(*t)
 }
 
