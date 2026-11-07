@@ -66,6 +66,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Shadows only on the ground, or added to shadows already marked | `IsoFrame::shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`, `ShadowPass::keeping` |
 | Shadows of static scenery without drawing every caster each frame | `ChunkCache::with_baked_shadows`, then `shadows_with(.., keeping())` for the moving casters |
 | `compose` over the job pool | `ChunkCache::compose_parallel` |
+| Moving water recoloured over the job pool | `IsoFrame::repaint_animated_parallel` |
+| `shade` over the job pool | `IsoFrame::shade_parallel`, `shade_with_parallel` |
+| A still sun's shading worked out once per chunk, not every frame | `ChunkCache::shade_baked` (or `shade_baked_parallel`) after each `update`; `shade` then only shades what was drawn this frame |
 | Planks, tile courses and bark in ramp shading | `Ramp::with_grain` and `Grain`; `IsoFrame::shade_with` for a game's own offset |
 | Falling through to ground when the layer under is hidden too | `IsoFrame::with_ground_layer`, `ChunkCache::with_ground_layer` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |

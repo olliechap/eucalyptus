@@ -3,8 +3,10 @@
 
 use euc_math::{Noise, Vec2, Vec3};
 
-use crate::frame::{world_point, IsoFrame, Rgba8};
-use crate::projection::IsoProjection;
+use euc_kernel::JobSystem;
+
+use crate::frame::{world_point, IsoFrame, Rgba8, Texel, BAND_ROWS};
+use crate::projection::{IsoBasis, IsoProjection};
 
 /// `iso.dither`: blends neighbouring ramp steps with a 4×4 Bayer dither. Off shows hard bands.
 pub const DITHER: &str = "iso.dither";
@@ -299,7 +301,7 @@ impl IsoFrame {
     /// shadow get the ambient level, and ambient occlusion dims the level. A ramp with a
     /// [`Grain`] moves the step by the grain at the texel's world point. Flat and sprite pixels
     /// keep their colour. A pixel whose ramp is not in `palette` turns magenta, so a missing
-    /// ramp shows.
+    /// ramp shows. Texels already [`Texel::SHADED`] (ISO-22) keep their colour.
     pub fn shade(
         &mut self,
         proj: &IsoProjection,
@@ -324,6 +326,33 @@ impl IsoFrame {
         self.shade_inner(proj, palette, sun, shading, Some(offset));
     }
 
+    /// [`IsoFrame::shade`] with the frame's rows split into bands of [`BAND_ROWS`] over `jobs`
+    /// (ISO-21). Each texel is shaded on its own, so the frame is the same as
+    /// [`IsoFrame::shade`]'s in every kernel mode.
+    pub fn shade_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        proj: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+    ) {
+        self.shade_parallel_inner(jobs, proj, palette, sun, shading, None);
+    }
+
+    /// [`IsoFrame::shade_with`] over `jobs`, as [`IsoFrame::shade_parallel`] (ISO-21).
+    pub fn shade_with_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        proj: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: StepOffset<'_>,
+    ) {
+        self.shade_parallel_inner(jobs, proj, palette, sun, shading, Some(offset));
+    }
+
     fn shade_inner(
         &mut self,
         proj: &IsoProjection,
@@ -332,31 +361,109 @@ impl IsoFrame {
         shading: &IsoShading,
         offset: Option<StepOffset<'_>>,
     ) {
-        let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
-        let basis = proj.basis();
-        let width = self.width();
-        for (i, t) in self.texels_mut().iter_mut().enumerate() {
-            let Some(id) = t.ramp() else { continue };
-            let Some(ramp) = palette.ramps.get(id as usize) else {
-                t.color = [255, 0, 255, 255];
-                continue;
-            };
-            let (x, y) = (i as u32 % width, i as u32 / width);
-            let mut light = sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
-            if ramp.grain.is_some() || offset.is_some() {
-                let p = world_point(&basis, x, y, t.depth);
-                let n = t.normal();
-                let mut steps = ramp.grain.map_or(0.0, |g| g.offset(p, n));
-                if let Some(f) = offset {
-                    steps += f(id, p, n);
-                }
-                let span = (ramp.steps.len().max(2) - 1) as f32;
-                if steps.is_finite() {
-                    light += steps / span;
-                }
-            }
-            let threshold = shading.dither.then(|| bayer_threshold(x, y, origin));
-            t.color = ramp.pick(light, threshold);
+        let width = self.width() as usize;
+        let at = ShadeAt::new(proj, palette, sun, shading, offset);
+        shade_rows(self.texels_mut(), 0, width, &at, false);
+    }
+
+    fn shade_parallel_inner(
+        &mut self,
+        jobs: &JobSystem,
+        proj: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: Option<StepOffset<'_>>,
+    ) {
+        let width = self.width() as usize;
+        if width == 0 {
+            return;
         }
+        let at = &ShadeAt::new(proj, palette, sun, shading, offset);
+        jobs.parallel_rows(width, BAND_ROWS, self.texels_mut(), |y0, band| {
+            shade_rows(band, y0, width, at, false);
+        });
+    }
+}
+
+/// What shading a texel reads besides the texel: the projection it was drawn with, the
+/// ramps, the sun and the settings.
+pub(crate) struct ShadeAt<'a> {
+    basis: IsoBasis,
+    origin: [i32; 2],
+    palette: &'a Palette,
+    sun: &'a Sun,
+    dither: bool,
+    offset: Option<StepOffset<'a>>,
+}
+
+impl<'a> ShadeAt<'a> {
+    pub(crate) fn new(
+        proj: &IsoProjection,
+        palette: &'a Palette,
+        sun: &'a Sun,
+        shading: &IsoShading,
+        offset: Option<StepOffset<'a>>,
+    ) -> Self {
+        Self {
+            basis: proj.basis(),
+            origin: [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32],
+            palette,
+            sun,
+            dither: shading.dither,
+            offset,
+        }
+    }
+
+    /// Shades texel `t` at pixel (`x`, `y`). With `mark`, a shaded texel is flagged
+    /// [`Texel::SHADED`]; a texel whose ramp is missing is left for a later shade.
+    #[inline]
+    pub(crate) fn shade(&self, t: &mut Texel, x: u32, y: u32, mark: bool) {
+        let Some(id) = t.ramp() else { return };
+        let Some(ramp) = self.palette.ramps.get(id as usize) else {
+            if !mark {
+                t.color = [255, 0, 255, 255];
+            }
+            return;
+        };
+        let mut light =
+            self.sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
+        if ramp.grain.is_some() || self.offset.is_some() {
+            let p = world_point(&self.basis, x, y, t.depth);
+            let n = t.normal();
+            let mut steps = ramp.grain.map_or(0.0, |g| g.offset(p, n));
+            if let Some(f) = self.offset {
+                steps += f(id, p, n);
+            }
+            let span = (ramp.steps.len().max(2) - 1) as f32;
+            if steps.is_finite() {
+                light += steps / span;
+            }
+        }
+        let threshold = self.dither.then(|| bayer_threshold(x, y, self.origin));
+        t.color = ramp.pick(light, threshold);
+        if mark {
+            t.flags |= Texel::SHADED;
+        }
+    }
+}
+
+/// Shades a band of rows starting at row `y0` of a `width`-wide raster. Without `mark`, texels
+/// already [`Texel::SHADED`] keep their colour; with it, every ramp texel is shaded and marked.
+pub(crate) fn shade_rows(
+    texels: &mut [Texel],
+    y0: usize,
+    width: usize,
+    at: &ShadeAt<'_>,
+    mark: bool,
+) {
+    if width == 0 {
+        return;
+    }
+    for (i, t) in texels.iter_mut().enumerate() {
+        if t.is_shaded() && !mark {
+            continue;
+        }
+        at.shade(t, (i % width) as u32, (y0 + i / width) as u32, mark);
     }
 }

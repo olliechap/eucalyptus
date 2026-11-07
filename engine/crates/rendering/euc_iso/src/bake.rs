@@ -19,7 +19,7 @@ use crate::ground::{GroundPaint, GroundSample};
 use crate::layers::unseen;
 use crate::passes::{mark_shadows, ShadowPass, ShadowReceivers, SunView};
 use crate::projection::{IsoBasis, IsoProjection};
-use crate::shade::Sun;
+use crate::shade::{shade_rows, IsoShading, Palette, ShadeAt, Sun};
 use crate::BAND_ROWS;
 
 /// `iso.flutter_fps`: how many times a second baked scenery's sway steps.
@@ -149,16 +149,82 @@ struct Baked {
     under: Vec<Texel>,
     /// The ground layer (ISO-19), when the cache keeps one; otherwise empty.
     ground: Vec<Texel>,
-    /// Swaying texels, composed with an offset each flutter step.
+    /// Swaying texels, composed with an offset each flutter step, in row order (ISO-20).
     flutter: Vec<FlutterTexel>,
     /// The frame it was last composed in.
     used: u64,
+    /// The sun and settings its ramp texels were shaded with (ISO-22), if they were.
+    shaded_with: Option<(Sun, IsoShading)>,
+    /// Which layers hold a texel at each pixel ([`Baked::TOP`] and the rest), so a compose
+    /// reads only those (ISO-20).
+    mask: Vec<u8>,
 }
 
 impl Baked {
+    /// [`Baked::mask`] bits: a top texel, an under texel, a ground texel unlike the top one, and
+    /// a ground texel that is the top one, which a compose then reads once.
+    const TOP: u8 = 1;
+    const UNDER: u8 = 2;
+    const GROUND: u8 = 4;
+    const GROUND_IS_TOP: u8 = 8;
+
     fn bytes(&self) -> usize {
         (self.texels.len() + self.under.len() + self.ground.len()) * std::mem::size_of::<Texel>()
             + self.flutter.len() * std::mem::size_of::<FlutterTexel>()
+            + self.mask.len()
+    }
+
+    /// Fills [`Baked::mask`] from the layers. Decals and the baked shade treat a texel the
+    /// same in every layer, so a ground texel equal to the top one stays equal.
+    fn build_mask(&mut self) {
+        self.mask = (0..self.texels.len())
+            .map(|i| {
+                let t = &self.texels[i];
+                let mut m = if t.is_empty() { 0 } else { Self::TOP };
+                if self.under.get(i).is_some_and(|u| !u.is_empty()) {
+                    m |= Self::UNDER;
+                }
+                if let Some(g) = self.ground.get(i).filter(|g| !g.is_empty()) {
+                    m |= if g == t {
+                        Self::GROUND_IS_TOP
+                    } else {
+                        Self::GROUND
+                    };
+                }
+                m
+            })
+            .collect();
+    }
+
+    /// Shades the raster's ramp texels with `sun` and `shading` (ISO-22), unless it already
+    /// is. True when it shaded.
+    fn shade(
+        &mut self,
+        cache: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+    ) -> bool {
+        if self.shaded_with == Some((*sun, *shading)) {
+            return false;
+        }
+        // The raster's projection: the cache's, its corner at the canvas origin.
+        let proj = IsoProjection {
+            origin: Vec2::new(-self.at[0] as f32, -self.at[1] as f32),
+            ..*cache
+        };
+        let at = ShadeAt::new(&proj, palette, sun, shading, None);
+        let w = self.width as usize;
+        for layer in [&mut self.texels, &mut self.under, &mut self.ground] {
+            if !layer.is_empty() {
+                shade_rows(layer, 0, w, &at, true);
+            }
+        }
+        for f in &mut self.flutter {
+            at.shade(&mut f.texel, f.x as u32, f.y as u32, true);
+        }
+        self.shaded_with = Some((*sun, *shading));
+        true
     }
 
     /// Paints `decal` into the raster's texels. Returns the texels painted.
@@ -209,7 +275,7 @@ impl Baked {
                     if let Some((color, code)) = decal.paint_at(Vec2::new(p.x, p.y)) {
                         t.color = color;
                         t.paint = code;
-                        t.flags &= !Texel::ANIMATED;
+                        t.flags &= !(Texel::ANIMATED | Texel::SHADED);
                         painted += 1;
                     }
                 }
@@ -481,6 +547,58 @@ impl ChunkCache {
         self.decals.clear();
     }
 
+    /// Shades the baked chunks' ramp texels once, in every layer, swaying texels included
+    /// (ISO-22): each texel is coloured as [`IsoFrame::shade`] would colour it in a composed
+    /// frame, with its baked shadow and grain, and flagged [`Texel::SHADED`], so
+    /// [`IsoFrame::shade`] after [`ChunkCache::compose`] only shades what was drawn this frame.
+    /// Call it after every [`ChunkCache::update`]: it shades the chunks baked since, and all of
+    /// them again when `sun` or `shading` differ from last time. Returns the chunks shaded.
+    ///
+    /// A ramp texel whose ramp `palette` does not hold yet is left for the frame's shade. A
+    /// swaying texel keeps the shade of where it rests, so its grain and dither move with it.
+    /// After changing a ramp in `palette`, call [`ChunkCache::unshade_baked`] first.
+    pub fn shade_baked(&mut self, palette: &Palette, sun: &Sun, shading: &IsoShading) -> u32 {
+        let proj = &self.projection;
+        let mut shaded = 0;
+        for b in self.baked.values_mut() {
+            if b.shade(proj, palette, sun, shading) {
+                shaded += 1;
+            }
+        }
+        shaded
+    }
+
+    /// [`ChunkCache::shade_baked`] with the chunks to shade split over `jobs`, one chunk a job.
+    pub fn shade_baked_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+    ) -> u32 {
+        let proj = &self.projection;
+        let mut todo: Vec<&mut Baked> = self
+            .baked
+            .values_mut()
+            .filter(|b| b.shaded_with != Some((*sun, *shading)))
+            .collect();
+        let shaded = todo.len() as u32;
+        jobs.parallel_chunks_mut(&mut todo, 1, |_, part| {
+            for b in part {
+                b.shade(proj, palette, sun, shading);
+            }
+        });
+        shaded
+    }
+
+    /// Forgets which chunks are shaded, so the next [`ChunkCache::shade_baked`] shades them
+    /// all again (after a ramp changed).
+    pub fn unshade_baked(&mut self) {
+        for b in self.baked.values_mut() {
+            b.shaded_with = None;
+        }
+    }
+
     /// The chunks whose scenery may show in a `view` of canvas pixels drawn with `proj` (whose
     /// origin is whole pixels), widened by `margin` chunks, in key order.
     pub fn chunks_near(&self, proj: &IsoProjection, view: [u32; 2], margin: u32) -> Vec<ChunkKey> {
@@ -650,6 +768,8 @@ impl ChunkCache {
                 ground: Vec::new(),
                 flutter: Vec::new(),
                 used: self.frame,
+                shaded_with: None,
+                mask: Vec::new(),
             };
         }
         let (w, h) = ((hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32);
@@ -707,10 +827,13 @@ impl ChunkCache {
             ground: ground_layer,
             flutter,
             used: self.frame,
+            shaded_with: None,
+            mask: Vec::new(),
         };
         for decal in &self.decals {
             baked.apply_decal(&basis, decal);
         }
+        baked.build_mask();
         baked
     }
 
@@ -747,6 +870,9 @@ impl ChunkCache {
                 }
             }
         }
+        // Row order, so a compose band finds its rows by a search (ISO-20). The sort is
+        // stable: within a pixel the sways keep their order.
+        out.sort_by_key(|f| f.y);
         out
     }
 
@@ -759,7 +885,6 @@ impl ChunkCache {
     /// layer their ground layers (ISO-19). Swaying texels are added after the rasters, moved
     /// sideways by [`sway_offset`] at the cache's flutter step.
     pub fn compose(&mut self, frame: &mut IsoFrame, proj: &IsoProjection) {
-        frame.clear();
         self.touch();
         let at = ComposeAt::new(frame, proj, self.flutter_step);
         let (top, under, ground) = frame.all_layers_mut();
@@ -767,15 +892,15 @@ impl ChunkCache {
     }
 
     /// [`ChunkCache::compose`] with the frame's rows split into bands of [`BAND_ROWS`] over
-    /// `jobs` (ISO-17). Each band composes every chunk in key order, so the frame is the same
-    /// as [`ChunkCache::compose`]'s, texel for texel, in every kernel mode.
+    /// `jobs` (ISO-17). Each band empties its rows and composes the chunks that reach them in
+    /// key order (ISO-20), so the frame is the same as [`ChunkCache::compose`]'s, texel for
+    /// texel, in every kernel mode.
     pub fn compose_parallel(
         &mut self,
         jobs: &JobSystem,
         frame: &mut IsoFrame,
         proj: &IsoProjection,
     ) {
-        frame.clear();
         self.touch();
         let width = frame.width() as usize;
         if width == 0 {
@@ -834,8 +959,9 @@ impl ComposeAt {
     }
 }
 
-/// Composes every baked chunk, in key order, into a band of a frame's rows starting at frame
-/// row `y0`: the top layer and, when the frame keeps them, the under and ground layers.
+/// Empties a band of a frame's rows starting at frame row `y0` and composes every baked chunk
+/// into it, in key order: the top layer and, when the frame keeps them, the under and ground
+/// layers.
 fn compose_rows(
     baked: &BTreeMap<ChunkKey, Baked>,
     at: &ComposeAt,
@@ -844,6 +970,13 @@ fn compose_rows(
     mut under: Option<&mut [Texel]>,
     mut ground: Option<&mut [Texel]>,
 ) {
+    top.fill(Texel::EMPTY);
+    for layer in [under.as_deref_mut(), ground.as_deref_mut()]
+        .into_iter()
+        .flatten()
+    {
+        layer.fill(Texel::EMPTY);
+    }
     let width = at.width;
     if width == 0 {
         return;
@@ -858,31 +991,35 @@ fn compose_rows(
         let y_lo = by.max(0).max(band_lo);
         let y_hi = (by + b.height as i32).min(at.fh).min(band_hi);
         if x0 < x1 && y_lo < y_hi {
-            let has_under = !b.under.is_empty();
-            let has_ground = !b.ground.is_empty();
+            // Only the layers the mask names are read: most pixels hold a top texel that is
+            // also the ground texel, and no under texel (ISO-20).
             for y in y_lo..y_hi {
                 let src = ((y - by) as usize) * b.width as usize;
                 let dst = (y - band_lo) as usize * width;
                 for x in x0..x1 {
                     let si = src + (x - bx) as usize;
                     let di = dst + x as usize;
-                    let s = &b.texels[si];
-                    match under.as_deref_mut() {
-                        None => {
-                            if s.depth > top[di].depth {
-                                top[di] = *s;
-                            }
-                        }
-                        Some(u) => {
-                            if !s.is_empty() {
-                                insert(&mut top[di], Some(&mut u[di]), *s);
-                            }
-                            if has_under && !b.under[si].is_empty() {
-                                insert(&mut top[di], Some(&mut u[di]), b.under[si]);
-                            }
+                    let m = b.mask[si];
+                    if m == 0 {
+                        continue;
+                    }
+                    if m & Baked::TOP != 0 {
+                        let s = &b.texels[si];
+                        insert(&mut top[di], under.as_deref_mut().map(|u| &mut u[di]), *s);
+                        if m & Baked::GROUND_IS_TOP != 0
+                            && let Some(g) = ground.as_deref_mut()
+                            && s.depth > g[di].depth
+                        {
+                            g[di] = *s;
                         }
                     }
-                    if let Some(g) = ground.as_deref_mut().filter(|_| has_ground)
+                    if m & Baked::UNDER != 0
+                        && let Some(u) = under.as_deref_mut()
+                    {
+                        insert(&mut top[di], Some(&mut u[di]), b.under[si]);
+                    }
+                    if m & Baked::GROUND != 0
+                        && let Some(g) = ground.as_deref_mut()
                         && b.ground[si].depth > g[di].depth
                     {
                         g[di] = b.ground[si];
@@ -890,10 +1027,17 @@ fn compose_rows(
                 }
             }
         }
-        for f in &b.flutter {
+        // The swaying texels on the band's rows: they are in row order.
+        let (f_lo, f_hi) = (band_lo - by, band_hi.min(at.fh) - by);
+        if f_lo >= f_hi || b.flutter.is_empty() {
+            continue;
+        }
+        let first = b.flutter.partition_point(|f| f.y < f_lo);
+        let last = first + b.flutter[first..].partition_point(|f| f.y < f_hi);
+        for f in &b.flutter[first..last] {
             let x = bx + f.x + sway_offset(f.sway.phase, at.step, f.sway.amplitude);
             let y = by + f.y;
-            if x < 0 || y < band_lo || x >= at.fw || y >= band_hi.min(at.fh) {
+            if x < 0 || x >= at.fw {
                 continue;
             }
             let di = (y - band_lo) as usize * width + x as usize;

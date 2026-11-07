@@ -242,6 +242,34 @@ impl Texel {
     /// A [`Texel::flags`] bit: drawn by the ground pass ([`IsoFrame::draw_ground`]), so a
     /// shadow pass can keep to the ground ([`crate::ShadowReceivers::Ground`], ISO-15).
     pub const GROUND: u8 = 2;
+    /// A [`Texel::flags`] bit: the colour is already the shaded one, from
+    /// [`ChunkCache::shade_baked`](crate::ChunkCache::shade_baked) (ISO-22), so
+    /// [`IsoFrame::shade`] leaves the texel as it is. A pass that changes what the shade reads
+    /// (the shadow mark, the occlusion) clears it, so the texel is shaded again.
+    pub const SHADED: u8 = 4;
+
+    /// Whether the colour is already shaded ([`Texel::SHADED`]).
+    pub fn is_shaded(&self) -> bool {
+        self.flags & Self::SHADED != 0
+    }
+
+    /// Sets the shadow mark; a change clears [`Texel::SHADED`], so the texel is shaded again.
+    #[inline]
+    pub(crate) fn set_shadowed(&mut self, shadowed: bool) {
+        if self.shadowed != shadowed {
+            self.shadowed = shadowed;
+            self.flags &= !Self::SHADED;
+        }
+    }
+
+    /// Sets the occlusion; a change clears [`Texel::SHADED`], so the texel is shaded again.
+    #[inline]
+    pub(crate) fn set_occlusion(&mut self, occlusion: u8) {
+        if self.occlusion != occlusion {
+            self.occlusion = occlusion;
+            self.flags &= !Self::SHADED;
+        }
+    }
 
     /// Whether the ground pass drew this texel.
     pub fn is_ground(&self) -> bool {

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third); GPU path in review (ISO-07a to ISO-07e) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -27,6 +27,10 @@
   pools of light (ISO-14), a side paint for upright faces and shadow receivers (ISO-15), shadows
   baked with their chunks (ISO-16), compose over the job pool (ISO-17), surface grain on ramps
   (ISO-18), and a ground layer under the top and under layers (ISO-19).
+- **Built (review):** on the CPU path, from the game's fourth round of feedback: compose that
+  walks only a band's own swaying texels and reads only the layers a pixel holds, and moving
+  water repainted over the job pool (ISO-20), shade over the job pool (ISO-21), and shading
+  baked with the chunks (ISO-22).
 - **Missing:** nothing in P3c. ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU (ISO-13, P4).
 
 ## Work packages
@@ -1086,6 +1090,167 @@ impl ChunkCache { pub fn with_ground_layer(self) -> Self; pub fn has_ground_laye
 
 **Review.** A third layer of 28-byte texels, counted in the cache's bytes; frames without it are
 unchanged.
+
+**Built (review).** As above. Tests as listed.
+
+## From the fourth round of feedback (ISO-20 to ISO-22)
+
+The game made `euc_iso` its default renderer and measured the map's passes at 5.7 to 13.6 ms at
+480 × 270, against 2.5 to 5.8 ms for its own renderer, with `compose_parallel` no faster than
+`compose` and `shade` at 1 to 3 ms after grain. Built against a local copy of the game's
+`--iso` path, the cause of the first was that every band walked every chunk's swaying texels
+(leaves are most of them), and the cause of the rest that a still sun's answer was worked out
+again for every texel every frame. These WPs answer items 39 to 41. They are CPU performance
+work; the GPU path shades on the GPU and needs none of them. Frames that do not call the new
+functions are unchanged, byte for byte.
+
+### ISO-20 Compose and repaint by band
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-17, ISO-19 | review |
+
+**Goal.** `compose_parallel` faster than `compose` on a frame of leaves and a ground layer, and
+moving water recoloured over the job pool.
+
+**Read first.** ISO-09, ISO-10, ISO-17, ISO-19 above; `bake.rs`, `ground.rs`.
+
+**Change.** `bake.rs`, `ground.rs`.
+
+**API.**
+
+```rust
+impl IsoFrame {
+    pub fn repaint_animated_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        proj: &IsoProjection,
+        color: impl Fn(GroundSample) -> Option<Paint> + Sync,
+    ) -> u32;
+}
+```
+
+**Steps.**
+1. A chunk's swaying texels are kept in row order, and a band composes only those on its rows
+   (found by a search) instead of walking them all.
+2. Each band empties its own rows, so `compose_parallel` no longer clears the frame on one
+   thread first.
+3. A chunk keeps a byte a pixel saying which layers hold a texel there, and whether its ground
+   texel is its top texel. A compose reads only those layers, and the ground texel that is the
+   top texel once. The ground layer is unchanged: where a neighbour's scenery covers the ground
+   in the frame, the ground layer still holds it.
+4. `repaint_animated` asks `color` once a pixel where its layers hold the same ground texel
+   (the same depth gives the same sample); `repaint_animated_parallel` runs it by bands of
+   `BAND_ROWS` over the pool.
+
+**Tests.** `round4_tests.rs`:
+`a_banded_compose_equals_compose_with_many_sways_in_every_layer_and_mode` (four sways a chunk,
+decals, baked shadows, every layer set, flutter steps 0, 1, 2 and 7, four kernel modes, and a
+used frame composed again); `the_ground_layer_is_whole_where_a_neighbours_scenery_covers_it`;
+`parallel_repaint_equals_repaint_and_asks_once_a_pixel`. The ISO-06 to ISO-19 compose tests
+pass unchanged.
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** On the game's scenes (a local build of its `--iso` path against this branch, 4-core
+container, 2 pool workers, averaged over 60 frames), compose with the water repaint after it
+fell from 5.9 to 12.2 ms to 1.5 to 2.5 ms, of which `compose_parallel` is 1.2 to 1.9 ms.
+
+**Built (review).** As above. Tests as listed.
+
+### ISO-21 Shade over the job pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-18, KERN-22 | review |
+
+**Goal.** `shade` by row bands over the job pool, as `light_parallel` is.
+
+**Read first.** ISO-03, ISO-18 above; `shade.rs`.
+
+**Change.** `shade.rs`.
+
+**API.**
+
+```rust
+impl IsoFrame {
+    pub fn shade_parallel(&mut self, jobs: &JobSystem, proj: &IsoProjection, palette: &Palette, sun: &Sun, shading: &IsoShading);
+    pub fn shade_with_parallel(&mut self, jobs: &JobSystem, proj: &IsoProjection, palette: &Palette, sun: &Sun, shading: &IsoShading, offset: StepOffset<'_>);
+}
+```
+
+**Steps.** One row routine shades a texel from its ramp, normal, shadow mark, occlusion, grain
+and Bayer threshold; `shade` runs it over the frame and `shade_parallel` over bands of
+`BAND_ROWS`.
+
+**Tests.** `round4_tests.rs`: `parallel_shade_equals_shade_in_every_mode` (with and without a
+step offset, four kernel modes).
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Built (review).** As above. Tests as listed.
+
+### ISO-22 Shading baked with the chunks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-16, ISO-18, ISO-21 | review |
+
+**Goal.** With a still sun, a baked chunk is shaded once, so a frame's `shade` only shades what
+was drawn over the composed chunks.
+
+**Read first.** ISO-06, ISO-16, ISO-18, ISO-21 above; `bake.rs`, `shade.rs`, `passes.rs`.
+
+**Change.** `frame.rs`, `shade.rs`, `bake.rs`, `passes.rs`.
+
+**API.**
+
+```rust
+impl Texel {
+    pub const SHADED: u8;
+    pub fn is_shaded(&self) -> bool;
+}
+impl ChunkCache {
+    pub fn shade_baked(&mut self, palette: &Palette, sun: &Sun, shading: &IsoShading) -> u32;
+    pub fn shade_baked_parallel(&mut self, jobs: &JobSystem, palette: &Palette, sun: &Sun, shading: &IsoShading) -> u32;
+    pub fn unshade_baked(&mut self);
+}
+```
+
+**Steps.**
+1. `shade_baked` shades every ramp texel of each chunk not yet shaded with this sun and these
+   settings, in all layers and its swaying texels, at the raster's own pixels (the same world
+   points and Bayer thresholds the composed frame gives them), and flags them
+   `Texel::SHADED`. It is called after `update`, since the palette may grow while chunks bake;
+   a texel whose ramp the palette lacks is left for the frame.
+2. `shade` and `shade_parallel` skip `SHADED` texels.
+3. A pass that changes what shading reads clears the flag where it changes it: the shadow
+   passes (so a mover's shadow on baked scenery is shaded) and ambient occlusion. Decals clear
+   it (they are flat).
+4. A new sun or setting shades every chunk again on the next call; `unshade_baked` does so after
+   a ramp changes.
+
+**Tests.** `round4_tests.rs`: `baked_shading_equals_shading_the_composed_frame` (under and
+ground layers, baked shadows, grain, a decal, a dynamic draw over it; the under and ground
+layers come shaded); `a_shadow_marked_after_the_bake_is_shaded_again`;
+`shading_follows_the_sun_and_the_palette`; `a_ramp_the_palette_lacks_is_left_for_the_frame`;
+`parallel_baked_shading_equals_baked_shading_and_sways_come_shaded`.
+
+**Settings.** None.
+
+**Done when.** As ISO-14.
+
+**Review.** Equal to shading the composed frame, texel for texel, for a frame whose projection
+origin is whole pixels, as `ChunkCache` asks, and except for swaying texels: those keep the
+shade of where they rest, so their grain and dither move with them instead of sliding under
+them. With a fractional origin, `compose` floors it, so a frame shaded live samples grain a
+fraction of a pixel away from the baked one. On the game's scenes the map's passes (bake check,
+compose, repaint, the game's own reveal, shade and copy out) fell from 12.5 to 20.7 ms to 5.6 to
+6.9 ms on the container above.
 
 **Built (review).** As above. Tests as listed.
 
