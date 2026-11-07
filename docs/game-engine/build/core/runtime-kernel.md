@@ -773,7 +773,7 @@ supersedes this WP's deferral; the Resolution line above is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-18 | todo |
+| P3c | M | KERN-18 | review |
 
 **Scope.** With `euc_client`'s `default-features = false`, `cargo tree -i` still shows `euc_post`
 (through `euc_settings`, which depends on it unconditionally) and `euc_tls` with rustls and ring
@@ -788,6 +788,21 @@ PR.
 
 **Spec.** KERN-18 (the `world` feature and its check); the player-settings spec's dependency on
 post; the telemetry spec's transports (TELE-03); AGENTS.md on TLS.
+
+**Built (review).** Provisional on: KERN-18 (review).
+- **Settings.** `euc_settings` has a `post` feature (`dep:euc_post`) gating
+  `SessionLocks::from_post_rules` and the tests that build post rules (its unit tests and
+  `phase3.rs`'s competitive-lock test, with `euc_post` as a dev-dependency). `euc_client`'s
+  `world` feature turns it on.
+- **Telemetry.** `euc_client` takes `euc_telemetry` with `default-features = false` and has an
+  `https` feature (`euc_telemetry/https`) in its default set, so a 3D game keeps HTTPS upload.
+- **Check.** The client's `server::LEAN` row adds `euc_post`, `euc_tls`, `rustls` and `ring`;
+  `check-server` passes, and `cargo tree -p euc_client --no-default-features -e normal -i` finds
+  none of them, while the default build still links `euc_tls`.
+- **2D starter release build** (`cargo build --release` from a clean target, the starter's
+  `Cargo.lock`, engine patched to local paths, 4 cores here): before 229 s and 312 packages
+  (`euc_post` and `euc_tls` linked), after 213 s and 297 packages (neither). The 12 minutes in
+  the scope was another machine; the share saved is about 7%.
 
 ### KERN-20 Screenshots after play, several shots and replayed input
 

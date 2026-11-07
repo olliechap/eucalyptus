@@ -3,6 +3,7 @@
 //! Settings screen, greyed or narrowed, with the reason; the player's stored value is kept for
 //! when the lock lifts.
 
+#[cfg(feature = "post")]
 use euc_post::PostProfileRules;
 use euc_reflect::settings::{Catalogue, Cond, Kind, SettingValue};
 use euc_reflect::LocKey;
@@ -63,7 +64,9 @@ impl SessionLocks {
     }
 
     /// The locks a post profile's rules mean: a forbidden toggle is pinned off, a kept one on,
-    /// forbidden choice values are left out, a range narrows its number.
+    /// forbidden choice values are left out, a range narrows its number. With the `post`
+    /// feature, which a client's 3D `world` feature turns on (KERN-19).
+    #[cfg(feature = "post")]
     pub fn from_post_rules(rules: &PostProfileRules, reason: LocKey) -> Self {
         let mut locks = Self::new();
         for f in &rules.forbid {
@@ -213,7 +216,8 @@ impl SessionLocks {
     }
 }
 
-#[cfg(test)]
+// Both tests build locks from post rules.
+#[cfg(all(test, feature = "post"))]
 mod tests {
     use super::*;
 

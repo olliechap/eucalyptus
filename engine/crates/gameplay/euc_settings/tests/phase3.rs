@@ -2,6 +2,7 @@
 
 use euc_input::DeviceFamily;
 use euc_platform::{MonitorInfo, VideoMode};
+#[cfg(feature = "post")]
 use euc_post::PostProfileRules;
 use euc_reflect::settings::SettingValue;
 use euc_reflect::LocKey;
@@ -15,6 +16,7 @@ fn reason() -> LocKey {
     LocKey::from_id("mode.competitive.locked")
 }
 
+#[cfg(feature = "post")]
 #[test]
 fn a_competitive_lock_refuses_the_write_and_keeps_the_stored_value() {
     let mut s = open(&[]);

@@ -87,7 +87,9 @@ GPU tests and offscreen screenshots on a machine without a GPU. Windows and macO
 A 2D game leaves out the 3D world: it depends on `euc_client` with `default-features = false`,
 and its client then links the canvas, the UI, input, sound and settings, and no characters,
 materials, lighting, sky, particles or physics engine (KERN-16). Such a client refuses the 3D pipelines
-at start with an error that names the `world` feature.
+at start with an error that names the `world` feature. It links no post stack and no TLS either
+(KERN-19): telemetry then uploads only over loopback, and a 2D game that wants HTTPS upload turns
+on the client's `https` feature.
 
 ```toml
 euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false }

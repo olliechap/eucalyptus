@@ -12,7 +12,7 @@ side = "client"
 ships = true
 
 [features]
-default = ["world", "opus"]
+default = ["world", "opus", "https"]
 # The 3D world features: skinned characters, materials, lighting and shadows, the sky and fog,
 # particles and post (`WorldFeatures`, `EmptyScene`), and the mesh and scene importers. A 2D game
 # turns default features off and links only the pixel canvas, the UI, input, sound and settings
@@ -26,8 +26,12 @@ world = [
     "dep:euc_lighting",
     "dep:euc_materials",
     "dep:euc_post",
+    "euc_settings/post",
     "dep:euc_vfx",
 ]
+# Telemetry upload over HTTPS through euc_tls, rustls and ring (TELE-03). Without it a client
+# uploads only over the loopback transport, or not at all, and links no TLS (KERN-19).
+https = ["euc_telemetry/https"]
 # Opus sound: the mixer's decoder and the dev cook's encoder, through libopus, which CMake builds
 # (AUD-12). A game that ships no Opus turns default features off and sets `snd.cook_opus: false`.
 opus = ["euc_audio/opus", "euc_asset_pipeline/opus"]
@@ -57,7 +61,7 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 euc_settings = { workspace = true }
-euc_telemetry = { workspace = true }
+euc_telemetry = { workspace = true, default-features = false }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true, optional = true }
 winit = { workspace = true }
