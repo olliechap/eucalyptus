@@ -8,10 +8,12 @@
 #![forbid(unsafe_code)]
 
 mod frame;
+mod passes;
 mod projection;
 mod shade;
 
 pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
+pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{
     bayer_threshold, lightness, IsoShading, Palette, Ramp, Sun, BAYER4, DITHER, MAX_RAMP_STEPS,
@@ -19,6 +21,8 @@ pub use shade::{
 
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod passes_tests;
 #[cfg(test)]
 mod shade_tests;
 #[cfg(test)]

@@ -2,7 +2,6 @@
 //! between steps.
 
 use euc_math::Vec3;
-use euc_reflect::settings::SettingValue;
 
 use crate::frame::{IsoFrame, Rgba8};
 use crate::projection::IsoProjection;
@@ -200,24 +199,15 @@ impl Sun {
 pub struct IsoShading {
     /// [`DITHER`].
     pub dither: bool,
+    /// [`crate::EDGE_OUTLINES`]: [`IsoFrame::edges`] does nothing when off.
+    pub edge_outlines: bool,
 }
 
 impl Default for IsoShading {
     fn default() -> Self {
-        Self { dither: true }
-    }
-}
-
-impl IsoShading {
-    /// Applies one of this module's shading settings. True when the key is one of them and the
-    /// value fits.
-    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        match key {
-            DITHER => value.as_bool().is_some_and(|v| {
-                self.dither = v;
-                true
-            }),
-            _ => false,
+        Self {
+            dither: true,
+            edge_outlines: true,
         }
     }
 }
@@ -234,7 +224,7 @@ pub fn bayer_threshold(x: u32, y: u32, origin: [i32; 2]) -> f32 {
 impl IsoFrame {
     /// Colours every ramp-painted pixel from its normal and `sun`: the light level picks a step
     /// of its ramp, dithered with [`BAYER4`] when `shading.dither` is on. Pixels marked in
-    /// shadow get the ambient level. Flat and sprite pixels keep their colour. A pixel whose
+    /// shadow get the ambient level, and ambient occlusion dims the level. Flat and sprite pixels keep their colour. A pixel whose
     /// ramp is not in `palette` turns magenta, so a missing ramp shows.
     pub fn shade(
         &mut self,
@@ -252,7 +242,7 @@ impl IsoFrame {
                 continue;
             };
             let (x, y) = (i as u32 % width, i as u32 / width);
-            let light = sun.light(t.normal(), !t.shadowed);
+            let light = sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
             let threshold = shading.dither.then(|| bayer_threshold(x, y, origin));
             t.color = ramp.pick(light, threshold);
         }

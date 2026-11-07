@@ -130,6 +130,9 @@ pub struct Texel {
     pub paint: u16,
     /// Where the sun is blocked: [`IsoFrame::shade`] gives it the ambient light. ISO-04's shadow pass sets it.
     pub shadowed: bool,
+    /// Ambient occlusion, 0 (open) to 255 (fully occluded), from
+    /// [`IsoFrame::ambient_occlusion`]; [`IsoFrame::shade`] dims the light by it.
+    pub occlusion: u8,
 }
 
 impl Texel {
@@ -142,6 +145,7 @@ impl Texel {
         normal: [0; 3],
         paint: Texel::EMPTY_PAINT,
         shadowed: false,
+        occlusion: 0,
     };
 
     pub fn is_empty(&self) -> bool {
@@ -200,6 +204,18 @@ impl IsoFrame {
     pub fn texel(&self, x: u32, y: u32) -> Option<&Texel> {
         (x < self.width && y < self.height)
             .then(|| &self.texels[y as usize * self.width as usize + x as usize])
+    }
+
+    /// The world point a drawn pixel shows (its centre at its depth), or `None` where nothing
+    /// was drawn.
+    pub fn world_at(&self, basis: &IsoBasis, x: u32, y: u32) -> Option<Vec3> {
+        let t = self.texel(x, y)?;
+        if t.is_empty() {
+            return None;
+        }
+        let g = basis.screen_to_plane(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), 0.0);
+        let g = Vec3::new(g.x, g.y, 0.0);
+        Some(g + basis.toward_camera() * (t.depth - basis.depth(g)))
     }
 
     /// Empties every pixel.
@@ -501,6 +517,7 @@ fn raster_band(texels: &mut [Texel], y0: usize, width: usize, basis: &IsoBasis, 
                         normal: pack_normal(normal),
                         paint,
                         shadowed: false,
+                        occlusion: 0,
                     };
                 }
             }

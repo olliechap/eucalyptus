@@ -1,7 +1,6 @@
 // Isometric pixel rendering settings. Format: docs/game-engine/settings.md.
 //
-// This module owns `iso.`. `euc_iso::IsoShading` reads `iso.dither` (ISO-03); ISO-04 makes
-// `iso.edge_outlines` live.
+// This module owns `iso.`. `euc_iso::IsoShading` reads both (ISO-03, ISO-04).
 (
     module: "iso",
     prefixes: ["iso."],
@@ -28,6 +27,7 @@
             scope: Game,
             phase: 3,
             spec: "Purpose and scope",
+            live: true,
         ),
     ],
 )

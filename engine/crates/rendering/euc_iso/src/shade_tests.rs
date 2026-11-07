@@ -177,7 +177,15 @@ fn dither_off_shows_hard_bands() {
     let count = |dither: bool| {
         let mut frame = IsoFrame::new(32, 32);
         frame.draw(&proj, &[ground(id)]);
-        frame.shade(&proj, &palette, &sun, &IsoShading { dither });
+        frame.shade(
+            &proj,
+            &palette,
+            &sun,
+            &IsoShading {
+                dither,
+                ..IsoShading::default()
+            },
+        );
         let mut colours: Vec<[u8; 4]> = frame.texels().iter().map(|t| t.color).collect();
         let light = colours.iter().filter(|c| c[0] == 220).count();
         colours.sort();
@@ -194,7 +202,15 @@ fn dither_off_shows_hard_bands() {
     let count = |dither: bool| {
         let mut frame = IsoFrame::new(32, 32);
         frame.draw(&proj, &[ground(id)]);
-        frame.shade(&proj, &palette, &sun, &IsoShading { dither });
+        frame.shade(
+            &proj,
+            &palette,
+            &sun,
+            &IsoShading {
+                dither,
+                ..IsoShading::default()
+            },
+        );
         let mut colours: Vec<[u8; 4]> = frame.texels().iter().map(|t| t.color).collect();
         let upper = colours.iter().filter(|c| c[0] == 170).count();
         colours.sort();
@@ -216,7 +232,13 @@ fn a_shaded_scene_matches_its_hash_golden() {
     euc_math::det::set_strict(true);
     let cam = IsoCamera::new(IsoProjection::dimetric_2to1(12.0), Vec2::new(96.0, 64.0));
     let on = shaded(&cam, IsoShading::default());
-    let off = shaded(&cam, IsoShading { dither: false });
+    let off = shaded(
+        &cam,
+        IsoShading {
+            dither: false,
+            ..IsoShading::default()
+        },
+    );
     euc_math::det::set_strict(was);
     assert_ne!(hash(&on), hash(&off));
     assert_eq!(
