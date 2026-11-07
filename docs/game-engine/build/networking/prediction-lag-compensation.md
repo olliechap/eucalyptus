@@ -1033,7 +1033,7 @@ pose. No `layers.ron` change.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-03 | todo |
+| P3b | M | NETC-03 | review |
 
 **Goal.** The ECS-10 contract's design under NETC-03: a predicted despawn is deferred (a
 `PredictedDespawn` marker takes the entity out of prediction queries, and it is despawned when
@@ -1048,6 +1048,33 @@ overrules.
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** Re-simulation never matches a spawn by `Entity`.
+
+**Built.** `src/spawn.rs`. `PredictionContext::spawn(world, key)`: on the server a new entity
+with the replicated `SpawnKey { key }`; on a client the owned server entity under the key, else
+this tick's local spawn under it, else a new entity with `Predicted` and `PredictedSpawn { key,
+tick }` (`None` for a matched key whose server entity is gone). `reconcile` matches a local spawn
+to a server entity under its key that this client owns, puts the key in a ledger kept for the
+window, and rolls back to the tick before the spawn: the rollback despawns local spawns after
+that tick, holds matched server entities spawned after it out of prediction (`Unspawned`) until
+re-simulation's spawn under their key reaches them, and undoes predicted despawns after it.
+Without the history the server entity takes the copy's predicted components (`Erased::copy`) and
+the copy goes. `predict` despawns local spawns, and local predicted despawns, whose tick has left
+the window, and drops their ledger keys. `PredictionContext::despawn` swaps `Predicted` for
+`PredictedDespawn { tick }` on a client; the prediction sink keeps routing its server values to
+the reconciler, ownership updates skip it, and a server state at or after the tick overrules it
+(a correction from that state). Stats: `spawns_confirmed`, `spawns_expired`,
+`despawns_overruled`. Tests in `tests/prediction.rs`: a predicted shot confirmed by key (both
+clients fire under the same keys; each matches only its own; one own shot per key; despawns
+confirmed; predicted state matches the server's), one the server never spawns removed after the
+window, a rollback past a predicted spawn (despawned, spawned again in a new entity,
+bit-identical), and a predicted despawn the server overrules. `euc_netcode` now depends on
+`euc_reflect` for `SpawnKey`'s derive.
+
+Still open:
+- A spawn key is matched only against server entities this client owns; a game whose predicted
+  spawns the server gives no owner needs another rule.
+- A replicated entity whose predicted despawn the server neither confirms nor overrules waits for
+  it; only local spawns go when the window passes.
 
 ### NETC-15 Drawn-pose readers
 
