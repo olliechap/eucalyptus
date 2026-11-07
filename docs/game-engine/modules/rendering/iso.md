@@ -22,20 +22,23 @@
 
 ## Implementation status
 
-**Done.** In `euc_iso`: the projection (`IsoProjection` with yaw, pitch, pixels a metre and
-origin; `world_to_screen`, `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`
-trigonometry, a 2:1 dimetric and a top-down preset) and `IsoCamera`, which a game drives with
-`euc_gameplay_topdown::FollowCamera2d` in screen pixels and which snaps its origin to whole
-pixels (ISO-01, review). The CPU reference rasteriser: `IsoFrame` (colour, depth, a coarse normal
-and a paint per pixel) draws boxes, spheres, capsules, cylinders, roofs and upright sprites,
-traced analytically per pixel with a depth test, on one thread or in bands of rows over
-`JobSystem::parallel_chunks_mut` with the same result in every kernel mode, and uploads into a
-streaming canvas texture (ISO-02, review).
+**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01 to ISO-06, review):
+- The projection (`IsoProjection`: yaw, pitch, pixels a metre and origin; `world_to_screen`,
+  `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`; 2:1 dimetric and top-down
+  presets) and `IsoCamera`, which a game drives with `FollowCamera2d` in screen pixels and which
+  snaps its origin to whole pixels.
+- `IsoFrame`: boxes, roofs, spheres, capsules, cylinders and upright sprites traced per pixel with
+  a depth test, on one thread or in row bands over the job pool with the same result in every
+  kernel mode, uploaded into a streaming canvas texture.
+- Shading: generated or hand-made colour `Ramp`s, one `Sun`, and a world-fixed 4×4 Bayer dither
+  (`iso.dither`); shadows from a sun-view depth frame, depth-edge outlines and rims
+  (`iso.edge_outlines`), and ambient occlusion from rebuilt world points.
+- Figures: a light bone `Rig` posed from keyed `FigureClip`s, with notifies that fire once per
+  crossing at any frame rate, drawn as primitives at any facing.
+- `ChunkCache`: static scenery baked per chunk under a memory budget and composed under dynamic
+  primitives texel for texel, and TILE-08 exploration masks drawn as a dither.
 
-**Still to do.** Ramps and dither, shadows, edges and ambient occlusion, bone figures, chunk
-baking and the GPU path (ISO-03 to ISO-07). A 2D game in its own repository draws this look
-today with its own CPU rasteriser (about 700 lines); that is the reference this module
-generalises.
+**Still to do.** The GPU path (ISO-07).
 
 ## Purpose and scope
 

@@ -69,7 +69,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Post and upscaling | v1: TAA, exposure, bloom, LUT grade, tonemappers | ✅ ↑ competitive profile, flash limiter, accessibility filters | v2: upscalers, DRS, HDR, DOF, motion blur | ↑ ML upscaler | ↑ | v3: frame interpolation |
 | VFX | v1: GPU particles, budgets, seeded spawns | ↑ impacts, tracers, `ImpactTable`, CPU sim target | ↑ dust, spray, weather particles | v2: explosions, fire, smoke | ↑ | v3: work-graph spawning |
 | Voxel (new) | v1: height-field meshes, oblique boxes, sprite figures, pixel material | ↑ shared vertices, atlas, animated tiles, figure depth and distance LODs (VOX-01 to VOX-04, review) | — | — | — | — |
-| Isometric pixel rendering (new) | — | v1 (P3c): projection and picking, CPU primitives with depth, ramps, dither, shadows, edges, bone figures, chunk baking, then a GPU path (ISO-01 to ISO-07) | — | — | — | — |
+| Isometric pixel rendering (new) | — | v1 (P3c) in `euc_iso`: projection and picking, CPU primitives with depth, ramps, dither, shadows, edges, ambient occlusion, bone figures, chunk baking and exploration masks (ISO-01 to ISO-06, review); then a GPU path (ISO-07) | — | — | — | — |
 | **Simulation and audio** | | | | | | |
 | Physics | v1: rapier, joints, layers, queries, `move_and_slide`, deterministic | ↑ rewind buffers, `step_subset`, batched queries | v2: large world, CCD, cooking | ↑ cloth, ragdolls | ↑ | v3: articulations, GPU debris |
 | Vehicles | — | — | v1: car, motorbike, mount, traffic | ↑ launch list, boats | v2: networked | v3: aircraft |
