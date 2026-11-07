@@ -1,0 +1,119 @@
+# Isometric pixel rendering (`euc_iso`)
+
+| | |
+|---|---|
+| Created | 2026-11-07 |
+| Author | Claude Code |
+| Last updated | 2026-11-07 |
+| Updated by | Claude Code |
+| Review date | — |
+| Reviewed by | — |
+| Status | Draft |
+
+| Field | Value |
+|---|---|
+| Group | rendering |
+| Layer | L3 World and systems |
+| Crate(s) | `euc_iso` (not created yet; ISO-01 adds it) |
+| Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md) |
+| Used by | 2D games drawn in a fixed projected view: isometric and dimetric pixel art, pixel dioramas, tactics maps. The first ask came from a 2D isometric game in its own repository (2026-11-07), which built a CPU version of most of this module itself |
+| Phase first needed | P3c (2D games), Ollie 2026-11-07 |
+| Status | Design |
+
+## Implementation status
+
+**Not started.** No crate exists. A 2D game in its own repository draws this look today with its
+own CPU rasteriser (about 700 lines) and uploads each frame to the pixel canvas as one texture;
+that is the reference this module generalises.
+
+## Purpose and scope
+
+Many 2D games are drawn from a fixed projected camera: classic isometric (2:1 dimetric), a 30°
+orthographic "diorama" view, or a steeper oblique top-down. The ground is still a plane, so
+movement, collision and pathing are the top-down crates' job (`euc_tilemap`,
+`euc_gameplay_topdown`); what changes is how the world reaches the screen and how the screen maps
+back to the world. Today each such game writes its own projection, picking, depth sorting and
+shading.
+
+This module owns, for the lean 2D client and without the 3D world stack:
+
+1. **The projection.** A fixed orthographic camera given by yaw, pitch and pixels a metre, with
+   `world_to_screen`, `screen_to_plane(pixel, height)` (picking at a given height, such as a
+   gun's muzzle, not only the ground) and a follow camera that works in screen pixels.
+2. **Depth-tested primitives drawn to pixels.** Boxes, spheres, capsules, cylinders, roofs
+   (prisms) and upright sprites, rasterised into a canvas-sized colour and depth buffer, so
+   overlapping props sort per pixel rather than by a sort key.
+3. **Pixel-art shading.** Colour ramps (a few hue-shifted steps per material), ordered (Bayer)
+   dither between steps, long hard shadows from one sun direction, depth-edge outlines (dark
+   silhouettes, light rims) and a cheap ambient occlusion.
+4. **Figures from bones.** Characters built from primitives attached to a small skeleton, posed per
+   frame, so one rig gives every facing.
+5. **Persistent baking.** Static scenery drawn once per chunk into a cached raster the first time
+   it is needed and kept, with dynamic objects drawn over it each frame using the cached depth.
+
+Out of scope: perspective cameras, lighting beyond one sun and the canvas's own 2D lights, and
+anything that needs meshes (the [voxel](voxel.md) module turns pixel art into meshes for the 3D
+renderer; this module stays on the canvas). Fog of war is data in the tilemap module (TILE-08);
+this module only draws it, as a dither.
+
+## Design
+
+**One reference, two paths.** Like other engine modules, the CPU rasteriser is the reference:
+deterministic, tested texel for texel, and enough at 480×270 when rows are split over the job
+pool. A GPU path (primitives as instanced quads with analytic depth in the fragment shader, depth
+testing in the canvas pass) comes later and is checked against the CPU output.
+
+**Output is canvas textures.** The CPU path writes into a streaming canvas texture (REND-27) and
+draws with the canvas's existing passes, so canvas lights, grade, ink layers and HUD text keep
+working on top.
+
+**Determinism.** Drawing is cosmetic and runs on the frame clock, but picking (`screen_to_plane`)
+may feed simulation (an aim point), so the projection's maths use `euc_math`'s deterministic
+trigonometry.
+
+## Public API sketch
+
+```rust
+pub struct IsoProjection { pub yaw: f32, pub pitch: f32, pub pixels_per_metre: f32, pub origin: Vec2 }
+impl IsoProjection {
+    pub fn world_to_screen(&self, p: Vec3) -> Vec2;            // canvas pixels, y down
+    pub fn screen_to_plane(&self, pixel: Vec2, height: f32) -> Vec2; // ground-plane point
+    pub fn depth(&self, p: Vec3) -> f32;                       // larger is nearer
+}
+pub struct IsoCamera { pub projection: IsoProjection, pub follow: FollowCamera2d } // in pixels
+
+pub enum Prim { Box { .. }, Sphere { .. }, Capsule { .. }, Cylinder { .. }, Roof { .. }, Sprite { .. } }
+pub struct Ramp { pub steps: [Rgba8; 5] }
+pub struct IsoFrame { /* colour, depth, normal-ish buffer at canvas size */ }
+impl IsoFrame {
+    pub fn draw(&mut self, cam: &IsoCamera, prim: &Prim, ramp: &Ramp);
+    pub fn shadows(&mut self, cam: &IsoCamera, sun: Vec3, casters: &[Prim]);
+    pub fn edges(&mut self, outline: Rgba8, rim: Rgba8);
+    pub fn upload(&self, canvas: &Canvas2d, tex: CanvasTexture);
+}
+```
+
+Names are a sketch; the build spec's WPs bind them.
+
+## Integration points
+
+- **Renderer (pixel canvas):** output textures, streaming upload (REND-27), HUD text over the
+  picture (REND-26), cursor to canvas pixel (REND-25).
+- **Top-down gameplay:** `FollowCamera2d` already works in any unit; the iso camera feeds it the
+  target in screen pixels.
+- **Tilemap:** collision and exploration masks stay on the ground plane; the module draws them.
+- **Runtime kernel:** `parallel_for` (KERN-21) splits rows over the job pool.
+
+## Evolution path
+
+| Version | Phase | Contents | Trigger to move on |
+|---|---|---|---|
+| v1 | P3c (2D games) | Projection and picking, CPU primitives with depth, ramps and dither, shadows and edges, bone figures, chunk baking | A game's frame no longer fits the CPU budget, or wants larger canvases |
+| v2 | When a game needs it | GPU path checked against the CPU reference, agent surface | — |
+
+## Open questions
+
+- Whether the GPU path draws primitives analytically in a fragment shader or rasterises small
+  meshes through the 3D renderer without the world stack. Open.
+- Whether figures from bones share `euc_animation`'s skeleton and clip types (and its notifies) or
+  stay a light 2D rig of their own. Open.

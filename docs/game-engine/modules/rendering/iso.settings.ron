@@ -1,0 +1,31 @@
+// Isometric pixel rendering settings. Format: docs/game-engine/settings.md.
+//
+// This module owns `iso.`. Nothing here is read yet: ISO-03 and ISO-04 make them live.
+(
+    module: "iso",
+    prefixes: ["iso."],
+    settings: [
+        (
+            key: "iso.dither",
+            name: "Dither between ramp steps",
+            help: "Blends neighbouring colour ramp steps with an ordered (Bayer) dither. Off shows hard bands.",
+            section: "Isometric",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            phase: 3,
+            spec: "Purpose and scope",
+        ),
+        (
+            key: "iso.edge_outlines",
+            name: "Edge outlines",
+            help: "Darkens silhouettes and lightens rims where depth jumps between neighbouring pixels.",
+            section: "Isometric",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            phase: 3,
+            spec: "Purpose and scope",
+        ),
+    ],
+)

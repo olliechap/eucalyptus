@@ -1216,6 +1216,56 @@ From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering questio
 
 **Spec.** The render graph's insertion points; the Pixel canvas subsection.
 
+### REND-25 Cursor to canvas pixel without a frame
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | — | todo |
+
+**Scope.** `window_to_canvas` and `canvas_to_window` take a `&CanvasFrame` but read only its size
+and scale mode, so a game builds an empty frame each frame to convert the cursor. Add
+`CanvasLayout { width, height, scale }` with `CanvasLayout::of(&CanvasFrame)`, make the two
+functions take it (keeping thin wrappers over a frame), and add `Client::cursor_canvas()` that
+returns the cursor's canvas pixel for the last canvas frame. Tests: the existing conversion tests
+pass through both forms; a cursor in the border gives `None`.
+
+**Spec.** The renderer spec's pixel canvas; `canvas/mod.rs`.
+
+### REND-26 A small built-in pixel font and outlined text
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | — | todo |
+
+**Scope.** `BitmapFont::new` takes any glyph size from a game's own texture, but the only
+built-in font is the 8×8 debug font, which is large on a 480×270 canvas, and text has no way to
+stay readable over busy ground. Add a built-in 4×6 (or 5×7) ASCII font generated in code (no
+third-party font data; check the licence of any source used), and `TextStyle` options on
+`BitmapFont::quads`: a one-pixel outline or drop shadow in a second colour, and a padded
+background box. Document drawing HUD text at window resolution over a scaled canvas with
+`euc_ui`, or say in the spec that it is not supported yet. Tests: glyph coverage for printable
+ASCII, quad counts with each style, and a golden of one outlined string.
+
+**Spec.** The renderer spec's pixel canvas (fonts); `canvas/font.rs`; the UI runtime spec on HUD
+text.
+
+### REND-27 Streaming canvas textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+|| P3c | S | — | todo |
+
+**Scope.** A game that draws its whole frame on the CPU calls `Canvas2d::update_texture` every
+frame with a fresh `Vec`, which the canvas keeps as its device-loss copy. Add a streaming
+texture: `create_streaming_texture(w, h)` keeps no CPU copy (after a device loss it reads as
+transparent until the next write, and the game redraws anyway), `write_texture(tex, &[u8])`
+copies into a reused staging buffer, and `write_rect(tex, rect, &[u8])` updates a sub-rectangle.
+Tests: a streaming texture survives a simulated device loss as transparent and recovers on the
+next write; a sub-rectangle write changes only its texels; no allocation per frame after the
+first (counted with the memory module's tagged allocator).
+
+**Spec.** The renderer spec's pixel canvas and device-loss restore (KERN-17); `canvas/mod.rs`.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

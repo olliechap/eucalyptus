@@ -769,6 +769,60 @@ the wire codec moved into `euc_asset_format`, a format crate with no cook code, 
 move was decided ahead of the trigger above in `reviews/cooked-types-move-decision.md`, which
 supersedes this WP's deferral; the Resolution line above is unchanged.
 
+### KERN-19 A lean 2D client links neither post nor TLS
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-18 | todo |
+
+**Scope.** With `euc_client`'s `default-features = false`, `cargo tree -i` still shows `euc_post`
+(through `euc_settings`, which depends on it unconditionally) and `euc_tls` with rustls and ring
+(through `euc_telemetry`, whose default `https` feature `euc_client` keeps). A 2D game's first
+release build took about 12 minutes. Put `euc_settings`'s post-dependent code behind a feature
+that `euc_client`'s `world` feature turns on, and depend on `euc_telemetry` with
+`default-features = false`, turning `https` on from a client feature that the default set includes
+(so a 3D game keeps HTTPS upload unchanged and a lean client uploads only over loopback or not at
+all). Extend KERN-18's dependency check so a client without default features links neither
+`euc_post` nor `euc_tls`. Record the before and after release build time of the 2D starter in the
+PR.
+
+**Spec.** KERN-18 (the `world` feature and its check); the player-settings spec's dependency on
+post; the telemetry spec's transports (TELE-03); AGENTS.md on TLS.
+
+### KERN-20 Screenshots after play, several shots and replayed input
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | KERN-17 | todo |
+
+**Scope.** `--shot PATH` saves one frame at start, so an agent checking anything that needs play
+(exploration, a menu three screens in) has to build an autopilot into its game. Extend
+`ClientArgs`: `--shot-at N` takes the shot after N frames (fixed frame step, so it is
+repeatable), `--shot` may repeat with `--shot-at` as `PATH@N` to save several shots in one run,
+and `--replay FILE` feeds an `euc_input::InputRecording` into the input runtime from frame 0, so a
+recorded session drives the game to a state before the shot. `--record FILE` saves one. Keep the
+offscreen, no-window behaviour of KERN-17. Tests: argument parsing, two shots in one headless run
+land at their frames, and a replayed recording reproduces a recorded action sequence frame for
+frame. Update the client usage string and `docs/games.md`.
+
+**Spec.** KERN-17 (offscreen shots); the input spec's recording and replay; the verification
+spec's screenshot comparisons.
+
+### KERN-21 A parallel-for over the job pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | — | todo |
+
+**Scope.** `JobSystem::scope` already lets jobs borrow stack data, but game code that wants to
+split rows of a CPU-drawn frame over the pool has no helper or example. Add
+`JobSystem::parallel_for(range, chunk, f)` and `parallel_chunks_mut(slice, chunk, f)` over
+`scope`, running inline in the deterministic single-thread mode, and an example in the crate docs
+that fills an image by rows. Tests: every index visited once, results identical in every kernel
+mode, a panic in one chunk reaches the caller.
+
+**Spec.** The runtime-kernel spec's job system and its modes; `scope.rs`.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

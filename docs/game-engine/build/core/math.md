@@ -199,6 +199,44 @@ generation; auto-tuned quantisation from replication telemetry.
 
 **Spec.** [Evolution path](../../modules/core/math.md#evolution-path) v3.
 
+### MATH-09 The usual `Vec2` operations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | — | todo |
+
+**Scope.** `Vec2` has only `new`, `dot`, `length`, `normalize_or_zero`, `lerp`, `+`, `-` and
+`* f32`, so every top-down game writes its own extension trait first (a 2D game asked on
+2026-11-07). Add `ZERO`, `ONE`, `X`, `Y`, `splat`, `length_squared`, `distance`,
+`distance_squared`, `try_normalize` (`None` for a zero or non-finite vector), `perp` (+90°),
+`from_angle` and `to_angle` (radians, through the deterministic `atan2`/`sin`/`cos` in `det.rs`
+so sim code may call them), `min`, `max`, `abs`, `Neg`, `Div<f32>`, `Mul<Vec2> for f32`,
+`AddAssign`, `SubAssign`, `MulAssign<f32>` and `DivAssign<f32>`. Same names as `glam`, so a
+reader knows them. `Vec3` gets the same operators where it lacks them. Tests: each operation on
+known values, `try_normalize` on zero and NaN, and `from_angle`/`to_angle` round trips at the
+quadrant boundaries.
+
+**Spec.** The math spec's vector section and its determinism rules.
+
+### MATH-10 Poisson-disc sampling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | — | todo |
+
+**Scope.** The math spec lists Poisson-disc sampling (Bridson 2007) under distributions, but it is
+not built, so a game placing trees or points of interest apart writes rejection sampling over an
+occupancy grid. Add `poisson_disc(rng, bounds, min_distance, max_tries, accept)` in a new
+`distributions.rs`: Bridson's background grid of `r / √2` cells, candidates drawn from the
+caller's `Rng` stream, an `accept(point) -> bool` filter for masks (water, roads), and points
+returned in generation order, so the same seed gives the same points on every platform. Tests:
+no two points closer than `min_distance`, every point inside the bounds and accepted, the same
+seed gives the same points, and coverage (no empty disc of radius `2r` inside the bounds on a
+fixed seed). Road and lot layout stays with procedural generation.
+
+**Spec.** The math spec's distributions item and its determinism rules; the procedural-generation
+spec's scatter section, which will call it.
+
 ## Module rules for implementers
 
 1. Right-handed, Y-up, −Z forward, metres, radians.

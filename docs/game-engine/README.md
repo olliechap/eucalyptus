@@ -548,6 +548,7 @@ the other specs match.
 | [Post-processing and upscaling](modules/rendering/post-upscaling.md) | `euc_post` | TAA, upscalers, frame generation, HDR, dynamic resolution |
 | [VFX](modules/rendering/vfx.md) | `euc_vfx`, `euc_vfx_graph` | GPU particles, decals, impacts, explosions |
 | [Voxel meshes](modules/rendering/voxel.md) | `euc_voxel` | Pixel art as merged voxel meshes, oblique boxes, extruded sprite figures, the pixel material |
+| [Isometric pixel rendering](modules/rendering/iso.md) | `euc_iso` | Projected 2D views on the pixel canvas: projection and picking, depth-tested primitives, ramps, dither, shadows, edges (not started) |
 
 ### Simulation (L2–L3)
 

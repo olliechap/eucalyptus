@@ -265,6 +265,7 @@ Prefixes, build specs and WP counts. `cargo run -p xtask -- plan` prints the liv
 | | Post and upscaling | [rendering/post-upscaling.md](rendering/post-upscaling.md) | `POST` |
 | | VFX | [rendering/vfx.md](rendering/vfx.md) | `VFX` |
 | | Voxel meshes | [rendering/voxel.md](rendering/voxel.md) | `VOX` |
+| | Isometric pixel rendering | [rendering/iso.md](rendering/iso.md) | `ISO` |
 | Simulation | Physics | [simulation/physics.md](simulation/physics.md) | `PHYS` |
 | | Vehicles | [simulation/vehicles.md](simulation/vehicles.md) | `VEH` |
 | | Destruction | [simulation/destruction.md](simulation/destruction.md) | `DEST` |
