@@ -149,20 +149,31 @@ impl VirtualRange {
                 .map_or(self.reserved, |target| target.min(self.reserved))
         };
         let target = round(wanted);
-        match self.commit_from(have, target, needed) {
-            Err(_) if round(needed) < target && needed > have => {
-                self.commit_from(have, round(needed), needed)
-            }
+        let fallback = round(needed) < target && needed > have;
+        // A step past what is needed is speculative: its refusal is not pressure, so it is
+        // reserved quietly, and only a refusal of what is needed reads as Hard (MEM-11).
+        match self.commit_from(have, target, needed, !fallback) {
+            Err(_) if fallback => self.commit_from(have, round(needed), needed, true),
             done => done,
         }
     }
 
     /// Commits `have..target`, both page multiples inside the reservation, charging the tag
     /// first and returning the charge if the OS refuses.
-    fn commit_from(&self, have: usize, target: usize, needed: usize) -> Result<(), MemoryError> {
+    fn commit_from(
+        &self,
+        have: usize,
+        target: usize,
+        needed: usize,
+        latch: bool,
+    ) -> Result<(), MemoryError> {
         let grow = target - have;
         if let Some(tag) = self.tag {
-            MemorySystem::try_reserve(tag, grow as u64)?;
+            if latch {
+                MemorySystem::try_reserve(tag, grow as u64)?;
+            } else {
+                MemorySystem::try_reserve_quiet(tag, grow as u64)?;
+            }
         }
         // SAFETY: `have..target` lies inside the reservation and both ends are page multiples
         // (the reservation itself is a page multiple).
@@ -431,6 +442,9 @@ mod tests {
             soft_bytes: 0,
             hard_bytes: 100 * 1024,
         }]);
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&heard);
+        let id = MemorySystem::on_pressure(Box::new(move |level| sink.lock().unwrap().push(level)));
         let range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
         let page = range.page_size();
         range
@@ -441,6 +455,11 @@ mod tests {
             .alloc(Layout::from_size_align(8 * 1024, 8).unwrap())
             .unwrap();
         assert_eq!(range.committed(), (68 * 1024usize).next_multiple_of(page));
+        assert_eq!(
+            *heard.lock().unwrap(),
+            Vec::<crate::PressureLevel>::new(),
+            "a refused step that fell back is not pressure"
+        );
         let err = range
             .alloc(Layout::from_size_align(64 * 1024, 8).unwrap())
             .map(|_| ())
@@ -453,6 +472,12 @@ mod tests {
             range.committed() as u64 + (64 * 1024usize).next_multiple_of(page) as u64,
             "the error names what was needed, not the step"
         );
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [crate::PressureLevel::Hard],
+            "a refusal of what is needed is"
+        );
+        MemorySystem::unsubscribe(id);
         drop(range);
         MemorySystem::init(Vec::new());
     }
@@ -470,6 +495,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
     fn dropping_a_range_unmaps_it() {
         // 256 TiB in all: more than a 47-bit address space holds, so a range that kept its
         // mapping after drop would make a later reservation fail.

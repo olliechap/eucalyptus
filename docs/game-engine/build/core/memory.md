@@ -244,6 +244,16 @@ threads, each crossing Soft and together Critical); `budgets_report_soft_and_har
 expects the refusal to read Hard, and the budget tests that leaned on `init` clearing release what
 they reserve (the arena and virtual tests already did).
 
+After review (reviews/m1-batch-pr350-review.md): a change dropped for being back at the level last
+heard still records its sequence number, so an older change in flight cannot follow it
+(`a_coalesced_change_still_drops_an_older_one_in_flight`, deterministic); a request larger than
+the tag's whole hard budget does not latch (`a_request_past_the_whole_budget_is_not_pressure`);
+`try_reserve_quiet` is the crate-private reservation that changes nothing on refusal
+(`a_quiet_refusal_changes_nothing`). `on_pressure` documents that levels are coalesced, that a
+callback can run inside a `Drop` and once after `unsubscribe`. The refusal latch (Hard until the
+tag next reserves or releases) decays at frame-driven evaluation once MEM-06 brings it, and becomes
+per tag with `PressureScope`.
+
 ### MEM-10 Allocator verification
 
 | Milestone | Size | Depends on | Status |
@@ -272,6 +282,12 @@ the documented drift. New tests: `plain_alloc_at_the_threshold_carries_a_header`
 `aligned_block_returns_the_charge_when_the_allocation_fails` (ignored under Miri, which reports an
 allocation of `1 << 62` as resource exhaustion).
 
+After review: `xtask ci` records the step as skipped when that Miri is not installed, and fails it
+instead when the change since `--base` touches `engine/crates/core/euc_memory/` or the
+`MIRI_TOOLCHAIN` line, as does `xtask miri` run alone. `dealloc`'s `unreachable!` is an abort too;
+the `1 << 62` test is gated on 64-bit; `global.rs` notes that a target without native TLS would
+recurse.
+
 ### MEM-11 VirtualRange commit fallback and tests
 
 | Milestone | Size | Depends on | Status |
@@ -294,6 +310,11 @@ see each other's. Tests: `a_step_past_the_budget_falls_back_to_what_is_needed` (
 100 KiB probe now commits 68 KiB), `commits_are_whole_pages`, `dropping_a_range_unmaps_it`
 (1 TiB reserved and dropped 256 times) and `a_refused_commit_returns_the_charge`, which also
 sees a refused step fall back. The module doc and the spec say a Linux commit is advisory.
+
+After review: the speculative step reserves with `try_reserve_quiet`, so a refusal that falls back
+is not pressure; only a refusal of what is needed latches Hard, which the fallback test now checks
+through a subscriber. `dropping_a_range_unmaps_it` is gated on 64-bit, and `OutOfMemory`'s doc names
+both meanings of `needed`.
 
 ### MEM-12 Leak sampler hardening
 
@@ -330,7 +351,10 @@ target's build is not checked here, because mimalloc's C build needs a cross com
 |---|---|---|---|
 | P4 | L | MEM-03, MEM-04, MEM-09 | todo |
 
-**Scope.** Budget profiles per subsystem loaded from settings; arenas per streamed world cell that
+**Scope.** The refusal latch MEM-09 added (Hard until the tag next reserves or releases) decays at
+frame-driven pressure evaluation, and becomes per tag with `PressureScope`; consider delivering
+callbacks at a frame boundary before io-streaming subscribes (reviews/m1-batch-pr350-review.md, N2).
+Budget profiles per subsystem loaded from settings; arenas per streamed world cell that
 are released in one call when the cell unloads; reports by cell for the streaming visualiser.
 
 **Spec.** [Evolution path](../../modules/core/memory.md#evolution-path) v2; world partition's cell lifecycle.

@@ -14,6 +14,9 @@
 //!   before it exits, since what it has not added is not counted. The kernel's job workers call
 //!   it as they exit (MEM-10); another thread that exits without it leaves up to 64 KiB, or 127
 //!   operations, per tag out of the totals.
+//! - Counting reads a `thread_local!`. Linux, Windows and macOS have native TLS; on a target
+//!   without it, the first access allocates, which would recurse into this allocator, so a
+//!   console port must check that first.
 //! - Under Miri the backend is the system allocator, since Miri cannot run mimalloc's C code;
 //!   everything above it, the header arithmetic included, is the same code (MEM-10).
 //! - With a leak sample rate set, it also records sampled blocks for [`crate::LeakTracker`].
@@ -326,7 +329,9 @@ unsafe impl GlobalAlloc for EucAllocator {
             return;
         }
         let Some((large, offset)) = large_layout(layout) else {
-            unreachable!("a large block was made with this layout, so it is valid");
+            // A large block was made with this layout, so it is valid. Abort, not panic: a
+            // panic here would unwind out of the allocator and allocate its message.
+            std::process::abort();
         };
         // SAFETY: `ptr` is a live large block, so its header is in front of it.
         let tag = unsafe { header_tag(ptr) };

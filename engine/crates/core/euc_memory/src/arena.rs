@@ -322,6 +322,7 @@ mod tests {
     #[test]
     // Miri reports an allocation this large as resource exhaustion instead of returning null.
     #[cfg_attr(miri, ignore)]
+    #[cfg(target_pointer_width = "64")]
     fn aligned_block_returns_the_charge_when_the_allocation_fails() {
         let _budgets = budgets();
         let tag = MemTag(203);

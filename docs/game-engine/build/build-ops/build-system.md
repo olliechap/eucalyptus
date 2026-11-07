@@ -404,6 +404,10 @@ it for every crate a shipping profile builds. Tests:
 the workspace's shipping profiles still pass. New ci steps: "clippy memory without leak
 sampling" (`clippy -p euc_memory --lib`) and "test transport without tools".
 
+After review: one `cargo tree --locked` for every crate the build compiles, with the profile's
+`--target` (`the_feature_check_reads_the_profiles_target`); a crate named `euc_*` counts from any
+source, so a game on the engine by git is checked too (a git fixture line in the parser test).
+
 ### BUILD-17 Commit the engine's Cargo.lock
 
 | Milestone | Size | Depends on | Status |

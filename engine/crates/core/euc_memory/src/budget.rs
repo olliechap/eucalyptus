@@ -217,7 +217,7 @@ impl MemorySystem {
         level
     }
 
-    /// Hands a change to subscribers in order. The first thread in delivers; a change another
+    /// Hands a change to subscribers in order, coalescing. The first thread in delivers; a change another
     /// thread makes meanwhile, or a callback makes, waits in `pending` and is delivered next,
     /// and an older one than the last delivered, or one back at the level last heard, is dropped,
     /// so subscribers always end on the newest level and each call is a change.
@@ -236,11 +236,15 @@ impl MemorySystem {
                 delivery.busy = false;
                 return;
             };
-            // An older change, or one that coalesced back to the level last heard, is dropped.
-            if seq <= delivery.delivered || level == delivery.last {
+            // An older change is dropped. A change back at the level last heard is dropped too,
+            // but still counts as delivered, so an older one still on its way cannot follow it.
+            if seq <= delivery.delivered {
                 continue;
             }
             delivery.delivered = seq;
+            if level == delivery.last {
+                continue;
+            }
             delivery.last = level;
             drop(delivery);
             let callbacks: Vec<Callback> = SUBSCRIBERS
@@ -274,7 +278,21 @@ impl MemorySystem {
         Self::settle(state);
     }
 
+    /// Reserves `bytes` for `tag`, or refuses past its hard budget. A refusal reads as Hard
+    /// for the tag until it next reserves or releases, and subscribers hear it, unless `bytes`
+    /// alone is more than the whole budget: no shedding could make that fit, so it is the
+    /// caller's error, not pressure.
     pub fn try_reserve(tag: MemTag, bytes: u64) -> Result<(), MemoryError> {
+        Self::reserve_inner(tag, bytes, true)
+    }
+
+    /// As [`try_reserve`](Self::try_reserve), but a refusal changes nothing: for a speculative
+    /// reservation the caller follows with a smaller one, such as a `VirtualRange` step (MEM-11).
+    pub(crate) fn try_reserve_quiet(tag: MemTag, bytes: u64) -> Result<(), MemoryError> {
+        Self::reserve_inner(tag, bytes, false)
+    }
+
+    fn reserve_inner(tag: MemTag, bytes: u64, latch: bool) -> Result<(), MemoryError> {
         let mut state = Self::state();
         let hard = state
             .budgets
@@ -285,9 +303,12 @@ impl MemorySystem {
         let wanted = used.saturating_add(bytes);
         if wanted > hard {
             // The refusal is a hard breach: the tag reads Hard until it next reserves or
-            // releases, and subscribers hear it.
-            state.refused[usize::from(tag.0)] = true;
-            Self::settle(state);
+            // releases, and subscribers hear it. MEM-06's frame-driven evaluation will let it
+            // decay, and `PressureScope` will keep it to the tag.
+            if latch && bytes <= hard {
+                state.refused[usize::from(tag.0)] = true;
+                Self::settle(state);
+            }
             return Err(MemoryError::OutOfMemory {
                 tag: tag.name(),
                 needed: usize::try_from(wanted).unwrap_or(usize::MAX),
@@ -348,10 +369,16 @@ impl MemorySystem {
         Self::settle(Self::state())
     }
 
-    /// Calls `f` with the new level each time the level changes, in the order the changes were
-    /// made. `f` runs with no memory lock held, so it may reserve, release or read reports: on
-    /// the thread that changed the level, or on one already delivering, which then delivers the
-    /// newest level too. A panic in `f` is caught, and the other subscribers still hear it.
+    /// Calls `f` as the level changes. Changes made close together can be coalesced: `f` hears
+    /// them in order, possibly with intermediate levels left out, always ends on the newest
+    /// level, and never hears the same level twice in a row.
+    ///
+    /// `f` runs with no memory lock held, so it may reserve, release or read reports. It runs
+    /// on whichever thread is delivering: the one that changed the level, or one already
+    /// delivering, which may be inside a `Drop` that released memory. So `f` must not take a
+    /// lock its own thread may hold while reserving or releasing. It can run once more after
+    /// [`unsubscribe`](Self::unsubscribe) returns. A panic in `f` is caught, and the other
+    /// subscribers still hear the change.
     pub fn on_pressure(f: Box<dyn Fn(PressureLevel) + Send + Sync>) -> SubscriptionId {
         let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
         let id = SubscriptionId(subscribers.next);
@@ -435,8 +462,8 @@ mod tests {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&heard);
         let id = MemorySystem::on_pressure(Box::new(move |level| sink.lock().unwrap().push(level)));
-        assert!(MemorySystem::try_reserve(MemTag::Editor, 21).is_err());
         MemorySystem::try_reserve(MemTag::Editor, 5).unwrap();
+        assert!(MemorySystem::try_reserve(MemTag::Editor, 16).is_err());
         MemorySystem::release(MemTag::Editor, 5);
         MemorySystem::unsubscribe(id);
         assert_eq!(
@@ -468,6 +495,63 @@ mod tests {
         assert_eq!(report.level, PressureLevel::Hard);
         assert!(MemorySystem::try_reserve(tag, 1).is_err());
         MemorySystem::release(tag, 30);
+        MemorySystem::init(Vec::new());
+    }
+
+    #[test]
+    fn a_coalesced_change_still_drops_an_older_one_in_flight() {
+        let _budgets = budgets();
+        MemorySystem::init(Vec::new());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&heard);
+        let id = MemorySystem::on_pressure(Box::new(move |level| sink.lock().unwrap().push(level)));
+        // Two changes made (a: to Soft, b: back to Ok) whose deliveries arrive newest first,
+        // as when the thread that made `a` is descheduled before it reaches `deliver`.
+        let (a, b) = {
+            let mut state = MemorySystem::state();
+            state.seq += 2;
+            (state.seq - 1, state.seq)
+        };
+        MemorySystem::deliver(b, PressureLevel::Ok);
+        MemorySystem::deliver(a, PressureLevel::Soft);
+        MemorySystem::unsubscribe(id);
+        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            Vec::<PressureLevel>::new(),
+            "the stale Soft is not heard after the newer Ok"
+        );
+    }
+
+    #[test]
+    fn a_request_past_the_whole_budget_is_not_pressure() {
+        let _budgets = budgets();
+        MemorySystem::init(vec![MemoryBudget {
+            tag: MemTag::Editor,
+            soft_bytes: 10,
+            hard_bytes: 20,
+        }]);
+        assert!(MemorySystem::try_reserve(MemTag::Editor, 21).is_err());
+        let report = MemorySystem::report();
+        assert!(!report.tags[0].over_hard);
+        assert_eq!(report.level, PressureLevel::Ok);
+        MemorySystem::init(Vec::new());
+    }
+
+    #[test]
+    fn a_quiet_refusal_changes_nothing() {
+        let _budgets = budgets();
+        MemorySystem::init(vec![MemoryBudget {
+            tag: MemTag::Editor,
+            soft_bytes: 0,
+            hard_bytes: 20,
+        }]);
+        MemorySystem::try_reserve(MemTag::Editor, 5).unwrap();
+        assert!(MemorySystem::try_reserve_quiet(MemTag::Editor, 16).is_err());
+        assert_eq!(MemorySystem::report().level, PressureLevel::Ok);
+        MemorySystem::try_reserve_quiet(MemTag::Editor, 10).unwrap();
+        assert_eq!(MemorySystem::reserved_bytes(MemTag::Editor), 15);
+        MemorySystem::release(MemTag::Editor, 15);
         MemorySystem::init(Vec::new());
     }
 

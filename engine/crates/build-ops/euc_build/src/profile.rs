@@ -346,10 +346,11 @@ impl BuildProfile {
     }
 }
 
-/// Each dev-only feature of a workspace crate in a `cargo tree -e normal,features --prefix depth
-/// -f "{p}"` listing, as `crate/feature (turned on by <parent>)`, in the order first seen. A
-/// workspace crate is one listed with a path; the parent is the node one level up, a crate or a
-/// `crate/feature`.
+/// Each dev-only feature of an engine or workspace crate in a `cargo tree -e normal,features
+/// --prefix depth -f "{p}"` listing, as `crate/feature (turned on by <parent>)`, in the order
+/// first seen. Such a crate is one listed with a path, or one named `euc_*` from any source, as
+/// a game that depends on the engine by git sees it (R7); the parent is the node one level up,
+/// a crate or a `crate/feature`.
 pub fn dev_features_in_tree(tree: &str) -> Vec<String> {
     let nodes: Vec<(usize, &str)> = tree
         .lines()
@@ -361,8 +362,11 @@ pub fn dev_features_in_tree(tree: &str) -> Vec<String> {
         .collect();
     let local: std::collections::BTreeSet<&str> = nodes
         .iter()
-        .filter(|(_, text)| !text.contains(" feature \"") && has_path(text))
-        .filter_map(|(_, text)| text.split(' ').next())
+        .filter(|(_, text)| !text.contains(" feature \""))
+        .filter_map(|(_, text)| {
+            let name = text.split(' ').next()?;
+            (has_path(text) || name.starts_with("euc_")).then_some(name)
+        })
         .collect();
     let label = |text: &str| match text.split_once(" feature \"") {
         Some((name, feature)) => format!("{name}/{}", feature.trim_end_matches('"')),
@@ -413,6 +417,8 @@ mod tests {
 2serde v1.0.0
 1euc_transport feature \"tools\"
 2euc_transport v0.1.0 (/engine/crates/networking/euc_transport)
+1euc_platform feature \"editor\"
+2euc_platform v0.1.0 (https://github.com/olliechap/eucalyptus?rev=9430e13#9430e134)
 ";
         assert_eq!(
             dev_features_in_tree(tree),
@@ -420,8 +426,9 @@ mod tests {
                 "euc_diagnostics/tools (turned on by my_game)",
                 "euc_memory/leak-sampling (turned on by euc_diagnostics/tools)",
                 "euc_transport/tools (turned on by my_game)",
+                "euc_platform/editor (turned on by my_game)",
             ],
-            "a registry crate's own feature called tools is not the engine's"
+            "an engine crate from git counts; a registry crate's own feature called tools does not"
         );
         let ship = profile("client-ship");
         let err = ship.check_feature_tree("my_game", tree).unwrap_err();

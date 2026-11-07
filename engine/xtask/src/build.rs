@@ -84,22 +84,38 @@ pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), 
                 profile.no_default_features,
             )?;
             profile.check_closure(&sides)?;
-            profile.check_feature_tree(package, &feature_tree(root, &profile, package)?)?;
         }
+        // One tree for every crate the build compiles, since the build is one Cargo invocation
+        // and features unify across its roots.
+        profile.check_feature_tree(
+            &packages.join(", "),
+            &feature_tree(root, &profile, packages)?,
+        )?;
     }
     let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host());
     Ok((profile, plan))
 }
 
-/// `cargo tree`'s feature graph for `package` built with the profile's features, for
-/// [`BuildProfile::check_feature_tree`].
-fn feature_tree(root: &Path, profile: &BuildProfile, package: &str) -> Result<String, String> {
+/// `cargo tree`'s feature graph for `packages` built together with the profile's features and
+/// target, for [`BuildProfile::check_feature_tree`].
+pub fn feature_tree(
+    root: &Path,
+    profile: &BuildProfile,
+    packages: &[String],
+) -> Result<String, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
+    command.args(["tree", "-q", "--locked", "-e", "normal,features"]);
+    for package in packages {
+        command.args(["-p", package]);
+    }
     command
-        .args(["tree", "-q", "-p", package, "-e", "normal,features"])
         .args(["--prefix", "depth", "-f", "{p}"])
         .current_dir(root);
+    // A cross build is checked against its own target's dependencies (R6).
+    if let Some(target) = &profile.target {
+        command.args(["--target", target]);
+    }
     if profile.no_default_features {
         command.arg("--no-default-features");
     }
@@ -111,7 +127,8 @@ fn feature_tree(root: &Path, profile: &BuildProfile, package: &str) -> Result<St
         .map_err(|err| format!("cargo tree: {err}"))?;
     if !out.status.success() {
         return Err(format!(
-            "cargo tree -p {package}: {}",
+            "cargo tree -p {}: {}",
+            packages.join(" -p "),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
@@ -240,5 +257,19 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("euc_transport/tools (turned on by"), "{err}");
+    }
+
+    #[test]
+    fn the_feature_check_reads_the_profiles_target() {
+        // euc_memory takes windows-sys only on Windows: a cross build's tree has it, and a
+        // Linux build's does not, so each is checked against its own dependencies (R6).
+        let mut profile = BuildProfile::get(&root(), "client-ship").unwrap();
+        let packages = ["euc_memory".to_string()];
+        profile.target = Some("x86_64-pc-windows-msvc".into());
+        let windows = feature_tree(&root(), &profile, &packages).unwrap();
+        profile.target = Some("x86_64-unknown-linux-gnu".into());
+        let linux = feature_tree(&root(), &profile, &packages).unwrap();
+        assert!(windows.contains("windows-sys"), "{windows}");
+        assert!(!linux.contains("windows-sys"), "{linux}");
     }
 }
