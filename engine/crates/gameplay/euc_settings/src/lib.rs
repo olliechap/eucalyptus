@@ -23,8 +23,8 @@
 //!   [`SettingsScreen`] draws it with `euc_ui` widgets on a menu screen any game can open from
 //!   its menus; the game supplies its class names ([`ScreenStyle`]) and any rows of its own.
 //! - Session locks ([`SessionLocks`]) pin, narrow or forbid rows for the length of a session; the
-//!   rows stay on screen greyed with the reason and the player's own values stay saved. A post
-//!   profile's rules become locks with [`SessionLocks::from_post_rules`].
+//!   rows stay on screen greyed with the reason and the player's own values stay saved. With the
+//!   `post` feature, a post profile's rules become locks with `SessionLocks::from_post_rules`.
 //! - The Controls page lists the game's actions with two keyboard slots and a gamepad slot
 //!   ([`PlayerSettings::binding_rows`]) and rebinds them through input's listen mode, with a
 //!   swap offered on a conflict; a lock on [`BINDINGS_LOCK_KEY`] keeps the bindings.

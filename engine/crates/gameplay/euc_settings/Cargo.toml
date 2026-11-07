@@ -11,6 +11,9 @@ side = "client"
 ships = true
 
 [features]
+# `SessionLocks::from_post_rules`: post profile rules as session locks. The client's 3D `world`
+# feature turns it on, so a 2D client links no `euc_post` (KERN-19).
+post = ["dep:euc_post"]
 # The `settings_*` agent surface (SET-10): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:serde_json", "euc_reflect/project-files"]
 
@@ -20,8 +23,8 @@ serde_json = { workspace = true, optional = true }
 euc_input = { workspace = true }
 euc_math = { workspace = true }
 euc_platform = { workspace = true }
-# Post profile rules become session locks.
-euc_post = { workspace = true }
+# Post profile rules become session locks (the `post` feature).
+euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
@@ -31,6 +34,8 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# tests/phase3.rs builds post profile rules; its lock tests need the `post` feature.
+euc_post = { workspace = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
