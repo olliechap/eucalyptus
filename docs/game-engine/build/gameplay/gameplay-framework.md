@@ -591,7 +591,7 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
   the shot again; the state's bit still rejects it and cancels its effect),
   `a_match_confirms_and_a_snap_reads_its_own_tick`, `past_the_bits_the_server_shot_seq_decides`,
   `a_gone_weapon_and_a_stale_key_are_decided`, `ten_minutes_of_fire_keep_the_ledger_and_claims_bounded`
-  and `the_history_fits_128_hz_at_250_ms`.
+  and `the_history_fits_128_hz_at_250_ms`. In `euc_netcode`, `reconcile_labels_each_server_state` checks the outcomes reconcile gives: `Matched` on a clean link, `Corrected` on late input with a rollback, `Snapped` past a 50 ms window.
 
 Still open:
 - `HitClaims` is an outbox nothing sends yet: NETC-06 adds the message, the server's rewind and
