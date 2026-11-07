@@ -254,6 +254,52 @@ crate is shared, so the determinism lints apply); `cargo run -p xtask -- check-s
 unknown values and missing chunks fail closed; `move_circle` never ends inside a solid cell in the
 tests. The spec calls these kinematic queries; nothing here is a rigid-body engine.
 
+### TILE-07 A spatial index for blockers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | TILE-06 | todo |
+
+**Scope.** `CollisionWorld`'s `move_circle`, `raycast`, `line_of_sight` and `path_cost` scan
+every blocker, and `path_cost` runs once per cell during a search, so a map with hundreds of
+props as blockers is slow. Keep a list of blocker slots per collision chunk (the grid is already
+chunked), updated on add, move and remove, and query only the chunks a shape, ray or cell
+touches, in slot order so results do not change. Tests: every existing collision test passes
+unchanged; a randomised comparison against the linear scan on a seeded map; a budget in
+`euc_verify` for `path_cost` with 500 blockers.
+
+**Spec.** The tilemap spec's collision section; `collision.rs`.
+
+### TILE-08 Exploration masks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | — | todo |
+
+**Scope.** Fog of war and "seen" maps are common across genres and each 2D game writes its own.
+Add `ExploreMask`: a chunked grid of 0..=255 values at a chosen cell size, `reveal_circle(center,
+radius, falloff)` that only raises values, optional line-of-sight through the collision grid,
+`value_at`, chunk iteration of changed chunks since a mark (so a renderer uploads only those), and
+snapshot and restore for saves. It is data only; drawing it (a dither, a darkening) is the game's
+or the canvas's job. Tests: values never fall, a wall stops a sight-limited reveal, changed-chunk
+tracking, a snapshot round trip.
+
+**Spec.** The tilemap spec's visibility queries and collision section.
+
+### TILE-09 Arc and cone overlap queries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TILE-07 | todo |
+
+**Scope.** Melee and area attacks ask "what is in this arc in front of me". Add `overlap_circle`
+and `overlap_arc(origin, facing, half_angle, radius)` over blockers (through TILE-07's index),
+returning blocker ids in slot order, with an option to drop those behind a wall by
+`line_of_sight`. Tests: inside, outside and edge cases for the angle and radius, wall
+occlusion, deterministic order.
+
+**Spec.** The tilemap spec's collision section.
+
 ## Module rules for implementers
 
 1. The engine never names a game's tile meanings; flags are the game's.

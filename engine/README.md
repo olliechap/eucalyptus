@@ -45,7 +45,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 
 | Crate | Layer | Today |
 |---|---|---|
-| `euc_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams seeded with SplitMix64 and an unbiased `range_u32`, a stateless hashing RNG, quantisers (ranged floats, vectors, octahedral normals, smallest-three quaternions), a bit writer and reader, deterministic `sin`/`cos`/`atan2` and sums |
+| `euc_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams seeded with SplitMix64 and an unbiased `range_u32`, a stateless hashing RNG, seeded value, Perlin and simplex noise with fBm and domain warp, Catmull-Rom and Bézier splines, quantisers (ranged floats, vectors, octahedral normals, smallest-three quaternions), a bit writer and reader, deterministic `sin`/`cos`/`atan2` and sums |
 | `euc_memory` | L0 | Memory tags, a bump arena, generational pools, tag budgets, a counting allocator |
 | `euc_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, a timer, portable non-blocking UDP sockets, dynamic libraries |
 | `euc_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec, field-level patches with diff and invert |

@@ -1,5 +1,8 @@
 use euc_math::Vec2;
 
+/// Works in any unit: metres for a top-down view, or screen pixels for a projected (isometric)
+/// view, with `center`, `dead_zone`, `view`, `bounds` and the target all in that unit.
+///
 /// Cosmetic: steps on the frame clock, never the tick, and nothing reads it back into
 /// simulation. Setting `center` directly is a cut (after a respawn or teleport).
 #[derive(Clone, Copy, Debug, PartialEq)]

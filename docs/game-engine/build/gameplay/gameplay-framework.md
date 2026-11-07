@@ -1014,6 +1014,38 @@ sweep the follower smooths with is `move_circle` in pieces, so the trait needs n
 `movers_take_any_top_down_world` moves a walker, a car and a plan through a half-plane world that
 is not a `CollisionWorld`; the existing tests pass unchanged.
 
+### GAME-35 Plan to the nearest reachable cell
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | GAME-34 | todo |
+
+**Scope.** When the goal cell is blocked, `GridPathFollower::plan` tries only its eight
+neighbours, so a goal in the middle of anything wider than a cell (a crate, a car, a building
+door set into a wall) returns `Unreachable`. Search rings outward from the goal cell, up to a
+radius in cells (a new `plan_near(.., max_ring)`; `plan` keeps its behaviour with a ring of 1),
+and pick the enterable cell nearest the goal point, ties going to the one nearest the walker.
+Tests: a goal at the centre of a 3×3 blocked block is reached at its edge; a goal with no
+enterable cell within the radius is `Unreachable`; ties are deterministic.
+
+**Spec.** The gameplay-framework spec's top-down section; `follower.rs`.
+
+### GAME-36 Shared stamina and a top-down sprint
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GAME-34 | todo |
+
+**Scope.** `euc_gameplay` has sprint with stamina for 3D pawns; the top-down `Walker` has
+neither, so a game swaps two `WalkerParams` per tick and writes its own meter. Move stamina into
+a small deterministic `Stamina` type both can use (drain a second, regen a second, regen delay,
+an exhausted state until a recovery fraction), with the 3D movement reading it unchanged, and
+give `Walker::step` an optional speed multiplier. Tests: drain, delay and regen over fixed ticks;
+exhaustion holds until the threshold; the 3D movement tests pass unchanged.
+
+**Spec.** The gameplay-framework spec's movement and attributes sections, and its top-down
+section.
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.
