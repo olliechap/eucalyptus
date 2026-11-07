@@ -830,7 +830,7 @@ fn no_snapshot_before_the_hello_is_acked() {
     assert!(s.clients[0].endpoint.set_conditioner(&link(false, false)));
     s.run(60);
     assert!(snapshots(&s) > 0);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]

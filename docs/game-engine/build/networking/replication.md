@@ -1324,6 +1324,11 @@ same verdicts.
 (REPL-04 records "owns it"); a change of facts sends full state. Every input to the per-client
 facts, the team input included, is read through both `changed_since` and removal records.
 
+**From REPL-20.** The per-tick send caches key on "owns it" alone: each `Spawn` message per
+(entity, owned) and each filtered `StateBuf` per (entity, owns). When `TeamOnly` adds "same team"
+to the facts, both caches key on the full facts value, or two clients with different teams share
+one message.
+
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Policy hook ready for anti-cheat's visibility rules (REPL-14).
@@ -1353,6 +1358,12 @@ ruling.
 **Review.** No entity starves indefinitely.
 
 **From REPL-24.** Budgets never drop an owned entity's entry to its owner.
+
+**From REPL-20.** At REPL-20 `bench_repl_16x60` measured a 0.6 ms median, and gather (0.10 ms)
+and the reliable checks (0.20 ms) sit outside the accumulator and the budget. If the 0.4 ms gate
+needs more than REPL-07's levers, the first extra lever is the shared event-stream diff in
+REPL-20's Goal, which REPL-20 did not build: compute each changed entity's event-stream diff once
+per facts value per tick, so per client only the filter and the record update remain.
 
 ### REPL-08 Ownership and the owner slot
 
@@ -1595,6 +1606,10 @@ it in its `docs/engine-improvements.md`, and the WP moves to that milestone.
 
 **Spec.** What to build items 1 and 8; Interest management; Invariants 8.
 
+**From REPL-20.** The per-tick send caches (each `Spawn` per (entity, owned), each filtered
+`StateBuf` per (entity, owns)) key on the facts a condition reads. A custom condition adds its
+inputs to those facts, so the caches key on the full facts value, not on "owns it" alone.
+
 ### REPL-18 Stable ids for level-placed entities
 
 | Milestone | Size | Depends on | Status |
@@ -1685,6 +1700,18 @@ spawned entity.
   `a_quiet_tick_visits_no_entity`: 3 clients and 200 entities, then a quiet tick visits 0, a tick
   with one spawn visits at most 2 per client (the old walk visited the whole table for every
   client), and the next quiet tick 0 again.
+- `a_spawn_behind_a_blocked_despawn_still_arrives`, in both modes: with the link dropping
+  everything, the unacked cap fills, then a `Despawn` is refused in the same tick an entity
+  spawns; once the link recovers the new entity reaches the client. Removing the branch that
+  sends a blocked tick's `Spawn`s to pending fails it.
+- The oracle tests call `Session::check_complete` once the link has settled: besides comparing
+  each client with the server's view of it, every live entity the server replicates must have a
+  proxy on every client, so a `Spawn` that was never sent no longer passes.
+- Not built: the shared event-stream diff in the Goal. Each client still compares a changed
+  entity's event stream with its own records; the filtered state is shared, the diff is not.
+  REPL-07's From REPL-20 note names it as the first extra lever.
+- Not tested: the `TooBig`, `Failed` and encode-error retries (the test layout's `events` limit
+  is 256 KB and nothing injects a send failure), and no bench measures spawn and despawn churn.
 - Bench (release, the same container, the same hour): `bench_repl_16x60` median 0.6 ms (means
   0.62 ms, and 0.63 and 0.66 ms on `main`). The profile split, from temporary timers that are not
   committed: gather 0.10 ms, the reliable checks 0.20 ms, the snapshot send path 0.33 ms; client

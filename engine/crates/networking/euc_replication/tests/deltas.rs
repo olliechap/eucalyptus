@@ -284,7 +284,7 @@ fn reordering_keeps_baselines() {
         add_reports(&s, &mut totals);
     }
     s.run(60);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     for t in totals {
         assert_eq!((t.missing_baseline, t.nacks_sent), (0, 0));
         assert!(t.deltas > 0);
@@ -321,7 +321,7 @@ fn missing_baseline_recovers_by_nack() {
         s.step();
     }
     s.run(5);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let net = s.server.core.net_entity(e).unwrap();
     s.clients[0].core.forget_history(net);
     s.server
@@ -364,7 +364,7 @@ fn late_loss_notice_converges() {
         assert!(c.endpoint.set_conditioner(&clean(90 + i as u64)));
     }
     s.run(90);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // Once converged and quiet, nothing is resent but each owned entity's entry to its owner
     // (REPL-24).
     s.run(30);
@@ -419,7 +419,7 @@ fn static_entities_are_sent_once() {
         s.step();
         sent += s.last_send.deltas + s.last_send.full_states;
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert_eq!(sent, n);
     // One blackout tick while new statics go: each is resent once, after its loss.
     for k in 0..n {
@@ -443,7 +443,7 @@ fn static_entities_are_sent_once() {
         s.step();
         sent += s.last_send.deltas + s.last_send.full_states;
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert_eq!(sent, 2 * n);
 }
 
@@ -457,7 +457,7 @@ fn a_quiet_tick_encodes_nothing() {
         s.step();
     }
     s.run(30);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     s.step();
     let r = &s.last_send;
     // Only the owned entities' entries to their owners go (REPL-24).
@@ -484,14 +484,14 @@ fn owner_change_across_a_baseline() {
         s.step();
         never_owner(&s);
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // Move ownership while every client's baseline predates it, changing nothing else.
     s.own(e, 1);
     for _ in 0..10 {
         s.step();
         never_owner(&s);
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let (p0, p1) = (s.proxy(0, e).unwrap(), s.proxy(1, e).unwrap());
     assert!(s.clients[0].world.get::<Ammo>(p0).is_none());
     assert!(s.clients[0].world.get::<Pose>(p0).is_some());
@@ -505,7 +505,7 @@ fn owner_change_across_a_baseline() {
         s.step();
         never_owner(&s);
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -516,7 +516,7 @@ fn serialise_once_never_crosses_owners() {
     s.server.world.insert(owned, Ammo { rounds: 1 }).unwrap();
     s.own(owned, 0);
     s.run(10);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // Only the owned entity changes: the two clients' facts differ, so nothing is shared.
     let mut hits = 0;
     for k in 0..10 {
@@ -536,7 +536,7 @@ fn serialise_once_never_crosses_owners() {
             .unwrap();
         s.step();
         hits += s.last_send.cache_hits;
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
     }
     assert_eq!(hits, 0);
     // An unowned entity changing: both clients hold one baseline tick, so one encode serves both.
@@ -558,7 +558,7 @@ fn serialise_once_never_crosses_owners() {
         hits += s.last_send.cache_hits;
     }
     assert!(hits >= 5, "{hits}");
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let p1 = s.proxy(1, owned).unwrap();
     assert!(s.clients[1].world.get::<Ammo>(p1).is_none());
 }
@@ -571,7 +571,7 @@ fn baseline_older_than_the_ring_sends_full_state() {
     s.connect_all();
     let e = s.spawn();
     s.run(10);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // The client hears nothing for longer than the ring while the entity changes.
     assert!(s.clients[0].endpoint.set_conditioner(&blackout(3)));
     for k in 0..40 {
@@ -594,7 +594,7 @@ fn baseline_older_than_the_ring_sends_full_state() {
         full += s.last_send.full_states;
     }
     assert!(full >= 1);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn removal_burst_resyncs() {
         })
         .collect();
     s.run(10);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let mut resyncs = 0;
     // 80 removals in one tick overflow the 64-entry log.
     for e in &entities {
@@ -652,7 +652,7 @@ fn removal_burst_resyncs() {
         }
     }
     assert!(resyncs >= 1);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -668,7 +668,7 @@ fn a_write_after_a_send_is_caught() {
         .insert(e, Position { x: 7.0, y: 7.0 })
         .unwrap();
     s.run(5);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let p = s.proxy(0, e).unwrap();
     assert!((s.clients[0].world.get::<Position>(p).unwrap().x - 7.0).abs() < 0.01);
 }
@@ -796,7 +796,7 @@ fn oversize_drops_a_full_state_in_flight() {
     insert_bulk(&mut s.server.world, e, 10, i64::MIN);
     // Inside the ring, so the full state stays a usable baseline.
     s.run(20);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let p = s.proxy(0, e).unwrap();
     assert!(s.clients[0].world.get::<Bulk9>(p).is_some());
     // It fits again with the in-flight full state's values, and the first message after is
@@ -809,7 +809,7 @@ fn oversize_drops_a_full_state_in_flight() {
         .endpoint
         .set_conditioner(&NetConditioner::symmetric(slow, 23)));
     s.run(60);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert!(s.clients[0].world.get::<Bulk0>(p).is_none());
 }
 
@@ -831,7 +831,7 @@ fn a_refused_event_write_is_resent() {
             break;
         }
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // Every label changes once; the writes past the cap are refused, and nothing changes after.
     for (k, e) in entities.iter().enumerate() {
         s.server.world.insert(*e, Label(1000 + k as u32)).unwrap();
@@ -839,7 +839,7 @@ fn a_refused_event_write_is_resent() {
     s.step();
     assert!(s.last_send.blocked > 0, "{:?}", s.last_send);
     s.run(120);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 /// REPL-21: a despawned index reused with a new generation starts with no baseline on every
@@ -855,7 +855,7 @@ fn reused_index_never_reads_the_old_record() {
     let old = s.spawn();
     s.server.world.insert(old, at.clone()).unwrap();
     s.run(20);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let old_net = s.server.core.net_entity(old).unwrap();
     s.server.world.despawn(old).unwrap();
     // Until every view dropped it and the index is free.
@@ -873,7 +873,7 @@ fn reused_index_never_reads_the_old_record() {
     assert_eq!(new_net.index(), old_net.index());
     assert_ne!(new_net.generation(), old_net.generation());
     assert_eq!((full, deltas), (clients as u32, 0));
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 /// FNV-1a over every payload each client received, step by step, with the step, the client and
@@ -953,7 +953,7 @@ fn change_after_a_jump(jump: u64) {
         .unwrap();
     let sent = s.tick + 1;
     s.run(20);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     s.tick = sent + jump - 1;
     s.server
         .world
@@ -966,7 +966,7 @@ fn change_after_a_jump(jump: u64) {
         s.step();
         add_reports(&s, &mut reports);
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     for r in &reports {
         assert_eq!((r.missing_baseline, r.nacks_sent), (0, 0), "{r:?}");
     }

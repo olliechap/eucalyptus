@@ -181,7 +181,7 @@ fn sinks_receive_routed_components() {
     s.server.world.insert(e, Pose { lean: 0.5 }).unwrap();
     s.server.world.insert(e, Label(3)).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let p = s.proxy(0, e).unwrap();
     // The `Spawn` value, with the component present in the world; the rest in the world.
     let value = |tick, v, changed| Ev::Value {
@@ -208,7 +208,7 @@ fn sinks_receive_routed_components() {
             )
             .unwrap();
         s.step();
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
         assert_eq!(drain(&log), vec![value(s.tick, 1, false)]);
         assert_eq!(s.clients[0].last.as_ref().unwrap().routed, 1);
     }
@@ -233,14 +233,14 @@ fn sinks_receive_routed_components() {
             )
             .unwrap();
         s.step();
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
         assert_eq!(world_x(&s, p), Some(77));
         drain(&log);
     }
     // The server's removal: the sink first, then the world.
     s.server.world.remove::<Position>(e).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let tick = s.tick;
     assert_eq!(
         drain(&log),
@@ -256,13 +256,13 @@ fn sinks_receive_routed_components() {
     // Back again: present in the world with the server's value.
     set_x(&mut s, e, 2.0);
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert_eq!(drain(&log), vec![value(s.tick, 2, true)]);
     assert_eq!(world_x(&s, p), Some(2));
     // The server's `Despawn`.
     s.server.world.despawn(e).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let removed = drain(&log);
     assert_eq!(removed.len(), 1);
     assert!(matches!(
@@ -343,7 +343,7 @@ fn routes_follow_ownership_in(lossy: bool) {
         set_x(&mut s, prop, x);
         s.step();
         if !lossy {
-            s.check_all().unwrap();
+            s.check_complete().unwrap();
         }
     }
     let (a_in, b_in) = (drain(&alog), drain(&blog));
@@ -385,7 +385,7 @@ fn routes_follow_ownership_in(lossy: bool) {
     while s.tick < t2 + lead {
         s.step();
         if !lossy {
-            s.check_all().unwrap();
+            s.check_complete().unwrap();
         }
     }
     let (a_out, b_out) = (drain(&alog), drain(&blog));
@@ -419,7 +419,7 @@ fn routes_follow_ownership_in(lossy: bool) {
         }
         s.run(60);
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     monotonic(&a_all);
     monotonic(&b_all);
 }
@@ -557,7 +557,7 @@ fn event_stream_components_route() {
     let e = s.spawn();
     s.server.world.insert(e, Label(3)).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let p = s.proxy(0, e).unwrap();
     let mut seen = drain(&log);
     assert_eq!(
@@ -587,7 +587,7 @@ fn event_stream_components_route() {
     );
     s.server.world.remove::<Label>(e).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     seen = drain(&log);
     assert!(
         matches!(
@@ -605,7 +605,7 @@ fn event_stream_components_route() {
     let big = s.spawn();
     insert_bulk(&mut s.server.world, big, 10, 42);
     s.run(3);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let q = s.proxy(0, big).unwrap();
     seen = drain(&log);
     assert!(
@@ -617,7 +617,7 @@ fn event_stream_components_route() {
     );
     insert_bulk(&mut s.server.world, big, 10, 43);
     s.run(3);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     seen = drain(&log);
     assert!(seen.iter().any(|ev| matches!(
         ev,
@@ -823,7 +823,7 @@ fn owned_entities_are_in_every_snapshot() {
     set_x(&mut s, e, 4.0);
     s.own(e, 0);
     s.run(30);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     drain(&log);
     drain(&other_log);
     for _ in 0..20 {
@@ -840,7 +840,7 @@ fn owned_entities_are_in_every_snapshot() {
         let other = s.clients[1].last.as_ref().unwrap();
         assert_eq!(other.deltas + other.full_states, 0, "{other:?}");
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 /// REPL-24: past the owned cap of 8 a tick, a client's unchanged owned entities take turns, so
@@ -860,7 +860,7 @@ fn owned_entities_beyond_the_cap_take_turns() {
         })
         .collect();
     s.run(40);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     drain(&log);
     let mut seen = std::collections::BTreeMap::new();
     for _ in 0..6 {
