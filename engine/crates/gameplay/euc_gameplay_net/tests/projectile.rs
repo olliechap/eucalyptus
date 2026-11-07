@@ -17,7 +17,11 @@ use euc_gameplay_weapons::{
     ActiveWeapon, ProjectileShot, ShotImpact, Weapon, WeaponDef, WeaponId, WeaponLibrary,
     WeaponsPlugin,
 };
-use euc_netcode::{Predicted, PredictedComponent};
+use euc_math::DVec3;
+use euc_netcode::{
+    InterpolationBuffer, InterpolationClock, Predicted, PredictedComponent, SpawnKey,
+};
+use euc_physics::drawn_transform;
 use euc_replication::{Replicated, ReplicationRegistry};
 
 /// A three-rocket burst, flying straight.
@@ -135,6 +139,11 @@ fn arm(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity], defs: [us
 
 fn arm_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
     arm(world, reg, pawns, [0, 1, 2]);
+}
+
+/// Only the first pawn armed: the second player's client sees the first's projectiles alone.
+fn arm_first_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    arm(world, reg, &pawns[..1], [0, 1, 2]);
 }
 
 fn arm_server_slug(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
@@ -548,4 +557,67 @@ fn impacts_play_once_across_resimulation() {
         .collect();
     seqs.sort_unstable();
     assert_eq!(seqs, vec![0, 1, 2], "each rocket's impact played once");
+}
+
+/// NETC-05: another player's projectiles reach a client with nothing stepping them; each gets a
+/// `WorldTransform` at its newest state and is drawn between its received states at the client's
+/// render time, on the server's flight path.
+#[test]
+fn another_players_projectiles_are_drawn_at_render_time() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            script: volley,
+            server: arm_first_server,
+            client: arm_client,
+        },
+    );
+    scene.connect_and_own();
+    let mut checked = 0;
+    let mut keys = std::collections::BTreeSet::new();
+    for _ in 0..240 {
+        scene.frame();
+        let (rt, drawn) = {
+            let mut w = scene.clients[1].world.lock().unwrap();
+            let Some(rt) = w.resource::<InterpolationClock>().unwrap().render_tick() else {
+                continue;
+            };
+            let remote: Vec<(Entity, u32)> = w
+                .query::<(Entity, &NetProjectile, &SpawnKey)>()
+                .iter(&w)
+                .filter(|(e, _, _)| w.get::<Predicted>(*e).is_none())
+                .map(|(e, _, k)| (e, k.key))
+                .collect();
+            let drawn: Vec<(u32, DVec3)> = remote
+                .into_iter()
+                .filter(|(e, _)| w.get::<InterpolationBuffer<NetProjectile>>(*e).is_some())
+                .filter_map(|(e, k)| Some((k, drawn_transform(&w, e)?.position.0)))
+                .collect();
+            (rt, drawn)
+        };
+        let server = scene.server_projectiles.lock().unwrap();
+        let (lo, hi) = (rt.floor() as u64, rt.ceil() as u64);
+        for (key, at) in drawn {
+            let (Some(a), Some(b)) = (
+                server.get(&lo).and_then(|r| r.get(&key)),
+                server.get(&hi).and_then(|r| r.get(&key)),
+            ) else {
+                continue;
+            };
+            let t = (rt - rt.floor()) as f32;
+            let lerp = |p: f32, q: f32| f64::from(p + (q - p) * t);
+            let (x, y, z) = (lerp(a.x, b.x), lerp(a.y, b.y), lerp(a.z, b.z));
+            let off = ((at.x - x).powi(2) + (at.y - y).powi(2) + (at.z - z).powi(2)).sqrt();
+            assert!(
+                off < 0.05,
+                "key {key} at {rt}: drawn {at:?}, server ({x}, {y}, {z})"
+            );
+            keys.insert(key);
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "{checked} samples of {keys:?}");
+    assert!(keys.len() >= 3, "{keys:?}");
 }

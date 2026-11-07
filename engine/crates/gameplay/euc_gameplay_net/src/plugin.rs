@@ -136,13 +136,13 @@ impl GameplayNetPlugin {
     /// Registers the predicted mirrors, the pawn step and the weapon step with `prediction`,
     /// which the server's `NetcodeServerPlugin` and the client's `NetcodeClientPlugin` each take.
     pub fn register(&self, prediction: &mut Prediction) {
-        prediction.register::<NetPawn>();
+        prediction.interpolate::<NetPawn>();
         prediction.register::<NetPawnMotion>();
         prediction.register::<NetAimStance>();
         prediction.register::<NetMovementParams>();
         prediction.register::<NetLoadout>();
         prediction.register::<NetWeapon>();
-        prediction.register::<crate::NetProjectile>();
+        prediction.interpolate::<crate::NetProjectile>();
         // A projectile's flight and its step marker are local: a client that adopts the server's
         // projectile in its prediction's place (NETC-16) moves them over.
         prediction.carry::<euc_gameplay_weapons::ProjectileShot>();
@@ -545,4 +545,5 @@ fn follow_pawns(world: &mut World) {
         }
     }
     crate::weapon::follow_weapons(world);
+    crate::projectile::follow_projectiles(world);
 }

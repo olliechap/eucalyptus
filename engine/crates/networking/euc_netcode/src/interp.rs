@@ -1,0 +1,916 @@
+//! Interpolation of remote entities (NETC-05).
+//!
+//! A remote entity (one the client does not predict) is drawn in the past, at
+//! `render time = estimated server time − interp delay`, between the two received states that
+//! bracket it. The simulation keeps the newest server state (the proxy's `WorldTransform` is
+//! there), and the interpolated pose is drawn through physics' [`VisualOffset`]: the offset from
+//! the simulated pose to the sampled one, composed with any [`NetVisualOffset`] left from
+//! prediction.
+//!
+//! - [`Interpolated`]: how a component blends between two states and runs on past the newest.
+//! - [`InterpolationBuffer`]: per entity and component, a ring of the last
+//!   [`INTERPOLATION_STATES`] states with their server tick and arrival time. The prediction sink
+//!   pushes every state replication applies to an entity the client does not predict, changed or
+//!   not. In delta mode replication sends an entity only when it changed, so a still entity's
+//!   buffer stops advancing and it is held at its newest state.
+//! - [`InterpolationClock`]: a world resource, one per client. Render time advances on the
+//!   render clock (real frame time), never on the dilated tick clock; the server time it is
+//!   measured against comes from each newest server tick's arrival on that clock. The delay
+//!   adapts between `netcode.interp_delay_min_ms` and `max_ms`: 1.5 send intervals plus twice
+//!   the arrival jitter, growing to the ceiling within 100 ms while the buffers starve and
+//!   shrinking by 2 ms a second when they are healthy.
+//!
+//! Past an entity's newest state it is extrapolated, capped at `netcode.extrapolate_cap_ms.pawn`.
+//! That alone is not starvation: the server sends an entity only when it changed, so a still
+//! entity's newest state stays where it is while newer snapshots arrive. A frame starves when
+//! render time runs past the newest server tick heard at all, and counts once some entity has
+//! had two states bracket render time (before that, each entity is drawn at its oldest state).
+
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+
+use euc_ecs::{Component, Entity, QueryState, Resource, With, Without, World};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::{VisualOffset, WorldTransform};
+use euc_replication::Replicated;
+
+use crate::smooth::{compose, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
+use crate::spawn::Unspawned;
+use crate::Predicted;
+
+/// States each [`InterpolationBuffer`] keeps.
+pub const INTERPOLATION_STATES: usize = 8;
+
+/// A replicated component remote entities are drawn with, between received states.
+///
+/// Implement it by hand until the `#[interpolated]` derive exists: [`hermite`] for a position
+/// with its velocity, [`lerp_angle`] for an angle, and the earlier state's value for discrete
+/// fields (a step at the later state's tick).
+pub trait Interpolated: Replicated + Clone {
+    /// The state `t` (0..1) of the way from `a` to `b`, which are `dt_s` seconds apart.
+    fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self;
+    /// `last`, run on `dt_s` seconds past its tick (dead reckoning).
+    fn extrapolate(last: &Self, dt_s: f32) -> Self;
+    /// The entity's pose in this state (the same pose its `WorldTransform` takes from the
+    /// newest state), or `None` when the component does not carry the pose.
+    fn pose(&self) -> Option<(WorldPos, Quat)> {
+        None
+    }
+}
+
+/// Cubic Hermite between `p0` (velocity `v0`) and `p1` (velocity `v1`), `dt_s` seconds apart.
+pub fn hermite(p0: f32, v0: f32, p1: f32, v1: f32, t: f32, dt_s: f32) -> f32 {
+    let (t2, t3) = (t * t, t * t * t);
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    h00 * p0 + h10 * dt_s * v0 + h01 * p1 + h11 * dt_s * v1
+}
+
+/// The angle `t` of the way from `a` to `b` (radians) the short way round, in `-π..=π`.
+pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let d = (b - a + PI).rem_euclid(TAU) - PI;
+    (a + d * t + PI).rem_euclid(TAU) - PI
+}
+
+/// What [`InterpolationBuffer::sample`] gives.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sampled<T> {
+    /// Between two states, or held at the oldest state before render time reaches it.
+    Interpolated(T),
+    /// Past the newest state by `age_s` seconds, run on by at most the cap.
+    Extrapolated { value: T, age_s: f32 },
+}
+
+impl<T> Sampled<T> {
+    pub fn value(&self) -> &T {
+        match self {
+            Self::Interpolated(v) | Self::Extrapolated { value: v, .. } => v,
+        }
+    }
+}
+
+/// One remote entity's received states of `T`, oldest first.
+#[derive(Clone, Debug)]
+pub struct InterpolationBuffer<T> {
+    /// `(server tick, arrival on the render clock in seconds, state)`, ticks ascending.
+    states: VecDeque<(u64, f64, T)>,
+    tick_s: f64,
+    /// Two states have bracketed render time: from now on, running past the newest is
+    /// starvation.
+    pub(crate) primed: bool,
+    /// The pose the sampler last drew the entity at.
+    pub(crate) drawn: Option<(WorldPos, Quat)>,
+}
+
+impl<T: Send + Sync + 'static> Component for InterpolationBuffer<T> {}
+
+impl<T: Interpolated> InterpolationBuffer<T> {
+    /// An empty buffer for a server ticking at `tick_hz`.
+    pub fn new(tick_hz: u32) -> Self {
+        Self {
+            states: VecDeque::with_capacity(INTERPOLATION_STATES),
+            tick_s: 1.0 / f64::from(tick_hz.max(1)),
+            primed: false,
+            drawn: None,
+        }
+    }
+
+    /// Adds the state for `tick`, which arrived at `arrival_s`. A state for a tick it holds
+    /// replaces it; one out of order goes in its place; one older than every state of a full
+    /// buffer is dropped. Never allocates.
+    pub fn push(&mut self, tick: u64, arrival_s: f64, value: T) {
+        let at = self.states.partition_point(|s| s.0 < tick);
+        if let Some(s) = self.states.get_mut(at)
+            && s.0 == tick
+        {
+            *s = (tick, arrival_s, value);
+            return;
+        }
+        if self.states.len() == INTERPOLATION_STATES {
+            if at == 0 {
+                return;
+            }
+            self.states.pop_front();
+            self.states.insert(at - 1, (tick, arrival_s, value));
+        } else {
+            self.states.insert(at, (tick, arrival_s, value));
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    pub fn newest_tick(&self) -> Option<u64> {
+        self.states.back().map(|s| s.0)
+    }
+
+    pub fn oldest_tick(&self) -> Option<u64> {
+        self.states.front().map(|s| s.0)
+    }
+
+    /// The newest state.
+    pub fn newest(&self) -> Option<&T> {
+        self.states.back().map(|s| &s.2)
+    }
+
+    /// The newest state's arrival on the render clock.
+    pub fn newest_arrival_s(&self) -> Option<f64> {
+        self.states.back().map(|s| s.1)
+    }
+
+    /// The state at fractional server tick `server_tick`. Before the oldest state it holds the
+    /// oldest; past the newest it extrapolates, by at most `cap_s`.
+    pub fn sample(&self, server_tick: f64, cap_s: f32) -> Option<Sampled<T>> {
+        let (first, last) = (self.states.front()?, self.states.back()?);
+        if server_tick <= first.0 as f64 {
+            return Some(Sampled::Interpolated(first.2.clone()));
+        }
+        if server_tick >= last.0 as f64 {
+            let age_s = ((server_tick - last.0 as f64) * self.tick_s) as f32;
+            if age_s <= 0.0 {
+                return Some(Sampled::Interpolated(last.2.clone()));
+            }
+            return Some(Sampled::Extrapolated {
+                value: T::extrapolate(&last.2, age_s.min(cap_s.max(0.0))),
+                age_s,
+            });
+        }
+        // first.0 < server_tick < last.0, so a bracketing pair exists.
+        let b = self.states.partition_point(|s| (s.0 as f64) <= server_tick);
+        let (a, b) = (&self.states[b - 1], &self.states[b]);
+        let span = (b.0 - a.0) as f64;
+        let t = ((server_tick - a.0 as f64) / span) as f32;
+        Some(Sampled::Interpolated(T::interpolate(
+            &a.2,
+            &b.2,
+            t,
+            (span * self.tick_s) as f32,
+        )))
+    }
+
+    /// Whether render time `server_tick` has run past the newest state.
+    pub fn starved(&self, server_tick: f64) -> bool {
+        self.states
+            .back()
+            .is_some_and(|s| (s.0 as f64) < server_tick)
+    }
+
+    /// Whether two states bracket `server_tick`.
+    pub fn brackets(&self, server_tick: f64) -> bool {
+        match (self.states.front(), self.states.back()) {
+            (Some(a), Some(b)) => {
+                a.0 != b.0 && (a.0 as f64) <= server_tick && server_tick <= b.0 as f64
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The resolved interpolation settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InterpolationConfig {
+    /// The server's tick rate (`netcode.tick_hz`).
+    pub tick_hz: u32,
+    /// `netcode.interp_delay_min_ms`.
+    pub delay_min_ms: f32,
+    /// `netcode.interp_delay_max_ms`.
+    pub delay_max_ms: f32,
+    /// `netcode.extrapolate_cap_ms.pawn`: how far past the newest state an entity runs on.
+    pub extrapolate_cap_ms: f32,
+}
+
+impl Default for InterpolationConfig {
+    fn default() -> Self {
+        Self {
+            tick_hz: 60,
+            delay_min_ms: 16.0,
+            delay_max_ms: 100.0,
+            extrapolate_cap_ms: 100.0,
+        }
+    }
+}
+
+/// Totals since the clock was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterpolationStats {
+    /// Frames with at least one entity that has bracketed render time.
+    pub frames: u64,
+    /// Of those, frames where render time ran past the newest server tick heard.
+    pub starved_frames: u64,
+    /// Entity samples drawn.
+    pub samples: u64,
+    /// Of those, samples run on past the entity's newest state by its velocity.
+    pub extrapolated: u64,
+    /// Of those, samples past the entity's newest state that it held: a still entity, which
+    /// replication stops sending until it changes.
+    pub held: u64,
+    /// Of those, samples past the newest state by more than the cap: held at the cap.
+    pub capped: u64,
+}
+
+impl InterpolationStats {
+    /// `starved_frames / frames`, 0 before any frame counted.
+    pub fn starved_fraction(&self) -> f64 {
+        if self.frames == 0 {
+            0.0
+        } else {
+            self.starved_frames as f64 / self.frames as f64
+        }
+    }
+}
+
+/// One frame of samples, summed over every interpolated type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SampleFrame {
+    pub primed: bool,
+    pub starved: bool,
+    pub samples: u64,
+    pub extrapolated: u64,
+    pub held: u64,
+    pub capped: u64,
+}
+
+/// Arrival smoothing: the server-time offset follows each sample by this much.
+const OFFSET_GAIN: f64 = 0.05;
+/// The jitter and send-interval averages follow each sample by this much.
+const JITTER_GAIN: f64 = 0.1;
+/// A server time this far off the estimate (a pause, a reconnect) restarts the estimate.
+const RESET_S: f64 = 1.0;
+/// The delay reaches its ceiling within this long of starving.
+const GROW_S: f64 = 0.1;
+/// The delay shrinks toward its target by this much a second when the buffers are healthy.
+const SHRINK_S_PER_S: f64 = 0.002;
+
+/// The client's interpolation time: a world resource the client plugin keeps, which games read
+/// for the time remote entities are drawn at (a hit claim's view time, NETC-06).
+#[derive(Clone, Debug)]
+pub struct InterpolationClock {
+    config: InterpolationConfig,
+    tick_s: f64,
+    /// The render clock: real frame time since the clock was made.
+    now_s: f64,
+    /// The newest server tick heard.
+    newest: Option<u64>,
+    /// Server time minus render time at a state's arrival, averaged.
+    offset_s: f64,
+    /// Mean absolute deviation of arrivals from the offset.
+    jitter_s: f64,
+    /// Average server time between newest ticks heard.
+    interval_s: f64,
+    delay_s: f64,
+    render_tick: Option<f64>,
+    /// The last frame starved.
+    starving: bool,
+    stats: InterpolationStats,
+}
+
+impl Resource for InterpolationClock {}
+
+impl InterpolationClock {
+    pub fn new(config: InterpolationConfig) -> Self {
+        let tick_s = 1.0 / f64::from(config.tick_hz.max(1));
+        Self {
+            config,
+            tick_s,
+            now_s: 0.0,
+            newest: None,
+            offset_s: 0.0,
+            jitter_s: 0.0,
+            interval_s: tick_s,
+            delay_s: f64::from(config.delay_min_ms) / 1000.0,
+            render_tick: None,
+            starving: false,
+            stats: InterpolationStats::default(),
+        }
+    }
+
+    pub fn config(&self) -> &InterpolationConfig {
+        &self.config
+    }
+
+    /// The render clock, in seconds.
+    pub fn now_s(&self) -> f64 {
+        self.now_s
+    }
+
+    /// Moves the render clock on by a frame's real time. Once a frame, before its states arrive.
+    pub fn tick_render(&mut self, frame_dt_s: f64) {
+        if frame_dt_s.is_finite() && frame_dt_s > 0.0 {
+            self.now_s += frame_dt_s;
+        }
+    }
+
+    /// The newest server tick heard now; ticks at or below the newest so far are ignored.
+    pub fn on_server_tick(&mut self, tick: u64) {
+        let sample = tick as f64 * self.tick_s - self.now_s;
+        match self.newest {
+            Some(newest) if tick <= newest => return,
+            Some(newest) if (sample - self.offset_s).abs() < RESET_S => {
+                let gap = (tick - newest) as f64 * self.tick_s;
+                self.interval_s += JITTER_GAIN * (gap - self.interval_s);
+                let dev = sample - self.offset_s;
+                self.offset_s += OFFSET_GAIN * dev;
+                self.jitter_s += JITTER_GAIN * (dev.abs() - self.jitter_s);
+            }
+            _ => {
+                self.offset_s = sample;
+                self.jitter_s = 0.0;
+                self.interval_s = self.tick_s;
+                self.render_tick = None;
+                self.delay_s = self.target_s();
+            }
+        }
+        self.newest = Some(tick);
+    }
+
+    /// The delay the clock steers toward: 1.5 send intervals plus twice the jitter's standard
+    /// deviation (1.25 mean absolute deviations), within the bounds.
+    fn target_s(&self) -> f64 {
+        let (lo, hi) = self.bounds_s();
+        (1.5 * self.interval_s + 2.0 * 1.25 * self.jitter_s).clamp(lo, hi)
+    }
+
+    fn bounds_s(&self) -> (f64, f64) {
+        let lo = f64::from(self.config.delay_min_ms.max(0.0)) / 1000.0;
+        let hi = f64::from(self.config.delay_max_ms) / 1000.0;
+        (lo, hi.max(lo))
+    }
+
+    /// Steps the delay by a frame and works out the frame's render time. Render time never goes
+    /// back: a delay that grows holds it until the newest states catch up.
+    pub fn advance(&mut self, frame_dt_s: f64) {
+        if self.newest.is_none() {
+            return;
+        }
+        let dt = if frame_dt_s.is_finite() {
+            frame_dt_s.max(0.0)
+        } else {
+            0.0
+        };
+        let (lo, hi) = self.bounds_s();
+        let target = self.target_s();
+        let grow = (hi - lo) / GROW_S * dt;
+        if self.starving {
+            self.delay_s = (self.delay_s + grow).min(hi);
+        } else if self.delay_s < target {
+            self.delay_s = (self.delay_s + grow).min(target);
+        } else {
+            self.delay_s = (self.delay_s - SHRINK_S_PER_S * dt).max(target);
+        }
+        let render = (self.now_s + self.offset_s - self.delay_s) / self.tick_s;
+        self.render_tick = Some(self.render_tick.map_or(render, |prev| prev.max(render)));
+    }
+
+    /// The newest server tick heard.
+    pub fn newest_tick(&self) -> Option<u64> {
+        self.newest
+    }
+
+    /// Whether render time has run past the newest server tick heard.
+    pub fn starved(&self) -> bool {
+        match (self.render_tick, self.newest) {
+            (Some(r), Some(n)) => r > n as f64,
+            _ => false,
+        }
+    }
+
+    /// The fractional server tick remote entities are drawn at this frame.
+    pub fn render_tick(&self) -> Option<f64> {
+        self.render_tick
+    }
+
+    pub fn delay_ms(&self) -> f32 {
+        (self.delay_s * 1000.0) as f32
+    }
+
+    pub fn jitter_ms(&self) -> f32 {
+        (self.jitter_s * 1.25 * 1000.0) as f32
+    }
+
+    pub fn send_interval_ms(&self) -> f32 {
+        (self.interval_s * 1000.0) as f32
+    }
+
+    pub fn extrapolate_cap_s(&self) -> f32 {
+        self.config.extrapolate_cap_ms.max(0.0) / 1000.0
+    }
+
+    pub fn stats(&self) -> InterpolationStats {
+        self.stats
+    }
+
+    pub(crate) fn record(&mut self, frame: &SampleFrame) {
+        self.starving = frame.starved;
+        if frame.primed {
+            self.stats.frames += 1;
+            self.stats.starved_frames += u64::from(frame.starved);
+        }
+        self.stats.samples += frame.samples;
+        self.stats.extrapolated += frame.extrapolated;
+        self.stats.held += frame.held;
+        self.stats.capped += frame.capped;
+    }
+}
+
+/// Samples one interpolated type each frame, type-erased.
+pub(crate) trait Sampler: Send + Sync {
+    fn run(
+        &mut self,
+        world: &mut World,
+        render_tick: f64,
+        cap_s: f32,
+        smoothing: &SmoothingConfig,
+        frame: &mut SampleFrame,
+    );
+}
+
+type Remote<T> = QueryState<
+    (
+        Entity,
+        &'static mut InterpolationBuffer<T>,
+        &'static WorldTransform,
+        Option<&'static mut VisualOffset>,
+        Option<&'static mut NetVisualOffset>,
+        Option<&'static HandBack>,
+    ),
+    (Without<Predicted>, Without<Unspawned>),
+>;
+
+/// Where an entity the client stopped predicting was last drawn: its first interpolated draw
+/// eases from there (NETC-05).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HandBack {
+    pub drawn: WorldTransform,
+}
+
+impl Component for HandBack {}
+
+type Taken<T> = QueryState<Entity, (With<InterpolationBuffer<T>>, With<Predicted>)>;
+
+/// `a − b`.
+fn delta(a: WorldPos, b: WorldPos) -> Vec3 {
+    let (a, b): (DVec3, DVec3) = (a.0, b.0);
+    Vec3::new((a.x - b.x) as f32, (a.y - b.y) as f32, (a.z - b.z) as f32)
+}
+
+/// The offset from `to` that keeps an entity drawn at `drawn`.
+fn hold(drawn: WorldTransform, to: (WorldPos, Quat)) -> NetVisualOffset {
+    NetVisualOffset {
+        translation: delta(drawn.position, to.0),
+        rotation: compose(drawn.rotation, to.1.inverse()),
+        ..NetVisualOffset::default()
+    }
+}
+
+pub(crate) struct TypedSampler<T: Component> {
+    remote: Option<Remote<T>>,
+    taken: Option<Taken<T>>,
+    /// Entities to give a `VisualOffset`, reused.
+    insert: Vec<(Entity, VisualOffset)>,
+    /// Entities that became predicted, reused.
+    left: Vec<Entity>,
+    /// Handed-back entities' first smoothing offsets, reused.
+    nets: Vec<(Entity, NetVisualOffset)>,
+    /// Handed-back entities drawn this frame, reused.
+    handed: Vec<Entity>,
+    _t: PhantomData<fn() -> T>,
+}
+
+impl<T: Component> TypedSampler<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            remote: None,
+            taken: None,
+            insert: Vec::new(),
+            left: Vec::new(),
+            nets: Vec::new(),
+            handed: Vec::new(),
+            _t: PhantomData,
+        }
+    }
+}
+
+impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
+    fn run(
+        &mut self,
+        world: &mut World,
+        render_tick: f64,
+        cap_s: f32,
+        smoothing: &SmoothingConfig,
+        frame: &mut SampleFrame,
+    ) {
+        // Entities the client predicts now: their buffer goes, and their drawn pose eases from
+        // the interpolated one through the smoothing offset.
+        self.left.clear();
+        let taken = self.taken.get_or_insert_with(|| QueryState::new(world));
+        self.left.extend(taken.iter(world));
+        for &e in &self.left {
+            let drawn = world.get::<InterpolationBuffer<T>>(e).and_then(|b| b.drawn);
+            if let Some(drawn) = drawn {
+                leave(world, e, drawn, smoothing);
+            }
+            let _ = world.remove::<InterpolationBuffer<T>>(e);
+        }
+
+        self.insert.clear();
+        self.nets.clear();
+        self.handed.clear();
+        let half_life_s = smoothing.half_life_ms as f32 / 1000.0;
+        let remote = self.remote.get_or_insert_with(|| QueryState::new(world));
+        for (e, buffer, wt, drawn, net, handback) in remote.iter_mut(world) {
+            if !buffer.primed && buffer.brackets(render_tick) {
+                buffer.primed = true;
+            }
+            frame.primed |= buffer.primed;
+            let Some(sampled) = buffer.sample(render_tick, cap_s) else {
+                continue;
+            };
+            frame.samples += 1;
+            let pose = sampled.value().pose();
+            if let Sampled::Extrapolated { age_s, .. } = &sampled {
+                // Run on from the newest state, or held there (a still entity).
+                let moved = pose != buffer.newest().and_then(Interpolated::pose);
+                frame.extrapolated += u64::from(moved);
+                frame.held += u64::from(!moved);
+                frame.capped += u64::from(*age_s > cap_s);
+            }
+            let Some(pose) = pose else {
+                continue;
+            };
+            // The first draw of an entity the client stopped predicting keeps it where it was
+            // last drawn, and the difference eases out like a correction.
+            let mut net = net;
+            let mut fresh = None;
+            if buffer.drawn.is_none() {
+                if let Some(h) = handback {
+                    let n = NetVisualOffset {
+                        half_life_s,
+                        ..hold(h.drawn, pose)
+                    };
+                    match net.as_deref_mut() {
+                        Some(slot) => *slot = n,
+                        None => fresh = Some(n),
+                    }
+                    self.handed.push(e);
+                } else if let (Some(n), Some(d)) = (net.as_deref_mut(), drawn.as_deref()) {
+                    *n = NetVisualOffset {
+                        half_life_s: n.half_life_s,
+                        ..hold(wt.drawn(Some(d)), pose)
+                    };
+                }
+            }
+            if let Some(n) = fresh {
+                self.nets.push((e, n));
+            }
+            let offset = remote_offset(wt, pose, fresh.as_ref().or(net.as_deref()));
+            let shown = wt.drawn(Some(&offset));
+            buffer.drawn = Some((shown.position, shown.rotation));
+            match drawn {
+                Some(d) => {
+                    if *d != offset {
+                        *d = offset;
+                    }
+                }
+                None => self.insert.push((e, offset)),
+            }
+        }
+        for &(e, offset) in &self.insert {
+            let _ = world.insert(e, offset);
+        }
+        for &(e, net) in &self.nets {
+            let _ = world.insert(e, net);
+        }
+        for &e in &self.handed {
+            let _ = world.remove::<HandBack>(e);
+        }
+    }
+}
+
+/// The offset from the simulated pose `wt` to `pose`, then `net` on top.
+fn remote_offset(
+    wt: &WorldTransform,
+    pose: (WorldPos, Quat),
+    net: Option<&NetVisualOffset>,
+) -> VisualOffset {
+    let mut translation = delta(pose.0, wt.position);
+    let mut rotation = compose(pose.1, wt.rotation.inverse());
+    if let Some(n) = net {
+        translation += n.translation;
+        rotation = compose(n.rotation, rotation);
+    }
+    VisualOffset {
+        translation,
+        rotation,
+    }
+}
+
+/// An interpolated entity the client now predicts, last drawn at `drawn`: its smoothing offset
+/// takes it from there to the predicted pose and decays, so the drawn pose eases instead of
+/// jumping ahead.
+fn leave(world: &mut World, e: Entity, drawn: (WorldPos, Quat), smoothing: &SmoothingConfig) {
+    let Some(wt) = world.get::<WorldTransform>(e).copied() else {
+        return;
+    };
+    if world.get::<NoVisualSmoothing>(e).is_some() || smoothing.half_life_ms == 0 {
+        let _ = world.insert(e, VisualOffset::default());
+        let _ = world.remove::<NetVisualOffset>(e);
+        return;
+    }
+    let net = NetVisualOffset {
+        half_life_s: smoothing.half_life_ms as f32 / 1000.0,
+        ..hold(
+            WorldTransform {
+                position: drawn.0,
+                rotation: drawn.1,
+            },
+            (wt.position, wt.rotation),
+        )
+    };
+    let _ = world.insert(
+        e,
+        VisualOffset {
+            translation: net.translation,
+            rotation: net.rotation,
+        },
+    );
+    let _ = world.insert(e, net);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_reflect::Reflect;
+    use euc_transport::NetCodec;
+
+    #[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq)]
+    #[replicated(stream = snapshot, condition = All)]
+    struct Dot {
+        x: f32,
+        v: f32,
+        on: bool,
+    }
+    impl Component for Dot {}
+
+    impl Interpolated for Dot {
+        fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self {
+            Self {
+                x: hermite(a.x, a.v, b.x, b.v, t, dt_s),
+                v: a.v + (b.v - a.v) * t,
+                on: a.on,
+            }
+        }
+
+        fn extrapolate(last: &Self, dt_s: f32) -> Self {
+            Self {
+                x: last.x + last.v * dt_s,
+                ..*last
+            }
+        }
+    }
+
+    fn dot(x: f32) -> Dot {
+        Dot {
+            x,
+            v: 60.0,
+            on: x >= 2.0,
+        }
+    }
+
+    #[test]
+    fn hermite_meets_both_ends_and_follows_constant_velocity() {
+        assert_eq!(hermite(1.0, 5.0, 3.0, -2.0, 0.0, 0.5), 1.0);
+        assert!((hermite(1.0, 5.0, 3.0, -2.0, 1.0, 0.5) - 3.0).abs() < 1e-6);
+        // 2 m/s for 0.5 s: 1 m, and Hermite is exact on a straight line.
+        for t in [0.25, 0.5, 0.75] {
+            assert!((hermite(0.0, 2.0, 1.0, 2.0, t, 0.5) - t).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn lerp_angle_takes_the_short_way_round() {
+        use std::f32::consts::PI;
+        let a = lerp_angle(PI - 0.1, -PI + 0.1, 0.5);
+        assert!((a.abs() - PI).abs() < 1e-5, "{a}");
+        assert!((lerp_angle(0.0, 1.0, 0.25) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_buffer_samples_between_states_and_steps_discrete_fields() {
+        let mut b = InterpolationBuffer::new(60);
+        b.push(10, 0.0, dot(0.0));
+        b.push(12, 0.0, dot(2.0));
+        assert!(b.brackets(11.0));
+        let Some(Sampled::Interpolated(s)) = b.sample(11.0, 0.1) else {
+            panic!()
+        };
+        assert!((s.x - 1.0).abs() < 1e-5, "{s:?}");
+        assert!(!s.on, "a discrete field steps at the later state's tick");
+        // Before the oldest: held there.
+        assert_eq!(b.sample(9.0, 0.1), Some(Sampled::Interpolated(dot(0.0))));
+        assert_eq!(b.sample(12.0, 0.1), Some(Sampled::Interpolated(dot(2.0))));
+        assert!(!b.starved(12.0));
+        assert!(b.starved(12.5));
+    }
+
+    #[test]
+    fn extrapolation_is_capped() {
+        let mut b = InterpolationBuffer::new(60);
+        b.push(10, 0.0, dot(0.0));
+        // 3 ticks past the newest is 50 ms, under a 100 ms cap: 60 m/s × 0.05 s.
+        let Some(Sampled::Extrapolated { value, age_s }) = b.sample(13.0, 0.1) else {
+            panic!()
+        };
+        assert!((age_s - 0.05).abs() < 1e-6);
+        assert!((value.x - 3.0).abs() < 1e-4, "{value:?}");
+        // 30 ticks is 500 ms: it stops at the cap.
+        let Some(Sampled::Extrapolated { value, age_s }) = b.sample(40.0, 0.1) else {
+            panic!()
+        };
+        assert!((age_s - 0.5).abs() < 1e-6);
+        assert!((value.x - 6.0).abs() < 1e-4, "{value:?}");
+    }
+
+    #[test]
+    fn the_buffer_keeps_the_newest_states_in_tick_order() {
+        let mut b = InterpolationBuffer::new(60);
+        for t in [5, 3, 4, 4, 9, 1] {
+            b.push(t, t as f64, dot(t as f32));
+        }
+        assert_eq!(b.oldest_tick(), Some(1));
+        assert_eq!(b.newest_tick(), Some(9));
+        assert_eq!(b.len(), 5);
+        for t in 10..20 {
+            b.push(t, 0.0, dot(t as f32));
+        }
+        assert_eq!(b.len(), INTERPOLATION_STATES);
+        assert_eq!(b.oldest_tick(), Some(12));
+        // Older than every state of a full buffer: dropped.
+        b.push(2, 0.0, dot(2.0));
+        assert_eq!(b.oldest_tick(), Some(12));
+        // Out of order inside it: kept in place.
+        b.push(1000, 0.0, dot(0.0));
+        b.push(500, 0.0, dot(0.0));
+        assert_eq!(b.newest_tick(), Some(1000));
+        assert_eq!(b.oldest_tick(), Some(14));
+    }
+
+    /// Server ticks arriving once a frame at 60 Hz, with no jitter.
+    fn steady(clock: &mut InterpolationClock, frames: u64, from: u64) {
+        for i in 0..frames {
+            clock.tick_render(1.0 / 60.0);
+            clock.on_server_tick(from + i);
+            clock.record(&SampleFrame::default());
+            clock.advance(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn the_delay_settles_on_one_and_a_half_send_intervals() {
+        let mut clock = InterpolationClock::new(InterpolationConfig::default());
+        steady(&mut clock, 600, 1000);
+        assert!(
+            (clock.delay_ms() - 25.0).abs() < 0.1,
+            "{}",
+            clock.delay_ms()
+        );
+        let rt = clock.render_tick().unwrap();
+        // The newest tick, 1599, arrived this frame; render time is 1.5 ticks behind it.
+        assert!((rt - 1597.5).abs() < 0.01, "{rt}");
+    }
+
+    #[test]
+    fn the_delay_grows_fast_on_starvation_and_shrinks_slowly() {
+        let mut clock = InterpolationClock::new(InterpolationConfig::default());
+        steady(&mut clock, 120, 1000);
+        let before = clock.render_tick().unwrap();
+        // Six starved frames (100 ms) take the delay to its ceiling.
+        for _ in 0..6 {
+            clock.tick_render(1.0 / 60.0);
+            clock.record(&SampleFrame {
+                primed: true,
+                starved: true,
+                ..SampleFrame::default()
+            });
+            clock.advance(1.0 / 60.0);
+        }
+        assert!(
+            (clock.delay_ms() - 100.0).abs() < 0.01,
+            "{}",
+            clock.delay_ms()
+        );
+        // Render time held still while the delay grew; it never went back.
+        assert!(clock.render_tick().unwrap() >= before);
+        assert_eq!(clock.stats().starved_frames, 6);
+        // Healthy for 10 s: 2 ms a second back down.
+        clock.record(&SampleFrame::default());
+        steady(&mut clock, 600, 1126);
+        assert!(
+            (clock.delay_ms() - 80.0).abs() < 0.2,
+            "{}",
+            clock.delay_ms()
+        );
+    }
+
+    #[test]
+    fn jitter_and_a_slower_send_rate_widen_the_delay_within_its_bounds() {
+        // Every tick sent, in blocks of 8: one block on time, the next 2 frames late.
+        let mut clock = InterpolationClock::new(InterpolationConfig::default());
+        let arrives = |k: u64| k + 2 * ((k / 8) % 2);
+        let mut next = 0u64;
+        for f in 0..1200u64 {
+            clock.tick_render(1.0 / 60.0);
+            let mut heard = None;
+            while arrives(next) <= f {
+                heard = Some(next);
+                next += 1;
+            }
+            if let Some(k) = heard {
+                clock.on_server_tick(1000 + k);
+            }
+            clock.advance(1.0 / 60.0);
+        }
+        let jittery = clock.delay_ms();
+        assert!(clock.jitter_ms() > 5.0, "{}", clock.jitter_ms());
+        assert!(jittery > 25.0 + 2.0 * 5.0 && jittery <= 100.0, "{jittery}");
+        // A tick heard every other frame: 1.5 × 33 ms.
+        let mut slow = InterpolationClock::new(InterpolationConfig::default());
+        for f in 0..600u64 {
+            slow.tick_render(1.0 / 60.0);
+            if f % 2 == 0 {
+                slow.on_server_tick(1000 + f);
+            }
+            slow.advance(1.0 / 60.0);
+        }
+        assert!((slow.delay_ms() - 50.0).abs() < 0.5, "{}", slow.delay_ms());
+        // The ceiling holds.
+        let mut tight = InterpolationClock::new(InterpolationConfig {
+            delay_max_ms: 20.0,
+            ..InterpolationConfig::default()
+        });
+        steady(&mut tight, 300, 0);
+        assert!((tight.delay_ms() - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_jump_in_server_time_restarts_the_estimate() {
+        let mut clock = InterpolationClock::new(InterpolationConfig::default());
+        steady(&mut clock, 120, 1000);
+        clock.tick_render(1.0 / 60.0);
+        clock.on_server_tick(50_000);
+        clock.advance(1.0 / 60.0);
+        let rt = clock.render_tick().unwrap();
+        assert!((rt - 49_998.5).abs() < 0.01, "{rt}");
+        // An old tick changes nothing.
+        clock.on_server_tick(10);
+        clock.advance(0.0);
+        assert!((clock.render_tick().unwrap() - rt).abs() < 1e-9);
+    }
+}

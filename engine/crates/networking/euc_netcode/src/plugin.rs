@@ -14,8 +14,13 @@
 //!   the unscaled `1 / tick_hz`, never the nudged tick length.
 //! - `NetSend`, before replication and `transport.flush`: the input message, when a tick was
 //!   predicted this frame.
+//! - `NetReceive`, at order 5, before replication's receive: the [`InterpolationClock`]'s render
+//!   clock moves on by the real frame time, so the frame's states arrive at the frame's time. The
+//!   client's receive above then hands the clock the newest server tick heard (NETC-05).
 //! - `Extract`, at order -100: the visual offsets decay by the real frame time
-//!   ([`VisualDecay`]), with no allocation and nothing inserted or removed.
+//!   ([`VisualDecay`]), with no allocation and nothing inserted or removed; then remote
+//!   entities are drawn at the clock's render time ([`PredictionClient::interpolate`]), which
+//!   inserts a `VisualOffset` on an entity's first draw.
 //!
 //! **Server** ([`NetcodeServerPlugin`]):
 //! - `NetReceive`, after replication: a [`ServerInputBuffer`] per connection; each `input`
@@ -51,9 +56,9 @@ use euc_transport::{
 
 use crate::{
     describe_layout, send_timing_report, take_timing_report, ClockSync, ClockSyncConfig,
-    InputBufferConfig, InputHistory, InputSender, NetcodeChannels, NetcodeError, PredictedStep,
-    Prediction, PredictionClient, PredictionConfig, PredictionServer, ServerInputBuffer,
-    VisualDecay,
+    InputBufferConfig, InputHistory, InputSender, InterpolationClock, InterpolationConfig,
+    NetcodeChannels, NetcodeError, PredictedStep, Prediction, PredictionClient, PredictionConfig,
+    PredictionServer, ServerInputBuffer, VisualDecay,
 };
 
 /// The plugins' name in the kernel: a process is a client or a server.
@@ -73,6 +78,9 @@ const RECEIVE_ORDER: i32 = 20;
 const SEND_ORDER: i32 = -20;
 /// Early in `Extract`, before the features read the drawn pose.
 const DECAY_ORDER: i32 = -100;
+/// Before replication's receive (order 10) in `NetReceive`: the render clock moves on before
+/// the frame's states arrive.
+const RENDER_CLOCK_ORDER: i32 = 5;
 
 /// What an [`InputSource`] is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +121,8 @@ pub struct NetcodeConfig {
     pub input_history: usize,
     /// The input message's base redundancy (`InputSender`).
     pub input_redundancy: u8,
+    /// How remote entities are interpolated (NETC-05).
+    pub interpolation: InterpolationConfig,
 }
 
 impl Default for NetcodeConfig {
@@ -123,6 +133,7 @@ impl Default for NetcodeConfig {
             input_buffer: InputBufferConfig::default(),
             input_history: 128,
             input_redundancy: 3,
+            interpolation: InterpolationConfig::default(),
         }
     }
 }
@@ -131,10 +142,13 @@ impl NetcodeConfig {
     /// Every tick rate netcode has, which must agree with the kernel's and physics'.
     fn tick_hz(&self) -> Result<u32, NetcodeError> {
         let hz = self.prediction.tick_hz;
-        if self.clock.tick_hz != hz || self.input_buffer.tick_hz != hz {
+        if self.clock.tick_hz != hz
+            || self.input_buffer.tick_hz != hz
+            || self.interpolation.tick_hz != hz
+        {
             return Err(NetcodeError::Plugin(format!(
-                "netcode tick rates differ: prediction {hz} Hz, clock sync {} Hz, input buffer {} Hz",
-                self.clock.tick_hz, self.input_buffer.tick_hz
+                "netcode tick rates differ: prediction {hz} Hz, clock sync {} Hz, input buffer {} Hz, interpolation {} Hz",
+                self.clock.tick_hz, self.input_buffer.tick_hz, self.interpolation.tick_hz
             )));
         }
         Ok(hz)
@@ -270,8 +284,9 @@ impl NetcodeClientPlugin {
         let hz = config.tick_hz()?;
         let host = replication.host().clone();
         let input = {
-            let world = host.world().lock().map_err(|_| poisoned_error("world"))?;
+            let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
             check_physics(&world, hz, Some(StepMode::External))?;
+            world.insert_resource(InterpolationClock::new(config.interpolation));
             let endpoint = host
                 .endpoint()
                 .lock()
@@ -348,6 +363,20 @@ impl EnginePlugin for NetcodeClientPlugin {
     }
 
     fn build(&self, app: &mut App) {
+        let host = self.host.clone();
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::NetReceive,
+            RENDER_CLOCK_ORDER,
+            "netcode.client.render_clock",
+            move |ctx| {
+                let Some(mut world) = lock(host.world(), "world") else {
+                    return;
+                };
+                if let Some(clock) = world.resource_mut::<InterpolationClock>() {
+                    clock.tick_render(ctx.frame.dt);
+                }
+            },
+        );
         let (host, core, state) = (
             self.host.clone(),
             Arc::clone(&self.core),
@@ -389,6 +418,11 @@ impl EnginePlugin for NetcodeClientPlugin {
                     None => {}
                 }
                 st.predict.reconcile(&mut world, &st.history);
+                if let Some(tick) = core.server_tick()
+                    && let Some(clock) = world.resource_mut::<InterpolationClock>()
+                {
+                    clock.on_server_tick(tick);
+                }
                 ctx.request_time_scale_nudge(st.sync.wanted_scale());
             },
         );
@@ -501,7 +535,9 @@ impl EnginePlugin for NetcodeClientPlugin {
                 let Some(mut world) = lock(host.world(), "world") else {
                     return;
                 };
+                let st = &mut *st;
                 st.decay.run(&mut world, ctx.frame.dt as f32);
+                st.predict.interpolate(&mut world, ctx.frame.dt);
             },
         );
     }

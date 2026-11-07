@@ -1,5 +1,6 @@
 //! NETC-13: a steady decay of the visual offsets allocates nothing, and it inserts and removes
-//! no component, so no entity changes archetype while an offset eases. Its own test binary
+//! no component, so no entity changes archetype while an offset eases. NETC-05: neither does
+//! drawing remote entities from their interpolation buffers once each has been drawn. Its own test binary
 //! without libtest's harness, so nothing else allocates on another thread while the counting
 //! allocator counts.
 
@@ -8,6 +9,8 @@ use euc_math::{Quat, Vec3};
 use euc_memory::CountingAllocator;
 use euc_netcode::{NetVisualOffset, VisualDecay};
 use euc_physics::VisualOffset;
+
+mod interp_fixture;
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -53,4 +56,19 @@ fn main() {
         assert_eq!(world.get::<VisualOffset>(e), Some(&VisualOffset::default()));
     }
     println!("netcode alloc: a steady visual decay allocates nothing");
+
+    // NETC-05: drawing remote entities from full buffers, with a state for each every frame.
+    let mut f = interp_fixture::Fixture::new(64);
+    let archetypes = f.world.archetype_count();
+    let before = allocations();
+    for _ in 0..600 {
+        f.frame();
+    }
+    let allocated = allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "steady interpolation allocated {allocated} times"
+    );
+    assert_eq!(f.world.archetype_count(), archetypes);
+    println!("netcode alloc: steady interpolation allocates nothing");
 }

@@ -12,7 +12,8 @@ use euc_gameplay::{CharacterMovement, ExternalStep, MovementMode, MovementParams
 use euc_gameplay_net::{
     NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig,
 };
-use euc_netcode::{Predicted, PredictedComponent};
+use euc_netcode::{InterpolationBuffer, InterpolationClock, Predicted, PredictedComponent};
+use euc_physics::{drawn_transform, WorldTransform};
 use euc_replication::Owner;
 
 #[test]
@@ -406,4 +407,53 @@ fn the_gameplay_crates_stay_net_free() {
 fn cam_of(world: &World) -> Entity {
     #[allow(deprecated)]
     world.entities_with::<CameraRig>()[0]
+}
+
+/// NETC-05: another player's pawn is drawn between its received states, at the client's render
+/// time: its drawn feet follow the server's path at that fractional tick, behind its
+/// `WorldTransform` (the newest state) while it moves.
+#[test]
+fn a_remote_pawn_is_drawn_at_render_time() {
+    let mut scene = Scene::new(2, CLEAN, false);
+    scene.connect_and_own();
+    let remote = remote_pawn(&mut scene.clients[1].world.lock().unwrap());
+    let mut checked = 0;
+    let mut behind = 0;
+    for _ in 0..SCRIPT {
+        scene.frame();
+        let (rt, drawn, newest) = {
+            let w = scene.clients[1].world.lock().unwrap();
+            let Some(rt) = w.resource::<InterpolationClock>().unwrap().render_tick() else {
+                continue;
+            };
+            assert!(w.get::<InterpolationBuffer<NetPawn>>(remote).is_some());
+            let drawn = drawn_transform(&w, remote).unwrap().position.0;
+            let newest = w.get::<WorldTransform>(remote).unwrap().position.0;
+            (rt, drawn, newest)
+        };
+        let server = scene.server_record.lock().unwrap();
+        let (lo, hi) = (rt.floor() as u64, rt.ceil() as u64);
+        let (Some(a), Some(b)) = (
+            server.get(&lo).and_then(|r| r.first()),
+            server.get(&hi).and_then(|r| r.first()),
+        ) else {
+            continue;
+        };
+        let t = (rt - rt.floor()) as f32;
+        let at = |p: f32, q: f32| f64::from(p + (q - p) * t);
+        let (x, y, z) = (at(a.0.x, b.0.x), at(a.0.y, b.0.y), at(a.0.z, b.0.z));
+        let off = ((drawn.x - x).powi(2) + (drawn.y - y).powi(2) + (drawn.z - z).powi(2)).sqrt();
+        assert!(
+            off < 0.02,
+            "tick {rt}: drawn {drawn:?}, server ({x}, {y}, {z})"
+        );
+        checked += 1;
+        let lag = ((newest.x - drawn.x).powi(2) + (newest.z - drawn.z).powi(2)).sqrt();
+        behind += usize::from(lag > 0.01);
+    }
+    assert!(checked > 500, "{checked}");
+    assert!(
+        behind > 100,
+        "drawn behind the newest state while moving: {behind}"
+    );
 }
