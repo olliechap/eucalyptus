@@ -276,7 +276,7 @@ allocation of `1 << 62` as resource exhaustion).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-03 | todo |
+| M1 | S | MEM-03 | review |
 
 **Scope.** When the step commit (`committed + 64 KiB`) is refused, retry at the needed size rounded
 to a page and name it in the error, so an allocation that fits the budget is not refused. Add a
@@ -286,6 +286,14 @@ that a Linux commit is advisory under heuristic overcommit.
 
 **Spec.** Module spec `VirtualRange` and invariant 4; `reviews/mem01-04-protected-review.md`, MEM-03
 named fixes (follow-up F3).
+
+**Built (review).** As scoped. `grow_to` tries the step and, when the budget or the OS refuses
+it, commits `needed` rounded to a page; both errors name `needed`. The test hook is a
+thread-local count of commits to refuse, in front of `sys::commit`, so parallel tests do not
+see each other's. Tests: `a_step_past_the_budget_falls_back_to_what_is_needed` (the review's
+100 KiB probe now commits 68 KiB), `commits_are_whole_pages`, `dropping_a_range_unmaps_it`
+(1 TiB reserved and dropped 256 times) and `a_refused_commit_returns_the_charge`, which also
+sees a refused step fall back. The module doc and the spec say a Linux commit is advisory.
 
 ### MEM-12 Leak sampler hardening
 

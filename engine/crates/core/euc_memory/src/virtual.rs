@@ -4,6 +4,11 @@
 //! the start of the range, a page at a time or more, and stay until the range drops, so memory in
 //! a range never moves. A range made for a tag charges its committed bytes to that tag on
 //! [`MemorySystem`], and a commit over the tag's hard budget is refused.
+//!
+//! On Linux a commit is advisory: `mprotect` makes the pages accessible, and under the default
+//! heuristic overcommit the kernel finds the memory when a page is first touched, so a commit
+//! that succeeds can still end in the OOM killer. A tagged range's budget is the check that
+//! holds there (MEM-11).
 
 use std::alloc::Layout;
 use std::cell::Cell;
@@ -127,7 +132,9 @@ impl VirtualRange {
     }
 
     /// Commits up to `wanted` bytes, rounded to whole pages; `needed <= wanted` is what the
-    /// caller cannot do without, named in the error.
+    /// caller cannot do without. When the budget or the OS refuses `wanted`, it tries `needed`
+    /// rounded to a page, so a step past what fits the budget does not refuse an allocation
+    /// that fits, and the error names `needed` (MEM-11).
     fn grow_to(&self, needed: usize, wanted: usize) -> Result<(), MemoryError> {
         let have = self.committed.get();
         if wanted <= have {
@@ -136,16 +143,30 @@ impl VirtualRange {
         if wanted > self.reserved {
             return Err(self.full(needed));
         }
-        let target = wanted
-            .checked_next_multiple_of(self.page)
-            .map_or(self.reserved, |target| target.min(self.reserved));
+        let round = |bytes: usize| {
+            bytes
+                .checked_next_multiple_of(self.page)
+                .map_or(self.reserved, |target| target.min(self.reserved))
+        };
+        let target = round(wanted);
+        match self.commit_from(have, target, needed) {
+            Err(_) if round(needed) < target && needed > have => {
+                self.commit_from(have, round(needed), needed)
+            }
+            done => done,
+        }
+    }
+
+    /// Commits `have..target`, both page multiples inside the reservation, charging the tag
+    /// first and returning the charge if the OS refuses.
+    fn commit_from(&self, have: usize, target: usize, needed: usize) -> Result<(), MemoryError> {
         let grow = target - have;
         if let Some(tag) = self.tag {
             MemorySystem::try_reserve(tag, grow as u64)?;
         }
         // SAFETY: `have..target` lies inside the reservation and both ends are page multiples
         // (the reservation itself is a page multiple).
-        let ok = unsafe { sys::commit(self.base.as_ptr().add(have), grow) };
+        let ok = unsafe { commit(self.base.as_ptr().add(have), grow) };
         if !ok {
             if let Some(tag) = self.tag {
                 MemorySystem::release(tag, grow as u64);
@@ -184,6 +205,26 @@ impl std::fmt::Debug for VirtualRange {
             .field("tag", &self.tag)
             .finish()
     }
+}
+
+/// Commits a page-aligned span of a [`sys::reserve`] mapping. Tests can make it refuse.
+///
+/// # Safety
+///
+/// As [`sys::commit`].
+unsafe fn commit(ptr: *mut u8, bytes: usize) -> bool {
+    #[cfg(test)]
+    if REFUSE_COMMITS.with(|n| n.replace(n.get().saturating_sub(1)) > 0) {
+        return false;
+    }
+    // SAFETY: the caller meets `sys::commit`'s contract.
+    unsafe { sys::commit(ptr, bytes) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next this many commits on this thread are refused, as if by the OS.
+    static REFUSE_COMMITS: Cell<u32> = const { Cell::new(0) };
 }
 
 #[cfg(unix)]
@@ -379,5 +420,90 @@ mod tests {
         drop(range);
         assert_eq!(MemorySystem::reserved_bytes(tag), 0);
         MemorySystem::init(Vec::new());
+    }
+
+    #[test]
+    fn a_step_past_the_budget_falls_back_to_what_is_needed() {
+        let _budgets = budgets();
+        let tag = MemTag(213);
+        MemorySystem::init(vec![MemoryBudget {
+            tag,
+            soft_bytes: 0,
+            hard_bytes: 100 * 1024,
+        }]);
+        let range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        let page = range.page_size();
+        range
+            .alloc(Layout::from_size_align(60 * 1024, 8).unwrap())
+            .unwrap();
+        // 68 KiB fits the 100 KiB budget; the 128 KiB step does not.
+        range
+            .alloc(Layout::from_size_align(8 * 1024, 8).unwrap())
+            .unwrap();
+        assert_eq!(range.committed(), (68 * 1024usize).next_multiple_of(page));
+        let err = range
+            .alloc(Layout::from_size_align(64 * 1024, 8).unwrap())
+            .map(|_| ())
+            .unwrap_err();
+        let MemoryError::OutOfMemory { needed, .. } = err else {
+            panic!("{err}");
+        };
+        assert_eq!(
+            needed as u64,
+            range.committed() as u64 + (64 * 1024usize).next_multiple_of(page) as u64,
+            "the error names what was needed, not the step"
+        );
+        drop(range);
+        MemorySystem::init(Vec::new());
+    }
+
+    #[test]
+    fn commits_are_whole_pages() {
+        let mut range = VirtualRange::reserve(1 << 20).unwrap();
+        let page = range.page_size();
+        range.commit_to(page + 1).unwrap();
+        assert_eq!(range.committed() % page, 0);
+        assert_eq!(range.committed(), 2 * page);
+        range.commit_to(5 * page - 3).unwrap();
+        assert_eq!(range.committed() % page, 0);
+        assert_eq!(range.committed(), 5 * page);
+    }
+
+    #[test]
+    fn dropping_a_range_unmaps_it() {
+        // 256 TiB in all: more than a 47-bit address space holds, so a range that kept its
+        // mapping after drop would make a later reservation fail.
+        for _ in 0..256 {
+            let range = VirtualRange::reserve(1 << 40).unwrap();
+            drop(range);
+        }
+    }
+
+    #[test]
+    fn a_refused_commit_returns_the_charge() {
+        let _budgets = budgets();
+        let tag = MemTag(214);
+        let mut range = VirtualRange::reserve_tagged(1 << 20, tag).unwrap();
+        let before = MemorySystem::reserved_bytes(tag);
+        REFUSE_COMMITS.with(|n| n.set(1));
+        let err = range.commit_to(64 * 1024).unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert_eq!(range.committed(), 0);
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before,
+            "the charge is returned"
+        );
+        // A refused step falls back to what the allocation needs.
+        REFUSE_COMMITS.with(|n| n.set(1));
+        range
+            .alloc(Layout::from_size_align(100, 8).unwrap())
+            .unwrap();
+        assert_eq!(range.committed(), range.page_size());
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before + range.page_size() as u64
+        );
+        REFUSE_COMMITS.with(|n| n.set(0));
     }
 }
