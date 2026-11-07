@@ -9,6 +9,7 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,6 +18,13 @@ use std::time::Duration;
 use euc_memory::MemTag;
 
 use crate::{lock, JobDesc, JobSystem, TaskPriority, WaitSpan};
+
+/// The job `parallel_for` and `parallel_chunks_mut` spawn.
+const PARALLEL_DESC: JobDesc = JobDesc {
+    name: "euc.kernel.parallel",
+    priority: TaskPriority::Normal,
+    tag: MemTag::Kernel,
+};
 
 /// The jobs a scope waits on, and the first panic among them.
 #[derive(Default)]
@@ -117,6 +125,53 @@ impl JobSystem {
         (ra, rb.expect("join's second job finished"))
     }
 
+    /// Calls `f` once for every index in `range`, split into jobs of `chunk` indices (a `chunk`
+    /// of 0 counts as 1). Each job runs its indices in order. Returns once every index has been
+    /// visited. A panic in any job reaches the caller after the others finish. With no workers,
+    /// as in the single-thread deterministic and shuffle modes, the jobs run on this thread.
+    pub fn parallel_for(&self, range: Range<usize>, chunk: usize, f: impl Fn(usize) + Sync) {
+        let chunk = chunk.max(1);
+        if range.len() <= chunk {
+            range.for_each(f);
+            return;
+        }
+        let f = &f;
+        self.scope(|scope| {
+            let mut start = range.start;
+            while start < range.end {
+                let end = start.saturating_add(chunk).min(range.end);
+                scope.spawn(PARALLEL_DESC, move || (start..end).for_each(f));
+                start = end;
+            }
+        });
+    }
+
+    /// Calls `f(offset, part)` for each `chunk`-long part of `slice` (the last may be shorter;
+    /// a `chunk` of 0 counts as 1), where `offset` is the index of the part's first element in
+    /// `slice`. Each part is a job; it returns once all have run, and a panic in any reaches the
+    /// caller after the others finish. For an image, a `chunk` of `width × rows` gives each job
+    /// whole rows, and `offset / width` is its first row.
+    pub fn parallel_chunks_mut<T: Send>(
+        &self,
+        slice: &mut [T],
+        chunk: usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        let chunk = chunk.max(1);
+        if slice.len() <= chunk {
+            if !slice.is_empty() {
+                f(0, slice);
+            }
+            return;
+        }
+        let f = &f;
+        self.scope(|scope| {
+            for (index, part) in slice.chunks_mut(chunk).enumerate() {
+                scope.spawn(PARALLEL_DESC, move || f(index * chunk, part));
+            }
+        });
+    }
+
     /// Blocks until `state` has no pending jobs, running queued jobs meanwhile.
     fn wait_scope(&self, state: &ScopeState) {
         if *lock(&state.pending) == 0 {
@@ -140,6 +195,7 @@ impl JobSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JobMode;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     fn desc() -> JobDesc {
@@ -243,6 +299,102 @@ mod tests {
             );
             assert_eq!((sum, len), (6, 2));
             assert_eq!(right, "ab");
+        }
+    }
+
+    /// Every mode the kernel has, with workers where the mode takes them.
+    fn every_mode() -> Vec<JobSystem> {
+        vec![
+            JobSystem::new(0),
+            JobSystem::new(3),
+            JobSystem::with_mode(
+                3,
+                JobMode::Deterministic {
+                    single_thread: false,
+                },
+            ),
+            JobSystem::with_mode(
+                3,
+                JobMode::Deterministic {
+                    single_thread: true,
+                },
+            ),
+            JobSystem::with_mode(0, JobMode::Shuffle { seed: 7 }),
+        ]
+    }
+
+    #[test]
+    fn parallel_for_visits_every_index_once() {
+        for jobs in every_mode() {
+            for (range, chunk) in [(0..0, 4), (3..4, 4), (5..1000, 7), (0..64, 64), (0..10, 0)] {
+                let visits: Vec<AtomicUsize> = (0..1000).map(|_| AtomicUsize::new(0)).collect();
+                jobs.parallel_for(range.clone(), chunk, |i| {
+                    visits[i].fetch_add(1, Ordering::Relaxed);
+                });
+                for (i, v) in visits.iter().enumerate() {
+                    let want = usize::from(range.contains(&i));
+                    assert_eq!(
+                        v.load(Ordering::Relaxed),
+                        want,
+                        "{:?} {range:?} {i}",
+                        jobs.mode()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_chunks_mut_gives_the_same_image_in_every_mode() {
+        const W: usize = 37;
+        const H: usize = 23;
+        let draw = |jobs: &JobSystem, rows: usize| {
+            let mut image = vec![0u32; W * H];
+            jobs.parallel_chunks_mut(&mut image, W * rows, |offset, part| {
+                for (i, px) in part.iter_mut().enumerate() {
+                    let (x, y) = ((offset + i) % W, (offset + i) / W);
+                    *px = (x as u32).wrapping_mul(2_654_435_761) ^ (y as u32 * 40_503);
+                }
+            });
+            image
+        };
+        let reference = draw(&JobSystem::new(0), H);
+        for jobs in every_mode() {
+            for rows in [0, 1, 4, H, H + 5] {
+                assert_eq!(
+                    draw(&jobs, rows),
+                    reference,
+                    "{:?} rows {rows}",
+                    jobs.mode()
+                );
+            }
+        }
+        // An empty slice calls nothing.
+        JobSystem::new(2).parallel_chunks_mut(&mut [0u8; 0], 4, |_, _| panic!("called"));
+    }
+
+    #[test]
+    fn a_panicking_chunk_reaches_the_caller() {
+        for jobs in every_mode() {
+            let visited = AtomicUsize::new(0);
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                jobs.parallel_for(0..100, 10, |i| {
+                    if i == 42 {
+                        panic!("chunk four");
+                    }
+                    visited.fetch_add(1, Ordering::Relaxed);
+                });
+            }));
+            let payload = result.expect_err("the panic reaches the caller");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"chunk four"));
+            // The other nine chunks all ran, and chunk four up to index 42.
+            assert_eq!(visited.load(Ordering::Relaxed), 92, "{:?}", jobs.mode());
+
+            let mut data = [0u8; 50];
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                jobs.parallel_chunks_mut(&mut data, 5, |offset, _| assert_ne!(offset, 25));
+            }));
+            assert!(result.is_err(), "{:?}", jobs.mode());
         }
     }
 }

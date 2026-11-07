@@ -47,8 +47,9 @@ impl GridPathFollower {
     /// smooths with a sight test that is true only when a circle of `radius` can travel the
     /// straight segment without touching a `solid` cell or any blocker (whatever its
     /// `blocks_rays`), and is never clear when the body would be blocked. The start cell is
-    /// always enterable; a goal cell that is not plans to its enterable neighbour nearest `to`.
-    /// Keeps the old path when the new one is `Unreachable`. Returns the search's answer.
+    /// always enterable; a goal cell that is not plans to its enterable neighbour nearest `to`
+    /// ([`GridPathFollower::plan_near`] with a ring of 1). Keeps the old path when the new one
+    /// is `Unreachable`. Returns the search's answer.
     pub fn plan(
         &mut self,
         world: &(impl TopDownGrid + ?Sized),
@@ -56,6 +57,27 @@ impl GridPathFollower {
         to: Vec2,
         radius: f32,
         max_expansions: u32,
+    ) -> GridPath {
+        self.plan_near(world, from, to, radius, max_expansions, 1)
+    }
+
+    /// [`GridPathFollower::plan`], with a goal cell that cannot be entered replaced by the
+    /// enterable cell nearest `to` within `max_ring` cells of it (rings of Chebyshev distance
+    /// 1, 2, ... round the goal cell; cells are square). Ties in distance to `to` go to the cell
+    /// nearest `from`, then to the first in ring order, so the choice is deterministic. With no
+    /// enterable cell in reach, or a `max_ring` of 0, the answer is `Unreachable`.
+    ///
+    /// The search reads up to `(2 × max_ring + 1)²` cells, all of them when nothing in reach is
+    /// enterable (a goal far off the map), so keep `max_ring` to the size of the obstacles a goal
+    /// can sit in: a few cells.
+    pub fn plan_near(
+        &mut self,
+        world: &(impl TopDownGrid + ?Sized),
+        from: Vec2,
+        to: Vec2,
+        radius: f32,
+        max_expansions: u32,
+        max_ring: u32,
     ) -> GridPath {
         self.since = 0;
         self.pinned = false;
@@ -72,19 +94,8 @@ impl GridPathFollower {
         let goal = if cost(goal_cell).is_some() {
             goal_cell
         } else {
-            let mut best: Option<(GridCell, f32)> = None;
-            for (dx, dy) in STEPS {
-                let cell = (goal_cell.0 + dx, goal_cell.1 + dy);
-                if cost(cell).is_none() {
-                    continue;
-                }
-                let d = (world.cell_center(cell) - to).length();
-                if best.is_none_or(|(_, b)| d < b) {
-                    best = Some((cell, d));
-                }
-            }
-            match best {
-                Some((cell, _)) => cell,
+            match nearest_enterable(world, goal_cell, from, to, max_ring, &cost) {
+                Some(cell) => cell,
                 None => return GridPath::Unreachable,
             }
         };
@@ -189,6 +200,64 @@ impl GridPathFollower {
 
 /// True only when a circle of `radius` can travel from `a` to `b` without touching a solid
 /// cell or any blocker: `move_circle` in pieces of at most [`PIECE_RADII`] radii.
+/// The enterable cell within `max_ring` rings of `goal` whose centre is nearest `to`, ties to
+/// the one nearest `from`, then the first in ring order. Rings are searched outwards. Once ring
+/// `r` has a candidate, no cell beyond ring ⌊(r + 1)√2⌋ can be nearer: a ring-`k` centre is at
+/// least `k` cells from the goal cell's centre, `to` is within `√2 / 2` cells of that centre,
+/// and the candidate is at most `r√2 + √2 / 2` cells from `to`.
+fn nearest_enterable(
+    world: &(impl TopDownGrid + ?Sized),
+    goal: GridCell,
+    from: Vec2,
+    to: Vec2,
+    max_ring: u32,
+    cost: &impl Fn(GridCell) -> Option<f32>,
+) -> Option<GridCell> {
+    let max_ring = i32::try_from(max_ring).unwrap_or(i32::MAX);
+    let mut best: Option<(GridCell, f32, f32)> = None;
+    let mut last_ring = max_ring;
+    // Whether `last_ring` has been cut to the reach of the first ring with a candidate.
+    let mut bounded = false;
+    let mut ring = 1;
+    while ring <= last_ring {
+        for cell in ring_cells(goal, ring) {
+            if cost(cell).is_none() {
+                continue;
+            }
+            let center = world.cell_center(cell);
+            let (d_goal, d_walker) = (center.distance_squared(to), center.distance_squared(from));
+            let better = best.is_none_or(|(_, g, w)| d_goal < g || (d_goal == g && d_walker < w));
+            if better {
+                best = Some((cell, d_goal, d_walker));
+            }
+        }
+        if best.is_some() && !bounded {
+            let reach = ((ring as f32 + 1.0) * std::f32::consts::SQRT_2).floor() as i32;
+            last_ring = reach.clamp(ring, max_ring);
+            bounded = true;
+        }
+        ring += 1;
+    }
+    best.map(|(cell, _, _)| cell)
+}
+
+/// The cells at Chebyshev distance `ring` from `c`, in a fixed order: the eight NAV-14 step
+/// directions scaled to the ring first (so ring 1 is [`STEPS`]), then the rest of each side.
+fn ring_cells(c: GridCell, ring: i32) -> impl Iterator<Item = GridCell> {
+    let corners_and_axes = STEPS
+        .into_iter()
+        .map(move |(dx, dy)| (c.0 + dx * ring, c.1 + dy * ring));
+    let sides = (-ring + 1..ring).filter(|&t| t != 0).flat_map(move |t| {
+        [
+            (c.0 + ring, c.1 + t),
+            (c.0 + t, c.1 + ring),
+            (c.0 - ring, c.1 + t),
+            (c.0 + t, c.1 - ring),
+        ]
+    });
+    corners_and_axes.chain(sides)
+}
+
 fn clear(world: &(impl TopDownWorld + ?Sized), a: Vec2, b: Vec2, radius: f32) -> bool {
     let delta = b - a;
     let pieces = (delta.length() / (PIECE_RADII * radius))

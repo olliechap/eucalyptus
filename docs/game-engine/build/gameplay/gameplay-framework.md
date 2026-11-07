@@ -1018,7 +1018,7 @@ is not a `CollisionWorld`; the existing tests pass unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | GAME-34 | todo |
+| P3c | S | GAME-34 | review |
 
 **Scope.** When the goal cell is blocked, `GridPathFollower::plan` tries only its eight
 neighbours, so a goal in the middle of anything wider than a cell (a crate, a car, a building
@@ -1029,6 +1029,20 @@ Tests: a goal at the centre of a 3×3 blocked block is reached at its edge; a go
 enterable cell within the radius is `Unreachable`; ties are deterministic.
 
 **Spec.** The gameplay-framework spec's top-down section; `follower.rs`.
+
+**Built (review).** `plan_near` and a `nearest_enterable` helper in `follower.rs`. Ring `k`'s
+cells come out in a fixed order: the eight NAV-14 step directions scaled by `k` first, so ring 1
+is the old neighbour order, then the rest of each side. Cells compare by squared distance to
+`to`, then to `from`, then by ring order. There is one deliberate change for `plan`: where two
+neighbours tie on distance to `to` (a goal at a blocked cell's centre ties all four sides), the
+old code took the first in step order and now takes the one nearest the walker, as this WP asks.
+The existing follower tests pass unchanged. New tests:
+- the centre of a 3×3 crate is `Unreachable` with `plan` and is reached at the side facing each
+  of four walkers with two rings;
+- an off-centre goal goes to its own side;
+- a 7×7 block whose open ring-3 corner (4.24) loses to a ring-4 side (4.0), and wins when held
+  to three rings (this catches a search that stops at the first ring with a candidate);
+- `Unreachable` for rings 0 to 2 round a 5×5 block, and `Found` at 3.
 
 ### GAME-36 Shared stamina and a top-down sprint
 

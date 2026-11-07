@@ -1220,7 +1220,7 @@ From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering questio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | todo |
+| P3c | XS | — | review |
 
 **Scope.** `window_to_canvas` and `canvas_to_window` take a `&CanvasFrame` but read only its size
 and scale mode, so a game builds an empty frame each frame to convert the cursor. Add
@@ -1231,11 +1231,19 @@ pass through both forms; a cursor in the border gives `None`.
 
 **Spec.** The renderer spec's pixel canvas; `canvas/mod.rs`.
 
+**Built (review).** `CanvasLayout` in `canvas/mod.rs`, with `of`, `viewport`, `window_to_canvas`
+and `canvas_to_window`. The free functions over a `CanvasFrame` stay and call it, so callers are
+unchanged. `Canvas2d::layout()` reads the last submitted frame. `Client::cursor_canvas()` takes
+the cursor from the input map (window pixels, physical, as `Client::size` is) and that layout.
+The round-trip test runs both forms. A new test follows the submitted frame. `client_2d`'s
+`cursor_reads_as_a_canvas_pixel` feeds mouse positions to a headless client and checks the
+pixel, the borders, and no frame giving `None`.
+
 ### REND-26 A small built-in pixel font and outlined text
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Scope.** `BitmapFont::new` takes any glyph size from a game's own texture, but the only
 built-in font is the 8×8 debug font, which is large on a 480×270 canvas, and text has no way to
@@ -1248,6 +1256,27 @@ ASCII, quad counts with each style, and a golden of one outlined string.
 
 **Spec.** The renderer spec's pixel canvas (fonts); `canvas/font.rs`; the UI runtime spec on HUD
 text.
+
+**Built (review).** In `canvas/font.rs`:
+- **Font.** `SMALL_GLYPHS` is 95 glyphs drawn for this engine, three bits by six rows each. No
+  font was copied, so there is no licence to check. `BitmapFont::small` uploads it as 16 × 6
+  cells of 4 × 6.
+- **Styles.** `TextStyle { tint, effect, background }` (with `new`, `outlined`, `shadowed` and
+  `boxed`) is the input to `BitmapFont::styled_quads`. `quads` keeps its signature and is the
+  plain style.
+- **Background box.** The box is the font's new `solid` cell, stretched with `sized`. Both
+  built-in fonts fill grid cell 95 (free in both) for it, and the source rect stays one texel
+  inside the cell.
+- **Spec note.** The renderer spec now says that HUD text at window resolution goes through
+  `euc_ui`, which draws after the canvas.
+
+Tests:
+- `small_font_covers_printable_ascii_with_distinct_glyphs`: every printable character has a
+  glyph, every glyph but space has ink, and no two glyphs are alike.
+- `styles_add_their_quads`: 5, 10, 45 and 46 quads for plain, shadow, outline and outline with
+  box; the plain style equals `quads`; the box rectangle; no box without a `solid` cell.
+- `an_outlined_string_matches_its_golden`: a CPU raster of "Hi!" outlined, compared to an ASCII
+  golden.
 
 ### REND-27 Streaming canvas textures
 

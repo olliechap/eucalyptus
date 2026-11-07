@@ -409,3 +409,31 @@ fn no_opus_build_names_the_feature() {
         assert!(audio.engine.load_media_encoded("tone", bytes, 0).is_ok());
     }
 }
+
+/// REND-25: the cursor as a canvas pixel of the last submitted frame, with no frame built for
+/// it, and `None` in the borders.
+#[test]
+fn cursor_reads_as_a_canvas_pixel() {
+    use euc_platform::{now_ns, DeviceId, RawInputEvent, RawInputKind};
+    let mut client = Client::headless(desc().two_d()).unwrap();
+    let cursor_at = |client: &mut Client, x: f32, y: f32| {
+        client.input.push(RawInputEvent {
+            device: DeviceId::MOUSE,
+            t_ns: now_ns(),
+            kind: RawInputKind::MousePosition { x, y },
+        });
+        client.input.sample(false);
+        client.cursor_canvas()
+    };
+    // No frame submitted yet.
+    assert_eq!(cursor_at(&mut client, 100.0, 100.0), None);
+    // 640x360 holds a 160x100 canvas at 3x (480x300), with 80- and 30-pixel borders.
+    client
+        .features
+        .canvas()
+        .unwrap()
+        .submit(CanvasFrame::new(160, 100));
+    assert_eq!(cursor_at(&mut client, 83.0, 36.0), Some([1.0, 2.0]));
+    assert_eq!(cursor_at(&mut client, 50.0, 100.0), None, "left border");
+    assert_eq!(cursor_at(&mut client, 300.0, 340.0), None, "bottom border");
+}
