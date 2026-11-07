@@ -77,8 +77,8 @@ pub use attributes::{
     AttributeSetDef, AttributeSlot, ModOp,
 };
 pub use bots::{
-    pull_against, run_bot_controllers, view_dir, BotSteering, BotsPlugin, ViewKick, BLOCKED_TICKS,
-    BOT_CONTROLLERS,
+    pull_against, run_bot_controllers, sync_bot_eyes, view_dir, BotSteering, BotsPlugin, ViewKick,
+    BLOCKED_TICKS, BOT_CONTROLLERS, BOT_EYES,
 };
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,

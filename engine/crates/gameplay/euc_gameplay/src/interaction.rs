@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use euc_ecs::{Component, Entity, Event, Resource, World};
-use euc_math::{Vec3, WorldPos};
+use euc_math::Vec3;
 use euc_physics::WorldTransform;
 use euc_reflect::LocKey;
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,9 @@ impl Component for Interactable {}
 /// Lets a pawn focus and use interactables.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Interactor {
-    /// Height of the eye above the pawn's feet.
+    /// Not read: focus and reach start at the pawn's eye, [`crate::eye_of`] (`PawnEye`, lower
+    /// while crouched; GAME-27). Kept so saved and authored interactors still load.
+    #[deprecated(note = "interaction looks from `eye_of`: set `PawnEye` on the pawn")]
     pub eye_height_m: f32,
     /// Its own reach; the interactable's range also has to allow it.
     pub reach_m: f32,
@@ -78,6 +80,7 @@ pub struct Interactor {
     pub last: PawnActions,
 }
 
+#[allow(deprecated)]
 impl Default for Interactor {
     fn default() -> Self {
         Self {
@@ -192,14 +195,6 @@ pub fn request_use(world: &mut World, user: Entity, target: Entity) {
     }
 }
 
-fn eye_of(world: &World, pawn: Entity, interactor: &Interactor) -> Option<WorldPos> {
-    let t = world.get::<WorldTransform>(pawn)?;
-    Some(
-        t.position
-            .offset(Vec3::new(0.0, interactor.eye_height_m, 0.0)),
-    )
-}
-
 fn view_dir(input: &PawnInput) -> Vec3 {
     let (yaw, pitch) = (input.0.look_yaw, input.0.look_pitch);
     Vec3::new(
@@ -217,7 +212,7 @@ fn in_reach(world: &World, user: Entity, target: Entity) -> bool {
     ) else {
         return false;
     };
-    let Some(eye) = eye_of(world, user, i) else {
+    let Some(eye) = crate::eye_of(world, user) else {
         return false;
     };
     let d = t.position.relative_to(eye).length();
@@ -227,7 +222,7 @@ fn in_reach(world: &World, user: Entity, target: Entity) -> bool {
 /// The interactable `user` focuses now, by view direction and reach.
 pub fn find_focus(world: &mut World, user: Entity) -> Option<Entity> {
     let interactor = *world.get::<Interactor>(user)?;
-    let eye = eye_of(world, user, &interactor)?;
+    let eye = crate::eye_of(world, user)?;
     let dir = view_dir(world.get::<PawnInput>(user)?);
     let mut targets: Vec<Entity> = world.query::<Entity>().iter(world).collect();
     targets.retain(|e| world.get::<Interactable>(*e).is_some_and(|i| i.enabled));

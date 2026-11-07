@@ -22,6 +22,9 @@ use crate::{
 /// The bot controller system.
 pub const BOT_CONTROLLERS: &str = "gameplay.bot_controllers";
 
+/// Keeps each bot pawn's perception eye at the pawn's eye before behaviour perceives (GAME-27).
+pub const BOT_EYES: &str = "gameplay.bot_eyes";
+
 /// Ticks without progress before a move request reports [`ActionResult::Blocked`].
 pub const BLOCKED_TICKS: u32 = 45;
 
@@ -91,6 +94,38 @@ impl BotsPlugin {
             },
             run_bot_controllers,
         );
+        world.add_system_before(
+            euc_behavior::PERCEIVE,
+            SystemDesc {
+                name: BOT_EYES,
+                reads: &[],
+                writes: &[GAMEPLAY_ACCESS],
+            },
+            sync_bot_eyes,
+        );
+    }
+}
+
+/// Behaviour sits below gameplay and cannot read `PawnEye`, so each perceiving pawn's
+/// `Perception::eye_height_m` follows [`crate::eye_of`]: a crouched bot sees from its crouched
+/// eye. Perceivers that are not pawns keep their own height.
+pub fn sync_bot_eyes(world: &mut World) {
+    let mut pawns: Vec<Entity> = world
+        .query_filtered::<Entity, (euc_ecs::With<Perception>, euc_ecs::With<crate::Pawn>)>()
+        .iter(world)
+        .collect();
+    pawns.sort_by_key(|e| e.to_bits());
+    for pawn in pawns {
+        let (Some(eye), Some(feet)) = (
+            crate::eye_of(world, pawn),
+            world.get::<WorldTransform>(pawn).map(|t| t.position),
+        ) else {
+            continue;
+        };
+        let height = eye.relative_to(feet).y;
+        if let Some(p) = world.get_mut::<Perception>(pawn) {
+            p.eye_height_m = height;
+        }
     }
 }
 

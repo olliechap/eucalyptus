@@ -222,3 +222,28 @@ fn bots_use_through_their_input() {
         InteractAction::Toggle { on: true }
     );
 }
+
+/// GAME-27: focus starts at the pawn's eye, so a crouched pawn focuses what is under its
+/// crosshair at its crouched eye, not what a standing eye would look at.
+#[test]
+fn a_crouched_pawn_focuses_what_its_crosshair_is_on() {
+    let mut w = world();
+    let pawn = user(&mut w);
+    let drop = AimRig::default().crouch_drop;
+    // Straight ahead of a standing eye, and straight ahead of a crouched one.
+    let standing = thing(&mut w, -1.5, InteractAction::Use, 0.0);
+    let crouched = thing(&mut w, -1.5, InteractAction::Use, 0.0);
+    at(&mut w, crouched, 0.0, 1.6 - f64::from(drop), -1.5);
+    w.run_fixed_ticks(1);
+    assert_eq!(w.get::<Interactor>(pawn).unwrap().focus, Some(standing));
+    w.insert(
+        pawn,
+        CharacterMovement {
+            crouched: true,
+            ..CharacterMovement::new(&MovementParams::default(), 0.0)
+        },
+    )
+    .unwrap();
+    w.run_fixed_ticks(1);
+    assert_eq!(w.get::<Interactor>(pawn).unwrap().focus, Some(crouched));
+}

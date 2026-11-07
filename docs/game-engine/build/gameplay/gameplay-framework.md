@@ -583,7 +583,7 @@ and `PawnEye` to be replicated. Provisional on: GAME-07 (review), GAME-12 (revie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-26 | todo |
+| P3b | S | GAME-26 | review |
 
 **Scope.** `Interactor::eye_height_m` (focus) and bots' `Perception::eye_height_m` (sight) keep
 their own standing heights after GAME-26, so a crouched pawn focuses, and a crouched bot sees, from
@@ -594,6 +594,15 @@ pawn focuses the interactable under its crosshair; a crouched bot behind a 1.2 m
 a target beyond it.
 
 **Spec.** This module's spec, interaction; [behavior](../../modules/game-ai/behavior.md), perception.
+
+**Built.** `find_focus` and the reach check look from `eye_of`; `Interactor::eye_height_m` is
+`#[deprecated]` and not read. `BotsPlugin` runs `gameplay.bot_eyes` (`sync_bot_eyes`) before
+`ai.perceive`, setting each perceiving `Pawn`'s `Perception::eye_height_m` to `eye_of` less its
+feet; other perceivers keep theirs. Where behaviour's perceive runs before gameplay's movement in a
+schedule, the eye is the one from last tick's crouch state. Tests: in `tests/interaction.rs`
+`a_crouched_pawn_focuses_what_its_crosshair_is_on` (two interactables, one ahead of each eye);
+`tests/bot_eye.rs` `a_crouched_bot_behind_a_low_wall_does_not_see_beyond_it` (the standing bot
+sees over the same wall) and `a_perceiver_that_is_not_a_pawn_keeps_its_eye`.
 
 ### GAME-28 Interpolated follow target for frame presentation
 
