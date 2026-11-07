@@ -378,7 +378,7 @@ page states what is true today and marks the private-repository steps as tempora
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | BUILD-07, MEM-05 | todo |
+| M1 | S | BUILD-07, MEM-05 | review |
 
 **Scope.** `xtask build` for a profile that ships checks the resolved feature graph (`cargo tree -e
 features` or `cargo metadata`), not only the profile's own feature list, and refuses it when
@@ -393,6 +393,16 @@ turns `tools` on through `euc_engine_mcp`, so today CI never builds transport wi
 
 **Spec.** Module spec Profiles that matter; `euc_build::profile`;
 `reviews/mem01-04-protected-review.md`, #111 (follow-up F5).
+
+**Built (review).** As scoped, through `cargo tree -e normal,features --prefix depth -f "{p}"`.
+`euc_build::dev_features_in_tree` parses it: a workspace crate is one listed with a path, so a
+registry crate's own feature called `tools` is not counted, and the enabler is the node one
+level up. `BuildProfile::check_feature_tree` turns that into the refusal, and `xtask build` runs
+it for every crate a shipping profile builds. Tests:
+`a_dev_feature_deep_in_the_graph_is_found_with_who_turned_it_on` and, in xtask,
+`client-ship -p euc_engine_mcp` refused for `euc_memory/leak-sampling` and `euc_transport/tools`;
+the workspace's shipping profiles still pass. New ci steps: "clippy memory without leak
+sampling" (`clippy -p euc_memory --lib`) and "test transport without tools".
 
 ### BUILD-17 Commit the engine's Cargo.lock
 

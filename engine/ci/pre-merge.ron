@@ -20,6 +20,12 @@
         // on euc_online_svc's: no crate may depend on a service crate (ONLN-02).
         (name: "clippy online dev auth", step: Cargo(["clippy", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--all-targets", "--", "-D", "warnings"])),
         (name: "test", step: Cargo(["test"]), affected: true),
+        // euc_memory's own tests turn on leak-sampling through their dev-dependency on the
+        // crate, so the library is built once without it, as a shipping build has it; and
+        // transport is tested without the tools feature euc_engine_mcp turns on in the
+        // workspace build (BUILD-16).
+        (name: "clippy memory without leak sampling", step: Cargo(["clippy", "-p", "euc_memory", "--lib", "--", "-D", "warnings"])),
+        (name: "test transport without tools", step: Cargo(["test", "-p", "euc_transport", "--no-default-features"])),
         // The 2D client without the world or Opus, and the cook without Opus (KERN-16, AUD-12).
         (name: "test 2d client", step: Cargo(["test", "-p", "euc_client", "--no-default-features", "--test", "client_2d"])),
         (name: "test no opus cook", step: Cargo(["test", "-p", "euc_asset_pipeline", "--no-default-features", "--lib", "--", "opus"])),

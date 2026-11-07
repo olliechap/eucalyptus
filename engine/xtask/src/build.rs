@@ -2,7 +2,9 @@
 //! `ci/profiles.ron`, after the shipping checks.
 //!
 //! A shipping server profile resolves each crate it builds from `cargo metadata` and refuses one
-//! that links a `client` or `tool` crate. `--dry-run` prints the Cargo command and stops.
+//! that links a `client` or `tool` crate. Every shipping profile also reads each crate's
+//! resolved feature graph from `cargo tree` and refuses a dev-only feature anywhere in it
+//! (BUILD-16). `--dry-run` prints the Cargo command and stops.
 //! `--time` builds twice, clean and then after touching one source file, and writes the two
 //! wall times to `target/build-times/<profile>.json`; a person copies them into
 //! `verify/baselines` when the reference machine runs it.
@@ -82,10 +84,38 @@ pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), 
                 profile.no_default_features,
             )?;
             profile.check_closure(&sides)?;
+            profile.check_feature_tree(package, &feature_tree(root, &profile, package)?)?;
         }
     }
     let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host());
     Ok((profile, plan))
+}
+
+/// `cargo tree`'s feature graph for `package` built with the profile's features, for
+/// [`BuildProfile::check_feature_tree`].
+fn feature_tree(root: &Path, profile: &BuildProfile, package: &str) -> Result<String, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .args(["tree", "-q", "-p", package, "-e", "normal,features"])
+        .args(["--prefix", "depth", "-f", "{p}"])
+        .current_dir(root);
+    if profile.no_default_features {
+        command.arg("--no-default-features");
+    }
+    if !profile.features.is_empty() {
+        command.args(["--features", &profile.features.join(",")]);
+    }
+    let out = command
+        .output()
+        .map_err(|err| format!("cargo tree: {err}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo tree -p {package}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8(out.stdout).map_err(|err| format!("cargo tree: {err}"))
 }
 
 fn run(root: &Path, plan: &CargoPlan) -> Result<f64, String> {
@@ -196,5 +226,19 @@ mod tests {
         .unwrap();
         let err = plan(&root(), &args).unwrap_err();
         assert!(err.contains("euc_renderer (client)"), "{err}");
+        // The tools host turns on tools features, the leak sampler among them: a client build
+        // that ships refuses it, naming who turned each on.
+        let args = BuildArgs::parse(
+            ["--profile", "client-ship", "-p", "euc_engine_mcp"]
+                .map(String::from)
+                .to_vec(),
+        )
+        .unwrap();
+        let err = plan(&root(), &args).unwrap_err();
+        assert!(
+            err.contains("euc_memory/leak-sampling (turned on by"),
+            "{err}"
+        );
+        assert!(err.contains("euc_transport/tools (turned on by"), "{err}");
     }
 }
