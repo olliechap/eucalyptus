@@ -12,14 +12,14 @@ const CHUNK: f32 = 4.0;
 
 fn ground(key: ChunkKey, out: &mut Vec<Draw<'static>>) {
     let c = Vec2::new((key.x as f32 + 0.5) * CHUNK, (key.y as f32 + 0.5) * CHUNK);
-    out.push(Draw {
-        prim: Prim::Box {
+    out.push(Draw::new(
+        Prim::Box {
             center: Vec3::new(c.x, c.y, -0.25),
             half: Vec3::new(CHUNK * 0.5, CHUNK * 0.5, 0.25),
             yaw: 0.0,
         },
-        paint: Paint::Flat([90, 110, 70, 255]),
-    });
+        Paint::Flat([90, 110, 70, 255]),
+    ));
 }
 
 fn crowd() -> Vec<Draw<'static>> {
@@ -49,10 +49,7 @@ fn crowd() -> Vec<Draw<'static>> {
                     radius: s * 0.4,
                 },
             };
-            Draw {
-                prim,
-                paint: Paint::Flat([(i * 37 % 256) as u8, 120, 80, 255]),
-            }
+            Draw::new(prim, Paint::Flat([(i * 37 % 256) as u8, 120, 80, 255]))
         })
         .collect()
 }

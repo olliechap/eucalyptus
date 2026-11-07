@@ -333,10 +333,7 @@ impl Rig {
                     }
                 }
             };
-            out.push(Draw {
-                prim,
-                paint: part.paint,
-            });
+            out.push(Draw::new(prim, part.paint));
         }
     }
 

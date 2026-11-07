@@ -5,7 +5,11 @@
 //! back ([`IsoProjection`], [`IsoCamera`]) and draws depth-tested primitives into an
 //! [`IsoFrame`] on the CPU, the reference every faster path is checked against: ramps and
 //! dither ([`Ramp`], [`IsoFrame::shade`]), shadows, edges and ambient occlusion, and figures
-//! posed from bones ([`Rig`]). Module spec: `docs/game-engine/modules/rendering/iso.md`.
+//! posed from bones ([`Rig`]). Baked
+//! chunks ([`ChunkCache`]) may sway and take decals; a ground pass ([`IsoFrame::draw_ground`])
+//! floors the scene; anchored objects reveal whole through an under layer
+//! ([`reveal_anchors`]), and [`IsoFrame::cut_near`] and [`IsoFrame::xray`] see through what
+//! stands in front. Module spec: `docs/game-engine/modules/rendering/iso.md`.
 
 #![forbid(unsafe_code)]
 
@@ -13,22 +17,30 @@ mod bake;
 mod figure;
 mod frame;
 mod gpu;
+mod ground;
+mod layers;
 mod passes;
 mod projection;
 mod shade;
 
-pub use bake::{draw_explore_mask, BakeReport, ChunkCache, ChunkKey};
+pub use bake::{
+    draw_explore_mask, BakeReport, ChunkCache, ChunkKey, Decal, DecalShape, FLUTTER_FPS,
+};
 pub use figure::{
     rotation_about, Bone, BonePose, ClipPlayer, FigureClip, FigureError, FigureKey, FigureNotify,
     FigurePlacement, FigureTrack, Part, PartShape, Rig, MAX_BONES, MAX_LOOPS_PER_TICK,
 };
-pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
+pub use frame::{
+    sway_offset, Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, Texel, BAND_ROWS,
+};
 pub use gpu::{
     gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuCanvas, IsoGpuFrame, IsoGpuReport,
     IsoInstance, IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT, DEPTH_FORMAT,
     GPU_BAKED_TEXEL_BYTES, INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
 };
 pub use gpu::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
+pub use ground::{GroundImage, GroundPaint, GroundSample};
+pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
 pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{
@@ -41,6 +53,10 @@ mod bake_tests;
 mod figure_tests;
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod ground_tests;
+#[cfg(test)]
+mod layers_tests;
 #[cfg(test)]
 mod passes_tests;
 #[cfg(test)]

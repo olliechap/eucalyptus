@@ -29,39 +29,39 @@ fn proj() -> IsoProjection {
 fn scene() -> Vec<Draw<'static>> {
     let ramp = Paint::Ramp(0);
     vec![
-        Draw {
-            prim: Prim::Box {
+        Draw::new(
+            Prim::Box {
                 center: Vec3::new(0.0, 0.0, -0.25),
                 half: Vec3::new(5.0, 5.0, 0.25),
                 yaw: 0.0,
             },
-            paint: ramp,
-        },
+            ramp,
+        ),
         // A tower.
-        Draw {
-            prim: Prim::Box {
+        Draw::new(
+            Prim::Box {
                 center: Vec3::new(-1.0, -1.0, 1.25),
                 half: Vec3::new(0.5, 0.5, 1.25),
                 yaw: 0.0,
             },
-            paint: ramp,
-        },
+            ramp,
+        ),
         // A low block in the tower's shadow.
-        Draw {
-            prim: Prim::Box {
+        Draw::new(
+            Prim::Box {
                 center: Vec3::new(0.5, 0.5, 0.2),
                 half: Vec3::new(0.3, 0.3, 0.2),
                 yaw: 0.0,
             },
-            paint: ramp,
-        },
-        Draw {
-            prim: Prim::Sphere {
+            ramp,
+        ),
+        Draw::new(
+            Prim::Sphere {
                 center: Vec3::new(2.0, -2.0, 0.6),
                 radius: 0.6,
             },
-            paint: ramp,
-        },
+            ramp,
+        ),
     ]
 }
 
@@ -119,13 +119,13 @@ fn edges_outline_silhouettes_and_light_top_rims() {
         let mut frame = IsoFrame::new(32, 32);
         frame.draw(
             &proj,
-            &[Draw {
-                prim: Prim::Sphere {
+            &[Draw::new(
+                Prim::Sphere {
                     center: Vec3::ZERO,
                     radius: 1.0,
                 },
-                paint: Paint::Flat([100, 100, 100, 255]),
-            }],
+                Paint::Flat([100, 100, 100, 255]),
+            )],
         );
         frame.edges(&shading, &EdgeStyle::default());
         frame

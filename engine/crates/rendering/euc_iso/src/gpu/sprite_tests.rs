@@ -74,13 +74,15 @@ fn post() -> IsoImage {
 #[test]
 fn the_atlas_holds_each_image_once() {
     let (a, b) = (person(), post());
-    let sprite = |image, x: f32| Draw {
-        prim: Prim::Sprite {
-            feet: Vec3::new(x, 0.0, 0.0),
-            image,
-            anchor: [1, 4],
-        },
-        paint: Paint::Flat(WHITE),
+    let sprite = |image, x: f32| {
+        Draw::new(
+            Prim::Sprite {
+                feet: Vec3::new(x, 0.0, 0.0),
+                image,
+                anchor: [1, 4],
+            },
+            Paint::Flat(WHITE),
+        )
     };
     let draws = [
         sprite(&a, 0.0),
@@ -121,25 +123,25 @@ fn sprites_draw_on_the_gpu_as_on_the_cpu() {
     };
     let gpu = IsoGpu::new(&device).expect("pipeline");
     let (a, b) = (person(), post());
-    let mut draws = vec![Draw {
-        prim: Prim::Box {
+    let mut draws = vec![Draw::new(
+        Prim::Box {
             center: Vec3::new(0.0, 0.0, -0.25),
             half: Vec3::new(4.0, 4.0, 0.25),
             yaw: 0.0,
         },
-        paint: Paint::Flat(GREY),
-    }];
+        Paint::Flat(GREY),
+    )];
     for i in 0..24 {
         let x = (i % 6) as f32 - 2.5;
         let y = (i / 6) as f32 - 1.5;
-        draws.push(Draw {
-            prim: Prim::Sprite {
+        draws.push(Draw::new(
+            Prim::Sprite {
                 feet: Vec3::new(x * 1.1, y * 1.3, 0.0),
                 image: if i % 2 == 0 { &a } else { &b },
                 anchor: if i % 2 == 0 { [2, 7] } else { [1, 4] },
             },
-            paint: Paint::Flat(WHITE),
-        });
+            Paint::Flat(WHITE),
+        ));
     }
     let (w, h) = (128, 80);
     let p = proj(w, h, 10.0);
@@ -169,22 +171,22 @@ fn a_sprite_behind_a_wall_is_hidden_row_by_row_on_the_gpu() {
     let toward = p.basis().toward_camera();
     let wall_at = Vec3::new(toward.x, toward.y, 0.0).normalize_or_zero() * 0.6;
     let draws = [
-        Draw {
-            prim: Prim::Sprite {
+        Draw::new(
+            Prim::Sprite {
                 feet: Vec3::ZERO,
                 image: &img,
                 anchor: [2, 7],
             },
-            paint: Paint::Flat(WHITE),
-        },
-        Draw {
-            prim: Prim::Box {
+            Paint::Flat(WHITE),
+        ),
+        Draw::new(
+            Prim::Box {
                 center: wall_at + Vec3::new(0.0, 0.0, 0.15),
                 half: Vec3::new(1.0, 1.0, 0.15),
                 yaw: p.yaw,
             },
-            paint: Paint::Flat(GREY),
-        },
+            Paint::Flat(GREY),
+        ),
     ];
     let (cpu, texels) = both(&gpu, &p, &draws, 40, 40);
     let feet = p.world_to_screen(Vec3::ZERO);

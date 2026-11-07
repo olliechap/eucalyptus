@@ -207,13 +207,15 @@ fn check(name: &str, d: &Diff) {
 /// low sun behind them.
 fn tower_case() -> Case<'static> {
     let ramp = Paint::Ramp(0);
-    let bx = |center: Vec3, half: Vec3| Draw {
-        prim: Prim::Box {
-            center,
-            half,
-            yaw: 0.0,
-        },
-        paint: ramp,
+    let bx = |center: Vec3, half: Vec3| {
+        Draw::new(
+            Prim::Box {
+                center,
+                half,
+                yaw: 0.0,
+            },
+            ramp,
+        )
     };
     let mut palette = Palette::default();
     palette.add(Ramp::generate([150, 130, 110, 255], 5, 0.4));
@@ -228,13 +230,13 @@ fn tower_case() -> Case<'static> {
             bx(Vec3::new(0.0, 0.0, -0.25), Vec3::new(5.0, 5.0, 0.25)),
             bx(Vec3::new(-1.0, -1.0, 1.25), Vec3::new(0.5, 0.5, 1.25)),
             bx(Vec3::new(0.5, 0.5, 0.2), Vec3::new(0.3, 0.3, 0.2)),
-            Draw {
-                prim: Prim::Sphere {
+            Draw::new(
+                Prim::Sphere {
                     center: Vec3::new(2.0, -2.0, 0.6),
                     radius: 0.6,
                 },
-                paint: ramp,
-            },
+                ramp,
+            ),
         ],
         palette,
         sun: Sun {
@@ -464,14 +466,14 @@ fn floor_case(proj: IsoProjection, w: u32, h: u32) -> Case<'static> {
         proj,
         w,
         h,
-        draws: vec![Draw {
-            prim: Prim::Box {
+        draws: vec![Draw::new(
+            Prim::Box {
                 center: Vec3::new(0.0, 0.0, -0.5),
                 half: Vec3::new(30.0, 30.0, 0.5),
                 yaw: 0.0,
             },
-            paint: Paint::Ramp(0),
-        }],
+            Paint::Ramp(0),
+        )],
         palette,
         sun: Sun {
             direction: Vec3::new(1.0, 0.0, 0.0),
@@ -521,21 +523,21 @@ fn the_dither_stays_fixed_as_the_camera_scrolls_by_whole_pixels() {
         let mut c = floor_case(cam.view_projection(), w, h);
         if props {
             c.sun = Sun::default();
-            c.draws.push(Draw {
-                prim: Prim::Sphere {
+            c.draws.push(Draw::new(
+                Prim::Sphere {
                     center: Vec3::new(0.5, 0.3, 1.0),
                     radius: 1.0,
                 },
-                paint: Paint::Ramp(0),
-            });
-            c.draws.push(Draw {
-                prim: Prim::Box {
+                Paint::Ramp(0),
+            ));
+            c.draws.push(Draw::new(
+                Prim::Box {
                     center: Vec3::new(-1.5, -1.0, 0.6),
                     half: Vec3::new(0.6, 0.6, 0.6),
                     yaw: 0.4,
                 },
-                paint: Paint::Ramp(0),
-            });
+                Paint::Ramp(0),
+            ));
         }
         gpu_run(&g, &c, o).0
     };
