@@ -23,6 +23,7 @@ fn main() {
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
         Some("determinism") => check_determinism(),
+        Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
@@ -45,6 +46,7 @@ fn main() {
                 "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
+            eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
@@ -232,6 +234,106 @@ fn check_determinism() {
     }
 }
 
+/// The nightly that runs Miri: the one place it is pinned (MEM-10).
+const MIRI_TOOLCHAIN: &str = "nightly-2026-11-01";
+
+/// `rustup run MIRI_TOOLCHAIN cargo <args>`, without the outer cargo's toolchain.
+fn miri_cargo(args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new("rustup");
+    command
+        .args(["run", MIRI_TOOLCHAIN, "cargo"])
+        .args(args)
+        .current_dir(workspace_root())
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTC")
+        .env_remove("CARGO");
+    command
+}
+
+/// Whether Miri on [`MIRI_TOOLCHAIN`] is installed.
+fn miri_installed() -> bool {
+    miri_cargo(&["miri", "--version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether the change since `base` touches `euc_memory` or the Miri pin, so the Miri step may
+/// not be skipped (MEM-10 review, R4). Uncommitted changes count. When git cannot tell, it must
+/// run.
+fn miri_required(base: &str) -> bool {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(workspace_root())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let Some(fork) = git(&["merge-base", base, "HEAD"]) else {
+        return true;
+    };
+    let fork = fork.trim();
+    let Some(files) = git(&["diff", "--name-only", fork]) else {
+        return true;
+    };
+    if files
+        .lines()
+        .any(|f| f.starts_with("engine/crates/core/euc_memory/"))
+    {
+        return true;
+    }
+    git(&["diff", fork, "--", "xtask/src/main.rs"]).is_none_or(|diff| {
+        diff.lines().any(|l| {
+            (l.starts_with('+') || l.starts_with('-')) && l.contains("MIRI_TOOLCHAIN: &str")
+        })
+    })
+}
+
+/// How to install the pinned Miri.
+fn miri_install_hint() -> String {
+    format!("rustup toolchain install {MIRI_TOOLCHAIN} --profile minimal --component miri,rust-src")
+}
+
+/// Runs `euc_memory`'s library tests under Miri on [`MIRI_TOOLCHAIN`], the only check that sees
+/// the global allocator's header arithmetic go wrong. With that Miri missing it fails when the
+/// change since `--base` (default `origin/main`) touches `euc_memory` or the pin, and otherwise
+/// says it did not run; `ci` records that as a skipped step.
+fn miri(args: Vec<String>) {
+    let mut base = "origin/main".to_string();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--base" => base = args.next().unwrap_or(base),
+            other => {
+                eprintln!("miri: unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    if !miri_installed() {
+        if miri_required(&base) {
+            eprintln!(
+                "miri: this change touches euc_memory or the Miri pin, so Miri on {MIRI_TOOLCHAIN} must run, and it is not installed"
+            );
+            eprintln!("({})", miri_install_hint());
+            std::process::exit(1);
+        }
+        println!("Miri on {MIRI_TOOLCHAIN} is not installed, so the Miri tests were not run");
+        println!("({})", miri_install_hint());
+        return;
+    }
+    let ok = miri_cargo(&["miri", "test", "-p", "euc_memory", "--lib"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_memory failed under Miri");
+        std::process::exit(1);
+    }
+}
+
 /// Runs the pre-merge pipeline, `ci/pre-merge.ron`, in its order and stops at the first step
 /// that fails, so a change can be checked on this machine when CI cannot run. A step that needs
 /// a cargo tool that is not installed (cargo-deny) is skipped and says so. With `--affected` and
@@ -297,6 +399,29 @@ fn ci(args: Vec<String>) {
             );
             println!("(cargo install cargo-{tool} --locked)");
             return StepOutcome::skipped(format!("cargo-{tool} is not installed"));
+        }
+        // The Miri step needs a pinned nightly: skipped, and recorded so, when it is missing
+        // and the change cannot reach what Miri checks; failed when it can (R4).
+        if let CiStep::Xtask(xtask_args) = &step.step
+            && xtask_args.first().map(String::as_str) == Some("miri")
+            && !miri_installed()
+        {
+            if miri_required(&base) {
+                println!(
+                    "this change touches euc_memory or the Miri pin, and Miri on {MIRI_TOOLCHAIN} is not installed"
+                );
+                println!("({})", miri_install_hint());
+                return StepOutcome::failed(
+                    format!("Miri on {MIRI_TOOLCHAIN} is not installed"),
+                    0,
+                );
+            }
+            println!(
+                "Miri on {MIRI_TOOLCHAIN} is not installed, so {} was not run",
+                step.name
+            );
+            println!("({})", miri_install_hint());
+            return StepOutcome::skipped(format!("Miri on {MIRI_TOOLCHAIN} is not installed"));
         }
         let started = std::time::Instant::now();
         let limit = step.time_limit(&settings);

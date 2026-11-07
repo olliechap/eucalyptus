@@ -60,6 +60,9 @@ impl MemTag {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryError {
+    /// Refused for want of memory. From a budget, `needed` is the tag's total with the request
+    /// and `available` its hard budget; from a [`VirtualRange`], `needed` is the offset the
+    /// range had to commit or hand out to, and `available` its reservation.
     OutOfMemory {
         tag: &'static str,
         needed: usize,

@@ -417,7 +417,12 @@ impl JobSystem {
                 let shared = Arc::clone(&shared);
                 std::thread::Builder::new()
                     .name(format!("euc-worker-{index}"))
-                    .spawn(move || worker_loop(&shared))
+                    .spawn(move || {
+                        worker_loop(&shared);
+                        // What the tagged allocator counted on this thread reaches the totals
+                        // before it exits (MEM-10).
+                        euc_memory::flush_thread_counters();
+                    })
                     .expect("spawn job worker")
             })
             .collect();

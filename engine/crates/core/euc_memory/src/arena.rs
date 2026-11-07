@@ -320,6 +320,23 @@ mod tests {
     }
 
     #[test]
+    // Miri reports an allocation this large as resource exhaustion instead of returning null.
+    #[cfg_attr(miri, ignore)]
+    #[cfg(target_pointer_width = "64")]
+    fn aligned_block_returns_the_charge_when_the_allocation_fails() {
+        let _budgets = budgets();
+        let tag = MemTag(203);
+        let before = MemorySystem::reserved_bytes(tag);
+        let err = AlignedBlock::new_zeroed(1 << 62, 64, tag).unwrap_err();
+        assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
+        assert_eq!(
+            MemorySystem::reserved_bytes(tag),
+            before,
+            "the charge is returned"
+        );
+    }
+
+    #[test]
     fn aligned_block_charges_tag() {
         let _budgets = budgets();
         let tag = MemTag(202);
@@ -370,6 +387,8 @@ mod tests {
     }
 
     #[test]
+    // Miri has no `mmap` with `PROT_NONE` (MEM-10).
+    #[cfg_attr(miri, ignore)]
     fn frame_arena_reset_reuses_pages() {
         // Reserves bytes, which moves the pressure other tests watch.
         let _budgets = budgets();
@@ -397,6 +416,8 @@ mod tests {
     }
 
     #[test]
+    // Miri has no `mmap` with `PROT_NONE` (MEM-10).
+    #[cfg_attr(miri, ignore)]
     fn virtual_frame_arena_errors_at_its_reserve() {
         // Reserves bytes, which moves the pressure other tests watch.
         let _budgets = budgets();

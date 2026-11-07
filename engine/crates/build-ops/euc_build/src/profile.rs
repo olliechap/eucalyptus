@@ -228,6 +228,27 @@ impl BuildProfile {
         }
     }
 
+    /// The rule that needs the resolved feature graph (BUILD-16): a shipping build turns on no
+    /// dev-only feature of a workspace crate anywhere in its graph, not only in its own list, so
+    /// a game crate that depends on `euc_diagnostics` with `tools`, or on `euc_memory` with
+    /// `leak-sampling`, is refused. `tree` is `cargo tree -e normal,features --prefix depth -f
+    /// "{p}"` for `package`, built with the profile's features; the error names each feature
+    /// and the crate, or crate feature, that turned it on.
+    pub fn check_feature_tree(&self, package: &str, tree: &str) -> Result<(), String> {
+        if !self.ships {
+            return Ok(());
+        }
+        let found = dev_features_in_tree(tree);
+        if found.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "profile {} ships, but building {package} turns on {}",
+            self.name,
+            found.join(", ")
+        ))
+    }
+
     /// The crates this build compiles: `packages` when given, else the profile's own.
     pub fn packages<'a>(&'a self, packages: &'a [String]) -> &'a [String] {
         if packages.is_empty() {
@@ -325,9 +346,98 @@ impl BuildProfile {
     }
 }
 
+/// Each dev-only feature of an engine or workspace crate in a `cargo tree -e normal,features
+/// --prefix depth -f "{p}"` listing, as `crate/feature (turned on by <parent>)`, in the order
+/// first seen. Such a crate is one listed with a path, or one named `euc_*` from any source, as
+/// a game that depends on the engine by git sees it (R7); the parent is the node one level up,
+/// a crate or a `crate/feature`.
+pub fn dev_features_in_tree(tree: &str) -> Vec<String> {
+    let nodes: Vec<(usize, &str)> = tree
+        .lines()
+        .filter_map(|line| {
+            let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let depth = line[..digits].parse().ok()?;
+            Some((depth, line[digits..].trim()))
+        })
+        .collect();
+    let local: std::collections::BTreeSet<&str> = nodes
+        .iter()
+        .filter(|(_, text)| !text.contains(" feature \""))
+        .filter_map(|(_, text)| {
+            let name = text.split(' ').next()?;
+            (has_path(text) || name.starts_with("euc_")).then_some(name)
+        })
+        .collect();
+    let label = |text: &str| match text.split_once(" feature \"") {
+        Some((name, feature)) => format!("{name}/{}", feature.trim_end_matches('"')),
+        None => text.split(' ').next().unwrap_or(text).to_string(),
+    };
+    let mut stack: Vec<String> = Vec::new();
+    let mut found = Vec::new();
+    for (depth, text) in nodes {
+        stack.truncate(depth);
+        let here = label(text);
+        if let Some((name, feature)) = here.split_once('/')
+            && local.contains(name)
+            && DEV_ONLY_FEATURES.contains(&feature)
+        {
+            let by = stack.last().map_or("the build itself", String::as_str);
+            let entry = format!("{here} (turned on by {by})");
+            if !found.contains(&entry) {
+                found.push(entry);
+            }
+        }
+        stack.push(here);
+    }
+    found
+}
+
+/// Whether a package line names a path, as a workspace or path crate's does: `name v1.0 (/dir)`.
+fn has_path(text: &str) -> bool {
+    text.split('(')
+        .skip(1)
+        .any(|part| part.starts_with('/') || part.get(1..3) == Some(":\\"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_feature_deep_in_the_graph_is_found_with_who_turned_it_on() {
+        let tree = "\
+0my_game v0.1.0 (/games/my_game)
+1euc_diagnostics feature \"tools\"
+2euc_diagnostics v0.1.0 (/engine/crates/core/euc_diagnostics)
+3euc_memory feature \"default\"
+4euc_memory v0.1.0 (/engine/crates/core/euc_memory)
+2euc_memory feature \"leak-sampling\"
+3euc_memory v0.1.0 (/engine/crates/core/euc_memory) (*)
+1serde feature \"tools\"
+2serde v1.0.0
+1euc_transport feature \"tools\"
+2euc_transport v0.1.0 (/engine/crates/networking/euc_transport)
+1euc_platform feature \"editor\"
+2euc_platform v0.1.0 (https://github.com/olliechap/eucalyptus?rev=9430e13#9430e134)
+";
+        assert_eq!(
+            dev_features_in_tree(tree),
+            [
+                "euc_diagnostics/tools (turned on by my_game)",
+                "euc_memory/leak-sampling (turned on by euc_diagnostics/tools)",
+                "euc_transport/tools (turned on by my_game)",
+                "euc_platform/editor (turned on by my_game)",
+            ],
+            "an engine crate from git counts; a registry crate's own feature called tools does not"
+        );
+        let ship = profile("client-ship");
+        let err = ship.check_feature_tree("my_game", tree).unwrap_err();
+        assert!(err.contains("euc_memory/leak-sampling"), "{err}");
+        assert!(profile("dev").check_feature_tree("my_game", tree).is_ok());
+        assert!(ship
+            .check_feature_tree("my_game", "0my_game v0.1.0 (/games/my_game)\n")
+            .is_ok());
+    }
 
     fn profiles() -> Vec<BuildProfile> {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");

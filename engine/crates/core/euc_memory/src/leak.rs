@@ -81,6 +81,15 @@ static TABLE: Table = Table {
     slots: UnsafeCell::new([EMPTY; LEAK_CAPACITY]),
 };
 
+/// Releases the table's lock when dropped, so no path out of `with_table` keeps it.
+struct Unlock;
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        TABLE.lock.store(false, Ordering::Release);
+    }
+}
+
 /// Runs `f` on the table with its lock held. `f` must not allocate: an allocation in it could
 /// try to sample and spin on the lock forever.
 fn with_table<R>(f: impl FnOnce(&mut [Sample; LEAK_CAPACITY]) -> R) -> R {
@@ -98,18 +107,27 @@ fn with_table<R>(f: impl FnOnce(&mut [Sample; LEAK_CAPACITY]) -> R) -> R {
             std::thread::yield_now();
         }
     }
+    let _unlock = Unlock;
     // SAFETY: the lock is held, so no other reference to the slots exists.
-    let result = f(unsafe { &mut *TABLE.slots.get() });
-    TABLE.lock.store(false, Ordering::Release);
-    result
+    f(unsafe { &mut *TABLE.slots.get() })
 }
 
+/// The slot a block's address starts its probe at: the hash's top bits, as many as index the
+/// table, so any capacity that is a power of two stays in range.
 fn home(addr: usize) -> usize {
-    ((addr as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - 13)) as usize
+    const BITS: u32 = LEAK_CAPACITY.trailing_zeros();
+    const _: () = assert!(LEAK_CAPACITY.is_power_of_two() && BITS > 0);
+    ((addr as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BITS)) as usize
 }
 
-fn insert(sample: Sample) {
+/// Stores a sample, unless the table is full. `while_on` drops it instead when the rate is 0,
+/// read under the lock: `set_sample_rate(0)` clears the table under the same lock, so a sample
+/// taken before the rate changed cannot land after the clear.
+fn insert_with(sample: Sample, while_on: bool) {
     let stored = with_table(|slots| {
+        if while_on && RATE.load(Ordering::Relaxed) == 0 {
+            return Some(false);
+        }
         let start = home(sample.addr);
         let mut i = start;
         for _ in 0..LEAK_CAPACITY {
@@ -133,6 +151,11 @@ fn insert(sample: Sample) {
     if stored.is_none() {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+#[cfg(test)]
+fn insert(sample: Sample) {
+    insert_with(sample, false);
 }
 
 /// Removes `addr`'s sample, keeping linear probing's chains whole (backward-shift delete).
@@ -225,15 +248,18 @@ fn sample_alloc(addr: usize, size: usize, tag: MemTag, rate: u32) {
     }
     let mut frames = [0; MAX_FRAMES];
     let depth = capture(&mut frames);
-    insert(Sample {
-        addr,
-        size,
-        weight,
-        tag,
-        depth: depth as u8,
-        epoch: EPOCH.load(Ordering::Relaxed),
-        frames,
-    });
+    insert_with(
+        Sample {
+            addr,
+            size,
+            weight,
+            tag,
+            depth: depth as u8,
+            epoch: EPOCH.load(Ordering::Relaxed),
+            frames,
+        },
+        true,
+    );
     TAKEN.fetch_add(1, Ordering::Relaxed);
     let _ = SAMPLING.try_with(|on| on.set(false));
 }
@@ -247,22 +273,39 @@ pub(crate) fn on_free(addr: *mut u8) {
     remove(addr as usize);
 }
 
-/// Called by the allocator when a block moved from `from` to `to` with `size` bytes now.
+/// A sample taken out of the table while its block is resized.
+pub(crate) struct Moving(Sample);
+
+/// Called by the allocator before it resizes the block at `from`: takes its sample out, so a
+/// block another thread is handed at `from` meanwhile keeps its own sample (MEM-12).
 #[inline]
-pub(crate) fn on_move(from: *mut u8, to: *mut u8, size: usize) {
+pub(crate) fn begin_move(from: *mut u8) -> Option<Moving> {
     if LIVE.load(Ordering::Relaxed) == 0 {
-        return;
+        return None;
     }
-    if let Some(mut sample) = remove(from as usize) {
-        sample.addr = to as usize;
+    remove(from as usize).map(Moving)
+}
+
+/// Called after the resize with where the block is now and its size: the new address and size,
+/// or the old ones if the resize failed.
+#[inline]
+pub(crate) fn end_move(moving: Option<Moving>, at: *mut u8, size: usize) {
+    if let Some(Moving(mut sample)) = moving {
+        sample.addr = at as usize;
         sample.size = size;
-        insert(sample);
+        insert_with(sample, true);
     }
 }
 
 /// Walks the calling thread's stack into `frames`, skipping the sampler's own frames; returns
 /// how many it filled. Allocates nothing.
-#[cfg(all(unix, not(target_os = "emscripten")))]
+// 32-bit ARM outside Apple unwinds with EHABI, where `_Unwind_GetIP` is a macro, not a symbol,
+// so it takes the empty walk below.
+#[cfg(all(
+    unix,
+    not(target_os = "emscripten"),
+    not(all(target_arch = "arm", not(target_vendor = "apple")))
+))]
 #[inline(never)]
 fn capture(frames: &mut [usize; MAX_FRAMES]) -> usize {
     use std::ffi::{c_int, c_void};
@@ -298,7 +341,8 @@ fn capture(frames: &mut [usize; MAX_FRAMES]) -> usize {
     }
     let mut walk = Walk {
         frames,
-        // `capture`, `sample_alloc`, the allocator's method and `__rust_alloc`.
+        // `capture`, `sample_alloc` and the allocator's method (`on_alloc` is inlined); the
+        // first frame kept is `__rust_alloc`, or the caller where that is inlined.
         skip: 3,
         len: 0,
     };
@@ -323,7 +367,14 @@ fn capture(frames: &mut [usize; MAX_FRAMES]) -> usize {
     len
 }
 
-#[cfg(not(any(windows, all(unix, not(target_os = "emscripten")))))]
+#[cfg(not(any(
+    windows,
+    all(
+        unix,
+        not(target_os = "emscripten"),
+        not(all(target_arch = "arm", not(target_vendor = "apple")))
+    )
+)))]
 fn capture(_: &mut [usize; MAX_FRAMES]) -> usize {
     0
 }

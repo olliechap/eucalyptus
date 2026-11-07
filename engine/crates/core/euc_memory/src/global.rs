@@ -11,13 +11,21 @@
 //! - Each thread counts in its own counters and adds them to the process totals when a tag's
 //!   count or bytes pass a threshold, so [`tag_stats`] can lag by a few operations per thread.
 //!   [`flush_thread_counters`] adds the calling thread's counters now; a thread should call it
-//!   before it exits, since what it has not added is not counted.
+//!   before it exits, since what it has not added is not counted. The kernel's job workers call
+//!   it as they exit (MEM-10); another thread that exits without it leaves up to 64 KiB, or 127
+//!   operations, per tag out of the totals.
+//! - Counting reads a `thread_local!`. Linux, Windows and macOS have native TLS; on a target
+//!   without it, the first access allocates, which would recurse into this allocator, so a
+//!   console port must check that first.
+//! - Under Miri the backend is the system allocator, since Miri cannot run mimalloc's C code;
+//!   everything above it, the header arithmetic included, is the same code (MEM-10).
 //! - With a leak sample rate set, it also records sampled blocks for [`crate::LeakTracker`].
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
+#[cfg(not(miri))]
 use mimalloc::MiMalloc;
 
 use crate::{leak, MemTag};
@@ -35,7 +43,10 @@ const FLUSH_BYTES: i64 = 64 * 1024;
 const FLUSH_COUNT: u32 = 128;
 const TAGS: usize = 256;
 
+#[cfg(not(miri))]
 static BACKEND: MiMalloc = MiMalloc;
+#[cfg(miri)]
+static BACKEND: System = System;
 
 /// What [`EucAllocator`] has counted for one tag across the process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,11 +252,12 @@ unsafe fn write_header(base: *mut u8, offset: usize, tag: MemTag, size: usize) -
 unsafe fn header_tag(ptr: *mut u8) -> MemTag {
     // SAFETY: `write_header` put the header in the `HEADER` bytes before `ptr`, aligned.
     let word = unsafe { ptr.sub(HEADER).cast::<u64>().read() };
-    debug_assert_eq!(
-        word & !0xFF,
-        MAGIC,
-        "freed a large block EucAllocator did not make"
-    );
+    // A bad free is already undefined behaviour; a debug build stops on it. It aborts rather
+    // than panics: unwinding out of a global allocator is undefined, and a panic message
+    // allocates (MEM-10).
+    if cfg!(debug_assertions) && word & !0xFF != MAGIC {
+        std::process::abort();
+    }
     MemTag(word as u8)
 }
 
@@ -317,7 +329,9 @@ unsafe impl GlobalAlloc for EucAllocator {
             return;
         }
         let Some((large, offset)) = large_layout(layout) else {
-            unreachable!("a large block was made with this layout, so it is valid");
+            // A large block was made with this layout, so it is valid. Abort, not panic: a
+            // panic here would unwind out of the allocator and allocate its message.
+            std::process::abort();
         };
         // SAFETY: `ptr` is a live large block, so its header is in front of it.
         let tag = unsafe { header_tag(ptr) };
@@ -329,9 +343,12 @@ unsafe impl GlobalAlloc for EucAllocator {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let old = layout.size();
         if old < LARGE_ALLOCATION && new_size < LARGE_ALLOCATION {
+            let sample = leak::begin_move(ptr);
             // SAFETY: a small block is the backend's own; the caller meets `realloc`'s contract.
             let moved = unsafe { BACKEND.realloc(ptr, layout, new_size) };
-            if !moved.is_null() {
+            if moved.is_null() {
+                leak::end_move(sample, ptr, old);
+            } else {
                 count(
                     current_tag(),
                     Event::Resize {
@@ -340,7 +357,7 @@ unsafe impl GlobalAlloc for EucAllocator {
                     },
                     false,
                 );
-                leak::on_move(ptr, moved, new_size);
+                leak::end_move(sample, moved, new_size);
             }
             return moved;
         }
@@ -356,10 +373,12 @@ unsafe impl GlobalAlloc for EucAllocator {
             }
             // SAFETY: `ptr` is a live large block with its header in front.
             let tag = unsafe { header_tag(ptr) };
+            let sample = leak::begin_move(ptr);
             // SAFETY: `ptr - offset` is the backend block of `large`, and `grown` rounded up to
             // its alignment does not overflow (checked above). The header moves with the bytes.
             let base = unsafe { BACKEND.realloc(ptr.sub(offset), large, grown) };
             if base.is_null() {
+                leak::end_move(sample, ptr, old);
                 return base;
             }
             count(
@@ -372,7 +391,7 @@ unsafe impl GlobalAlloc for EucAllocator {
             );
             // SAFETY: `base` is a live block of `grown` bytes aligned to `offset`.
             let moved = unsafe { write_header(base, offset, tag, new_size) };
-            leak::on_move(ptr, moved, new_size);
+            leak::end_move(sample, moved, new_size);
             return moved;
         }
         // Crossing the threshold changes whether there is a header: allocate, copy, free.
@@ -592,6 +611,35 @@ mod tests {
         assert_eq!(after.live_bytes, before.live_bytes);
         assert_eq!(after.allocations, before.allocations + 16);
         assert_eq!(after.frees, after.allocations);
+    }
+
+    #[test]
+    fn plain_alloc_at_the_threshold_carries_a_header() {
+        let tag = MemTag(244);
+        let before = stats(tag);
+        // `alloc`, not `alloc_zeroed`: each has its own threshold test.
+        let layout = Layout::from_size_align(LARGE_ALLOCATION, 8).unwrap();
+        let ptr = with_tag(tag, || {
+            // SAFETY: the layout has a non-zero size.
+            unsafe { ALLOCATOR.alloc(layout) }
+        });
+        assert!(!ptr.is_null());
+        // SAFETY: `ptr` is a live block of `layout`, freed once on this thread.
+        unsafe {
+            assert_eq!(
+                header_tag(ptr),
+                tag,
+                "a block of exactly the threshold is large"
+            );
+            ALLOCATOR.dealloc(ptr, layout);
+        }
+        let after = stats(tag);
+        assert_eq!(after.live_bytes, before.live_bytes);
+        assert_eq!(
+            after.frees,
+            before.frees + 1,
+            "the free charged the header's tag"
+        );
     }
 
     #[test]

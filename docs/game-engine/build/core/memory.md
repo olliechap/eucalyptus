@@ -217,7 +217,7 @@ feature-graph check, BUILD-16; #114 as is).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-04 | todo |
+| M1 | S | MEM-04 | review |
 
 **Scope.** Make a tag's Hard pressure reachable: today `try_reserve` keeps `reserved <= hard`, so
 Hard never fires; treat `used >= hard`, or a refused reservation, as Hard, settle on the refusal
@@ -233,11 +233,32 @@ four, starting from the review's probes. This lands before the first `on_pressur
 **Spec.** Module spec What to build 9, MEMORY-D6 and the PressureScope note;
 `reviews/mem01-04-protected-review.md`, MEM-04 defects 1 to 4 (follow-up F1).
 
+**Built (review).** As scoped. Delivery is a `DELIVERY` mutex, never held with the state lock or
+while a callback runs, holding the newest undelivered change by sequence number: the first thread
+in delivers in a loop and picks up changes others or its callbacks leave, so a callback may still
+reserve and release. A change older than the last delivered, or one that coalesced back to the
+level last heard, is dropped. `init` keeps reservations and forgets refusals. Tests:
+`reaching_the_hard_budget_is_hard`, `a_refusal_reaches_subscribers`, `init_keeps_live_reservations`,
+`a_panicking_subscriber_is_skipped` and `changes_arrive_in_order_and_end_on_the_newest` (four
+threads, each crossing Soft and together Critical); `budgets_report_soft_and_hard_pressure` now
+expects the refusal to read Hard, and the budget tests that leaned on `init` clearing release what
+they reserve (the arena and virtual tests already did).
+
+After review (reviews/m1-batch-pr350-review.md): a change dropped for being back at the level last
+heard still records its sequence number, so an older change in flight cannot follow it
+(`a_coalesced_change_still_drops_an_older_one_in_flight`, deterministic); a request larger than
+the tag's whole hard budget does not latch (`a_request_past_the_whole_budget_is_not_pressure`);
+`try_reserve_quiet` is the crate-private reservation that changes nothing on refusal
+(`a_quiet_refusal_changes_nothing`). `on_pressure` documents that levels are coalesced, that a
+callback can run inside a `Drop` and once after `unsubscribe`. The refusal latch (Hard until the
+tag next reserves or releases) decays at frame-driven evaluation once MEM-06 brings it, and becomes
+per tag with `PressureScope`.
+
 ### MEM-10 Allocator verification
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-01 | todo |
+| M1 | S | MEM-01 | review |
 
 **Scope.** A Miri job: under `cfg(miri)` the allocator's backend becomes `System`, and `xtask ci`
 runs `cargo +nightly miri test -p euc_memory --lib` when Miri is installed, skipping the `virtual`
@@ -251,11 +272,27 @@ drift. Update the module spec's line that Miri cannot run.
 **Spec.** Module spec invariants 1 and 5 and Testing; `reviews/mem01-04-protected-review.md`, MEM-01
 named fixes and the surviving mutants (follow-up F2).
 
+**Built (review).** As scoped. The nightly is `MIRI_TOOLCHAIN` in `xtask/src/main.rs`
+(`nightly-2026-11-01`); `xtask miri` runs it through `rustup run`, and the `miri` step in
+`ci/pre-merge.ron` calls it. Under Miri 27 tests pass and 3 are ignored, in about four minutes.
+`header_tag` aborts in debug builds on a bad magic. The kernel's job workers call
+`flush_thread_counters` as they exit, which is a one-line change in `euc_kernel`; other threads keep
+the documented drift. New tests: `plain_alloc_at_the_threshold_carries_a_header`,
+`a_stale_release_after_reuse_keeps_the_new_value` and
+`aligned_block_returns_the_charge_when_the_allocation_fails` (ignored under Miri, which reports an
+allocation of `1 << 62` as resource exhaustion).
+
+After review: `xtask ci` records the step as skipped when that Miri is not installed, and fails it
+instead when the change since `--base` touches `engine/crates/core/euc_memory/` or the
+`MIRI_TOOLCHAIN` line, as does `xtask miri` run alone. `dealloc`'s `unreachable!` is an abort too;
+the `1 << 62` test is gated on 64-bit; `global.rs` notes that a target without native TLS would
+recurse.
+
 ### MEM-11 VirtualRange commit fallback and tests
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-03 | todo |
+| M1 | S | MEM-03 | review |
 
 **Scope.** When the step commit (`committed + 64 KiB`) is refused, retry at the needed size rounded
 to a page and name it in the error, so an allocation that fits the budget is not refused. Add a
@@ -266,11 +303,24 @@ that a Linux commit is advisory under heuristic overcommit.
 **Spec.** Module spec `VirtualRange` and invariant 4; `reviews/mem01-04-protected-review.md`, MEM-03
 named fixes (follow-up F3).
 
+**Built (review).** As scoped. `grow_to` tries the step and, when the budget or the OS refuses
+it, commits `needed` rounded to a page; both errors name `needed`. The test hook is a
+thread-local count of commits to refuse, in front of `sys::commit`, so parallel tests do not
+see each other's. Tests: `a_step_past_the_budget_falls_back_to_what_is_needed` (the review's
+100 KiB probe now commits 68 KiB), `commits_are_whole_pages`, `dropping_a_range_unmaps_it`
+(1 TiB reserved and dropped 256 times) and `a_refused_commit_returns_the_charge`, which also
+sees a refused step fall back. The module doc and the spec say a Linux commit is advisory.
+
+After review: the speculative step reserves with `try_reserve_quiet`, so a refusal that falls back
+is not pressure; only a refusal of what is needed latches Hard, which the fallback test now checks
+through a subscriber. `dropping_a_range_unmaps_it` is gated on 64-bit, and `OutOfMemory`'s doc names
+both meanings of `needed`.
+
 ### MEM-12 Leak sampler hardening
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-05 | todo |
+| M1 | S | MEM-05 | review |
 
 **Scope.** Remove a sampled block's sample before the backend realloc and reinsert it at the new
 address (or the old one on failure), with a test that reallocs a sampled block, so another thread
@@ -283,13 +333,28 @@ review: a sample inserted after `set_sample_rate(0)` cleared the table, the `ski
 **Spec.** Module spec Leak and fragmentation tracking; `reviews/mem01-04-protected-review.md`, #109
 named fixes (follow-up F4). Tools builds only.
 
+**Built (review).** As scoped. `leak::begin_move` and `end_move` replace `on_move`, around both
+realloc paths that keep a block; the crossing path already frees and samples afresh. The stub
+has the same pair, empty. `tests/leak_realloc.rs` (`a_resized_sample_follows_its_block`) grows a
+sampled small and large block, checks each sample has its new size and that the frees at the new
+addresses remove them; the mutant that reinserts at the old address fails it. The reload test
+picks system libraries `RTLD_NOLOAD` says are not mapped (libz, libresolv, libutil, libanl,
+libcrypt) and asserts at least one load was real. `home()` takes its shift from
+`LEAK_CAPACITY.trailing_zeros()` with a compile-time power-of-two check; the lock is released by
+a guard's `Drop`; an insert with the rate at 0, read under the lock, is dropped; the `skip`
+comment names three frames. On 32-bit ARM outside Apple `capture` is the empty walk. That
+target's build is not checked here, because mimalloc's C build needs a cross compiler.
+
 ### MEM-06 Per-subsystem budgets and per-cell arenas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | L | MEM-03, MEM-04, MEM-09 | todo |
 
-**Scope.** Budget profiles per subsystem loaded from settings; arenas per streamed world cell that
+**Scope.** The refusal latch MEM-09 added (Hard until the tag next reserves or releases) decays at
+frame-driven pressure evaluation, and becomes per tag with `PressureScope`; consider delivering
+callbacks at a frame boundary before io-streaming subscribes (reviews/m1-batch-pr350-review.md, N2).
+Budget profiles per subsystem loaded from settings; arenas per streamed world cell that
 are released in one call when the cell unloads; reports by cell for the streaming visualiser.
 
 **Spec.** [Evolution path](../../modules/core/memory.md#evolution-path) v2; world partition's cell lifecycle.

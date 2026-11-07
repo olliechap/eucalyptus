@@ -2,7 +2,9 @@
 //! `ci/profiles.ron`, after the shipping checks.
 //!
 //! A shipping server profile resolves each crate it builds from `cargo metadata` and refuses one
-//! that links a `client` or `tool` crate. `--dry-run` prints the Cargo command and stops.
+//! that links a `client` or `tool` crate. Every shipping profile also reads each crate's
+//! resolved feature graph from `cargo tree` and refuses a dev-only feature anywhere in it
+//! (BUILD-16). `--dry-run` prints the Cargo command and stops.
 //! `--time` builds twice, clean and then after touching one source file, and writes the two
 //! wall times to `target/build-times/<profile>.json`; a person copies them into
 //! `verify/baselines` when the reference machine runs it.
@@ -83,9 +85,54 @@ pub fn plan(root: &Path, args: &BuildArgs) -> Result<(BuildProfile, CargoPlan), 
             )?;
             profile.check_closure(&sides)?;
         }
+        // One tree for every crate the build compiles, since the build is one Cargo invocation
+        // and features unify across its roots.
+        profile.check_feature_tree(
+            &packages.join(", "),
+            &feature_tree(root, &profile, packages)?,
+        )?;
     }
     let plan = profile.plan(&args.packages, &BuildSettings::load(root), &host());
     Ok((profile, plan))
+}
+
+/// `cargo tree`'s feature graph for `packages` built together with the profile's features and
+/// target, for [`BuildProfile::check_feature_tree`].
+pub fn feature_tree(
+    root: &Path,
+    profile: &BuildProfile,
+    packages: &[String],
+) -> Result<String, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command.args(["tree", "-q", "--locked", "-e", "normal,features"]);
+    for package in packages {
+        command.args(["-p", package]);
+    }
+    command
+        .args(["--prefix", "depth", "-f", "{p}"])
+        .current_dir(root);
+    // A cross build is checked against its own target's dependencies (R6).
+    if let Some(target) = &profile.target {
+        command.args(["--target", target]);
+    }
+    if profile.no_default_features {
+        command.arg("--no-default-features");
+    }
+    if !profile.features.is_empty() {
+        command.args(["--features", &profile.features.join(",")]);
+    }
+    let out = command
+        .output()
+        .map_err(|err| format!("cargo tree: {err}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo tree -p {}: {}",
+            packages.join(" -p "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8(out.stdout).map_err(|err| format!("cargo tree: {err}"))
 }
 
 fn run(root: &Path, plan: &CargoPlan) -> Result<f64, String> {
@@ -196,5 +243,33 @@ mod tests {
         .unwrap();
         let err = plan(&root(), &args).unwrap_err();
         assert!(err.contains("euc_renderer (client)"), "{err}");
+        // The tools host turns on tools features, the leak sampler among them: a client build
+        // that ships refuses it, naming who turned each on.
+        let args = BuildArgs::parse(
+            ["--profile", "client-ship", "-p", "euc_engine_mcp"]
+                .map(String::from)
+                .to_vec(),
+        )
+        .unwrap();
+        let err = plan(&root(), &args).unwrap_err();
+        assert!(
+            err.contains("euc_memory/leak-sampling (turned on by"),
+            "{err}"
+        );
+        assert!(err.contains("euc_transport/tools (turned on by"), "{err}");
+    }
+
+    #[test]
+    fn the_feature_check_reads_the_profiles_target() {
+        // euc_memory takes windows-sys only on Windows: a cross build's tree has it, and a
+        // Linux build's does not, so each is checked against its own dependencies (R6).
+        let mut profile = BuildProfile::get(&root(), "client-ship").unwrap();
+        let packages = ["euc_memory".to_string()];
+        profile.target = Some("x86_64-pc-windows-msvc".into());
+        let windows = feature_tree(&root(), &profile, &packages).unwrap();
+        profile.target = Some("x86_64-unknown-linux-gnu".into());
+        let linux = feature_tree(&root(), &profile, &packages).unwrap();
+        assert!(windows.contains("windows-sys"), "{windows}");
+        assert!(!linux.contains("windows-sys"), "{linux}");
     }
 }
