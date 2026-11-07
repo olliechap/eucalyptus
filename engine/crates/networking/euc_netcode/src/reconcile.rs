@@ -32,7 +32,9 @@ use crate::predict::{
 };
 use crate::smooth::{smooth, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
-use crate::{InputHistory, NetcodeError, PredictedStep, ServerTimingReport, VisualError};
+use crate::{
+    InputHistory, NetcodeError, PredictedStep, ServerInputs, ServerTimingReport, VisualError,
+};
 
 /// The predicted components' newest server values, shared with the sink.
 type Shared = Arc<Mutex<Vec<Box<dyn Erased>>>>;
@@ -1113,7 +1115,24 @@ impl PredictionServer {
             first_time_predicted: true,
             inputs: Inputs::Server {
                 by_connection,
+                views: None,
                 host,
+            },
+        };
+        self.prediction.run_before(world, &cx);
+    }
+
+    /// [`Self::run_before_physics`] with the plugin's [`ServerInputs`], whose view times
+    /// [`PredictionContext::shot_view`] gives (NETC-06).
+    pub fn run_before_physics_with(&mut self, world: &mut World, inputs: &ServerInputs) {
+        self.update_predicted(world);
+        let cx = PredictionContext {
+            tick: inputs.tick,
+            first_time_predicted: true,
+            inputs: Inputs::Server {
+                by_connection: &inputs.by_connection,
+                views: Some(&inputs.views),
+                host: inputs.host.as_ref(),
             },
         };
         self.prediction.run_before(world, &cx);
@@ -1132,7 +1151,22 @@ impl PredictionServer {
             first_time_predicted: true,
             inputs: Inputs::Server {
                 by_connection,
+                views: None,
                 host,
+            },
+        };
+        self.prediction.run_after(world, &cx);
+    }
+
+    /// [`Self::run_after_physics`] with the plugin's [`ServerInputs`].
+    pub fn run_after_physics_with(&mut self, world: &mut World, inputs: &ServerInputs) {
+        let cx = PredictionContext {
+            tick: inputs.tick,
+            first_time_predicted: true,
+            inputs: Inputs::Server {
+                by_connection: &inputs.by_connection,
+                views: Some(&inputs.views),
+                host: inputs.host.as_ref(),
             },
         };
         self.prediction.run_after(world, &cx);

@@ -191,7 +191,8 @@ pub struct RootMotion {
 
 impl Component for RootMotion {}
 
-/// The capsule collider a pawn carries for its kinematic body.
+/// The capsule collider a pawn carries for its kinematic body. It is hit-relevant, so physics
+/// records its pose for lag-compensated hit checks (NETC-06).
 pub fn pawn_capsule(params: &MovementParams, crouched: bool) -> Collider {
     let shape = params.shape(crouched);
     Collider {
@@ -199,6 +200,7 @@ pub fn pawn_capsule(params: &MovementParams, crouched: bool) -> Collider {
             translation: Vec3::new(0.0, shape.center_height(), 0.0),
             ..Transform::IDENTITY
         },
+        hit_relevant: true,
         ..Collider::new(ShapeRef::capsule(shape.half_height, shape.radius))
     }
 }

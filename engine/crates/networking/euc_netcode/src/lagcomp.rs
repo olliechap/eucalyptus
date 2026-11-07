@@ -1,0 +1,577 @@
+//! Server lag compensation (NETC-06): checking each client's view time and rewinding the
+//! hit-relevant colliders to it.
+//!
+//! - **View time.** Each input frame carries its view lag (NETC-06's input message v2): how far
+//!   its tick is ahead of the server tick the client was drawing. The server takes the frame for
+//!   tick `S` and the view time is `S − lag`.
+//! - **The ceiling, from what the server measures.** A client's lag is its arrival lead, its
+//!   round trip and its interpolation delay. The server measures the first two and knows the
+//!   delay's ceiling, so a lag above `(srtt + 2·rttvar + interp_delay_max) · hz + lead + slack`
+//!   is clamped to it and counted (`ceiling_clamped`). The lead is the frame's arrival margin,
+//!   held within the server's own buffer target plus a tick, so a client cannot raise it by
+//!   sending early.
+//! - **The band, against sudden jumps.** [`LagCompensator::observe`] keeps an average and mean
+//!   deviation per connection (a plain average for the first 16 samples, then gains 0.05 and
+//!   0.1), and after those 16 clamps a lag outside `average ± (k · deviation + slack)` into the
+//!   band and counts it. `k` and `slack` are `netcode.view_time_deviation_k` and
+//!   `netcode.view_time_slack_ticks`. The lag is never less than one tick: the newest state
+//!   recorded when the systems for `S` run is `S − 1`'s. Clamping is per frame; escalation is
+//!   anti-cheat's, from each connection's [`ConnectionViewStats`].
+//! - **Window.** A lag past `netcode.max_rewind_ms` rewinds to the window's oldest tick (the
+//!   shooter must lead the target) and is counted as too old.
+//! - **No view time.** Before the warm-up, the shots trace the live world. After it, the
+//!   connection's average lag stands in, clamped like any other, so a client cannot pick the
+//!   rewound or the live world shot by shot.
+//! - **Rewound views.** [`LagCompensator::view_at`] maps the view time onto physics' own tick
+//!   count (the systems for tick `S` run before `S`'s physics step, so the rewind buffer's newest
+//!   tick is `S − 1`) and returns physics' owned `RewoundView`. The live simulation is never moved.
+
+use std::collections::BTreeMap;
+
+use euc_kernel::TickTime;
+use euc_physics::{PhysicsWorld, RewoundView};
+use euc_transport::ConnectionId;
+
+use crate::NetcodeError;
+
+/// Lag samples before the band is enforced and a missing view time is estimated: until then
+/// only the ceiling, the window and the one-tick floor apply.
+pub const VIEW_WARMUP_SAMPLES: u32 = 16;
+/// The average's gain per sample after the warm-up.
+const MEAN_GAIN: f64 = 0.05;
+/// The mean deviation's gain per sample after the warm-up.
+const DEV_GAIN: f64 = 0.1;
+/// The gain of each connection's recent clamp rate, per frame (about a second at 60 Hz).
+const RATE_GAIN: f32 = 1.0 / 60.0;
+
+/// The lag compensator's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LagCompensationConfig {
+    pub tick_hz: u32,
+    /// `netcode.max_rewind_ms`: the oldest view time a shot is checked at.
+    pub max_rewind_ms: u32,
+    /// `netcode.view_time_slack_ticks`: the band's and the ceiling's fixed part, in ticks.
+    pub view_slack_ticks: f32,
+    /// `netcode.view_time_deviation_k`: the band's multiple of the lag's mean deviation.
+    pub view_deviation_k: f32,
+    /// `netcode.interp_delay_max_ms`: the most interpolation delay a client draws with. The
+    /// server plugin sets it from `NetcodeConfig::interpolation`.
+    pub interp_delay_max_ms: f32,
+}
+
+impl Default for LagCompensationConfig {
+    fn default() -> Self {
+        Self {
+            tick_hz: 60,
+            max_rewind_ms: 250,
+            view_slack_ticks: 1.0,
+            view_deviation_k: 2.0,
+            interp_delay_max_ms: 100.0,
+        }
+    }
+}
+
+/// What the server measures of one connection, for the lag ceiling.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewMeasure {
+    /// Transport's smoothed round trip and its variation (`TransportStats`).
+    pub srtt_ms: f32,
+    pub rttvar_ms: f32,
+    /// How many ticks early the connection's newest frames arrive (`ServerInputBuffer`'s
+    /// margin), if any have.
+    pub arrival_lead_ticks: Option<f64>,
+    /// The connection's input buffer target in ticks: the lead is held within it plus a tick.
+    pub buffer_target_ticks: f64,
+}
+
+/// What [`LagCompensator::observe`] made of a frame's view time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ViewCheck {
+    /// Inside the band and under the ceiling.
+    Accepted,
+    /// Outside the band or over the ceiling (or after the newest state): moved into it. The
+    /// claimed time is kept.
+    Clamped { claimed: TickTime },
+    /// Older than the rewind window, after any clamp: rewound to the window's oldest tick.
+    TooOld,
+    /// No view time after the warm-up: the connection's average lag, clamped.
+    Estimated,
+    /// No view time before the warm-up: shots trace the live world.
+    Missing,
+}
+
+/// One connection's view time for the tick being simulated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShotView {
+    /// The time to rewind to. For `Missing`, the tick before the one being simulated.
+    pub view: TickTime,
+    pub check: ViewCheck,
+    /// The frame was synthesised by the server (the client's was missing).
+    pub synthesized: bool,
+}
+
+impl ShotView {
+    /// Whether a shot from this frame is checked in a rewound view.
+    pub fn rewinds(&self) -> bool {
+        !matches!(self.check, ViewCheck::Missing)
+    }
+}
+
+/// Counts since the server started, over every connection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LagCompensationStats {
+    /// Frames observed with a view time.
+    pub observed: u64,
+    /// Frames whose view time was moved into the band or under the ceiling.
+    pub clamped: u64,
+    /// Of those, frames over the measured ceiling.
+    pub ceiling_clamped: u64,
+    /// Frames whose view time was past the rewind window, rewound to its oldest tick.
+    pub too_old: u64,
+    /// Frames with no view time (estimated after the warm-up).
+    pub missing: u64,
+    /// Rewound views built.
+    pub views: u64,
+    /// Rewound views refused (no rewind history, or a time outside physics' window).
+    pub view_failures: u64,
+    /// Firing steps from a client traced in the live world because no rewound view was
+    /// available or the connection had not warmed up.
+    pub live_fallbacks: u64,
+}
+
+/// One connection's counts, for anti-cheat (ACHT-01) to read: signals, never a punishment here.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConnectionViewStats {
+    pub observed: u64,
+    pub clamped: u64,
+    pub ceiling_clamped: u64,
+    pub too_old: u64,
+    pub missing: u64,
+    /// Firing steps checked, and those from synthesised frames (a lag switch's burst).
+    pub shots: u64,
+    pub synthesized_shots: u64,
+    /// The share of recent frames clamped or too old, averaged over about a second.
+    pub recent_clamp_rate: f32,
+    /// The newest measured ceiling, in ticks.
+    pub ceiling_ticks: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LagEstimate {
+    mean: f64,
+    dev: f64,
+    samples: u32,
+    stats: ConnectionViewStats,
+}
+
+/// The server's lag compensation: one per server world, a resource the netcode server plugin
+/// inserts. Gameplay asks it for a rewound view at a shooter's [`ShotView`].
+#[derive(Debug)]
+pub struct LagCompensator {
+    config: LagCompensationConfig,
+    estimates: BTreeMap<ConnectionId, LagEstimate>,
+    stats: LagCompensationStats,
+}
+
+impl euc_ecs::Resource for LagCompensator {}
+
+impl LagCompensator {
+    pub fn new(config: LagCompensationConfig) -> Self {
+        Self {
+            config,
+            estimates: BTreeMap::new(),
+            stats: LagCompensationStats::default(),
+        }
+    }
+
+    pub fn config(&self) -> &LagCompensationConfig {
+        &self.config
+    }
+
+    /// `netcode.max_rewind_ms` in ticks, rounded down.
+    pub fn max_rewind_ticks(&self) -> u32 {
+        (u64::from(self.config.max_rewind_ms) * u64::from(self.config.tick_hz) / 1000) as u32
+    }
+
+    /// The most lag a connection with `measure` can have, in ticks (see the module docs).
+    pub fn ceiling_ticks(&self, measure: &ViewMeasure) -> f64 {
+        let hz = f64::from(self.config.tick_hz);
+        let finite = |v: f32| {
+            if v.is_finite() {
+                f64::from(v.max(0.0))
+            } else {
+                0.0
+            }
+        };
+        let rtt_ms = finite(measure.srtt_ms) + 2.0 * finite(measure.rttvar_ms);
+        let target = if measure.buffer_target_ticks.is_finite() {
+            measure.buffer_target_ticks.max(0.0)
+        } else {
+            0.0
+        };
+        let lead = measure
+            .arrival_lead_ticks
+            .filter(|l| l.is_finite())
+            .unwrap_or(target)
+            .clamp(0.0, target + 1.0);
+        let ceiling = (rtt_ms + finite(self.config.interp_delay_max_ms)) * hz / 1000.0
+            + lead
+            + f64::from(self.config.view_slack_ticks);
+        ceiling.max(1.0)
+    }
+
+    /// Checks one connection's view time for the frame taken for `tick` (`None` when the frame
+    /// carried none), against `measure`, and returns the time its shots rewind to. Once a tick
+    /// per connection, in the take; it updates the connection's lag estimate and counts.
+    pub fn observe(
+        &mut self,
+        conn: ConnectionId,
+        tick: u64,
+        claimed: Option<TickTime>,
+        measure: &ViewMeasure,
+        synthesized: bool,
+    ) -> ShotView {
+        let now = tick as f64;
+        let ceiling = self.ceiling_ticks(measure);
+        let window = f64::from(self.max_rewind_ticks()).max(1.0);
+        let mut e = self.estimates.get(&conn).copied().unwrap_or_default();
+        e.stats.ceiling_ticks = ceiling;
+        let warm = e.samples >= VIEW_WARMUP_SAMPLES;
+        let lag = match claimed {
+            Some(c) => Some(now - c.as_ticks_f64()),
+            None if warm => Some(e.mean),
+            None => None,
+        };
+        let Some(lag) = lag else {
+            self.stats.missing += 1;
+            e.stats.missing += 1;
+            self.estimates.insert(conn, e);
+            return ShotView {
+                view: TickTime::new(tick.saturating_sub(1), 0.0),
+                check: ViewCheck::Missing,
+                synthesized,
+            };
+        };
+        let (mut low, mut high) = (1.0, ceiling);
+        if warm {
+            let band = f64::from(self.config.view_deviation_k) * e.dev
+                + f64::from(self.config.view_slack_ticks);
+            low = (e.mean - band).max(1.0);
+            high = (e.mean + band).min(ceiling).max(low);
+        }
+        let mut kept = if lag.is_finite() {
+            lag.clamp(low, high)
+        } else {
+            low
+        };
+        let clamped = kept != lag;
+        if claimed.is_some() {
+            self.stats.observed += 1;
+            e.stats.observed += 1;
+            if clamped {
+                self.stats.clamped += 1;
+                e.stats.clamped += 1;
+                if lag > ceiling {
+                    self.stats.ceiling_clamped += 1;
+                    e.stats.ceiling_clamped += 1;
+                }
+            }
+            // The estimate follows the kept lag, so a lie moves it a band at a time at most
+            // and never past the ceiling. A plain average while warming up.
+            e.samples = e.samples.saturating_add(1);
+            if e.samples <= VIEW_WARMUP_SAMPLES {
+                let n = f64::from(e.samples);
+                e.dev += ((kept - e.mean).abs() - e.dev) / n;
+                e.mean += (kept - e.mean) / n;
+            } else {
+                e.dev += ((kept - e.mean).abs() - e.dev) * DEV_GAIN;
+                e.mean += (kept - e.mean) * MEAN_GAIN;
+            }
+        } else {
+            self.stats.missing += 1;
+            e.stats.missing += 1;
+        }
+        let too_old = kept > window;
+        if too_old {
+            kept = window;
+            self.stats.too_old += 1;
+            e.stats.too_old += 1;
+        }
+        let flagged = if clamped || too_old { 1.0 } else { 0.0 };
+        e.stats.recent_clamp_rate += (flagged - e.stats.recent_clamp_rate) * RATE_GAIN;
+        self.estimates.insert(conn, e);
+        ShotView {
+            view: TickTime::from_ticks_f64(now - kept),
+            check: match claimed {
+                _ if too_old => ViewCheck::TooOld,
+                None => ViewCheck::Estimated,
+                Some(claimed) if clamped => ViewCheck::Clamped { claimed },
+                Some(_) => ViewCheck::Accepted,
+            },
+            synthesized,
+        }
+    }
+
+    /// Keeps the estimates of the connections `keep` names and drops the rest (those that left).
+    pub fn retain(&mut self, mut keep: impl FnMut(ConnectionId) -> bool) {
+        self.estimates.retain(|c, _| keep(*c));
+    }
+
+    /// A connection's lag estimate in ticks, `(average, mean deviation, samples)`.
+    pub fn lag_estimate(&self, conn: ConnectionId) -> Option<(f64, f64, u32)> {
+        self.estimates
+            .get(&conn)
+            .map(|e| (e.mean, e.dev, e.samples))
+    }
+
+    /// One connection's counts, for anti-cheat.
+    pub fn connection_stats(&self, conn: ConnectionId) -> Option<ConnectionViewStats> {
+        self.estimates.get(&conn).map(|e| e.stats)
+    }
+
+    /// Counts a client's firing step checked against `shot`.
+    pub fn note_shot(&mut self, conn: ConnectionId, shot: &ShotView) {
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            e.stats.shots += 1;
+            if shot.synthesized {
+                e.stats.synthesized_shots += 1;
+            }
+        }
+    }
+
+    /// The hit-relevant colliders where they were at `view` (a server tick), and the rest of
+    /// the world as it is, while the systems for `tick` run (before its physics step). Refuses a
+    /// world without rewind history (`physics.rewind_ticks` 0) and a time outside its window or
+    /// after `tick − 1`.
+    pub fn view_at(
+        &mut self,
+        physics: &PhysicsWorld,
+        tick: u64,
+        view: TickTime,
+    ) -> Result<RewoundView, NetcodeError> {
+        let Some(rewind) = physics.rewind() else {
+            self.stats.view_failures += 1;
+            return Err(NetcodeError::NoRewind);
+        };
+        let back = tick.saturating_sub(1) as f64 - view.as_ticks_f64();
+        let at = rewind.newest_tick() as f64 - back;
+        let max_ticks = self.max_rewind_ticks();
+        let out = || NetcodeError::OutsideRewindWindow {
+            view_tick: view.tick,
+            now: tick,
+            max_ticks,
+        };
+        if !(back >= 0.0 && at >= rewind.oldest_tick() as f64) {
+            self.stats.view_failures += 1;
+            return Err(out());
+        }
+        match rewind.view_at(&physics.query(), TickTime::from_ticks_f64(at)) {
+            Ok(v) => {
+                self.stats.views += 1;
+                Ok(v)
+            }
+            Err(_) => {
+                self.stats.view_failures += 1;
+                Err(out())
+            }
+        }
+    }
+
+    /// Counts a client's firing step traced in the live world.
+    pub fn note_live_fallback(&mut self) {
+        self.stats.live_fallbacks += 1;
+    }
+
+    pub fn stats(&self) -> LagCompensationStats {
+        self.stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn() -> ConnectionId {
+        ConnectionId(1)
+    }
+
+    fn at(ticks: f64) -> Option<TickTime> {
+        Some(TickTime::from_ticks_f64(ticks))
+    }
+
+    /// A 200 ms round trip: a ceiling of 20 ticks, past the 15-tick window.
+    fn far() -> ViewMeasure {
+        ViewMeasure {
+            srtt_ms: 200.0,
+            rttvar_ms: 0.0,
+            arrival_lead_ticks: Some(1.0),
+            buffer_target_ticks: 1.0,
+        }
+    }
+
+    /// A 50 ms round trip: (50 + 2·5 + 100) ms is 9.6 ticks, + 1 lead + 1 slack = 11.6.
+    fn near() -> ViewMeasure {
+        ViewMeasure {
+            srtt_ms: 50.0,
+            rttvar_ms: 5.0,
+            arrival_lead_ticks: Some(1.0),
+            buffer_target_ticks: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_ceiling_comes_from_measurements_and_the_lead_is_held() {
+        let lc = LagCompensator::new(LagCompensationConfig::default());
+        assert!((lc.ceiling_ticks(&near()) - 11.6).abs() < 1e-9);
+        // Sending 18 ticks early does not raise it: the lead is held within the target + 1.
+        let early = ViewMeasure {
+            arrival_lead_ticks: Some(18.0),
+            ..near()
+        };
+        assert!((lc.ceiling_ticks(&early) - 12.6).abs() < 1e-9);
+        // No margin yet: the target stands in. Nonsense measures give the floor's sense.
+        let none = ViewMeasure {
+            arrival_lead_ticks: None,
+            ..near()
+        };
+        assert!((lc.ceiling_ticks(&none) - 11.6).abs() < 1e-9);
+        let bad = ViewMeasure {
+            srtt_ms: f32::NAN,
+            rttvar_ms: -5.0,
+            arrival_lead_ticks: Some(f64::INFINITY),
+            buffer_target_ticks: f64::NAN,
+        };
+        assert!((lc.ceiling_ticks(&bad) - 7.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_steady_lag_is_accepted_and_an_outlier_clamped() {
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        for tick in 1000..1100u64 {
+            let v = lc.observe(conn(), tick, at(tick as f64 - 6.25), &far(), false);
+            assert_eq!(v.check, ViewCheck::Accepted, "tick {tick}");
+            assert!((v.view.as_ticks_f64() - (tick as f64 - 6.25)).abs() < 1e-3);
+        }
+        // Backtracking 8 ticks further: clamped to the band (deviation 0, slack 1 tick).
+        let v = lc.observe(conn(), 1100, at(1100.0 - 14.25), &far(), false);
+        assert!(matches!(v.check, ViewCheck::Clamped { .. }));
+        let lag = 1100.0 - v.view.as_ticks_f64();
+        assert!((lag - 7.25).abs() < 0.05, "lag {lag}");
+        assert_eq!(lc.stats().clamped, 1);
+        assert_eq!(lc.stats().ceiling_clamped, 0);
+        // A view after the newest state is moved back to it.
+        let mut fresh = LagCompensator::new(LagCompensationConfig::default());
+        let v = fresh.observe(conn(), 50, at(52.0), &far(), false);
+        assert!(matches!(v.check, ViewCheck::Clamped { .. }));
+        assert_eq!(v.view, TickTime::new(49, 0.0));
+    }
+
+    #[test]
+    fn the_largest_lag_from_connect_is_clamped_to_the_ceiling() {
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        for tick in 100..400u64 {
+            let v = lc.observe(conn(), tick, at(tick as f64 - 15.0), &near(), false);
+            assert!(matches!(v.check, ViewCheck::Clamped { .. }), "tick {tick}");
+            let lag = tick as f64 - v.view.as_ticks_f64();
+            assert!((lag - 11.6).abs() < 1e-3, "tick {tick}: lag {lag}");
+        }
+        let c = lc.connection_stats(conn()).unwrap();
+        assert_eq!((c.observed, c.clamped, c.ceiling_clamped), (300, 300, 300));
+        assert!(c.recent_clamp_rate > 0.99);
+        assert!((lc.lag_estimate(conn()).unwrap().0 - 11.6).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_slow_drift_stops_at_the_ceiling_and_shows_in_its_counts() {
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        let mut lag = 6.0;
+        let mut kept = Vec::new();
+        for tick in 1000..1000 + 60 * 30u64 {
+            let v = lc.observe(conn(), tick, at(tick as f64 - lag), &near(), false);
+            kept.push(tick as f64 - v.view.as_ticks_f64());
+            // Half a tick a second.
+            lag += 0.5 / 60.0;
+        }
+        assert!(kept.iter().all(|&k| k <= 11.6 + 1e-3));
+        assert!(*kept.last().unwrap() > 11.5, "it reached the ceiling");
+        let c = lc.connection_stats(conn()).unwrap();
+        // Past 11.6 ticks from 6: the last ~19 s are over the ceiling.
+        assert!(c.ceiling_clamped > 60 * 18, "{c:?}");
+        assert!(c.recent_clamp_rate > 0.99, "{c:?}");
+        assert_eq!(lc.connection_stats(ConnectionId(2)), None);
+    }
+
+    #[test]
+    fn a_lag_past_the_window_rewinds_to_its_oldest_tick() {
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        assert_eq!(lc.max_rewind_ticks(), 15);
+        let v = lc.observe(conn(), 100, at(100.0 - 18.0), &far(), false);
+        assert_eq!(v.check, ViewCheck::TooOld);
+        assert!(v.rewinds());
+        assert_eq!(v.view, TickTime::new(85, 0.0));
+        let s = lc.stats();
+        assert_eq!((s.too_old, s.observed), (1, 1));
+        assert_eq!(lc.connection_stats(conn()).unwrap().too_old, 1);
+    }
+
+    #[test]
+    fn a_missing_view_time_is_live_until_warm_then_estimated() {
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        let v = lc.observe(conn(), 100, None, &far(), true);
+        assert_eq!(v.check, ViewCheck::Missing);
+        assert!(!v.rewinds() && v.synthesized);
+        for tick in 101..140u64 {
+            lc.observe(conn(), tick, at(tick as f64 - 7.5), &far(), false);
+        }
+        // Dropping the presence bit after the warm-up: the average lag, rewound.
+        let v = lc.observe(conn(), 140, None, &far(), false);
+        assert_eq!(v.check, ViewCheck::Estimated);
+        assert!(v.rewinds());
+        assert!((v.view.as_ticks_f64() - 132.5).abs() < 1e-3, "{:?}", v.view);
+        let c = lc.connection_stats(conn()).unwrap();
+        assert_eq!((c.missing, c.observed), (2, 39));
+        lc.note_shot(conn(), &v);
+        lc.note_shot(
+            conn(),
+            &ShotView {
+                synthesized: true,
+                ..v
+            },
+        );
+        let c = lc.connection_stats(conn()).unwrap();
+        assert_eq!((c.shots, c.synthesized_shots), (2, 1));
+    }
+
+    #[test]
+    fn the_band_follows_a_real_change_of_lag() {
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        let mut tick = 0u64;
+        for _ in 0..200 {
+            tick += 1;
+            lc.observe(
+                conn(),
+                tick + 100,
+                at((tick + 100) as f64 - 5.0),
+                &far(),
+                false,
+            );
+        }
+        // The route gets 6 ticks longer: clamped at first, accepted within a few seconds.
+        let mut first_accept = None;
+        for i in 0..600 {
+            tick += 1;
+            let v = lc.observe(
+                conn(),
+                tick + 100,
+                at((tick + 100) as f64 - 11.0),
+                &far(),
+                false,
+            );
+            if v.check == ViewCheck::Accepted && first_accept.is_none() {
+                first_accept = Some(i);
+            }
+        }
+        let i = first_accept.expect("the band never reached the new lag");
+        assert!(i > 0 && i < 180, "accepted after {i} frames");
+    }
+}

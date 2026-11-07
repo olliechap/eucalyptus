@@ -1,8 +1,11 @@
-//! The client's input history and sender, and the input message codec (NETC-02).
+//! The client's input history and sender, and the input message codec (NETC-02, NETC-06).
 //!
-//! The message (`euc.netcode.input` v1) is newest first: a 4-bit count, the newest frame with
+//! The message (`euc.netcode.input` v2) is newest first: a 4-bit count, the newest frame with
 //! its tick sent whole (`InputFrame::write` against no frame), then each older frame delta-coded
 //! against the newer one before it (a negative zig-zag tick delta); then zero padding to a byte.
+//! Each frame is followed by its view lag (v2): a presence bit, then a varuint of how far the
+//! frame's tick is ahead of the server tick the client was drawing, in 1/16 ticks, at most
+//! [`MAX_VIEW_LAG`]. The server rewinds a shot's targets to that view time (NETC-06).
 //! Newest first lets the server stop decoding at the first frame it no longer needs, since the
 //! older copies are usually ones it already holds. There is no baseline from earlier packets: on
 //! an unreliable channel each message decodes on its own, so a lost packet costs only itself. A
@@ -20,6 +23,22 @@ pub const MAX_SENT_FRAMES: usize = 12;
 /// Room for the most a message can hold: 15 frames of the largest legal schema with every field
 /// at its widest is about 860 bytes.
 pub const MAX_INPUT_MESSAGE_BYTES: usize = 1200;
+/// View lags are in 1/16 ticks.
+pub const VIEW_LAG_STEPS_PER_TICK: u32 = 16;
+/// The largest view lag a message carries: 256 ticks, past any rewind window. A reader refuses
+/// a larger one.
+pub const MAX_VIEW_LAG: u16 = 4096;
+
+/// The view lag in 1/16 ticks for a frame at `tick` drawn at server tick `view` (fractional):
+/// rounded, 0 for a view at or after the frame, at most [`MAX_VIEW_LAG`]; `None` for a view
+/// that is not finite.
+pub fn view_lag(tick: u64, view: f64) -> Option<u16> {
+    if !view.is_finite() {
+        return None;
+    }
+    let lag = ((tick as f64 - view) * f64::from(VIEW_LAG_STEPS_PER_TICK)).round();
+    Some(lag.clamp(0.0, f64::from(MAX_VIEW_LAG)) as u16)
+}
 
 /// The client's frames by tick, kept until acked and after that while the ring has room
 /// (NETC-03 re-simulates from them). A ring of a fixed capacity, at least
@@ -27,6 +46,8 @@ pub const MAX_INPUT_MESSAGE_BYTES: usize = 1200;
 #[derive(Clone, Debug)]
 pub struct InputHistory {
     slots: Vec<Option<InputFrame>>,
+    /// Each slot's view lag (in 1/16 ticks), beside its frame.
+    views: Vec<Option<u16>>,
     newest: Option<u64>,
     acked: Option<u64>,
 }
@@ -36,6 +57,7 @@ impl InputHistory {
     pub fn new(capacity: usize) -> Self {
         Self {
             slots: vec![None; capacity.max(MAX_SENT_FRAMES)],
+            views: vec![None; capacity.max(MAX_SENT_FRAMES)],
             newest: None,
             acked: None,
         }
@@ -48,6 +70,15 @@ impl InputHistory {
     /// Stores a frame under its own tick, which must be above the newest (a `Resync` may skip
     /// ticks; a `Hold` pushes nothing) and below `MAX_WIRE_TICK`.
     pub fn push(&mut self, frame: InputFrame) -> Result<(), NetcodeError> {
+        self.push_with_view(frame, None)
+    }
+
+    /// [`Self::push`], with the frame's view lag ([`view_lag`]) sent beside it.
+    pub fn push_with_view(
+        &mut self,
+        frame: InputFrame,
+        view_lag: Option<u16>,
+    ) -> Result<(), NetcodeError> {
         if let Some(newest) = self.newest
             && frame.tick <= newest
         {
@@ -64,6 +95,7 @@ impl InputHistory {
         self.newest = Some(frame.tick);
         let slot = self.slot(frame.tick);
         self.slots[slot] = Some(frame);
+        self.views[slot] = view_lag.map(|v| v.min(MAX_VIEW_LAG));
         Ok(())
     }
 
@@ -72,6 +104,12 @@ impl InputHistory {
         self.slots[self.slot(tick)]
             .as_ref()
             .filter(|frame| frame.tick == tick)
+    }
+
+    /// The view lag stored with the frame for `tick`, if the ring holds it and it had one.
+    pub fn view_lag(&self, tick: u64) -> Option<u16> {
+        self.get(tick)?;
+        self.views[self.slot(tick)]
     }
 
     /// The frames held for `from..=to_inclusive`, oldest first, skipping ticks with none.
@@ -153,16 +191,19 @@ impl InputSender {
         if frames.len() > count {
             frames.drain(..frames.len() - count);
         }
-        write_message(&frames, schema, out)?;
+        let views: Vec<Option<u16>> = frames.iter().map(|f| history.view_lag(f.tick)).collect();
+        write_message(&frames, &views, schema, out)?;
         Ok(frames.len())
     }
 }
 
-/// Writes one `euc.netcode.input` v1 message from 1 to 15 frames given oldest first with
+/// Writes one `euc.netcode.input` v2 message from 1 to 15 frames given oldest first with
 /// increasing ticks: the count, then the newest frame whole, then each older frame delta-coded
-/// against the newer one before it.
+/// against the newer one before it, each with its view lag from `views` (beside `frames`; a
+/// missing entry sends none).
 pub(crate) fn write_message(
     frames: &[InputFrame],
+    views: &[Option<u16>],
     schema: &InputSchema,
     out: &mut Vec<u8>,
 ) -> Result<(), NetcodeError> {
@@ -182,9 +223,18 @@ pub(crate) fn write_message(
     let encode = |e: euc_input::InputError| NetcodeError::EncodeInput(e.to_string());
     w.write_bits(frames.len() as u64, 4)
         .map_err(|_| NetcodeError::EncodeInput("message too long".to_string()))?;
+    let long = |_| NetcodeError::EncodeInput("message too long".to_string());
     let mut newer: Option<&InputFrame> = None;
-    for frame in frames.iter().rev() {
+    for (i, frame) in frames.iter().enumerate().rev() {
         frame.write(newer, &mut w, schema).map_err(encode)?;
+        match views.get(i).copied().flatten() {
+            Some(lag) => {
+                w.write_bool(true).map_err(long)?;
+                w.write_varuint(u64::from(lag.min(MAX_VIEW_LAG)))
+                    .map_err(long)?;
+            }
+            None => w.write_bool(false).map_err(long)?,
+        }
         newer = Some(frame);
     }
     let used = w.finish();
@@ -199,14 +249,15 @@ pub(crate) enum Visit {
     Stop,
 }
 
-/// Decodes a message newest frame first, handing each frame to `visit` until it says stop.
-/// Refuses (and has handed over nothing past the fault) a zero count, a frame
-/// `InputFrame::read` refuses, a tick not below the frame before, and, when every frame was
-/// read, more than 7 trailing bits or a set padding bit. Never panics.
+/// Decodes a message newest frame first, handing each frame and its view lag to `visit` until
+/// it says stop. Refuses (and has handed over nothing past the fault) a zero count, a frame
+/// `InputFrame::read` refuses, a tick not below the frame before, a view lag past
+/// [`MAX_VIEW_LAG`], and, when every frame was read, more than 7 trailing bits or a set padding
+/// bit. Never panics.
 pub(crate) fn read_message(
     bytes: &[u8],
     schema: &InputSchema,
-    mut visit: impl FnMut(&InputFrame) -> Visit,
+    mut visit: impl FnMut(&InputFrame, Option<u16>) -> Visit,
 ) -> Result<(), NetcodeError> {
     let mut r = BitReader::new(bytes);
     let count = r
@@ -223,7 +274,17 @@ pub(crate) fn read_message(
         if newer.as_ref().is_some_and(|n| frame.tick >= n.tick) {
             return Err(NetcodeError::MalformedInput("frame ticks do not decrease"));
         }
-        if visit(&frame) == Visit::Stop {
+        let truncated = |_| NetcodeError::MalformedInput("truncated");
+        let view = if r.read_bool().map_err(truncated)? {
+            let lag = r.read_varuint().map_err(truncated)?;
+            if lag > u64::from(MAX_VIEW_LAG) {
+                return Err(NetcodeError::MalformedInput("a view lag past the bound"));
+            }
+            Some(lag as u16)
+        } else {
+            None
+        };
+        if visit(&frame, view) == Visit::Stop {
             return Ok(());
         }
         newer = Some(frame);
@@ -242,16 +303,28 @@ pub(crate) fn read_message(
     Ok(())
 }
 
-/// Decodes one whole `euc.netcode.input` v1 message, returning its frames oldest first.
+/// Decodes one whole `euc.netcode.input` v2 message, returning its frames oldest first.
 /// Refuses a zero count, any frame `InputFrame::read` refuses, ticks that do not decrease from
-/// the newest, more than 7 trailing bits and a set padding bit. Never panics.
+/// the newest, a view lag past [`MAX_VIEW_LAG`], more than 7 trailing bits and a set padding
+/// bit. Never panics.
 pub fn decode_input_message(
     bytes: &[u8],
     schema: &InputSchema,
 ) -> Result<Vec<InputFrame>, NetcodeError> {
+    Ok(decode_input_message_with_views(bytes, schema)?
+        .into_iter()
+        .map(|(frame, _)| frame)
+        .collect())
+}
+
+/// [`decode_input_message`], with each frame's view lag.
+pub fn decode_input_message_with_views(
+    bytes: &[u8],
+    schema: &InputSchema,
+) -> Result<Vec<(InputFrame, Option<u16>)>, NetcodeError> {
     let mut frames = Vec::with_capacity(MAX_REDUNDANT_FRAMES);
-    read_message(bytes, schema, |frame| {
-        frames.push(frame.clone());
+    read_message(bytes, schema, |frame, view| {
+        frames.push((frame.clone(), view));
         Visit::Continue
     })?;
     frames.reverse();
@@ -292,13 +365,46 @@ mod tests {
     #[test]
     fn padding_is_checked() {
         let mut out = Vec::new();
-        write_message(&[frame(5), frame(6)], &schema(), &mut out).unwrap();
+        write_message(&[frame(5), frame(6)], &[], &schema(), &mut out).unwrap();
         assert_eq!(decode_input_message(&out, &schema()).unwrap().len(), 2);
         let mut extra = out.clone();
         extra.push(0);
         assert_eq!(
             decode_input_message(&extra, &schema()),
             Err(NetcodeError::MalformedInput("bytes after the frames"))
+        );
+    }
+
+    #[test]
+    fn view_lags_round_trip_and_are_bounded() {
+        let mut h = InputHistory::new(16);
+        h.push_with_view(frame(20), view_lag(20, 12.5)).unwrap();
+        h.push(frame(21)).unwrap();
+        h.push_with_view(frame(22), view_lag(22, 30.0)).unwrap();
+        assert_eq!(h.view_lag(20), Some(120));
+        assert_eq!(h.view_lag(21), None);
+        // A view after the frame is no lag; a huge one stops at the bound.
+        assert_eq!(h.view_lag(22), Some(0));
+        assert_eq!(view_lag(5000, 0.0), Some(MAX_VIEW_LAG));
+        assert_eq!(view_lag(5, f64::NAN), None);
+        let mut out = Vec::new();
+        InputSender::new(6)
+            .encode(&h, &TransportStats::default(), &schema(), &mut out)
+            .unwrap();
+        let back = decode_input_message_with_views(&out, &schema()).unwrap();
+        let views: Vec<(u64, Option<u16>)> = back.iter().map(|(f, v)| (f.tick, *v)).collect();
+        assert_eq!(views, vec![(20, Some(120)), (21, None), (22, Some(0))]);
+        // A lag past the bound on the wire is refused.
+        let mut buf = [0u8; 64];
+        let mut w = BitWriter::new(&mut buf);
+        w.write_bits(1, 4).unwrap();
+        frame(9).write(None, &mut w, &schema()).unwrap();
+        w.write_bool(true).unwrap();
+        w.write_varuint(u64::from(MAX_VIEW_LAG) + 1).unwrap();
+        let used = w.finish();
+        assert_eq!(
+            decode_input_message(&buf[..used], &schema()),
+            Err(NetcodeError::MalformedInput("a view lag past the bound"))
         );
     }
 }

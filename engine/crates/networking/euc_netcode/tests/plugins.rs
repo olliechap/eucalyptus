@@ -991,6 +991,39 @@ fn install_refuses_full_physics_and_mismatched_rates() {
         server.contains("server's physics must be StepMode::Full"),
         "{server}"
     );
+    // A server whose physics keeps less history than the 250 ms rewind window is refused.
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(PhysicsWorldDesc {
+        rewind_ticks: 15,
+        ..physics_desc(true)
+    })
+    .install(&mut world)
+    .unwrap();
+    let reg = registry(&mut world);
+    let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+    let endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT + 1)).unwrap();
+    let host = ReplicationHost::new(
+        Arc::new(Mutex::new(world)),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::default(),
+        reg,
+    )
+    .unwrap();
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    let server = NetcodeServerPlugin::new(
+        &replication,
+        prediction(),
+        schema(),
+        Arc::new(Mutex::new(START)),
+        NetcodeConfig::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        server.contains("physics.rewind_ticks is 15") && server.contains("at least 16"),
+        "{server}"
+    );
 }
 
 /// At 5% loss each way, inputs and snapshots go missing: the server fills in inputs, the clients

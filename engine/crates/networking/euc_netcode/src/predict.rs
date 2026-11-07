@@ -16,6 +16,7 @@ use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
 use euc_transport::ConnectionId;
 
 use crate::interp::{Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler};
+use crate::lagcomp::ShotView;
 
 /// Where a predicted component puts its entity's physics body after a correction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +140,8 @@ pub(crate) enum Inputs<'a> {
     /// The server's input per connection this tick, and the host's.
     Server {
         by_connection: &'a BTreeMap<ConnectionId, InputFrame>,
+        /// Each connection's checked view time, when the plugin runs the systems.
+        views: Option<&'a BTreeMap<ConnectionId, ShotView>>,
         host: Option<&'a InputFrame>,
     },
 }
@@ -152,6 +155,7 @@ impl<'a> PredictionContext<'a> {
             Inputs::Server {
                 by_connection,
                 host,
+                ..
             } => {
                 if world.get::<HostOwned>(entity).is_some() {
                     host
@@ -159,6 +163,18 @@ impl<'a> PredictionContext<'a> {
                     by_connection.get(&world.get::<Owner>(entity)?.0)
                 }
             }
+        }
+    }
+
+    /// On the server, the checked view time of the client owning `entity` this tick: where its
+    /// shots rewind to (NETC-06). `None` on a client, for a pawn no client owns (the host's, a
+    /// bot's), and when the systems were not run by the netcode server plugin.
+    pub fn shot_view(&self, world: &World, entity: Entity) -> Option<ShotView> {
+        match self.inputs {
+            Inputs::Server {
+                views: Some(views), ..
+            } => views.get(&world.get::<Owner>(entity)?.0).copied(),
+            _ => None,
         }
     }
 }

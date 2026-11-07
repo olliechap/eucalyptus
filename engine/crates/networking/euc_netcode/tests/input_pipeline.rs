@@ -13,7 +13,8 @@ use euc_netcode::{
     decode_input_message, netcode_channels, ClockSync, ClockSyncConfig, InputBufferConfig,
     InputHistory, InputSender, NetcodeChannels, NetcodeError, PredictedStep, ReceiveOutcome,
     ServerInputBuffer, ServerTimingReport, TakenInput, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME,
-    MAX_MESSAGES_PER_TICK, MAX_SENT_FRAMES, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME,
+    INPUT_MESSAGE_SCHEMA_VERSION, MAX_MESSAGES_PER_TICK, MAX_SENT_FRAMES, MAX_VIEW_LAG,
+    MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME,
 };
 use euc_transport::wire::PACKET_OVERHEAD;
 use euc_transport::{Channel, ChannelDesc, ChannelLayout, TransportStats, MAX_MESSAGE_BYTES};
@@ -68,10 +69,13 @@ fn message(frames: &[InputFrame], schema: &InputSchema) -> Vec<u8> {
 }
 
 /// A message written straight from the codec, for ticks the history refuses.
-fn raw_message(frames: &[InputFrame], schema: &InputSchema) -> Vec<u8> {
+/// One frame's message written by hand (no tick checks): the count, the frame, no view lag.
+fn raw_message(frame: &InputFrame, schema: &InputSchema) -> Vec<u8> {
     let mut buf = [0u8; 2048];
     let mut w = euc_transport::BitWriter::new(&mut buf);
-    InputFrame::write_redundant(frames, None, &mut w, schema).unwrap();
+    w.write_bits(1, 4).unwrap();
+    frame.write(None, &mut w, schema).unwrap();
+    w.write_bool(false).unwrap();
     let n = w.finish();
     buf[..n].to_vec()
 }
@@ -288,7 +292,7 @@ fn hostile_client_cannot_break_the_buffer() {
     // Ticks near the top: out of window, no overflow.
     let mut b = buffer(&schema);
     for tick in [MAX_WIRE_TICK - 1, MAX_WIRE_TICK, u64::MAX - 1] {
-        let bytes = raw_message(&[play_frame(tick, &schema)], &schema);
+        let bytes = raw_message(&play_frame(tick, &schema), &schema);
         b.receive(&bytes, 5.0, 5);
     }
     assert_eq!(b.stats().dropped_out_of_window, 3);
@@ -948,7 +952,8 @@ fn worst_case_message_fits_the_mtu_floor() {
             target: Some(255),
         };
         f.flags = InputFrameFlags(0xf & !InputFrameFlags::SYNTHESIZED);
-        h.push(f).unwrap();
+        // The largest view lag the wire carries.
+        h.push_with_view(f, Some(MAX_VIEW_LAG)).unwrap();
     }
     let mut out = Vec::new();
     let n = InputSender::new(12)
@@ -1007,7 +1012,7 @@ fn layout_carries_the_schemas() {
     };
     let full = |b: euc_transport::ChannelLayoutBuilder| {
         b.schema("euc.input", schema.hash())
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
             .schema(TIMING_REPORT_SCHEMA_NAME, 1)
     };
     refuse(
@@ -1037,7 +1042,7 @@ fn layout_carries_the_schemas() {
     let channel = || ChannelLayout::builder().channel(INPUT_CHANNEL, Channel::Unreliable, 9);
     refuse(
         channel()
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
             .schema(TIMING_REPORT_SCHEMA_NAME, 1)
             .build()
             .unwrap(),
@@ -1046,7 +1051,7 @@ fn layout_carries_the_schemas() {
     refuse(
         channel()
             .schema("euc.input", other.hash())
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
             .schema(TIMING_REPORT_SCHEMA_NAME, 1)
             .build()
             .unwrap(),
@@ -1063,7 +1068,7 @@ fn layout_carries_the_schemas() {
     refuse(
         channel()
             .schema("euc.input", schema.hash())
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, 2)
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
             .schema(TIMING_REPORT_SCHEMA_NAME, 1)
             .build()
             .unwrap(),
@@ -1072,7 +1077,7 @@ fn layout_carries_the_schemas() {
     refuse(
         channel()
             .schema("euc.input", schema.hash())
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
             .build()
             .unwrap(),
         "no timing",
@@ -1080,7 +1085,7 @@ fn layout_carries_the_schemas() {
     refuse(
         channel()
             .schema("euc.input", schema.hash())
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, 1)
+            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
             .schema(TIMING_REPORT_SCHEMA_NAME, 2)
             .build()
             .unwrap(),

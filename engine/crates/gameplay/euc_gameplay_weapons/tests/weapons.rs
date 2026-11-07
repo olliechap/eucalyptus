@@ -354,3 +354,45 @@ fn bad_weapons_are_refused() {
         "unknown damage type"
     );
 }
+
+#[test]
+fn a_hitscan_view_replaces_the_live_world_for_its_shooter() {
+    let mut r = range(|d| d.damage.falloff.clear(), None);
+    r.h.step(idle());
+    // The world before the target stood: what a rewound view would show.
+    let before = euc_physics::SceneQuery::clone(
+        &r.h.world
+            .resource::<euc_physics::PhysicsWorld>()
+            .unwrap()
+            .query(),
+    );
+    let (body, _) = target(&mut r.h.world);
+    r.h.step(idle());
+    let fire_once = |r: &mut Range| {
+        for _ in 0..10 {
+            r.h.step(idle());
+        }
+        r.h.step(fire());
+        shots(&r.h.world)[0].hit.and_then(|h| h.entity)
+    };
+    r.h.world.insert_resource(HitscanView {
+        owner: r.h.pawn,
+        query: Some(before),
+    });
+    assert_ne!(fire_once(&mut r), Some(body), "traced in the view");
+    assert_eq!(health(&r.h.world, body), 1000.0);
+    // A view for another shooter leaves this one in the live world.
+    let other = r.h.world.spawn();
+    r.h.world.insert_resource(HitscanView {
+        owner: other,
+        query: None,
+    });
+    assert_eq!(fire_once(&mut r), Some(body));
+    // No view: the shot is rejected and hits nothing.
+    r.h.world.insert_resource(HitscanView {
+        owner: r.h.pawn,
+        query: None,
+    });
+    assert_eq!(fire_once(&mut r), None);
+    assert_eq!(health(&r.h.world, body), 980.0);
+}

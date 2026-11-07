@@ -117,6 +117,7 @@ mod channels;
 mod clock;
 mod input;
 mod interp;
+mod lagcomp;
 mod plugin;
 mod predict;
 mod reconcile;
@@ -135,11 +136,16 @@ pub use channels::{
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
 pub use euc_netcode_macros::PredictedComponent;
 pub use input::{
-    decode_input_message, InputHistory, InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
+    decode_input_message, decode_input_message_with_views, view_lag, InputHistory, InputSender,
+    MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
     hermite, lerp_angle, Interpolated, InterpolationBuffer, InterpolationClock,
     InterpolationConfig, InterpolationStats, Sampled, INTERPOLATION_STATES,
+};
+pub use lagcomp::{
+    ConnectionViewStats, LagCompensationConfig, LagCompensationStats, LagCompensator, ShotView,
+    ViewCheck, ViewMeasure, VIEW_WARMUP_SAMPLES,
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
@@ -190,6 +196,17 @@ pub enum NetcodeError {
     /// A kernel plugin refused to install: the world, layout, physics or tick rates do not fit.
     #[error("netcode plugin: {0}")]
     Plugin(String),
+    /// Lag compensation on a physics world that keeps no rewind history
+    /// (`physics.rewind_ticks` is 0).
+    #[error("physics keeps no rewind history")]
+    NoRewind,
+    /// A view time older than the rewind window, or after the newest recorded state.
+    #[error("view time at tick {view_tick} outside the rewind window (now {now}, max {max_ticks} ticks)")]
+    OutsideRewindWindow {
+        view_tick: u64,
+        now: u64,
+        max_ticks: u32,
+    },
 }
 
 /// The furthest ahead of the server a client's input may be, in whole ticks:
