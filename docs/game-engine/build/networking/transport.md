@@ -757,6 +757,43 @@ stamps and 64.000 ms with the poll's `now`. A fourth test, `an_endpoint_keeps_st
 runs the fallback through a whole endpoint. No golden moved, and `hot_path_alloc` and
 `batched_io_alloc` (now through `recv_stamped`) count 0.
 
+### TRAN-16 The real-UDP loopback demo keeps every input under load
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** `two_clients_and_a_server_over_real_udp` passes on a loaded machine as well as an idle
+one, with its exact input count kept unless the cause is shown to be loss the netcode's
+redundancy is meant to cover. In the full CI run for KERN-20 (ci-logs/kern20-9783f54.log) it
+failed once with "client 0 lost inputs 489 != 585", about 17% lost; it passed three times alone
+and on the re-run. With GitHub Actions off, this CI is the only gate, so a test that fails under
+load is a defect, not noise.
+
+**Read first.** `tests/loopback_demo.rs` (`udp`, `run`, `check`); `io.rs` (`UdpIo`, the
+`buffers` sizes); `server_io.rs` (`ServerUdpIo`, `Inbox`, `IO_SLOTS`); TRAN-15's Built note.
+
+**Steps.**
+1. Reproduce under load: run the test while `cargo test` runs the rest of the workspace, or with
+   `stress`-style CPU load, and count where datagrams go missing (socket drops from
+   `/proc/net/udp` or `SO_RXQ_OVFL`, the IO thread's slots, the client conditioner).
+2. The likely cause is the localhost receive buffers overflowing while the simulated clock sends
+   faster than the descheduled side drains. Fix the cause, not the assertion: a larger
+   `SO_RCVBUF` in the demo's `udp()` endpoints, or draining each endpoint every tick before the
+   next send, whichever the measurement points at.
+3. Assert on the inputs acked instead of an exact count only if the cause is loss the demo's
+   three-frame redundancy is meant to cover, and say so in the test.
+
+**Tests.** The test stays in the suite: it is not ignored, skipped or quarantined. Add a note to
+the test naming the cause found.
+
+**Settings.** None.
+
+**Done when.** The test passes 20 runs in a row alongside a loaded `cargo test --workspace`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The fix changes the demo or the IO buffers, never the assertion alone; no wire change.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

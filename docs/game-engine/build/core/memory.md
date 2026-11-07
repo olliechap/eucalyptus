@@ -217,7 +217,7 @@ feature-graph check, BUILD-16; #114 as is).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-04 | todo |
+| M1 | S | MEM-04 | review |
 
 **Scope.** Make a tag's Hard pressure reachable: today `try_reserve` keeps `reserved <= hard`, so
 Hard never fires; treat `used >= hard`, or a refused reservation, as Hard, settle on the refusal
@@ -232,6 +232,17 @@ four, starting from the review's probes. This lands before the first `on_pressur
 
 **Spec.** Module spec What to build 9, MEMORY-D6 and the PressureScope note;
 `reviews/mem01-04-protected-review.md`, MEM-04 defects 1 to 4 (follow-up F1).
+
+**Built (review).** As scoped. Delivery is a `DELIVERY` mutex, never held with the state lock or
+while a callback runs, holding the newest undelivered change by sequence number: the first thread
+in delivers in a loop and picks up changes others or its callbacks leave, so a callback may still
+reserve and release. A change older than the last delivered, or one that coalesced back to the
+level last heard, is dropped. `init` keeps reservations and forgets refusals. Tests:
+`reaching_the_hard_budget_is_hard`, `a_refusal_reaches_subscribers`, `init_keeps_live_reservations`,
+`a_panicking_subscriber_is_skipped` and `changes_arrive_in_order_and_end_on_the_newest` (four
+threads, each crossing Soft and together Critical); `budgets_report_soft_and_hard_pressure` now
+expects the refusal to read Hard, and the budget tests that leaned on `init` clearing release what
+they reserve (the arena and virtual tests already did).
 
 ### MEM-10 Allocator verification
 
