@@ -757,6 +757,11 @@ the dilated tick clock (NETC-01 review).
 > it on the server's removal; NETC-05 writes the sampled value, and `remove(.., Despawned)` drops
 > the buffer. On a switch to unowned, the reconciler gets `remove(.., Rerouted)` and this sink
 > its first value; the world still holds the last predicted value, ahead of render time.
+>
+> **Correction (NETC-05's review, PR #370).** In delta mode (REPL-04) the server sends an entity
+> only when it changed, so a still entity gets no value and its buffer stops advancing. The
+> sampler holds it at its newest state (any change, a velocity reaching zero included, is sent),
+> and starvation is counted per client, against the newest server tick heard.
 
 > **From NETC-03.** The prediction sink takes predicted components on both routes and writes
 > non-predicted entities' values to the world; NETC-05's buffers for a component that is also
@@ -796,7 +801,7 @@ the dilated tick clock (NETC-01 review).
     `InterpolationConfig` (`interp_delay_min_ms` 16, `max_ms` 100, `extrapolate_cap_ms.pawn` 100)
     from `NetcodeConfig::interpolation`. `render_tick()` is the fractional server tick being
     drawn, which NETC-06's view time reads, rather than the spec's
-    `ClockSync::interpolation_time()`.
+    `ClockSync::interpolation_time()` (the module spec is renamed to match).
 - **The render clock.** Render time advances on the real frame time, never on the dilated tick
   clock. The plugin's `netcode.client.render_clock` (`NetReceive` order 5, before replication's
   receive) moves it on, so a frame's states arrive at the frame's time. Server time is the
@@ -812,7 +817,8 @@ the dilated tick clock (NETC-01 review).
   newer snapshots arrive. A per-entity count would call it starved; it is extrapolated (with no
   velocity it holds) and counted in `extrapolated`, not as starvation.
   - A frame counts once some entity has had two states bracket render time.
-  - `InterpolationStats` has `frames`, `starved_frames`, `samples`, `extrapolated` and `capped`.
+  - `InterpolationStats` has `frames`, `starved_frames`, `samples`, `extrapolated` (run on by
+    velocity), `held` (a still entity past its newest state) and `capped`.
 - **The prediction sink feeds the buffers.** `Prediction::interpolate::<T>()` registers a
   predicted component as interpolated too. The sink's non-predicted branch then pushes every value
   it gets, changed or not, into the entity's buffer at the value's tick (REPL-22's note). An entity
@@ -825,11 +831,13 @@ the dilated tick clock (NETC-01 review).
   - NETC-03's kinematic proxies, movement and hit registration keep reading `WorldTransform`, and
     presentation reads `drawn_transform` (NETC-15).
   - A server entity waiting to replace a predicted spawn (`Unspawned`) is not drawn.
-- **Handovers ease, from NETC-03's note.**
+- **Handovers ease both ways, from NETC-03's note.**
   - An interpolated entity the client starts to predict loses its buffer. Its smoothing offset is
     set so it is drawn where it was last drawn, then decays.
-  - An entity the client stops predicting has its `NetVisualOffset` set on its first draw, so it
-    eases from where it was drawn.
+  - An entity the client stops predicting keeps the pose it was last drawn at (`HandBack`) and its
+    drawn offset, without the decay, until its first sample. That sample's smoothing offset starts
+    from there and decays, so it eases back to the interpolated pose instead of jumping back by
+    half the RTT plus the delay (review R1).
 - **Gameplay.** `euc_gameplay_net` interpolates `NetPawn` (Hermite position with the velocities;
   yaw the short way; mode, grounded, crouched and hanging step at the later tick) and
   `NetProjectile`. A client's `follow_pawns` gives each remote projectile a `WorldTransform` at its
@@ -845,6 +853,10 @@ the dilated tick clock (NETC-01 review).
       delay at 100 ms within 5 frames, then shrinking.
     - `taking_over_a_remote_pawn_eases_its_drawn_pose`: the drawn pose does not move on the frame
       the client takes over, and settles on the predicted pose.
+    - `giving_a_pawn_back_eases_its_drawn_pose`: when the server takes the pawn back, the drawn
+      pose holds on the handover frame and no frame moves it more than 0.3 of the 0.85 m jump
+      back; it settles on the interpolated pose. Mutations caught: no `HandBack` at release, and
+      the sampler ignoring it.
   - `euc_gameplay_net`:
     - `a_remote_pawn_is_drawn_at_render_time`: the drawn feet are within 2 cm of the server's path
       at render time, behind the newest state while moving.
@@ -855,6 +867,10 @@ the dilated tick clock (NETC-01 review).
   - `bench_interp_450`: 450 entities, a state for each pushed and each drawn, 0.094 ms median in
     release (budget 0.15 ms).
 - **Still open.**
+  - Only predicted component types can be interpolated: props, doors, NPCs and `AnimNetState`
+    have no path yet. NETC-17 plans it.
+  - Remote projectiles vanish about one interpolation delay early: the despawn is applied at once,
+    not at render time.
   - The spec's per-class delay multiplier for entities updated at lower rates.
   - Blending out the extrapolation error over 150 ms when data resumes.
   - A swept check of extrapolation against static collision.
@@ -888,6 +904,15 @@ the dilated tick clock (NETC-01 review).
 > client's `HitClaims` outbox (bounded to 512 ticks today, with nothing sending it): add the message
 > that carries them and send each claim once.
 
+> **From NETC-05's review (PR #370).** Remote entities' `WorldTransform` is their newest server
+> pose; the player sees them at `InterpolationClock::render_tick()`, drawn through `VisualOffset`.
+> - The client's hit trace must test the drawn poses: targets posed at `render_tick()`, sampled
+>   from their `InterpolationBuffer`s, not their `WorldTransform`. Today GAME-38's `predict_fire`
+>   traces the newest pose, so the cosmetic impact and the `HitClaim`'s target can disagree with
+>   what the player saw (authority is safe: the server re-traces).
+> - The input message carries `render_tick()` (the view time the server rewinds to), as a new
+>   message version.
+
 ### NETC-07 Projectiles, favour cap and cover rule
 
 | Milestone | Size | Depends on | Status |
@@ -920,6 +945,10 @@ the dilated tick clock (NETC-01 review).
 >   waits for ever (an unchanged component may never be sent again): bound the wait.
 > - Projectiles count against REPL-24's limit of 8 owned entities a tick, beside pawns and
 >   weapons; a larger burst delays matching.
+
+> **From NETC-05's review (PR #370).** Projectile favour and rewinds use the view time the client
+> saw, `InterpolationClock::render_tick()`, and the client's trace tests drawn poses: see NETC-06's
+> note.
 
 ### NETC-08 Agent surface and net captures
 
@@ -1363,3 +1392,25 @@ unless it is the same entity.
 1. The server decides every outcome; the client predicts and is corrected.
 2. Re-simulation is deterministic and side-effect free.
 3. Networking code gets a person's review.
+
+### NETC-17 Interpolated components that are not predicted
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-05 | todo |
+
+**Goal.** Remote props, doors, NPCs and animation state (`AnimNetState`) are drawn between their
+received states like remote pawns. NETC-05 interpolates only component types that are also
+predicted, through the prediction sink's non-predicted branch. Add the `#[interpolated]` derive
+(Hermite for a position with its velocity, slerp for rotations, step for discrete fields, chosen
+per field by reflection) and an interpolation sink of netcode's own for interpolated types that
+are not predicted, feeding the same `InterpolationBuffer` and sampler. From NETC-05's review
+(PR #370).
+
+**Tests.** A replicated door and an NPC with no predicted component are drawn on the server's path
+at render time; the derive matches a hand-written impl; a type both predicted and interpolated
+still goes through the prediction sink only.
+
+**Done when.** `cargo test -p euc_netcode -p euc_netcode_macros`; `cargo run -p xtask -- ci`.
+
+**Review.** One sink per component: no type is accepted by both sinks.

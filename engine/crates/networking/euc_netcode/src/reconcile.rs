@@ -17,6 +17,7 @@ use euc_input::InputFrame;
 use euc_kernel::JobSystem;
 use euc_physics::{
     BodyHandle, BodyKind, PhysicsSnapshot, PhysicsSnapshotFilter, PhysicsWorld, VisualOffset,
+    WorldTransform,
 };
 use euc_replication::{
     ComponentNetId, NetEntity, Owner, RegisteredComponent, ReplicationClient, ReplicationError,
@@ -24,12 +25,12 @@ use euc_replication::{
 };
 use euc_transport::ConnectionId;
 
-use crate::interp::{InterpolationClock, SampleFrame};
+use crate::interp::{HandBack, InterpolationClock, SampleFrame};
 use crate::predict::{
     BodyPose, CopyCompare, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
     PredictionContext, ServerStateOutcome, ServerStateTick,
 };
-use crate::smooth::{smooth, NetVisualOffset, SmoothingConfig};
+use crate::smooth::{smooth, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
 use crate::{InputHistory, NetcodeError, PredictedStep, ServerTimingReport, VisualError};
 
@@ -441,7 +442,20 @@ impl PredictionClient {
             } else if !owned && has {
                 let _ = world.remove::<Predicted>(entity);
                 let _ = world.remove::<Unspawned>(entity);
-                crate::smooth::detach_offsets(world, entity);
+                // An interpolated entity is drawn from where it was last drawn, and eases to its
+                // interpolated pose from its first sample (NETC-05). Until then it keeps the
+                // drawn offset it had, without the decay.
+                if !self.prediction.samplers.is_empty()
+                    && self.config.smoothing.half_life_ms > 0
+                    && world.get::<NoVisualSmoothing>(entity).is_none()
+                    && let Some(wt) = world.get::<WorldTransform>(entity)
+                {
+                    let drawn = wt.drawn(world.get::<VisualOffset>(entity));
+                    let _ = world.insert(entity, HandBack { drawn });
+                    let _ = world.remove::<NetVisualOffset>(entity);
+                } else {
+                    crate::smooth::detach_offsets(world, entity);
+                }
                 for c in lock(&self.shared).iter_mut() {
                     c.release(entity);
                 }

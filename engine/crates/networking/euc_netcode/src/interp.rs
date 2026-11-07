@@ -11,7 +11,8 @@
 //! - [`InterpolationBuffer`]: per entity and component, a ring of the last
 //!   [`INTERPOLATION_STATES`] states with their server tick and arrival time. The prediction sink
 //!   pushes every state replication applies to an entity the client does not predict, changed or
-//!   not, so a still entity still advances its buffer.
+//!   not. In delta mode replication sends an entity only when it changed, so a still entity's
+//!   buffer stops advancing and it is held at its newest state.
 //! - [`InterpolationClock`]: a world resource, one per client. Render time advances on the
 //!   render clock (real frame time), never on the dilated tick clock; the server time it is
 //!   measured against comes from each newest server tick's arrival on that clock. The delay
@@ -155,6 +156,11 @@ impl<T: Interpolated> InterpolationBuffer<T> {
         self.states.front().map(|s| s.0)
     }
 
+    /// The newest state.
+    pub fn newest(&self) -> Option<&T> {
+        self.states.back().map(|s| &s.2)
+    }
+
     /// The newest state's arrival on the render clock.
     pub fn newest_arrival_s(&self) -> Option<f64> {
         self.states.back().map(|s| s.1)
@@ -241,9 +247,11 @@ pub struct InterpolationStats {
     pub starved_frames: u64,
     /// Entity samples drawn.
     pub samples: u64,
-    /// Of those, samples past the entity's newest state (a still entity's, or a starved
-    /// frame's).
+    /// Of those, samples run on past the entity's newest state by its velocity.
     pub extrapolated: u64,
+    /// Of those, samples past the entity's newest state that it held: a still entity, which
+    /// replication stops sending until it changes.
+    pub held: u64,
     /// Of those, samples past the newest state by more than the cap: held at the cap.
     pub capped: u64,
 }
@@ -266,6 +274,7 @@ pub(crate) struct SampleFrame {
     pub starved: bool,
     pub samples: u64,
     pub extrapolated: u64,
+    pub held: u64,
     pub capped: u64,
 }
 
@@ -446,6 +455,7 @@ impl InterpolationClock {
         }
         self.stats.samples += frame.samples;
         self.stats.extrapolated += frame.extrapolated;
+        self.stats.held += frame.held;
         self.stats.capped += frame.capped;
     }
 }
@@ -469,9 +479,19 @@ type Remote<T> = QueryState<
         &'static WorldTransform,
         Option<&'static mut VisualOffset>,
         Option<&'static mut NetVisualOffset>,
+        Option<&'static HandBack>,
     ),
     (Without<Predicted>, Without<Unspawned>),
 >;
+
+/// Where an entity the client stopped predicting was last drawn: its first interpolated draw
+/// eases from there (NETC-05).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HandBack {
+    pub drawn: WorldTransform,
+}
+
+impl Component for HandBack {}
 
 type Taken<T> = QueryState<Entity, (With<InterpolationBuffer<T>>, With<Predicted>)>;
 
@@ -497,6 +517,10 @@ pub(crate) struct TypedSampler<T: Component> {
     insert: Vec<(Entity, VisualOffset)>,
     /// Entities that became predicted, reused.
     left: Vec<Entity>,
+    /// Handed-back entities' first smoothing offsets, reused.
+    nets: Vec<(Entity, NetVisualOffset)>,
+    /// Handed-back entities drawn this frame, reused.
+    handed: Vec<Entity>,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -507,6 +531,8 @@ impl<T: Component> TypedSampler<T> {
             taken: None,
             insert: Vec::new(),
             left: Vec::new(),
+            nets: Vec::new(),
+            handed: Vec::new(),
             _t: PhantomData,
         }
     }
@@ -535,8 +561,11 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         }
 
         self.insert.clear();
+        self.nets.clear();
+        self.handed.clear();
+        let half_life_s = smoothing.half_life_ms as f32 / 1000.0;
         let remote = self.remote.get_or_insert_with(|| QueryState::new(world));
-        for (e, buffer, wt, drawn, net) in remote.iter_mut(world) {
+        for (e, buffer, wt, drawn, net, handback) in remote.iter_mut(world) {
             if !buffer.primed && buffer.brackets(render_tick) {
                 buffer.primed = true;
             }
@@ -545,25 +574,43 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                 continue;
             };
             frame.samples += 1;
-            if let Sampled::Extrapolated { age_s, .. } = sampled {
-                frame.extrapolated += 1;
-                frame.capped += u64::from(age_s > cap_s);
+            let pose = sampled.value().pose();
+            if let Sampled::Extrapolated { age_s, .. } = &sampled {
+                // Run on from the newest state, or held there (a still entity).
+                let moved = pose != buffer.newest().and_then(Interpolated::pose);
+                frame.extrapolated += u64::from(moved);
+                frame.held += u64::from(!moved);
+                frame.capped += u64::from(*age_s > cap_s);
             }
-            let Some(pose) = sampled.value().pose() else {
+            let Some(pose) = pose else {
                 continue;
             };
-            // The first draw of an entity that was predicted keeps its drawn pose, and the
-            // difference eases out like a correction.
+            // The first draw of an entity the client stopped predicting keeps it where it was
+            // last drawn, and the difference eases out like a correction.
             let mut net = net;
-            if buffer.drawn.is_none()
-                && let (Some(n), Some(d)) = (net.as_deref_mut(), drawn.as_deref())
-            {
-                *n = NetVisualOffset {
-                    half_life_s: n.half_life_s,
-                    ..hold(wt.drawn(Some(d)), pose)
-                };
+            let mut fresh = None;
+            if buffer.drawn.is_none() {
+                if let Some(h) = handback {
+                    let n = NetVisualOffset {
+                        half_life_s,
+                        ..hold(h.drawn, pose)
+                    };
+                    match net.as_deref_mut() {
+                        Some(slot) => *slot = n,
+                        None => fresh = Some(n),
+                    }
+                    self.handed.push(e);
+                } else if let (Some(n), Some(d)) = (net.as_deref_mut(), drawn.as_deref()) {
+                    *n = NetVisualOffset {
+                        half_life_s: n.half_life_s,
+                        ..hold(wt.drawn(Some(d)), pose)
+                    };
+                }
             }
-            let offset = remote_offset(wt, pose, net.as_deref());
+            if let Some(n) = fresh {
+                self.nets.push((e, n));
+            }
+            let offset = remote_offset(wt, pose, fresh.as_ref().or(net.as_deref()));
             let shown = wt.drawn(Some(&offset));
             buffer.drawn = Some((shown.position, shown.rotation));
             match drawn {
@@ -577,6 +624,12 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         }
         for &(e, offset) in &self.insert {
             let _ = world.insert(e, offset);
+        }
+        for &(e, net) in &self.nets {
+            let _ = world.insert(e, net);
+        }
+        for &e in &self.handed {
+            let _ = world.remove::<HandBack>(e);
         }
     }
 }

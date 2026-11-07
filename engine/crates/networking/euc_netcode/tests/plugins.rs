@@ -1219,3 +1219,64 @@ fn an_outage_starves_and_the_delay_grows_to_its_ceiling() {
         );
     }
 }
+
+/// The other way: when the server takes a pawn back from a client, the client draws it from
+/// where it last drew its prediction (ahead of the server) and eases to the interpolated pose
+/// (behind it), instead of jumping back.
+#[test]
+fn giving_a_pawn_back_eases_its_drawn_pose() {
+    let mut s = Scene::with_links(
+        &|i| NetConditioner {
+            seed: 7 + i as u64,
+            ..NetConditioner::profile("cross_continent").unwrap()
+        },
+        [None, None],
+        true,
+    );
+    s.connect();
+    s.own();
+    s.frames(240);
+    let own = s.proxy(0, 0).unwrap();
+    {
+        let mut w = s.server_world.lock().unwrap();
+        w.remove::<Owner>(s.pawns[0]).unwrap();
+    }
+    let mut path = Path::default();
+    let mut predicted = Vec::new();
+    for _ in 0..240 {
+        s.frame(&mut |i, w| {
+            if i == 0 {
+                path.push(w, own);
+                predicted.push(w.get::<Predicted>(own).is_some());
+            }
+        });
+    }
+    let k = predicted
+        .iter()
+        .position(|p| !p)
+        .expect("the client gave it back");
+    assert!(k > 0, "{predicted:?}");
+    let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    // Drawn at the server's pose at once, it would jump this far: the client predicted ahead.
+    let jump = dist(path.drawn[k - 1], path.simulated[k + 1]);
+    assert!(jump > 0.3, "{jump}");
+    // It holds where it was drawn until its first sample, then eases with the smoothing
+    // half-life (50 ms): no frame moves it more than a fraction of the jump.
+    let step = (k..k + 30)
+        .map(|f| dist(path.drawn[f - 1], path.drawn[f]))
+        .fold(0.0, f64::max);
+    assert!(
+        step < 0.3 * jump,
+        "drawn {step} m in a frame of a {jump} m handover"
+    );
+    assert!(
+        dist(path.drawn[k - 1], path.drawn[k]) < 1e-3,
+        "held on the handover frame"
+    );
+    let w = s.clients[0].world.lock().unwrap();
+    assert!(w.get::<VisualOffset>(own).is_some());
+    drop(w);
+    // Settled on the interpolated pose: behind the newest by about the delay at 1 m/s.
+    let settled = dist(*path.drawn.last().unwrap(), *path.simulated.last().unwrap());
+    assert!(settled < 0.1, "{settled}");
+}
