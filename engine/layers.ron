@@ -246,6 +246,9 @@
         // euc_gameplay_net mirrors pawn and aim state and runs movement's step under prediction
         // (GAME-13). euc_gameplay never depends on euc_gameplay_net.
         ("euc_gameplay_net", "euc_gameplay"),
+        // ...and steps networked weapons under prediction (GAME-38). euc_gameplay_weapons never
+        // depends on euc_gameplay_net.
+        ("euc_gameplay_net", "euc_gameplay_weapons"),
         // Narrative saves its mission journal through gameplay's SaveParticipant and asks for
         // checkpoint saves through Saves (narrative spec, Depends on and Integration points;
         // NARR-03). Gameplay never depends on euc_narrative.

@@ -21,16 +21,29 @@
 //!   predict to its newest server state. So `eye_of` and the aim solve read, through those
 //!   caches, only `NetPawn`, `NetAimStance` and `NetPawnRig`, which is what NETC-06 rewinds.
 //!
+//! - Weapons (GAME-38, [`make_networked_weapon`]): a weapon entity owned by its pawn's
+//!   controller mirrors its fire state ([`NetWeapon`], predicted) and configuration
+//!   ([`NetWeaponBinding`], [`NetWeaponSeed`]); the pawn's [`NetLoadout`] names the slot it fires.
+//!   `gameplay_net.weapons` steps them after the pawns on both sides; a client's cosmetic fire is
+//!   tied to the server's verdict by [`PredictionKey`] in [`PredictedEffects`].
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
 mod mirror;
 mod plugin;
+mod weapon;
 
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetPawn, NetPawnMotion, NetPawnRig, NetShoulder,
 };
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
-    PAWN_STEP, PUBLISH_RIGS,
+    PAWN_STEP, PUBLISH_RIGS, WEAPON_STEP,
+};
+pub use weapon::{
+    make_networked_weapon, HitClaim, HitClaims, KeyState, NetLoadout, NetWeapon, NetWeaponBinding,
+    NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects, PredictedFireCancelled,
+    PredictedShot, PredictionKey, BLOOM_RANGE, FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET,
+    MAX_WEAPON_SLOT, RECOIL_RANGE,
 };

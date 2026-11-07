@@ -49,6 +49,23 @@ pub struct SpawnKey {
 
 impl Component for SpawnKey {}
 
+impl SpawnKey {
+    /// The tick bits a key keeps: 24, about 77 hours at 60 Hz. Keys expire within the rewind
+    /// window, so the wrap is never ambiguous.
+    pub const TICK_BITS: u32 = 24;
+
+    /// A key from an input tick and a slot byte: the tick's low 24 bits above the slot. Gameplay
+    /// packs what the slot means (GAME-38: `weapon_slot << 5 | pellet`).
+    pub const fn pack(tick: u64, slot: u8) -> u32 {
+        ((tick as u32) & ((1 << Self::TICK_BITS) - 1)) << 8 | slot as u32
+    }
+
+    /// The low 24 bits of the tick and the slot byte of `key`.
+    pub const fn unpack(key: u32) -> (u32, u8) {
+        (key >> 8, key as u8)
+    }
+}
+
 /// A client's predicted spawn that no server entity has matched yet: its key and the tick it
 /// was spawned at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,4 +233,26 @@ pub(crate) fn ledger(world: &mut World) -> &mut SpawnLedger {
         world.insert_resource(SpawnLedger::default());
     }
     world.resource_mut::<SpawnLedger>().expect("inserted above")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_key_pack_round_trips() {
+        for (tick, slot) in [
+            (0u64, 0u8),
+            (1, 0xFF),
+            (12_345, 0b0010_0011),
+            (0xFF_FFFF, 7),
+        ] {
+            let key = SpawnKey::pack(tick, slot);
+            assert_eq!(SpawnKey::unpack(key), (tick as u32, slot));
+        }
+        // The tick wraps at 24 bits; the slot never spills into it.
+        assert_eq!(SpawnKey::pack(1 << 24, 3), SpawnKey::pack(0, 3));
+        assert_eq!(SpawnKey::unpack(SpawnKey::pack(0x0100_0005, 9)), (5, 9));
+        assert_ne!(SpawnKey::pack(5, 0), SpawnKey::pack(4, 0xFF));
+    }
 }

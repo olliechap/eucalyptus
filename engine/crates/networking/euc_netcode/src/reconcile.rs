@@ -24,7 +24,7 @@ use euc_transport::ConnectionId;
 
 use crate::predict::{
     BodyPose, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
-    PredictionContext,
+    PredictionContext, ServerStateOutcome, ServerStateTick,
 };
 use crate::smooth::{smooth, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
@@ -745,8 +745,11 @@ impl PredictionClient {
                 continue;
             }
             report.compared += 1;
+            let state = |outcome| ServerStateTick { tick: t, outcome };
+            let _ = world.insert(e, state(ServerStateOutcome::Matched));
             if t > newest {
                 report.ahead += 1;
+                let _ = world.insert(e, state(ServerStateOutcome::Snapped));
                 self.write_server(world, e);
                 snapped.push(e);
                 snap = true;
@@ -754,12 +757,14 @@ impl PredictionClient {
             }
             let Some(slot) = self.slot(t).filter(|_| t >= oldest) else {
                 report.too_old += 1;
+                let _ = world.insert(e, state(ServerStateOutcome::Snapped));
                 self.write_server(world, e);
                 snapped.push(e);
                 snap = true;
                 continue;
             };
             if overruled {
+                let _ = world.insert(e, state(ServerStateOutcome::Corrected));
                 wrong.push((e, t));
                 continue;
             }
@@ -776,6 +781,7 @@ impl PredictionClient {
                         report.components_mismatched.push(name);
                     }
                 }
+                let _ = world.insert(e, state(ServerStateOutcome::Corrected));
                 wrong.push((e, t));
             }
         }
@@ -806,8 +812,15 @@ impl PredictionClient {
         if let Some(from) = from {
             if snap || self.slot(from).is_none() {
                 // The snap dropped the history: correct in place.
-                for &(e, _) in &wrong {
+                for &(e, t) in &wrong {
                     self.write_server(world, e);
+                    let _ = world.insert(
+                        e,
+                        ServerStateTick {
+                            tick: t,
+                            outcome: ServerStateOutcome::Snapped,
+                        },
+                    );
                 }
                 self.capture(world, newest);
             } else {

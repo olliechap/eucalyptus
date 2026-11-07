@@ -87,6 +87,33 @@ pub struct Predicted;
 
 impl Component for Predicted {}
 
+/// How `reconcile` used a server state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServerStateOutcome {
+    /// It equalled the prediction at its tick: the server agreed with everything predicted up to
+    /// it.
+    #[default]
+    Matched,
+    /// It differed, and a rollback wrote it at its tick and re-simulated to the newest tick: the
+    /// entity's state after `reconcile` is the server's up to `tick` and predicted after it.
+    Corrected,
+    /// It was written in place with nothing re-simulated (it was older than the history or newer
+    /// than the newest prediction, or the history was dropped): the entity's state after
+    /// `reconcile` is the server's at `tick`.
+    Snapped,
+}
+
+/// On a client's predicted entity: the tick of the newest server state `reconcile` used for it,
+/// and how. Gameplay decides what it predicted up to that tick from it (GAME-38's prediction
+/// keys). Netcode adds and updates it; it is not predicted state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerStateTick {
+    pub tick: u64,
+    pub outcome: ServerStateOutcome,
+}
+
+impl Component for ServerStateTick {}
+
 /// The listen-server host's pawn: the host's own input drives it, at zero lead. The host does
 /// not predict; it has no `ConnectionId`, so no `Owner`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

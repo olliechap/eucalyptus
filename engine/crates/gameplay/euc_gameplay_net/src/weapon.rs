@@ -1,0 +1,1235 @@
+//! Networked weapons (GAME-38): wire mirrors of a weapon's fire state, the loadout slot a pawn
+//! fires, prediction keys, and the ledger that ties a client's predicted fire effects to the
+//! server's confirmation or rejection.
+//!
+//! - A networked weapon is an entity whose `Owner` is its pawn's controller. Its configuration
+//!   travels as [`NetWeaponBinding`] (everyone: the pawn, the slot and the def) and
+//!   [`NetWeaponSeed`] (its owner only); its fire state as [`NetWeapon`] (its owner only,
+//!   predicted). The pawn's [`NetLoadout`] (everyone, predicted) names the slot it fires.
+//! - Both sides step an owned weapon in the same prediction system, after the pawn's: the
+//!   owner's actions, [`step_weapon`] (a pure function of the weapon's state, the actions and
+//!   `shot_rng(seed, shot_seq)`), then the mirrors stored. The server carries the step out with
+//!   authority ([`apply_weapon_step`]: traces, damage, projectiles, the reserve, events). A client
+//!   never applies damage: on the first prediction of a tick it plays the shot's cosmetic
+//!   [`WeaponFired`] events, records them under the shot's [`PredictionKey`] in
+//!   [`PredictedEffects`], and queues a [`HitClaim`]; a resimulation never plays them again.
+//! - A key is confirmed when a server state at or after its tick arrives with no misprediction,
+//!   or a resimulation fires it again; it is rejected when a resimulation covering its tick does
+//!   not, or the server's state at its tick says the weapon did not fire then. A rejected key's
+//!   effects are cancelled with [`PredictedFireCancelled`].
+//! - The quantised fields are stored on their codec grid, as the pawn's are (interim until
+//!   REPL-25), with zero on each grid.
+
+use std::ops::RangeInclusive;
+
+use euc_ecs::{Component, Entity, Event, Resource, With, World};
+use euc_gameplay::{PawnActions, PawnInput};
+use euc_gameplay_weapons::{
+    apply_weapon_step, reserve_for, shot_line, step_weapon, trace_hitscan, ActiveWeapon, Delivery,
+    RecoilState, Weapon, WeaponEvent, WeaponFired, WeaponId, WeaponLibrary, WeaponState,
+    WeaponStep,
+};
+use euc_math::{Vec3, WorldPos};
+use euc_netcode::{
+    Predicted, PredictedComponent, PredictionContext, ServerStateOutcome, ServerStateTick, SpawnKey,
+};
+use euc_reflect::Reflect;
+use euc_replication::{NetEntity, NetId, Replicated};
+use euc_transport::NetCodec;
+
+use crate::mirror::on_grid;
+
+/// The highest weapon slot. Slot 7 of a key's slot byte is reserved for abilities and effects
+/// not tied to a weapon.
+pub const MAX_WEAPON_SLOT: u8 = 6;
+/// The highest pellet index of one tick's shot.
+pub const MAX_PELLET: u8 = 31;
+
+/// The key a predicted action is matched by: [`SpawnKey::pack`] of the input tick and a slot
+/// byte, `weapon_slot << 5 | pellet` for fire. Scoped per controller, as NETC-14 matches spawn
+/// keys per owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PredictionKey(pub u32);
+
+impl PredictionKey {
+    /// The key of pellet `pellet` of the shot `weapon_slot` fired on input tick `tick`.
+    pub fn shot(tick: u64, weapon_slot: u8, pellet: u8) -> Self {
+        debug_assert!(
+            weapon_slot <= MAX_WEAPON_SLOT,
+            "weapon slot {weapon_slot} past 6"
+        );
+        debug_assert!(pellet <= MAX_PELLET, "pellet {pellet} past 31");
+        Self(SpawnKey::pack(
+            tick,
+            weapon_slot << 5 | (pellet & MAX_PELLET),
+        ))
+    }
+
+    /// The low 24 bits of the input tick, the weapon slot and the pellet.
+    pub fn unpack(self) -> (u32, u8, u8) {
+        let (tick, slot) = SpawnKey::unpack(self.0);
+        (tick, slot >> 5, slot & MAX_PELLET)
+    }
+}
+
+/// Recoil's codec range, degrees: a power-of-two grid (2^-7°) with zero on it, so a recovered
+/// weapon's recoil is exactly zero and its spray starts over, as offline.
+pub const RECOIL_RANGE: RangeInclusive<f32> = -64.0..=64.0 - 1.0 / 128.0;
+/// Bloom's codec range, degrees.
+pub const BLOOM_RANGE: RangeInclusive<f32> = 0.0..=15.0;
+
+/// A networked weapon's configuration, for everyone: the pawn that carries it, its loadout slot
+/// (0 to 6) and its def's id in the `WeaponLibrary` both sides load alike. Set by the server.
+#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+pub struct NetWeaponBinding {
+    pub pawn: NetEntity,
+    pub slot: u8,
+    pub def: u32,
+}
+
+impl Component for NetWeaponBinding {}
+
+/// A networked weapon's recoil and spread seed, for its owner only. Set by the server at spawn.
+#[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq, Eq)]
+#[replicated(stream = snapshot, condition = OwnerOnly)]
+pub struct NetWeaponSeed {
+    /// The `u64` seed's bits.
+    pub seed: i64,
+}
+
+impl Component for NetWeaponSeed {}
+
+/// A networked weapon's fire state, for its owner only, predicted. Every field but recoil and
+/// bloom is exact; the cooldown travels as its bits.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = OwnerOnly)]
+#[predicted]
+pub struct NetWeapon {
+    pub reloading: bool,
+    pub reload_left: u32,
+    pub ammo_in_mag: u16,
+    pub shot_seq: u32,
+    pub burst_left: u16,
+    pub last_fire: bool,
+    pub last_aim: bool,
+    pub last_reload: bool,
+    pub last_use: bool,
+    pub last_melee: bool,
+    pub cooldown_bits: u32,
+    #[net(range = -64.0..=63.992_187_5, bits = 14)]
+    #[predict(tolerance = 0.01)]
+    pub recoil_pitch: f32,
+    #[net(range = -64.0..=63.992_187_5, bits = 14)]
+    #[predict(tolerance = 0.01)]
+    pub recoil_yaw: f32,
+    #[net(range = 0.0..=15.0, bits = 12)]
+    #[predict(tolerance = 0.01)]
+    pub bloom: f32,
+    pub spray_index: u32,
+    /// Bit `i` (of the `u64` these are the bits of) is set when the weapon fired on the tick `i`
+    /// ticks before this state's: what the server's state says about a client's recent keys
+    /// ([`FIRED_HISTORY_TICKS`]).
+    pub fired: i64,
+}
+
+impl Component for NetWeapon {}
+
+fn keep_outside(exact: f32, snapped: f32, range: &RangeInclusive<f32>) -> f32 {
+    if range.contains(&exact) {
+        snapped
+    } else {
+        exact
+    }
+}
+
+impl NetWeapon {
+    /// The mirror of `w` with the fired bits `fired`, on the codec's grid; a recoil or bloom
+    /// outside its range keeps its exact value.
+    pub fn capture(w: &Weapon, fired: i64) -> Self {
+        let (reloading, reload_left) = match w.state {
+            WeaponState::Idle => (false, 0),
+            WeaponState::Reloading { left } => (true, left),
+        };
+        let exact = Self {
+            reloading,
+            reload_left,
+            ammo_in_mag: w.ammo_in_mag,
+            shot_seq: w.shot_seq,
+            burst_left: w.burst_left,
+            last_fire: w.last.fire,
+            last_aim: w.last.aim,
+            last_reload: w.last.reload,
+            last_use: w.last.use_,
+            last_melee: w.last.melee,
+            cooldown_bits: w.cooldown.to_bits(),
+            recoil_pitch: w.recoil.pitch_deg,
+            recoil_yaw: w.recoil.yaw_deg,
+            bloom: w.recoil.bloom_deg,
+            spray_index: w.recoil.spray_index,
+            fired,
+        };
+        let grid = on_grid(&exact);
+        Self {
+            recoil_pitch: keep_outside(exact.recoil_pitch, grid.recoil_pitch, &RECOIL_RANGE),
+            recoil_yaw: keep_outside(exact.recoil_yaw, grid.recoil_yaw, &RECOIL_RANGE),
+            bloom: keep_outside(exact.bloom, grid.bloom, &BLOOM_RANGE),
+            ..grid
+        }
+    }
+
+    /// The weapon this mirror describes, of `def`, carried by `owner`, seeded with `seed`.
+    pub fn load(&self, def: WeaponId, owner: Entity, seed: u64) -> Weapon {
+        Weapon {
+            def,
+            owner,
+            state: if self.reloading {
+                WeaponState::Reloading {
+                    left: self.reload_left,
+                }
+            } else {
+                WeaponState::Idle
+            },
+            ammo_in_mag: self.ammo_in_mag,
+            shot_seq: self.shot_seq,
+            cooldown: f32::from_bits(self.cooldown_bits),
+            burst_left: self.burst_left,
+            last: PawnActions {
+                fire: self.last_fire,
+                aim: self.last_aim,
+                reload: self.last_reload,
+                use_: self.last_use,
+                melee: self.last_melee,
+            },
+            recoil: RecoilState {
+                pitch_deg: self.recoil_pitch,
+                yaw_deg: self.recoil_yaw,
+                bloom_deg: self.bloom,
+                spray_index: self.spray_index,
+            },
+            seed,
+            swing: None,
+        }
+    }
+}
+
+/// The weapon slot a pawn fires, for everyone, predicted: its `ActiveWeapon` is the weapon bound
+/// to that slot.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq, Eq)]
+#[replicated(stream = snapshot, condition = All)]
+#[predicted]
+pub struct NetLoadout {
+    pub active: u8,
+}
+
+impl Component for NetLoadout {}
+
+/// On the server: the pawn and slot a networked weapon belongs to, until and while its
+/// [`NetWeaponBinding`] names them (the pawn's `NetEntity` is known once replication sends it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetWeaponOf {
+    pub pawn: Entity,
+    pub slot: u8,
+}
+
+impl Component for NetWeaponOf {}
+
+/// Where a predicted shot's key stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyState {
+    /// Played, and not yet confirmed or rejected.
+    Pending,
+    Confirmed,
+    /// The server did not fire it: its effects were cancelled.
+    Rejected,
+}
+
+/// One tick's predicted fire of one weapon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PredictedShot {
+    pub key: PredictionKey,
+    pub weapon: Entity,
+    pub tick: u64,
+    /// The first shot's sequence number.
+    pub shot_seq: u32,
+    /// The shots fired that tick in the timeline that last fired it.
+    pub shots: u32,
+    /// The cosmetic effects played for it: zero for fire first seen in a resimulation, which
+    /// plays none.
+    pub effects: u32,
+    pub state: KeyState,
+    seen: bool,
+}
+
+/// A client's ledger of predicted fire by key (GAME-38). Effects play only on a tick's first
+/// prediction, so a resimulation never replays one and needs no ledger of its own.
+///
+/// Keys are decided from the server's state, at the first prediction after `reconcile` used a new
+/// state of the weapon ([`ServerStateTick`]): every pending key at or before that state's tick is
+/// confirmed when the state matched the prediction, and otherwise decided by the server's
+/// [`NetWeapon::fired`] bit for its tick (or, past those bits, by the server's `shot_seq`). A key
+/// after it that a resimulation did not fire again is rejected; one it did stays pending.
+#[derive(Clone, Debug, Default)]
+pub struct PredictedEffects {
+    pub shots: Vec<PredictedShot>,
+    resim_from: Option<u64>,
+    /// The newest server state each weapon's keys were decided against.
+    decided: Vec<(Entity, ServerStateTick)>,
+}
+
+impl Resource for PredictedEffects {}
+
+impl PredictedEffects {
+    /// The newest entry for `key` of `weapon`.
+    pub fn get(&self, weapon: Entity, key: PredictionKey) -> Option<&PredictedShot> {
+        self.shots
+            .iter()
+            .rev()
+            .find(|s| s.weapon == weapon && s.key == key)
+    }
+
+    pub fn count(&self, state: KeyState) -> usize {
+        self.shots.iter().filter(|s| s.state == state).count()
+    }
+}
+
+/// Sent on a client when a predicted shot's key is rejected: presentation stops and removes its
+/// muzzle flash, sound, tracer and impact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PredictedFireCancelled {
+    pub key: PredictionKey,
+    pub weapon: Entity,
+    pub effects: u32,
+}
+
+impl Event for PredictedFireCancelled {}
+
+/// A client's claim that a predicted shot hit, for the server's lag compensation (NETC-06) to
+/// validate and turn into damage. It carries the shot's key and sequence number; the server
+/// re-traces, so a claim never applies damage by itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitClaim {
+    pub key: PredictionKey,
+    pub weapon: Entity,
+    pub tick: u64,
+    pub shot_seq: u32,
+    pub origin: WorldPos,
+    pub dir: Vec3,
+    /// What the client's trace hit, if anything.
+    pub target: Option<Entity>,
+}
+
+/// A client's outgoing hit claims, oldest first, until NETC-06 sends them with the fire input
+/// and drains it. A claim's standing is its key's, in [`PredictedEffects`]; claims older than
+/// [`LEDGER_TICKS`] are dropped, so it stays bounded while nothing sends them.
+#[derive(Clone, Debug, Default)]
+pub struct HitClaims(pub Vec<HitClaim>);
+
+impl Resource for HitClaims {}
+
+/// How long ledger entries and hit claims are kept, in ticks. A key still pending after this long
+/// (no server state of its weapon arrived) is rejected.
+pub const LEDGER_TICKS: u64 = 512;
+
+/// The ticks [`NetWeapon::fired`] remembers. The client's prediction history must fit in it
+/// ([`GameplayNetPlugin::check_prediction`](crate::GameplayNetPlugin::check_prediction)).
+pub const FIRED_HISTORY_TICKS: u64 = 64;
+
+fn decide(world: &mut World, shot: &mut PredictedShot, fired: bool) {
+    if fired {
+        shot.state = KeyState::Confirmed;
+    } else {
+        shot.state = KeyState::Rejected;
+        if shot.effects > 0 {
+            world.send_event(PredictedFireCancelled {
+                key: shot.key,
+                weapon: shot.weapon,
+                effects: shot.effects,
+            });
+        }
+    }
+}
+
+/// Whether `a` is after `b` in wrapping shot order.
+fn seq_after(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) > 0
+}
+
+/// Decides `weapon`'s pending keys at or before the server state `st`, at the first prediction of
+/// `tick`. The weapon's `NetWeapon` in the world is the server's at `st.tick` after a snap, and
+/// otherwise the newest prediction (`tick - 1`), which holds the server's state up to `st.tick`.
+fn decide_by_state(
+    world: &mut World,
+    ledger: &mut PredictedEffects,
+    weapon: Entity,
+    st: ServerStateTick,
+    tick: u64,
+) {
+    let Some(net) = world.get::<NetWeapon>(weapon).copied() else {
+        return;
+    };
+    let at = match st.outcome {
+        ServerStateOutcome::Snapped => st.tick,
+        _ => tick.saturating_sub(1),
+    };
+    // The server's shot_seq at st.tick: the world's, less the shots predicted after it.
+    let later: u32 = ledger
+        .shots
+        .iter()
+        .filter(|s| s.weapon == weapon && s.tick > st.tick && s.tick <= at)
+        .filter(|s| s.state != KeyState::Rejected && s.seen)
+        .map(|s| s.shots)
+        .sum();
+    let server_seq = net.shot_seq.wrapping_sub(later);
+    for shot in ledger
+        .shots
+        .iter_mut()
+        .filter(|s| s.weapon == weapon && s.state == KeyState::Pending && s.tick <= st.tick)
+    {
+        let fired = match st.outcome {
+            // The prediction equalled the server's state, `fired` and `shot_seq` included.
+            ServerStateOutcome::Matched => true,
+            _ => {
+                let back = at.saturating_sub(shot.tick);
+                if back < FIRED_HISTORY_TICKS {
+                    (net.fired as u64) >> back & 1 == 1
+                } else {
+                    seq_after(server_seq, shot.shot_seq)
+                }
+            }
+        };
+        decide(world, shot, fired);
+    }
+}
+
+/// A client's ledger work at the start of a tick's weapon step: a resimulation opens or closes,
+/// and keys are decided from the server's states. Also bounds the ledger and the hit claims.
+fn ledger_begin(world: &mut World, tick: u64, first_time: bool) {
+    let Some(mut ledger) = world.remove_resource::<PredictedEffects>() else {
+        return;
+    };
+    if !first_time && ledger.resim_from.is_none() {
+        // A rollback restored the tick before this one; what a resimulation fires after it is
+        // noted again.
+        let from = tick.saturating_sub(1);
+        ledger.resim_from = Some(from);
+        for shot in ledger
+            .shots
+            .iter_mut()
+            .filter(|s| s.state == KeyState::Pending && s.tick > from)
+        {
+            shot.seen = false;
+        }
+    }
+    if first_time {
+        // The server's word first: it overrides what a resimulation fired.
+        let mut weapons: Vec<Entity> = ledger
+            .shots
+            .iter()
+            .filter(|s| s.state == KeyState::Pending)
+            .map(|s| s.weapon)
+            .collect();
+        weapons.sort_unstable_by_key(|e| e.to_bits());
+        weapons.dedup();
+        for weapon in weapons {
+            if world.get::<NetWeapon>(weapon).is_none() {
+                // The weapon is gone: nothing will confirm its keys.
+                for shot in ledger
+                    .shots
+                    .iter_mut()
+                    .filter(|s| s.weapon == weapon && s.state == KeyState::Pending)
+                {
+                    decide(world, shot, false);
+                }
+                continue;
+            }
+            let Some(st) = world.get::<ServerStateTick>(weapon).copied() else {
+                continue;
+            };
+            let fresh = ledger
+                .decided
+                .iter()
+                .find(|(e, _)| *e == weapon)
+                .is_none_or(|(_, last)| *last != st);
+            if fresh {
+                decide_by_state(world, &mut ledger, weapon, st, tick);
+                match ledger.decided.iter_mut().find(|(e, _)| *e == weapon) {
+                    Some(last) => last.1 = st,
+                    None => ledger.decided.push((weapon, st)),
+                }
+            }
+        }
+        if let Some(from) = ledger.resim_from.take() {
+            for shot in ledger
+                .shots
+                .iter_mut()
+                .filter(|s| s.state == KeyState::Pending && s.tick > from && !s.seen)
+            {
+                decide(world, shot, false);
+            }
+        }
+        for shot in ledger
+            .shots
+            .iter_mut()
+            .filter(|s| s.state == KeyState::Pending && s.tick + LEDGER_TICKS <= tick)
+        {
+            decide(world, shot, false);
+        }
+        ledger.shots.retain(|s| s.tick + LEDGER_TICKS > tick);
+        let live: Vec<Entity> = ledger.shots.iter().map(|s| s.weapon).collect();
+        ledger.decided.retain(|(e, _)| live.contains(e));
+        if let Some(claims) = world.resource_mut::<HitClaims>() {
+            claims.0.retain(|c| c.tick + LEDGER_TICKS > tick);
+        }
+    }
+    world.insert_resource(ledger);
+}
+
+/// A client's record of one tick's fire of `weapon` under `key`: `shots` shots from `shot_seq`,
+/// and the effects played (none in a resimulation).
+fn ledger_fire(
+    world: &mut World,
+    weapon: Entity,
+    key: PredictionKey,
+    tick: u64,
+    (shot_seq, shots): (u32, u32),
+    effects: u32,
+) {
+    let Some(ledger) = world.resource_mut::<PredictedEffects>() else {
+        return;
+    };
+    if let Some(shot) = ledger
+        .shots
+        .iter_mut()
+        .rev()
+        .find(|s| s.weapon == weapon && s.key == key && s.tick == tick)
+    {
+        // Fired again in a resimulation: still pending until the server's state decides it.
+        shot.seen = true;
+        shot.shot_seq = shot_seq;
+        shot.shots = shots;
+        return;
+    }
+    ledger.shots.push(PredictedShot {
+        key,
+        weapon,
+        tick,
+        shot_seq,
+        shots,
+        effects,
+        state: KeyState::Pending,
+        seen: true,
+    });
+}
+
+/// The pawn `net` names in this world: the entity carrying `NetId(net)`.
+fn pawn_of(world: &mut World, net: NetEntity) -> Option<Entity> {
+    world
+        .query::<(Entity, &NetId)>()
+        .iter(world)
+        .find(|(_, id)| id.0 == net)
+        .map(|(e, _)| e)
+}
+
+/// The weapon entity bound to `slot` of `pawn`, on the server (from [`NetWeaponOf`]) or a client
+/// (from [`NetWeaponBinding`]).
+fn weapon_in_slot(world: &mut World, pawn: Entity, slot: u8) -> Option<Entity> {
+    let mut found: Option<Entity> = world
+        .query::<(Entity, &NetWeaponOf)>()
+        .iter(world)
+        .filter(|(_, of)| of.pawn == pawn && of.slot == slot)
+        .map(|(e, _)| e)
+        .min_by_key(|e| e.to_bits());
+    if found.is_none() {
+        let net = world.get::<NetId>(pawn).map(|id| id.0)?;
+        found = world
+            .query::<(Entity, &NetWeaponBinding)>()
+            .iter(world)
+            .filter(|(_, b)| b.pawn == net && b.slot == slot)
+            .map(|(e, _)| e)
+            .min_by_key(|e| e.to_bits());
+    }
+    found
+}
+
+/// `gameplay_net.weapons`: each predicted pawn's slot from its owner's held slot buttons, then
+/// each predicted weapon's tick (see the module docs).
+pub(crate) fn step_weapons(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    slot_buttons: &[(u8, u8)],
+    server: bool,
+) {
+    // Taken out and put back, so no tick clones it.
+    let Some(library) = world.remove_resource::<WeaponLibrary>() else {
+        return;
+    };
+    step_weapons_with(world, cx, slot_buttons, server, &library);
+    world.insert_resource(library);
+}
+
+fn step_weapons_with(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    slot_buttons: &[(u8, u8)],
+    server: bool,
+    library: &WeaponLibrary,
+) {
+    let clock = world
+        .resource::<euc_gameplay::GameplayClock>()
+        .copied()
+        .unwrap_or_default();
+    if !server {
+        ledger_begin(world, cx.tick, cx.first_time_predicted);
+    }
+    // Slot swaps: a held slot button selects its slot.
+    let mut pawns: Vec<Entity> = world
+        .query_filtered::<Entity, (With<Predicted>, With<NetLoadout>)>()
+        .iter(world)
+        .collect();
+    pawns.sort_unstable_by_key(|e| e.to_bits());
+    for &pawn in &pawns {
+        let Some(mut loadout) = world.get::<NetLoadout>(pawn).copied() else {
+            continue;
+        };
+        if let Some(frame) = cx.input(world, pawn) {
+            for &(slot, button) in slot_buttons {
+                if frame.button(button) {
+                    loadout.active = slot;
+                }
+            }
+        }
+        if world.get::<NetLoadout>(pawn) != Some(&loadout) {
+            let _ = world.insert(pawn, loadout);
+        }
+        if let Some(weapon) = weapon_in_slot(world, pawn, loadout.active)
+            && world.get::<ActiveWeapon>(pawn) != Some(&ActiveWeapon(weapon))
+        {
+            let _ = world.insert(pawn, ActiveWeapon(weapon));
+        }
+    }
+    let mut weapons: Vec<Entity> = world
+        .query_filtered::<Entity, (With<Predicted>, With<NetWeapon>)>()
+        .iter(world)
+        .collect();
+    weapons.sort_unstable_by_key(|e| e.to_bits());
+    let mut step = WeaponStep::default();
+    for e in weapons {
+        let (Some(net), Some(binding), Some(seed)) = (
+            world.get::<NetWeapon>(e).copied(),
+            world.get::<NetWeaponBinding>(e).copied(),
+            world.get::<NetWeaponSeed>(e).copied(),
+        ) else {
+            continue;
+        };
+        let pawn = match world.get::<NetWeaponOf>(e) {
+            Some(of) => Some(of.pawn),
+            None => pawn_of(world, binding.pawn),
+        };
+        let Some(pawn) = pawn else {
+            continue;
+        };
+        let id = WeaponId(binding.def);
+        let Some(def) = library.get(id) else {
+            continue;
+        };
+        let mut w = net.load(id, pawn, seed.seed as u64);
+        let active = world
+            .get::<NetLoadout>(pawn)
+            .is_some_and(|l| l.active == binding.slot);
+        let actions = if active {
+            world
+                .get::<PawnInput>(pawn)
+                .map(|i| i.0.actions)
+                .unwrap_or_default()
+        } else {
+            PawnActions::default()
+        };
+        let reserve = reserve_for(world, pawn, def);
+        step_weapon(&mut w, def, actions, reserve, &clock, &mut step);
+        let fired = ((net.fired as u64) << 1 | u64::from(!step.shots.is_empty())) as i64;
+        if server {
+            apply_weapon_step(world, e, &mut w, library, &step);
+        } else {
+            predict_fire(world, e, &w, def, &step, binding.slot, cx);
+        }
+        let stored = NetWeapon::capture(&w, fired);
+        let _ = world.insert(e, stored);
+        let w = stored.load(id, pawn, seed.seed as u64);
+        let _ = world.insert(e, w);
+        let _ = world.insert(
+            pawn,
+            euc_gameplay::ViewKick {
+                pitch_deg: w.recoil.pitch_deg,
+                yaw_deg: w.recoil.yaw_deg,
+            },
+        );
+    }
+}
+
+/// A client's side of one weapon tick: on the tick's first prediction, the shots' cosmetic
+/// events, their ledger entry and hit claims; in a resimulation, only the ledger's note that the
+/// key fired again. No damage, reserve or projectile.
+fn predict_fire(
+    world: &mut World,
+    e: Entity,
+    w: &Weapon,
+    def: &euc_gameplay_weapons::WeaponDef,
+    step: &WeaponStep,
+    slot: u8,
+    cx: &PredictionContext<'_>,
+) {
+    let first = cx.first_time_predicted;
+    if first {
+        if step.reload_started {
+            world.send_event(WeaponEvent::ReloadStarted { weapon: e });
+        }
+        if step.reloaded.is_some() {
+            world.send_event(WeaponEvent::Reloaded {
+                weapon: e,
+                ammo_in_mag: w.ammo_in_mag,
+            });
+        }
+        if step.dry_fire {
+            world.send_event(WeaponEvent::DryFire { weapon: e });
+        }
+    }
+    let Some(first_shot) = step.shots.first() else {
+        return;
+    };
+    let key = PredictionKey::shot(cx.tick, slot, 0);
+    let mut effects = 0;
+    if first {
+        for shot in &step.shots {
+            let Some((origin, dir)) = shot_line(world, w, shot) else {
+                continue;
+            };
+            let hit = match def.delivery {
+                Delivery::Hitscan { range_m } => {
+                    trace_hitscan(world, w.owner, origin, dir, range_m)
+                }
+                _ => None,
+            };
+            world.send_event(WeaponFired {
+                weapon: e,
+                owner: w.owner,
+                shot_seq: shot.shot_seq,
+                origin,
+                dir,
+                hit,
+            });
+            effects += 1;
+            if let Some(claims) = world.resource_mut::<HitClaims>() {
+                claims.0.push(HitClaim {
+                    key,
+                    weapon: e,
+                    tick: cx.tick,
+                    shot_seq: shot.shot_seq,
+                    origin,
+                    dir,
+                    target: hit.and_then(|h| h.entity),
+                });
+            }
+        }
+    }
+    let shots = step.shots.len() as u32;
+    ledger_fire(
+        world,
+        e,
+        key,
+        cx.tick,
+        (first_shot.shot_seq, shots),
+        effects,
+    );
+}
+
+/// Why [`make_networked_weapon`] refused a weapon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetWeaponError {
+    /// The slot is past [`MAX_WEAPON_SLOT`].
+    Slot(u8),
+    /// The entity has no `Weapon`, or the world no `WeaponLibrary` holding its def.
+    NoWeapon,
+    /// A melee weapon: its swing is not predicted yet (GAME-39).
+    Melee,
+    /// The world refused a component (the entity is gone).
+    Insert,
+}
+
+impl std::fmt::Display for NetWeaponError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Slot(slot) => write!(f, "weapon slot {slot} is past {MAX_WEAPON_SLOT}"),
+            Self::NoWeapon => f.write_str("not a weapon with a def in the WeaponLibrary"),
+            Self::Melee => f.write_str("melee weapons are not networked yet (GAME-39)"),
+            Self::Insert => f.write_str("the weapon entity refused a component"),
+        }
+    }
+}
+
+impl std::error::Error for NetWeaponError {}
+
+/// Makes `weapon` (a ranged [`Weapon`] carried by the networked `pawn`) a networked weapon in
+/// `slot` (0 to 6), of replication class `class`, on the server: its seed and fire state
+/// mirrored, and the pawn given a [`NetLoadout`] (its `ActiveWeapon`'s slot) if it has none. Its
+/// `Owner` follows the pawn's from `gameplay_net.hand_over`. A melee weapon is refused with
+/// [`NetWeaponError::Melee`]: its swing is not predicted yet (GAME-39).
+pub fn make_networked_weapon(
+    world: &mut World,
+    weapon: Entity,
+    pawn: Entity,
+    slot: u8,
+    class: euc_replication::NetClass,
+) -> Result<(), NetWeaponError> {
+    if slot > MAX_WEAPON_SLOT {
+        return Err(NetWeaponError::Slot(slot));
+    }
+    let w = world
+        .get::<Weapon>(weapon)
+        .copied()
+        .ok_or(NetWeaponError::NoWeapon)?;
+    let delivery = world
+        .resource::<WeaponLibrary>()
+        .and_then(|l| l.get(w.def))
+        .map(|d| d.delivery)
+        .ok_or(NetWeaponError::NoWeapon)?;
+    if matches!(delivery, Delivery::Melee { .. }) {
+        return Err(NetWeaponError::Melee);
+    }
+    let ins = |r: Result<(), euc_ecs::EcsError>| r.map_err(|_| NetWeaponError::Insert);
+    ins(world.insert(weapon, NetWeaponOf { pawn, slot }))?;
+    ins(world.insert(
+        weapon,
+        NetWeaponSeed {
+            seed: w.seed as i64,
+        },
+    ))?;
+    ins(world.insert(weapon, NetWeapon::capture(&w, 0)))?;
+    if world.get::<ActiveWeapon>(pawn) == Some(&ActiveWeapon(weapon))
+        || world.get::<NetLoadout>(pawn).is_none()
+    {
+        ins(world.insert(pawn, NetLoadout { active: slot }))?;
+    }
+    ins(world.insert(
+        weapon,
+        euc_replication::NetReplicate {
+            class,
+            template: None,
+        },
+    ))
+}
+
+/// The server's half of `gameplay_net.hand_over` for weapons: a weapon's `Owner` and `HostOwned`
+/// follow its pawn's, and its `ExternalStep` its own ownership, its mirrors captured when it
+/// gains it.
+pub(crate) fn hand_over_weapons(world: &mut World) {
+    let mut weapons: Vec<(Entity, NetWeaponOf)> = world
+        .query::<(Entity, &NetWeaponOf)>()
+        .iter(world)
+        .map(|(e, of)| (e, *of))
+        .collect();
+    weapons.sort_unstable_by_key(|(e, _)| e.to_bits());
+    for (e, of) in weapons {
+        let owner = world.get::<euc_replication::Owner>(of.pawn).copied();
+        if world.get::<euc_replication::Owner>(e).copied() != owner {
+            match owner {
+                Some(o) => {
+                    let _ = world.insert(e, o);
+                }
+                None => {
+                    let _ = world.remove::<euc_replication::Owner>(e);
+                }
+            }
+        }
+        let host = world.get::<euc_netcode::HostOwned>(of.pawn).is_some();
+        if host != world.get::<euc_netcode::HostOwned>(e).is_some() {
+            if host {
+                let _ = world.insert(e, euc_netcode::HostOwned);
+            } else {
+                let _ = world.remove::<euc_netcode::HostOwned>(e);
+            }
+        }
+        let owned = owner.is_some() || host;
+        let external = world.get::<euc_gameplay::ExternalStep>(e).is_some();
+        if owned && !external {
+            if let Some(w) = world.get::<Weapon>(e).copied() {
+                let _ = world.insert(e, NetWeapon::capture(&w, 0));
+            }
+            if let Some(slot) = active_slot(world, of.pawn) {
+                let _ = world.insert(of.pawn, NetLoadout { active: slot });
+            }
+            let _ = world.insert(e, euc_gameplay::ExternalStep);
+        } else if !owned && external {
+            let _ = world.remove::<euc_gameplay::ExternalStep>(e);
+        }
+    }
+}
+
+/// The slot of `pawn`'s `ActiveWeapon`, on the server.
+fn active_slot(world: &World, pawn: Entity) -> Option<u8> {
+    let weapon = world.get::<ActiveWeapon>(pawn)?.0;
+    world.get::<NetWeaponOf>(weapon).map(|of| of.slot)
+}
+
+/// The server's weapon publishing: each weapon's binding once its pawn has a `NetEntity`, and an
+/// unowned pawn's `NetLoadout` from its `ActiveWeapon`.
+pub(crate) fn publish_weapons(world: &mut World) {
+    let mut weapons: Vec<(Entity, NetWeaponOf)> = world
+        .query::<(Entity, &NetWeaponOf)>()
+        .iter(world)
+        .map(|(e, of)| (e, *of))
+        .collect();
+    weapons.sort_unstable_by_key(|(e, _)| e.to_bits());
+    for (e, of) in weapons {
+        let (Some(net), Some(w)) = (
+            world.get::<NetId>(of.pawn).map(|id| id.0),
+            world.get::<Weapon>(e).copied(),
+        ) else {
+            continue;
+        };
+        let binding = NetWeaponBinding {
+            pawn: net,
+            slot: of.slot,
+            def: w.def.0,
+        };
+        if world.get::<NetWeaponBinding>(e) != Some(&binding) {
+            let _ = world.insert(e, binding);
+        }
+        if world.get::<euc_gameplay::ExternalStep>(e).is_none()
+            && let Some(slot) = active_slot(world, of.pawn)
+            && world.get::<NetLoadout>(of.pawn).map(|l| l.active) != Some(slot)
+        {
+            let _ = world.insert(of.pawn, NetLoadout { active: slot });
+        }
+    }
+}
+
+/// A client's weapon following: a replicated weapon gets its `Weapon` (from its mirrors and the
+/// library) and `ExternalStep` once its pawn is here, and a pawn it does not predict gets the
+/// `ActiveWeapon` its `NetLoadout` names.
+pub(crate) fn follow_weapons(world: &mut World) {
+    let Some(library) = world.remove_resource::<WeaponLibrary>() else {
+        return;
+    };
+    follow_weapons_with(world, &library);
+    world.insert_resource(library);
+}
+
+fn follow_weapons_with(world: &mut World, library: &WeaponLibrary) {
+    let mut weapons: Vec<(Entity, NetWeaponBinding)> = world
+        .query::<(Entity, &NetWeaponBinding)>()
+        .iter(world)
+        .map(|(e, b)| (e, *b))
+        .collect();
+    weapons.sort_unstable_by_key(|(e, _)| e.to_bits());
+    for (e, binding) in weapons {
+        if world.get::<Weapon>(e).is_some() {
+            continue;
+        }
+        let Some(pawn) = pawn_of(world, binding.pawn) else {
+            continue;
+        };
+        let id = WeaponId(binding.def);
+        if library.get(id).is_none() {
+            continue;
+        }
+        let seed = world.get::<NetWeaponSeed>(e).map_or(0, |s| s.seed as u64);
+        let w = match world.get::<NetWeapon>(e) {
+            Some(net) => net.load(id, pawn, seed),
+            None => Weapon::new(id, pawn, library).with_seed(seed),
+        };
+        let _ = world.insert(e, w);
+        let _ = world.insert(e, euc_gameplay::ExternalStep);
+    }
+    let mut pawns: Vec<Entity> = world
+        .query_filtered::<Entity, With<NetLoadout>>()
+        .iter(world)
+        .filter(|e| world.get::<Predicted>(*e).is_none())
+        .collect();
+    pawns.sort_unstable_by_key(|e| e.to_bits());
+    for pawn in pawns {
+        let Some(active) = world.get::<NetLoadout>(pawn).map(|l| l.active) else {
+            continue;
+        };
+        if let Some(weapon) = weapon_in_slot(world, pawn, active)
+            && world.get::<ActiveWeapon>(pawn) != Some(&ActiveWeapon(weapon))
+        {
+            let _ = world.insert(pawn, ActiveWeapon(weapon));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shot_key_packs_its_tick_slot_and_pellet() {
+        let key = PredictionKey::shot(1_000_123, 6, 31);
+        assert_eq!(key.unpack(), (1_000_123, 6, 31));
+        assert_eq!(key.0, SpawnKey::pack(1_000_123, 6 << 5 | 31));
+        assert_eq!(PredictionKey::shot(5, 2, 0).unpack(), (5, 2, 0));
+        assert_ne!(PredictionKey::shot(5, 2, 0), PredictionKey::shot(5, 1, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "weapon slot")]
+    #[cfg(debug_assertions)]
+    fn slot_seven_is_reserved() {
+        let _ = PredictionKey::shot(1, 7, 0);
+    }
+
+    #[test]
+    fn zero_recoil_stays_zero_and_a_weapon_round_trips() {
+        let lib = WeaponLibrary::new();
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let mut w = Weapon::new(WeaponId(0), world.spawn(), &lib).with_seed(9);
+        w.ammo_in_mag = 12;
+        w.shot_seq = 40;
+        w.cooldown = -0.003;
+        w.recoil.spray_index = 3;
+        let net = NetWeapon::capture(&w, 0b101);
+        assert_eq!(
+            (net.recoil_pitch, net.recoil_yaw, net.bloom),
+            (0.0, 0.0, 0.0)
+        );
+        let back = net.load(w.def, w.owner, 9);
+        assert_eq!(back, w);
+        w.recoil.pitch_deg = 70.0;
+        w.recoil.yaw_deg = 1.3;
+        let net = NetWeapon::capture(&w, 0);
+        assert_eq!(net.recoil_pitch, 70.0, "out of range stays exact");
+        assert!((net.recoil_yaw - 1.3).abs() < 0.004);
+        assert_eq!(on_grid(&net).recoil_yaw, net.recoil_yaw);
+    }
+
+    /// A client world with the ledger, the claims and one weapon.
+    fn ledger_world() -> (World, Entity) {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        world.insert_resource(PredictedEffects::default());
+        world.insert_resource(HitClaims::default());
+        let weapon = world.spawn();
+        let w = Weapon::new(WeaponId(0), weapon, &WeaponLibrary::new());
+        world.insert(weapon, NetWeapon::capture(&w, 0)).unwrap();
+        (world, weapon)
+    }
+
+    /// Predicts tick `tick` for the first time, firing `weapon` once at `seq` when `fire`.
+    fn predict(world: &mut World, weapon: Entity, tick: u64, fire: Option<u32>) {
+        ledger_begin(world, tick, true);
+        if let Some(seq) = fire {
+            ledger_fire(
+                world,
+                weapon,
+                PredictionKey::shot(tick, 0, 0),
+                tick,
+                (seq, 1),
+                1,
+            );
+        }
+    }
+
+    /// Re-simulates `ticks` after a rollback, firing `weapon` again at the ticks in `refire`.
+    fn resimulate(world: &mut World, weapon: Entity, ticks: RangeInclusive<u64>, refire: &[u64]) {
+        for t in ticks {
+            ledger_begin(world, t, false);
+            if refire.contains(&t) {
+                ledger_fire(world, weapon, PredictionKey::shot(t, 0, 0), t, (5, 1), 0);
+            }
+        }
+    }
+
+    /// The weapon's state in the world after a reconcile: `fired` bits and `shot_seq`, used as
+    /// `outcome` at `tick`.
+    fn server_state(
+        world: &mut World,
+        weapon: Entity,
+        fired: u64,
+        shot_seq: u32,
+        tick: u64,
+        outcome: ServerStateOutcome,
+    ) {
+        let mut net = *world.get::<NetWeapon>(weapon).unwrap();
+        net.fired = fired as i64;
+        net.shot_seq = shot_seq;
+        world.insert(weapon, net).unwrap();
+        world
+            .insert(weapon, ServerStateTick { tick, outcome })
+            .unwrap();
+    }
+
+    fn state_of(world: &World, weapon: Entity, tick: u64) -> KeyState {
+        world
+            .resource::<PredictedEffects>()
+            .unwrap()
+            .get(weapon, PredictionKey::shot(tick, 0, 0))
+            .unwrap()
+            .state
+    }
+
+    #[test]
+    fn rejected_fire_decided_by_server_bits() {
+        // Two runs: the shot at tick 100, at or before the restored tick 102, is decided by the
+        // server's bit for tick 100 (4 back from the newest tick, 104), either way.
+        for (bit, want) in [(false, KeyState::Rejected), (true, KeyState::Confirmed)] {
+            let (mut world, weapon) = ledger_world();
+            predict(&mut world, weapon, 100, Some(5));
+            for t in 101..=104 {
+                predict(&mut world, weapon, t, None);
+            }
+            // The weapon mispredicted at 102: restored there and re-simulated to 104.
+            resimulate(&mut world, weapon, 103..=104, &[]);
+            let fired = if bit { 1 << 4 } else { 0 };
+            server_state(
+                &mut world,
+                weapon,
+                fired,
+                6,
+                102,
+                ServerStateOutcome::Corrected,
+            );
+            predict(&mut world, weapon, 105, None);
+            assert_eq!(state_of(&world, weapon, 100), want, "bit {bit}");
+        }
+    }
+
+    #[test]
+    fn rejection_survives_an_earlier_pawn_correction() {
+        let (mut world, weapon) = ledger_world();
+        for t in 100..=110 {
+            predict(&mut world, weapon, t, (t == 105).then_some(5));
+        }
+        // The pawn mispredicted at 103, before the weapon's state at 107: the rollback restores
+        // 103, and the resimulation, from the client's stale weapon state, fires 105 again. The
+        // server's weapon state written at 107 says 105 never fired (bit 5 back from 110 clear).
+        resimulate(&mut world, weapon, 104..=110, &[105]);
+        server_state(&mut world, weapon, 0, 5, 107, ServerStateOutcome::Corrected);
+        predict(&mut world, weapon, 111, None);
+        // An empty schedule run makes this run's events readable.
+        world.run_schedule();
+        assert_eq!(state_of(&world, weapon, 105), KeyState::Rejected);
+        assert_eq!(
+            world.read_events::<PredictedFireCancelled>().len(),
+            1,
+            "its effect was cancelled"
+        );
+    }
+
+    #[test]
+    fn a_match_confirms_and_a_snap_reads_its_own_tick() {
+        let (mut world, weapon) = ledger_world();
+        predict(&mut world, weapon, 50, Some(1));
+        for t in 51..=60 {
+            predict(&mut world, weapon, t, None);
+        }
+        // A state that matched the prediction confirms without reading a bit.
+        server_state(&mut world, weapon, 0, 2, 55, ServerStateOutcome::Matched);
+        predict(&mut world, weapon, 61, None);
+        assert_eq!(state_of(&world, weapon, 50), KeyState::Confirmed);
+        // A snap leaves the world at the state's own tick, 72: bit 2 back is 70, bit 1 is 71.
+        predict(&mut world, weapon, 70, Some(2));
+        predict(&mut world, weapon, 71, Some(3));
+        server_state(
+            &mut world,
+            weapon,
+            0b100,
+            3,
+            72,
+            ServerStateOutcome::Snapped,
+        );
+        predict(&mut world, weapon, 73, None);
+        assert_eq!(state_of(&world, weapon, 70), KeyState::Confirmed);
+        assert_eq!(state_of(&world, weapon, 71), KeyState::Rejected);
+    }
+
+    #[test]
+    fn past_the_bits_the_server_shot_seq_decides() {
+        for (server_seq, want) in [(3, KeyState::Rejected), (4, KeyState::Confirmed)] {
+            let (mut world, weapon) = ledger_world();
+            predict(&mut world, weapon, 10, Some(3));
+            // A snapped state 90 ticks on: tick 10 is past the 64 bits.
+            server_state(
+                &mut world,
+                weapon,
+                u64::MAX,
+                server_seq,
+                100,
+                ServerStateOutcome::Snapped,
+            );
+            predict(&mut world, weapon, 101, None);
+            assert_eq!(
+                state_of(&world, weapon, 10),
+                want,
+                "server shot_seq {server_seq}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gone_weapon_and_a_stale_key_are_decided() {
+        let (mut world, weapon) = ledger_world();
+        predict(&mut world, weapon, 1, Some(0));
+        world.remove::<NetWeapon>(weapon).unwrap();
+        predict(&mut world, weapon, 2, None);
+        assert_eq!(state_of(&world, weapon, 1), KeyState::Rejected);
+        let (mut world, weapon) = ledger_world();
+        predict(&mut world, weapon, 1, Some(0));
+        // No state of the weapon ever arrives.
+        predict(&mut world, weapon, 1 + LEDGER_TICKS, None);
+        world.run_schedule();
+        let ledger = world.resource::<PredictedEffects>().unwrap();
+        assert!(ledger.shots.is_empty(), "decided and dropped");
+        assert_eq!(world.read_events::<PredictedFireCancelled>().len(), 1);
+    }
+
+    #[test]
+    fn ten_minutes_of_fire_keep_the_ledger_and_claims_bounded() {
+        let (mut world, weapon) = ledger_world();
+        let mut seq = 0;
+        for t in 0..60 * 60 * 10 {
+            let fire = (t % 6 == 0).then(|| {
+                seq += 1;
+                seq
+            });
+            predict(&mut world, weapon, t, fire);
+            if fire.is_some() {
+                let claim = HitClaim {
+                    key: PredictionKey::shot(t, 0, 0),
+                    weapon,
+                    tick: t,
+                    shot_seq: seq,
+                    origin: WorldPos::default(),
+                    dir: Vec3::ZERO,
+                    target: None,
+                };
+                world.resource_mut::<HitClaims>().unwrap().0.push(claim);
+            }
+            if t % 10 == 0 && t > 3 {
+                server_state(
+                    &mut world,
+                    weapon,
+                    0,
+                    seq,
+                    t - 3,
+                    ServerStateOutcome::Matched,
+                );
+            }
+        }
+        let bound = (LEDGER_TICKS / 6 + 1) as usize;
+        assert!(world.resource::<PredictedEffects>().unwrap().shots.len() <= bound);
+        assert!(world.resource::<HitClaims>().unwrap().0.len() <= bound);
+    }
+
+    #[test]
+    fn the_history_fits_128_hz_at_250_ms() {
+        let config = |tick_hz, max_rewind_ms| euc_netcode::PredictionConfig {
+            tick_hz,
+            max_rewind_ms,
+            ..euc_netcode::PredictionConfig::default()
+        };
+        assert_eq!(config(128, 250).ring_ticks(), 33);
+        assert!(crate::GameplayNetPlugin::check_prediction(&config(128, 250)).is_ok());
+        assert!(crate::GameplayNetPlugin::check_prediction(&config(60, 250)).is_ok());
+        assert!(crate::GameplayNetPlugin::check_prediction(&config(128, 600)).is_err());
+    }
+}

@@ -2,8 +2,8 @@
 
 use euc_ecs::{Component, Entity, Event, World};
 use euc_gameplay::{
-    resolve_hit, send_damage, Carried, DamageRequest, DamageSource, GameplayClock, PawnActions,
-    PawnInput, ViewKick,
+    resolve_hit, send_damage, Carried, DamageRequest, DamageSource, ExternalStep, GameplayClock,
+    PawnActions, PawnInput, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray};
@@ -187,8 +187,246 @@ fn reserve_of(world: &World, owner: Entity, item: Option<&str>) -> u32 {
     }
 }
 
+/// One shot a [`step_weapon`] fired: its sequence number, and the recoil and spread it leaves
+/// with (before its own kick), from which [`shot_direction`] gives its direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepShot {
+    pub shot_seq: u32,
+    pub recoil: RecoilState,
+    pub spread_deg: f32,
+    pub aiming: bool,
+}
+
+/// What one tick of a weapon did, for its caller to carry out in the world: the shots to trace
+/// or launch, a melee swing to run, the reserve rounds a finished reload took, and the events.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WeaponStep {
+    pub shots: Vec<StepShot>,
+    /// A melee swing started, with its shot sequence number.
+    pub swing_started: Option<u32>,
+    pub reload_started: bool,
+    /// A reload finished, taking this many rounds from the reserve.
+    pub reloaded: Option<u32>,
+    /// A trigger pull found the magazine empty.
+    pub dry_fire: bool,
+}
+
+impl WeaponStep {
+    pub fn clear(&mut self) {
+        self.shots.clear();
+        self.swing_started = None;
+        self.reload_started = false;
+        self.reloaded = None;
+        self.dry_fire = false;
+    }
+}
+
+/// One tick of `w`'s fire, reload and recoil: a pure function of the weapon's state, its def, the
+/// owner's actions this tick (none when it is not the active weapon), the rounds in the owner's
+/// reserve and the clock. Recoil and spread draw only from [`shot_rng`](crate::shot_rng)`(seed,
+/// shot_seq)`, so a client predicting the owner's input computes the server's shots (GAME-38).
+/// What touches the world (the trace, the reserve, events) is `out`'s, for the caller.
+pub fn step_weapon(
+    w: &mut Weapon,
+    def: &crate::WeaponDef,
+    actions: PawnActions,
+    reserve: u32,
+    clock: &GameplayClock,
+    out: &mut WeaponStep,
+) {
+    out.clear();
+    let pressed = actions.pressed_since(&w.last);
+    w.last = actions;
+
+    if let Delivery::Melee { .. } = def.delivery {
+        // A swing needs no ammo: a press starts one, and it runs to its end.
+        if w.swing.is_none() && pressed.fire {
+            w.swing = Some(Swing {
+                shot_seq: w.shot_seq,
+                ..Swing::default()
+            });
+            out.swing_started = Some(w.shot_seq);
+            w.shot_seq = w.shot_seq.wrapping_add(1);
+        }
+        return;
+    }
+
+    if let WeaponState::Reloading { left } = w.state {
+        if left <= 1 {
+            let want = u32::from(def.mag_size - w.ammo_in_mag);
+            let got = want.min(reserve);
+            w.ammo_in_mag += got as u16;
+            w.state = WeaponState::Idle;
+            out.reloaded = Some(got);
+        } else {
+            w.state = WeaponState::Reloading { left: left - 1 };
+        }
+    }
+
+    let reserve_left = reserve.saturating_sub(out.reloaded.unwrap_or(0));
+    let can_reload = w.ammo_in_mag < def.mag_size && reserve_left > 0;
+    let wants_reload = pressed.reload || (pressed.fire && w.ammo_in_mag == 0);
+    if w.state == WeaponState::Idle && wants_reload && can_reload {
+        w.state = WeaponState::Reloading {
+            left: clock.ticks_for(def.reload_secs),
+        };
+        w.burst_left = 0;
+        out.reload_started = true;
+    }
+
+    if w.state == WeaponState::Idle {
+        if pressed.fire
+            && let FireMode::Burst { count } = def.fire_mode
+        {
+            w.burst_left = count;
+        }
+        let trigger = |w: &Weapon| match def.fire_mode {
+            FireMode::Single => pressed.fire,
+            FireMode::Burst { .. } => w.burst_left > 0,
+            FireMode::Auto => actions.fire,
+        };
+        let mut fired_this_tick = false;
+        while w.cooldown <= 1e-4 && trigger(w) {
+            if w.ammo_in_mag == 0 {
+                if pressed.fire && !fired_this_tick {
+                    out.dry_fire = true;
+                }
+                w.burst_left = 0;
+                break;
+            }
+            out.shots.push(StepShot {
+                shot_seq: w.shot_seq,
+                recoil: w.recoil,
+                spread_deg: w.recoil.spread_deg(&def.spread, actions.aim),
+                aiming: actions.aim,
+            });
+            w.recoil.kick(&def.recoil, &def.spread, w.seed, w.shot_seq);
+            w.shot_seq = w.shot_seq.wrapping_add(1);
+            w.ammo_in_mag -= 1;
+            w.cooldown += def.shot_interval();
+            w.burst_left = w.burst_left.saturating_sub(1);
+            fired_this_tick = true;
+            if def.fire_mode == FireMode::Single {
+                break;
+            }
+        }
+    }
+    // A held trigger carries the fraction of a tick into the next shot, so the rate averages
+    // out; a released one starts the next pull fresh.
+    let holding = actions.fire || w.burst_left > 0;
+    let floor = if holding { -clock.tick_dt } else { 0.0 };
+    w.cooldown = (w.cooldown - clock.tick_dt).max(floor);
+    w.recoil
+        .recover(&def.recoil, &def.spread, clock.tick_dt, holding);
+}
+
+/// The actions `w` fires with this tick: its owner's, when it is the owner's [`ActiveWeapon`].
+pub fn weapon_actions(world: &World, entity: Entity, w: &Weapon) -> PawnActions {
+    let active = world
+        .get::<ActiveWeapon>(w.owner)
+        .is_some_and(|a| a.0 == entity);
+    if active {
+        world
+            .get::<PawnInput>(w.owner)
+            .map(|i| i.0.actions)
+            .unwrap_or_default()
+    } else {
+        PawnActions::default()
+    }
+}
+
+/// The rounds `owner` has in reserve for `def`: unlimited when it takes no ammo item.
+pub fn reserve_for(world: &World, owner: Entity, def: &crate::WeaponDef) -> u32 {
+    reserve_of(world, owner, def.ammo_item.as_deref())
+}
+
+/// Carries out one [`WeaponStep`] of `entity` with authority: reserve rounds taken, the events
+/// sent, each shot traced or launched with its damage, a swing run, and the owner's view kick.
+/// `gameplay.weapons` and the server's networked weapon step (GAME-38) both use it.
+pub fn apply_weapon_step(
+    world: &mut World,
+    entity: Entity,
+    w: &mut Weapon,
+    library: &WeaponLibrary,
+    step: &WeaponStep,
+) {
+    let Some(def) = library.get(w.def).cloned() else {
+        return;
+    };
+    if let Some(seq) = step.swing_started
+        && let Some((origin, dir)) = look_from_eye(world, w.owner)
+    {
+        world.send_event(WeaponFired {
+            weapon: entity,
+            owner: w.owner,
+            shot_seq: seq,
+            origin,
+            dir,
+            hit: None,
+        });
+    }
+    if let Delivery::Melee { .. } = def.delivery {
+        if let Some(swing) = w.swing {
+            w.swing = run_swing(world, library, w.def, entity, w.owner, swing);
+        }
+        return;
+    }
+    if let Some(got) = step.reloaded {
+        if let Some(item) = def.ammo_item.as_deref()
+            && got > 0
+            && let Some(c) = world.get_mut::<Carried>(w.owner)
+        {
+            c.take(item, got);
+        }
+        world.send_event(WeaponEvent::Reloaded {
+            weapon: entity,
+            ammo_in_mag: w.ammo_in_mag,
+        });
+    }
+    if step.reload_started {
+        world.send_event(WeaponEvent::ReloadStarted { weapon: entity });
+    }
+    for shot in &step.shots {
+        fire_one(world, entity, w, library, shot);
+    }
+    if step.dry_fire {
+        world.send_event(WeaponEvent::DryFire { weapon: entity });
+    }
+    let _ = world.insert(
+        w.owner,
+        ViewKick {
+            pitch_deg: w.recoil.pitch_deg,
+            yaw_deg: w.recoil.yaw_deg,
+        },
+    );
+}
+
+/// The origin and direction of `shot` of `w`: the owner's eye and look with the shot's recoil
+/// and spread, converged on the aim solve's target for a pawn with an `AimRig`.
+pub fn shot_line(world: &World, w: &Weapon, shot: &StepShot) -> Option<(WorldPos, Vec3)> {
+    let (origin, look) = look_from_eye(world, w.owner)?;
+    let dir = if world.get::<euc_gameplay::AimRig>(w.owner).is_some() {
+        // Recoil turns the look, the aim converges on the target point, and spread applies
+        // to the final direction.
+        let kicked = shot_direction(look, &shot.recoil, 0.0, w.seed, shot.shot_seq);
+        let converged =
+            euc_gameplay::solve_aim(world, w.owner, kicked, origin).map_or(kicked, |s| s.dir);
+        shot_direction(
+            converged,
+            &RecoilState::default(),
+            shot.spread_deg,
+            w.seed,
+            shot.shot_seq,
+        )
+    } else {
+        shot_direction(look, &shot.recoil, shot.spread_deg, w.seed, shot.shot_seq)
+    };
+    Some((origin, dir))
+}
+
 /// One tick of every active weapon, in entity order: reloads count down, then triggers fire;
-/// then every projectile in flight moves.
+/// then every projectile in flight moves. A weapon with [`ExternalStep`] is stepped elsewhere
+/// (networked prediction, GAME-38) and skipped here.
 pub fn run_weapons(world: &mut World) {
     let clock = world
         .resource::<GameplayClock>()
@@ -198,8 +436,10 @@ pub fn run_weapons(world: &mut World) {
         return;
     };
     let mut weapons: Vec<Entity> = world.query::<Entity>().iter(world).collect();
-    weapons.retain(|e| world.get::<Weapon>(*e).is_some());
+    weapons
+        .retain(|e| world.get::<Weapon>(*e).is_some() && world.get::<ExternalStep>(*e).is_none());
     weapons.sort_by_key(|e| e.to_bits());
+    let mut step = WeaponStep::default();
     for entity in weapons {
         let Some(mut w) = world.get::<Weapon>(entity).copied() else {
             continue;
@@ -207,124 +447,10 @@ pub fn run_weapons(world: &mut World) {
         let Some(def) = library.get(w.def).cloned() else {
             continue;
         };
-        let active = world
-            .get::<ActiveWeapon>(w.owner)
-            .is_some_and(|a| a.0 == entity);
-        let actions = world
-            .get::<PawnInput>(w.owner)
-            .map(|i| i.0.actions)
-            .unwrap_or_default();
-        let actions = if active {
-            actions
-        } else {
-            PawnActions::default()
-        };
-        let pressed = actions.pressed_since(&w.last);
-        w.last = actions;
-
-        if let Delivery::Melee { .. } = def.delivery {
-            // A swing needs no ammo: a press starts one, and it runs to its end.
-            if w.swing.is_none()
-                && pressed.fire
-                && let Some((origin, dir)) = look_from_eye(world, w.owner)
-            {
-                w.swing = Some(Swing {
-                    shot_seq: w.shot_seq,
-                    ..Swing::default()
-                });
-                world.send_event(WeaponFired {
-                    weapon: entity,
-                    owner: w.owner,
-                    shot_seq: w.shot_seq,
-                    origin,
-                    dir,
-                    hit: None,
-                });
-                w.shot_seq = w.shot_seq.wrapping_add(1);
-            }
-            if let Some(swing) = w.swing {
-                w.swing = run_swing(world, &library, w.def, entity, w.owner, swing);
-            }
-            let _ = world.insert(entity, w);
-            continue;
-        }
-
-        if let WeaponState::Reloading { left } = w.state {
-            if left <= 1 {
-                let item = def.ammo_item.as_deref();
-                let want = u32::from(def.mag_size - w.ammo_in_mag);
-                let got = match item {
-                    None => want,
-                    Some(item) => world
-                        .get_mut::<Carried>(w.owner)
-                        .map_or(0, |c| c.take(item, want)),
-                };
-                w.ammo_in_mag += got as u16;
-                w.state = WeaponState::Idle;
-                world.send_event(WeaponEvent::Reloaded {
-                    weapon: entity,
-                    ammo_in_mag: w.ammo_in_mag,
-                });
-            } else {
-                w.state = WeaponState::Reloading { left: left - 1 };
-            }
-        }
-
-        let can_reload = w.ammo_in_mag < def.mag_size
-            && reserve_of(world, w.owner, def.ammo_item.as_deref()) > 0;
-        let wants_reload = pressed.reload || (pressed.fire && w.ammo_in_mag == 0);
-        if w.state == WeaponState::Idle && wants_reload && can_reload {
-            w.state = WeaponState::Reloading {
-                left: clock.ticks_for(def.reload_secs),
-            };
-            w.burst_left = 0;
-            world.send_event(WeaponEvent::ReloadStarted { weapon: entity });
-        }
-
-        if w.state == WeaponState::Idle {
-            if pressed.fire
-                && let FireMode::Burst { count } = def.fire_mode
-            {
-                w.burst_left = count;
-            }
-            let trigger = |w: &Weapon| match def.fire_mode {
-                FireMode::Single => pressed.fire,
-                FireMode::Burst { .. } => w.burst_left > 0,
-                FireMode::Auto => actions.fire,
-            };
-            let mut fired_this_tick = false;
-            while w.cooldown <= 1e-4 && trigger(&w) {
-                if w.ammo_in_mag == 0 {
-                    if pressed.fire && !fired_this_tick {
-                        world.send_event(WeaponEvent::DryFire { weapon: entity });
-                    }
-                    w.burst_left = 0;
-                    break;
-                }
-                fire_one(world, entity, &mut w, &library, actions.aim);
-                w.ammo_in_mag -= 1;
-                w.cooldown += def.shot_interval();
-                w.burst_left = w.burst_left.saturating_sub(1);
-                fired_this_tick = true;
-                if def.fire_mode == FireMode::Single {
-                    break;
-                }
-            }
-        }
-        // A held trigger carries the fraction of a tick into the next shot, so the rate averages
-        // out; a released one starts the next pull fresh.
-        let holding = actions.fire || w.burst_left > 0;
-        let floor = if holding { -clock.tick_dt } else { 0.0 };
-        w.cooldown = (w.cooldown - clock.tick_dt).max(floor);
-        w.recoil
-            .recover(&def.recoil, &def.spread, clock.tick_dt, holding);
-        let _ = world.insert(
-            w.owner,
-            ViewKick {
-                pitch_deg: w.recoil.pitch_deg,
-                yaw_deg: w.recoil.yaw_deg,
-            },
-        );
+        let actions = weapon_actions(world, entity, &w);
+        let reserve = reserve_for(world, w.owner, &def);
+        step_weapon(&mut w, &def, actions, reserve, &clock, &mut step);
+        apply_weapon_step(world, entity, &mut w, &library, &step);
         let _ = world.insert(entity, w);
     }
     run_projectiles(world, &library);
@@ -333,30 +459,17 @@ pub fn run_weapons(world: &mut World) {
 fn fire_one(
     world: &mut World,
     entity: Entity,
-    w: &mut Weapon,
+    w: &Weapon,
     library: &WeaponLibrary,
-    aiming: bool,
+    shot: &StepShot,
 ) {
     let Some(def) = library.get(w.def) else {
         return;
     };
-    let Some((origin, look)) = look_from_eye(world, w.owner) else {
+    let Some((origin, dir)) = shot_line(world, w, shot) else {
         return;
     };
-    let shot_seq = w.shot_seq;
-    w.shot_seq = w.shot_seq.wrapping_add(1);
-    let spread = w.recoil.spread_deg(&def.spread, aiming);
-    let dir = if world.get::<euc_gameplay::AimRig>(w.owner).is_some() {
-        // Recoil turns the look, the aim converges on the target point, and spread applies
-        // to the final direction.
-        let kicked = shot_direction(look, &w.recoil, 0.0, w.seed, shot_seq);
-        let converged =
-            euc_gameplay::solve_aim(world, w.owner, kicked, origin).map_or(kicked, |s| s.dir);
-        shot_direction(converged, &RecoilState::default(), spread, w.seed, shot_seq)
-    } else {
-        shot_direction(look, &w.recoil, spread, w.seed, shot_seq)
-    };
-    w.recoil.kick(&def.recoil, &def.spread, w.seed, shot_seq);
+    let shot_seq = shot.shot_seq;
     let hit = match def.delivery {
         Delivery::Hitscan { range_m } => trace_hitscan(world, w.owner, origin, dir, range_m),
         Delivery::Projectile { .. } => {

@@ -21,8 +21,8 @@ use euc_netcode::{
     decay_visual_offsets, send_timing_report, take_timing_report, HostOwned, InputHistory,
     NetVisualOffset, NoVisualSmoothing, Predicted, PredictedComponent, PredictedDespawn,
     PredictedPose, PredictedSpawn, PredictedStep, Prediction, PredictionClient, PredictionConfig,
-    PredictionContext, PredictionServer, ServerTimingReport, SmoothingConfig, SpawnKey,
-    VisualError,
+    PredictionContext, PredictionServer, ServerStateOutcome, ServerStateTick, ServerTimingReport,
+    SmoothingConfig, SpawnKey, VisualError,
 };
 use euc_physics::{BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
 use euc_reflect::Reflect;
@@ -1997,4 +1997,85 @@ fn the_server_refuses_a_second_spawn_under_one_key() {
     let e = got[0].unwrap();
     assert_eq!(w.get::<Owner>(e), w.get::<Owner>(pawn));
     assert_eq!(w.get::<SpawnKey>(e), Some(&SpawnKey { key: 7 }));
+}
+
+/// Client 0's `ServerStateTick` on its own pawn after each step that brought a new server state
+/// of it, with that step's report counts: (outcome, rollbacks, too old or ahead).
+fn own_outcomes(s: &mut Scene, steps: u64) -> Vec<(ServerStateOutcome, u32, u32)> {
+    let own = s.proxy(0, s.pawns[0]).unwrap();
+    let mut last: Option<ServerStateTick> = None;
+    let mut out = Vec::new();
+    for _ in 0..steps {
+        s.step();
+        let st = s.clients[0].world.get::<ServerStateTick>(own).copied();
+        if let Some(now) = st.filter(|_| st != last) {
+            let r = s.clients[0].predict.last_report();
+            out.push((now.outcome, r.rollbacks, r.too_old + r.ahead));
+        }
+        last = st;
+    }
+    out
+}
+
+/// GAME-38's review (PR #365): gameplay decides its prediction keys from the outcome `reconcile`
+/// labels each server state with, so the labels must follow what reconcile did.
+#[test]
+fn reconcile_labels_each_server_state() {
+    // A clean link: every state matches the prediction.
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let clean_run = own_outcomes(&mut s, 120);
+    assert!(clean_run.len() >= 60, "{}", clean_run.len());
+    assert!(
+        clean_run
+            .iter()
+            .all(|(o, ..)| *o == ServerStateOutcome::Matched),
+        "{clean_run:?}"
+    );
+    // Late input: the server repeats a frame, the state differs inside the history, and
+    // reconcile restores and re-simulates.
+    let mut s = Scene::new(|i| link(i as u64, 0.05, 30.0), PredictionConfig::default());
+    s.run(30);
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    s.input_delay = Box::new(move |_| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        if rng % 100 < 10 {
+            4 + rng % 5
+        } else {
+            0
+        }
+    });
+    let late = own_outcomes(&mut s, 300);
+    let corrected: Vec<_> = late
+        .iter()
+        .filter(|(o, ..)| *o == ServerStateOutcome::Corrected)
+        .collect();
+    assert!(!corrected.is_empty(), "{late:?}");
+    assert!(
+        corrected.iter().all(|(_, rollbacks, _)| *rollbacks > 0),
+        "{late:?}"
+    );
+    assert!(
+        late.iter().any(|(o, ..)| *o == ServerStateOutcome::Matched),
+        "{late:?}"
+    );
+    assert!(late
+        .iter()
+        .all(|(o, _, snaps)| *snaps == 0 && *o != ServerStateOutcome::Snapped));
+    // A 50 ms window: every state is older than the history and snaps.
+    let config = PredictionConfig {
+        max_rewind_ms: 50,
+        ..PredictionConfig::default()
+    };
+    let mut s = Scene::new(clean, config);
+    s.run(30);
+    let old = own_outcomes(&mut s, 60);
+    assert!(old.len() >= 20, "{}", old.len());
+    assert!(
+        old.iter()
+            .all(|(o, _, snaps)| *o == ServerStateOutcome::Snapped && *snaps > 0),
+        "{old:?}"
+    );
 }
