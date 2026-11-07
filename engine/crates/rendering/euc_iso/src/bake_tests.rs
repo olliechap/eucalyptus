@@ -8,10 +8,10 @@ use crate::{
     Paint, Prim,
 };
 
-const CHUNK: f32 = 4.0;
+pub(crate) const CHUNK: f32 = 4.0;
 
 /// A chunk's generated scenery: its ground tile and a few props, some crossing its edges.
-fn scenery<'a>(key: ChunkKey, img: &'a IsoImage, out: &mut Vec<Draw<'a>>) {
+pub(crate) fn scenery<'a>(key: ChunkKey, img: &'a IsoImage, out: &mut Vec<Draw<'a>>) {
     let base = Vec2::new(key.x as f32 * CHUNK, key.y as f32 * CHUNK);
     let rng = HashRng::new(7);
     let cell = ((key.x as u32 as u64) << 32) | key.y as u32 as u64;
@@ -57,7 +57,7 @@ fn scenery<'a>(key: ChunkKey, img: &'a IsoImage, out: &mut Vec<Draw<'a>>) {
     }
 }
 
-fn dynamic() -> Vec<Draw<'static>> {
+pub(crate) fn dynamic() -> Vec<Draw<'static>> {
     vec![
         Draw {
             prim: Prim::Sphere {
@@ -77,7 +77,7 @@ fn dynamic() -> Vec<Draw<'static>> {
     ]
 }
 
-const VIEW: [u32; 2] = [160, 96];
+pub(crate) const VIEW: [u32; 2] = [160, 96];
 
 #[test]
 fn a_baked_frame_equals_a_full_redraw_texel_for_texel() {

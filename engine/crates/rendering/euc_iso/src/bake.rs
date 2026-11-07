@@ -92,6 +92,11 @@ impl ChunkCache {
         self.chunk_size
     }
 
+    /// The tallest scenery above the ground, metres.
+    pub fn max_height(&self) -> f32 {
+        self.max_height
+    }
+
     /// The chunk holding ground point `p`.
     pub fn chunk_of(&self, p: Vec2) -> ChunkKey {
         ChunkKey {
