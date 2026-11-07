@@ -38,10 +38,10 @@ pub use agent_surface::{
 pub use canvas::{
     canvas_to_window, canvas_viewport, cycle_palette, light_at, soft_disc_rgba, window_to_canvas,
     BitmapFont, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFrame, CanvasGrade, CanvasLayout,
-    CanvasLight, CanvasLighting, CanvasPalette, CanvasQuad, CanvasScale, CanvasTexture,
-    DirectionOrder, InkLayer, SheetClip, SheetFrame, SpriteSheet, TextBackground, TextEffect,
-    TextStyle, MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR,
-    PALETTE_ENTRIES, SOFT_DISC_SIZE,
+    CanvasLight, CanvasLighting, CanvasPaint, CanvasPalette, CanvasQuad, CanvasScale,
+    CanvasTexture, DirectionOrder, InkLayer, SheetClip, SheetFrame, SpriteSheet, TextBackground,
+    TextEffect, TextStyle, MAX_BOUNDS_COVERAGE, MAX_GRID_FRAMES, MAX_INK_LAYERS, MAX_SHEET_ANCHOR,
+    PAINTED_FORMAT, PALETTE_ENTRIES, SOFT_DISC_SIZE,
 };
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,

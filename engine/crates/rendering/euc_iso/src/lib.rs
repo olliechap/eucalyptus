@@ -24,9 +24,9 @@ pub use figure::{
 };
 pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
 pub use gpu::{
-    gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuFrame, IsoGpuReport, IsoInstance,
-    IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT, DEPTH_FORMAT, GPU_BAKED_TEXEL_BYTES,
-    INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
+    gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuCanvas, IsoGpuFrame, IsoGpuReport,
+    IsoInstance, IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT, DEPTH_FORMAT,
+    GPU_BAKED_TEXEL_BYTES, INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
 };
 pub use gpu::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
 pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};

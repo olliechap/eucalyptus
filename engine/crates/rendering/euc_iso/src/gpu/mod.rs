@@ -6,8 +6,10 @@
 //! pixel. It writes what an [`IsoFrame`](crate::IsoFrame) holds before shading: a colour, the
 //! depth, the coarse normal and the paint code, which [`IsoGpu::read_texels`] reads back as
 //! [`Texel`]s. Upright sprites read their texels from an atlas the draw packs and uploads
-//! when the images change (ISO-07b). Nothing here draws into the canvas pass yet (ISO-07c).
+//! when the images change (ISO-07b). [`IsoGpuCanvas`] shows a frame in the canvas pass
+//! through a painted canvas texture (ISO-07c).
 
+mod canvas;
 mod chunks;
 mod instances;
 mod passes;
@@ -21,6 +23,7 @@ use euc_rhi::{
     VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
+pub use canvas::IsoGpuCanvas;
 pub use chunks::{GpuChunkCache, CHUNKS_SHADER, GPU_BAKED_TEXEL_BYTES};
 pub use instances::{
     gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
