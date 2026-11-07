@@ -1329,6 +1329,11 @@ facts, the team input included, is read through both `changed_since` and removal
 to the facts, both caches key on the full facts value, or two clients with different teams share
 one message.
 
+**From the REPL-20 review (N1).** The `TooBig`, `Failed` and encode-error retries on the reliable
+path have no tests, because nothing can inject a send failure. Relevancy sends `Spawn`s and
+`Despawn`s through the same path, so this WP adds a test-only send-fault hook and tests each
+retry.
+
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Policy hook ready for anti-cheat's visibility rules (REPL-14).
@@ -1364,6 +1369,9 @@ and the reliable checks (0.20 ms) sit outside the accumulator and the budget. If
 needs more than REPL-07's levers, the first extra lever is the shared event-stream diff in
 REPL-20's Goal, which REPL-20 did not build: compute each changed entity's event-stream diff once
 per facts value per tick, so per client only the filter and the record update remain.
+A bench of spawn and despawn churn (REPL-20 review N5) belongs with this WP's bandwidth goldens:
+REPL-20's bench changes state and not membership, so nothing measures the reliable path under
+churn.
 
 ### REPL-08 Ownership and the owner slot
 
