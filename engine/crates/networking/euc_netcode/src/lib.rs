@@ -139,7 +139,7 @@ pub use plugin::{
 };
 pub use predict::{
     BodyPose, HostOwned, Predicted, PredictedComponent, PredictedPose, Prediction,
-    PredictionContext, PredictionSystem, VisualError,
+    PredictionContext, PredictionSystem, ServerStateTick, VisualError,
 };
 pub use reconcile::{
     send_timing_report, take_timing_report, PredictionClient, PredictionConfig, PredictionServer,

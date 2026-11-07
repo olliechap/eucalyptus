@@ -18,6 +18,7 @@ use euc_physics::{
 use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
 
 use crate::mirror::{load_movement, NetAimStance, NetPawn, NetPawnMotion, NetPawnRig};
+use crate::weapon::{NetLoadout, NetWeapon, NetWeaponBinding, NetWeaponSeed};
 
 /// Which side a world is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,13 +38,29 @@ pub const PUBLISH_RIGS: &str = "gameplay_net.publish_rigs";
 /// The client's world system that gives replicated pawns their gameplay components and moves the
 /// ones it does not predict to their newest server state.
 pub const FOLLOW_PAWNS: &str = "gameplay_net.follow_pawns";
+/// The prediction system that steps networked weapons, after the pawns (GAME-38).
+pub const WEAPON_STEP: &str = "gameplay_net.weapons";
 
-/// How a pawn reads its owner's `InputFrame`: the game's frame layout and intent bindings, the
-/// same on the server and every client.
+/// How a pawn reads its owner's `InputFrame`: the game's frame layout and intent bindings, and
+/// the button actions that select weapon slots 0, 1, ... (held selects; at most 7), the same on
+/// the server and every client.
 #[derive(Clone, Debug)]
 pub struct NetIntent {
     pub layout: InputFrameAssembler,
     pub bindings: IntentBindings,
+    pub slots: Vec<euc_input::ActionId>,
+}
+
+impl NetIntent {
+    /// `(slot, frame button)` for each slot action the layout has.
+    fn slot_buttons(&self) -> Vec<(u8, u8)> {
+        self.slots
+            .iter()
+            .take(usize::from(crate::weapon::MAX_WEAPON_SLOT) + 1)
+            .enumerate()
+            .filter_map(|(i, id)| Some((i as u8, self.layout.button_of(*id)?)))
+            .collect()
+    }
 }
 
 impl euc_ecs::Resource for NetIntent {}
@@ -83,19 +100,30 @@ impl GameplayNetPlugin {
         builder.register::<NetPawnMotion>()?;
         builder.register::<NetAimStance>()?;
         builder.register::<NetPawnRig>()?;
+        builder.register::<NetWeaponBinding>()?;
+        builder.register::<NetWeaponSeed>()?;
+        builder.register::<NetWeapon>()?;
+        builder.register::<NetLoadout>()?;
         Ok(())
     }
 
-    /// Registers the predicted mirrors and the pawn step with `prediction`, which the server's
-    /// `NetcodeServerPlugin` and the client's `NetcodeClientPlugin` each take.
+    /// Registers the predicted mirrors, the pawn step and the weapon step with `prediction`,
+    /// which the server's `NetcodeServerPlugin` and the client's `NetcodeClientPlugin` each take.
     pub fn register(&self, prediction: &mut Prediction) {
         prediction.register::<NetPawn>();
         prediction.register::<NetPawnMotion>();
         prediction.register::<NetAimStance>();
+        prediction.register::<NetLoadout>();
+        prediction.register::<NetWeapon>();
         let intent = Arc::new(self.intent.clone());
         let params = self.params.clone();
         prediction.add_system(PAWN_STEP, move |world, cx| {
             step_pawns(world, cx, &intent, &params);
+        });
+        let slots = self.intent.slot_buttons();
+        let server = self.side == NetSide::Server;
+        prediction.add_system(WEAPON_STEP, move |world, cx| {
+            crate::weapon::step_weapons(world, cx, &slots, server);
         });
     }
 
@@ -107,6 +135,10 @@ impl GameplayNetPlugin {
     pub fn install(&self, world: &mut World) {
         world.insert_resource(self.intent.clone());
         world.insert_resource(NetPawnParams(self.params.clone()));
+        if self.side == NetSide::Client {
+            world.insert_resource(crate::weapon::PredictedEffects::default());
+            world.insert_resource(crate::weapon::HitClaims::default());
+        }
         let desc = |name| SystemDesc {
             name,
             reads: &[],
@@ -294,6 +326,7 @@ fn hand_over(world: &mut World) {
             _ => {}
         }
     }
+    crate::weapon::hand_over_weapons(world);
 }
 
 /// Writes `pawn`'s mirrors from its gameplay components, each only when it changed.
@@ -341,6 +374,7 @@ fn publish_rigs(world: &mut World) {
             publish_mirrors(world, e);
         }
     }
+    crate::weapon::publish_weapons(world);
 }
 
 /// A client's `gameplay_net.follow_pawns`: a replicated pawn gets its gameplay components (a
@@ -401,4 +435,5 @@ fn follow_pawns(world: &mut World) {
             let _ = world.insert(e, stance.load());
         }
     }
+    crate::weapon::follow_weapons(world);
 }

@@ -28,6 +28,7 @@ pub use recoil::{shot_direction, shot_rng, RecoilPattern, RecoilState, SpreadMod
 #[allow(deprecated)]
 pub use weapon::AimOrigin;
 pub use weapon::{
-    aim_of, look_from_eye, run_weapons, trace_hitscan, ActiveWeapon, ShotHit, Weapon, WeaponEvent,
-    WeaponFired, WeaponState,
+    aim_of, apply_weapon_step, look_from_eye, reserve_for, run_weapons, shot_line, step_weapon,
+    trace_hitscan, weapon_actions, ActiveWeapon, ShotHit, StepShot, Weapon, WeaponEvent,
+    WeaponFired, WeaponState, WeaponStep,
 };

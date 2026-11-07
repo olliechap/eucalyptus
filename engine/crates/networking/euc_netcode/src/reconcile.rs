@@ -24,7 +24,7 @@ use euc_transport::ConnectionId;
 
 use crate::predict::{
     BodyPose, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
-    PredictionContext,
+    PredictionContext, ServerStateTick,
 };
 use crate::smooth::{smooth, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
@@ -745,6 +745,7 @@ impl PredictionClient {
                 continue;
             }
             report.compared += 1;
+            let _ = world.insert(e, ServerStateTick(t));
             if t > newest {
                 report.ahead += 1;
                 self.write_server(world, e);

@@ -1293,6 +1293,7 @@ version = "0.1.0"
 dependencies = [
  "euc_ecs",
  "euc_gameplay",
+ "euc_gameplay_weapons",
  "euc_input",
  "euc_kernel",
  "euc_math",

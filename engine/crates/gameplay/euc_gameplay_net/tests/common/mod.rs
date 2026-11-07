@@ -1,0 +1,605 @@
+//! The scene GAME-13's and GAME-38's tests share: one server and one or two clients, each its
+//! own `App` with the transport, replication and netcode plugins, stepped frame by frame over the
+//! loopback link, as NETC-13's plugin tests run them. Every world has gameplay and the standard
+//! traversal course; the server's pawns are gameplay pawns made networked, and each client
+//! predicts its own.
+
+#![allow(dead_code, unused_imports)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use euc_ecs::{Entity, Event, With, Without, World, WorldDesc};
+use euc_gameplay::camera::{CameraRig, Shake};
+use euc_gameplay::harness::{standard_course, Course, FACE_PLUS_X};
+use euc_gameplay::{
+    spawn_player, CharacterMovement, ControllerKind, ExternalStep, GameplayPlugin, IntentBindings,
+    MovementMode, MovementParams, PlayerId, RespawnRules, ShakeAt, ShakeTriggers,
+};
+use euc_gameplay_net::{
+    make_networked, GameplayNetPlugin, NetAimStance, NetIntent, NetLoadout, NetPawn, NetPawnMotion,
+    NetSide, NetWeapon, NetWeaponBinding,
+};
+use euc_input::{ActionId, ActionMap, InputAction, InputFrame, InputFrameAssembler};
+use euc_kernel::{App, AppDesc, AppMode, FramePhase};
+use euc_netcode::{
+    netcode_channels, InputRequest, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
+    NetcodeServerPlugin, Predicted, PredictedComponent, Prediction, PredictionContext,
+};
+use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
+use euc_replication::{
+    replication_channels, NetClassDesc, NetRole, Owner, ReplicationHost, ReplicationPlugin,
+    ReplicationRegistry,
+};
+use euc_transport::{
+    ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
+    LinkModel, LoopbackNet, LossModel, NetClock, NetConditioner, NetInstant, TokenMinter,
+    TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
+};
+
+pub const PROTOCOL: u64 = 0x4555_435f_4741_4d45;
+pub const START: NetInstant = NetInstant::from_secs(1_000);
+pub const SERVER_PORT: u16 = 42_000;
+pub const HZ: u32 = 60;
+pub const DT: f64 = 1.0 / 60.0;
+/// The scripted course, in ticks after the script starts.
+pub const SCRIPT: u64 = 600;
+
+pub fn actions() -> ActionMap {
+    ActionMap::new(&[
+        InputAction::button("move_forward"),
+        InputAction::button("move_back"),
+        InputAction::button("move_left"),
+        InputAction::button("move_right"),
+        InputAction::button("jump"),
+        InputAction::button("crouch"),
+        InputAction::button("sprint"),
+        InputAction::button("aim"),
+        InputAction::button("fire"),
+        InputAction::button("reload"),
+        InputAction::button("slot_0"),
+        InputAction::button("slot_1"),
+        InputAction::button("slot_2"),
+    ])
+}
+
+pub fn intent() -> NetIntent {
+    NetIntent {
+        layout: InputFrameAssembler::from_map(&actions(), 8).unwrap(),
+        bindings: IntentBindings::default(),
+        slots: ["slot_0", "slot_1", "slot_2"]
+            .map(ActionId::from_name)
+            .to_vec(),
+    }
+}
+
+/// The buttons held at script tick `t`: sprint, jump, crouch and crouch-walk, then walk to the
+/// ladder, climb it and mantle onto the platform, jump on top, aim, step back and stand still.
+pub fn held(t: u64) -> &'static [&'static str] {
+    match t {
+        0..20 => &["move_forward", "sprint"],
+        20..26 => &["jump"],
+        26..70 => &[],
+        70..100 => &["crouch"],
+        100..130 => &["move_forward", "crouch"],
+        130..400 => &["move_forward"],
+        400..406 => &["move_forward", "jump"],
+        406..450 => &["aim"],
+        450..470 => &["move_back"],
+        _ => &[],
+    }
+}
+
+pub fn plugin(side: NetSide) -> GameplayNetPlugin {
+    GameplayNetPlugin::new(side, intent(), MovementParams::default())
+}
+
+/// Each side's mirrors after every tick it simulated (a re-simulated tick keeps its last).
+pub type Record = Arc<Mutex<BTreeMap<u64, Vec<(NetPawn, Option<NetPawnMotion>, NetAimStance)>>>>;
+/// Each side's predicted weapons' mirrors (in slot order) and pawns' loadouts after every tick
+/// it simulated.
+pub type WeaponRecord = Arc<Mutex<BTreeMap<u64, (Vec<NetWeapon>, Vec<NetLoadout>)>>>;
+
+/// What a scene's worlds get beyond the pawns: the script each client holds, and the server's
+/// and clients' extra setup.
+#[derive(Clone, Copy)]
+pub struct Setup {
+    pub script: fn(u64) -> &'static [&'static str],
+    /// The server world, its registry and the pawns, before anything connects.
+    pub server: fn(&mut World, &ReplicationRegistry, &[Entity]),
+    pub client: fn(&mut World),
+}
+
+impl Setup {
+    pub fn pawn() -> Self {
+        Self {
+            script: held,
+            server: |_, _, _| {},
+            client: |_| {},
+        }
+    }
+}
+
+pub fn prediction(side: NetSide, record: &Record, weapons: &WeaponRecord) -> Prediction {
+    let mut p = Prediction::new();
+    plugin(side).register(&mut p);
+    let weapon_record = Arc::clone(weapons);
+    let record = Arc::clone(record);
+    p.add_system(
+        "test.record",
+        move |world: &mut World, cx: &PredictionContext<'_>| {
+            let mut pawns: Vec<Entity> = world
+                .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+                .iter(world)
+                .collect();
+            pawns.sort_unstable_by_key(|e| e.to_bits());
+            let rows = pawns
+                .into_iter()
+                .filter_map(|e| {
+                    Some((
+                        *world.get::<NetPawn>(e)?,
+                        world.get::<NetPawnMotion>(e).copied(),
+                        *world.get::<NetAimStance>(e)?,
+                    ))
+                })
+                .collect();
+            record.lock().unwrap().insert(cx.tick, rows);
+            let mut weapons: Vec<Entity> = world
+                .query_filtered::<Entity, (With<Predicted>, With<NetWeapon>)>()
+                .iter(world)
+                .collect();
+            weapons.sort_unstable_by_key(|e| e.to_bits());
+            let mut loadouts: Vec<Entity> = world
+                .query_filtered::<Entity, (With<Predicted>, With<NetLoadout>)>()
+                .iter(world)
+                .collect();
+            loadouts.sort_unstable_by_key(|e| e.to_bits());
+            // In slot order: the two sides' weapon entities differ.
+            weapons.sort_by_key(|e| world.get::<NetWeaponBinding>(*e).map(|b| b.slot));
+            let row = (
+                weapons
+                    .iter()
+                    .filter_map(|e| world.get::<NetWeapon>(*e).copied())
+                    .collect(),
+                loadouts
+                    .iter()
+                    .filter_map(|e| world.get::<NetLoadout>(*e).copied())
+                    .collect(),
+            );
+            weapon_record.lock().unwrap().insert(cx.tick, row);
+        },
+    );
+    p
+}
+
+pub fn physics_desc() -> PhysicsWorldDesc {
+    PhysicsWorldDesc {
+        deterministic: true,
+        tick_hz: HZ,
+        ..PhysicsWorldDesc::default()
+    }
+}
+
+/// A world with physics, gameplay and the standard course.
+pub fn game_world(step: Option<StepMode>) -> (World, Course) {
+    let mut world = World::new(WorldDesc::default());
+    let mut physics = PhysicsPlugin::new(physics_desc());
+    if let Some(mode) = step {
+        physics = physics.with_step_mode(mode);
+    }
+    physics.install(&mut world).unwrap();
+    let params = MovementParams::default();
+    let (builder, course) = standard_course(&params);
+    GameplayPlugin {
+        respawn: RespawnRules {
+            kill_height: course.kill_height,
+        },
+    }
+    .install(&mut world)
+    .unwrap();
+    builder.spawn(&mut world);
+    (world, course)
+}
+
+pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
+    let mut b = ReplicationRegistry::builder();
+    GameplayNetPlugin::register_replication(&mut b).unwrap();
+    b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
+    b.register_class(NetClassDesc::new("weapon", 150.0))
+        .unwrap();
+    Arc::new(b.finish(world).unwrap())
+}
+
+pub fn layout() -> ChannelLayout {
+    let schema = intent().layout.schema().clone();
+    replication_channels(netcode_channels(ChannelLayout::builder(), &schema))
+        .build()
+        .unwrap()
+}
+
+pub fn server_key() -> Key {
+    Key::derive("euc gameplay net tests", b"server")
+}
+
+pub fn addr(port: u16) -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+pub fn token_for(client: u64) -> ConnectToken {
+    let mut nonce = [0u8; 24];
+    nonce[..8].copy_from_slice(&client.to_le_bytes());
+    TokenMinter::new(PROTOCOL, server_key())
+        .mint(TokenParams {
+            client_id: ClientId(client),
+            server_addrs: vec![addr(SERVER_PORT)],
+            created: START.as_secs(),
+            expires: START.as_secs() + 30,
+            timeout_s: 0,
+            user_data: [client as u8; USER_DATA_BYTES],
+            client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
+            server_to_client_key: Key::derive("s2c", &client.to_le_bytes()),
+            nonce,
+        })
+        .unwrap()
+}
+
+/// A link of `latency_ms` each way with `loss`.
+pub fn link(seed: u64, latency_ms: f32, loss: f32) -> NetConditioner {
+    NetConditioner::symmetric(
+        LinkModel {
+            latency_ms,
+            jitter: JitterModel::Normal { sigma_ms: 2.0 },
+            loss: LossModel::Random { p: loss },
+            ..LinkModel::default()
+        },
+        seed,
+    )
+}
+
+pub fn app() -> App {
+    App::new(AppDesc {
+        mode: AppMode::Test,
+        tick_rate: HZ,
+        ..AppDesc::default()
+    })
+    .unwrap()
+}
+
+pub fn run_schedule(app: &mut App, world: &Arc<Mutex<World>>) {
+    let world = Arc::clone(world);
+    app.frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, 0, "game.schedule", move |_| {
+            world.lock().unwrap().run_schedule();
+        });
+}
+
+/// The predicted tick each client's script starts at; `None` holds still.
+pub type ScriptStart = Arc<Mutex<Option<u64>>>;
+
+/// Shakes the client's camera when sent.
+#[derive(Clone, Copy, Debug)]
+pub struct Boom;
+
+impl Event for Boom {}
+
+pub struct Client {
+    pub app: App,
+    pub _endpoint: Arc<Mutex<Endpoint>>,
+    pub world: Arc<Mutex<World>>,
+    pub netcode: NetcodeClient,
+    pub start: ScriptStart,
+    pub record: Record,
+    pub weapons: WeaponRecord,
+}
+
+pub struct Scene {
+    pub _net: LoopbackNet,
+    pub server: App,
+    pub server_world: Arc<Mutex<World>>,
+    pub server_endpoint: Arc<Mutex<Endpoint>>,
+    pub server_record: Record,
+    pub server_weapons: WeaponRecord,
+    pub clients: Vec<Client>,
+    pub pawns: Vec<Entity>,
+}
+
+pub struct Link {
+    pub latency_ms: f32,
+    pub loss: f32,
+}
+
+pub const CLEAN: Link = Link {
+    latency_ms: 30.0,
+    loss: 0.0,
+};
+
+impl Scene {
+    pub fn new(clients: usize, link_model: Link, shake: bool) -> Self {
+        Self::with(clients, link_model, shake, Setup::pawn())
+    }
+
+    pub fn with(clients: usize, link_model: Link, shake: bool, setup: Setup) -> Self {
+        let net = LoopbackNet::new();
+        // Server.
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+        desc.server_info = 60;
+        let endpoint = Arc::new(Mutex::new(
+            Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap(),
+        ));
+        let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let (mut world, course) = game_world(None);
+        plugin(NetSide::Server).install(&mut world);
+        let reg = registry(&mut world);
+        let class = reg.class("pawn").unwrap();
+        let mut pawns = Vec::new();
+        for i in 0..clients {
+            // Lane C, the ladder, for the first pawn; the others a lane over.
+            let feet = course
+                .ladder
+                .offset(euc_math::Vec3::new(0.0, 0.0, 6.0 * i as f32));
+            let (_, pawn) = spawn_player(
+                &mut world,
+                PlayerId(i as u64 + 1),
+                ControllerKind::Bot,
+                MovementParams::default(),
+                feet,
+                FACE_PLUS_X,
+            )
+            .unwrap();
+            make_networked(&mut world, pawn, class).unwrap();
+            pawns.push(pawn);
+        }
+        (setup.server)(&mut world, &reg, &pawns);
+        let server_world = Arc::new(Mutex::new(world));
+        let mut server = app();
+        let transport = TransportPlugin::new(
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            NetClock::Simulated { start: START },
+        );
+        server.add_plugin(&transport).unwrap();
+        let host = ReplicationHost::new(
+            Arc::clone(&server_world),
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            reg,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+        server.add_plugin(&replication).unwrap();
+        let server_record = Record::default();
+        let server_weapons = WeaponRecord::default();
+        let netcode = NetcodeServerPlugin::new(
+            &replication,
+            prediction(NetSide::Server, &server_record, &server_weapons),
+            intent().layout.schema().clone(),
+            transport.poll_time(),
+            NetcodeConfig::default(),
+        )
+        .unwrap();
+        netcode.install(&mut server).unwrap();
+        run_schedule(&mut server, &server_world);
+
+        // Clients.
+        let mut out = Vec::new();
+        for i in 0..clients {
+            let id = i as u64 + 1;
+            let mut desc = EndpointDesc::client(PROTOCOL, layout());
+            desc.conditioner = Some(link(i as u64 + 11, link_model.latency_ms, link_model.loss));
+            let mut endpoint = Endpoint::loopback(desc, &net, addr(43_000 + i as u16)).unwrap();
+            endpoint.connect(START, token_for(id)).unwrap();
+            let endpoint = Arc::new(Mutex::new(endpoint));
+            let events = Arc::new(Mutex::new(TransportEvents::default()));
+            let (mut world, _) = game_world(Some(StepMode::External));
+            plugin(NetSide::Client).install(&mut world);
+            (setup.client)(&mut world);
+            if shake {
+                let mut triggers = ShakeTriggers::default();
+                triggers.on::<Boom>(|_| {
+                    Some(ShakeAt {
+                        target: None,
+                        shake: Shake {
+                            rotation_deg: 4.0,
+                            translation_m: 0.1,
+                            seed: 3,
+                            ..Shake::default()
+                        },
+                    })
+                });
+                world.insert_resource(triggers);
+            }
+            let reg = registry(&mut world);
+            let world = Arc::new(Mutex::new(world));
+            let mut app = app();
+            let transport = TransportPlugin::new(
+                Arc::clone(&endpoint),
+                Arc::clone(&events),
+                NetClock::Simulated { start: START },
+            );
+            app.add_plugin(&transport).unwrap();
+            let host = ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg)
+                .unwrap();
+            let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
+            app.add_plugin(&replication).unwrap();
+            let start = ScriptStart::default();
+            let script = Arc::clone(&start);
+            let layout = intent().layout;
+            let source = move |req: &InputRequest, out: &mut InputFrame| {
+                out.view.yaw = FACE_PLUS_X;
+                if let Some(t0) = *script.lock().unwrap()
+                    && req.predicted_tick >= t0
+                {
+                    for name in (setup.script)(req.predicted_tick - t0) {
+                        let b = layout.button_of(ActionId::from_name(name)).unwrap();
+                        out.set_button(b, true);
+                    }
+                }
+                true
+            };
+            let record = Record::default();
+            let weapons = WeaponRecord::default();
+            let netcode = NetcodeClientPlugin::new(
+                &replication,
+                prediction(NetSide::Client, &record, &weapons),
+                intent().layout.schema().clone(),
+                source,
+                NetcodeConfig::default(),
+            )
+            .unwrap();
+            netcode.install(&mut app).unwrap();
+            run_schedule(&mut app, &world);
+            out.push(Client {
+                app,
+                _endpoint: endpoint,
+                world,
+                netcode: netcode.handle(),
+                start,
+                record,
+                weapons,
+            });
+        }
+        Self {
+            _net: net,
+            server,
+            server_world,
+            server_endpoint: endpoint,
+            server_record,
+            server_weapons,
+            clients: out,
+            pawns,
+        }
+    }
+
+    pub fn frame(&mut self) {
+        self.server.step_frames(1, DT);
+        for c in &mut self.clients {
+            c.app.step_frames(1, DT);
+        }
+    }
+
+    pub fn frames(&mut self, n: u64) {
+        for _ in 0..n {
+            self.frame();
+        }
+    }
+
+    pub fn conn(&self, i: usize) -> Option<ConnectionId> {
+        let id = ClientId(i as u64 + 1);
+        self.server_endpoint
+            .lock()
+            .unwrap()
+            .connections()
+            .find(|c| c.client_id() == id && c.is_connected())
+            .map(|c| c.id())
+    }
+
+    pub fn synced(&self) -> bool {
+        self.clients
+            .iter()
+            .all(|c| c.netcode.clock_sync().is_some_and(|s| s.is_synced()))
+    }
+
+    /// Connects every client, gives each its pawn and waits until each predicts it.
+    pub fn connect_and_own(&mut self) {
+        for _ in 0..400 {
+            if (0..self.clients.len()).all(|i| self.conn(i).is_some()) && self.synced() {
+                break;
+            }
+            self.frames(1);
+        }
+        assert!(
+            self.synced(),
+            "the clients did not connect: {:?} {:?} {:?} server {:?}",
+            (0..self.clients.len())
+                .map(|i| self.conn(i))
+                .collect::<Vec<_>>(),
+            self.clients
+                .iter()
+                .map(|c| c.netcode.clock_sync().map(|s| (s.is_synced(), s.lead_ms())))
+                .collect::<Vec<_>>(),
+            self.clients
+                .iter()
+                .map(|c| c
+                    ._endpoint
+                    .lock()
+                    .unwrap()
+                    .connections()
+                    .map(|c| c.state())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            self.server_endpoint
+                .lock()
+                .unwrap()
+                .connections()
+                .map(|c| c.state())
+                .collect::<Vec<_>>(),
+        );
+        let conns: Vec<ConnectionId> = (0..self.clients.len())
+            .map(|i| self.conn(i).unwrap())
+            .collect();
+        {
+            let mut w = self.server_world.lock().unwrap();
+            for (i, conn) in conns.into_iter().enumerate() {
+                w.insert(self.pawns[i], Owner(conn)).unwrap();
+            }
+        }
+        for _ in 0..200 {
+            if (0..self.clients.len()).all(|i| self.own_pawn(i).is_some()) {
+                break;
+            }
+            self.frames(1);
+        }
+        for i in 0..self.clients.len() {
+            assert!(
+                self.own_pawn(i).is_some(),
+                "client {i} does not predict its pawn"
+            );
+        }
+        // Let clock sync settle the lead, then start every script a little ahead of the newest
+        // predicted tick.
+        self.frames(180);
+        for c in &self.clients {
+            let now = c.netcode.newest_tick().unwrap();
+            *c.start.lock().unwrap() = Some(now + 5);
+        }
+    }
+
+    /// Client `i`'s predicted pawn.
+    pub fn own_pawn(&self, i: usize) -> Option<Entity> {
+        let mut w = self.clients[i].world.lock().unwrap();
+        w.query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+            .iter(&w)
+            .next()
+    }
+
+    pub fn rollbacks(&self, i: usize) -> u64 {
+        self.clients[i]
+            .netcode
+            .inspect(|p, _, _| p.stats().rollbacks)
+            .unwrap()
+    }
+
+    /// The ticks both client `i` and the server simulated, with each side's mirrors of the
+    /// client's pawn.
+    pub fn shared_ticks(&self, i: usize) -> Vec<(u64, PawnRow, PawnRow)> {
+        let client = self.clients[i].record.lock().unwrap();
+        let server = self.server_record.lock().unwrap();
+        client
+            .iter()
+            .filter_map(|(tick, rows)| {
+                let c = *rows.first()?;
+                let s = *server.get(tick)?.get(i)?;
+                Some((*tick, c, s))
+            })
+            .collect()
+    }
+}
+
+pub type PawnRow = (NetPawn, Option<NetPawnMotion>, NetAimStance);
+
+/// Runs the script and the idle after it.
+pub fn run_script(scene: &mut Scene) {
+    scene.connect_and_own();
+    scene.frames(SCRIPT + 60);
+}

@@ -87,6 +87,14 @@ pub struct Predicted;
 
 impl Component for Predicted {}
 
+/// On a client's predicted entity: the tick of the newest server state `reconcile` compared with
+/// it. Gameplay confirms what it predicted up to that tick (GAME-38's prediction keys). Netcode
+/// adds and updates it; it is not predicted state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerStateTick(pub u64);
+
+impl Component for ServerStateTick {}
+
 /// The listen-server host's pawn: the host's own input drives it, at zero lead. The host does
 /// not predict; it has no `ConnectionId`, so no `Owner`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
