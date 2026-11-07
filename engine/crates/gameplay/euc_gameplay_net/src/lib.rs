@@ -43,6 +43,7 @@ pub use plugin::{
 };
 pub use weapon::{
     make_networked_weapon, HitClaim, HitClaims, KeyState, NetLoadout, NetWeapon, NetWeaponBinding,
-    NetWeaponOf, NetWeaponSeed, PredictedEffects, PredictedFireCancelled, PredictedShot,
-    PredictionKey, BLOOM_RANGE, MAX_PELLET, MAX_WEAPON_SLOT, RECOIL_RANGE,
+    NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects, PredictedFireCancelled,
+    PredictedShot, PredictionKey, BLOOM_RANGE, FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET,
+    MAX_WEAPON_SLOT, RECOIL_RANGE,
 };

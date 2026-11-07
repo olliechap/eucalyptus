@@ -107,6 +107,23 @@ impl GameplayNetPlugin {
         Ok(())
     }
 
+    /// Checks that a client's prediction history fits the weapon fire history its keys are decided
+    /// from: `config.ring_ticks()` at most [`FIRED_HISTORY_TICKS`](crate::FIRED_HISTORY_TICKS).
+    /// Call it with the client's `NetcodeConfig::prediction` before connecting.
+    pub fn check_prediction(config: &euc_netcode::PredictionConfig) -> Result<(), String> {
+        let ring = config.ring_ticks() as u64;
+        if ring > crate::weapon::FIRED_HISTORY_TICKS {
+            return Err(format!(
+                "the prediction history is {ring} ticks ({} ms at {} Hz), past the {} ticks of \
+                 weapon fire history prediction keys are decided from",
+                config.max_rewind_ms,
+                config.tick_hz,
+                crate::weapon::FIRED_HISTORY_TICKS
+            ));
+        }
+        Ok(())
+    }
+
     /// Registers the predicted mirrors, the pawn step and the weapon step with `prediction`,
     /// which the server's `NetcodeServerPlugin` and the client's `NetcodeClientPlugin` each take.
     pub fn register(&self, prediction: &mut Prediction) {

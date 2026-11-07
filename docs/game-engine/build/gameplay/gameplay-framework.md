@@ -478,13 +478,16 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
     - bloom: 0..15° at 12 bits;
     - recoil tolerance: 0.01°.
   - `Weapon.owner` is derived from the binding.
-- Fire registers in `GameplaySet::Weapons` on the server and in `Prediction` on the client.
+- Fire for an owned weapon runs in `Prediction` after `gameplay_net.pawn` on both sides (amended from
+  the review of PR #365: the server's prediction step is where it has the owner's input for the tick).
+  An unowned weapon stays in `GameplaySet::Weapons`.
   - Cosmetic effects play only when `first_time_predicted` is true, and are recorded in a
     `PredictedEffects` ledger by key.
-  - A key is confirmed when the server tick passes its tick with no misprediction, or when a
-    resimulation fires it again.
-  - A key is rejected when a resimulation covering its tick does not fire it again. Its effects are then
-    cancelled.
+  - A key is decided by the server's state for the weapon at or after its tick: confirmed when that
+    state matched the prediction, and otherwise by the state's fired bit for the key's tick (or its
+    shot_seq past the bits). A resimulation firing it again does not confirm it.
+  - A rejected key's effects are cancelled. A key whose weapon is gone, or that no state decides
+    within the ledger's window, is rejected.
 - Client fire sends a `HitClaim` that carries the key and shot_seq. Damage stays on the server.
 
 **Tests.**
@@ -511,8 +514,9 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
 **Built.**
 - `euc_netcode`: `SpawnKey::pack(tick, slot)` and `SpawnKey::unpack`, with
   `spawn_key_pack_round_trips` (round trip, the 24-bit wrap, the slot kept out of the tick). Also
-  `ServerStateTick`, which `reconcile` puts on each predicted entity it compares (the tick of that
-  server state): the ledger's "server tick passes the key's tick" needs it on the client, and the
+  `ServerStateTick { tick, outcome }`, which `reconcile` puts on each predicted entity it compares:
+  the tick of that server state and whether it `Matched` the prediction, `Corrected` it (restored
+  and resimulated) or `Snapped` it (left at the state's tick). The ledger decides keys from it; the
   client world had no other way to know it. This goes beyond the steps.
 - `layers.ron`: the peer `("euc_gameplay_net", "euc_gameplay_weapons")`.
 - `euc_gameplay_weapons`: `step_weapon(&mut Weapon, &WeaponDef, PawnActions, reserve, &GameplayClock,
@@ -522,8 +526,9 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
   the recoil and spread it leaves with), a swing start, a reload's start and the rounds it took, and a
   dry pull. `apply_weapon_step` carries a step out with authority, `shot_line` gives a shot's origin
   and direction, and `run_weapons` is now the two together; it skips weapons with `ExternalStep`.
-  A melee swing now starts without a look (it used to need one); nothing else changes offline, and
-  every weapons test passes unchanged.
+  A melee swing now starts without a look (it used to need one: `step_weapon` has no look, and the
+  swing's hits still need one in `apply_weapon_step`); nothing else changes offline, and every weapons
+  test passes unchanged.
 - `euc_gameplay_net`:
   - `PredictionKey(pub u32)` with `PredictionKey::shot(tick, weapon_slot, pellet)` and `unpack`, debug
     assertions on slot 0..=6 and pellet 0..=31.
@@ -535,9 +540,10 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
     ruling's ±45°, so zero is on the grid: `RecoilState::recover` resets the spray only at exactly
     zero, and ±45 would never reach it. A recoil or bloom outside its range keeps its exact value.
     `Weapon.owner` is derived from the binding on a client and from `NetWeaponOf` on the server.
-  - `NetWeapon::fired`, a bit per tick for the last 32 ticks, beyond the ruling: a rollback restores
-    the server's state at the tick before the resimulation, which the resimulation never runs again,
-    so a key at that tick is decided by that state's bit.
+  - `NetWeapon::fired`, a bit per tick for the last 64 ticks (`FIRED_HISTORY_TICKS`), beyond the
+    ruling: the server's state says which of its recent ticks fired, so a key is decided by the bit
+    for its tick, whatever the resimulation does. `GameplayNetPlugin::check_prediction` errors when
+    the prediction ring is longer than the bits (128 Hz at 250 ms is 33 ticks).
   - `NetLoadout { active }` on the pawn (All, predicted) and `NetIntent::slots`, the slot buttons (held
     selects): the spec's "swaps" need a predicted active slot, and `PawnActions` has no swap. Beyond
     the ruling.
@@ -553,16 +559,23 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
     `PredictedEffects` under its key, and queues a `HitClaim` (key, weapon, tick, shot_seq, origin,
     direction, the client's target) in `HitClaims`; in a resimulation it only notes that the key fired
     again (a key first seen there is confirmed with no effects).
-  - `PredictedEffects`: a key is confirmed when the weapon's `ServerStateTick` reaches its tick, or a
-    resimulation covering its tick fires it again; rejected when a resimulation covering its tick does
-    not, or the restored server state's `fired` bit for its tick is clear. A rejection sends
-    `PredictedFireCancelled { key, weapon, effects }`. Decided entries are kept 512 ticks.
-  - Server: `make_networked_weapon(world, weapon, pawn, slot, class)` (refuses melee); in
+  - `PredictedEffects`: on a tick's first prediction, each weapon with pending keys and a new
+    `ServerStateTick` decides its keys at or before the state's tick. `Matched` confirms. Otherwise
+    the bit `tick - 1 - key tick` back (after a correction the world holds the resimulated newest
+    tick) or `state tick - key tick` back (after a snap) decides, and past the 64 bits the server's
+    shot_seq at the state's tick does. A resimulation that fires a key again keeps it pending; one
+    that does not fire a pending key after its restored tick rejects it. Keys whose weapon lost its
+    `NetWeapon`, and keys older than `LEDGER_TICKS` (512), are rejected. A rejection with effects
+    sends `PredictedFireCancelled { key, weapon, effects }`. Decided entries, and `HitClaims`, are
+    kept 512 ticks.
+  - Server: `make_networked_weapon(world, weapon, pawn, slot, class) -> Result<(), NetWeaponError>`
+    (refuses melee, a reserved slot or a missing weapon); in
     `gameplay_net.hand_over` a weapon's `Owner` and `HostOwned` follow its pawn's and its
     `ExternalStep` its own ownership; `gameplay_net.publish_rigs` writes the binding once the pawn has
     a `NetEntity`, and an unowned pawn's `NetLoadout` from its `ActiveWeapon`. Client:
     `gameplay_net.follow_pawns` gives a replicated weapon its `Weapon` and `ExternalStep` once its pawn
-    is there, and a pawn it does not predict the `ActiveWeapon` its loadout names.
+    is there, and a pawn it does not predict the `ActiveWeapon` its loadout names. The weapon step
+    and `follow_weapons` borrow the `WeaponLibrary` rather than clone it.
 - Tests (`euc_gameplay_net/tests/fire.rs`, on the scene now shared with `pawn.rs` in
   `tests/common`): `predicted_fire_matches_the_server` (an automatic, a single-shot and a burst weapon;
   fire, two reloads, three swaps and an aimed spray over 600 ticks; no rollbacks, `NetWeapon` and the
@@ -571,7 +584,14 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
   shot; the key is rejected with its one effect cancelled, no claim confirmed, and the client's weapon
   matches the server's, which never fired); `effects_play_once_across_resimulation` (a shove two ticks
   before the shot resimulates over it; one entry, confirmed, one effect, one claim). Unit tests of the
-  key packing, the reserved slot, and the weapon mirror's round trip with zero recoil exact.
+  key packing, the reserved slot, and the weapon mirror's round trip with zero recoil exact; and of
+  the ledger on a synthetic world: `rejected_fire_decided_by_server_bits` (a shot at or before the
+  restored tick, decided by the bit either way, failing if every bit reads fired),
+  `rejection_survives_an_earlier_pawn_correction` (a pawn rollback before the weapon's state fires
+  the shot again; the state's bit still rejects it and cancels its effect),
+  `a_match_confirms_and_a_snap_reads_its_own_tick`, `past_the_bits_the_server_shot_seq_decides`,
+  `a_gone_weapon_and_a_stale_key_are_decided`, `ten_minutes_of_fire_keep_the_ledger_and_claims_bounded`
+  and `the_history_fits_128_hz_at_250_ms`.
 
 Still open:
 - `HitClaims` is an outbox nothing sends yet: NETC-06 adds the message, the server's rewind and
@@ -584,6 +604,9 @@ Still open:
   the projectile (GAME-39).
 - The weapon defs are matched by `WeaponId`, so every side must load the same library in the same
   order.
+- Slot selection reads `NetIntent::slots` in `euc_gameplay_net`; it belongs in `euc_gameplay`'s
+  intent once a swap action exists there.
+- The pawn's reserve (`Carried`) is not replicated, so a reload's predicted rounds can differ.
 
 ### GAME-39 Predicted projectiles through `spawn()`
 
@@ -606,6 +629,9 @@ both sides.
 - A projectile's impact is cosmetic on the client. The verdict and damage come from the server.
 - Visuals follow `spawns_matched` until replication rebinds a confirmed spawn's `Entity` (NETC-07's note
   from NETC-14).
+- Predicted melee swings (from GAME-38's review, PR #365): network melee weapons, which
+  `make_networked_weapon` refuses today. A swing's start is predicted with the weapon step; its hits
+  come from the server.
 
 **Tests.**
 - `predicted_projectiles_match_server_spawns`: a burst of 3 rockets plus an 8-pellet shotgun shot.

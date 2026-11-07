@@ -247,9 +247,13 @@ fn predicted_fire_matches_the_server() {
         .shots
         .iter()
         .all(|s| s.effects == 1 && s.state == KeyState::Confirmed));
-    let fired: u32 = shots.iter().sum();
+    // Claims are kept as long: one per kept shot, each for a confirmed key.
     let claims = w.resource::<HitClaims>().unwrap();
-    assert_eq!(claims.0.len() as u32, fired, "a claim per shot");
+    assert_eq!(claims.0.len(), ledger.shots.len(), "a claim per shot");
+    assert!(claims
+        .0
+        .iter()
+        .all(|c| ledger.get(c.weapon, c.key).map(|s| s.state) == Some(KeyState::Confirmed)));
 }
 
 #[test]

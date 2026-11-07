@@ -793,6 +793,12 @@ the dilated tick clock (NETC-01 review).
 **Review.** A person reviews: the client never decides a hit. The server takes each shot's origin and direction from gameplay's `aim_of` (eye from
 `eye_of`) on the shooter's state at the fire tick; a claim's `origin` is compared with it, never used.
 
+> **From GAME-38's review (PR #365).** Replace the hitscan in `fire_one` for networked weapons with
+> the `LagCompensator` check. Origin and direction come from the server's own step at the input
+> tick; a claim's origin is checked within a tolerance and never trusted. The server drains the
+> client's `HitClaims` outbox (bounded to 512 ticks today, with nothing sending it): add the message
+> that carries them and send each claim once.
+
 ### NETC-07 Projectiles, favour cap and cover rule
 
 | Milestone | Size | Depends on | Status |
@@ -871,6 +877,12 @@ catch-up; owned vehicle prediction.
 > - `PhysicsPlugin`'s public `step_mode` field breaks struct literals of the plugin: add a
 >   constructor note or make it `#[non_exhaustive]`.
 > - `ServerInputs` is re-boxed and its frames cloned every server tick.
+
+> **From GAME-38's review (PR #365).** The weapon step allocates on every predicted and resimulated
+> tick: it collects the predicted pawns and weapons into `Vec`s, `WeaponStep.shots` is a `Vec`, the
+> ledger's `ledger_begin` collects the weapons it decides, and the `WeaponLibrary` is removed and
+> reinserted as a resource around the step. `follow_weapons` cloned the library every frame (now
+> borrowed). Make the step allocation-free with the rest of the predicted tick.
 
 **Spec.** Task slicing step 9; Evolution path v2.
 
