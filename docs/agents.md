@@ -99,7 +99,7 @@ from another machine through a tunnel you set up.
 | | `script_reload`: load or hot-swap a graph in the server's script host; what carried over | `world.write` |
 | `ui` | `ui_dump`, `ui_text`: the open sample screen's widget tree (types, `#id`s, labels, values, focus) and the text of nodes a selector matches | `world.read` |
 | | `ui_open`, `ui_focus`, `ui_press`: open the sample menu or HUD, focus a node, press up, down, left, right, accept or back through the menu input bridge; the commands the UI sent | `world.write` |
-| `session` | `session_open`, `session_step`, `session_run_until`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds, in the server or in a child process; `session_call_log`: the calls that changed a session, to replay | `session.manage`, `world.read` |
+| `session` | `session_open`, `session_step`, `session_run_until`, `session_snapshot`, `session_restore`, `session_close`: throwaway headless worlds, in the server or in a child process; `session_call_log`: the calls that changed a session, to replay; `session_set`, `session_get`: a session's `Session` settings, also given to `session_open` as `settings` | `session.manage`, `world.read` |
 | `ecs` | `ecs_spawn`, `ecs_set`, `ecs_despawn` | `world.write` |
 | | `ecs_query`, `ecs_schedule` | `world.read` |
 | `kernel` | `kernel_status`, `kernel_job_stats`, `kernel_latency`, `kernel_plugins`: a session's tick rate, frame, pause state, job pool, latency markers and plugins | `world.read` |

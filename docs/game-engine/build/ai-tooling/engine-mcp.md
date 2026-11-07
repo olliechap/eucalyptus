@@ -608,7 +608,7 @@ minutes; preparing the folder from one is. Provisional on: MCP-18 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REFL-10 | todo |
+| P3b | S | REFL-10 | review |
 
 **Goal.** `session_open` takes `settings` (`Session` keys only, checked as REFL-10 does) and process
 sessions pass them to the child; `session_set` changes a live `Session` setting without `restart` in
@@ -619,6 +619,38 @@ an open session (`session.manage`); `session_get` returns a session's values. Th
 sessions receive them.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Built.** `session_open` (version 2) takes `settings`, an object of `Session` keys, checked by
+`SessionValues::from_values` against the project's catalogue before an id is taken: an unknown
+key, another scope, a setting that is not `live`, a value its kind or a phase refuses are all
+named in one error, which points at the first (`/settings/<key>`). The session holds its
+`SessionValues`, opened, and returns them. `session_set` (`session.manage`) changes one through
+`SessionValues::set`, its message passed through after the key (`` `net.dev_tokens` is fixed when
+the session opens ``), pointing at `/key` for a key the session cannot take and `/value` for a
+value its setting refuses; `session_get` (`world.read`) returns the values. A module's surface
+reads them as the session's `SessionValues` part, and `insert_part` will not replace them. Each
+registry loads the catalogue from its root once per session store (`SessionStore::set_catalogue`,
+which a test may call first); a project with no `docs/game-engine/modules/` gets an empty one, so
+every key is refused. A process session's host checks `settings` before it takes a child, then
+passes them in the child's `session_open`, which checks them against its own root's catalogue;
+`session_set` and `session_get` are forwarded like every session tool, and `session_set` is in the
+call log, so a replay opened with the same `settings` gets the same values. No setting the engine
+ships is a live `Session` one yet, so in this repository every key is still refused until a crate
+reads one (the transport follow-up that maps `net.allow_insecure` marks the first). Tests:
+`a_session_opens_with_settings_and_reads_them_back`,
+`session_open_refuses_keys_the_session_cannot_take`,
+`a_restart_setting_is_fixed_once_the_session_opens` and, in `tests/process.rs`,
+`a_process_session_receives_its_settings`; `catalogue.json` is regenerated. Not built: the
+studio's Play passing the same map (SHELL-05) is in the studio's repository. Provisional on:
+REFL-10 (review).
+
+**From the MCP-22 review.** A root with no `docs/game-engine/modules/` gets an empty catalogue, so
+every key is refused. That is the safe direction, but the server will run against a game's own
+repository, which has no engine modules, and every engine `Session` key (`net.*`) would be refused
+there. When the root has no engine modules, sessions should check against the engine's own
+settings, embedded at build time as `euc_settings::ENGINE_SETTINGS` is, plus the project's own
+modules. File it as a WP when the first game repository runs the server. Also: print the
+catalogue's load problems to stderr once, when the registry is built.
 
 ## Module rules for implementers
 
