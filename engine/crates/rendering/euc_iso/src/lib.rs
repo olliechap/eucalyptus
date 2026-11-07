@@ -7,11 +7,16 @@
 
 #![forbid(unsafe_code)]
 
+mod figure;
 mod frame;
 mod passes;
 mod projection;
 mod shade;
 
+pub use figure::{
+    rotation_about, Bone, BonePose, ClipPlayer, FigureClip, FigureError, FigureKey, FigureNotify,
+    FigurePlacement, FigureTrack, Part, PartShape, Rig, MAX_BONES, MAX_LOOPS_PER_TICK,
+};
 pub use frame::{Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Texel, BAND_ROWS};
 pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
@@ -19,6 +24,8 @@ pub use shade::{
     bayer_threshold, lightness, IsoShading, Palette, Ramp, Sun, BAYER4, DITHER, MAX_RAMP_STEPS,
 };
 
+#[cfg(test)]
+mod figure_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
