@@ -693,6 +693,11 @@ both sides.
     same swing). A client runs the swing on without its sweep (`run_swing(.., false)`); the server
     sweeps with authority. A swing's start is a shot for the ledger: one cosmetic `WeaponFired`
     under its key, and its tick's `fired` bit set, so it is confirmed or rejected like a shot.
+  - From the review (`reviews/game39-pr366-review.md`): `PredictedFireCancelled` carries the
+    key's first `shot_seq` and its `shots`, and `ProjectileExpired` its `weapon` and `shot_seq`,
+    so presentation cancels a rejected shot's `WeaponFired`, `ShotImpact` and
+    `ProjectileExpired` by `(weapon, shot_seq)`: a fast projectile can hit before its shot is
+    rejected.
   - Visuals following `spawns_matched` are presentation's, not built here.
 - Tests (`euc_gameplay_net/tests/projectile.rs`, on the shared scene, which now records each
   side's projectiles by key after physics and each owned weapon and projectile entry a client
@@ -703,9 +708,13 @@ both sides.
     weapons, the swing included, match at every shared tick. A matched spawn re-simulates from the
     tick before it by NETC-14's design, so the test checks that every rollback comes with a matched
     spawn and that no component ever mismatched, rather than no rollbacks.
-  - `rejected_shot_projectiles_expire`: the server empties the launcher two ticks before the burst;
-    the client's projectiles appear, go, and never reappear; the server never launched, nothing
-    matched, and no local spawn is left.
+  - `rejected_shot_projectiles_expire`: a fast slug hits the ladder on the client, and only then
+    does the server, still before the shot's tick, empty the gun. The slug's impact played once
+    and the cancel covers it by `(weapon, shot_seq)`; the slug never reappears; the server never
+    launched, nothing matched, and no local spawn is left.
+  - `impacts_play_once_across_resimulation`: a shove before a rocket burst lands re-simulates over
+    the impacts; each rocket's `ShotImpact` plays once. It and the test above fail if impacts play
+    in every re-simulation.
   - `owned_projectiles_never_starve`: 3 weapons and 10 live projectiles; each projectile's state
     reaches its owner every tick, and each unchanged weapon at least every 2 ticks.
   - `too_many_pellets_a_tick_are_refused`, and unit tests of the projectile mirror's ranges and
@@ -713,7 +722,11 @@ both sides.
 
 Still open:
 - Remote clients receive others' projectiles as `NetProjectile` only: nothing interpolates or
-  draws them yet.
+  draws them yet (now in NETC-05's notes).
+- Every matched spawn rolls back the latency window, by NETC-14's design: NETC-16 adopts a
+  matching spawn in place, and this test then asserts zero rollbacks.
+- `launch_projectiles` skips a spawn past index 31 without a warning; that happens only at a tick
+  rate slower than the one `make_networked_weapon` checked (review N1: the crate has no logger).
 - A projectile that hits another player's interpolated proxy on the owner's client and not on the
   server mispredicts until the server's state corrects it (NETC-07's lag compensation).
 - The melee hit window comes from the owner's animation notifies on the server only.

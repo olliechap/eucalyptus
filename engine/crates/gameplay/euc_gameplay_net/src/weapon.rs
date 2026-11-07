@@ -327,6 +327,11 @@ pub struct PredictedFireCancelled {
     pub key: PredictionKey,
     pub weapon: Entity,
     pub effects: u32,
+    /// The key's first shot sequence number and its shot count: presentation cancels the
+    /// `WeaponFired`, `ShotImpact` and `ProjectileExpired` effects whose `(weapon, shot_seq)` falls in
+    /// `shot_seq..shot_seq + shots` (GAME-39: a projectile can hit before its shot is rejected).
+    pub shot_seq: u32,
+    pub shots: u32,
 }
 
 impl Event for PredictedFireCancelled {}
@@ -372,6 +377,8 @@ fn decide(world: &mut World, shot: &mut PredictedShot, fired: bool) {
                 key: shot.key,
                 weapon: shot.weapon,
                 effects: shot.effects,
+                shot_seq: shot.shot_seq,
+                shots: shot.shots,
             });
         }
     }

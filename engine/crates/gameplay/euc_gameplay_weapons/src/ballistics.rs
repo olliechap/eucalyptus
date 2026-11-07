@@ -51,6 +51,9 @@ impl Event for ShotImpact {}
 pub struct ProjectileExpired {
     pub projectile: Entity,
     pub position: WorldPos,
+    /// The weapon and shot it was fired by, as on [`ShotImpact`].
+    pub weapon: Entity,
+    pub shot_seq: u32,
 }
 
 impl Event for ProjectileExpired {}
@@ -398,6 +401,8 @@ pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
                 world.send_event(ProjectileExpired {
                     projectile: entity,
                     position,
+                    weapon: s.weapon,
+                    shot_seq: s.shot_seq,
                 });
                 let _ = world.despawn(entity);
             }

@@ -285,6 +285,8 @@ fn step_projectiles_with(
                     world.send_event(ProjectileExpired {
                         projectile: e,
                         position,
+                        weapon: s.weapon,
+                        shot_seq: s.shot_seq,
                     });
                 }
                 cx.despawn(world, e);
