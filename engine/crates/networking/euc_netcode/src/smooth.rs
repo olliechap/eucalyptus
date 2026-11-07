@@ -5,7 +5,9 @@
 //! pose is unchanged on the frame of the correction; the offset then decays toward zero with a
 //! half-life. A correction under `ignore_below_m` adds nothing, and one over `snap_distance_m`
 //! (a teleport or respawn) clears the offset so the drawn pose snaps too. Entities carrying
-//! [`NoVisualSmoothing`] (camera-attached weapons) never get an offset.
+//! [`NoVisualSmoothing`] (camera-attached weapons) never get an offset, and neither does a
+//! predicted entity with no pose of its own (`PredictedComponent::CARRIES_POSE`): both are drawn
+//! with their nearest smoothed `ChildOf` ancestor (`euc_physics::drawn_transform`, NETC-15).
 
 use euc_ecs::{Component, Entity, QueryState, World};
 use euc_math::{DVec3, Quat, WorldPos};
@@ -218,7 +220,9 @@ pub fn decay_visual_offsets(world: &mut World, dt_s: f32) {
 }
 
 /// Adds `error` to `entity`'s offset in place, unless it carries [`NoVisualSmoothing`] or is not
-/// predicted (it has no offset).
+/// predicted. A predicted entity without an offset gets one on its first correction that moves
+/// it: its pose carrier arrived after it became predicted, or a hand-written
+/// `PredictedComponent` gives a `visual_error` without `CARRIES_POSE`.
 pub(crate) fn smooth(
     world: &mut World,
     entity: Entity,
@@ -226,7 +230,18 @@ pub(crate) fn smooth(
     config: &SmoothingConfig,
 ) {
     if world.get::<NoVisualSmoothing>(entity).is_some() {
+        // No offset at all, not a zero one: a zero offset would stop `drawn_transform` and
+        // draw the entity at its simulated pose under a smoothed parent.
+        detach_offsets(world, entity);
         return;
+    }
+    if world.get::<NetVisualOffset>(entity).is_none() {
+        let moves = error.translation.length() >= config.ignore_below_m
+            || !rotation_settled(error.rotation);
+        if world.get::<crate::Predicted>(entity).is_none() || !moves {
+            return;
+        }
+        attach_offsets(world, entity, config);
     }
     let Some(offset) = world.get_mut::<NetVisualOffset>(entity) else {
         return;
@@ -240,8 +255,12 @@ pub(crate) fn smooth(
     }
 }
 
-/// Gives a newly predicted entity both offsets, at zero.
+/// Gives a newly predicted entity both offsets, at zero, unless it carries
+/// [`NoVisualSmoothing`].
 pub(crate) fn attach_offsets(world: &mut World, entity: Entity, config: &SmoothingConfig) {
+    if world.get::<NoVisualSmoothing>(entity).is_some() {
+        return;
+    }
     let _ = world.insert(
         entity,
         NetVisualOffset {

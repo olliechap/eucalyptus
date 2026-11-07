@@ -1053,7 +1053,7 @@ overrules.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-13 | todo |
+| P3b | S | NETC-13 | review |
 
 **Goal.** Presentation reads the drawn pose: the camera rig's target, the audio listener and
 emitters (`euc_audio_world`), and VFX and light attachments read `drawn_transform`. Movement, AI,
@@ -1063,6 +1063,53 @@ physics and hit registration keep `WorldTransform`.
 of a correction; an emitter on it is heard at its drawn pose.
 
 **Done when.** `cargo test` for the touched crates; `cargo run -p xtask -- ci`.
+
+**Built (review).** `euc_physics::drawn_transform` now takes the `VisualOffset` of the nearest of
+the entity and its `ChildOf` ancestors (16 links at most): an ancestor's offset moves the entity
+rigidly, its translation added and its turn about the ancestor's position, so sockets, lights and
+emitters on a smoothed pawn are drawn with it (`euc_char_render`'s extraction gets the same).
+The nearest offset wins and offsets never compose: a child's own correction already holds its
+parent's. Past 16 links (ECS refuses cycles, so only a runaway rig) the entity is drawn at its
+simulated pose and a failed check is recorded. So that the walk reaches the smoothed entity, only
+an entity whose own pose is smoothed has an offset: netcode gives one when an entity becomes
+predicted only if one of its predicted components carries its pose
+(`PredictedComponent::CARRIES_POSE`, set by `#[predicted(pose)]`), and on its first correction
+that moves it otherwise (a pose carrier that came later, or a hand-written component); an entity
+with `NoVisualSmoothing` has none at all, so an owned weapon and a camera-attached one are drawn
+with their smoothed pawn.
+
+The rule: cosmetic presentation reads `drawn_transform`; movement, AI, physics, hit registration
+and anything that shows gameplay state (occluding smoke, hit volumes) read `WorldTransform`.
+Readers:
+- **Camera.** `euc_gameplay`'s `frame_rig` shifts the pose's shoulder and eye by the target's drawn
+  offset before the rig updates, so tick and per-frame presentation both frame the drawn pawn; the
+  third-person sweep starts from the shifted shoulder. Shots keep the simulated eye (`eye_of`), and
+  the look's rotation is not smoothed. Two small effects while an offset eases: the boom can clip
+  a wall by up to the offset, since its sweep starts from the shifted shoulder, and the crosshair
+  and the shot origin differ by the offset.
+- **Audio.** `AudioWorld::sync` places the listener and every emitter at its drawn pose; velocity
+  by difference uses the simulated positions, so an offset easing out bends no pitch, and a
+  `Velocity` component still wins.
+- **VFX.** Spawned and `Emitter` effects follow their target's drawn pose. An occluding effect
+  keeps the simulated pose, which is where its gameplay volume is (VFX-11).
+- **Lights.** Point, spot, area and directional lights are extracted at their drawn pose.
+
+Tests: `the_camera_follows_the_drawn_pawn` (`euc_gameplay/tests/present.rs`, first and third
+person: after a correction's offset the view moves by exactly the offset, rotation unchanged, and
+the simulated pawn matches a twin without the offset), `an_emitter_is_heard_at_its_drawn_pose`
+(`euc_audio_world`, the listener, a pawn emitter and a `ChildOf` socket emitter),
+`only_cosmetic_effects_follow_the_drawn_pose` (`euc_vfx/tests/smoke.rs`) and
+`a_child_is_drawn_with_its_ancestors_offset` (`euc_physics`), with the offset written by hand as
+netcode writes it, and `lights_are_extracted_at_their_drawn_pose` (`euc_lighting/tests/drawn_pose.rs`,
+all four kinds, headless). In the push scene (`euc_netcode/tests/prediction.rs`),
+`an_owned_child_is_drawn_with_its_smoothed_pawn` and
+`a_camera_attached_weapon_follows_the_smoothed_camera` give client 0 two owned entities with no
+pose of their own, one with `NoVisualSmoothing`, under its pawn: neither has an offset, and both
+move by the pawn's drawn offset; `camera_attached_entities_never_smooth` now checks that a
+`NoVisualSmoothing` pawn has no offset at all. `an_emitter_is_heard_at_its_drawn_pose` also checks
+that an easing offset gives no Doppler. From the review (`reviews/netc15-pr360-review.md`): long
+term the drawn poses should be computed once, in transform propagation, rather than by a walk per
+reader. Provisional on: NETC-13 (review).
 
 ## Module rules for implementers
 

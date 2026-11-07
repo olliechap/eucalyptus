@@ -851,3 +851,55 @@ fn occluding_smoke_never_lods_or_sleeps() {
     assert_eq!(budgets.occluding_particles, 2048);
     assert!(world.stats().asleep > 0, "the others sleep");
 }
+
+/// NETC-15: a cosmetic effect on a smoothed pawn follows the pawn's drawn pose; an occluding one
+/// keeps the simulated pose, as its gameplay volume does.
+#[test]
+fn only_cosmetic_effects_follow_the_drawn_pose() {
+    let (mut vfx, system) = world_with(SMOKE);
+    let mut world = World::new(WorldDesc::default());
+    let pawn = world.spawn();
+    world
+        .insert(pawn, WorldTransform::at(at(2.0, 0.0, 0.0)))
+        .unwrap();
+    world
+        .insert(
+            pawn,
+            euc_physics::VisualOffset {
+                translation: Vec3::new(0.0, 0.0, 0.5),
+                rotation: Quat::IDENTITY,
+            },
+        )
+        .unwrap();
+    let cosmetic = world.spawn();
+    world.insert(cosmetic, euc_ecs::ChildOf(pawn)).unwrap();
+    world
+        .insert(cosmetic, WorldTransform::at(at(2.0, 0.0, 0.0)))
+        .unwrap();
+    let mut puff = Emitter::new(system, VfxSeed(3));
+    puff.target = Some(pawn);
+    world.insert(cosmetic, puff).unwrap();
+    let smoke = world.spawn();
+    world.insert(smoke, euc_ecs::ChildOf(pawn)).unwrap();
+    world
+        .insert(smoke, WorldTransform::at(at(2.0, 0.0, 0.0)))
+        .unwrap();
+    let mut wall = Emitter::new(system, VfxSeed(4));
+    wall.target = Some(pawn);
+    wall.importance = VfxImportance::Occluding;
+    wall.occluder = Some(sphere(at(2.0, 0.0, 0.0), 1.0, 0.9));
+    world.insert(smoke, wall).unwrap();
+    assert_eq!(vfx.sync_ecs(&world).spawned, 2);
+    vfx.sync_ecs(&world);
+    let jobs = vfx.plan_step();
+    let at_of = |entity| {
+        let id = vfx.emitter_instance(entity).expect("running");
+        let record = vfx.records(id).expect("running")[0].0;
+        jobs.iter()
+            .find(|j| j.record == record)
+            .expect("job")
+            .position
+    };
+    assert_eq!(at_of(cosmetic), at(2.0, 0.0, 0.5));
+    assert_eq!(at_of(smoke), at(2.0, 0.0, 0.0));
+}

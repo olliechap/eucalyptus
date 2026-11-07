@@ -217,3 +217,43 @@ fn zero_frame_time_holds_the_lag() {
         assert!(v.position.0.x.is_finite() && v.rotation.w.is_finite());
     }
 }
+
+/// NETC-15: on the frame of a correction a smoothed pawn is drawn away from its simulated pose,
+/// and the camera that follows it moves by the same amount; simulation never sees it.
+#[test]
+fn the_camera_follows_the_drawn_pawn() {
+    use euc_physics::VisualOffset;
+    for mode in [
+        camera::CameraMode::FirstPerson,
+        camera::CameraMode::ThirdPerson,
+    ] {
+        let rig = CameraRig {
+            mode,
+            ..CameraRig::default()
+        };
+        let mut plain = harness(rig.clone(), false);
+        let mut smoothed = harness(rig, false);
+        for _ in 0..10 {
+            plain.step(MoveIntent::idle_at(0.0));
+            smoothed.step(MoveIntent::idle_at(0.0));
+        }
+        // The correction's offset: what netcode writes when it smooths a snap.
+        let offset = Vec3::new(0.2, 0.05, -0.1);
+        smoothed
+            .world
+            .insert(
+                smoothed.pawn,
+                VisualOffset {
+                    translation: offset,
+                    rotation: Quat::IDENTITY,
+                },
+            )
+            .unwrap();
+        plain.step(MoveIntent::idle_at(0.0));
+        smoothed.step(MoveIntent::idle_at(0.0));
+        assert_eq!(plain.position().0, smoothed.position().0, "{mode:?}");
+        let moved = view(&smoothed).position.relative_to(view(&plain).position);
+        assert!((moved - offset).length() < 1e-5, "{mode:?}: {moved:?}");
+        assert_eq!(view(&smoothed).rotation, view(&plain).rotation, "{mode:?}");
+    }
+}

@@ -341,7 +341,14 @@ impl PredictionClient {
             };
             if owned && !has {
                 let _ = world.insert(entity, Predicted);
-                crate::smooth::attach_offsets(world, entity, &self.config.smoothing);
+                // Only an entity whose own pose is smoothed gets an offset; the rest are drawn
+                // with their smoothed ancestor (NETC-15).
+                if lock(&self.shared)
+                    .iter()
+                    .any(|c| c.carries_pose(world, entity))
+                {
+                    crate::smooth::attach_offsets(world, entity, &self.config.smoothing);
+                }
             } else if !owned && has {
                 let _ = world.remove::<Predicted>(entity);
                 crate::smooth::detach_offsets(world, entity);

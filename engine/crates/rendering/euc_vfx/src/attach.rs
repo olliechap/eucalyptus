@@ -1,6 +1,8 @@
 //! Effects tied to entities (VFX-05).
 //!
-//! An effect follows an entity's [`WorldTransform`] and nothing else. A bone or socket is a
+//! An effect follows an entity's drawn pose ([`euc_physics::drawn_transform`]: its
+//! [`WorldTransform`] with netcode's smoothing offset, NETC-15) and nothing else; an occluding
+//! effect follows the simulated `WorldTransform`, as its gameplay volume does. A bone or socket is a
 //! socket-follower entity, a `ChildOf` the character whose `WorldTransform` animation writes, so
 //! this crate never depends on animation.
 //!
@@ -252,6 +254,17 @@ fn compose(transform: &WorldTransform, offset: &Transform) -> (WorldPos, Quat) {
 }
 
 /// The rotation `b` then `a`.
+/// The pose an effect on `target` follows: the drawn one ([`euc_physics::drawn_transform`], with
+/// netcode's smoothing), except an occluding effect's, which keeps the simulated pose its
+/// gameplay volume has (VFX-11). `None` when the target has no `WorldTransform`.
+fn target_pose(world: &World, target: Entity, occluding: bool) -> Option<WorldTransform> {
+    if occluding {
+        world.get::<WorldTransform>(target).copied()
+    } else {
+        euc_physics::drawn_transform(world, target)
+    }
+}
+
 fn quat_mul(a: Quat, b: Quat) -> Quat {
     Quat {
         x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -277,12 +290,12 @@ impl VfxWorld {
                 VfxAttach::Entity { entity, offset } => {
                     let Some(transform) = world
                         .is_alive(entity)
-                        .then(|| world.get::<WorldTransform>(entity))
+                        .then(|| target_pose(world, entity, spawn.occluder.is_some()))
                         .flatten()
                     else {
                         continue;
                     };
-                    compose(transform, &offset)
+                    compose(&transform, &offset)
                 }
             };
             let mut spawn = spawn.clone();
@@ -404,11 +417,11 @@ impl VfxWorld {
             if !world.is_alive(target) {
                 continue;
             }
-            let Some(transform) = world.get::<WorldTransform>(target) else {
+            let Some(transform) = target_pose(world, target, emitter.occluder.is_some()) else {
                 report.missing_transform += 1;
                 continue;
             };
-            let (position, rotation) = compose(transform, &emitter.offset);
+            let (position, rotation) = compose(&transform, &emitter.offset);
             let mut params = emitter.params;
             if let Err(e) = self.check_params(emitter.system, &params) {
                 self.param_event_error(emitter.system, &e);
@@ -451,11 +464,11 @@ impl VfxWorld {
 
         // Follow targets; stop orphans.
         for index in 0..self.slots.len() {
-            let Some(attachment) = self.slots[index]
+            let Some((attachment, occluding)) = self.slots[index]
                 .live
                 .as_ref()
-                .map(|instance| instance.attachment)
-                .filter(Attachment::is_attached)
+                .map(|instance| (instance.attachment, instance.occluder().is_some()))
+                .filter(|(attachment, _)| attachment.is_attached())
             else {
                 continue;
             };
@@ -472,9 +485,9 @@ impl VfxWorld {
             let Some((target, offset)) = attachment.follow else {
                 continue;
             };
-            match world.get::<WorldTransform>(target) {
+            match target_pose(world, target, occluding) {
                 Some(transform) => {
-                    let (position, rotation) = compose(transform, &offset);
+                    let (position, rotation) = compose(&transform, &offset);
                     if let Some(instance) = self.slots[index].live.as_mut() {
                         instance.position = position;
                         instance.rotation = rotation;

@@ -238,6 +238,68 @@ fn listener_and_emitters_follow_their_entities() {
     assert_eq!(sync.listener(), Some(low));
 }
 
+/// NETC-15: a smoothed entity is heard where it is drawn, and so is a socket on it; the
+/// listener hears from its drawn pose too.
+#[test]
+fn an_emitter_is_heard_at_its_drawn_pose() {
+    use euc_ecs::ChildOf;
+    use euc_physics::VisualOffset;
+    let mut world = World::new(WorldDesc::default());
+    let mut audio = tone_engine();
+    let mut sync = AudioWorld::new(None);
+    let me = world.spawn();
+    world.insert(me, AudioListener::default()).unwrap();
+    world
+        .insert(me, WorldTransform::at(wp(0.0, 0.0, 0.0)))
+        .unwrap();
+    let pawn = world.spawn();
+    world.insert(pawn, AudioEmitter::default()).unwrap();
+    world
+        .insert(pawn, WorldTransform::at(wp(0.0, 0.0, -4.0)))
+        .unwrap();
+    let gun = world.spawn();
+    world.insert(gun, AudioEmitter::default()).unwrap();
+    world
+        .insert(gun, WorldTransform::at(wp(0.5, 1.0, -4.0)))
+        .unwrap();
+    world.insert(gun, ChildOf(pawn)).unwrap();
+    let offset = Vec3::new(0.25, 0.0, 0.5);
+    for e in [me, pawn] {
+        world
+            .insert(
+                e,
+                VisualOffset {
+                    translation: offset,
+                    rotation: Quat::IDENTITY,
+                },
+            )
+            .unwrap();
+    }
+    sync.update(&world, &mut audio, 0.1);
+    assert_eq!(audio.listener().position, wp(0.25, 0.0, 0.5));
+    assert_eq!(audio.emitter(pawn).unwrap().position, wp(0.25, 0.0, -3.5));
+    assert_eq!(audio.emitter(gun).unwrap().position, wp(0.75, 1.0, -3.5));
+    // Simulation keeps its pose.
+    assert_eq!(
+        world.get::<WorldTransform>(pawn).unwrap().position,
+        wp(0.0, 0.0, -4.0)
+    );
+
+    // The offset easing out is not motion: speed by difference comes from the simulated pose,
+    // so a still pawn whose drawn pose moves 0.25 m in 0.1 s has no Doppler.
+    world.get_mut::<VisualOffset>(pawn).unwrap().translation = Vec3::ZERO;
+    world.get_mut::<VisualOffset>(me).unwrap().translation = Vec3::ZERO;
+    sync.update(&world, &mut audio, 0.1);
+    assert_eq!(audio.emitter(pawn).unwrap().position, wp(0.0, 0.0, -4.0));
+    assert_eq!(audio.emitter(pawn).unwrap().velocity, Vec3::ZERO);
+    assert_eq!(audio.listener().velocity, Vec3::ZERO);
+    // A simulated move still is.
+    world.get_mut::<WorldTransform>(pawn).unwrap().position = wp(1.0, 0.0, -4.0);
+    sync.update(&world, &mut audio, 0.1);
+    let v = audio.emitter(pawn).unwrap().velocity;
+    assert!((v - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-4, "{v:?}");
+}
+
 #[test]
 fn engine_occlusion_from_the_fake_world() {
     let mut world = World::new(WorldDesc::default());
