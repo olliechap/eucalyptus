@@ -1,6 +1,6 @@
 //! `euc_math`: vectors, matrices ([`matrix`]), transforms, AABBs, world positions, PCG streams derived with SplitMix64,
 //! a stateless hashing RNG, quantisers ([`quant`]), a bit writer and reader ([`bits`]),
-//! deterministic transcendentals ([`det`]), seeded noise ([`noise`]), splines ([`spline`]) and
+//! deterministic transcendentals ([`det`]), Poisson-disc sampling ([`distributions`]), seeded noise ([`noise`]), splines ([`spline`]) and
 //! fixed-size glyph layout ([`glyph_grid`]).
 //!
 //! The full module (SIMD lanes, fixed point) is specified in the math module
@@ -10,6 +10,7 @@
 
 pub mod bits;
 pub mod det;
+pub mod distributions;
 pub mod fp;
 pub mod glyph_grid;
 pub mod matrix;
@@ -19,6 +20,7 @@ pub mod sight;
 pub mod spline;
 
 pub use bits::{BitError, BitReader, BitWriter};
+pub use distributions::{poisson_disc, MAX_POISSON_CELLS};
 pub use fp::{apply_settings, assert_fp_environment, fp_environment, FpProblem};
 pub use glyph_grid::{GlyphGrid, GridGlyph};
 pub use matrix::{Mat3, Mat4, Vec3A, Vec4};

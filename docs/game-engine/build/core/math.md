@@ -232,7 +232,7 @@ angles round the circle.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Scope.** The math spec lists Poisson-disc sampling (Bridson 2007) under distributions, but it is
 not built, so a game placing trees or points of interest apart writes rejection sampling over an
@@ -246,6 +246,19 @@ fixed seed). Road and lot layout stays with procedural generation.
 
 **Spec.** The math spec's distributions item and its determinism rules; the procedural-generation
 spec's scatter section, which will call it.
+
+**Built (review).** `euc_math::distributions::poisson_disc(rng, bounds: Range<Vec2>, min_distance,
+max_tries, accept)`, re-exported from the crate root. Bounds are min inclusive, max exclusive.
+Candidates are drawn in the `[r, 2r]` annulus by rejection from its square, using squared
+lengths only, so the points need no `sin`, `cos` or `sqrt` and are bit-identical on every
+platform without strict mode. `accept` filters the first point too. The pattern grows from one
+seed point, so an accepted region cut off by a mask wider than `2r` gets no points (said in the
+doc comment). Empty bounds, a non-positive or non-finite distance, or `max_tries` of 0 give no
+points. A grid over `MAX_POISSON_CELLS` (2²⁴) panics rather than exhausting memory. Tests cover
+spacing, bounds and a mask over eight seeds; same seed, same bits, with the count and first
+three points pinned; no empty `2r` disc on a 0.1 probe grid; the degenerate inputs; and the
+grid cap.
+
 
 ## Module rules for implementers
 
