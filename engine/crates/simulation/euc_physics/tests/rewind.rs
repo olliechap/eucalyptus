@@ -1067,6 +1067,54 @@ fn bench_rewind_rays_16() {
     record("euc_physics::bench_rewind_rays_16", "ms", &samples);
 }
 
+/// One view at 16 clients (320 hitboxes) whose interval tree is built: what a view costs
+/// beyond its queries (PHYS-19).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rewind_view_320() {
+    let jobs = JobSystem::new(0);
+    let (mut w, bodies) = crowd(16, 20);
+    for _ in 0..40 {
+        drive(&mut w, &bodies, &jobs);
+    }
+    let rewind = w.rewind().unwrap();
+    let live = w.query();
+    let t = tt(rewind.newest_tick() - 8, 0.5);
+    rewind.view_at(&live, t).unwrap();
+    measure("euc_physics::bench_rewind_view_320", || {
+        rewind.view_at(&live, t).unwrap().collider_count()
+    });
+}
+
+/// Building one interval tree at 16 clients: the first view in the interval the last step
+/// opened.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rewind_interval_320() {
+    let jobs = JobSystem::new(0);
+    let (mut w, bodies) = crowd(16, 20);
+    for _ in 0..40 {
+        drive(&mut w, &bodies, &jobs);
+    }
+    let mut samples = Vec::new();
+    for sample in 0..=sample_count() {
+        drive(&mut w, &bodies, &jobs);
+        let live = w.query();
+        let rewind = w.rewind().unwrap();
+        let t = tt(rewind.newest_tick() - 1, 0.5);
+        // Wall time measures the rewind work; it never steers the simulation.
+        #[allow(clippy::disallowed_methods)]
+        let started = std::time::Instant::now();
+        let view = rewind.view_at(&live, t).unwrap();
+        let elapsed = started.elapsed().as_secs_f64() * 1e6;
+        std::hint::black_box(view.collider_count());
+        if sample > 0 {
+            samples.push(elapsed);
+        }
+    }
+    record("euc_physics::bench_rewind_interval_320", "us", &samples);
+}
+
 /// The spec row: `rewound_batch_raycast`, 500 rays against 150 turning players of 20 hitboxes
 /// at one view time, on 4 workers. The view is built in each sample; its tree is warm.
 #[test]

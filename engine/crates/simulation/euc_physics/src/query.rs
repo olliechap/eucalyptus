@@ -283,10 +283,9 @@ impl QueryEntry {
 
 pub(crate) struct QueryTree {
     entries: Vec<QueryEntry>,
-    /// Shared, so a rewind interval's tree serves every view in it.
     bvh: Option<Arc<Bvh>>,
-    /// Which entries each leaf bounds. `None`: leaf `i` is entry `i`.
-    groups: Option<Arc<LeafGroups>>,
+    /// A rewound view's hitboxes and removed cover, posed when a query reaches them (PHYS-19).
+    rewound: Option<crate::rewind::RewoundEntries>,
 }
 
 /// Entries per leaf, for a coarse tree whose leaf bounds several entries (a rewind interval's
@@ -300,6 +299,32 @@ pub(crate) struct LeafGroups {
 impl LeafGroups {
     pub(crate) fn memory_bytes(&self) -> usize {
         (self.starts.capacity() + self.items.capacity()) * std::mem::size_of::<u32>()
+    }
+
+    /// The items leaf `leaf` holds.
+    pub(crate) fn leaf(&self, leaf: u32) -> &[u32] {
+        let l = leaf as usize;
+        match (self.starts.get(l), self.starts.get(l + 1)) {
+            (Some(a), Some(b)) => self.items.get(*a as usize..*b as usize).unwrap_or(&[]),
+            _ => &[],
+        }
+    }
+}
+
+/// One of two iterators, so a tree's eager and rewound paths share one return type.
+pub(crate) enum Either<A, B> {
+    A(A),
+    B(B),
+}
+
+impl<T, A: Iterator<Item = T>, B: Iterator<Item = T>> Iterator for Either<A, B> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        match self {
+            Either::A(a) => a.next(),
+            Either::B(b) => b.next(),
+        }
     }
 }
 
@@ -317,68 +342,67 @@ impl QueryTree {
         Self {
             entries,
             bvh,
-            groups: None,
+            rewound: None,
         }
     }
 
-    /// A tree over `entries`, sorted by collider, with a tree built elsewhere whose leaves bound
-    /// the entries `groups` gives them (a rewind interval's tree, whose bounds hold each
-    /// collider at every fraction).
-    pub(crate) fn with_bvh(
-        entries: Vec<QueryEntry>,
-        bvh: Option<Arc<Bvh>>,
-        groups: Arc<LeafGroups>,
-    ) -> Self {
-        debug_assert!(entries.windows(2).all(|w| w[0].collider < w[1].collider));
+    /// A rewound view's tree: its entries are posed only when a query reaches them.
+    pub(crate) fn rewound(entries: crate::rewind::RewoundEntries) -> Self {
         Self {
-            entries,
-            bvh,
-            groups: Some(groups),
+            entries: Vec::new(),
+            bvh: None,
+            rewound: Some(entries),
         }
     }
 
-    /// The entries leaf `leaf` bounds.
-    fn leaf(&self, leaf: u32) -> impl Iterator<Item = &QueryEntry> + '_ {
-        let l = leaf as usize;
-        let (direct, grouped): (Option<usize>, &[u32]) = match &self.groups {
-            None => (Some(l), &[]),
-            Some(g) => (
-                None,
-                match (g.starts.get(l), g.starts.get(l + 1)) {
-                    (Some(a), Some(b)) => g.items.get(*a as usize..*b as usize).unwrap_or(&[]),
-                    _ => &[],
-                },
+    pub(crate) fn by_aabb<'a>(
+        &'a self,
+        aabb: &'a Aabb,
+    ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        match &self.rewound {
+            Some(r) => Either::A(r.by_aabb(aabb)),
+            None => Either::B(
+                self.bvh
+                    .iter()
+                    .flat_map(move |bvh| bvh.intersect_aabb(aabb))
+                    .filter_map(move |i| self.entries.get(i as usize)),
             ),
-        };
-        direct
-            .into_iter()
-            .chain(grouped.iter().map(|i| *i as usize))
-            .filter_map(move |i| self.entries.get(i))
+        }
     }
 
-    fn by_aabb<'a>(&'a self, aabb: &'a Aabb) -> impl Iterator<Item = &'a QueryEntry> + 'a {
-        self.bvh
-            .iter()
-            .flat_map(move |bvh| bvh.intersect_aabb(aabb))
-            .flat_map(move |i| self.leaf(i))
-            // A grouped leaf bounds several entries over a whole interval: test each entry's
-            // own bounds, so the narrow phase runs only on entries the box can touch.
-            .filter(move |e| self.groups.is_none() || e.aabb.intersects(aabb))
+    pub(crate) fn by_ray<'a>(
+        &'a self,
+        ray: &'a PRay,
+        max: f32,
+    ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        match &self.rewound {
+            Some(r) => Either::A(r.by_ray(ray, max)),
+            None => Either::B(
+                self.bvh
+                    .iter()
+                    .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
+                    .filter_map(move |i| self.entries.get(i as usize)),
+            ),
+        }
     }
 
-    fn by_ray<'a>(&'a self, ray: &'a PRay, max: f32) -> impl Iterator<Item = &'a QueryEntry> + 'a {
-        self.bvh
-            .iter()
-            .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
-            .flat_map(move |i| self.leaf(i))
-            // As in `by_aabb`: a ray reaching a body's leaf tests only the hitboxes it can hit.
-            .filter(move |e| {
-                self.groups.is_none() || pq::RayCast::intersects_local_ray(&e.aabb, ray, max)
-            })
+    /// The entry of `collider`, if the tree holds it.
+    pub(crate) fn find(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
+        match &self.rewound {
+            Some(r) => r.find(collider),
+            None => self
+                .entries
+                .binary_search_by_key(&collider, |e| e.collider)
+                .ok()
+                .map(|i| &self.entries[i]),
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        match &self.rewound {
+            Some(r) => r.len(),
+            None => self.entries.len(),
+        }
     }
 }
 
@@ -545,12 +569,7 @@ impl SceneQuery {
     }
 
     fn entry(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
-        self.trees().into_iter().find_map(|t| {
-            t.entries
-                .binary_search_by_key(&collider, |e| e.collider)
-                .ok()
-                .map(|i| &t.entries[i])
-        })
+        self.trees().into_iter().find_map(|t| t.find(collider))
     }
 
     /// Body, layer, tag and pose of a collider in this snapshot.

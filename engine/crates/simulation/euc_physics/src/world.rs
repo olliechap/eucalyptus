@@ -329,8 +329,9 @@ struct State {
     ecs: crate::ecs::EcsLinks,
     /// How each kinematic body that moved in the last step moved, for carrying what rides it.
     moves: BTreeMap<BodyHandle, BodyMove>,
-    /// Hit-relevant colliders on dynamic and kinematic bodies: what each rewind slot records.
-    hit_index: BTreeSet<ColliderHandle>,
+    /// Hit-relevant colliders on dynamic and kinematic bodies, with their body and its kind
+    /// (which never changes): what each rewind slot records.
+    hit_index: BTreeMap<ColliderHandle, (BodyHandle, BodyKind)>,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -802,7 +803,7 @@ impl PhysicsWorld {
                 world_anchor: None,
                 ecs: crate::ecs::EcsLinks::default(),
                 moves: BTreeMap::new(),
-                hit_index: BTreeSet::new(),
+                hit_index: BTreeMap::new(),
             },
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
@@ -830,6 +831,13 @@ impl PhysicsWorld {
         self.rewind.as_ref()
     }
 
+    /// Records a rewind slot for the next tick without stepping, for timing recording alone.
+    #[cfg(test)]
+    pub(crate) fn record_rewind_next(&mut self) {
+        self.state.tick += 1;
+        self.record_rewind();
+    }
+
     /// Records the rewind slot for the current tick.
     fn record_rewind(&mut self) {
         let Some(buf) = self.rewind.as_mut() else {
@@ -837,26 +845,27 @@ impl PhysicsWorld {
         };
         let st = &self.state;
         buf.begin(st.tick);
-        for h in &st.hit_index {
-            let (Some(m), Some(c)) = (st.collider_meta.get(h), st.colliders.get(raw_collider(*h)))
-            else {
-                continue;
-            };
-            let Some(kind) = st.body_meta.get(&m.body).map(|b| b.kind) else {
+        let any_jump = !self.rewind_jumps.is_empty();
+        for (h, &(body, kind)) in &st.hit_index {
+            let Some(c) = st.colliders.get(raw_collider(*h)) else {
                 continue;
             };
             let pose = collider_pose(&st.bodies, c);
-            let jump = self.rewind_jump_all || self.rewind_jumps.contains(&m.body);
-            buf.push(*h, &pose, jump, || ColliderRecord {
-                body: m.body,
-                kind,
-                entity: m.entity,
-                shape: c.shared_shape().clone(),
-                layer: m.layer,
-                sensor: m.sensor,
-                user_tag: m.user_tag,
-                material: m.material,
-                triangle_materials: m.triangle_materials.clone(),
+            let jump = self.rewind_jump_all || (any_jump && self.rewind_jumps.contains(&body));
+            // The collider's metadata is read only for a collider new to the window.
+            buf.push(*h, &pose, jump, || {
+                let m = st.collider_meta.get(h)?;
+                Some(ColliderRecord {
+                    body,
+                    kind,
+                    entity: m.entity,
+                    shape: c.shared_shape().clone(),
+                    layer: m.layer,
+                    sensor: m.sensor,
+                    user_tag: m.user_tag,
+                    material: m.material,
+                    triangle_materials: m.triangle_materials.clone(),
+                })
             });
         }
         self.rewind_jumps.clear();
@@ -1335,7 +1344,7 @@ impl PhysicsWorld {
         }
         let handle = collider_handle(raw);
         if desc.hit_relevant && meta.kind != BodyKind::Static {
-            st.hit_index.insert(handle);
+            st.hit_index.insert(handle, (body, meta.kind));
         }
         st.collider_meta.insert(
             handle,
