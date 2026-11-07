@@ -41,10 +41,7 @@ fn crowd() -> Vec<Draw<'static>> {
                     yaw: rng.f32() * 3.0,
                 },
             };
-            Draw {
-                prim,
-                paint: Paint::Flat([(i * 37 % 256) as u8, 120, 80, 255]),
-            }
+            Draw::new(prim, Paint::Flat([(i * 37 % 256) as u8, 120, 80, 255]))
         })
         .collect()
 }

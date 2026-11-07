@@ -4,8 +4,9 @@ use euc_math::{Quat, Vec2, Vec3};
 
 use crate::tests::STRICT;
 use crate::{
-    rotation_about, Bone, BonePose, ClipPlayer, Draw, FigureClip, FigureError, FigurePlacement,
-    IsoFrame, IsoProjection, Paint, Part, PartShape, Prim, Rig, MAX_LOOPS_PER_TICK,
+    blend_poses, rotation_about, Bone, BoneMask, BonePose, ClipPlayer, Draw, FigureClip,
+    FigureError, FigurePlacement, IsoFrame, IsoProjection, Paint, Part, PartShape, Prim, Rig,
+    MAX_LOOPS_PER_TICK,
 };
 
 fn close(a: Vec3, b: Vec3, what: &str) {
@@ -438,5 +439,136 @@ fn a_figure_draws_into_a_frame_and_differs_by_facing() {
             .filter(|(a, b)| a.color != b.color)
             .count();
         assert!(differ > 10, "facing {facing}: {differ} pixels differ");
+    }
+}
+
+fn bits(q: Quat) -> [u32; 4] {
+    [q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits()]
+}
+
+/// A trunk with two legs and two arms, each arm with a hand.
+fn walker() -> (Rig, [u16; 7]) {
+    let mut rig = Rig::new();
+    let trunk = rig.add_bone(Bone::new(None, 0.6)).unwrap();
+    let leg_l = rig.add_bone(Bone::new(None, 0.5)).unwrap();
+    let leg_r = rig.add_bone(Bone::new(None, 0.5)).unwrap();
+    let arm_l = rig.add_bone(Bone::new(Some(trunk), 0.4)).unwrap();
+    let hand_l = rig.add_bone(Bone::new(Some(arm_l), 0.1)).unwrap();
+    let arm_r = rig.add_bone(Bone::new(Some(trunk), 0.4)).unwrap();
+    let hand_r = rig.add_bone(Bone::new(Some(arm_r), 0.1)).unwrap();
+    (rig, [trunk, leg_l, leg_r, arm_l, hand_l, arm_r, hand_r])
+}
+
+#[test]
+fn a_bone_mask_holds_its_bones_and_a_subtree() {
+    let (rig, [trunk, leg_l, _, arm_l, hand_l, arm_r, hand_r]) = walker();
+    let arms = rig.subtree_mask(arm_l).union(rig.subtree_mask(arm_r));
+    for b in [arm_l, hand_l, arm_r, hand_r] {
+        assert!(arms.contains(b));
+    }
+    assert!(!arms.contains(trunk) && !arms.contains(leg_l));
+    let upper = rig.subtree_mask(trunk);
+    assert_eq!(upper, BoneMask::of(&[trunk, arm_l, hand_l, arm_r, hand_r]));
+    assert_eq!(rig.subtree_mask(99), BoneMask::NONE);
+    assert!(BoneMask::ALL.contains(255) && !BoneMask::ALL.contains(256));
+    assert!(upper.inverse().contains(leg_l));
+    let mut m = BoneMask::of(&[3, 70, 200]);
+    m.remove(70);
+    assert!(m.contains(3) && !m.contains(70) && m.contains(200));
+}
+
+#[test]
+fn blend_with_a_mask_takes_masked_bones_from_a_and_the_rest_from_b() {
+    let a: Vec<Quat> = (0..6)
+        .map(|i| rotation_about(Vec3::new(1.0, i as f32, 0.5), 0.3 + i as f32 * 0.4))
+        .collect();
+    let b: Vec<Quat> = (0..6)
+        .map(|i| rotation_about(Vec3::new(0.2, 1.0, i as f32), -0.7 + i as f32 * 0.2))
+        .collect();
+    let mask = BoneMask::of(&[1, 3, 4]);
+    let mut out = Vec::new();
+    // The ends are exact.
+    blend_poses(&a, &b, 1.0, &mask, &mut out);
+    for i in 0..6 {
+        let want = if mask.contains(i as u16) { a[i] } else { b[i] };
+        assert_eq!(bits(out[i]), bits(want), "bone {i} at 1");
+    }
+    blend_poses(&a, &b, 0.0, &mask, &mut out);
+    assert!(out.iter().zip(&b).all(|(o, q)| bits(*o) == bits(*q)));
+    blend_poses(&a, &b, 1.5, &mask, &mut out);
+    assert_eq!(bits(out[3]), bits(a[3]));
+    blend_poses(&a, &b, -1.0, &mask, &mut out);
+    assert_eq!(bits(out[3]), bits(b[3]));
+    // Between, masked bones turn between the two and the rest keep b.
+    blend_poses(&a, &b, 0.5, &mask, &mut out);
+    for i in 0..6 {
+        if mask.contains(i as u16) {
+            let p = Vec3::new(0.3, -0.2, 1.0);
+            let (pa, pb, po) = (a[i].rotate(p), b[i].rotate(p), out[i].rotate(p));
+            assert!((po - pa).length() < (pb - pa).length(), "bone {i}");
+            assert!((po - pb).length() < (pb - pa).length(), "bone {i}");
+        } else {
+            assert_eq!(bits(out[i]), bits(b[i]));
+        }
+    }
+    // A shorter pose is the identity past its end.
+    blend_poses(&a[..2], &b, 1.0, &BoneMask::ALL, &mut out);
+    assert_eq!(out.len(), 6);
+    assert_eq!(bits(out[4]), bits(Quat::IDENTITY));
+}
+
+#[test]
+fn a_clip_drives_the_arms_while_code_drives_the_legs() {
+    let (rig, [_, leg_l, leg_r, arm_l, hand_l, arm_r, _]) = walker();
+    // A keyed reload: the left arm swings up and its hand turns.
+    let mut clip = FigureClip::new(1.0, false);
+    clip.add_key(arm_l, 0.0, Quat::IDENTITY);
+    clip.add_key(arm_l, 1.0, rotation_about(Vec3::Y, -FRAC_PI_2));
+    clip.add_key(hand_l, 0.0, rotation_about(Vec3::X, 0.4));
+    clip.add_key(leg_l, 0.0, rotation_about(Vec3::Y, 1.0));
+    let arms = rig.subtree_mask(arm_l).union(rig.subtree_mask(arm_r));
+    let n = rig.bones().len();
+    for (step, time) in [0.0f32, 0.35, 0.5, 1.0].into_iter().enumerate() {
+        // Procedural legs and a swing on every bone.
+        let swing = step as f32 * 0.3 - 0.4;
+        let procedural: Vec<Quat> = (0..n)
+            .map(|i| rotation_about(Vec3::Y, swing * if i % 2 == 0 { 1.0 } else { -1.0 }))
+            .collect();
+        let mut sampled = Vec::new();
+        clip.sample(n, time, &mut sampled);
+        for weight in [0.0, 0.3, 1.0] {
+            let mut want = Vec::new();
+            blend_poses(&sampled, &procedural, weight, &arms, &mut want);
+            let mut over = procedural.clone();
+            clip.sample_over(time, weight, &arms, &mut over);
+            let w: Vec<_> = want.iter().map(|q| bits(*q)).collect();
+            let o: Vec<_> = over.iter().map(|q| bits(*q)).collect();
+            assert_eq!(o, w, "time {time}, weight {weight}");
+            // The legs stay the code's even where the clip keys them.
+            for leg in [leg_l, leg_r] {
+                assert_eq!(bits(over[leg as usize]), bits(procedural[leg as usize]));
+            }
+            if weight == 1.0 {
+                assert_eq!(bits(over[arm_l as usize]), bits(sampled[arm_l as usize]));
+                // A masked bone the clip does not key takes its rest.
+                assert_eq!(bits(over[arm_r as usize]), bits(Quat::IDENTITY));
+            }
+        }
+        // The blended pose poses the rig: the legs where the code put them.
+        let mut over = procedural.clone();
+        clip.sample_over(time, 1.0, &arms, &mut over);
+        let place = FigurePlacement::new(Vec3::ZERO, 0.3);
+        let blended = posed(&rig, &over, place);
+        let code = posed(&rig, &procedural, place);
+        close(
+            blended[leg_l as usize].tip,
+            code[leg_l as usize].tip,
+            "left leg",
+        );
+        close(
+            blended[leg_r as usize].tip,
+            code[leg_r as usize].tip,
+            "right leg",
+        );
     }
 }

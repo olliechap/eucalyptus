@@ -365,6 +365,7 @@ impl IsoGpu {
                     paint: u16::try_from(s[2]).unwrap_or(u16::MAX),
                     shadowed: false,
                     occlusion: 0,
+                    ..Texel::EMPTY
                 }
             })
             .collect();

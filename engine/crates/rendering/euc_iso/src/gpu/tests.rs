@@ -143,13 +143,13 @@ fn instances_are_laid_out_and_bounded_like_the_cpu_preps() {
     }
     assert_eq!(bytes.len(), built.instances.len() * INSTANCE_BYTES);
     // Off the canvas, nothing.
-    let away = [Draw {
-        prim: Prim::Sphere {
+    let away = [Draw::new(
+        Prim::Sphere {
             center: Vec3::new(500.0, 0.0, 0.0),
             radius: 1.0,
         },
-        paint: Paint::Flat(GREEN),
-    }];
+        Paint::Flat(GREEN),
+    )];
     assert!(gpu_instances(&proj(w, h, 12.0).basis(), &away, w, h)
         .instances
         .is_empty());
@@ -216,13 +216,13 @@ fn an_empty_list_clears_the_targets() {
     let gpu = IsoGpu::new(&device).expect("pipeline");
     let mut frame = gpu.frame(8, 4).expect("targets");
     let p = proj(8, 4, 4.0);
-    let ball = [Draw {
-        prim: Prim::Sphere {
+    let ball = [Draw::new(
+        Prim::Sphere {
             center: Vec3::ZERO,
             radius: 2.0,
         },
-        paint: Paint::Flat(BLUE),
-    }];
+        Paint::Flat(BLUE),
+    )];
     gpu.draw(&mut frame, &p, &ball).expect("draw");
     assert!(gpu
         .read_texels(&frame)

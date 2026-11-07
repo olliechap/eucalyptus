@@ -47,8 +47,28 @@ texture; `IsoGpuPasses` runs ramps with the dither, sun-view shadows, ambient oc
 on the GPU; `GpuChunkCache` keeps baked chunk rasters on the device and draws exploration masks.
 Each matches the CPU per pixel on lavapipe.
 
+On the CPU path, from the first game's second round of feedback (ISO-08 to ISO-12, review), each
+off by default so frames that do not use it are unchanged:
+- Anchors: a `Draw` built with `Draw::new(..).with_anchor(p)` gives its texels a ground point
+  that decides whether the object is seen, and a frame or `ChunkCache` with an under layer keeps
+  the nearest surface of another object under each pixel. `reveal_anchors` lets an unseen object
+  fall through to what is behind it, and `draw_explore_mask` fogs anchored objects whole.
+- Baked chunks with swaying texels (`Draw::with_sway`, moved by whole pixels each flutter step,
+  `iso.flutter_fps`) and decals written into the rasters without baking again
+  (`ChunkCache::add_decal`, kept for chunks baked later).
+- A ground pass (`IsoFrame::draw_ground`, live or baked with `ChunkCache::update_with_ground`),
+  coloured per pixel by the game or a `GroundImage`, with animated ground recoloured each frame
+  (`repaint_animated`).
+- A cut-away (`IsoFrame::cut_near`, `iso.cut_away_density`) that thins what stands in front of a
+  point inside an ellipse, and an x-ray (`IsoFrame::xray`) that shows primitives where they are
+  hidden, in one colour on a dither.
+- `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
+  code poses the rest.
+
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
-before the frame and only the copy is in the pass).
+before the frame and only the copy is in the pass). ISO-08 to ISO-11 on the GPU (ISO-13, P4):
+the GPU path ignores anchors and sways and has no under layer, decals, ground pass, cut-away
+or x-ray yet.
 
 ## Purpose and scope
 
@@ -74,6 +94,12 @@ This module owns, for the lean 2D client and without the 3D world stack:
    frame, so one rig gives every facing.
 5. **Persistent baking.** Static scenery drawn once per chunk into a cached raster the first time
    it is needed and kept, with dynamic objects drawn over it each frame using the cached depth.
+   Baked scenery may sway (leaves and grass stepping a few times a second, `iso.flutter_fps`)
+   and take marks after the bake (decals), and the ground under it is a pass of its own,
+   coloured per pixel, with animated ground such as water.
+6. **Seeing through.** Objects shown or hidden whole by the ground they stand on (an anchor),
+   falling through to what is behind them while unseen; roofs in front of a point thinned to a
+   dither (`iso.cut_away_density`); figures behind something drawn as a dithered silhouette.
 
 Out of scope: perspective cameras, lighting beyond one sun and the canvas's own 2D lights, and
 anything that needs meshes (the [voxel](voxel.md) module turns pixel art into meshes for the 3D

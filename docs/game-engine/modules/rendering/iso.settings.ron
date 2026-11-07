@@ -1,6 +1,8 @@
 // Isometric pixel rendering settings. Format: docs/game-engine/settings.md.
 //
-// This module owns `iso.`. `euc_iso::IsoShading` reads both (ISO-03, ISO-04).
+// This module owns `iso.`. `euc_iso::IsoShading` reads the first two (ISO-03, ISO-04),
+// `ChunkCache::apply_setting` reads `iso.flutter_fps` (ISO-09) and `CutAway::apply_setting`
+// reads `iso.cut_away_density` (ISO-11).
 (
     module: "iso",
     prefixes: ["iso."],
@@ -24,6 +26,35 @@
             section: "Isometric",
             kind: Toggle,
             default: true,
+            scope: Game,
+            phase: 3,
+            spec: "Purpose and scope",
+            live: true,
+        ),
+        // The spec gives no rate; 8 steps a second is the pixel-art sway the first game asked
+        // for (ISO-09).
+        (
+            key: "iso.flutter_fps",
+            name: "Scenery sway rate",
+            help: "How many times a second swaying baked scenery, such as leaves and grass, moves a step. Higher moves more smoothly.",
+            section: "Isometric",
+            kind: Float(min: 1.0, max: 60.0),
+            default: 8.0,
+            unit: "Hz",
+            scope: Game,
+            phase: 3,
+            spec: "Purpose and scope",
+            live: true,
+        ),
+        // The spec gives no density; 0.5 is a checker, the cut-away the first game asked for
+        // (ISO-11).
+        (
+            key: "iso.cut_away_density",
+            name: "Cut-away density",
+            help: "The share of pixels removed from roofs and canopies in front of the player inside the cut-away ellipse. 0.5 is a checker; 1 removes them all.",
+            section: "Isometric",
+            kind: Float(min: 0.0, max: 1.0),
+            default: 0.5,
             scope: Game,
             phase: 3,
             spec: "Purpose and scope",

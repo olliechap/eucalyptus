@@ -110,11 +110,81 @@ impl Paint {
 }
 
 /// One primitive and its paint, in draw order: of two surfaces at the same depth, the earlier
-/// wins.
+/// wins. Build one with [`Draw::new`] and the `with_` setters, so new options stay optional.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Draw<'a> {
     pub prim: Prim<'a>,
     pub paint: Paint,
+    /// The ground point that decides whether the primitive is seen (ISO-08): every texel it
+    /// draws carries it, so [`crate::reveal_anchors`] and [`crate::draw_explore_mask`] show or
+    /// hide the primitive whole. `None` decides each texel by its own world point.
+    pub anchor: Option<Vec2>,
+    /// A sway for baked scenery (ISO-09): a [`crate::ChunkCache`] keeps the primitive's texels
+    /// apart and moves them sideways each flutter step. [`IsoFrame::draw`] ignores it.
+    pub sway: Option<Sway>,
+}
+
+impl<'a> Draw<'a> {
+    /// A primitive with its paint, no anchor and no sway.
+    pub const fn new(prim: Prim<'a>, paint: Paint) -> Self {
+        Self {
+            prim,
+            paint,
+            anchor: None,
+            sway: None,
+        }
+    }
+
+    /// Seen or hidden whole by the ground point `anchor` (ISO-08).
+    pub const fn with_anchor(self, anchor: Vec2) -> Self {
+        Self {
+            anchor: Some(anchor),
+            ..self
+        }
+    }
+
+    /// Sways sideways in a baked chunk (ISO-09).
+    pub const fn with_sway(self, sway: Sway) -> Self {
+        Self {
+            sway: Some(sway),
+            ..self
+        }
+    }
+}
+
+/// How a baked primitive sways (ISO-09): its texels move sideways by
+/// [`sway_offset`]`(phase, step, amplitude)` whole pixels at each flutter step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Sway {
+    /// Steps into the cycle the primitive starts at, so neighbours do not move together.
+    pub phase: u8,
+    /// The farthest the texels move either way, in pixels; 0 holds them still.
+    pub amplitude: u8,
+}
+
+impl Sway {
+    pub const fn new(phase: u8, amplitude: u8) -> Self {
+        Self { phase, amplitude }
+    }
+}
+
+/// The sideways offset, in whole pixels, of a sway at flutter `step`: a triangle wave of period
+/// `4 × amplitude` steps through 0, `+amplitude`, 0, `-amplitude`, started `phase` steps in.
+/// Integer only, so every platform moves the same pixels.
+pub fn sway_offset(phase: u8, step: u32, amplitude: u8) -> i32 {
+    let a = amplitude as u32;
+    if a == 0 {
+        return 0;
+    }
+    let s = step.wrapping_add(phase as u32) % (4 * a);
+    let (s, a) = (s as i32, a as i32);
+    if s <= a {
+        s
+    } else if s <= 3 * a {
+        2 * a - s
+    } else {
+        s - 4 * a
+    }
 }
 
 /// One pixel of an [`IsoFrame`].
@@ -133,6 +203,10 @@ pub struct Texel {
     /// Ambient occlusion, 0 (open) to 255 (fully occluded), from
     /// [`IsoFrame::ambient_occlusion`]; [`IsoFrame::shade`] dims the light by it.
     pub occlusion: u8,
+    /// [`Texel::ANIMATED`] for ground a per-frame pass recolours (ISO-10); 0 otherwise.
+    pub flags: u8,
+    /// The drawing primitive's [`Draw::anchor`] (ISO-08).
+    pub anchor: Option<Vec2>,
 }
 
 impl Texel {
@@ -146,7 +220,11 @@ impl Texel {
         paint: Texel::EMPTY_PAINT,
         shadowed: false,
         occlusion: 0,
+        flags: 0,
+        anchor: None,
     };
+    /// A [`Texel::flags`] bit: ground [`IsoFrame::repaint_animated`] recolours each frame.
+    pub const ANIMATED: u8 = 1;
 
     pub fn is_empty(&self) -> bool {
         self.paint == Self::EMPTY_PAINT
@@ -161,6 +239,45 @@ impl Texel {
         let [x, y, z] = self.normal;
         Vec3::new(x as f32, y as f32, z as f32) * (1.0 / 127.0)
     }
+
+    /// Whether this texel and `other` belong to one anchored object: both carry the same
+    /// anchor. Unanchored texels never do, so each unanchored draw is its own object.
+    pub fn same_object(&self, other: &Texel) -> bool {
+        self.anchor.is_some() && self.anchor == other.anchor
+    }
+}
+
+/// The world point at `depth` under the centre of pixel (`x`, `y`) of `basis`'s canvas.
+pub(crate) fn world_point(basis: &IsoBasis, x: u32, y: u32, depth: f32) -> Vec3 {
+    world_point_at(basis, x as f32 + 0.5, y as f32 + 0.5, depth)
+}
+
+/// The world point at `depth` under canvas point (`px`, `py`).
+pub(crate) fn world_point_at(basis: &IsoBasis, px: f32, py: f32, depth: f32) -> Vec3 {
+    let g = basis.screen_to_plane(Vec2::new(px, py), 0.0);
+    let g = Vec3::new(g.x, g.y, 0.0);
+    g + basis.toward_camera() * (depth - basis.depth(g))
+}
+
+/// Adds a drawn texel to a pixel: the nearer one tops it, and when the frame keeps an under
+/// layer, `under` keeps the nearest surface that is not part of the top's anchored object
+/// (ISO-08). The result does not depend on the order the texels arrive in, but for ties.
+#[inline]
+pub(crate) fn insert(top: &mut Texel, under: Option<&mut Texel>, new: Texel) {
+    let Some(under) = under else {
+        if new.depth > top.depth {
+            *top = new;
+        }
+        return;
+    };
+    if new.depth > top.depth {
+        if !top.is_empty() && !new.same_object(top) {
+            *under = *top;
+        }
+        *top = new;
+    } else if !new.same_object(top) && new.depth > under.depth {
+        *under = new;
+    }
 }
 
 /// Rows a job draws at a time.
@@ -171,6 +288,10 @@ pub struct IsoFrame {
     width: u32,
     height: u32,
     texels: Vec<Texel>,
+    /// The under layer (ISO-08): empty when the frame keeps none, else one texel a pixel.
+    under: Vec<Texel>,
+    /// Scratch texels the x-ray pass draws into, kept so a frame allocates once (ISO-11).
+    pub(crate) scratch: Vec<Texel>,
     rgba: Vec<u8>,
 }
 
@@ -181,8 +302,40 @@ impl IsoFrame {
             width,
             height,
             texels: vec![Texel::EMPTY; n],
+            under: Vec::new(),
+            scratch: Vec::new(),
             rgba: vec![0; n * 4],
         }
+    }
+
+    /// A frame that also keeps an under layer (ISO-08): under each pixel's top texel, the
+    /// nearest surface that is not part of the top's anchored object, which
+    /// [`crate::reveal_anchors`] and [`IsoFrame::cut_near`] fall through to.
+    pub fn with_under_layer(width: u32, height: u32) -> Self {
+        let mut f = Self::new(width, height);
+        f.under = vec![Texel::EMPTY; f.texels.len()];
+        f
+    }
+
+    /// Whether the frame keeps an under layer.
+    pub fn has_under_layer(&self) -> bool {
+        !self.texels.is_empty() && self.under.len() == self.texels.len()
+    }
+
+    /// The under layer, row by row, when the frame keeps one.
+    pub fn under(&self) -> Option<&[Texel]> {
+        self.has_under_layer().then_some(&self.under[..])
+    }
+
+    /// The top layer and the under layer (empty when the frame keeps none).
+    pub(crate) fn into_layers(self) -> (Vec<Texel>, Vec<Texel>) {
+        (self.texels, self.under)
+    }
+
+    /// The top and under layers together; the under layer is `None` when the frame keeps none.
+    pub fn layers_mut(&mut self) -> (&mut [Texel], Option<&mut [Texel]>) {
+        let layered = self.has_under_layer();
+        (&mut self.texels, layered.then_some(&mut self.under[..]))
     }
 
     pub fn width(&self) -> u32 {
@@ -213,20 +366,21 @@ impl IsoFrame {
         if t.is_empty() {
             return None;
         }
-        let g = basis.screen_to_plane(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), 0.0);
-        let g = Vec3::new(g.x, g.y, 0.0);
-        Some(g + basis.toward_camera() * (t.depth - basis.depth(g)))
+        Some(world_point(basis, x, y, t.depth))
     }
 
-    /// Empties every pixel.
+    /// Empties every pixel, in both layers.
     pub fn clear(&mut self) {
         self.texels.fill(Texel::EMPTY);
+        self.under.fill(Texel::EMPTY);
     }
 
     /// Draws `draws` in order on this thread.
     pub fn draw(&mut self, proj: &IsoProjection, draws: &[Draw<'_>]) {
         let (basis, preps) = prepare(proj, draws, self.width, self.height);
-        raster_band(&mut self.texels, 0, self.width as usize, &basis, &preps);
+        let width = self.width as usize;
+        let (top, under) = self.layers_mut();
+        raster_band(top, under, 0, width, &basis, &preps);
     }
 
     /// Draws `draws` with the frame's rows split into bands of [`BAND_ROWS`] over `jobs`. Every
@@ -238,9 +392,21 @@ impl IsoFrame {
             return;
         }
         let (basis, preps) = (&basis, &preps);
-        jobs.parallel_chunks_mut(&mut self.texels, width * BAND_ROWS, |offset, band| {
-            raster_band(band, offset / width, width, basis, preps);
-        });
+        let band = width * BAND_ROWS;
+        match self.layers_mut() {
+            (top, None) => jobs.parallel_chunks_mut(top, band, |offset, band| {
+                raster_band(band, None, offset / width, width, basis, preps);
+            }),
+            (top, Some(under)) => {
+                let mut bands: Vec<(&mut [Texel], &mut [Texel])> =
+                    top.chunks_mut(band).zip(under.chunks_mut(band)).collect();
+                jobs.parallel_chunks_mut(&mut bands, 1, |i, b| {
+                    for (k, (t, u)) in b.iter_mut().enumerate() {
+                        raster_band(t, Some(u), (i + k) * BAND_ROWS, width, basis, preps);
+                    }
+                });
+            }
+        }
     }
 
     /// The pixels as RGBA8 rows (transparent where nothing was drawn), in a buffer the frame
@@ -308,9 +474,10 @@ pub(crate) struct Prep<'a> {
     pub(crate) top: f32,
     pub(crate) shape: Shape<'a>,
     pub(crate) paint: Paint,
+    pub(crate) anchor: Option<Vec2>,
 }
 
-fn prepare<'a>(
+pub(crate) fn prepare<'a>(
     proj: &IsoProjection,
     draws: &[Draw<'a>],
     width: u32,
@@ -463,6 +630,7 @@ pub(crate) fn prepare_one<'a>(
                     normal,
                 },
                 paint: d.paint,
+                anchor: d.anchor,
             });
         }
     };
@@ -485,16 +653,14 @@ pub(crate) fn prepare_one<'a>(
         top: basis.depth(center) + radius + 0.01,
         shape,
         paint: d.paint,
+        anchor: d.anchor,
     })
 }
 
 /// The pixels `prim` may cover at `basis`, as x0, y0, x1, y1 with the ends exclusive, or `None`
 /// for a primitive that draws nothing.
 pub(crate) fn screen_bounds(basis: &IsoBasis, prim: &Prim<'_>) -> Option<[i32; 4]> {
-    let d = Draw {
-        prim: *prim,
-        paint: Paint::Flat([0; 4]),
-    };
+    let d = Draw::new(*prim, Paint::Flat([0; 4]));
     let wide = 1 << 28;
     prepare_one(basis, &d, [-wide, -wide, wide, wide]).map(|p| p.bbox)
 }
@@ -509,7 +675,16 @@ fn clip(b: [i32; 4], bounds: [i32; 4]) -> Option<[i32; 4]> {
     (c[0] < c[2] && c[1] < c[3]).then_some(c)
 }
 
-fn raster_band(texels: &mut [Texel], y0: usize, width: usize, basis: &IsoBasis, preps: &[Prep]) {
+/// Draws `preps` into a band of rows starting at frame row `y0`: the top layer `texels` and,
+/// when the frame keeps one, the under layer of the same rows.
+pub(crate) fn raster_band(
+    texels: &mut [Texel],
+    mut under: Option<&mut [Texel]>,
+    y0: usize,
+    width: usize,
+    basis: &IsoBasis,
+    preps: &[Prep],
+) {
     if width == 0 {
         return;
     }
@@ -527,17 +702,23 @@ fn raster_band(texels: &mut [Texel], y0: usize, width: usize, basis: &IsoBasis, 
                 else {
                     continue;
                 };
-                let t = &mut texels[row + x as usize];
-                if depth > t.depth {
-                    *t = Texel {
-                        color,
-                        depth,
-                        normal: pack_normal(normal),
-                        paint,
-                        shadowed: false,
-                        occlusion: 0,
-                    };
+                let i = row + x as usize;
+                let t = &mut texels[i];
+                // Without an under layer only a nearer texel changes anything.
+                if under.is_none() && depth <= t.depth {
+                    continue;
                 }
+                let new = Texel {
+                    color,
+                    depth,
+                    normal: pack_normal(normal),
+                    paint,
+                    shadowed: false,
+                    occlusion: 0,
+                    flags: 0,
+                    anchor: prep.anchor,
+                };
+                insert(t, under.as_deref_mut().map(|u| &mut u[i]), new);
             }
         }
     }

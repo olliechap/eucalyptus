@@ -70,62 +70,62 @@ pub(crate) fn person() -> IsoImage {
 pub(crate) fn scene(image: &IsoImage) -> Vec<Draw<'_>> {
     let flat = Paint::Flat;
     vec![
-        Draw {
-            prim: Prim::Box {
+        Draw::new(
+            Prim::Box {
                 center: Vec3::new(0.0, 0.0, -0.25),
                 half: Vec3::new(4.0, 4.0, 0.25),
                 yaw: 0.0,
             },
-            paint: flat(GREY),
-        },
-        Draw {
-            prim: Prim::Box {
+            flat(GREY),
+        ),
+        Draw::new(
+            Prim::Box {
                 center: Vec3::new(-1.5, -1.0, 0.75),
                 half: Vec3::new(1.0, 0.6, 0.75),
                 yaw: 0.3,
             },
-            paint: flat(RED),
-        },
-        Draw {
-            prim: Prim::Roof {
+            flat(RED),
+        ),
+        Draw::new(
+            Prim::Roof {
                 base: Vec3::new(-1.5, -1.0, 1.5),
                 half: Vec2::new(1.1, 0.7),
                 height: 0.8,
                 yaw: 0.3,
             },
-            paint: flat(BLUE),
-        },
-        Draw {
-            prim: Prim::Sphere {
+            flat(BLUE),
+        ),
+        Draw::new(
+            Prim::Sphere {
                 center: Vec3::new(1.5, 1.0, 0.6),
                 radius: 0.6,
             },
-            paint: flat(GREEN),
-        },
-        Draw {
-            prim: Prim::Cylinder {
+            flat(GREEN),
+        ),
+        Draw::new(
+            Prim::Cylinder {
                 base: Vec3::new(2.0, -2.0, 0.0),
                 radius: 0.4,
                 height: 1.6,
             },
-            paint: flat(GOLD),
-        },
-        Draw {
-            prim: Prim::Capsule {
+            flat(GOLD),
+        ),
+        Draw::new(
+            Prim::Capsule {
                 a: Vec3::new(-2.5, 2.0, 0.3),
                 b: Vec3::new(-0.5, 2.5, 0.3),
                 radius: 0.3,
             },
-            paint: flat(WHITE),
-        },
-        Draw {
-            prim: Prim::Sprite {
+            flat(WHITE),
+        ),
+        Draw::new(
+            Prim::Sprite {
                 feet: Vec3::new(0.5, -0.5, 0.0),
                 image,
                 anchor: [2, 7],
             },
-            paint: flat(WHITE),
-        },
+            flat(WHITE),
+        ),
     ]
 }
 
@@ -199,13 +199,13 @@ fn analytic_surfaces_have_the_right_depth_and_normal() {
     let mut frame = IsoFrame::new(40, 40);
     frame.draw(
         &proj,
-        &[Draw {
-            prim: Prim::Sphere {
+        &[Draw::new(
+            Prim::Sphere {
                 center: Vec3::new(0.0, 0.0, 1.0),
                 radius: 1.0,
             },
-            paint: Paint::Flat(RED),
-        }],
+            Paint::Flat(RED),
+        )],
     );
     // The centre pixel sees the top of the sphere, facing up.
     let t = frame.texel(20, 20).unwrap();
@@ -223,14 +223,14 @@ fn analytic_surfaces_have_the_right_depth_and_normal() {
     frame.clear();
     frame.draw(
         &centred,
-        &[Draw {
-            prim: Prim::Box {
+        &[Draw::new(
+            Prim::Box {
                 center: Vec3::ZERO,
                 half: Vec3::new(1.0, 1.0, 1.0),
                 yaw: 0.0,
             },
-            paint: Paint::Flat(RED),
-        }],
+            Paint::Flat(RED),
+        )],
     );
     let p = centred.world_to_screen(Vec3::new(0.0, 0.0, 1.0));
     let t = frame.texel(p.x as u32, p.y as u32).unwrap();
@@ -246,22 +246,22 @@ fn overlapping_primitives_sort_per_pixel() {
     let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
     let proj = proj(64, 48, 6.0);
     // Two long boxes crossing through each other: each is in front over part of the overlap.
-    let a = Draw {
-        prim: Prim::Box {
+    let a = Draw::new(
+        Prim::Box {
             center: Vec3::new(0.0, 0.0, 0.5),
             half: Vec3::new(3.0, 0.4, 0.5),
             yaw: 0.2,
         },
-        paint: Paint::Flat(RED),
-    };
-    let b = Draw {
-        prim: Prim::Box {
+        Paint::Flat(RED),
+    );
+    let b = Draw::new(
+        Prim::Box {
             center: Vec3::new(0.0, 0.0, 0.5),
             half: Vec3::new(0.4, 3.0, 0.8),
             yaw: -0.1,
         },
-        paint: Paint::Flat(BLUE),
-    };
+        Paint::Flat(BLUE),
+    );
     let alone = |d: Draw| {
         let mut f = IsoFrame::new(64, 48);
         f.draw(&proj, &[d]);
@@ -309,22 +309,22 @@ fn sprites_are_hidden_row_by_row_behind_a_wall() {
     frame.draw(
         &proj,
         &[
-            Draw {
-                prim: Prim::Sprite {
+            Draw::new(
+                Prim::Sprite {
                     feet: Vec3::ZERO,
                     image: &img,
                     anchor: [2, 7],
                 },
-                paint: Paint::Flat(WHITE),
-            },
-            Draw {
-                prim: Prim::Box {
+                Paint::Flat(WHITE),
+            ),
+            Draw::new(
+                Prim::Box {
                     center: wall_at + Vec3::new(0.0, 0.0, 0.15),
                     half: Vec3::new(1.0, 1.0, 0.15),
                     yaw: proj.yaw,
                 },
-                paint: Paint::Flat(GREY),
-            },
+                Paint::Flat(GREY),
+            ),
         ],
     );
     let key = [(WHITE, 'w'), (GOLD, 'o'), (GREY, '-')];
@@ -412,10 +412,7 @@ pub(crate) fn crowd(seed: u64) -> Vec<Draw<'static>> {
                 yaw: rng.f32() * 3.0,
             },
         };
-        out.push(Draw {
-            prim,
-            paint: Paint::Flat(colours[i % colours.len()]),
-        });
+        out.push(Draw::new(prim, Paint::Flat(colours[i % colours.len()])));
     }
     out
 }
