@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06); GPU path in review (ISO-07a to ISO-07e) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, and ISO-08 to ISO-12 from the second round of feedback); GPU path in review (ISO-07a to ISO-07e) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `33ddbfb` |
 
@@ -19,7 +19,11 @@
   (ISO-07a).
 - **Built (review):** GPU sprites, the GPU frame shown through the canvas pass, shading passes
   and baking (ISO-07b to ISO-07e).
-- **Missing:** nothing in P3c.
+- **Built (review):** on the CPU path, from the game's second round of feedback: anchors and a
+  fall-through under layer (ISO-08), swaying texels and decals in baked chunks (ISO-09), a
+  ground pass (ISO-10), cut-away and x-ray (ISO-11), and pose blending with a bone mask
+  (ISO-12).
+- **Missing:** nothing in P3c. ISO-08 to ISO-11 on the GPU (ISO-13, P4).
 
 ## Work packages
 
@@ -411,6 +415,364 @@ on every pixel.
 Difference from the scope: shading (ISO-07d) runs on the composed `IsoGpuFrame` like on any
 other; the cache keeps unshaded rasters, as the CPU cache does, so dynamic casters still shadow
 baked ground.
+
+ISO-08 to ISO-12 come from the same game's second round of feedback (2026-11-07): what it still
+draws with its own rasteriser before it can move to `euc_iso`'s CPU path. Each is CPU only and
+off by default, so frames that do not use them are unchanged, byte for byte, and the GPU path
+still matches the CPU on them. ISO-13 brings the new features to the GPU.
+
+### ISO-08 Anchors and the fall-through layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-06 | review |
+
+**Goal.** A house, tree or car appears whole once the ground it stands on has been seen, and
+until then the ground behind it shows: a hidden roof never hides newly seen road.
+
+**Read first.** The module spec's baking item; ISO-06 above; `frame.rs`, `bake.rs`;
+`euc_tilemap::ExploreMask` (TILE-08).
+
+**Change.** `frame.rs` (`Draw` options and constructor, `Texel::anchor`, the under layer),
+`layers.rs` (new: `reveal_anchors`), `bake.rs` (`ChunkCache::with_under_layer`, an anchor-aware
+`draw_explore_mask`), every `Draw { .. }` literal in the crate and its tests (now `Draw::new`).
+
+**API.**
+
+```rust
+pub struct Draw<'a> { pub prim: Prim<'a>, pub paint: Paint, pub anchor: Option<Vec2>, pub sway: Option<Sway> }
+impl<'a> Draw<'a> {
+    pub const fn new(prim: Prim<'a>, paint: Paint) -> Self;
+    pub const fn with_anchor(self, anchor: Vec2) -> Self;
+}
+pub struct Texel { /* ISO-02 fields */ pub flags: u8, pub anchor: Option<Vec2> }
+impl Texel { pub fn same_object(&self, other: &Texel) -> bool; }
+impl IsoFrame {
+    pub fn with_under_layer(width: u32, height: u32) -> Self;
+    pub fn has_under_layer(&self) -> bool;
+    pub fn under(&self) -> Option<&[Texel]>;
+    pub fn layers_mut(&mut self) -> (&mut [Texel], Option<&mut [Texel]>);
+}
+pub fn reveal_anchors(frame: &mut IsoFrame, proj: &IsoProjection, mask: &ExploreMask) -> u32;
+impl ChunkCache {
+    pub fn with_under_layer(self) -> Self;
+    pub fn has_under_layer(&self) -> bool;
+}
+```
+
+**Steps.**
+1. `Draw::new` and the `with_` setters, so options added later stay optional; every literal in
+   the crate moves to it (no other crate builds an iso `Draw`).
+2. Each texel carries its draw's anchor. A frame built with `with_under_layer` keeps, under each
+   pixel's top texel, the nearest surface that is not part of the top's anchored object (two
+   texels are one object when both carry the same anchor; unanchored draws are each their own).
+   That rule is independent of draw order, so a chunk's top and under layers merge into a frame's
+   exactly, in `draw_parallel` too.
+3. `reveal_anchors` (after drawing, before shading): a top texel whose anchor the mask has not
+   seen, dithered by the Bayer threshold as the mask pass dithers, falls through to the under
+   texel. `draw_explore_mask` reads the anchor when a texel has one, so a seen object never fogs
+   in slices. One layer falls through: an anchored under texel that is unseen too fogs.
+4. `ChunkCache::with_under_layer` bakes and composes the under layer; a frame without the layer
+   composes as before.
+
+**Tests.** `layers_tests.rs`: `texels_carry_their_draws_anchor`;
+`the_under_layer_keeps_the_nearest_surface_of_another_object` (under a house lies the ground,
+never its own body; unanchored, the roof's under is the body; any draw order gives the same
+layers; a frame without the layer hashes as before); `both_layers_draw_the_same_in_every_kernel_mode`;
+`a_roof_anchored_to_unseen_ground_hides_whole_and_the_ground_behind_shows` (no slice of the house
+left, the frame equals the bare ground's);
+`an_anchored_house_on_seen_ground_shows_whole` (unanchored, the same house fogs in slices);
+`without_an_under_layer_an_unseen_anchored_object_fogs_whole`. `bake_tests.rs`:
+`a_baked_under_layer_equals_a_full_redraw_in_both_layers`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso` passes, the earlier goldens and GPU parity tests
+unchanged; `cargo clippy -p euc_iso --all-targets -- -D warnings`; `cargo run -p xtask -- ci`.
+
+**Review.** The under rule's order independence (the bake equality test checks it); the fast
+path of a frame without the layer is unchanged; `Texel` grew from 16 to 28 bytes, which the
+CPU cache's byte budget counts (the GPU's baked texel, `GPU_BAKED_TEXEL_BYTES`, is unchanged).
+
+**Built (review).** As above, in `frame.rs`, `layers.rs` and `bake.rs`. `insert` is the one
+rule both `raster_band` and `ChunkCache::compose` use; `draw_parallel` splits both layers into
+the same bands. A frame without the layer skips a texel that is not nearer before building it,
+as before. Tests as listed; every earlier test, golden and bench passes unchanged (GPU tests
+skipped here: no adapter).
+
+### ISO-09 Flutter and decals in baked chunks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-08 | review |
+
+**Goal.** Baked scenery with parts that move (leaves and grass tufts swaying at about 8 steps a
+second) and marks added after the bake (a stain on the ground), without baking again.
+
+**Read first.** ISO-06 and ISO-08 above; `bake.rs`.
+
+**Change.** `frame.rs` (`Sway`, `sway_offset`, `Draw::with_sway`), `bake.rs` (flutter texels,
+`Decal`, the flutter step), `iso.settings.ron` (`iso.flutter_fps`).
+
+**API.**
+
+```rust
+pub struct Sway { pub phase: u8, pub amplitude: u8 }
+impl Sway { pub const fn new(phase: u8, amplitude: u8) -> Self; }
+pub fn sway_offset(phase: u8, step: u32, amplitude: u8) -> i32;
+impl<'a> Draw<'a> { pub const fn with_sway(self, sway: Sway) -> Self; }
+pub const FLUTTER_FPS: &str = "iso.flutter_fps";
+pub struct Decal { pub center: Vec2, pub max_height: f32, pub shape: DecalShape }
+pub enum DecalShape { Disc { radius: f32, paint: Paint }, Image { image: Arc<IsoImage>, metres_per_texel: f32 } }
+impl Decal {
+    pub const DEFAULT_MAX_HEIGHT: f32;
+    pub fn disc(center: Vec2, radius: f32, paint: Paint) -> Self;
+    pub fn image(center: Vec2, image: Arc<IsoImage>, metres_per_texel: f32) -> Self;
+    pub fn with_max_height(self, max_height: f32) -> Self;
+}
+impl ChunkCache {
+    pub const DEFAULT_FLUTTER_FPS: f32;
+    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool;
+    pub fn flutter_fps(&self) -> f32;
+    pub fn flutter_step(&self) -> u32;
+    pub fn set_flutter_step(&mut self, step: u32);
+    pub fn set_flutter_time(&mut self, time_s: f64);
+    pub fn add_decal(&mut self, decal: Decal) -> u32;
+    pub fn decals(&self) -> &[Decal];
+    pub fn clear_decals(&mut self);
+}
+```
+
+**Steps.**
+1. A draw with a sway is baked apart: its texels (anchor kept) go in a list beside the chunk's
+   static raster, which holds what is behind them. `compose` adds them after the rasters, each
+   moved sideways by `sway_offset(phase, step, amplitude)` whole pixels, a triangle wave of
+   period `4 × amplitude` steps, integer only. `IsoFrame::draw` ignores the sway.
+2. The step is set by the game (`set_flutter_step`) or from the frame clock
+   (`set_flutter_time`, `floor(time × iso.flutter_fps)`).
+3. `add_decal` paints the baked texels, in both layers, whose world point lies inside the
+   decal on the ground and no higher than `max_height`: a disc with a paint (a ramp paint keeps
+   shading) or a flat image. The cache keeps its decals and paints them into chunks baked later,
+   so eviction and `invalidate` do not lose them.
+
+**Tests.** `bake_tests.rs`: `sway_offsets_follow_a_triangle_wave_from_their_phase`;
+`flutter_offsets_texels_by_phase_deterministically` (at nine steps the composed frame equals the
+static raster with the leaf drawn alone moved by the offset; the cycle repeats; at no amplitude
+it equals a full redraw); `the_flutter_step_follows_the_clock_and_its_setting`;
+`a_decal_changes_baked_colour_without_rebaking` (no bake, only ground texels in the disc change,
+depth and normal kept; a chunk baked again gets the decal back);
+`an_image_decal_paints_its_opaque_texels_flat_on_the_ground`.
+
+**Settings.** `iso.flutter_fps` (`Float(1, 60)`, default 8, live: `ChunkCache::apply_setting`).
+
+**Done when.** As ISO-08, and `cargo run -p xtask -- check-settings`.
+
+**Review.** Sway is cosmetic and integer, so every platform moves the same pixels; decals are
+applied in the order they were added.
+
+**Built (review).** As above, in `frame.rs` and `bake.rs`. Swaying draws are drawn one sway at a
+time at bake, so each texel keeps its own; a chunk's bytes count its flutter texels. Tests as
+listed.
+
+### ISO-10 Ground pass
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-06, ISO-03 | review |
+
+**Goal.** Textured terrain (grass, dirt, sand, road markings, water that moves) as the floor
+under everything, coloured per pixel by the game, live or baked.
+
+**Read first.** ISO-03 and ISO-06 above; `frame.rs`, `bake.rs`.
+
+**Change.** `ground.rs` (new), `bake.rs` (`update_with_ground`, `with_ground_height`),
+`frame.rs` (`Texel::ANIMATED`).
+
+**API.**
+
+```rust
+pub struct GroundSample { pub world: Vec2, pub pixel: [i32; 2] }
+pub struct GroundPaint { pub paint: Paint, pub animated: bool }
+impl GroundPaint { pub const fn still(paint: Paint) -> Self; pub const fn animated(paint: Paint) -> Self; }
+pub struct GroundImage<'a> { pub image: &'a IsoImage, pub origin: Vec2, pub metres_per_texel: f32, pub wrap: bool }
+impl GroundImage<'_> { pub fn sample(&self, world: Vec2) -> Option<Rgba8>; }
+impl Texel { pub const ANIMATED: u8; }
+impl IsoFrame {
+    pub fn draw_ground(&mut self, proj: &IsoProjection, height: f32,
+        color: impl FnMut(GroundSample) -> Option<GroundPaint>);
+    pub fn repaint_animated(&mut self, proj: &IsoProjection,
+        color: impl FnMut(GroundSample) -> Option<Paint>) -> u32;
+}
+impl ChunkCache {
+    pub fn with_ground_height(self, height: f32) -> Self;
+    pub fn update_with_ground<'s>(&mut self, proj: &IsoProjection, view: [u32; 2], margin: u32,
+        scenery: impl FnMut(ChunkKey, &mut Vec<Draw<'s>>),
+        ground: impl FnMut(GroundSample) -> Option<GroundPaint>) -> BakeReport;
+}
+```
+
+**Steps.**
+1. `draw_ground` traces the plane at a height under every pixel, depth-tested like any draw, its
+   texels facing straight up so ramp paints shade. The game's function gets the ground point and
+   a world-fixed pixel (canvas pixel less the floored origin), the same live and baked, so a
+   pattern stays fixed as the camera scrolls. `GroundImage` samples a world-space image.
+2. Animated ground is flagged; `repaint_animated` recolours flagged texels in both layers each
+   frame from their ground point, without tracing again.
+3. `update_with_ground` bakes each new chunk's ground square first, then its scenery; the flag
+   survives the bake, so baked water still moves.
+
+**Tests.** `ground_tests.rs`: `the_ground_pass_fills_depth_and_colour_from_the_callback`;
+`primitives_draw_over_the_ground_and_the_ground_stays_behind` (before or after, the same frame);
+`animated_ground_repaints_without_tracing_again`;
+`ground_patterns_stay_fixed_to_the_world_as_the_camera_scrolls`;
+`a_ground_image_samples_world_space_and_wraps`; `ramp_ground_shades_like_a_surface_facing_up`
+(matches a ramp-painted slab). `bake_tests.rs`:
+`baked_ground_equals_a_live_ground_pass_and_water_repaints`.
+
+**Settings.** None.
+
+**Done when.** As ISO-08.
+
+**Review.** The callback runs once a pixel (a 480 × 270 frame is 130k calls); a baked chunk
+calls it once a pixel of its raster, at bake.
+
+**Built (review).** As above, in `ground.rs` and `bake.rs`. Tests as listed.
+
+### ISO-11 Cut-away and x-ray
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-08 | review |
+
+**Goal.** Roofs and canopies in front of the player thin to a dither inside an ellipse around
+them, and the player and close chasers show as a dithered silhouette through anything in front.
+
+**Read first.** ISO-08 above; `layers.rs`, `shade.rs` (`bayer_threshold`).
+
+**Change.** `layers.rs`, `iso.settings.ron` (`iso.cut_away_density`).
+
+**API.**
+
+```rust
+pub const CUT_AWAY_DENSITY: &str = "iso.cut_away_density";
+pub struct CutAway { pub center: Vec2, pub radii: Vec2, pub depth: f32, pub above: f32, pub density: f32 }
+impl CutAway {
+    pub const DEFAULT_ABOVE: f32;
+    pub const DEFAULT_DENSITY: f32;
+    pub fn new(center: Vec2, radii: Vec2, depth: f32) -> Self;
+    pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool;
+}
+pub struct XRay { pub color: Rgba8, pub density: f32, pub slack: f32 }
+impl XRay { pub fn new(color: Rgba8) -> Self; }
+impl IsoFrame {
+    pub fn cut_near(&mut self, proj: &IsoProjection, center: Vec2, radii: Vec2, depth: f32) -> u32;
+    pub fn cut_away(&mut self, proj: &IsoProjection, cut: &CutAway) -> u32;
+    pub fn xray(&mut self, proj: &IsoProjection, draws: &[Draw<'_>], xray: &XRay) -> u32;
+}
+```
+
+**Steps.**
+1. `cut_away` (after drawing, before shading): inside the ellipse of canvas pixels, a top texel
+   nearer than `depth` and whose world point is higher than `above` (0.1 m by default, so the
+   ground in front stays) is cut on the world-fixed Bayer dither at `density` (0.5, a checker):
+   it falls through to the under layer, or empties without one. `cut_near` takes the defaults.
+2. `xray` (after shading): draws the given primitives into a scratch buffer the frame keeps and
+   colours, on the dither, each pixel where the frame's surface is nearer than theirs by more
+   than `slack`; their visible pixels and the depth stay.
+
+**Tests.** `layers_tests.rs`: `cut_near_dithers_only_nearer_texels_inside_the_ellipse` (every
+changed pixel is a nearer block texel inside the ellipse on the checker, every such texel
+changes, the ground never does, the player shows through);
+`a_cut_away_follows_its_density_and_needs_no_under_layer` (density 1 cuts more than the checker;
+without a layer the cut pixels empty; the setting applies);
+`xray_draws_only_occluded_pixels_on_a_checker` (exactly the hidden pixels on the checker, depth
+kept, the figure's visible pixels untouched, repeatable with the reused buffer).
+
+**Settings.** `iso.cut_away_density` (`Float(0, 1)`, default 0.5, live: `CutAway::apply_setting`).
+
+**Done when.** As ISO-09.
+
+**Review.** The cut is a pass on the drawn frame, so it works on baked chunks too, through their
+under layer; only one layer falls through, so a cut roof over a nearer wall shows the wall.
+
+**Built (review).** As above, in `layers.rs`. Tests as listed. Difference from the ask:
+`cut_near` also takes the projection (the dither is fixed to the world), and the cut skips
+texels no higher than `above`, since in this view the ground in front of a point is nearer than
+it too.
+
+### ISO-12 Pose blend and bone mask
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-05 | review |
+
+**Goal.** A keyed clip (a reload, a bite) drives part of a figure, such as the arms, while code
+drives the rest, such as the legs.
+
+**Read first.** ISO-05 above; `figure.rs`.
+
+**Change.** `figure.rs`.
+
+**API.**
+
+```rust
+pub struct BoneMask { /* MAX_BONES bits */ }
+impl BoneMask {
+    pub const NONE: BoneMask;
+    pub const ALL: BoneMask;
+    pub fn of(bones: &[u16]) -> Self;
+    pub fn insert(&mut self, bone: u16);
+    pub fn remove(&mut self, bone: u16);
+    pub fn contains(&self, bone: u16) -> bool;
+    pub fn union(self, other: BoneMask) -> BoneMask;
+    pub fn inverse(self) -> BoneMask;
+}
+impl Rig { pub fn subtree_mask(&self, bone: u16) -> BoneMask; }
+pub fn blend_poses(a: &[Quat], b: &[Quat], weight: f32, mask: &BoneMask, out: &mut Vec<Quat>);
+impl FigureClip {
+    pub fn sample_over(&self, time_s: f32, weight: f32, mask: &BoneMask, pose: &mut [Quat]);
+}
+```
+
+**Steps.**
+1. `blend_poses`: each masked bone goes from `b` at weight 0 to `a` at 1 by ISO-05's normalised
+   lerp, exactly `b` and `a` at the ends (and past them); the other bones keep `b`.
+2. `FigureClip::sample_over` blends a clip over a pose in place with no allocation, equal to
+   `blend_poses` of `sample` over it; `Rig::subtree_mask` masks a bone and every bone below it.
+
+**Tests.** `figure_tests.rs`: `a_bone_mask_holds_its_bones_and_a_subtree`;
+`blend_with_a_mask_takes_masked_bones_from_a_and_the_rest_from_b` (weight 0 and 1 exact to the
+bit, clamped past them, between turns between, a short pose is the identity past its end);
+`a_clip_drives_the_arms_while_code_drives_the_legs` (`sample_over` equals `blend_poses` of
+`sample` to the bit at three weights and four times, the legs keep the code's pose even where
+the clip keys them, and posed leg tips match the code's).
+
+**Settings.** None.
+
+**Done when.** As ISO-08.
+
+**Review.** No trigonometry, so the same keys and weights give the same bits everywhere.
+
+**Built (review).** As above, in `figure.rs`; `FigureClip::sample` now shares the per-track
+sampling with `sample_over`, unchanged in result. Tests as listed.
+
+### ISO-13 ISO-08 to ISO-11 on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ISO-08, ISO-09, ISO-10, ISO-11 | todo |
+
+**Scope.** The GPU path matches the CPU per pixel today, but the features of ISO-08 to ISO-11
+are CPU only: `gpu_instances` ignores anchors and sways, and `GpuChunkCache` bakes a swaying
+draw still and has no under layer, decals or ground. Bring them to the GPU, each checked against
+the CPU as ISO-07a to ISO-07e are: anchors in the surface target and a second depth layer (or
+depth peel) with the fall-through rule, `reveal_anchors` and the anchor-aware mask; flutter
+texels and decals in `GpuChunkCache`; the ground pass with its animated flag; cut-away and x-ray
+passes. Tests: per-pixel comparison with the CPU for each on the scenes of ISO-08 to ISO-11,
+within ISO-07d's tolerances, skipping without an adapter.
+
+**Spec.** The iso module spec's design ("One reference, two paths") and Implementation status;
+ISO-07a to ISO-07e and ISO-08 to ISO-11 above.
 
 ## Module rules for implementers
 
