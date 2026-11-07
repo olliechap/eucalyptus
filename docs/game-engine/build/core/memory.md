@@ -299,7 +299,7 @@ sees a refused step fall back. The module doc and the spec say a Linux commit is
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-05 | todo |
+| M1 | S | MEM-05 | review |
 
 **Scope.** Remove a sampled block's sample before the backend realloc and reinsert it at the new
 address (or the old one on failure), with a test that reallocs a sampled block, so another thread
@@ -311,6 +311,18 @@ review: a sample inserted after `set_sample_rate(0)` cleared the table, the `ski
 
 **Spec.** Module spec Leak and fragmentation tracking; `reviews/mem01-04-protected-review.md`, #109
 named fixes (follow-up F4). Tools builds only.
+
+**Built (review).** As scoped. `leak::begin_move` and `end_move` replace `on_move`, around both
+realloc paths that keep a block; the crossing path already frees and samples afresh. The stub
+has the same pair, empty. `tests/leak_realloc.rs` (`a_resized_sample_follows_its_block`) grows a
+sampled small and large block, checks each sample has its new size and that the frees at the new
+addresses remove them; the mutant that reinserts at the old address fails it. The reload test
+picks system libraries `RTLD_NOLOAD` says are not mapped (libz, libresolv, libutil, libanl,
+libcrypt) and asserts at least one load was real. `home()` takes its shift from
+`LEAK_CAPACITY.trailing_zeros()` with a compile-time power-of-two check; the lock is released by
+a guard's `Drop`; an insert with the rate at 0, read under the lock, is dropped; the `skip`
+comment names three frames. On 32-bit ARM outside Apple `capture` is the empty walk. That
+target's build is not checked here, because mimalloc's C build needs a cross compiler.
 
 ### MEM-06 Per-subsystem budgets and per-cell arenas
 

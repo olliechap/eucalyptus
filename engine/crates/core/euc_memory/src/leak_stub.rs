@@ -20,8 +20,16 @@ pub(crate) fn on_alloc(_: *mut u8, _: usize, _: MemTag) {}
 #[inline(always)]
 pub(crate) fn on_free(_: *mut u8) {}
 
+/// Never made: there is no sample to carry.
+pub(crate) enum Moving {}
+
 #[inline(always)]
-pub(crate) fn on_move(_: *mut u8, _: *mut u8, _: usize) {}
+pub(crate) fn begin_move(_: *mut u8) -> Option<Moving> {
+    None
+}
+
+#[inline(always)]
+pub(crate) fn end_move(_: Option<Moving>, _: *mut u8, _: usize) {}
 
 /// One call site in a [`LeakTracker::diff`].
 #[derive(Clone, Debug, PartialEq, Eq)]

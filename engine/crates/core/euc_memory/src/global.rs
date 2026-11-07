@@ -338,9 +338,12 @@ unsafe impl GlobalAlloc for EucAllocator {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let old = layout.size();
         if old < LARGE_ALLOCATION && new_size < LARGE_ALLOCATION {
+            let sample = leak::begin_move(ptr);
             // SAFETY: a small block is the backend's own; the caller meets `realloc`'s contract.
             let moved = unsafe { BACKEND.realloc(ptr, layout, new_size) };
-            if !moved.is_null() {
+            if moved.is_null() {
+                leak::end_move(sample, ptr, old);
+            } else {
                 count(
                     current_tag(),
                     Event::Resize {
@@ -349,7 +352,7 @@ unsafe impl GlobalAlloc for EucAllocator {
                     },
                     false,
                 );
-                leak::on_move(ptr, moved, new_size);
+                leak::end_move(sample, moved, new_size);
             }
             return moved;
         }
@@ -365,10 +368,12 @@ unsafe impl GlobalAlloc for EucAllocator {
             }
             // SAFETY: `ptr` is a live large block with its header in front.
             let tag = unsafe { header_tag(ptr) };
+            let sample = leak::begin_move(ptr);
             // SAFETY: `ptr - offset` is the backend block of `large`, and `grown` rounded up to
             // its alignment does not overflow (checked above). The header moves with the bytes.
             let base = unsafe { BACKEND.realloc(ptr.sub(offset), large, grown) };
             if base.is_null() {
+                leak::end_move(sample, ptr, old);
                 return base;
             }
             count(
@@ -381,7 +386,7 @@ unsafe impl GlobalAlloc for EucAllocator {
             );
             // SAFETY: `base` is a live block of `grown` bytes aligned to `offset`.
             let moved = unsafe { write_header(base, offset, tag, new_size) };
-            leak::on_move(ptr, moved, new_size);
+            leak::end_move(sample, moved, new_size);
             return moved;
         }
         // Crossing the threshold changes whether there is a header: allocate, copy, free.

@@ -46,11 +46,35 @@ fn sampling_every_allocation_survives_library_reloads() {
         })
         .collect();
 
-    for name in [c"libz.so.1", c"libm.so.6"].iter().cycle().take(RELOADS) {
-        // SAFETY: both are system libraries whose constructors do nothing unusual; the handle
-        // is closed before the next load.
+    // A library this process has not mapped, so each `dlopen` really loads it and each
+    // `dlclose` unloads it; `libm` is already mapped by every Rust binary (MEM-12).
+    let loaded = |name: &std::ffi::CStr| {
+        // SAFETY: RTLD_NOLOAD only looks up a library already loaded; nothing runs.
+        let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+        if !handle.is_null() {
+            // SAFETY: the lookup took a reference, given back here.
+            unsafe { libc::dlclose(handle) };
+        }
+        !handle.is_null()
+    };
+    let candidates = [
+        c"libz.so.1",
+        c"libresolv.so.2",
+        c"libutil.so.1",
+        c"libanl.so.1",
+        c"libcrypt.so.1",
+    ];
+    let fresh: Vec<&std::ffi::CStr> = candidates.into_iter().filter(|n| !loaded(n)).collect();
+    let mut real_loads = 0;
+    for name in fresh.iter().cycle().take(RELOADS) {
+        let was_loaded = loaded(name);
+        // SAFETY: system libraries whose constructors do nothing unusual; the handle is closed
+        // before the next load.
         let handle: *mut c_void = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW) };
         if !handle.is_null() {
+            if !was_loaded {
+                real_loads += 1;
+            }
             // A load allocates in the host too, as a reload's registration does.
             let names: Vec<String> = (0..32).map(|n| format!("symbol{n}")).collect();
             drop(names);
@@ -60,6 +84,10 @@ fn sampling_every_allocation_survives_library_reloads() {
     }
 
     stop.store(true, Ordering::Relaxed);
+    assert!(
+        real_loads > 0,
+        "no dlopen loaded a library that was not already mapped (tried {candidates:?})"
+    );
     let made: usize = workers.into_iter().map(|w| w.join().unwrap()).sum();
     assert!(made > 0);
     let stats = LeakTracker::stats();
