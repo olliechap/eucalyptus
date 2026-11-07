@@ -60,6 +60,8 @@
 
 **Done (parallel-for, KERN-21, review).** `JobSystem::parallel_for(range, chunk, f)` calls `f(index)` for every index, `chunk` indices per job. `JobSystem::parallel_chunks_mut(slice, chunk, f)` calls `f(offset, part)` for each `chunk`-long part of a slice. Both are built on `scope`. A chunk of 0 counts as 1, and work that fits in one chunk runs inline. With no workers (the single-thread deterministic and shuffle modes) the jobs run on the caller. A panic in one job reaches the caller after the rest finish. The crate docs have an example that fills an image by bands of rows. Tests: every index is visited once in each of the five pool configurations, the image matches in every mode and band size, and a panicking chunk is resumed in the caller.
 
+**Done (parallel rows, KERN-22, review).** `JobSystem::parallel_rows(width, rows_per_job, buffers, f)` splits a `&mut [T]` or a tuple of two to four of them into row bands in step, through the `RowBuffers` trait, so a CPU frame kept as several per-pixel arrays is drawn by bands without `unsafe`.
+
 **Still to do.** Work-stealing deques, `spawn_after`, async jobs, pipelined frames, the render phases (`FrameUpdate`, `RenderRecord`, `Submit`), reading `kernel.max_time_scale_nudge` from settings, diagnostics implementing `ProfilerHooks` (DIAG-01: `euc_diagnostics::ProfilerHooks` is still a separate struct that wraps closures in Tracy spans), `#[plugin]`, `job!`, and the rest of this spec. For the game client: the kernel's `FrameLoop` under it (the client's frame is still the window's redraw), games stepping by `Client::play_ticks` (the new-game templates still call `run_with_window`), more than one window or view, and the templates' starter scenes (the empty scene stands in for them).
 
 ## Purpose and scope

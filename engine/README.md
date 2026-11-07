@@ -47,9 +47,9 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 |---|---|---|
 | `euc_math` | L0 | Vectors, quaternions, transforms, AABBs, `f64` world positions, PCG streams seeded with SplitMix64 and an unbiased `range_u32`, a stateless hashing RNG, seeded value, Perlin and simplex noise with fBm and domain warp, Catmull-Rom and Bézier splines, quantisers (ranged floats, vectors, octahedral normals, smallest-three quaternions), a bit writer and reader, deterministic `sin`/`cos`/`atan2` and sums |
 | `euc_memory` | L0 | Memory tags, a bump arena, generational pools, tag budgets, a counting allocator |
-| `euc_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, atomic file writes, a timer, portable non-blocking UDP sockets, dynamic libraries |
+| `euc_platform` | L0 | Windows, keyboard and mouse, gamepads with rumble (gilrs), a timestamped raw input ring, display modes, per-user save and config folders, atomic file writes and a load that sets broken saves aside, a timer, portable non-blocking UDP sockets, dynamic libraries |
 | `euc_reflect` | L0 | RON, typed cvars, JSON Schema export, a `Value` tree with a hardened binary codec, field-level patches with diff and invert |
-| `euc_kernel` | L0 | Priority job pool, fixed tick clock with `TickTime` and clock-sync nudges, plugins, frame loop with phase callbacks including the network phases (`NetReceive`, `PostTick`, `NetSend`) and their latency priorities |
+| `euc_kernel` | L0 | Priority job pool with scoped jobs and parallel-for, chunk and row helpers, fixed tick clock with `TickTime` and clock-sync nudges, plugins, frame loop with phase callbacks including the network phases (`NetReceive`, `PostTick`, `NetSend`) and their latency priorities |
 | `euc_diagnostics` | L0 | Tracing with an in-memory log capture, metrics with a registry of `euc.<module>.*` names, histograms, budget monitors, checks, Tracy spans, crash notes |
 | `euc_ecs` | L0 | Archetype ECS: entities, tables, sparse sets, schedules, events, snapshots |
 | `euc_agent_surface` | L0 (exempt) | The agent tool surface: `AgentSurface`, a registry with permission and input checks, an audit log |
@@ -72,13 +72,13 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_animation` | L3 | Skeletons from imported skins, sampled and compressed clips, RON blend trees and state machines with crossfades and notifies, two-bone foot IK, root motion, skinning palettes, deterministic on the fixed tick |
 | `euc_weather` | L3 | A wind field that rises with height, with seeded gusts |
 | `euc_voxel` | L3 | Pixel art as voxel meshes: height fields meshed with merged tops and walls and UVs into the image, oblique boxes for top-down buildings, extruded sprite figures with per-frame geometry, and a nearest-sampled pixel material |
-| `euc_tilemap` | L3 | 2D tilesets with per-tile flags and animations, metatile blocks, tile layers, repeating border patterns, visibility queries |
+| `euc_tilemap` | L3 | 2D tilesets with per-tile flags and animations, metatile blocks, tile layers, repeating border patterns, visibility queries, a collision grid with blockers, raycasts and sight, circle, arc and hitscan queries over moving bodies, exploration masks with draw-in, and a streamed region grid for endless maps |
 | `euc_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `euc_behavior` | L3 | A crowd score with response curves (no combat) |
 | `euc_ui` | L4 | A retained widget tree with flex and grid layout (taffy), shaped text in a glyph atlas (swash), menu and HUD widgets, signals for data binding, controller focus navigation, a toolkit-free menu cursor, a screen stack, HUD prompts, meters, toasts, subtitles and a compass; the mission HUD set (crosshair, hit markers, damage direction, kill feed, objectives, a minimap, waypoints and nameplates projected from the world); a GPU render pass at the renderer's UI point, with a CPU rasteriser as its reference |
 | `euc_settings` | L4 | Player settings: machine and profile documents, presets, display confirm and revert, a GPU-based preset suggestion, the settings menu model, session locks shown greyed with the reason, look in cm/360 and DPI, profile roaming, the settings.applied props, the one-time phase 1 import |
 | `euc_gameplay_grid` | L4 | Grid movement with wandering for top-down tile games |
-| `euc_gameplay_topdown` | L4 | Free top-down movement in metres: an eight-way walker, an arcade car, a dead-zone follow camera and a grid path follower |
+| `euc_gameplay_topdown` | L4 | Free top-down movement in metres: an eight-way walker with a speed scale, stamina, an arcade car, a dead-zone follow camera, a grid path follower, and NPC perception (sight cone, hearing, reaction, memory) |
 | `euc_gameplay` | L4 | Pawns and controllers, movement modes (walk, sprint, crouch, slide, jump, vault, climb with stamina, ladder), a third-person camera rig, checkpoints and respawn, checked saves, a greybox traversal harness |
 | `euc_script` | L4 | Visual-script graphs (`.mgraph`) compiled and type-checked to an IR, run on the fixed tick with budgets, host bindings, a wind node, hot reload; gameplay dylib reload |
 | `euc_narrative` | L4 | Camera sequences from RON with shots, cuts and checkpoints; a timed camera beat; dialogue in text boxes that type, scroll and wait |

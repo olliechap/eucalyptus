@@ -55,6 +55,21 @@ impl Walker {
         dt: f32,
         world: &(impl TopDownWorld + ?Sized),
     ) -> Moved {
+        self.step_scaled(params, wish, 1.0, dt, world)
+    }
+
+    /// [`step`](Self::step) with the top speed times `speed_scale`: a sprint (with
+    /// [`Stamina`](crate::Stamina) deciding when it is granted), a slow while aiming or carrying.
+    /// Acceleration and braking are unchanged. A scale that is negative or not finite counts
+    /// as 0; a scale of 1 is exactly `step`.
+    pub fn step_scaled(
+        &mut self,
+        params: &WalkerParams,
+        wish: Vec2,
+        speed_scale: f32,
+        dt: f32,
+        world: &(impl TopDownWorld + ?Sized),
+    ) -> Moved {
         debug_assert!(
             [params.max_speed, params.accel, params.brake, params.radius]
                 .iter()
@@ -66,7 +81,7 @@ impl Walker {
         }
         let wish = clamp_length(clean(wish), 1.0);
         let ground = rate(world.ground_speed(self.pos));
-        let target = wish * (rate(params.max_speed) * ground);
+        let target = wish * (rate(params.max_speed) * rate(speed_scale) * ground);
         let braking = wish == Vec2::ZERO || wish.dot(self.vel) < 0.0;
         let change = if braking {
             rate(params.brake)

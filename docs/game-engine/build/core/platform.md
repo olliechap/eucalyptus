@@ -708,6 +708,30 @@ DualSense or Switch Pro gyro on macOS.
 
 **Spec.** Platform "Threads owned by platform", PLAT-D2; `reviews/plat10-expansion-review.md` ruling 2.
 
+### PLAT-14 Load a save or set it aside
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | — | review |
+
+**Scope.** A small game's profile is saved with `write_atomic` into `known_dir(app,
+KnownDir::Saves)`, both of which exist; what a game still writes by hand is the load: a missing
+file is a first run, and a file that does not parse should be kept aside, not overwritten by the
+next save. Add `load_or_quarantine(path, parse)` returning `Loaded::{Read, Missing,
+Quarantined}`, with the format (RON and its version field) left to the caller, so the crate takes
+no serde dependency. Tests: missing, read, a broken file moved to `.bad`, a second broken file
+replacing the first.
+
+**Spec.** The platform spec's file system section; `storage.rs`.
+
+**Built (review).** `load_or_quarantine<T, E: Display>(path, parse: impl FnOnce(&[u8]) ->
+Result<T, E>) -> Result<Loaded<T>, PlatformError>` and `Loaded<T>` (with `or_else`) in
+`storage.rs`. A parse failure renames the file to its name plus `.bad`, replacing an older one,
+and returns the parse error as `reason`; read and rename errors other than a missing file are
+returned. Exported from the crate root beside `known_dir` and `write_atomic`.
+
+Test (`storage.rs`): `a_save_that_does_not_parse_is_set_aside`.
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.

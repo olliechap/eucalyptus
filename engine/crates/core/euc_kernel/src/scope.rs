@@ -172,6 +172,53 @@ impl JobSystem {
         });
     }
 
+    /// Calls `f(first_row, bands)` for each band of `rows_per_job` rows (the last may be
+    /// shorter; 0 counts as 1) of several per-pixel buffers split in step: a `&mut [T]`, or a
+    /// tuple of two to four of them (colour, depth, kind, ...), each `width` elements a row
+    /// (KERN-22). Each band is a job; it returns once all have run, and a panic in any reaches
+    /// the caller after the others finish.
+    ///
+    /// # Panics
+    ///
+    /// If `width` is 0, or the buffers' lengths differ or are not whole rows.
+    pub fn parallel_rows<B: RowBuffers>(
+        &self,
+        width: usize,
+        rows_per_job: usize,
+        buffers: B,
+        f: impl Fn(usize, B) + Sync,
+    ) {
+        assert!(width > 0, "parallel_rows needs a width");
+        let len = buffers.row_len();
+        assert!(
+            buffers.lens_match(len),
+            "parallel_rows buffers differ in length"
+        );
+        assert!(
+            len.is_multiple_of(width),
+            "parallel_rows buffers of {len} elements are not whole rows of {width}"
+        );
+        let band = rows_per_job.max(1).saturating_mul(width);
+        if len <= band {
+            if len > 0 {
+                f(0, buffers);
+            }
+            return;
+        }
+        let f = &f;
+        self.scope(|scope| {
+            let mut rest = buffers;
+            let mut row = 0;
+            while rest.row_len() > band {
+                let (head, tail) = rest.split_at(band);
+                scope.spawn(PARALLEL_DESC, move || f(row, head));
+                row += band / width;
+                rest = tail;
+            }
+            scope.spawn(PARALLEL_DESC, move || f(row, rest));
+        });
+    }
+
     /// Blocks until `state` has no pending jobs, running queued jobs meanwhile.
     fn wait_scope(&self, state: &ScopeState) {
         if *lock(&state.pending) == 0 {
@@ -191,6 +238,58 @@ impl JobSystem {
         }
     }
 }
+
+/// Buffers that [`JobSystem::parallel_rows`] splits into row bands together: a `&mut [T]`, or
+/// a tuple of two to four of them with the same length.
+pub trait RowBuffers: Send + Sized {
+    /// Elements in the first buffer.
+    fn row_len(&self) -> usize;
+    /// True when every buffer holds `len` elements.
+    fn lens_match(&self, len: usize) -> bool;
+    /// Every buffer split at element `at`.
+    fn split_at(self, at: usize) -> (Self, Self);
+}
+
+impl<T: Send> RowBuffers for &mut [T] {
+    fn row_len(&self) -> usize {
+        self.len()
+    }
+
+    fn lens_match(&self, len: usize) -> bool {
+        self.len() == len
+    }
+
+    fn split_at(self, at: usize) -> (Self, Self) {
+        self.split_at_mut(at)
+    }
+}
+
+macro_rules! row_buffers_tuple {
+    ($($name:ident),+) => {
+        impl<$($name: RowBuffers),+> RowBuffers for ($($name,)+) {
+            fn row_len(&self) -> usize {
+                self.0.row_len()
+            }
+
+            #[allow(non_snake_case)]
+            fn lens_match(&self, len: usize) -> bool {
+                let ($($name,)+) = self;
+                true $(&& $name.lens_match(len))+
+            }
+
+            #[allow(non_snake_case)]
+            fn split_at(self, at: usize) -> (Self, Self) {
+                let ($($name,)+) = self;
+                $(let $name = $name.split_at(at);)+
+                (($($name.0,)+), ($($name.1,)+))
+            }
+        }
+    };
+}
+
+row_buffers_tuple!(A, B);
+row_buffers_tuple!(A, B, C);
+row_buffers_tuple!(A, B, C, D);
 
 #[cfg(test)]
 mod tests {
@@ -371,6 +470,65 @@ mod tests {
         }
         // An empty slice calls nothing.
         JobSystem::new(2).parallel_chunks_mut(&mut [0u8; 0], 4, |_, _| panic!("called"));
+    }
+
+    #[test]
+    fn parallel_rows_splits_several_buffers_in_step() {
+        const W: usize = 19;
+        const H: usize = 13;
+        type Frame = (Vec<u32>, Vec<f32>, Vec<u8>, Vec<bool>);
+        let draw = |jobs: &JobSystem, rows: usize| -> Frame {
+            let mut colour = vec![0u32; W * H];
+            let mut depth = vec![0f32; W * H];
+            let mut kind = vec![0u8; W * H];
+            let mut lit = vec![false; W * H];
+            jobs.parallel_rows(
+                W,
+                rows,
+                (&mut colour[..], &mut depth[..], &mut kind[..], &mut lit[..]),
+                |row, (c, d, k, l)| {
+                    assert_eq!(c.len(), d.len());
+                    assert_eq!(c.len() % W, 0);
+                    for i in 0..c.len() {
+                        let (x, y) = (i % W, row + i / W);
+                        c[i] = (x * 1000 + y) as u32;
+                        d[i] = y as f32;
+                        k[i] = (x % 7) as u8;
+                        l[i] = (x + y) % 2 == 0;
+                    }
+                },
+            );
+            (colour, depth, kind, lit)
+        };
+        let reference = draw(&JobSystem::new(0), H);
+        assert_eq!(reference.0[W * 5 + 3], 3005);
+        for jobs in every_mode() {
+            for rows in [0, 1, 4, H, H + 5] {
+                assert!(
+                    draw(&jobs, rows) == reference,
+                    "{:?} rows {rows}",
+                    jobs.mode()
+                );
+            }
+        }
+        // One buffer and two work too; empty buffers call nothing.
+        let mut one = [0u16; W * 4];
+        JobSystem::new(2).parallel_rows(W, 1, &mut one[..], |row, band| band.fill(row as u16));
+        assert_eq!(one[W * 3], 3);
+        let (mut a, mut b) = (vec![0u8; W * 2], vec![0u8; W * 2]);
+        JobSystem::new(2).parallel_rows(W, 1, (&mut a[..], &mut b[..]), |row, (a, b)| {
+            a.fill(row as u8);
+            b.fill(row as u8 + 1);
+        });
+        assert_eq!((a[W], b[W]), (1, 2));
+        JobSystem::new(2).parallel_rows(W, 1, &mut [0u8; 0][..], |_, _| panic!("called"));
+    }
+
+    #[test]
+    #[should_panic(expected = "differ in length")]
+    fn parallel_rows_rejects_buffers_of_different_lengths() {
+        let (mut a, mut b) = (vec![0u8; 8], vec![0u8; 12]);
+        JobSystem::new(0).parallel_rows(4, 1, (&mut a[..], &mut b[..]), |_, _| {});
     }
 
     #[test]

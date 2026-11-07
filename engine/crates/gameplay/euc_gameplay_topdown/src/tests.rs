@@ -1,4 +1,4 @@
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use euc_math::Vec2;
 use euc_nav::GridPath;
@@ -1250,4 +1250,293 @@ fn follower_is_unreachable_with_nothing_enterable_in_reach() {
         follower.plan_near(&w, from, to, 0.3, 1000, 3),
         GridPath::Found(_)
     ));
+}
+
+// GAME-36: stamina and a scaled walk.
+
+fn stamina_params() -> StaminaParams {
+    // Drains in 4 s, refills in 2 s after a 0.5 s rest, usable again at 50 %. Powers of two
+    // keep the sums exact over 1/64 s ticks.
+    StaminaParams {
+        max: 1.0,
+        drain: 0.25,
+        regen: 0.5,
+        regen_delay_s: 0.5,
+        recover_fraction: 0.5,
+    }
+}
+
+const STAMINA_DT: f32 = 1.0 / 64.0;
+
+#[test]
+fn stamina_drains_waits_then_refills() {
+    let p = stamina_params();
+    let mut s = Stamina::full(&p);
+    assert_eq!(s.value(), 1.0);
+    // One second of sprint drains a quarter.
+    for _ in 0..64 {
+        assert!(s.step(&p, true, STAMINA_DT));
+    }
+    assert_eq!(s.value(), 0.75);
+    // Rest for the delay: nothing comes back yet (31 ticks is under 0.5 s).
+    for _ in 0..31 {
+        assert!(!s.step(&p, false, STAMINA_DT));
+    }
+    assert_eq!(s.value(), 0.75);
+    // From the 32nd tick on it refills at 0.5 a second, and stops at max.
+    s.step(&p, false, STAMINA_DT);
+    assert_eq!(s.value(), 0.75 + 0.5 * STAMINA_DT);
+    for _ in 0..200 {
+        s.step(&p, false, STAMINA_DT);
+    }
+    assert_eq!(s.value(), 1.0);
+    assert_eq!(s.fraction(&p), 1.0);
+}
+
+#[test]
+fn stamina_exhaustion_holds_until_the_recovery_fraction() {
+    let p = stamina_params();
+    let mut s = Stamina::full(&p);
+    let mut granted = 0;
+    while s.step(&p, true, STAMINA_DT) {
+        granted += 1;
+        assert!(granted < 1000);
+    }
+    // Four seconds of use, then refused while the button is still held.
+    assert_eq!(granted, 256);
+    assert!(s.exhausted());
+    assert!(!s.can_use());
+    assert_eq!(s.value(), 0.0);
+    // Still holding the button: refused, and the meter refills as if at rest, but use waits
+    // for 50 %.
+    let mut ticks = 1;
+    while s.exhausted() {
+        assert!(!s.step(&p, true, STAMINA_DT));
+        ticks += 1;
+        assert!(ticks < 1000);
+    }
+    // 0.5 s of delay, then 1 s of refill to reach 0.5: 32 + 64 ticks, give or take the tick
+    // the delay ends on.
+    assert!((95..=97).contains(&ticks), "{ticks}");
+    assert!(s.value() >= 0.5);
+    assert!(s.step(&p, true, STAMINA_DT));
+}
+
+#[test]
+fn stamina_spend_and_bad_input() {
+    let p = stamina_params();
+    let mut s = Stamina::full(&p);
+    assert!(s.spend(0.75));
+    assert!(!s.spend(0.5), "not enough left");
+    assert!(s.spend(0.25));
+    assert!(s.exhausted());
+    let before = s;
+    assert!(!s.step(&p, false, 0.0));
+    assert!(!s.step(&p, true, f32::NAN));
+    assert_eq!(s, before);
+    // Non-finite and negative parameters never run away.
+    let bad = StaminaParams {
+        max: f32::NAN,
+        drain: -1.0,
+        regen: f32::INFINITY,
+        regen_delay_s: f32::NAN,
+        recover_fraction: 7.0,
+    };
+    let mut s = Stamina::full(&bad);
+    for i in 0..100 {
+        s.step(&bad, i % 3 == 0, STAMINA_DT);
+        assert!(s.value().is_finite());
+        assert_eq!(s.fraction(&bad), 0.0);
+    }
+}
+
+#[test]
+fn walker_step_scaled_by_one_is_step_and_a_sprint_is_faster() {
+    let w = open(80, 5);
+    let p = walker_params();
+    let mut plain = Walker::new(Vec2::new(2.0, 2.5), Dir8::E);
+    let mut scaled = plain;
+    let mut sprint = plain;
+    for _ in 0..120 {
+        let a = plain.step(&p, Vec2::new(1.0, 0.0), DT, &w);
+        let b = scaled.step_scaled(&p, Vec2::new(1.0, 0.0), 1.0, DT, &w);
+        assert_eq!(a, b);
+        assert_eq!(plain, scaled);
+        sprint.step_scaled(&p, Vec2::new(1.0, 0.0), 1.5, DT, &w);
+    }
+    assert!(near(plain.vel.x, 4.0, 1e-5));
+    assert!(near(sprint.vel.x, 6.0, 1e-5), "{:?}", sprint.vel);
+    // A bad scale stops the walk instead of running away.
+    let mut stuck = Walker::new(Vec2::new(2.0, 2.5), Dir8::E);
+    for scale in [f32::NAN, -2.0, f32::NEG_INFINITY] {
+        stuck.step_scaled(&p, Vec2::new(1.0, 0.0), scale, DT, &w);
+        assert_eq!(stuck.vel, Vec2::ZERO);
+    }
+}
+
+// GAME-37: perception.
+
+fn perception_params() -> PerceptionParams {
+    PerceptionParams {
+        sight_range: 10.0,
+        sight_half_angle: FRAC_PI_4,
+        near_range: 1.0,
+        reaction_s: 0.25,
+        memory_s: 1.0,
+    }
+}
+
+const SENSE_DT: f32 = 1.0 / 64.0;
+
+#[test]
+fn sight_needs_range_cone_and_line_of_sight() {
+    let w = world(&[
+        "..........",
+        "..........",
+        "....#.....",
+        "..........",
+        "..........",
+    ]);
+    let p = perception_params();
+    let eye = Vec2::new(1.5, 2.5);
+    let east = Vec2::new(1.0, 0.0);
+    // Ahead and clear; ahead behind the wall; to the side outside the cone; behind but near.
+    assert!(Perception::can_see(&p, &w, eye, east, Vec2::new(3.5, 3.5)));
+    assert!(!Perception::can_see(&p, &w, eye, east, Vec2::new(7.5, 2.5)));
+    assert!(!Perception::can_see(&p, &w, eye, east, Vec2::new(1.5, 4.5)));
+    assert!(Perception::can_see(&p, &w, eye, east, Vec2::new(0.8, 2.5)));
+    // Out of range in a long open world.
+    let long = open(30, 3);
+    assert!(Perception::can_see(
+        &p,
+        &long,
+        Vec2::new(1.5, 1.5),
+        east,
+        Vec2::new(11.0, 1.5)
+    ));
+    assert!(!Perception::can_see(
+        &p,
+        &long,
+        Vec2::new(1.5, 1.5),
+        east,
+        Vec2::new(12.0, 1.5)
+    ));
+    // A zero facing sees only the near ring; π sees all round.
+    assert!(!Perception::can_see(
+        &p,
+        &w,
+        eye,
+        Vec2::ZERO,
+        Vec2::new(3.5, 2.5)
+    ));
+    let all_round = PerceptionParams {
+        sight_half_angle: PI,
+        ..p
+    };
+    assert!(Perception::can_see(
+        &all_round,
+        &w,
+        eye,
+        east,
+        Vec2::new(1.5, 4.5)
+    ));
+}
+
+#[test]
+fn awareness_waits_for_the_reaction_then_fades_from_memory() {
+    let w = open(20, 5);
+    let p = perception_params();
+    let eye = Vec2::new(1.5, 2.5);
+    let east = Vec2::new(1.0, 0.0);
+    let target = Vec2::new(6.5, 2.5);
+    let mut seen = Perception::new();
+    // 0.25 s at 1/64 s ticks: Noticing for 15 ticks, Aware on the 16th.
+    for _ in 0..15 {
+        assert_eq!(
+            seen.step(&p, &w, eye, east, target, &[], SENSE_DT),
+            Awareness::Noticing
+        );
+    }
+    assert_eq!(
+        seen.step(&p, &w, eye, east, target, &[], SENSE_DT),
+        Awareness::Aware
+    );
+    assert!(seen.sees());
+    assert_eq!(seen.confidence(&p), 1.0);
+    // The target ducks behind the NPC: still Aware, the last-known point kept, confidence
+    // fading, then forgotten after a second.
+    let behind = Vec2::new(-5.0, 2.5);
+    for _ in 0..32 {
+        assert_eq!(
+            seen.step(&p, &w, eye, east, behind, &[], SENSE_DT),
+            Awareness::Aware
+        );
+    }
+    assert_eq!(seen.last_known(), Some(target));
+    assert!((seen.confidence(&p) - 0.5).abs() < 1e-6);
+    for _ in 0..31 {
+        seen.step(&p, &w, eye, east, behind, &[], SENSE_DT);
+    }
+    assert_eq!(seen.awareness(), Awareness::Aware);
+    assert_eq!(
+        seen.step(&p, &w, eye, east, behind, &[], SENSE_DT),
+        Awareness::Unaware
+    );
+    assert_eq!(seen.last_known(), None);
+    assert_eq!(seen.confidence(&p), 0.0);
+    // A glimpse shorter than the reaction restarts it.
+    let mut glimpse = Perception::new();
+    for _ in 0..10 {
+        glimpse.step(&p, &w, eye, east, target, &[], SENSE_DT);
+    }
+    glimpse.step(&p, &w, eye, east, behind, &[], SENSE_DT);
+    for _ in 0..15 {
+        assert_eq!(
+            glimpse.step(&p, &w, eye, east, target, &[], SENSE_DT),
+            Awareness::Noticing
+        );
+    }
+}
+
+#[test]
+fn sounds_are_heard_within_their_radius_through_walls() {
+    let w = world(&["...#....", "...#....", "...#...."]);
+    let p = perception_params();
+    let eye = Vec2::new(1.5, 1.5);
+    let west = Vec2::new(-1.0, 0.0);
+    let hidden = Vec2::new(6.5, 1.5);
+    let shot = SoundEvent {
+        pos: Vec2::new(6.0, 1.5),
+        radius: 5.0,
+    };
+    let far = SoundEvent {
+        pos: Vec2::new(6.8, 0.5),
+        radius: 5.0,
+    };
+    let mut npc = Perception::new();
+    assert_eq!(
+        npc.step(&p, &w, eye, west, hidden, &[far, shot], SENSE_DT),
+        Awareness::Noticing
+    );
+    assert_eq!(npc.last_known(), Some(shot.pos));
+    // Out of earshot is nothing; a direct alert is Aware at once.
+    let mut deaf = Perception::new();
+    let faint = SoundEvent {
+        radius: 2.0,
+        ..shot
+    };
+    assert_eq!(
+        deaf.step(&p, &w, eye, west, hidden, &[faint], SENSE_DT),
+        Awareness::Unaware
+    );
+    deaf.alert(hidden);
+    assert_eq!(deaf.awareness(), Awareness::Aware);
+    // Who heard it, in slice order.
+    let mut out = Vec::new();
+    heard_by(&shot, &[eye, hidden, Vec2::new(20.0, 0.0)], &mut out);
+    assert_eq!(out, vec![0, 1]);
+    // A bad step changes nothing.
+    let before = npc;
+    npc.step(&p, &w, eye, west, hidden, &[], f32::NAN);
+    assert_eq!(npc, before);
 }

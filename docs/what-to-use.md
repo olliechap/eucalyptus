@@ -1,0 +1,86 @@
+# What to use for X
+
+A short map from what a game needs to what the engine already has, for game makers (and the
+agents working for them). It covers 2D games first, since that is where most questions have come
+from. Each row names the crate and the type or function; the crate docs and module specs say more.
+If what you need is not here, check the crate table in [`engine/README.md`](../engine/README.md)
+before writing it yourself, and record a real gap in your game's `docs/engine-improvements.md`.
+
+## Randomness and procedural generation
+
+| Need | Use |
+|---|---|
+| A seeded random stream (dice, loot, spawns) | `euc_math::Rng` (PCG, seeded with SplitMix64; one `StreamId` per use) and `Rng::range_u32` for unbiased ranges |
+| A random value from a position or an id, with no state | `euc_math::HashRng` |
+| Value, Perlin or simplex noise, fBm, domain warp | `euc_math::Noise` (`value2`, `perlin2`, `simplex2`, `fbm3`, `domain_warp3`) |
+| Points spread evenly with a minimum gap (trees, rocks, spawn points) | `euc_math::poisson_disc` |
+| Deterministic `sin`, `cos`, `atan2` on the fixed tick | `euc_math::det` |
+
+## Moving, colliding and pathing on the ground plane
+
+| Need | Use |
+|---|---|
+| A collision grid with chunks, props as oriented boxes, circle moves, raycasts, sight | `euc_tilemap::CollisionWorld` (`move_circle`, `raycast`, `line_of_sight`, `insert_chunk`, `add_blocker`) |
+| A body that walks, brakes, slows on slow ground and faces eight ways | `euc_gameplay_topdown::Walker`; `step_scaled` for a sprint or a slow |
+| A stamina meter (sprint, dodge) with a regen delay and an exhausted state | `euc_gameplay_topdown::Stamina` |
+| A car that drifts | `euc_gameplay_topdown::ArcadeCar` |
+| Path following round obstacles, or to the nearest reachable cell of a blocked goal | `euc_gameplay_topdown::GridPathFollower` (`plan`, `plan_near`) |
+| "Who is in this arc in front of me" (melee, cones) | `euc_tilemap::Sector`, `overlap_arc`, `CollisionWorld::overlap_arc_visible`; `overlap_circle` for a radius |
+| "The first body this ray passes within r of, before a wall" (bullets, pellets) | `CollisionWorld::raycast_bodies` over a `Body` slice |
+| NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
+| A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
+
+## Big and endless maps
+
+| Need | Use |
+|---|---|
+| Which regions to generate or load round the player, and which to drop | `euc_tilemap::StreamedGrid` and `StreamChanges` |
+| Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
+| Fog of war, a "seen" map | `euc_tilemap::ExploreMask`: `reveal_visible`, `changed_since`, `snapshot` |
+| Seen ground that fills in over a second, a ragged rim | `ExploreMask::set_draw_in` and `advance`, `set_edge_noise` |
+| Keeping only the mask near the camera | `ExploreMask::take_chunk` and `insert_chunk` |
+
+## Drawing
+
+| Need | Use |
+|---|---|
+| A low-resolution pixel canvas scaled to the window | `euc_client::ClientDesc::two_d()` and the renderer's `Canvas2d` |
+| A texture rewritten every frame (a CPU-drawn picture) | the canvas's streaming textures (REND-27) |
+| The mouse in canvas pixels | `Client::cursor_canvas` |
+| Small HUD text | `BitmapFont::small` (a built-in 4 × 6 font); `BitmapFont::debug` is 8 × 8 |
+| Text that stays readable over busy ground | `TextStyle::outlined`, `shadowed`, `boxed` with `BitmapFont::styled_quads` |
+| Text at window resolution over a scaled canvas, menus | `euc_ui`, which draws after the canvas |
+| Isometric or dimetric projection, picking a ground point at a height | `euc_iso::IsoProjection`, `IsoCamera`, `screen_to_plane` |
+| Depth-tested boxes, roofs, spheres, capsules, cylinders and sprites on the CPU | `euc_iso::IsoFrame` with `Draw` and `Prim`; `draw_parallel` over the job pool |
+| Shading ramps, dither, sun shadows, edges, ambient occlusion | `euc_iso::Ramp`, `Palette`, `IsoFrame::shade`, `shadows`, `edges`, `ambient_occlusion` |
+| Figures posed from bones, with keyed clips and notifies on a frame | `euc_iso::Rig`, `FigureClip`, `ClipPlayer` (`advance` returns the clip's `FigureNotify` ids) |
+| Baked static scenery per chunk | `euc_iso::ChunkCache` (`update`, `compose`) |
+| Fog of war drawn over an iso frame | `euc_iso::draw_explore_mask` |
+| The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
+
+## Input
+
+| Need | Use |
+|---|---|
+| Actions bound to keys and pads, contexts with priorities | `euc_input` actions and `ContextDef` (RON) |
+| Fire once on press | `Trigger::Pressed` |
+| Repeat while held: a menu cursor, auto-fire | `Trigger::Repeat { delay_secs, interval_secs }` (a key-repeat delay), `Trigger::Pulse` (one interval from the press) |
+| Hold, tap, double tap | `Trigger::Hold`, `Tap`, `DoubleTap` |
+
+## Saving and files
+
+| Need | Use |
+|---|---|
+| The player's save, config, cache or screenshot folder on each OS | `euc_platform::known_dir(app, KnownDir::Saves)` (and `Config`, `Cache`, `Screenshots`, `Logs`) |
+| Writing a save safely against a crash mid-write | `euc_platform::write_atomic` |
+| Loading it, starting fresh if it is missing or broken, keeping the broken file | `euc_platform::load_or_quarantine` (a file that does not parse becomes `<name>.bad`) |
+| A small profile in RON | `serde` and `ron` in the game, through the two calls above; put a version field in the struct |
+| Whole-world saves of entities | `euc_gameplay`'s save system (3D stack) |
+
+## Threads and time
+
+| Need | Use |
+|---|---|
+| A fixed tick | `euc_kernel::TickClock` |
+| Split work over the job pool | `JobSystem::parallel_for`, `parallel_chunks_mut` (one slice), `parallel_rows` (several per-pixel buffers in step) |
+| Screenshots after playing for a while, replayed input | `--shot PATH@N`, `--replay FILE`, `--record FILE` (KERN-20) |
