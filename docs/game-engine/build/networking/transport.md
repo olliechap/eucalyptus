@@ -761,7 +761,7 @@ runs the fallback through a whole endpoint. No golden moved, and `hot_path_alloc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Goal.** `two_clients_and_a_server_over_real_udp` passes on a loaded machine as well as an idle
 one, with its exact input count kept unless the cause is shown to be loss the netcode's
@@ -793,6 +793,29 @@ the test naming the cause found.
 `cargo run -p xtask -- ci`.
 
 **Review.** The fix changes the demo or the IO buffers, never the assertion alone; no wire change.
+
+**Built (review).**
+- Cause, measured: under load the run ended before the server read the last inputs. A copy of
+  the test that printed each client's missing ticks failed 2 of 24 runs while three replication
+  test binaries and four busy loops ran beside it. Both clients were missing the same tail
+  (ticks 568 to 599). The counters showed no other loss: `io_dropped` 0, `send_dropped` 0, input
+  channel `dropped` 0, and conditioner loss within its 2%. The simulated clock never waits for
+  the OS. The server's three IO threads were descheduled while the loop ran its last 60 ticks in
+  a few milliseconds, so those datagrams were still in the socket when the run counted them.
+  The other failure in that loop was "connected late": the handshake's replies arrived ticks
+  late for the same reason, so it took 40 challenges. The KERN-20 failure lost 96 of client 0's
+  inputs, consistent with the same stall.
+- Fix, in the demo: `wait_for_server_io` runs before each server poll over real UDP. It waits
+  until the server's IO threads hold every datagram the clients' links handed to their sockets
+  (`LinkStats::delivered` minus `send_dropped`, against `datagrams_received` plus
+  `queued_datagrams`). If five seconds of wall time pass without them, the OS lost a datagram on
+  localhost and the test fails saying so. The `yield_now` before the server poll is gone. Server
+  replies on localhost reach the client socket inside the send call, so only the server side
+  waits.
+- The exact input count stays. This was not loss the redundancy is meant to cover.
+- No transport change, no wire change, no buffer change: the server's sockets already keep 4 MB.
+- Checked: 200 runs of both demo tests in a row under the load above, and 292 runs in a row
+  while `cargo test --workspace` ran beside them (exit 0). No run failed.
 
 ## Module rules for implementers
 
