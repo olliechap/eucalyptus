@@ -143,7 +143,7 @@ pub use predict::{
 };
 pub use reconcile::{
     send_timing_report, take_timing_report, PredictionClient, PredictionConfig, PredictionServer,
-    PredictionStats, ReconcileReport,
+    PredictionStats, ReconcileReport, SpawnMatch,
 };
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,

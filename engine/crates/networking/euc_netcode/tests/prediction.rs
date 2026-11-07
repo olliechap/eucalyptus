@@ -181,6 +181,11 @@ struct Shots {
 }
 impl Resource for Shots {}
 
+/// The keys a client fired the first time it predicted them: one-shot effects play once a key.
+#[derive(Default)]
+struct Fired(Vec<u32>);
+impl Resource for Fired {}
+
 fn predicted(world: &mut World) -> Vec<Entity> {
     let mut out: Vec<Entity> = world
         .query_filtered::<Entity, With<Predicted>>()
@@ -237,12 +242,14 @@ fn prediction() -> Prediction {
                 continue;
             };
             // The key a game would derive from the input tick and the weapon slot.
-            let Some(shot) = cx.spawn(world, cx.tick as u32) else {
+            let key = cx.tick as u32;
+            let Some(shot) = cx.spawn(world, e, key) else {
                 continue;
             };
             world.insert(shot, Shot { x: s.x, age: 0 }).unwrap();
             if let Some(class) = rules.server {
-                let owner = *world.get::<Owner>(e).unwrap();
+                // The spawn carries the pawn's owner already.
+                assert_eq!(world.get::<Owner>(shot), world.get::<Owner>(e));
                 world
                     .insert(
                         shot,
@@ -252,7 +259,10 @@ fn prediction() -> Prediction {
                         },
                     )
                     .unwrap();
-                world.insert(shot, owner).unwrap();
+            } else if cx.first_time_predicted
+                && let Some(log) = world.resource_mut::<Fired>()
+            {
+                log.0.push(key);
             }
         }
     });
@@ -1745,6 +1755,7 @@ impl Scene {
                 spawn: true,
                 despawn: true,
             });
+            c.world.insert_resource(Fired::default());
         }
     }
 }
@@ -1853,10 +1864,10 @@ fn a_shot_the_server_never_spawns_is_removed_after_the_window() {
     }
 }
 
-/// A rollback past a predicted spawn despawns it, and re-simulation spawns it again under its
-/// key: the same shot in a new entity.
+/// A rollback past a predicted spawn takes it out of prediction, and re-simulation spawns it
+/// again under its key: the same entity, bit-identical.
 #[test]
-fn a_rollback_past_a_predicted_spawn_spawns_it_again() {
+fn a_rollback_past_a_predicted_spawn_keeps_its_entity() {
     let mut s = Scene::new(clean, PredictionConfig::default());
     // No server shots, so nothing matches the prediction while it is checked.
     s.shots(false, true);
@@ -1882,8 +1893,8 @@ fn a_rollback_past_a_predicted_spawn_spawns_it_again() {
     assert_eq!(ticks, 6);
     let after = find(&mut c.world);
     assert_eq!(after.len(), 1, "{after:?}");
-    assert_ne!(after[0].0, before[0].0, "a new entity");
-    assert!(!c.world.is_alive(before[0].0));
+    assert_eq!(after[0].0, before[0].0, "the same entity");
+    assert!(c.world.get::<Predicted>(after[0].0).is_some());
     assert_eq!(after[0].1, before[0].1);
     assert_eq!(after[0].2.x.to_bits(), before[0].2.x.to_bits());
     assert_eq!(after[0].2.age, before[0].2.age);
@@ -1925,4 +1936,65 @@ fn a_predicted_despawn_the_server_overrules() {
         }
         assert!(seen >= 2, "client {i}: {seen}");
     }
+}
+
+/// After every step, each client holds one own shot per key, a server shot under a key waits out
+/// of prediction until it replaces the local one, and each key fired its one-shot effect once.
+#[test]
+fn one_own_shot_per_key_on_every_step() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(true, true);
+    let mut matched = 0;
+    for step in 0..400 {
+        s.step();
+        for (i, c) in s.clients.iter_mut().enumerate() {
+            let mut keys = own_shot_keys(&mut c.world);
+            let n = keys.len();
+            keys.dedup();
+            assert_eq!(keys.len(), n, "client {i}, step {step}: {keys:?}");
+            matched += c.predict.last_report().spawns_matched.len();
+            for m in &c.predict.last_report().spawns_matched {
+                assert!(!c.world.is_alive(m.local), "client {i}: {m:?}");
+                assert!(
+                    c.world.get::<Predicted>(m.server).is_some(),
+                    "client {i}: {m:?}"
+                );
+            }
+        }
+    }
+    assert!(matched >= 8, "{matched}");
+    for (i, c) in s.clients.iter().enumerate() {
+        let fired = &c.world.resource::<Fired>().unwrap().0;
+        let mut once = fired.clone();
+        once.dedup();
+        assert_eq!(&once, fired, "client {i}: a key fired twice");
+        assert!(fired.len() >= 8, "client {i}: {fired:?}");
+    }
+}
+
+/// The server refuses a second live spawn under the same owner and key.
+#[test]
+fn the_server_refuses_a_second_spawn_under_one_key() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    let conns = BTreeMap::new();
+    let w = &mut s.server_world;
+    let pawn = s.pawns[0];
+    let mut p = Prediction::new();
+    let spawned = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let out = std::sync::Arc::clone(&spawned);
+    p.add_system(
+        "twice",
+        move |world: &mut World, cx: &PredictionContext<'_>| {
+            for _ in 0..2 {
+                out.lock().unwrap().push(cx.spawn(world, pawn, 7));
+            }
+        },
+    );
+    let mut server = PredictionServer::new(p);
+    server.run_before_physics(w, 1, &conns, None);
+    let got = spawned.lock().unwrap().clone();
+    assert!(got[0].is_some() && got[1].is_none(), "{got:?}");
+    let e = got[0].unwrap();
+    assert_eq!(w.get::<Owner>(e), w.get::<Owner>(pawn));
+    assert_eq!(w.get::<SpawnKey>(e), Some(&SpawnKey { key: 7 }));
 }

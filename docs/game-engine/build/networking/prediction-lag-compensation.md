@@ -807,6 +807,19 @@ the dilated tick clock (NETC-01 review).
 
 **Review.** Settings bounds enforced on the server.
 
+> **From NETC-14's review (PR #362).**
+> - A confirmed spawn changes `Entity`: the server's entity replaces the local one, reported in
+>   `ReconcileReport::spawns_matched`. Long term, replication binds the server's net id to the
+>   existing local entity (a `ReplicationClient` map rebind), so a confirmed spawn keeps its
+>   `Entity`.
+> - Expiry is the rewind window (250 ms at 60 Hz). Above about 250 ms RTT a genuine spawn expires
+>   before its server entity arrives and then reappears unmatched: key expiry off the server tick
+>   heard (spawn tick plus a margin), with a floor of the RTT.
+> - A predicted despawn of a replicated entity that the server neither confirms nor overrules
+>   waits for ever (an unchanged component may never be sent again): bound the wait.
+> - Projectiles count against REPL-24's limit of 8 owned entities a tick, beside pawns and
+>   weapons; a larger burst delays matching.
+
 ### NETC-08 Agent surface and net captures
 
 | Milestone | Size | Depends on | Status |
@@ -847,6 +860,11 @@ catch-up; owned vehicle prediction.
 > **From NETC-13's expansion review.** The predicted tick still allocates: `update_predicted`'s
 > `Vec`s, `holding()`, and moving `PhysicsWorld` out of and back into the world each `predict`.
 > No KERN-10 no-allocation test covers the server path. Make both paths allocation-free here.
+
+> **From NETC-14's review (PR #362).** Once any spawn has happened, three more `QueryState`
+> builds allocate every tick: two in `PredictionClient::predict` (`expire_spawns`, and
+> `update_predicted`'s local keys) and one in `reconcile` (`matched_spawns`). Cache the
+> `QueryState`s, as `VisualDecay` does, or guard them with a pending count.
 
 > **From NETC-13's PR #341 review.** Also here:
 > - The server's arrival tick treats the poll time as the start of the tick.
@@ -1049,26 +1067,32 @@ overrules.
 
 **Review.** Re-simulation never matches a spawn by `Entity`.
 
-**Built.** `src/spawn.rs`. `PredictionContext::spawn(world, key)`: on the server a new entity
-with the replicated `SpawnKey { key }`; on a client the owned server entity under the key, else
-this tick's local spawn under it, else a new entity with `Predicted` and `PredictedSpawn { key,
-tick }` (`None` for a matched key whose server entity is gone). `reconcile` matches a local spawn
-to a server entity under its key that this client owns, puts the key in a ledger kept for the
-window, and rolls back to the tick before the spawn: the rollback despawns local spawns after
-that tick, holds matched server entities spawned after it out of prediction (`Unspawned`) until
-re-simulation's spawn under their key reaches them, and undoes predicted despawns after it.
-Without the history the server entity takes the copy's predicted components (`Erased::copy`) and
-the copy goes. `predict` despawns local spawns, and local predicted despawns, whose tick has left
-the window, and drops their ledger keys. `PredictionContext::despawn` swaps `Predicted` for
-`PredictedDespawn { tick }` on a client; the prediction sink keeps routing its server values to
-the reconciler, ownership updates skip it, and a server state at or after the tick overrules it
-(a correction from that state). Stats: `spawns_confirmed`, `spawns_expired`,
+**Built.** `src/spawn.rs`. `PredictionContext::spawn(world, by, key)`: on the server a new
+entity with the replicated `SpawnKey { key }` and `by`'s `Owner` or `HostOwned`, refusing (with a
+warning) a second live entity with the same owner and key; on a client the owned server entity
+under the key, else the local spawn under it, else a new entity with `Predicted` and
+`PredictedSpawn { key, tick }` (`None` for a matched key whose server entity is gone). An owned
+server entity under a key a local spawn holds waits out of prediction (`Unspawned`) from
+`update_predicted` until `reconcile` matches it, so the two are never predicted together.
+`reconcile` puts the key in a ledger kept for the window, reports the match in
+`ReconcileReport::spawns_matched` (`SpawnMatch { key, local, server }`), and rolls back to the
+tick before the spawn. A rollback takes every spawn after its tick out of prediction
+(`Unspawned`): re-simulation's spawn under the key brings back the same local entity, or the
+matched server entity, and `finish_spawns` despawns a local one it did not spawn again. It also
+undoes predicted despawns after that tick. Without the history the server entity takes the
+copy's predicted components (`Erased::copy`) and the copy goes. `predict` despawns local spawns,
+and local predicted despawns, whose tick has left the window, and drops their ledger keys.
+`PredictionContext::despawn` swaps `Predicted` for `PredictedDespawn { tick }` on a client; the
+prediction sink keeps routing its server values to the reconciler, ownership updates skip it, and
+a server state at or after the tick overrules it (a correction from that state); presentation
+filters `Without<PredictedDespawn>`. Stats: `spawns_confirmed`, `spawns_expired`,
 `despawns_overruled`. Tests in `tests/prediction.rs`: a predicted shot confirmed by key (both
-clients fire under the same keys; each matches only its own; one own shot per key; despawns
-confirmed; predicted state matches the server's), one the server never spawns removed after the
-window, a rollback past a predicted spawn (despawned, spawned again in a new entity,
-bit-identical), and a predicted despawn the server overrules. `euc_netcode` now depends on
-`euc_reflect` for `SpawnKey`'s derive.
+clients fire under the same keys; each matches only its own; despawns confirmed; predicted state
+matches the server's), one own shot per key after every step for 400 steps with each key's
+one-shot effect played once, one the server never spawns removed after the window, a rollback
+past a predicted spawn (the same entity, bit-identical), a predicted despawn the server overrules,
+and the server refusing a second spawn under one owner and key. `euc_netcode` now depends on
+`euc_reflect` for `SpawnKey`'s derive. Review: `reviews/netc14-pr362-review.md` (R1 to R4 done).
 
 Still open:
 - A spawn key is matched only against server entities this client owns; a game whose predicted

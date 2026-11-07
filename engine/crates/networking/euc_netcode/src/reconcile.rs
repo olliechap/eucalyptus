@@ -92,6 +92,19 @@ pub struct ReconcileReport {
     /// Ownership changes whose `at_tick` the predicted timeline had already passed when they
     /// arrived; prediction started or stopped at once.
     pub late_ownership: u32,
+    /// Local predicted spawns a server entity took over this reconcile (NETC-14). The local
+    /// entity is gone; presentation moves what it attached (effects, UI) to the server's.
+    pub spawns_matched: Vec<SpawnMatch>,
+}
+
+/// A local predicted spawn the server's entity under the same key replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnMatch {
+    pub key: u32,
+    /// The local entity, despawned.
+    pub local: Entity,
+    /// The server's entity, predicted from now on.
+    pub server: Entity,
 }
 
 /// Totals since the client was made.
@@ -324,6 +337,14 @@ impl PredictionClient {
     fn update_predicted(&mut self, world: &mut World, client: &ReplicationClient, tick: u64) {
         let mut live: Vec<u32> = Vec::new();
         let mut mapped: Vec<u32> = Vec::new();
+        // Keys of local predicted spawns: an owned server entity under one waits, out of
+        // prediction, for `reconcile` to put it in the copy's place, so the two are never
+        // predicted (and drawn, and playing effects) together.
+        let mut local_keys: Vec<u32> = spawn::with::<PredictedSpawn>(world)
+            .into_iter()
+            .map(|(_, s)| s.key)
+            .collect();
+        local_keys.sort_unstable();
         for (net, entity) in client.map().iter() {
             let Some(state) = client.ownership(net) else {
                 continue;
@@ -334,7 +355,11 @@ impl PredictionClient {
             if world.get::<PredictedDespawn>(entity).is_some() {
                 continue;
             }
-            let has = world.get::<Predicted>(entity).is_some();
+            let held = world.get::<Unspawned>(entity).is_some();
+            let has = world.get::<Predicted>(entity).is_some() || held;
+            let waits = world
+                .get::<SpawnKey>(entity)
+                .is_some_and(|k| local_keys.binary_search(&k.key).is_ok());
             let owned = match state.pending {
                 Some((owned, at)) => {
                     live.push(net.to_bits());
@@ -356,7 +381,13 @@ impl PredictionClient {
                     state.owned
                 }
             };
-            if owned && !has {
+            if owned && !has && waits {
+                let _ = world.insert(entity, Unspawned);
+            } else if owned && held && !waits {
+                // Its local copy went before a match: predict it from the server's state.
+                let _ = world.remove::<Unspawned>(entity);
+                let _ = world.insert(entity, Predicted);
+            } else if owned && !has {
                 let _ = world.insert(entity, Predicted);
                 // Only an entity whose own pose is smoothed gets an offset; the rest are drawn
                 // with their smoothed ancestor (NETC-15).
@@ -368,6 +399,7 @@ impl PredictionClient {
                 }
             } else if !owned && has {
                 let _ = world.remove::<Predicted>(entity);
+                let _ = world.remove::<Unspawned>(entity);
                 crate::smooth::detach_offsets(world, entity);
                 for c in lock(&self.shared).iter_mut() {
                     c.release(entity);
@@ -402,13 +434,14 @@ impl PredictionClient {
         }
     }
 
-    /// Before restoring `from`: predicted spawns after it go (re-simulation spawns them again
-    /// under their keys), despawns after it are undone, and server entities matched to spawns
-    /// after it leave prediction until re-simulation spawns them.
+    /// Before restoring `from`: predicted spawns after it, local or matched server entities,
+    /// leave prediction (`Unspawned`) until re-simulation spawns them again under their keys,
+    /// and despawns after it are undone.
     fn rewind_spawns(world: &mut World, from: u64) {
         for (e, s) in spawn::with::<PredictedSpawn>(world) {
-            if s.tick > from {
-                let _ = world.despawn(e);
+            if s.tick > from && world.get::<Predicted>(e).is_some() {
+                let _ = world.remove::<Predicted>(e);
+                let _ = world.insert(e, Unspawned);
             }
         }
         for (e, d) in spawn::with::<PredictedDespawn>(world) {
@@ -437,25 +470,33 @@ impl PredictionClient {
         }
     }
 
-    /// After re-simulation: a matched server entity the re-simulation did not spawn again is
-    /// predicted on from the server's state.
+    /// After re-simulation: a local spawn it did not spawn again goes; a matched server entity
+    /// it did not spawn again is predicted on from the server's state.
     fn finish_spawns(world: &mut World) {
         for (e, _) in spawn::with::<Unspawned>(world) {
-            let _ = world.remove::<Unspawned>(e);
-            let _ = world.insert(e, Predicted);
+            if world.get::<PredictedSpawn>(e).is_some() {
+                let _ = world.despawn(e);
+            } else {
+                let _ = world.remove::<Unspawned>(e);
+                let _ = world.insert(e, Predicted);
+            }
         }
     }
 
     /// Local predicted spawns whose server entity has arrived owned, with the tick each was
     /// spawned at; their keys go in the ledger.
-    fn matched_spawns(&mut self, world: &mut World) -> Vec<(Entity, Entity, u64)> {
+    fn matched_spawns(
+        &mut self,
+        world: &mut World,
+        report: &mut ReconcileReport,
+    ) -> Vec<(Entity, Entity, u64)> {
         let copies = spawn::with::<PredictedSpawn>(world);
         if copies.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
         for (proxy, key) in spawn::with::<SpawnKey>(world) {
-            if world.get::<Predicted>(proxy).is_none()
+            if (world.get::<Predicted>(proxy).is_none() && world.get::<Unspawned>(proxy).is_none())
                 || world.get::<PredictedSpawn>(proxy).is_some()
             {
                 continue;
@@ -463,6 +504,11 @@ impl PredictionClient {
             if let Some((copy, s)) = copies.iter().find(|(_, s)| s.key == key.key) {
                 spawn::ledger(world).confirmed.insert(key.key, s.tick);
                 self.stats.spawns_confirmed += 1;
+                report.spawns_matched.push(SpawnMatch {
+                    key: key.key,
+                    local: *copy,
+                    server: proxy,
+                });
                 out.push((*copy, proxy, s.tick));
             }
         }
@@ -476,6 +522,8 @@ impl PredictionClient {
             c.copy(world, copy, proxy);
         }
         let _ = world.despawn(copy);
+        let _ = world.remove::<Unspawned>(proxy);
+        let _ = world.insert(proxy, Predicted);
     }
 
     fn predicted_bodies(&mut self, world: &mut World) {
@@ -742,7 +790,7 @@ impl PredictionClient {
         // the spawn with the server's entity in its place, or, without that history, put it in
         // the copy's place now.
         let mut spawn_from: Option<u64> = None;
-        for (copy, proxy, at) in self.matched_spawns(world) {
+        for (copy, proxy, at) in self.matched_spawns(world, &mut report) {
             let from = at.saturating_sub(1);
             if !snap && from >= oldest && self.slot(from).is_some() {
                 spawn_from = Some(spawn_from.map_or(from, |f| f.min(from)));
