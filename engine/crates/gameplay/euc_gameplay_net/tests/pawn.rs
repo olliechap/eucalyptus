@@ -8,8 +8,10 @@ mod common;
 use common::*;
 use euc_ecs::{Entity, With, Without, World};
 use euc_gameplay::camera::CameraRig;
-use euc_gameplay::{CharacterMovement, ExternalStep, MovementMode};
-use euc_gameplay_net::{NetAimStance, NetMode, NetPawn, NetPawnMotion, NetPawnRig};
+use euc_gameplay::{CharacterMovement, ExternalStep, MovementMode, MovementParams};
+use euc_gameplay_net::{
+    NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig,
+};
 use euc_netcode::{Predicted, PredictedComponent};
 use euc_replication::Owner;
 
@@ -191,6 +193,124 @@ fn remote_pawn_sees_no_owner_only_state() {
     let at = w.get::<euc_physics::WorldTransform>(r).unwrap().position;
     let net = *w.get::<NetPawn>(r).unwrap();
     assert_eq!(at, net.feet());
+}
+
+/// The pawn client `i` does not predict: another player's.
+fn remote_pawn(world: &mut World) -> Entity {
+    world
+        .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
+        .iter(world)
+        .next()
+        .unwrap()
+}
+
+/// The jump height the params test changes to: well above the default 1.1 m.
+const HIGH_JUMP: f32 = 2.4;
+
+#[test]
+fn a_params_change_reaches_the_owner_and_other_clients() {
+    let mut scene = Scene::new(2, CLEAN, false);
+    scene.connect_and_own();
+    assert_eq!(scene.rollbacks(0), 0);
+    let start = script_start(&scene);
+    // The script jumps at its tick 20: the server's state at that tick is the first stepped
+    // with the new params, and the owner has already predicted it with the old ones.
+    let change = start + 20;
+    until_server_before(&mut scene, change);
+    let lead = scene.clients[0].netcode.newest_tick().unwrap();
+    assert!(lead > change, "the owner predicted the jump first: {lead}");
+    let (remote, since) = {
+        let mut w = scene.clients[1].world.lock().unwrap();
+        let r = remote_pawn(&mut w);
+        assert_eq!(
+            w.get::<MovementParams>(r).map(|p| p.jump_height),
+            Some(MovementParams::default().jump_height)
+        );
+        (r, w.advance_change_tick())
+    };
+    let ground = {
+        let mut w = scene.server_world.lock().unwrap();
+        let e = scene.pawns[0];
+        let mut params = w.get::<MovementParams>(e).unwrap().clone();
+        params.jump_height = HIGH_JUMP;
+        w.insert(e, params).unwrap();
+        w.get::<NetPawn>(e).unwrap().y
+    };
+    scene.frames(SCRIPT);
+    // The server jumped higher with the new params.
+    let top = scene
+        .server_record
+        .lock()
+        .unwrap()
+        .range(change..change + 60)
+        .filter_map(|(_, rows)| rows.first())
+        .map(|r| r.0.y)
+        .fold(f32::MIN, f32::max);
+    assert!(
+        top - ground > MovementParams::default().jump_height + 0.5,
+        "the server did not jump higher: {ground} to {top}"
+    );
+    // The owner corrected once, and matches the server from the change on: the tick of the
+    // change is the server's state it rolled back to, and every tick after it re-simulated.
+    assert_eq!(scene.rollbacks(0), 1, "one correction");
+    let shared: Vec<_> = scene
+        .shared_ticks(0)
+        .into_iter()
+        .filter(|(tick, _, _)| *tick > change)
+        .collect();
+    assert!(
+        shared.len() as u64 >= SCRIPT - 60,
+        "{} shared ticks",
+        shared.len()
+    );
+    for (tick, (cp, cm, ca), (sp, sm, sa)) in shared {
+        assert!(NetPawn::matches(&cp, &sp), "tick {tick}: {cp:?} {sp:?}");
+        assert_eq!(cm, sm, "tick {tick}");
+        assert!(NetAimStance::matches(&ca, &sa), "tick {tick}");
+    }
+    // Both clients' copies hold the new params.
+    let own = scene.own_pawn(0).unwrap();
+    let w = scene.clients[0].world.lock().unwrap();
+    assert_eq!(w.get::<MovementParams>(own).unwrap().jump_height, HIGH_JUMP);
+    drop(w);
+    let w = scene.clients[1].world.lock().unwrap();
+    assert!(w.changed::<NetMovementParams>(remote, since));
+    assert_eq!(
+        w.get::<MovementParams>(remote).unwrap().jump_height,
+        HIGH_JUMP
+    );
+}
+
+#[test]
+fn params_that_never_change_are_sent_once() {
+    let mut scene = Scene::new(2, CLEAN, false);
+    scene.connect_and_own();
+    let (remote, since) = {
+        let mut w = scene.clients[1].world.lock().unwrap();
+        let r = remote_pawn(&mut w);
+        assert_eq!(
+            w.get::<NetMovementParams>(r),
+            Some(&NetMovementParams::capture(&MovementParams::default())),
+            "the params arrived with the pawn"
+        );
+        (r, w.advance_change_tick())
+    };
+    let server_since = scene.server_world.lock().unwrap().advance_change_tick();
+    // The whole script: running, jumping, crouching, the ladder and the mantle.
+    scene.frames(SCRIPT + 60);
+    let w = scene.server_world.lock().unwrap();
+    for &e in &scene.pawns {
+        assert!(
+            !w.changed::<NetMovementParams>(e, server_since),
+            "the server wrote unchanged params"
+        );
+    }
+    drop(w);
+    let w = scene.clients[1].world.lock().unwrap();
+    assert!(
+        !w.changed::<NetMovementParams>(remote, since),
+        "unchanged params reached the client again"
+    );
 }
 
 /// Lifts the server's pawn `i` three metres off the ground, falling.

@@ -735,7 +735,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-13 | todo |
+| P3b | S | GAME-13 | review |
 
 **Goal.** A networked pawn's `MovementParams` reach its owner and the other clients when the
 server changes them (a buff, a class change, a mode's settings), so movement params need not be
@@ -754,6 +754,34 @@ change sends them once.
 **Done when.** `cargo test -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 
 **Review.** Params are sent only on change; nothing in `euc_gameplay` depends on networking.
+
+**Built.** Provisional on: GAME-13 (`review`).
+- `NetMovementParams` in `euc_gameplay_net` (All, snapshot stream, predicted): every
+  `MovementParams` field, exact (raw `f32` bits and the two tags). It is declared from the list of
+  fields by a macro whose `load` builds `MovementParams` without `..`, so a field added to the params
+  and not to the mirror does not compile. `make_networked` gives the pawn one from its
+  `MovementParams`.
+- On the server the pawn's `MovementParams` stays the source. The pawn step writes the mirror from
+  it, only when it differs, before stepping, so a tick's snapshot carries the params that tick was
+  stepped with; `gameplay_net.publish_rigs` does the same for every pawn, including those
+  `gameplay.movement` steps.
+- It is predicted (beyond the approach, which named only the rig's send-on-change): the owner's
+  history holds each tick's params, so a rollback that crosses a change re-simulates every tick with
+  its own, and the change itself is one correction. On a client the pawn step loads the mirror into
+  the pawn's `MovementParams`, and `gameplay_net.follow_pawns` does the same for pawns the client
+  does not predict and for a pawn's first components. `NetPawnParams` is used until the first
+  arrives.
+- A params change that changes the capsule's shape (radius, heights, skin) re-inserts the pawn's
+  capsule on the side that loads it.
+- Tests in `euc_gameplay_net/tests/pawn.rs`:
+  - `a_params_change_reaches_the_owner_and_other_clients`: the server raises pawn 0's jump height
+    to 2.4 m at the tick of its jump, which the owner has already predicted. The server jumps
+    higher; the owner rolls back exactly once and matches the server on every tick after the
+    change; both clients' copies hold the new params.
+  - `params_that_never_change_are_sent_once`: over the whole 600-tick script the server never
+    rewrites a pawn's mirror, and the other client's copy is never written again after it arrived.
+  - Mutation-checked: a client stepping with its own `MovementParams` instead of the mirror fails
+    the first; a server writing the mirror every tick fails the second.
 
 ### GAME-14 Anti-cheat validation data
 
