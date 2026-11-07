@@ -122,7 +122,7 @@ VRR refresh-minus-3 default.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-02 | todo |
+| P3b | S | ONLN-02 | review |
 
 **Goal.** The game client moves roaming bytes to and from the account profile through the online
 client, with no crate edge between settings and online services.
@@ -132,6 +132,35 @@ client, with no crate edge between settings and online services.
 **Done when.** `cargo test -p euc_settings -p euc_online`; `cargo run -p xtask -- ci`.
 
 **Review.** Machine rows never roam.
+
+**Built (review).**
+- `euc_client::ProfileRoaming` (new `roaming` module) moves the roaming document through
+  `euc_online`'s profile bytes. A new layer peer edge `euc_client` → `euc_online` carries it,
+  so `euc_settings` and `euc_online` still do not depend on each other.
+- One sync, driven without blocking by `step`, which polls the call in flight:
+  1. Read the profile bytes.
+  2. `import_roaming` them. The newer category stamp wins; machine rows are rejected.
+  3. `export_roaming` the merged profile. Machine rows never go out.
+  4. Write it with the revision just read.
+  An `Aborted` write (another writer went first) starts again from the read, three tries in all
+  (`ROAMING_TRIES`), as `put_profile_bytes` documents. Nothing is written when the merged
+  document equals the stored one. With `settings.roaming` off, `start` fails with
+  `RoamingError::Off` and nothing is read or written. A stored document that will not merge
+  stops the sync and leaves the account's bytes as they are.
+- The game starts a sync after a login and after a profile change, and saves the merged
+  settings itself (`SettingsStore::save`).
+- The module is behind a new `online` feature, in the default set. The online SDK links
+  `euc_tls`, so a lean client without default features goes without it, and the KERN-19 lean
+  row still passes `check-server`.
+- Tests (`euc_client/tests/roaming.rs`, on `FakeOnline` shared by two clients):
+  - two machines meet through the account, and a sync with nothing new writes nothing;
+  - machine rows stay on each machine, both ways;
+  - a stored document carrying a machine row is ignored, and the rewrite drops it from the
+    account;
+  - a writer that went first is merged with on the second try, and both changes are kept;
+  - roaming off makes no call.
+- The tests live in `euc_client`, the crate that holds the glue: `cargo test -p euc_client`
+  rather than the Done line's `-p euc_settings -p euc_online`, whose tests are unchanged.
 
 ### SET-06 Open-world graphics rows
 

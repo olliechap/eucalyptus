@@ -1116,6 +1116,7 @@ dependencies = [
  "euc_lighting",
  "euc_materials",
  "euc_math",
+ "euc_online",
  "euc_package",
  "euc_platform",
  "euc_post",
@@ -1124,8 +1125,10 @@ dependencies = [
  "euc_rhi",
  "euc_settings",
  "euc_telemetry",
+ "euc_transport",
  "euc_ui",
  "euc_vfx",
+ "thiserror 2.0.21",
  "winit",
 ]
 

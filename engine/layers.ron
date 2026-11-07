@@ -279,6 +279,10 @@
         // The game client forwards player settings' commits to telemetry (telemetry-liveops build
         // spec, TELE-02).
         ("euc_client", "euc_telemetry"),
+        // The game client moves player settings' roaming document to and from the account's
+        // profile bytes, so neither euc_settings nor euc_online depends on the other
+        // (player-settings build spec, SET-05).
+        ("euc_client", "euc_online"),
         // The services serve the SDK's wire contract and reuse its wire types and conversions
         // (online services spec, Crate(s); ONLN-02). euc_online never depends on euc_online_svc.
         ("euc_online_svc", "euc_online"),
