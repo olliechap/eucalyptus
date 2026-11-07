@@ -12,7 +12,10 @@
 //!   authority ([`apply_weapon_step`]: traces, damage, projectiles, the reserve, events). A client
 //!   never applies damage: on the first prediction of a tick it plays the shot's cosmetic
 //!   [`WeaponFired`] events, records them under the shot's [`PredictionKey`] in
-//!   [`PredictedEffects`], and queues a [`HitClaim`]; a resimulation never plays them again.
+//!   [`PredictedEffects`], and queues a [`HitClaim`] for a hitscan shot; a resimulation never
+//!   plays them again. A projectile weapon's projectiles are predicted spawns (GAME-39,
+//!   `projectile.rs`); a melee swing's start and length are predicted, and its hits are the
+//!   server's.
 //! - A key is confirmed when a server state at or after its tick arrives with no misprediction,
 //!   or a resimulation fires it again; it is rejected when a resimulation covering its tick does
 //!   not, or the server's state at its tick says the weapon did not fire then. A rejected key's
@@ -25,9 +28,9 @@ use std::ops::RangeInclusive;
 use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
-    apply_weapon_step, reserve_for, shot_line, step_weapon, trace_hitscan, ActiveWeapon, Delivery,
-    RecoilState, Weapon, WeaponEvent, WeaponFired, WeaponId, WeaponLibrary, WeaponState,
-    WeaponStep,
+    apply_weapon_step_with, look_from_eye, reserve_for, run_swing, shot_line, step_weapon,
+    trace_hitscan, ActiveWeapon, Delivery, Launch, RecoilState, Swing, Weapon, WeaponEvent,
+    WeaponFired, WeaponId, WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
@@ -129,8 +132,13 @@ pub struct NetWeapon {
     pub spray_index: u32,
     /// Bit `i` (of the `u64` these are the bits of) is set when the weapon fired on the tick `i`
     /// ticks before this state's: what the server's state says about a client's recent keys
-    /// ([`FIRED_HISTORY_TICKS`]).
+    /// ([`FIRED_HISTORY_TICKS`]). A melee swing's start counts as firing.
     pub fired: i64,
+    /// A melee swing in progress: its shot sequence number and the ticks it has run (GAME-39).
+    /// Its hit window and the targets it hit are the server's alone.
+    pub swinging: bool,
+    pub swing_seq: u32,
+    pub swing_ticks: u32,
 }
 
 impl Component for NetWeapon {}
@@ -168,6 +176,9 @@ impl NetWeapon {
             bloom: w.recoil.bloom_deg,
             spray_index: w.recoil.spray_index,
             fired,
+            swinging: w.swing.is_some(),
+            swing_seq: w.swing.map_or(0, |sw| sw.shot_seq),
+            swing_ticks: w.swing.map_or(0, |sw| sw.ticks),
         };
         let grid = on_grid(&exact);
         Self {
@@ -208,9 +219,25 @@ impl NetWeapon {
                 spray_index: self.spray_index,
             },
             seed,
-            swing: None,
+            swing: self.swinging.then_some(Swing {
+                shot_seq: self.swing_seq,
+                ticks: self.swing_ticks,
+                ..Swing::default()
+            }),
         }
     }
+}
+
+/// `w` with the hit window and targets of `cached`'s swing when it is the same swing: what the
+/// mirror does not carry, kept in the weapon's local cache.
+fn keep_swing(mut w: Weapon, cached: Option<&Weapon>) -> Weapon {
+    if let (Some(sw), Some(old)) = (w.swing.as_mut(), cached.and_then(|c| c.swing))
+        && old.shot_seq == sw.shot_seq
+    {
+        sw.open = old.open;
+        sw.hit = old.hit;
+    }
+    w
 }
 
 /// The weapon slot a pawn fires, for everyone, predicted: its `ActiveWeapon` is the weapon bound
@@ -300,6 +327,11 @@ pub struct PredictedFireCancelled {
     pub key: PredictionKey,
     pub weapon: Entity,
     pub effects: u32,
+    /// The key's first shot sequence number and its shot count: presentation cancels the
+    /// `WeaponFired`, `ShotImpact` and `ProjectileExpired` effects whose `(weapon, shot_seq)` falls in
+    /// `shot_seq..shot_seq + shots` (GAME-39: a projectile can hit before its shot is rejected).
+    pub shot_seq: u32,
+    pub shots: u32,
 }
 
 impl Event for PredictedFireCancelled {}
@@ -345,6 +377,8 @@ fn decide(world: &mut World, shot: &mut PredictedShot, fired: bool) {
                 key: shot.key,
                 weapon: shot.weapon,
                 effects: shot.effects,
+                shot_seq: shot.shot_seq,
+                shots: shot.shots,
             });
         }
     }
@@ -633,7 +667,7 @@ fn step_weapons_with(
         let Some(def) = library.get(id) else {
             continue;
         };
-        let mut w = net.load(id, pawn, seed.seed as u64);
+        let mut w = keep_swing(net.load(id, pawn, seed.seed as u64), world.get::<Weapon>(e));
         let active = world
             .get::<NetLoadout>(pawn)
             .is_some_and(|l| l.active == binding.slot);
@@ -647,15 +681,40 @@ fn step_weapons_with(
         };
         let reserve = reserve_for(world, pawn, def);
         step_weapon(&mut w, def, actions, reserve, &clock, &mut step);
-        let fired = ((net.fired as u64) << 1 | u64::from(!step.shots.is_empty())) as i64;
+        let fire = !step.shots.is_empty() || step.swing_started.is_some();
+        let fired = ((net.fired as u64) << 1 | u64::from(fire)) as i64;
+        let projectiles = matches!(def.delivery, Delivery::Projectile { .. });
         if server {
-            apply_weapon_step(world, e, &mut w, library, &step);
+            let launch = if projectiles {
+                Launch::Caller
+            } else {
+                Launch::Spawn
+            };
+            apply_weapon_step_with(world, e, &mut w, library, &step, launch);
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
+            // The swing runs on without its sweep: its hits are the server's.
+            if let Some(swing) = w.swing {
+                w.swing = run_swing(world, library, (id, e, pawn), swing, false);
+            }
+        }
+        if projectiles && !step.shots.is_empty() {
+            let class = world
+                .get::<euc_replication::NetReplicate>(e)
+                .map(|r| r.class)
+                .filter(|_| server);
+            crate::projectile::launch_projectiles(
+                world,
+                cx,
+                (e, &w),
+                (&step, binding.slot),
+                library,
+                class,
+            );
         }
         let stored = NetWeapon::capture(&w, fired);
         let _ = world.insert(e, stored);
-        let w = stored.load(id, pawn, seed.seed as u64);
+        let w = keep_swing(stored.load(id, pawn, seed.seed as u64), Some(&w));
         let _ = world.insert(e, w);
         let _ = world.insert(
             pawn,
@@ -694,10 +753,27 @@ fn predict_fire(
             world.send_event(WeaponEvent::DryFire { weapon: e });
         }
     }
+    let key = PredictionKey::shot(cx.tick, slot, 0);
+    if let Some(seq) = step.swing_started {
+        // A swing's start is its shot: one cosmetic effect under its key, no claim.
+        let mut effects = 0;
+        if first && let Some((origin, dir)) = look_from_eye(world, w.owner) {
+            world.send_event(WeaponFired {
+                weapon: e,
+                owner: w.owner,
+                shot_seq: seq,
+                origin,
+                dir,
+                hit: None,
+            });
+            effects = 1;
+        }
+        ledger_fire(world, e, key, cx.tick, (seq, 1), effects);
+        return;
+    }
     let Some(first_shot) = step.shots.first() else {
         return;
     };
-    let key = PredictionKey::shot(cx.tick, slot, 0);
     let mut effects = 0;
     if first {
         for shot in &step.shots {
@@ -719,7 +795,10 @@ fn predict_fire(
                 hit,
             });
             effects += 1;
-            if let Some(claims) = world.resource_mut::<HitClaims>() {
+            // A hitscan shot's claim; a projectile's hit is its own (NETC-07).
+            if matches!(def.delivery, Delivery::Hitscan { .. })
+                && let Some(claims) = world.resource_mut::<HitClaims>()
+            {
                 claims.0.push(HitClaim {
                     key,
                     weapon: e,
@@ -750,8 +829,9 @@ pub enum NetWeaponError {
     Slot(u8),
     /// The entity has no `Weapon`, or the world no `WeaponLibrary` holding its def.
     NoWeapon,
-    /// A melee weapon: its swing is not predicted yet (GAME-39).
-    Melee,
+    /// More projectiles in one tick than a key's 5 pellet bits hold: pellets times the shots
+    /// one tick can fire is past 32.
+    Pellets(u32),
     /// The world refused a component (the entity is gone).
     Insert,
 }
@@ -761,7 +841,11 @@ impl std::fmt::Display for NetWeaponError {
         match self {
             Self::Slot(slot) => write!(f, "weapon slot {slot} is past {MAX_WEAPON_SLOT}"),
             Self::NoWeapon => f.write_str("not a weapon with a def in the WeaponLibrary"),
-            Self::Melee => f.write_str("melee weapons are not networked yet (GAME-39)"),
+            Self::Pellets(n) => write!(
+                f,
+                "{n} projectiles in one tick, past the {} a tick's keys hold",
+                u32::from(MAX_PELLET) + 1
+            ),
             Self::Insert => f.write_str("the weapon entity refused a component"),
         }
     }
@@ -769,11 +853,11 @@ impl std::fmt::Display for NetWeaponError {
 
 impl std::error::Error for NetWeaponError {}
 
-/// Makes `weapon` (a ranged [`Weapon`] carried by the networked `pawn`) a networked weapon in
-/// `slot` (0 to 6), of replication class `class`, on the server: its seed and fire state
-/// mirrored, and the pawn given a [`NetLoadout`] (its `ActiveWeapon`'s slot) if it has none. Its
-/// `Owner` follows the pawn's from `gameplay_net.hand_over`. A melee weapon is refused with
-/// [`NetWeaponError::Melee`]: its swing is not predicted yet (GAME-39).
+/// Makes `weapon` (a [`Weapon`] carried by the networked `pawn`) a networked weapon in `slot`
+/// (0 to 6), of replication class `class`, on the server: its seed and fire state mirrored, and
+/// the pawn given a [`NetLoadout`] (its `ActiveWeapon`'s slot) if it has none. Its `Owner`
+/// follows the pawn's from `gameplay_net.hand_over`. A projectile weapon whose pellets in one
+/// tick could pass 32 is refused with [`NetWeaponError::Pellets`]: each needs its own key.
 pub fn make_networked_weapon(
     world: &mut World,
     weapon: Entity,
@@ -788,13 +872,22 @@ pub fn make_networked_weapon(
         .get::<Weapon>(weapon)
         .copied()
         .ok_or(NetWeaponError::NoWeapon)?;
-    let delivery = world
+    let def = world
         .resource::<WeaponLibrary>()
         .and_then(|l| l.get(w.def))
-        .map(|d| d.delivery)
         .ok_or(NetWeaponError::NoWeapon)?;
-    if matches!(delivery, Delivery::Melee { .. }) {
-        return Err(NetWeaponError::Melee);
+    if let Delivery::Projectile { .. } = def.delivery {
+        let dt = world
+            .resource::<euc_gameplay::GameplayClock>()
+            .copied()
+            .unwrap_or_default()
+            .tick_dt;
+        // The shots one tick can fire: one, plus one per whole interval the tick spans.
+        let per_tick = (dt / def.shot_interval()).floor() as u32 + 1;
+        let n = per_tick.saturating_mul(u32::from(def.pellets.max(1)));
+        if n > u32::from(MAX_PELLET) + 1 {
+            return Err(NetWeaponError::Pellets(n));
+        }
     }
     let ins = |r: Result<(), euc_ecs::EcsError>| r.map_err(|_| NetWeaponError::Insert);
     ins(world.insert(weapon, NetWeaponOf { pawn, slot }))?;

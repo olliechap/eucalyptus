@@ -1,0 +1,485 @@
+//! GAME-39: predicted projectiles and melee swings. The shared scene with a projectile loadout on
+//! each pawn: the client spawns its projectiles under the shot's prediction keys, the server's
+//! projectiles replace them, and a shot the server never fires leaves none behind.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::*;
+use euc_ecs::{Entity, World};
+use euc_gameplay::{CombatPlugin, TagRegistry, TagTable};
+use euc_gameplay_net::{
+    make_networked_weapon, NetPawn, NetProjectile, NetProjectileSpec, NetWeapon, NetWeaponBinding,
+    NetWeaponError, PredictedFireCancelled,
+};
+use euc_gameplay_weapons::{
+    ActiveWeapon, ProjectileShot, ShotImpact, Weapon, WeaponDef, WeaponId, WeaponLibrary,
+    WeaponsPlugin,
+};
+use euc_netcode::{Predicted, PredictedComponent};
+use euc_replication::{Replicated, ReplicationRegistry};
+
+/// A three-rocket burst, flying straight.
+const ROCKETS: &str = r#"(
+    name: "test_rockets",
+    fire_mode: Burst(count: 3),
+    rpm: 600.0,
+    delivery: Projectile(speed_mps: 30.0, gravity_scale: 0.0, radius_m: 0.05, lifetime_s: 1.5),
+    damage: (base: 40.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 9,
+    reload_secs: 0.5,
+    recoil: (kicks: [(0.5, 0.1)], noise_deg: 0.1, recovery_deg_per_s: 10.0),
+)"#;
+
+/// An eight-pellet shotgun under gravity.
+const SHOTGUN: &str = r#"(
+    name: "test_shotgun",
+    fire_mode: Single,
+    rpm: 60.0,
+    delivery: Projectile(speed_mps: 40.0, gravity_scale: 1.0, drag: 0.1, lifetime_s: 1.0),
+    damage: (base: 8.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 4,
+    reload_secs: 0.5,
+    spread: (base_deg: 4.0, per_shot_deg: 0.0, max_deg: 4.0, recovery_deg_per_s: 0.0, aim_multiplier: 1.0),
+    pellets: 8,
+)"#;
+
+const SWORD: &str = r#"(
+    name: "test_sword",
+    fire_mode: Single,
+    rpm: 60.0,
+    delivery: Melee(reach_m: 2.0, radius_m: 0.3, swing_secs: 0.5, window_s: (0.1, 0.3)),
+    damage: (base: 50.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 1,
+    reload_secs: 0.0,
+)"#;
+
+/// Ten slow pellets that live two seconds: ten live projectiles from one shot.
+const SLOW: &str = r#"(
+    name: "test_slow",
+    fire_mode: Single,
+    rpm: 60.0,
+    delivery: Projectile(speed_mps: 1.0, gravity_scale: 0.0, lifetime_s: 2.0),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 4,
+    reload_secs: 0.5,
+    spread: (base_deg: 2.0, per_shot_deg: 0.0, max_deg: 2.0, recovery_deg_per_s: 0.0, aim_multiplier: 1.0),
+    pellets: 10,
+)"#;
+
+/// One fast slug: it reaches the ladder ahead of the pawn in a few ticks, inside one round trip.
+const SLUG: &str = r#"(
+    name: "test_slug",
+    fire_mode: Single,
+    rpm: 60.0,
+    delivery: Projectile(speed_mps: 200.0, gravity_scale: 0.0, lifetime_s: 1.0),
+    damage: (base: 20.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 4,
+    reload_secs: 0.5,
+)"#;
+
+const DEFS: [&str; 5] = [ROCKETS, SHOTGUN, SWORD, SLOW, SLUG];
+
+/// Weapons, combat and the defs, in the same order on every side so their ids agree.
+fn arsenal(world: &mut World) -> Vec<WeaponId> {
+    let table = TagTable {
+        tags: vec!["Damage.Bullet".into()],
+        redirects: Vec::new(),
+    };
+    world.insert_resource(TagRegistry::from_table(&table).unwrap());
+    CombatPlugin.install(world);
+    WeaponsPlugin.install(world);
+    let tags = world.resource::<TagRegistry>().unwrap().clone();
+    DEFS.iter()
+        .map(|text| {
+            world
+                .resource_mut::<WeaponLibrary>()
+                .unwrap()
+                .add(WeaponDef::from_ron(text).unwrap(), &tags)
+                .unwrap()
+        })
+        .collect()
+}
+
+/// Gives each pawn the weapons `defs` (indices into [`DEFS`]) in slots 0, 1, 2.
+fn arm(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity], defs: [usize; 3]) {
+    let ids = arsenal(world);
+    let class = reg.class("weapon").unwrap();
+    let library = world.resource::<WeaponLibrary>().unwrap().clone();
+    for (p, &pawn) in pawns.iter().enumerate() {
+        for (slot, &d) in defs.iter().enumerate() {
+            let weapon = world.spawn();
+            let seed = 0xB0A7_0000 + (p * 8 + slot) as u64;
+            world
+                .insert(weapon, Weapon::new(ids[d], pawn, &library).with_seed(seed))
+                .unwrap();
+            if slot == 0 {
+                world.insert(pawn, ActiveWeapon(weapon)).unwrap();
+            }
+            make_networked_weapon(world, weapon, pawn, slot as u8, class).unwrap();
+        }
+    }
+}
+
+fn arm_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    arm(world, reg, pawns, [0, 1, 2]);
+}
+
+fn arm_server_slug(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    arm(world, reg, pawns, [4, 1, 2]);
+}
+
+/// Client 0's impacts and cancels this frame.
+fn effects(scene: &Scene) -> (Vec<ShotImpact>, Vec<PredictedFireCancelled>) {
+    let w = scene.clients[0].world.lock().unwrap();
+    (
+        w.read_events::<ShotImpact>(),
+        w.read_events::<PredictedFireCancelled>(),
+    )
+}
+
+fn arm_server_slow(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    arm(world, reg, pawns, [0, 3, 2]);
+}
+
+fn arm_client(world: &mut World) {
+    arsenal(world);
+}
+
+/// A rocket burst, a shotgun shot, then a sword swing.
+fn volley(t: u64) -> &'static [&'static str] {
+    match t {
+        30 => &["fire"],
+        60..63 => &["slot_1"],
+        70 => &["fire"],
+        100..103 => &["slot_2"],
+        110 => &["fire"],
+        _ => &[],
+    }
+}
+
+/// One rocket burst at script tick 30.
+fn one_burst(t: u64) -> &'static [&'static str] {
+    match t {
+        30 => &["fire"],
+        _ => &[],
+    }
+}
+
+/// The slow weapon's ten pellets at script tick 30.
+fn ten_pellets(t: u64) -> &'static [&'static str] {
+    match t {
+        10..13 => &["slot_1"],
+        30 => &["fire"],
+        _ => &[],
+    }
+}
+
+fn armed(
+    script: fn(u64) -> &'static [&'static str],
+    server: fn(&mut World, &ReplicationRegistry, &[Entity]),
+) -> Scene {
+    Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script,
+            server,
+            client: arm_client,
+        },
+    )
+}
+
+fn spawn_stats(scene: &Scene) -> (u64, u64) {
+    scene.clients[0]
+        .netcode
+        .inspect(|p, _, _| (p.stats().spawns_confirmed, p.stats().spawns_expired))
+        .unwrap()
+}
+
+fn last_report(scene: &Scene) -> euc_netcode::ReconcileReport {
+    scene.clients[0]
+        .netcode
+        .inspect(|p, _, _| p.last_report().clone())
+        .unwrap()
+}
+
+/// Client 0's live predicted projectiles.
+fn live_projectiles(world: &mut World) -> usize {
+    world
+        .query::<(Entity, &NetProjectile)>()
+        .iter(world)
+        .filter(|(e, _)| world.get::<Predicted>(*e).is_some())
+        .count()
+}
+
+#[test]
+fn predicted_projectiles_match_server_spawns() {
+    let mut scene = armed(volley, arm_server);
+    scene.connect_and_own();
+    // A matched spawn re-simulates from the tick before it with the server's entity in place;
+    // nothing else does, and no state ever differs.
+    let mut matched = 0;
+    for _ in 0..240 {
+        scene.frame();
+        let r = last_report(&scene);
+        assert!(
+            r.components_mismatched.is_empty() && r.too_old == 0 && r.ahead == 0,
+            "{r:?}"
+        );
+        assert!(r.rollbacks == 0 || !r.spawns_matched.is_empty(), "{r:?}");
+        matched += r.spawns_matched.len();
+    }
+    assert_eq!(matched, 11);
+    // Three rockets and eight pellets, each matched by its key, none expired unmatched.
+    assert_eq!(spawn_stats(&scene), (11, 0));
+    let client = scene.clients[0].projectiles.lock().unwrap().clone();
+    let server = scene.server_projectiles.lock().unwrap().clone();
+    let mut keys: BTreeMap<u32, u32> = BTreeMap::new();
+    for (tick, rows) in &client {
+        let Some(srows) = server.get(tick) else {
+            continue;
+        };
+        for (key, c) in rows {
+            let s = srows
+                .get(key)
+                .unwrap_or_else(|| panic!("tick {tick}: key {key:#x} the server has not"));
+            assert!(NetProjectile::matches(c, s), "tick {tick}: {c:?} {s:?}");
+            *keys.entry(*key).or_default() += 1;
+        }
+    }
+    assert_eq!(keys.len(), 11, "every projectile compared: {keys:?}");
+    assert!(keys.values().all(|n| *n >= 10), "{keys:?}");
+    let pellets: Vec<u8> = {
+        let mut p: Vec<u8> = server
+            .values()
+            .flat_map(|rows| rows.values().map(|n| n.pellet))
+            .collect();
+        p.sort_unstable();
+        p.dedup();
+        p
+    };
+    assert_eq!(pellets, (0..8).collect::<Vec<u8>>());
+    // The weapons, the swing included, match at every shared tick.
+    let cw = scene.clients[0].weapons.lock().unwrap().clone();
+    let sw = scene.server_weapons.lock().unwrap().clone();
+    let mut swung = false;
+    for (tick, (c, _)) in &cw {
+        let Some((s, _)) = sw.get(tick) else {
+            continue;
+        };
+        if c.len() != 3 || s.len() != 3 {
+            continue;
+        }
+        for (c, s) in c.iter().zip(s) {
+            assert!(NetWeapon::matches(c, s), "tick {tick}: {c:?} {s:?}");
+        }
+        swung |= c[2].swinging;
+    }
+    assert!(swung, "the sword swung");
+    let mut w = scene.server_world.lock().unwrap();
+    let sword = server_weapon(&mut w, 2);
+    let net = *w.get::<NetWeapon>(sword).unwrap();
+    assert_eq!((net.shot_seq, net.swinging), (1, false), "one swing, over");
+    drop(w);
+    // Nothing is left flying on either side.
+    let mut w = scene.clients[0].world.lock().unwrap();
+    assert_eq!(live_projectiles(&mut w), 0);
+}
+
+#[test]
+fn rejected_shot_projectiles_expire() {
+    let mut scene = armed(one_burst, arm_server_slug);
+    scene.connect_and_own();
+    let fire = script_start(&scene) + 30;
+    // The client fires its slug and sees it hit the ladder a few ticks later. Only then does the
+    // server, behind the client by its lead and still before the shot's tick, empty the slug gun:
+    // the shot is rejected after its impact played.
+    let (mut impacts, mut cancels) = (Vec::new(), Vec::new());
+    for _ in 0..600 {
+        if !impacts.is_empty() {
+            break;
+        }
+        scene.frame();
+        let (i, c) = effects(&scene);
+        impacts.extend(i);
+        cancels.extend(c);
+    }
+    assert_eq!(impacts.len(), 1, "the slug hit: {impacts:?}");
+    assert!(
+        server_tick(&scene) + 2 < fire,
+        "the server is still before the shot"
+    );
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let e = server_weapon(&mut w, 0);
+        let mut net = *w.get::<NetWeapon>(e).unwrap();
+        net.ammo_in_mag = 0;
+        w.insert(e, net).unwrap();
+    }
+    // The server's state takes the shot back: the slug never returns, and the cancel covers its
+    // impact.
+    let mut most = 0;
+    let mut gone_at = None;
+    for f in 0..150 {
+        scene.frame();
+        let (i, c) = effects(&scene);
+        impacts.extend(i);
+        cancels.extend(c);
+        let live = live_projectiles(&mut scene.clients[0].world.lock().unwrap());
+        most = most.max(live);
+        if (most > 0 || !impacts.is_empty()) && live == 0 && gone_at.is_none() {
+            gone_at = Some(f);
+        }
+        if gone_at.is_some() {
+            assert_eq!(live, 0, "a projectile reappeared at frame {f}");
+        }
+    }
+    assert!(gone_at.is_some(), "the slug never went");
+    assert_eq!(
+        impacts.len(),
+        1,
+        "the slug hit once, never again: {impacts:?}"
+    );
+    let hit = impacts[0];
+    assert!(
+        cancels.iter().any(|c| c.weapon == hit.weapon
+            && (c.shot_seq..c.shot_seq + c.shots).contains(&hit.shot_seq)),
+        "the cancel covers the impact: {cancels:?} {hit:?}"
+    );
+    assert!(scene.rollbacks(0) >= 1, "the empty launcher mispredicted");
+    let client = scene.clients[0].projectiles.lock().unwrap().clone();
+    let server = scene.server_projectiles.lock().unwrap().clone();
+    assert!(
+        server.values().all(BTreeMap::is_empty),
+        "the server never launched"
+    );
+    // In the client's final history no tick has a projectile.
+    assert!(client.values().all(BTreeMap::is_empty), "{client:?}");
+    assert_eq!(spawn_stats(&scene).0, 0, "nothing matched");
+    let mut w = scene.clients[0].world.lock().unwrap();
+    assert_eq!(live_projectiles(&mut w), 0);
+    let flying = w
+        .query::<(Entity, &ProjectileShot)>()
+        .iter(&w)
+        .filter(|(e, _)| w.get::<euc_netcode::PredictedDespawn>(*e).is_none())
+        .count();
+    assert_eq!(flying, 0, "every local spawn is gone");
+}
+
+#[test]
+fn owned_projectiles_never_starve() {
+    let mut scene = armed(ten_pellets, arm_server_slow);
+    scene.connect_and_own();
+    let fire = script_start(&scene) + 30;
+    until_server_before(&mut scene, fire + 10);
+    scene.clients[0].receipts.lock().unwrap().clear();
+    let from = server_tick(&scene);
+    scene.frames(60);
+    let to = server_tick(&scene);
+    let receipts = scene.clients[0].receipts.lock().unwrap().clone();
+    let mut by_entity: BTreeMap<(u64, &str), Vec<u64>> = BTreeMap::new();
+    for (tick, e, name) in receipts {
+        if tick > from + 5 && tick + 5 < to {
+            by_entity.entry((e.to_bits(), name)).or_default().push(tick);
+        }
+    }
+    let projectiles: Vec<&Vec<u64>> = by_entity
+        .iter()
+        .filter(|((_, n), _)| *n == NetProjectileSpec::NAME)
+        .map(|(_, t)| t)
+        .collect();
+    let weapons: Vec<&Vec<u64>> = by_entity
+        .iter()
+        .filter(|((_, n), _)| *n == NetWeaponBinding::NAME)
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(projectiles.len(), 10, "ten live projectiles");
+    assert_eq!(weapons.len(), 3, "three weapons");
+    let gaps = |ticks: &Vec<u64>| {
+        let mut t = ticks.clone();
+        t.sort_unstable();
+        t.dedup();
+        t.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(u64::MAX)
+    };
+    // A projectile moves every tick: each of its states reaches the owner.
+    for t in &projectiles {
+        assert_eq!(gaps(t), 1, "{t:?}");
+    }
+    // An unchanged weapon takes its turn under REPL-24's cap of 8 owned entries a tick.
+    for t in &weapons {
+        assert!(gaps(t) <= 2, "{t:?}");
+    }
+    let mut w = scene.clients[0].world.lock().unwrap();
+    assert_eq!(live_projectiles(&mut w), 10);
+}
+
+#[test]
+fn too_many_pellets_a_tick_are_refused() {
+    let mut world = World::new(euc_ecs::WorldDesc::default());
+    let table = TagTable {
+        tags: vec!["Damage.Bullet".into()],
+        redirects: Vec::new(),
+    };
+    world.insert_resource(TagRegistry::from_table(&table).unwrap());
+    CombatPlugin.install(&mut world);
+    WeaponsPlugin.install(&mut world);
+    let tags = world.resource::<TagRegistry>().unwrap().clone();
+    // 20 pellets at 3600 rpm: two shots a tick at 60 Hz, 40 projectiles.
+    let mut def = WeaponDef::from_ron(SLOW).unwrap();
+    def.pellets = 20;
+    def.rpm = 3600.0;
+    let id = world
+        .resource_mut::<WeaponLibrary>()
+        .unwrap()
+        .add(def, &tags)
+        .unwrap();
+    let library = world.resource::<WeaponLibrary>().unwrap().clone();
+    let pawn = world.spawn();
+    let weapon = world.spawn();
+    world
+        .insert(weapon, Weapon::new(id, pawn, &library))
+        .unwrap();
+    let mut b = ReplicationRegistry::builder();
+    b.register_class(euc_replication::NetClassDesc::new("weapon", 150.0))
+        .unwrap();
+    let reg = b.finish(&mut world).unwrap();
+    let class = reg.class("weapon").unwrap();
+    assert_eq!(
+        make_networked_weapon(&mut world, weapon, pawn, 0, class),
+        Err(NetWeaponError::Pellets(40))
+    );
+}
+
+#[test]
+fn impacts_play_once_across_resimulation() {
+    let mut scene = armed(one_burst, arm_server);
+    scene.connect_and_own();
+    let fire = script_start(&scene) + 30;
+    // The rockets reach the ladder about 20 ticks after each shot. The server shoves the pawn
+    // before the first one lands, so the client re-simulates over its impact.
+    until_server_before(&mut scene, fire + 15);
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let pawn = scene.pawns[0];
+        let mut p = *w.get::<NetPawn>(pawn).unwrap();
+        p.z += 0.5;
+        w.insert(pawn, p).unwrap();
+    }
+    let mut impacts = Vec::new();
+    for _ in 0..120 {
+        scene.frame();
+        impacts.extend(effects(&scene).0);
+    }
+    assert!(scene.rollbacks(0) >= 1, "the shove mispredicted");
+    let weapon = client_weapon(&mut scene.clients[0].world.lock().unwrap(), 0);
+    let mut seqs: Vec<u32> = impacts
+        .iter()
+        .filter(|i| i.weapon == weapon)
+        .map(|i| i.shot_seq)
+        .collect();
+    seqs.sort_unstable();
+    assert_eq!(seqs, vec![0, 1, 2], "each rocket's impact played once");
+}

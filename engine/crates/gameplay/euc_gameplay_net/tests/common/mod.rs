@@ -1,4 +1,4 @@
-//! The scene GAME-13's and GAME-38's tests share: one server and one or two clients, each its
+//! The scene GAME-13's, GAME-38's and GAME-39's tests share: one server and one or two clients, each its
 //! own `App` with the transport, replication and netcode plugins, stepped frame by frame over the
 //! loopback link, as NETC-13's plugin tests run them. Every world has gameplay and the standard
 //! traversal course; the server's pawns are gameplay pawns made networked, and each client
@@ -18,18 +18,20 @@ use euc_gameplay::{
 };
 use euc_gameplay_net::{
     make_networked, GameplayNetPlugin, NetAimStance, NetIntent, NetLoadout, NetPawn, NetPawnMotion,
-    NetSide, NetWeapon, NetWeaponBinding,
+    NetProjectile, NetProjectileSpec, NetSide, NetWeapon, NetWeaponBinding, NetWeaponOf,
 };
 use euc_input::{ActionId, ActionMap, InputAction, InputFrame, InputFrameAssembler};
 use euc_kernel::{App, AppDesc, AppMode, FramePhase};
 use euc_netcode::{
     netcode_channels, InputRequest, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
-    NetcodeServerPlugin, Predicted, PredictedComponent, Prediction, PredictionContext,
+    NetcodeServerPlugin, Predicted, PredictedComponent, PredictedSpawn, Prediction,
+    PredictionContext, SpawnKey,
 };
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_replication::{
-    replication_channels, NetClassDesc, NetRole, Owner, ReplicationHost, ReplicationPlugin,
-    ReplicationRegistry,
+    replication_channels, ComponentNetId, NetClassDesc, NetRole, Owner, RegisteredComponent,
+    Replicated, ReplicationHost, ReplicationPlugin, ReplicationRegistry, ReplicationSink,
+    SinkRemoval, SinkValue,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
@@ -100,6 +102,56 @@ pub type Record = Arc<Mutex<BTreeMap<u64, Vec<(NetPawn, Option<NetPawnMotion>, N
 /// it simulated.
 pub type WeaponRecord = Arc<Mutex<BTreeMap<u64, (Vec<NetWeapon>, Vec<NetLoadout>)>>>;
 
+/// Each tick a side simulated: the networked projectiles it stepped after the tick's physics,
+/// by key (the server's `SpawnKey`, a client's `PredictedSpawn` or matched `SpawnKey`).
+pub type ProjectileRecord = Arc<Mutex<BTreeMap<u64, BTreeMap<u32, NetProjectile>>>>;
+
+/// Each owned value of a weapon or a projectile a client received: (server tick, entity,
+/// component name). Recorded through `NetWeaponBinding` and `NetProjectileSpec`, which no other
+/// sink routes and which an owned entity's every snapshot entry carries.
+pub type Receipts = Arc<Mutex<Vec<(u64, Entity, &'static str)>>>;
+
+struct ReceiptSink(Receipts);
+
+impl ReplicationSink for ReceiptSink {
+    fn accepts(&self, component: &RegisteredComponent, owned: bool) -> bool {
+        owned && [NetWeaponBinding::NAME, NetProjectileSpec::NAME].contains(&component.name)
+    }
+
+    fn receive(&mut self, world: &mut World, entity: Entity, tick: u64, value: SinkValue<'_>) {
+        // A routed component is the sink's to write.
+        if let Some(b) = value.downcast_ref::<NetWeaponBinding>() {
+            let _ = world.insert(entity, *b);
+        }
+        if let Some(p) = value.downcast_ref::<NetProjectileSpec>() {
+            let _ = world.insert(entity, *p);
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .push((tick, entity, value.component().name));
+    }
+
+    fn remove(
+        &mut self,
+        _world: &mut World,
+        _entity: Entity,
+        _tick: u64,
+        _component: ComponentNetId,
+        _why: SinkRemoval,
+    ) {
+        // Replication removes a component the server removed.
+    }
+}
+
+/// The records a side's prediction writes.
+#[derive(Clone, Default)]
+pub struct Records {
+    pub pawns: Record,
+    pub weapons: WeaponRecord,
+    pub projectiles: ProjectileRecord,
+}
+
 /// What a scene's worlds get beyond the pawns: the script each client holds, and the server's
 /// and clients' extra setup.
 #[derive(Clone, Copy)]
@@ -120,11 +172,31 @@ impl Setup {
     }
 }
 
-pub fn prediction(side: NetSide, record: &Record, weapons: &WeaponRecord) -> Prediction {
+pub fn prediction(side: NetSide, records: &Records) -> Prediction {
     let mut p = Prediction::new();
     plugin(side).register(&mut p);
-    let weapon_record = Arc::clone(weapons);
-    let record = Arc::clone(record);
+    let weapon_record = Arc::clone(&records.weapons);
+    let record = Arc::clone(&records.pawns);
+    let projectiles = Arc::clone(&records.projectiles);
+    let server = side == NetSide::Server;
+    p.add_after_physics(
+        "test.projectiles",
+        move |world: &mut World, cx: &PredictionContext<'_>| {
+            let rows: BTreeMap<u32, NetProjectile> = world
+                .query::<(Entity, &NetProjectile)>()
+                .iter(world)
+                .filter(|(e, _)| server || world.get::<Predicted>(*e).is_some())
+                .filter_map(|(e, n)| {
+                    let key = world
+                        .get::<PredictedSpawn>(e)
+                        .map(|k| k.key)
+                        .or_else(|| world.get::<SpawnKey>(e).map(|k| k.key))?;
+                    Some((key, *n))
+                })
+                .collect();
+            projectiles.lock().unwrap().insert(cx.tick, rows);
+        },
+    );
     p.add_system(
         "test.record",
         move |world: &mut World, cx: &PredictionContext<'_>| {
@@ -290,6 +362,8 @@ pub struct Client {
     pub start: ScriptStart,
     pub record: Record,
     pub weapons: WeaponRecord,
+    pub projectiles: ProjectileRecord,
+    pub receipts: Receipts,
 }
 
 pub struct Scene {
@@ -299,6 +373,7 @@ pub struct Scene {
     pub server_endpoint: Arc<Mutex<Endpoint>>,
     pub server_record: Record,
     pub server_weapons: WeaponRecord,
+    pub server_projectiles: ProjectileRecord,
     pub clients: Vec<Client>,
     pub pawns: Vec<Entity>,
 }
@@ -368,11 +443,10 @@ impl Scene {
         .unwrap();
         let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
         server.add_plugin(&replication).unwrap();
-        let server_record = Record::default();
-        let server_weapons = WeaponRecord::default();
+        let server_records = Records::default();
         let netcode = NetcodeServerPlugin::new(
             &replication,
-            prediction(NetSide::Server, &server_record, &server_weapons),
+            prediction(NetSide::Server, &server_records),
             intent().layout.schema().clone(),
             transport.poll_time(),
             NetcodeConfig::default(),
@@ -421,6 +495,14 @@ impl Scene {
             let host = ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg)
                 .unwrap();
             let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
+            let receipts = Receipts::default();
+            replication
+                .client()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .add_sink(Box::new(ReceiptSink(Arc::clone(&receipts))))
+                .unwrap();
             app.add_plugin(&replication).unwrap();
             let start = ScriptStart::default();
             let script = Arc::clone(&start);
@@ -437,11 +519,10 @@ impl Scene {
                 }
                 true
             };
-            let record = Record::default();
-            let weapons = WeaponRecord::default();
+            let records = Records::default();
             let netcode = NetcodeClientPlugin::new(
                 &replication,
-                prediction(NetSide::Client, &record, &weapons),
+                prediction(NetSide::Client, &records),
                 intent().layout.schema().clone(),
                 source,
                 NetcodeConfig::default(),
@@ -455,8 +536,10 @@ impl Scene {
                 world,
                 netcode: netcode.handle(),
                 start,
-                record,
-                weapons,
+                record: records.pawns,
+                weapons: records.weapons,
+                projectiles: records.projectiles,
+                receipts,
             });
         }
         Self {
@@ -464,8 +547,9 @@ impl Scene {
             server,
             server_world,
             server_endpoint: endpoint,
-            server_record,
-            server_weapons,
+            server_record: server_records.pawns,
+            server_weapons: server_records.weapons,
+            server_projectiles: server_records.projectiles,
             clients: out,
             pawns,
         }
@@ -602,4 +686,56 @@ pub type PawnRow = (NetPawn, Option<NetPawnMotion>, NetAimStance);
 pub fn run_script(scene: &mut Scene) {
     scene.connect_and_own();
     scene.frames(SCRIPT + 60);
+}
+
+/// The server's newest simulated tick.
+pub fn server_tick(scene: &Scene) -> u64 {
+    scene
+        .server_weapons
+        .lock()
+        .unwrap()
+        .keys()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The predicted tick client 0's script starts at.
+pub fn script_start(scene: &Scene) -> u64 {
+    scene.clients[0].start.lock().unwrap().unwrap()
+}
+
+/// Steps until the server has simulated `tick - 1`, so a change now is in its state at `tick`.
+pub fn until_server_before(scene: &mut Scene, tick: u64) {
+    for _ in 0..600 {
+        if server_tick(scene) + 1 >= tick {
+            break;
+        }
+        scene.frame();
+    }
+    assert_eq!(
+        server_tick(scene) + 1,
+        tick,
+        "the server passed tick {tick}"
+    );
+}
+
+/// The server's weapon in `slot` of pawn 0.
+pub fn server_weapon(world: &mut World, slot: u8) -> Entity {
+    world
+        .query::<(Entity, &NetWeaponOf)>()
+        .iter(world)
+        .find(|(_, of)| of.slot == slot)
+        .map(|(e, _)| e)
+        .unwrap()
+}
+
+/// Client 0's weapon in `slot`.
+pub fn client_weapon(world: &mut World, slot: u8) -> Entity {
+    world
+        .query::<(Entity, &NetWeaponBinding)>()
+        .iter(world)
+        .find(|(_, b)| b.slot == slot)
+        .map(|(e, _)| e)
+        .unwrap()
 }

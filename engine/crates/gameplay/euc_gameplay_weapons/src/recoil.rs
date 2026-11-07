@@ -66,6 +66,16 @@ pub fn shot_rng(seed: u64, shot_seq: u32) -> Rng {
     Rng::stream(seed, StreamId(0x5807_0000_0000_0000 | u64::from(shot_seq)))
 }
 
+/// The seed pellet `pellet` of a shot draws its spread from: the weapon's own for pellet 0, so a
+/// one-pellet weapon is unchanged, and a different stream for each other pellet.
+pub fn pellet_seed(seed: u64, pellet: u8) -> u64 {
+    if pellet == 0 {
+        seed
+    } else {
+        seed ^ u64::from(pellet).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
 /// A symmetric draw in `-1..1`.
 fn signed(rng: &mut Rng) -> f32 {
     rng.f32() * 2.0 - 1.0

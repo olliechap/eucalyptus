@@ -429,3 +429,48 @@ fn bad_projectiles_and_swings_are_refused() {
         assert!(d.validate().is_err(), "{delivery:?}");
     }
 }
+
+#[test]
+fn pellets_spread_apart_and_pellet_zero_is_the_shot() {
+    // A one-pellet launcher and an eight-pellet one with the same seed and spread.
+    let spread = |d: &mut WeaponDef| {
+        d.spread = SpreadModel {
+            base_deg: 4.0,
+            max_deg: 4.0,
+            ..SpreadModel::default()
+        };
+    };
+    let fire = |pellets: u8| {
+        let (mut h, _) = shooter(|d| {
+            launcher(10.0, 0.0, 0.0)(d);
+            spread(d);
+            d.pellets = pellets;
+        });
+        h.step(view(1.2, true));
+        let mut shots = projectiles(&mut h.world);
+        shots.sort_by_key(|s| s.pellet);
+        let fired = h.world.read_events::<WeaponFired>();
+        (shots, fired)
+    };
+    let (one, one_fired) = fire(1);
+    let (eight, eight_fired) = fire(8);
+    assert_eq!((one.len(), one_fired.len()), (1, 1));
+    assert_eq!((eight.len(), eight_fired.len()), (8, 8));
+    assert_eq!(
+        eight.iter().map(|s| s.pellet).collect::<Vec<_>>(),
+        (0..8).collect::<Vec<u8>>()
+    );
+    assert!(eight.iter().all(|s| s.shot_seq == 0), "one shot");
+    assert_eq!(eight[0].velocity, one[0].velocity, "pellet 0 is the shot");
+    for (i, a) in eight.iter().enumerate() {
+        for b in &eight[i + 1..] {
+            assert_ne!(a.velocity, b.velocity, "each pellet draws its own spread");
+        }
+    }
+    // Pellets past the most a key holds are refused.
+    let mut def = WeaponDef::from_ron(RIFLE).unwrap();
+    def.pellets = 33;
+    assert!(def.validate().is_err());
+    def.pellets = 0;
+    assert!(def.validate().is_err());
+}

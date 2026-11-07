@@ -612,7 +612,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-38, GAME-09, NETC-14 | todo |
+| P3b | M | GAME-38, GAME-09, NETC-14 | review |
 
 **Goal.** A client's projectiles are predicted entities that spawn through NETC-14's `spawn()` under
 the shot's key. They are matched to the server's projectiles or expire, and the same sweep code runs on
@@ -650,6 +650,86 @@ both sides.
 - The server stays authoritative for every outcome.
 - Projectiles spawn only through `spawn()`.
 - Only `NetPawn` and `NetProjectile` carry a pose.
+
+**Built.** Provisional on: GAME-38, GAME-09 and NETC-14 (each `review`).
+- `euc_gameplay_weapons`:
+  - `WeaponDef::pellets` (1 by default, 1 to 32), beyond the steps: the test's 8-pellet shotgun
+    needs it, and the weapons had none. Each pellet of a shot draws its own spread from
+    `pellet_seed(seed, pellet)`, which is the weapon's seed for pellet 0, so a one-pellet weapon is
+    unchanged; `pellet_line` is a pellet's line (`shot_line` is pellet 0's). Every pellet of a
+    hitscan or projectile shot fires, each with its `WeaponFired`. `ProjectileShot::pellet`.
+  - The projectile step split for networked use: `projectile_shot` (the projectile a pellet
+    launches, without spawning it), `projectile_life`, `fly_projectiles` (one tick of flight for a
+    list, in one batched sweep, returning each one's `ProjectileFate` and changing nothing) and
+    `projectile_impact` (the `ShotImpact`, with damage only with authority). `run_projectiles` is
+    those together and skips projectiles with `ExternalStep`. `apply_weapon_step_with(..,
+    Launch::Caller)` leaves a projectile weapon's launches to its caller. `run_swing` is public and
+    takes a `sweep` flag. Offline behaviour is unchanged; every weapons test passes as before.
+- `euc_gameplay_net`:
+  - `NetProjectile` (All, `#[predicted(pose)]`): position ±1024 m at 21 bits (tolerance 0.002),
+    velocity ±512 m/s at 18 bits (tolerance 0.01), age and pellet exact, stored on the codec grid
+    with zero on it (`-512..=512 - 2^-8` for velocity). `NetProjectileSpec` (All, set at spawn):
+    the def, the weapon as a `NetEntity` (the "shooter"), the shot_seq. `register_replication`
+    now also registers both and netcode's `SpawnKey`.
+  - The weapon step launches a projectile weapon's shots on both sides through
+    `PredictionContext::spawn(world, weapon, key)`, one spawn per pellet. The key is
+    `PredictionKey::shot(input_tick, slot, index)` with `index` the pellet's place among the
+    tick's pellets (shot × pellets + pellet), so two shots in one tick never share a key;
+    `make_networked_weapon` refuses a weapon whose pellets in one tick could pass 32
+    (`NetWeaponError::Pellets`). The spawn is given its `ProjectileShot`, `NetProjectile`,
+    `NetProjectileSpec` and `ExternalStep`, and on the server the weapon's `NetReplicate` class
+    (`spawn` adds `SpawnKey` and the weapon's `Owner`). The server applies the step with
+    `Launch::Caller`, so the projectiles exist only through `spawn()`.
+  - `gameplay_net.projectiles` runs in `Prediction::add_after_physics` on both sides: every
+    networked projectile on the server, the predicted ones on a client, loaded from
+    `NetProjectile` (age gives the ticks left), flown by `fly_projectiles`, and stored on the grid.
+    A hit damages on the server; on a client it is a cosmetic `ShotImpact` on a tick's first
+    prediction. A hit or an expiry despawns through `PredictionContext::despawn`.
+  - A hitscan shot still queues a `HitClaim`; a projectile shot no longer does (its hit is its
+    own, NETC-07), a change from GAME-38.
+  - Melee: `make_networked_weapon` accepts melee weapons (`NetWeaponError::Melee` is gone).
+    `NetWeapon` gains `swinging`, `swing_seq` and `swing_ticks`; the hit window and the targets hit
+    stay in the weapon's local `Weapon` cache (kept across the step's load and store when it is the
+    same swing). A client runs the swing on without its sweep (`run_swing(.., false)`); the server
+    sweeps with authority. A swing's start is a shot for the ledger: one cosmetic `WeaponFired`
+    under its key, and its tick's `fired` bit set, so it is confirmed or rejected like a shot.
+  - From the review (`reviews/game39-pr366-review.md`): `PredictedFireCancelled` carries the
+    key's first `shot_seq` and its `shots`, and `ProjectileExpired` its `weapon` and `shot_seq`,
+    so presentation cancels a rejected shot's `WeaponFired`, `ShotImpact` and
+    `ProjectileExpired` by `(weapon, shot_seq)`: a fast projectile can hit before its shot is
+    rejected.
+  - Visuals following `spawns_matched` are presentation's, not built here.
+- Tests (`euc_gameplay_net/tests/projectile.rs`, on the shared scene, which now records each
+  side's projectiles by key after physics and each owned weapon and projectile entry a client
+  receives, through a sink on `NetWeaponBinding` and `NetProjectileSpec`):
+  - `predicted_projectiles_match_server_spawns`: a 3-rocket burst, an 8-pellet shotgun shot and a
+    sword swing. All 11 spawns matched by key (`spawns_confirmed` 11, `spawns_expired` 0); every
+    projectile within tolerance at every shared tick (each compared at least 10 ticks); the
+    weapons, the swing included, match at every shared tick. A matched spawn re-simulates from the
+    tick before it by NETC-14's design, so the test checks that every rollback comes with a matched
+    spawn and that no component ever mismatched, rather than no rollbacks.
+  - `rejected_shot_projectiles_expire`: a fast slug hits the ladder on the client, and only then
+    does the server, still before the shot's tick, empty the gun. The slug's impact played once
+    and the cancel covers it by `(weapon, shot_seq)`; the slug never reappears; the server never
+    launched, nothing matched, and no local spawn is left.
+  - `impacts_play_once_across_resimulation`: a shove before a rocket burst lands re-simulates over
+    the impacts; each rocket's `ShotImpact` plays once. It and the test above fail if impacts play
+    in every re-simulation.
+  - `owned_projectiles_never_starve`: 3 weapons and 10 live projectiles; each projectile's state
+    reaches its owner every tick, and each unchanged weapon at least every 2 ticks.
+  - `too_many_pellets_a_tick_are_refused`, and unit tests of the projectile mirror's ranges and
+    round trip. In `euc_gameplay_weapons`: `pellets_spread_apart_and_pellet_zero_is_the_shot`.
+
+Still open:
+- Remote clients receive others' projectiles as `NetProjectile` only: nothing interpolates or
+  draws them yet (now in NETC-05's notes).
+- Every matched spawn rolls back the latency window, by NETC-14's design: NETC-16 adopts a
+  matching spawn in place, and this test then asserts zero rollbacks.
+- `launch_projectiles` skips a spawn past index 31 without a warning; that happens only at a tick
+  rate slower than the one `make_networked_weapon` checked (review N1: the crate has no logger).
+- A projectile that hits another player's interpolated proxy on the owner's client and not on the
+  server mispredicts until the server's state corrects it (NETC-07's lag compensation).
+- The melee hit window comes from the owner's animation notifies on the server only.
 
 ### GAME-40 Replicate a networked pawn's movement params when they change
 

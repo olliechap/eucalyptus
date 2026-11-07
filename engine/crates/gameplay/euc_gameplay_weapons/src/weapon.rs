@@ -340,6 +340,16 @@ pub fn reserve_for(world: &World, owner: Entity, def: &crate::WeaponDef) -> u32 
     reserve_of(world, owner, def.ammo_item.as_deref())
 }
 
+/// Who launches a projectile weapon's projectiles when a step is applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// [`apply_weapon_step_with`] spawns them, as `gameplay.weapons` does.
+    Spawn,
+    /// The caller does, from the shot lines (a networked weapon spawns them under prediction
+    /// keys, GAME-39). The shots' `WeaponFired` events are still sent.
+    Caller,
+}
+
 /// Carries out one [`WeaponStep`] of `entity` with authority: reserve rounds taken, the events
 /// sent, each shot traced or launched with its damage, a swing run, and the owner's view kick.
 /// `gameplay.weapons` and the server's networked weapon step (GAME-38) both use it.
@@ -349,6 +359,18 @@ pub fn apply_weapon_step(
     w: &mut Weapon,
     library: &WeaponLibrary,
     step: &WeaponStep,
+) {
+    apply_weapon_step_with(world, entity, w, library, step, Launch::Spawn);
+}
+
+/// [`apply_weapon_step`], with projectiles launched as `launch` says.
+pub fn apply_weapon_step_with(
+    world: &mut World,
+    entity: Entity,
+    w: &mut Weapon,
+    library: &WeaponLibrary,
+    step: &WeaponStep,
+    launch: Launch,
 ) {
     let Some(def) = library.get(w.def).cloned() else {
         return;
@@ -367,7 +389,7 @@ pub fn apply_weapon_step(
     }
     if let Delivery::Melee { .. } = def.delivery {
         if let Some(swing) = w.swing {
-            w.swing = run_swing(world, library, w.def, entity, w.owner, swing);
+            w.swing = run_swing(world, library, (w.def, entity, w.owner), swing, true);
         }
         return;
     }
@@ -387,7 +409,9 @@ pub fn apply_weapon_step(
         world.send_event(WeaponEvent::ReloadStarted { weapon: entity });
     }
     for shot in &step.shots {
-        fire_one(world, entity, w, library, shot);
+        for pellet in 0..def.pellets.max(1) {
+            fire_one(world, entity, w, library, shot, pellet, launch);
+        }
     }
     if step.dry_fire {
         world.send_event(WeaponEvent::DryFire { weapon: entity });
@@ -402,24 +426,36 @@ pub fn apply_weapon_step(
 }
 
 /// The origin and direction of `shot` of `w`: the owner's eye and look with the shot's recoil
-/// and spread, converged on the aim solve's target for a pawn with an `AimRig`.
+/// and spread, converged on the aim solve's target for a pawn with an `AimRig`. Pellet 0's line.
 pub fn shot_line(world: &World, w: &Weapon, shot: &StepShot) -> Option<(WorldPos, Vec3)> {
+    pellet_line(world, w, shot, 0)
+}
+
+/// The line of pellet `pellet` of `shot`: [`shot_line`] with that pellet's spread draw
+/// ([`pellet_seed`](crate::pellet_seed)).
+pub fn pellet_line(
+    world: &World,
+    w: &Weapon,
+    shot: &StepShot,
+    pellet: u8,
+) -> Option<(WorldPos, Vec3)> {
+    let seed = crate::pellet_seed(w.seed, pellet);
     let (origin, look) = look_from_eye(world, w.owner)?;
     let dir = if world.get::<euc_gameplay::AimRig>(w.owner).is_some() {
         // Recoil turns the look, the aim converges on the target point, and spread applies
         // to the final direction.
-        let kicked = shot_direction(look, &shot.recoil, 0.0, w.seed, shot.shot_seq);
+        let kicked = shot_direction(look, &shot.recoil, 0.0, seed, shot.shot_seq);
         let converged =
             euc_gameplay::solve_aim(world, w.owner, kicked, origin).map_or(kicked, |s| s.dir);
         shot_direction(
             converged,
             &RecoilState::default(),
             shot.spread_deg,
-            w.seed,
+            seed,
             shot.shot_seq,
         )
     } else {
-        shot_direction(look, &shot.recoil, shot.spread_deg, w.seed, shot.shot_seq)
+        shot_direction(look, &shot.recoil, shot.spread_deg, seed, shot.shot_seq)
     };
     Some((origin, dir))
 }
@@ -462,24 +498,28 @@ fn fire_one(
     w: &Weapon,
     library: &WeaponLibrary,
     shot: &StepShot,
+    pellet: u8,
+    launch: Launch,
 ) {
     let Some(def) = library.get(w.def) else {
         return;
     };
-    let Some((origin, dir)) = shot_line(world, w, shot) else {
+    let Some((origin, dir)) = pellet_line(world, w, shot, pellet) else {
         return;
     };
     let shot_seq = shot.shot_seq;
     let hit = match def.delivery {
         Delivery::Hitscan { range_m } => trace_hitscan(world, w.owner, origin, dir, range_m),
         Delivery::Projectile { .. } => {
-            let shot = ShotRef {
-                weapon: entity,
-                owner: w.owner,
-                def: w.def,
-                shot_seq,
-            };
-            spawn_projectile(world, shot, origin, dir, library);
+            if launch == Launch::Spawn {
+                let shot = ShotRef {
+                    weapon: entity,
+                    owner: w.owner,
+                    def: w.def,
+                    shot_seq,
+                };
+                spawn_projectile(world, shot, pellet, origin, dir, library);
+            }
             None
         }
         Delivery::Melee { .. } => None,

@@ -41,6 +41,9 @@ pub const FOLLOW_PAWNS: &str = "gameplay_net.follow_pawns";
 /// The prediction system that steps networked weapons, after the pawns (GAME-38).
 pub const WEAPON_STEP: &str = "gameplay_net.weapons";
 
+/// The networked projectile step, after the physics step on both sides (GAME-39).
+pub const PROJECTILE_STEP: &str = "gameplay_net.projectiles";
+
 /// How a pawn reads its owner's `InputFrame`: the game's frame layout and intent bindings, and
 /// the button actions that select weapon slots 0, 1, ... (held selects; at most 7), the same on
 /// the server and every client.
@@ -104,6 +107,9 @@ impl GameplayNetPlugin {
         builder.register::<NetWeaponSeed>()?;
         builder.register::<NetWeapon>()?;
         builder.register::<NetLoadout>()?;
+        builder.register::<crate::NetProjectile>()?;
+        builder.register::<crate::NetProjectileSpec>()?;
+        builder.register::<euc_netcode::SpawnKey>()?;
         Ok(())
     }
 
@@ -132,6 +138,7 @@ impl GameplayNetPlugin {
         prediction.register::<NetAimStance>();
         prediction.register::<NetLoadout>();
         prediction.register::<NetWeapon>();
+        prediction.register::<crate::NetProjectile>();
         let intent = Arc::new(self.intent.clone());
         let params = self.params.clone();
         prediction.add_system(PAWN_STEP, move |world, cx| {
@@ -141,6 +148,9 @@ impl GameplayNetPlugin {
         let server = self.side == NetSide::Server;
         prediction.add_system(WEAPON_STEP, move |world, cx| {
             crate::weapon::step_weapons(world, cx, &slots, server);
+        });
+        prediction.add_after_physics(PROJECTILE_STEP, move |world, cx| {
+            crate::projectile::step_projectiles(world, cx, server);
         });
     }
 

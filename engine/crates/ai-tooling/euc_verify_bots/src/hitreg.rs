@@ -172,6 +172,7 @@ fn weapon_def(case: &HitCase) -> WeaponDef {
         ammo_item: None,
         recoil: RecoilPattern::default(),
         spread: SpreadModel::default(),
+        pellets: 1,
     }
 }
 

@@ -770,6 +770,12 @@ the dilated tick clock (NETC-01 review).
 > pose: these conflict on `WorldTransform`. Decide in NETC-05's expansion. `VisualOffset` lets
 > the proxy stay at the newest pose while the interpolated pose is drawn.
 
+> **From GAME-39's review (PR #366).** Remote clients receive other players' networked
+> projectiles (`euc_gameplay_net::NetProjectile`, condition All) but nothing steps, interpolates
+> or draws them: they need an interpolation buffer like a remote pawn's. `NetProjectile` is a
+> predicted pose carrier, so its buffer sits behind the prediction sink's non-predicted branch
+> (the NETC-03 note above).
+
 **Tests.** `bench_interp_450`; starvation counter on the `cross_continent` conditioner profile.
 
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
@@ -817,7 +823,7 @@ the dilated tick clock (NETC-01 review).
 > - A confirmed spawn changes `Entity`: the server's entity replaces the local one, reported in
 >   `ReconcileReport::spawns_matched`. Long term, replication binds the server's net id to the
 >   existing local entity (a `ReplicationClient` map rebind), so a confirmed spawn keeps its
->   `Entity`.
+>   `Entity`. NETC-16 does this, with adoption in place instead of a rollback.
 > - Expiry is the rewind window (250 ms at 60 Hz). Above about 250 ms RTT a genuine spawn expires
 >   before its server entity arrives and then reappears unmatched: key expiry off the server tick
 >   heard (spawn tick plus a margin), with a floor of the RTT.
@@ -882,7 +888,9 @@ catch-up; owned vehicle prediction.
 > tick: it collects the predicted pawns and weapons into `Vec`s, `WeaponStep.shots` is a `Vec`, the
 > ledger's `ledger_begin` collects the weapons it decides, and the `WeaponLibrary` is removed and
 > reinserted as a resource around the step. `follow_weapons` cloned the library every frame (now
-> borrowed). Make the step allocation-free with the rest of the predicted tick.
+> borrowed). Make the step allocation-free with the rest of the predicted tick. From GAME-39's
+> review (PR #366): `gameplay_net.projectiles` collects three `Vec`s on every tick with a live
+> projectile, re-simulated ticks included.
 
 **Spec.** Task slicing step 9; Evolution path v2.
 
@@ -1173,6 +1181,28 @@ move by the pawn's drawn offset; `camera_attached_entities_never_smooth` now che
 that an easing offset gives no Doppler. From the review (`reviews/netc15-pr360-review.md`): long
 term the drawn poses should be computed once, in transform propagation, rather than by a walk per
 reader. Provisional on: NETC-13 (review).
+
+### NETC-16 Adopt matched spawns without re-simulating
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-14 | todo |
+
+**Goal.** A predicted spawn whose server state, at its tick, matches the local copy's history is
+adopted in place, with no rollback: the server's entity takes the copy's place in the history
+ring, or replication binds the server's net id to the local entity (NETC-07's long-term note),
+so a confirmed spawn keeps its `Entity`. Only a mismatch re-simulates. From GAME-39's review
+(PR #366): today every tick with a matched spawn rolls back the whole latency window, about
+2.5× the client's prediction cost for an automatic projectile weapon at 150 ms RTT.
+
+**Tests.** An automatic projectile weapon at 600 rounds a minute on a clean link: every spawn
+matched, zero rollbacks; a match whose state differs still re-simulates; GAME-39's
+`predicted_projectiles_match_server_spawns` asserts zero rollbacks.
+
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** History after adoption is the server entity's; no handle to the local copy survives
+unless it is the same entity.
 
 ## Module rules for implementers
 
