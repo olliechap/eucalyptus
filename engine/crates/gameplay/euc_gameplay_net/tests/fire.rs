@@ -9,8 +9,7 @@ use common::*;
 use euc_ecs::{Entity, World};
 use euc_gameplay::{CombatPlugin, TagRegistry, TagTable};
 use euc_gameplay_net::{
-    make_networked_weapon, HitClaims, KeyState, NetPawn, NetWeapon, NetWeaponBinding, NetWeaponOf,
-    PredictedEffects, PredictionKey,
+    make_networked_weapon, HitClaims, KeyState, NetPawn, NetWeapon, PredictedEffects, PredictionKey,
 };
 use euc_gameplay_weapons::{
     ActiveWeapon, Weapon, WeaponDef, WeaponId, WeaponLibrary, WeaponsPlugin,
@@ -134,58 +133,6 @@ fn armed(script: fn(u64) -> &'static [&'static str]) -> Scene {
             client: arm_client,
         },
     )
-}
-
-/// The server's newest simulated tick.
-fn server_tick(scene: &Scene) -> u64 {
-    scene
-        .server_weapons
-        .lock()
-        .unwrap()
-        .keys()
-        .next_back()
-        .copied()
-        .unwrap_or(0)
-}
-
-/// The predicted tick client 0's script starts at.
-fn script_start(scene: &Scene) -> u64 {
-    scene.clients[0].start.lock().unwrap().unwrap()
-}
-
-/// Steps until the server has simulated `tick - 1`, so a change now is in its state at `tick`.
-fn until_server_before(scene: &mut Scene, tick: u64) {
-    for _ in 0..600 {
-        if server_tick(scene) + 1 >= tick {
-            break;
-        }
-        scene.frame();
-    }
-    assert_eq!(
-        server_tick(scene) + 1,
-        tick,
-        "the server passed tick {tick}"
-    );
-}
-
-/// The server's weapon in `slot` of pawn 0.
-fn server_weapon(world: &mut World, slot: u8) -> Entity {
-    world
-        .query::<(Entity, &NetWeaponOf)>()
-        .iter(world)
-        .find(|(_, of)| of.slot == slot)
-        .map(|(e, _)| e)
-        .unwrap()
-}
-
-/// Client 0's weapon in `slot`.
-fn client_weapon(world: &mut World, slot: u8) -> Entity {
-    world
-        .query::<(Entity, &NetWeaponBinding)>()
-        .iter(world)
-        .find(|(_, b)| b.slot == slot)
-        .map(|(e, _)| e)
-        .unwrap()
 }
 
 #[test]

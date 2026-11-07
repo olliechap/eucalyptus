@@ -26,12 +26,17 @@
 //!   ([`NetWeaponBinding`], [`NetWeaponSeed`]); the pawn's [`NetLoadout`] names the slot it fires.
 //!   `gameplay_net.weapons` steps them after the pawns on both sides; a client's cosmetic fire is
 //!   tied to the server's verdict by [`PredictionKey`] in [`PredictedEffects`].
+//! - Projectiles (GAME-39): a networked projectile weapon's projectiles spawn under prediction
+//!   keys through `PredictionContext::spawn` on both sides, carry [`NetProjectile`] and
+//!   [`NetProjectileSpec`], and fly in `gameplay_net.projectiles` after the physics step. Melee
+//!   weapons network too: a swing's start and length are predicted, its hits are the server's.
 //!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
 mod mirror;
 mod plugin;
+mod projectile;
 mod weapon;
 
 pub use mirror::{
@@ -39,7 +44,10 @@ pub use mirror::{
 };
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
-    PAWN_STEP, PUBLISH_RIGS, WEAPON_STEP,
+    PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
+};
+pub use projectile::{
+    NetProjectile, NetProjectileSpec, PROJECTILE_POSITION_RANGE, PROJECTILE_VELOCITY_RANGE,
 };
 pub use weapon::{
     make_networked_weapon, HitClaim, HitClaims, KeyState, NetLoadout, NetWeapon, NetWeaponBinding,

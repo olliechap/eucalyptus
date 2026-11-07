@@ -106,9 +106,20 @@ pub struct WeaponDef {
     /// The cone shots leave in. A perfectly straight weapon by default.
     #[serde(default)]
     pub spread: SpreadModel,
+    /// Traces or projectiles each shot fires, 1 to [`WeaponDef::MAX_PELLETS`], each with its own
+    /// spread draw: a shotgun's pellets. 1 by default.
+    #[serde(default = "one_pellet")]
+    pub pellets: u8,
+}
+
+fn one_pellet() -> u8 {
+    1
 }
 
 impl WeaponDef {
+    /// The most pellets a shot fires: a networked shot keys each pellet in 5 bits (GAME-38).
+    pub const MAX_PELLETS: u8 = 32;
+
     pub fn from_ron(text: &str) -> Result<Self, GameplayError> {
         let def: Self = euc_reflect::from_ron(text)
             .map_err(|e| GameplayError::InvalidAsset(format!("weapon: {e}")))?;
@@ -137,6 +148,13 @@ impl WeaponDef {
             return bad(format!(
                 "reload_secs {} must be 0 or more",
                 self.reload_secs
+            ));
+        }
+        if !(1..=Self::MAX_PELLETS).contains(&self.pellets) {
+            return bad(format!(
+                "pellets {} must be 1 to {}",
+                self.pellets,
+                Self::MAX_PELLETS
             ));
         }
         if let FireMode::Burst { count: 0 } = self.fire_mode {

@@ -17,6 +17,8 @@ pub struct ProjectileShot {
     pub owner: Entity,
     pub def: WeaponId,
     pub shot_seq: u32,
+    /// Which pellet of its shot, 0 for a one-pellet weapon.
+    pub pellet: u8,
     pub position: WorldPos,
     pub velocity: Vec3,
     pub radius: f32,
@@ -76,10 +78,11 @@ pub(crate) struct ShotRef {
     pub shot_seq: u32,
 }
 
-/// Spawns the projectile for `shot`.
+/// Spawns the projectile for pellet `pellet` of `shot`.
 pub(crate) fn spawn_projectile(
     world: &mut World,
     shot: ShotRef,
+    pellet: u8,
     origin: WorldPos,
     dir: Vec3,
     library: &WeaponLibrary,
@@ -90,6 +93,31 @@ pub(crate) fn spawn_projectile(
         def,
         shot_seq,
     } = shot;
+    if let Some(shot) = projectile_shot(
+        world,
+        (weapon, owner),
+        def,
+        (shot_seq, pellet),
+        (origin, dir),
+        library,
+    ) {
+        let e = world.spawn();
+        let _ = world.insert(e, shot);
+    }
+}
+
+/// The projectile pellet `pellet` of shot `shot_seq` of the projectile weapon `weapon` (of def
+/// `def`, carried by `owner`) launches along `line` (origin, direction), as it leaves the
+/// muzzle: `None` for a def that is not a projectile weapon. A networked weapon spawns it
+/// under a prediction key (GAME-39).
+pub fn projectile_shot(
+    world: &World,
+    (weapon, owner): (Entity, Entity),
+    def: WeaponId,
+    (shot_seq, pellet): (u32, u8),
+    (origin, dir): (WorldPos, Vec3),
+    library: &WeaponLibrary,
+) -> Option<ProjectileShot> {
     let Some(Delivery::Projectile {
         speed_mps,
         gravity_scale,
@@ -98,7 +126,7 @@ pub(crate) fn spawn_projectile(
         lifetime_s,
     }) = library.get(def).map(|d| d.delivery)
     else {
-        return;
+        return None;
     };
     let clock = world
         .resource::<GameplayClock>()
@@ -107,11 +135,12 @@ pub(crate) fn spawn_projectile(
     let gravity = world
         .resource::<PhysicsWorld>()
         .map_or(Vec3::new(0.0, -9.81, 0.0), |p| p.desc().gravity);
-    let shot = ProjectileShot {
+    Some(ProjectileShot {
         weapon,
         owner,
         def,
         shot_seq,
+        pellet,
         position: origin,
         velocity: dir * speed_mps,
         radius: radius_m,
@@ -119,9 +148,19 @@ pub(crate) fn spawn_projectile(
         drag,
         ticks_left: clock.ticks_for(lifetime_s).max(1),
         travelled: 0.0,
+    })
+}
+
+/// The ticks a projectile of `def` lives: what [`projectile_shot`] gives it.
+pub fn projectile_life(world: &World, def: WeaponId, library: &WeaponLibrary) -> Option<u32> {
+    let Some(Delivery::Projectile { lifetime_s, .. }) = library.get(def).map(|d| d.delivery) else {
+        return None;
     };
-    let e = world.spawn();
-    let _ = world.insert(e, shot);
+    let clock = world
+        .resource::<GameplayClock>()
+        .copied()
+        .unwrap_or_default();
+    Some(clock.ticks_for(lifetime_s).max(1))
 }
 
 /// One tick of flight: the new velocity after gravity and drag, and the displacement. With no
@@ -179,14 +218,15 @@ fn shot_hit(hit: &SweepHit) -> ShotHit {
     }
 }
 
-/// Damages what `hit` resolves to and reports the impact. Returns the target.
+/// Damages what `hit` resolves to (with `authority`) and reports the impact. Returns the
+/// target.
 fn impact(
     world: &mut World,
     library: &WeaponLibrary,
     shot: ShotRef,
     hit: &SweepHit,
-    dir: Vec3,
-    distance: f32,
+    (dir, distance): (Vec3, f32),
+    authority: bool,
 ) -> Option<Entity> {
     let ShotRef {
         weapon,
@@ -195,8 +235,9 @@ fn impact(
         shot_seq,
     } = shot;
     let resolved = hit.entity.and_then(|e| resolve_hit(world, e));
-    if let (Some((target, zone)), Some(d), Some(damage_type)) =
-        (resolved, library.get(def), library.damage_type(def))
+    if authority
+        && let (Some((target, zone)), Some(d), Some(damage_type)) =
+            (resolved, library.get(def), library.damage_type(def))
     {
         send_damage(
             world,
@@ -222,25 +263,37 @@ fn impact(
     target
 }
 
-/// One tick of every projectile in flight, in entity order: all of them in one batched sweep.
-pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
-    let dt = world
-        .resource::<GameplayClock>()
-        .copied()
-        .unwrap_or_default()
-        .tick_dt;
-    let mut shots: Vec<(Entity, ProjectileShot)> = world
-        .query::<Entity>()
-        .iter(world)
-        .filter_map(|e| world.get::<ProjectileShot>(e).map(|s| (e, *s)))
-        .collect();
+/// What one tick did to a projectile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProjectileFate {
+    /// Still flying: its state after the tick.
+    Flying(ProjectileShot),
+    /// It hit something, along `dir`, `distance` metres from where it was launched.
+    Hit {
+        hit: SweepHit,
+        dir: Vec3,
+        distance: f32,
+    },
+    /// Its lifetime ran out at `position`.
+    Expired { position: WorldPos },
+}
+
+/// One tick of flight for `shots`, in their order, in one batched sweep; `fates` gets each one's
+/// fate, in the same order. It changes nothing in the world: [`run_projectiles`] and the
+/// networked projectile step (GAME-39) carry the fates out.
+pub fn fly_projectiles(
+    world: &World,
+    dt: f32,
+    shots: &[(Entity, ProjectileShot)],
+    fates: &mut Vec<ProjectileFate>,
+) {
+    fates.clear();
     if shots.is_empty() {
         return;
     }
-    shots.sort_by_key(|(e, _)| e.to_bits());
     let mut batch = Vec::with_capacity(shots.len());
     let mut next = Vec::with_capacity(shots.len());
-    for (_, s) in &shots {
+    for (_, s) in shots {
         let (v, d) = step_ballistic(s.velocity, s.gravity, s.drag, dt);
         next.push((v, d));
         batch.push(Projectile {
@@ -259,7 +312,8 @@ pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
         }
         None => hits.resize(batch.len(), None),
     }
-    for (i, (entity, mut s)) in shots.into_iter().enumerate() {
+    for (i, (_, s)) in shots.iter().enumerate() {
+        let mut s = *s;
         let (v, d) = next[i];
         // The shared filter cannot exclude each shooter, so a hit on the shooter is swept again
         // on its own without it.
@@ -270,42 +324,96 @@ pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
             h => h,
         };
         if let Some(hit) = hit {
-            let distance = s.travelled + hit.distance;
-            let shot = ShotRef {
-                weapon: s.weapon,
-                owner: s.owner,
-                def: s.def,
-                shot_seq: s.shot_seq,
-            };
-            impact(world, library, shot, &hit, d, distance);
-            let _ = world.despawn(entity);
+            fates.push(ProjectileFate::Hit {
+                hit,
+                dir: d,
+                distance: s.travelled + hit.distance,
+            });
             continue;
         }
         s.position = s.position.offset(d);
         s.velocity = v;
         s.travelled += d.length();
-        s.ticks_left -= 1;
-        if s.ticks_left == 0 {
-            world.send_event(ProjectileExpired {
-                projectile: entity,
+        s.ticks_left = s.ticks_left.saturating_sub(1);
+        fates.push(if s.ticks_left == 0 {
+            ProjectileFate::Expired {
                 position: s.position,
-            });
-            let _ = world.despawn(entity);
+            }
         } else {
-            let _ = world.insert(entity, s);
+            ProjectileFate::Flying(s)
+        });
+    }
+}
+
+/// Reports `shot`'s hit with a `ShotImpact`, and with `authority` damages what it hit. Returns
+/// the damage target. A client predicting a networked projectile reports its hit without
+/// authority, as a cosmetic impact (GAME-39).
+pub fn projectile_impact(
+    world: &mut World,
+    library: &WeaponLibrary,
+    shot: &ProjectileShot,
+    (hit, dir, distance): (&SweepHit, Vec3, f32),
+    authority: bool,
+) -> Option<Entity> {
+    let r = ShotRef {
+        weapon: shot.weapon,
+        owner: shot.owner,
+        def: shot.def,
+        shot_seq: shot.shot_seq,
+    };
+    impact(world, library, r, hit, (dir, distance), authority)
+}
+
+/// One tick of every projectile in flight, in entity order: all of them in one batched sweep. A
+/// projectile with [`ExternalStep`](euc_gameplay::ExternalStep) flies elsewhere (a networked
+/// one, GAME-39) and is skipped.
+pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
+    let dt = world
+        .resource::<GameplayClock>()
+        .copied()
+        .unwrap_or_default()
+        .tick_dt;
+    let mut shots: Vec<(Entity, ProjectileShot)> = world
+        .query::<Entity>()
+        .iter(world)
+        .filter(|e| world.get::<euc_gameplay::ExternalStep>(*e).is_none())
+        .filter_map(|e| world.get::<ProjectileShot>(e).map(|s| (e, *s)))
+        .collect();
+    if shots.is_empty() {
+        return;
+    }
+    shots.sort_by_key(|(e, _)| e.to_bits());
+    let mut fates = Vec::with_capacity(shots.len());
+    fly_projectiles(world, dt, &shots, &mut fates);
+    for ((entity, s), fate) in shots.into_iter().zip(fates) {
+        match fate {
+            ProjectileFate::Flying(s) => {
+                let _ = world.insert(entity, s);
+            }
+            ProjectileFate::Hit { hit, dir, distance } => {
+                projectile_impact(world, library, &s, (&hit, dir, distance), true);
+                let _ = world.despawn(entity);
+            }
+            ProjectileFate::Expired { position } => {
+                world.send_event(ProjectileExpired {
+                    projectile: entity,
+                    position,
+                });
+                let _ = world.despawn(entity);
+            }
         }
     }
 }
 
-/// One tick of a swing: updates its window and, while open, sweeps from the eye. Returns `None`
-/// when the swing is over.
-pub(crate) fn run_swing(
+/// One tick of a swing: updates its window and, while open and with `sweep`, sweeps from the eye
+/// with authority. Returns `None` when the swing is over. A client predicting a networked swing
+/// runs it without `sweep`: its hits come from the server (GAME-39).
+pub fn run_swing(
     world: &mut World,
     library: &WeaponLibrary,
-    def: WeaponId,
-    weapon: Entity,
-    owner: Entity,
+    (def, weapon, owner): (WeaponId, Entity, Entity),
     mut swing: Swing,
+    sweep: bool,
 ) -> Option<Swing> {
     let Some(Delivery::Melee {
         reach_m,
@@ -338,7 +446,8 @@ pub(crate) fn run_swing(
         }
         None => swing.open = elapsed + 1e-4 >= open_s && elapsed + 1e-4 < close_s,
     }
-    if swing.open
+    if sweep
+        && swing.open
         && swing.hit.iter().any(Option::is_none)
         && let Some((eye, dir)) = look_from_eye(world, owner)
     {
@@ -355,7 +464,7 @@ pub(crate) fn run_swing(
                 def,
                 shot_seq: swing.shot_seq,
             };
-            let target = impact(world, library, shot, &hit, dir, hit.distance);
+            let target = impact(world, library, shot, &hit, (dir, hit.distance), true);
             if let (Some(t), Some(slot)) = (target, swing.hit.iter_mut().find(|s| s.is_none())) {
                 *slot = Some(t);
             }
