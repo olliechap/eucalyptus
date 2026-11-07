@@ -147,8 +147,10 @@ client, with no crate edge between settings and online services.
   document equals the stored one. With `settings.roaming` off, `start` fails with
   `RoamingError::Off` and nothing is read or written. A stored document that will not merge
   stops the sync and leaves the account's bytes as they are.
-- The game starts a sync after a login and after a profile change, and saves the merged
-  settings itself (`SettingsStore::save`).
+- The game starts a sync after a login and after a profile change. `RoamingSync::changed` says
+  whether the merge changed this machine's profile; when it did, the game saves
+  (`SettingsStore::save`) and applies the settings again. Added after review, with `euc_online`
+  in the client's `server::LEAN` row.
 - The module is behind a new `online` feature, in the default set. The online SDK links
   `euc_tls`, so a lean client without default features goes without it, and the KERN-19 lean
   row still passes `check-server`.
