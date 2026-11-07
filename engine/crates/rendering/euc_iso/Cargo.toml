@@ -13,6 +13,8 @@ ships = true
 [dependencies]
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }
+# Settings values for `apply_setting` (ISO-03).
+euc_reflect = { workspace = true }
 # Frames upload into streaming canvas textures (REND-27); a 2D build links it without the 3D stack.
 euc_renderer = { workspace = true }
 

@@ -1358,6 +1358,7 @@ dependencies = [
  "euc_gameplay_topdown",
  "euc_kernel",
  "euc_math",
+ "euc_reflect",
  "euc_renderer",
  "euc_verify_harness",
 ]

@@ -86,6 +86,27 @@ pub enum Prim<'a> {
 pub enum Paint {
     /// One colour, unshaded.
     Flat(Rgba8),
+    /// A [`Ramp`](crate::Ramp) of a [`Palette`](crate::Palette), by index: the pixel keeps its
+    /// normal and [`IsoFrame::shade`] picks the ramp step from the light.
+    Ramp(u16),
+}
+
+impl Paint {
+    /// The paint code a texel keeps.
+    pub fn code(self) -> u16 {
+        match self {
+            Paint::Flat(_) => Texel::FLAT_PAINT,
+            Paint::Ramp(id) => Texel::RAMP_PAINT.saturating_add(id),
+        }
+    }
+
+    /// The colour written when drawn: the flat colour, or opaque black until shaded.
+    pub fn color(self) -> Rgba8 {
+        match self {
+            Paint::Flat(c) => c,
+            Paint::Ramp(_) => [0, 0, 0, 255],
+        }
+    }
 }
 
 /// One primitive and its paint, in draw order: of two surfaces at the same depth, the earlier
@@ -104,22 +125,32 @@ pub struct Texel {
     pub depth: f32,
     /// The surface normal, each axis scaled to ±127.
     pub normal: [i8; 3],
-    /// What painted the pixel: [`Texel::EMPTY_PAINT`], [`Texel::FLAT_PAINT`] (colour final).
+    /// What painted the pixel: [`Texel::EMPTY_PAINT`], [`Texel::FLAT_PAINT`] (colour final),
+    /// or [`Texel::RAMP_PAINT`] plus a ramp's index (coloured by [`IsoFrame::shade`]).
     pub paint: u16,
+    /// Where the sun is blocked: [`IsoFrame::shade`] gives it the ambient light. ISO-04's shadow pass sets it.
+    pub shadowed: bool,
 }
 
 impl Texel {
     pub const EMPTY_PAINT: u16 = 0;
     pub const FLAT_PAINT: u16 = 1;
+    pub const RAMP_PAINT: u16 = 2;
     pub const EMPTY: Texel = Texel {
         color: [0; 4],
         depth: f32::NEG_INFINITY,
         normal: [0; 3],
         paint: Texel::EMPTY_PAINT,
+        shadowed: false,
     };
 
     pub fn is_empty(&self) -> bool {
         self.paint == Self::EMPTY_PAINT
+    }
+
+    /// The ramp that paints this pixel, if one does.
+    pub fn ramp(&self) -> Option<u16> {
+        self.paint.checked_sub(Self::RAMP_PAINT)
     }
 
     pub fn normal(&self) -> Vec3 {
@@ -458,7 +489,8 @@ fn raster_band(texels: &mut [Texel], y0: usize, width: usize, basis: &IsoBasis, 
         for y in ya..yb {
             let row = (y - band_lo) as usize * width;
             for x in x0..x1 {
-                let Some((depth, normal, color)) = hit(prep, basis, toward, down, x, y) else {
+                let Some((depth, normal, color, paint)) = hit(prep, basis, toward, down, x, y)
+                else {
                     continue;
                 };
                 let t = &mut texels[row + x as usize];
@@ -467,7 +499,8 @@ fn raster_band(texels: &mut [Texel], y0: usize, width: usize, basis: &IsoBasis, 
                         color,
                         depth,
                         normal: pack_normal(normal),
-                        paint: Texel::FLAT_PAINT,
+                        paint,
+                        shadowed: false,
                     };
                 }
             }
@@ -488,8 +521,8 @@ fn hit(
     down: Vec3,
     x: i32,
     y: i32,
-) -> Option<(f32, Vec3, Rgba8)> {
-    let Paint::Flat(color) = prep.paint;
+) -> Option<(f32, Vec3, Rgba8, u16)> {
+    let color = prep.paint.color();
     if let Shape::Sprite {
         image,
         at,
@@ -508,6 +541,7 @@ fn hit(
             feet_depth + rise * up,
             normal,
             [texel[0], texel[1], texel[2], 255],
+            Texel::FLAT_PAINT,
         ));
     }
     // The ray from above the primitive down the view through the pixel's centre.
@@ -529,7 +563,12 @@ fn hit(
         } => cylinder_hit(base, radius, height, o, down)?,
         Shape::Sprite { .. } => return None,
     };
-    Some((prep.top - s, n.normalize_or_zero(), color))
+    Some((
+        prep.top - s,
+        n.normalize_or_zero(),
+        color,
+        prep.paint.code(),
+    ))
 }
 
 fn planes_hit(planes: &[(Vec3, f32)], o: Vec3, u: Vec3) -> Option<(f32, Vec3)> {
