@@ -274,7 +274,7 @@ unchanged; a randomised comparison against the linear scan on a seeded map; a bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | todo |
+| P3c | S | — | review |
 
 **Scope.** Fog of war and "seen" maps are common across genres and each 2D game writes its own.
 Add `ExploreMask`: a chunked grid of 0..=255 values at a chosen cell size, `reveal_circle(center,
@@ -285,6 +285,23 @@ or the canvas's job. Tests: values never fall, a wall stops a sight-limited reve
 tracking, a snapshot round trip.
 
 **Spec.** The tilemap spec's visibility queries and collision section.
+
+**Built (review).** `explore.rs`, with `TilemapError::Explore` for bad layouts and snapshots.
+- **Change counter.** A chunk records the mask's counter when it last changed. `mark` returns
+  the counter and then bumps it, so `changed_since(mark)` is a filter over the chunks, in key
+  order.
+- **Sight test.** "Optional line of sight" is a second method, `reveal_visible(.., &world)`. It
+  raycasts to the cell's nearest point, pulled 1% of a cell inside, and accepts a hit within two
+  insets of the end, so wall faces count as seen.
+- **Restore.** `restore` treats every chunk as changed from `ExploreMark::START`. A mark from
+  before the load does not carry over.
+- **Tests:**
+  - a falloff value checked by hand, negative chunks, and bad input;
+  - values never fall under weaker or overlapping reveals, and a later hard reveal raises a soft
+    edge;
+  - a wall column: face seen, behind it not, and seen without sight;
+  - changed-chunk tracking across marks, with re-reveals changing nothing;
+  - a RON snapshot round trip, plus refused wrong-size and repeated chunks.
 
 ### TILE-09 Arc and cone overlap queries
 

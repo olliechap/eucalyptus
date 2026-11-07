@@ -15,15 +15,18 @@
 //! For collision, a [`CollisionWorld`] holds grids of cell values (from an image channel or a
 //! tile layer) whose meaning is the game's [`CellClasses`] table, in chunks, beside solid
 //! oriented [`Blocker`]s, and answers kinematic queries against them: `move_circle`, `raycast`,
-//! `line_of_sight`, `class_at` and `path_cost`.
+//! `line_of_sight`, `class_at` and `path_cost`. An [`ExploreMask`] records what has been seen,
+//! for fog of war, optionally limited by a collision world's line of sight.
 
 #![forbid(unsafe_code)]
 
 mod collision;
+mod explore;
 
 pub use collision::{
     Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
 };
+pub use explore::{ExploreMark, ExploreMask, ExploreSnapshot, MAX_EXPLORE_CHUNK};
 
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
@@ -50,6 +53,8 @@ pub enum TilemapError {
     Layer(String),
     #[error("cell grid: {0}")]
     Grid(String),
+    #[error("exploration mask: {0}")]
+    Explore(String),
 }
 
 /// A rectangle in pixels.
