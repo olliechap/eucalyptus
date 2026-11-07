@@ -131,7 +131,7 @@ impl NetVisualOffset {
             return false;
         }
         if moved >= config.ignore_below_m {
-            self.translation = self.translation - error.translation;
+            self.translation -= error.translation;
         }
         if !rotation_settled(error.rotation) {
             self.rotation = normalize(quat_mul(self.rotation, error.rotation.inverse()));
@@ -146,7 +146,7 @@ impl NetVisualOffset {
         } else {
             0.0
         };
-        self.translation = self.translation * keep;
+        self.translation *= keep;
         self.rotation = toward(self.rotation, keep);
         if self.translation.length() < SETTLED_M {
             self.translation = euc_math::Vec3::ZERO;

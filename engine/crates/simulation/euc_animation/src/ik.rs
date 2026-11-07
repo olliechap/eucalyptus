@@ -546,7 +546,7 @@ impl FootIk {
                 local.y * inv(parent.scale.y),
                 local.z * inv(parent.scale.z),
             );
-            pose.translation[pelvis] = pose.translation[pelvis] + local;
+            pose.translation[pelvis] += local;
             pose.flags[pelvis] = BoneFlag::Ik;
         }
         let mut report = FootIkReport {

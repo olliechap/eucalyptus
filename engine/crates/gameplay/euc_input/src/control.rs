@@ -365,7 +365,7 @@ impl PlayerControls {
             }
             RawInputKind::MouseMove { dx, dy } => {
                 if dx.is_finite() && dy.is_finite() {
-                    self.mouse_delta = self.mouse_delta + Vec2::new(dx, dy);
+                    self.mouse_delta += Vec2::new(dx, dy);
                 }
             }
             RawInputKind::MouseWheel { dy, .. } => {

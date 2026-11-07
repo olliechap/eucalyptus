@@ -409,7 +409,7 @@ impl CollisionWorld {
         let mut clamped = false;
         let max_length = step * MAX_SUBSTEPS as f32;
         if length > max_length {
-            delta = delta * (max_length / length);
+            delta *= max_length / length;
             clamped = true;
         }
         let substeps = ((delta.length() / step).ceil() as u32).clamp(1, MAX_SUBSTEPS);
@@ -423,7 +423,7 @@ impl CollisionWorld {
                     continue;
                 }
                 let before = pos;
-                pos = pos + axis;
+                pos += axis;
                 if let Some(contact) = self.resolve(&mut pos, radius) {
                     blocked = true;
                     normal = Some(contact);
@@ -564,7 +564,7 @@ impl CollisionWorld {
             let Some((normal, depth)) = self.deepest(*pos, radius) else {
                 break;
             };
-            *pos = *pos + normal * (depth + SKIN);
+            *pos += normal * (depth + SKIN);
             last = Some(normal);
         }
         last

@@ -520,7 +520,7 @@ mod tests {
         // A socket out of reach straightens the arm toward it; zero weight leaves the arm.
         let mut far = base.clone();
         let root = skeleton.find("upperarm_r").unwrap() as usize;
-        far.translation[root] = far.translation[root] + Vec3::new(-2.0, 0.0, 0.0);
+        far.translation[root] += Vec3::new(-2.0, 0.0, 0.0);
         ik.solve(&mut far, &skeleton).unwrap();
         let reach = model(&far, &skeleton, "hand_l").translation;
         let shoulder = model(&far, &skeleton, "upperarm_l").translation;

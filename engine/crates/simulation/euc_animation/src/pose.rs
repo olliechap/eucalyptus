@@ -136,7 +136,7 @@ impl Pose {
         let n = self.len().min(additive.len()).min(reference.len());
         for i in 0..n {
             let dt = additive.translation[i] - reference.translation[i];
-            self.translation[i] = self.translation[i] + dt * w;
+            self.translation[i] += dt * w;
             let dr = qmul(reference.rotation[i].inverse(), additive.rotation[i]);
             let dr = nlerp(Quat::IDENTITY, dr, w);
             self.rotation[i] = qnorm(qmul(self.rotation[i], dr));
@@ -157,7 +157,7 @@ impl Pose {
     /// [`Pose::finish_sum`]).
     pub(crate) fn begin_sum(&mut self, w: f32) {
         for i in 0..self.len() {
-            self.translation[i] = self.translation[i] * w;
+            self.translation[i] *= w;
             let q = self.rotation[i];
             self.rotation[i] = Quat {
                 x: q.x * w,
@@ -165,7 +165,7 @@ impl Pose {
                 z: q.z * w,
                 w: q.w * w,
             };
-            self.scale[i] = self.scale[i] * w;
+            self.scale[i] *= w;
         }
     }
 
@@ -173,7 +173,7 @@ impl Pose {
     pub(crate) fn add_to_sum(&mut self, other: &Pose, w: f32) {
         let n = self.len().min(other.len());
         for i in 0..n {
-            self.translation[i] = self.translation[i] + other.translation[i] * w;
+            self.translation[i] += other.translation[i] * w;
             let q = qalign(self.rotation[i], other.rotation[i]);
             let acc = self.rotation[i];
             self.rotation[i] = Quat {
@@ -182,7 +182,7 @@ impl Pose {
                 z: acc.z + q.z * w,
                 w: acc.w + q.w * w,
             };
-            self.scale[i] = self.scale[i] + other.scale[i] * w;
+            self.scale[i] += other.scale[i] * w;
             if other.flags[i] != BoneFlag::Rest {
                 self.flags[i] = other.flags[i];
             }

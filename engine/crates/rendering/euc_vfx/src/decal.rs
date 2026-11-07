@@ -157,7 +157,7 @@ impl DecalPool {
                 "the scale is not positive and finite".into(),
             ));
         }
-        desc.size_m = desc.size_m * scale;
+        desc.size_m *= scale;
         let fade_start_s = set.variants[pick(set, seed)].fade_start_s;
         if self.live.len() >= self.capacity
             && let Some(oldest) = self.live.pop_front()

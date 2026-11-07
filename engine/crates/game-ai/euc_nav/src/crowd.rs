@@ -637,7 +637,7 @@ impl Crowd {
                     let overlap = me.radius + o.radius - d;
                     if overlap > 0.0 && d > 1e-4 {
                         let away = xz(me.pos.relative_to(o.pos)) * (1.0 / d);
-                        v = v + away * (overlap / me.radius.max(0.05) * p.max_speed_mps);
+                        v += away * (overlap / me.radius.max(0.05) * p.max_speed_mps);
                     }
                 }
                 let len = v.length();
@@ -1001,8 +1001,8 @@ impl Crowd {
         } else if let Some(at) = a.walls_at {
             let shift = at.relative_to(a.pos);
             for w in &mut a.walls {
-                w.0 = w.0 + shift;
-                w.1 = w.1 + shift;
+                w.0 += shift;
+                w.1 += shift;
             }
             a.walls_at = Some(a.pos);
         }

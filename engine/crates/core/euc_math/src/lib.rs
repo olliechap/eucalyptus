@@ -27,7 +27,7 @@ pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits
 pub use sight::{SightShape, SightVolume};
 pub use spline::{MathError, Spline, SplineKind};
 
-use std::ops::{Add, Mul, Range, Sub};
+use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[repr(C)]
@@ -39,9 +39,16 @@ pub struct Vec2 {
 impl Vec2 {
     pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
     pub const ONE: Self = Self { x: 1.0, y: 1.0 };
+    pub const X: Self = Self { x: 1.0, y: 0.0 };
+    pub const Y: Self = Self { x: 0.0, y: 1.0 };
 
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
+    }
+
+    /// Both components set to `v`.
+    pub const fn splat(v: f32) -> Self {
+        Self { x: v, y: v }
     }
 
     pub fn dot(self, rhs: Self) -> f32 {
@@ -50,6 +57,57 @@ impl Vec2 {
 
     pub fn length(self) -> f32 {
         self.dot(self).sqrt()
+    }
+
+    pub fn length_squared(self) -> f32 {
+        self.dot(self)
+    }
+
+    pub fn distance(self, rhs: Self) -> f32 {
+        (self - rhs).length()
+    }
+
+    pub fn distance_squared(self, rhs: Self) -> f32 {
+        (self - rhs).length_squared()
+    }
+
+    /// The unit vector in this direction, or `None` when the length is zero or not finite (a NaN
+    /// or infinite component), as `glam` does.
+    pub fn try_normalize(self) -> Option<Self> {
+        let rcp = 1.0 / self.length();
+        (rcp.is_finite() && rcp > 0.0).then(|| self * rcp)
+    }
+
+    /// The vector turned +90° (counter-clockwise with y up): `(-y, x)`.
+    pub fn perp(self) -> Self {
+        Self::new(-self.y, self.x)
+    }
+
+    /// The unit vector at `radians` from +x, towards +y: `(cos, sin)`. It goes through
+    /// [`det::cos`] and [`det::sin`], so simulation code may call it.
+    pub fn from_angle(radians: f32) -> Self {
+        Self::new(det::cos(radians), det::sin(radians))
+    }
+
+    /// The angle from +x to this vector in radians, in `[-π, π]`, through [`det::atan2`]. On the
+    /// negative x axis the sign of a zero y picks the end: `(-1, 0)` is π and `(-1, -0)` is -π.
+    pub fn to_angle(self) -> f32 {
+        det::atan2(self.y, self.x)
+    }
+
+    /// The smaller of each component.
+    pub fn min(self, rhs: Self) -> Self {
+        Self::new(self.x.min(rhs.x), self.y.min(rhs.y))
+    }
+
+    /// The larger of each component.
+    pub fn max(self, rhs: Self) -> Self {
+        Self::new(self.x.max(rhs.x), self.y.max(rhs.y))
+    }
+
+    /// The absolute value of each component.
+    pub fn abs(self) -> Self {
+        Self::new(self.x.abs(), self.y.abs())
     }
 
     pub fn normalize_or_zero(self) -> Self {
@@ -186,6 +244,59 @@ impl Mul<f32> for Vec3 {
         Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
     }
 }
+
+/// The operators `Vec2` and `Vec3` share beyond `+`, `-` and `* f32`.
+macro_rules! vector_ops {
+    ($t:ident { $($f:ident),+ }) => {
+        impl Neg for $t {
+            type Output = Self;
+            fn neg(self) -> Self {
+                Self { $($f: -self.$f),+ }
+            }
+        }
+
+        impl Div<f32> for $t {
+            type Output = Self;
+            fn div(self, rhs: f32) -> Self {
+                Self { $($f: self.$f / rhs),+ }
+            }
+        }
+
+        impl Mul<$t> for f32 {
+            type Output = $t;
+            fn mul(self, rhs: $t) -> $t {
+                rhs * self
+            }
+        }
+
+        impl AddAssign for $t {
+            fn add_assign(&mut self, rhs: Self) {
+                *self = *self + rhs;
+            }
+        }
+
+        impl SubAssign for $t {
+            fn sub_assign(&mut self, rhs: Self) {
+                *self = *self - rhs;
+            }
+        }
+
+        impl MulAssign<f32> for $t {
+            fn mul_assign(&mut self, rhs: f32) {
+                *self = *self * rhs;
+            }
+        }
+
+        impl DivAssign<f32> for $t {
+            fn div_assign(&mut self, rhs: f32) {
+                *self = *self / rhs;
+            }
+        }
+    };
+}
+
+vector_ops!(Vec2 { x, y });
+vector_ops!(Vec3 { x, y, z });
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct DVec3 {
@@ -546,6 +657,104 @@ impl HashRng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vec2_constants_and_lengths() {
+        assert_eq!(Vec2::X + Vec2::Y, Vec2::ONE);
+        assert_eq!(Vec2::splat(2.5), Vec2::new(2.5, 2.5));
+        let a = Vec2::new(1.0, 2.0);
+        let b = Vec2::new(4.0, 6.0);
+        assert_eq!(b.length_squared(), 52.0);
+        assert_eq!(a.distance(b), 5.0);
+        assert_eq!(a.distance_squared(b), 25.0);
+        assert_eq!(Vec2::new(3.0, -4.0).perp(), Vec2::new(4.0, 3.0));
+        assert_eq!(Vec2::X.perp(), Vec2::Y);
+        assert_eq!(
+            Vec2::new(1.0, -5.0).min(Vec2::new(-2.0, 3.0)),
+            Vec2::new(-2.0, -5.0)
+        );
+        assert_eq!(
+            Vec2::new(1.0, -5.0).max(Vec2::new(-2.0, 3.0)),
+            Vec2::new(1.0, 3.0)
+        );
+        assert_eq!(Vec2::new(-1.5, 2.0).abs(), Vec2::new(1.5, 2.0));
+    }
+
+    #[test]
+    fn vec2_try_normalize() {
+        assert_eq!(
+            Vec2::new(0.0, -3.0).try_normalize(),
+            Some(Vec2::new(0.0, -1.0))
+        );
+        assert_eq!(Vec2::ZERO.try_normalize(), None);
+        assert_eq!(Vec2::new(f32::NAN, 1.0).try_normalize(), None);
+        assert_eq!(Vec2::new(f32::INFINITY, 1.0).try_normalize(), None);
+        // A length whose reciprocal overflows is treated as zero.
+        assert_eq!(Vec2::new(1e-40, 0.0).try_normalize(), None);
+    }
+
+    #[test]
+    fn vector_operators() {
+        let mut v = Vec2::new(2.0, -4.0);
+        assert_eq!(-v, Vec2::new(-2.0, 4.0));
+        assert_eq!(v / 2.0, Vec2::new(1.0, -2.0));
+        assert_eq!(3.0 * v, v * 3.0);
+        v += Vec2::ONE;
+        assert_eq!(v, Vec2::new(3.0, -3.0));
+        v -= Vec2::X;
+        assert_eq!(v, Vec2::new(2.0, -3.0));
+        v *= 2.0;
+        assert_eq!(v, Vec2::new(4.0, -6.0));
+        v /= 4.0;
+        assert_eq!(v, Vec2::new(1.0, -1.5));
+
+        let mut w = Vec3::new(1.0, -2.0, 4.0);
+        assert_eq!(-w, Vec3::new(-1.0, 2.0, -4.0));
+        assert_eq!(w / 2.0, Vec3::new(0.5, -1.0, 2.0));
+        assert_eq!(2.0 * w, w * 2.0);
+        w += Vec3::Z;
+        w -= Vec3::X;
+        w *= 2.0;
+        w /= 4.0;
+        assert_eq!(w, Vec3::new(0.0, -1.0, 2.5));
+    }
+
+    #[test]
+    fn vec2_angles_round_trip_at_the_quadrant_boundaries() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let _guard = det::STRICT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let was = det::is_strict();
+        for strict in [false, true] {
+            det::set_strict(strict);
+            for (dir, angle) in [
+                (Vec2::X, 0.0),
+                (Vec2::Y, FRAC_PI_2),
+                (Vec2::new(-1.0, 0.0), PI),
+                (-Vec2::Y, -FRAC_PI_2),
+                (Vec2::ONE, FRAC_PI_4),
+            ] {
+                assert!(
+                    (dir.to_angle() - angle).abs() < 1e-6,
+                    "{dir:?} strict={strict}"
+                );
+                let back = Vec2::from_angle(angle);
+                assert!(
+                    back.distance(dir.normalize_or_zero()) < 1e-6,
+                    "{angle} strict={strict}"
+                );
+                // f32 π is a little past π, so from_angle(π) has a y of about -8.7e-8 and reads
+                // back as -π: compare the angles round the circle.
+                let turn = (back.to_angle() - angle).rem_euclid(2.0 * PI);
+                assert!(turn.min(2.0 * PI - turn) < 1e-6, "{angle} strict={strict}");
+            }
+            // -π names the same direction as π, and a -0.0 y reads as -π, as atan2 does.
+            let back = Vec2::from_angle(-PI);
+            assert!(back.distance(Vec2::new(-1.0, 0.0)) < 1e-6);
+            assert!((back.to_angle().abs() - PI).abs() < 1e-6);
+            assert_eq!((-Vec2::X).to_angle(), -PI);
+        }
+        det::set_strict(was);
+    }
 
     #[test]
     fn vec_dot_cross_and_normalize() {

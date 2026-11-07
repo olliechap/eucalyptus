@@ -380,7 +380,7 @@ fn clip_velocity(v: Vec3, r: &MoveResult) -> Vec3 {
     for hit in r.hits.iter() {
         let d = v.dot(hit.normal);
         if d < 0.0 {
-            v = v - hit.normal * d;
+            v -= hit.normal * d;
         }
     }
     v
@@ -482,7 +482,7 @@ fn after_ground_move(
         None => {
             // Walking off a moving body keeps its velocity.
             m.velocity.y = 0.0;
-            m.velocity = m.velocity + body_velocity(s, m.ground_body, r.position);
+            m.velocity += body_velocity(s, m.ground_body, r.position);
             m.grounded = false;
             m.mode = MovementMode::Falling;
             m.coyote_left = p.coyote_time;

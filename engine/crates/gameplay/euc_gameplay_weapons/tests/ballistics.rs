@@ -151,7 +151,7 @@ fn ballistic_arc() {
     for _ in 0..90 {
         let (nv, d) = step_ballistic(v, g, 0.0, DT);
         v = nv;
-        p = p + d;
+        p += d;
     }
     let t = 90.0 * DT;
     assert!((p.x - 20.0 * t).abs() < 1e-3, "{p:?}");

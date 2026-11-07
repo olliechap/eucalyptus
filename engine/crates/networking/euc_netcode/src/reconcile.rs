@@ -668,7 +668,7 @@ impl PredictionClient {
         for c in lock(&self.shared).iter() {
             if let Some(err) = c.visual_error(world, entity, &self.before) {
                 carriers += 1;
-                total.translation = total.translation + err.translation;
+                total.translation += err.translation;
                 total.rotation = crate::smooth::compose(err.rotation, total.rotation);
             }
         }
