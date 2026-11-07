@@ -211,6 +211,9 @@ pub struct Session {
     /// Runs every world's `Tick` schedule each step: the server's between `receive` and
     /// `send` (with [`SessionTick`] set), each client's after `receive`, so events flip.
     pub simulate: bool,
+    /// Every entity [`Session::spawn`] made, so [`Session::check`] can ask each live one of
+    /// the client.
+    pub spawned: Vec<Entity>,
 }
 
 /// The tick being simulated, while [`Session::simulate`] is on.
@@ -279,6 +282,7 @@ impl Session {
             channels,
             record: false,
             simulate: false,
+            spawned: Vec::new(),
         };
         for i in 0..clients {
             session.add_client_with(conditioner(i), &builder());
@@ -421,6 +425,32 @@ impl Session {
         (0..self.clients.len()).try_for_each(|i| self.check(i))
     }
 
+    /// [`Session::check_all`], and every live entity [`Session::spawn`] made that the server
+    /// replicates has a proxy on every client. `check` alone compares a client with the
+    /// server's view of it, which a send that never happened leaves agreeing; call this once
+    /// a test has let the link settle.
+    pub fn check_complete(&self) -> Result<(), String> {
+        self.check_all()?;
+        let world = &self.server.world;
+        for i in 0..self.clients.len() {
+            for &e in &self.spawned {
+                if !world.is_alive(e) || world.get::<NetReplicate>(e).is_none() {
+                    continue;
+                }
+                let Some(net) = self.server.core.net_entity(e) else {
+                    continue;
+                };
+                if self.clients[i].core.map().entity(net).is_none() {
+                    return Err(format!(
+                        "client {i} at tick {}: no proxy for {net:?}",
+                        self.tick
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Spawns a replicated server entity of class `pawn`.
     pub fn spawn(&mut self) -> Entity {
         let w = &mut self.server.world;
@@ -434,6 +464,7 @@ impl Session {
             },
         )
         .unwrap();
+        self.spawned.push(e);
         e
     }
 

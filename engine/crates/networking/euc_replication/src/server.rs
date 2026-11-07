@@ -84,8 +84,13 @@ struct ClientView {
     /// Entities the next `EventState` walk must look at although nothing about them changed
     /// (delta mode): new ones, and ones a refused write skipped. Unordered, possibly repeated.
     dirty: Vec<NetEntity>,
-    /// The table epoch at which this view last held every entity in the table and nothing else.
-    synced: Option<u64>,
+    /// Whether the view has walked the table once. After that its `Despawn`s and `Spawn`s come
+    /// from each send's retired and new entities and `pending_*` (REPL-20).
+    walked: bool,
+    /// `Despawn`s a refused or failed write held back, sorted.
+    pending_despawn: Vec<NetEntity>,
+    /// `Spawn`s a refused or failed write held back, sorted.
+    pending_spawn: Vec<NetEntity>,
     /// Owned entities sent last tick whose `covered` went back to `acked`: candidates again
     /// until acked (at most [`OWNED_RESEND_CAP`]).
     resend: Vec<NetEntity>,
@@ -195,6 +200,68 @@ struct Scratch {
     counts: Vec<u32>,
     /// By NetEntity index: its position in this tick's change list, when `tick` is this one.
     change_pos: Vec<ChangePos>,
+    /// This tick's `Spawn`s, encoded once per (NetEntity, owned) and shared by every client
+    /// (REPL-20): the message and the components it carries.
+    spawn_msgs: Vec<SpawnMsg>,
+    /// By NetEntity index: this tick's `spawn_msgs` entries.
+    spawn_at: Vec<FactsAt>,
+    /// This tick's filtered state per (NetEntity, owns), shared by every client with those
+    /// facts (REPL-20), and by NetEntity index its entries.
+    facts_bufs: Vec<FactsState>,
+    facts_used: usize,
+    state_at: Vec<FactsAt>,
+}
+
+/// Per NetEntity index, a tick's cache entries for each value of the facts.
+#[derive(Clone, Copy, Debug, Default)]
+struct FactsAt {
+    tick: u64,
+    net: u32,
+    /// By `owns`: the entry, or [`NO_ENTRY`].
+    slot: [u32; 2],
+}
+
+/// The entry for (`net`, `owns`) at `tick`, if one was made.
+fn facts_get(at: &[FactsAt], tick: u64, net: NetEntity, owns: Facts) -> Option<u32> {
+    at.get(net.index() as usize)
+        .filter(|a| a.tick == tick && a.net == net.to_bits())
+        .map(|a| a.slot[usize::from(owns)])
+        .filter(|&slot| slot != NO_ENTRY)
+}
+
+/// Records `slot` as the entry for (`net`, `owns`) at `tick`.
+fn facts_set(at: &mut Vec<FactsAt>, tick: u64, net: NetEntity, owns: Facts, slot: u32) {
+    let i = net.index() as usize;
+    if at.len() <= i {
+        at.resize(i + 1, FactsAt::default());
+    }
+    let a = &mut at[i];
+    if a.tick != tick || a.net != net.to_bits() {
+        *a = FactsAt {
+            tick,
+            net: net.to_bits(),
+            slot: [NO_ENTRY; 2],
+        };
+    }
+    a.slot[usize::from(owns)] = slot;
+}
+
+/// An entity's `Spawn` for one value of the facts, this tick.
+#[derive(Debug)]
+struct SpawnMsg {
+    /// `None` when the entity has no state this tick or the message failed to encode.
+    msg: Option<Vec<u8>>,
+    comps: Vec<(ComponentNetId, Enc)>,
+}
+
+/// An entity's state filtered for one value of the facts, this tick, and whether it is too big
+/// for a `SnapshotMsg`.
+#[derive(Debug, Default)]
+struct FactsState {
+    state: StateBuf,
+    present: bool,
+    /// The snapshot components' entity body, in bits, for the oversize verdict.
+    body_bits: u64,
 }
 
 /// An entity's place in a tick's change list, for the serialise-once cache.
@@ -234,6 +301,8 @@ pub struct ReplicationServer {
     free: BTreeSet<u32>,
     /// Despawned ids some view still holds.
     retired: BTreeSet<NetEntity>,
+    /// The NetEntities this send retired, sorted.
+    retired_now: Vec<NetEntity>,
     clients: BTreeMap<ConnectionId, ClientView>,
     last_sent: Option<u64>,
     /// The send tick of the last `raise_older` sweep over the views' ticks (REPL-21).
@@ -257,8 +326,6 @@ pub struct ReplicationServer {
     nacks: u32,
     nacks_dropped: u32,
     refused_before: u64,
-    /// Bumped whenever the table gains or loses an entity.
-    epoch: u64,
     scratch: Scratch,
     // Ownership (REPL-08).
     owner_change: Option<ComponentId>,
@@ -327,6 +394,7 @@ impl ReplicationServer {
             generations: Vec::new(),
             free: BTreeSet::new(),
             retired: BTreeSet::new(),
+            retired_now: Vec::new(),
             clients: BTreeMap::new(),
             last_sent: None,
             swept: 0,
@@ -339,7 +407,6 @@ impl ReplicationServer {
             nacks: 0,
             nacks_dropped: 0,
             refused_before: 0,
-            epoch: 0,
             scratch: Scratch::default(),
             owner_change: None,
             owner_last: None,
@@ -618,6 +685,7 @@ impl ReplicationServer {
             self.swept = tick;
         }
         self.last_sent = Some(tick);
+        self.retired_now.clear();
         self.reconcile(endpoint, tick);
         report.nacks = std::mem::take(&mut self.nacks);
         report.nacks_dropped = std::mem::take(&mut self.nacks_dropped);
@@ -633,6 +701,8 @@ impl ReplicationServer {
             }
         };
         report.entities = u32::try_from(self.table.len()).unwrap_or(u32::MAX);
+        self.new.sort_unstable_by_key(|(n, _)| *n);
+        self.retired_now.sort_unstable();
         self.owner_notes_net.clear();
         for (e, concerned) in self.owner_notes.drain(..) {
             if let Some(net) = self.by_entity.get(e) {
@@ -657,7 +727,8 @@ impl ReplicationServer {
             owner_notes: &self.owner_notes_net,
             pending_owner: &self.pending_owner,
             resync: self.mode == SendMode::Delta && self.gatherer.changes.resync,
-            epoch: self.epoch,
+            new: &self.new,
+            retired_now: &self.retired_now,
             ring: u64::from(self.ring_ticks),
             logged: &mut self.logged,
             scratch: &mut self.scratch,
@@ -684,6 +755,8 @@ impl ReplicationServer {
         }
         cx.scratch.cache.clear();
         cx.scratch.arena.clear();
+        cx.scratch.spawn_msgs.clear();
+        cx.scratch.facts_used = 0;
         for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
                 continue;
@@ -965,7 +1038,7 @@ impl ReplicationServer {
     /// Takes `net` out of the table; returns its entity when it is still alive.
     fn retire(&mut self, world: &World, net: NetEntity) -> Option<Entity> {
         let rec = self.table.remove(&net)?;
-        self.epoch += 1;
+        self.retired_now.push(net);
         self.by_entity.remove(rec.entity);
         self.logged.remove(&rec.entity.to_bits());
         self.retired.insert(net);
@@ -1007,7 +1080,6 @@ impl ReplicationServer {
             return;
         };
         self.logged.remove(&entity.to_bits());
-        self.epoch += 1;
         self.table.insert(
             net,
             Record {
@@ -1281,7 +1353,9 @@ struct SendCtx<'a> {
     owner_notes: &'a [(NetEntity, Concerned)],
     pending_owner: &'a BTreeMap<u64, (Entity, Option<ConnectionId>, u64)>,
     resync: bool,
-    epoch: u64,
+    /// This send's new NetEntities and the ones it retired, sorted.
+    new: &'a [(NetEntity, Entity)],
+    retired_now: &'a [NetEntity],
     ring: u64,
     logged: &'a mut BTreeSet<u64>,
     scratch: &'a mut Scratch,
@@ -1397,13 +1471,26 @@ fn send_client(
         pop_done(view);
     }
 
-    // The view against the table: what to despawn and what to spawn, each in NetEntity order.
+    // What to despawn and what to spawn, each in NetEntity order. The first send walks the
+    // table; after that only this send's retired and new entities and what a refused or failed
+    // write held back (REPL-20).
     let mut nets = std::mem::take(&mut cx.scratch.nets);
     let mut spawns = std::mem::take(&mut cx.scratch.spawns);
     nets.clear();
     spawns.clear();
-    let walk = view.synced != Some(cx.epoch);
-    if walk {
+    if view.walked {
+        nets.append(&mut view.pending_despawn);
+        nets.extend_from_slice(cx.retired_now);
+        spawns.append(&mut view.pending_spawn);
+        spawns.extend(cx.new.iter().map(|(n, _)| *n));
+        report.reliable_visits += (nets.len() + spawns.len()) as u32;
+        nets.sort_unstable();
+        nets.dedup();
+        nets.retain(|n| view.spawned.contains(*n));
+        spawns.sort_unstable();
+        spawns.dedup();
+        spawns.retain(|n| cx.table.get(n).is_some() && !view.spawned.contains(*n));
+    } else {
         nets.extend(
             view.spawned
                 .iter()
@@ -1413,16 +1500,20 @@ fn send_client(
         nets.sort_unstable();
         spawns.extend(cx.table.keys().filter(|n| !view.spawned.contains(**n)));
         spawns.sort_unstable();
+        report.reliable_visits += (view.spawned.len() + cx.table.len()) as u32;
+        view.walked = true;
     }
     let restore = |cx: &mut SendCtx<'_>, nets, spawns| {
         cx.scratch.nets = nets;
         cx.scratch.spawns = spawns;
     };
 
-    // 1. Despawns.
-    for &net in &nets {
+    // 1. Despawns. One a write refused waits with the rest; one that failed is tried again
+    // next send.
+    for (k, &net) in nets.iter().enumerate() {
         let Ok(msg) = wire::despawn(tick, net) else {
             report.encode_errors += 1;
+            view.pending_despawn.push(net);
             continue;
         };
         match put(conn, events, &msg, report) {
@@ -1431,6 +1522,7 @@ fn send_client(
                 set_owned(&mut view.owned, net, false);
             }
             Put::Blocked => {
+                view.pending_despawn.extend_from_slice(&nets[k..]);
                 block(report, &mut reliable);
                 break;
             }
@@ -1438,56 +1530,82 @@ fn send_client(
                 restore(cx, nets, spawns);
                 return;
             }
-            Put::TooBig | Put::Failed => {}
+            Put::TooBig | Put::Failed => view.pending_despawn.push(net),
         }
     }
 
-    // 2. Spawns, in NetEntity order. An index is only reused once every view dropped it, so a
-    // reused index's `Despawn` always went first.
+    // 2. Spawns, in NetEntity order, each encoded once per facts value for every client. An
+    // index is only reused once every view dropped it, so a reused index's `Despawn` always
+    // went first.
     if reliable {
         view.spawned.reserve(spawns.len());
-        for net in &spawns {
-            let Some(rec) = cx.table.get(net) else {
+        for (k, &net) in spawns.iter().enumerate() {
+            let Some(rec) = cx.table.get(&net) else {
                 continue;
             };
             let owner = rec.owner;
-            let mut comps: Vec<(ComponentNetId, Enc)> = Vec::new();
-            let present = cx.source.each(*net, |id, bits, bytes| {
-                if passes(cx.meta[usize::from(id.index())].1, owner, cx.id) {
-                    comps.push((
-                        id,
-                        Enc {
-                            bits,
-                            bytes: bytes[..(bits as usize).div_ceil(8)].to_vec(),
-                        },
-                    ));
-                }
-            });
-            if !present {
-                continue;
-            }
-            let refs: Vec<(ComponentNetId, &Enc)> = comps.iter().map(|(i, e)| (*i, e)).collect();
             let owned = owner == Some(cx.id);
-            let msg = wire::spawn(tick, *net, rec.class, rec.template, owned, &refs);
-            let Ok(msg) = msg else {
-                report.encode_errors += 1;
-                cx.log_once(*net, "a `Spawn` failed to encode");
+            let made = facts_get(&cx.scratch.spawn_at, tick, net, owned);
+            if made.is_none() {
+                let mut comps: Vec<(ComponentNetId, Enc)> = Vec::new();
+                let meta = cx.meta;
+                let me = cx.id;
+                let present = cx.source.each(net, |id, bits, bytes| {
+                    if passes(meta[usize::from(id.index())].1, owner, me) {
+                        comps.push((
+                            id,
+                            Enc {
+                                bits,
+                                bytes: bytes[..(bits as usize).div_ceil(8)].to_vec(),
+                            },
+                        ));
+                    }
+                });
+                let msg = if present {
+                    let refs: Vec<(ComponentNetId, &Enc)> =
+                        comps.iter().map(|(i, e)| (*i, e)).collect();
+                    match wire::spawn(tick, net, rec.class, rec.template, owned, &refs) {
+                        Ok(msg) => Some(msg),
+                        Err(_) => {
+                            report.encode_errors += 1;
+                            cx.log_once(net, "a `Spawn` failed to encode");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let slot = cx.scratch.spawn_msgs.len() as u32;
+                cx.scratch.spawn_msgs.push(SpawnMsg { msg, comps });
+                facts_set(&mut cx.scratch.spawn_at, tick, net, owned, slot);
+            }
+            let Some(spawn) = facts_get(&cx.scratch.spawn_at, tick, net, owned)
+                .and_then(|slot| cx.scratch.spawn_msgs.get(slot as usize))
+            else {
                 continue;
             };
-            match put(conn, events, &msg, report) {
+            let Some(msg) = &spawn.msg else {
+                view.pending_spawn.push(net);
+                continue;
+            };
+            match put(conn, events, msg, report) {
                 Put::Sent(_) => {
-                    let reliable: Reliable =
-                        comps.into_iter().map(|(id, enc)| (id, Some(enc))).collect();
-                    let slot = view.spawned.insert(*net, reliable, true);
-                    set_owned(&mut view.owned, *net, owned);
-                    enqueue(&mut view.queue, view.spawned.hot_mut(slot), *net);
-                    view.dirty.push(*net);
+                    let reliable: Reliable = spawn
+                        .comps
+                        .iter()
+                        .map(|(id, enc)| (*id, Some(enc.clone())))
+                        .collect();
+                    let slot = view.spawned.insert(net, reliable, true);
+                    set_owned(&mut view.owned, net, owned);
+                    enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
+                    view.dirty.push(net);
                     // A scheduled change that concerns this client follows its `Spawn`.
-                    if cx.ownership(*net).is_some_and(|(o, _)| o != owned) {
-                        view.ownership.push(*net);
+                    if cx.ownership(net).is_some_and(|(o, _)| o != owned) {
+                        view.ownership.push(net);
                     }
                 }
                 Put::Blocked => {
+                    view.pending_spawn.extend_from_slice(&spawns[k..]);
                     block(report, &mut reliable);
                     break;
                 }
@@ -1495,23 +1613,18 @@ fn send_client(
                     restore(cx, nets, spawns);
                     return;
                 }
-                Put::TooBig => cx.log_once(*net, "a `Spawn` larger than the `events` limit"),
-                Put::Failed => cx.log_once(*net, "a `Spawn` failed to send"),
+                Put::TooBig => {
+                    view.pending_spawn.push(net);
+                    cx.log_once(net, "a `Spawn` larger than the `events` limit");
+                }
+                Put::Failed => {
+                    view.pending_spawn.push(net);
+                    cx.log_once(net, "a `Spawn` failed to send");
+                }
             }
         }
-    }
-
-    if walk && reliable {
-        // Every `Despawn` and `Spawn` went unless one failed for good, which the next send
-        // retries.
-        let all = view.spawned.len() == cx.table.len()
-            && view
-                .spawned
-                .iter()
-                .all(|h| cx.table.get(&h.net()).is_some());
-        if all {
-            view.synced = Some(cx.epoch);
-        }
+    } else {
+        view.pending_spawn.extend_from_slice(&spawns);
     }
 
     // Which spawned entities the client owns, as of this send's owner changes (REPL-24).
@@ -1596,33 +1709,53 @@ fn send_client(
         nets.dedup();
         nets.retain(|n| view.spawned.contains(*n));
     }
-    let mut current = std::mem::take(&mut cx.scratch.target);
+    report.reliable_visits += nets.len() as u32;
+    let mut bufs = std::mem::take(&mut cx.scratch.facts_bufs);
     'entities: for &net in &nets {
         let owner = cx.owner(net);
-        current.clear();
         let meta = cx.meta;
-        let me = cx.id;
-        let present = cx.source.each(net, |id, bits, bytes| {
-            if passes(meta[usize::from(id.index())].1, owner, me) {
-                current.push(id, bits, bytes);
+        // The entity's state for this client's facts, filtered and sized once per tick for
+        // every client with the same facts (REPL-20).
+        let owns = owner == Some(cx.id);
+        let idx = match facts_get(&cx.scratch.state_at, tick, net, owns) {
+            Some(idx) => idx as usize,
+            None => {
+                let idx = cx.scratch.facts_used;
+                cx.scratch.facts_used += 1;
+                if bufs.len() <= idx {
+                    bufs.push(FactsState::default());
+                }
+                let entry = &mut bufs[idx];
+                entry.state.clear();
+                let me = cx.id;
+                entry.present = cx.source.each(net, |id, bits, bytes| {
+                    if passes(meta[usize::from(id.index())].1, owner, me) {
+                        entry.state.push(id, bits, bytes);
+                    }
+                });
+                let mut body = 0u64;
+                let mut count = 0u64;
+                let mut prev: Option<u16> = None;
+                for (id, bits, _) in entry.state.iter() {
+                    if meta[usize::from(id.index())].0 == StreamKind::Snapshot {
+                        let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
+                        body += varuint_bits(u64::from(gap)) + u64::from(bits);
+                        count += 1;
+                        prev = Some(id.index());
+                    }
+                }
+                entry.body_bits = body + varuint_bits(count);
+                facts_set(&mut cx.scratch.state_at, tick, net, owns, idx as u32);
+                idx
             }
-        });
-        if !present {
+        };
+        let current = &bufs[idx].state;
+        if !bufs[idx].present {
             continue;
         }
-        let mut body = 0u64;
-        let mut count = 0u64;
-        let mut prev: Option<u16> = None;
-        for (id, bits, _) in current.iter() {
-            if meta[usize::from(id.index())].0 == StreamKind::Snapshot {
-                let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
-                body += varuint_bits(u64::from(gap)) + u64::from(bits);
-                count += 1;
-                prev = Some(id.index());
-            }
-        }
-        body += varuint_bits(count);
-        let oversize = SNAPSHOT_FIXED_BITS + wire::group_bits(0) + wire::snapshot_entity_bits(body)
+        let oversize = SNAPSHOT_FIXED_BITS
+            + wire::group_bits(0)
+            + wire::snapshot_entity_bits(bufs[idx].body_bits)
             > limit_bits;
         if oversize && !full_mode && view.spawned.get(net).is_some_and(|sp| !sp.oversize()) {
             // `EventState`s move the client's state past every baseline, in flight or acked:
@@ -1681,7 +1814,7 @@ fn send_client(
                     continue 'entities;
                 }
                 Put::Closed => {
-                    cx.scratch.target = current;
+                    cx.scratch.facts_bufs = bufs;
                     restore(cx, nets, spawns);
                     return;
                 }
@@ -1690,7 +1823,7 @@ fn send_client(
             }
         }
     }
-    cx.scratch.target = current;
+    cx.scratch.facts_bufs = bufs;
     restore(cx, nets, spawns);
 
     // 4. Snapshot state, once the client has the server's `Hello`. The owner slot goes in the

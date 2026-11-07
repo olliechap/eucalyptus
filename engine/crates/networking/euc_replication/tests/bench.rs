@@ -40,7 +40,7 @@ fn fixture(clients: usize, entities: usize) -> (Session, Vec<Entity>) {
     }
     // Until every baseline is acknowledged.
     s.run(10);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     (s, list)
 }
 
@@ -102,7 +102,7 @@ fn bench_fixture_smoke() {
         assert_eq!(s.last_send.full_states, 0, "{:?}", s.last_send);
     }
     s.run(10);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 /// The module spec's P3 row: server replication CPU per 60 Hz tick with 16 clients and 2,000
@@ -142,5 +142,5 @@ fn bench_repl_16x60() {
         &samples,
     );
     s.run(30);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }

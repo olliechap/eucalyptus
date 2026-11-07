@@ -118,7 +118,7 @@ fn a_routed_component_allocates_no_more() {
             tick(&mut s);
         }
         let counted: u64 = (0..100).map(|_| tick(&mut s)).sum();
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
         (counted, handed.load(Ordering::Relaxed))
     };
     let (plain, none) = run(false);
@@ -208,5 +208,5 @@ fn steady_send_allocates_nothing() {
         receives,
         applied
     );
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }

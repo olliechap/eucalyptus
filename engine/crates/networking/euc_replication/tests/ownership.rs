@@ -221,7 +221,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
             if mode == SendMode::Delta {
                 assert_eq!(r1.full_states, 0, "tick {tick}: {r1:?}");
             }
-            s.check_all().unwrap();
+            s.check_complete().unwrap();
         }
     }
     // The server's simulation switches on exactly `t`.
@@ -261,7 +261,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
                 "tick {tick}"
             );
             assert_eq!(holds(&s, 0, prop), (tick < t2, tick >= t2), "tick {tick}");
-            s.check_all().unwrap();
+            s.check_complete().unwrap();
         }
     }
     assert_eq!(seen(&s, t2 - 1), Some(Owner(c0)));
@@ -275,7 +275,7 @@ fn vehicle_entry_in(mode: SendMode, lossy: bool) {
         }
         s.run(60);
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert_eq!(client_owner(&s, 0, prop), None);
     assert_eq!(holds(&s, 0, prop), (false, true));
     assert_eq!(client_owner(&s, 0, pawn), Some(Owner(me)));
@@ -308,7 +308,7 @@ fn late_scheduled_change_applies_next_tick() {
     assert_eq!((r.ownership, r.ownership_late), (1, 0));
     assert_eq!(client_owner(&s, 0, prop), Some(Owner(me)));
     assert!(s.server.world.get::<OwnerChange>(prop).is_none());
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn scheduled_owner_can_be_replaced_and_cancelled() {
         s.step();
         assert_eq!(client_owner(&s, 0, prop), None, "tick {}", s.tick);
         assert_eq!(client_owner(&s, 1, prop).is_some(), s.tick >= t);
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
     }
     assert_eq!(seen(&s, t), Some(Owner(c1)));
     assert!(!s.clients[0].core.ownership(net).unwrap().owned);
@@ -353,7 +353,7 @@ fn scheduled_owner_can_be_replaced_and_cancelled() {
         withdrawn |= ownership_events(&s, 0).iter().any(|e| !e.owned);
         assert_eq!(client_owner(&s, 0, prop), None, "tick {}", s.tick);
         assert!(client_owner(&s, 1, prop).is_some());
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
     }
     assert!(withdrawn, "client 0 was told the change is off");
     assert_eq!(seen(&s, t3), Some(Owner(c1)));
@@ -377,14 +377,14 @@ fn direct_owner_writes_still_work() {
     assert_eq!((events[0].owned, events[0].at_tick), (true, t));
     assert!(client_owner(&s, 0, prop).is_some());
     assert_eq!(holds(&s, 0, prop), (true, false));
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // Straight to client 1: both are told, on the same tick.
     s.server.world.insert(prop, Owner(c1)).unwrap();
     s.step();
     assert!(!ownership_events(&s, 0)[0].owned);
     assert!(ownership_events(&s, 1)[0].owned);
     assert!(client_owner(&s, 0, prop).is_none() && client_owner(&s, 1, prop).is_some());
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     // A direct write cancels a pending change.
     s.server.world.set_owner(prop, Some(c0), Some(s.tick + 5));
     s.step();
@@ -393,7 +393,7 @@ fn direct_owner_writes_still_work() {
     while s.tick < end {
         s.step();
         assert!(client_owner(&s, 0, prop).is_none() && client_owner(&s, 1, prop).is_none());
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
     }
     assert!(s.server.world.get::<Owner>(prop).is_none());
     assert!(!s.clients[0].core.ownership(net).unwrap().owned);
@@ -419,7 +419,7 @@ fn client_owner_writes_are_restored() {
     assert_eq!(client_owner(&s, 0, prop), None);
     // The server never heard of it.
     assert!(s.server.world.get::<Owner>(prop).is_none());
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     s.step();
     assert_eq!(s.clients[0].last.as_ref().unwrap().owner_restored, 0);
 }
@@ -432,7 +432,7 @@ fn owned_entities_resend_until_acked() {
     let other = with_position(&mut s, 1.0);
     s.own(owned, 0);
     s.run(5);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert!(s.clients[0].endpoint.set_conditioner(&blackout(3)));
     for e in [owned, other] {
         s.server
@@ -457,7 +457,7 @@ fn owned_entities_resend_until_acked() {
         waited += 1;
     }
     assert!(waited >= 2);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn owned_resends_are_capped() {
     write(&mut s, 2.0);
     s.step();
     assert_eq!(s.last_send.owned_resends_deferred, 4, "{:?}", s.last_send);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert!(s.clients[0].endpoint.set_conditioner(&blackout(5)));
     write(&mut s, 9.0);
     s.step();
@@ -494,7 +494,7 @@ fn owned_resends_are_capped() {
             break;
         }
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -607,7 +607,7 @@ fn request_full_state_sends_full_states() {
         x += 1.0;
         s.server.world.insert(e, Position { x, y: 0.0 }).unwrap();
         s.step();
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
         s.clients[0].last.as_ref().unwrap().clone()
     };
     for _ in 0..5 {
@@ -639,7 +639,7 @@ fn client_cannot_claim_ownership() {
     s.own(pawn, 0);
     let prop = prop(&mut s);
     s.run(3);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let net = |e| u64::from(s.server.core.net_entity(e).unwrap().to_bits());
     let (pawn_net, prop_net) = (net(pawn), net(prop));
     let tick = s.tick;
@@ -703,7 +703,7 @@ fn client_cannot_claim_ownership() {
     for _ in 0..4 {
         s.step();
         nacks_dropped += s.last_send.nacks_dropped;
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
     }
     // Every one is dropped and counted; the snapshot is not taken for a nack.
     assert_eq!(s.server.core.dropped_client_messages() - dropped, 5);
@@ -743,6 +743,6 @@ fn a_pending_change_follows_its_spawn() {
     while s.tick < t + 1 {
         s.step();
         assert_eq!(client_owner(&s, 0, prop).is_some(), s.tick >= t);
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
     }
 }

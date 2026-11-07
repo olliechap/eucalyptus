@@ -168,6 +168,8 @@ fn four_clients_converge_on_loopback_in(mode: SendMode) {
     }
     assert!(s.clients.iter().all(|c| c.core.server_tick().is_some()));
     assert!(owner_moves > 10, "{owner_moves}");
+    s.run(5);
+    s.check_complete().unwrap();
     let views: Vec<_> = (0..4)
         .map(|i| {
             s.server
@@ -206,7 +208,7 @@ fn converges_under_loss_in(mode: SendMode) {
         assert!(c.endpoint.set_conditioner(&clean(200 + i as u64)));
     }
     s.run(60);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert!(
         s.server
             .core
@@ -248,7 +250,45 @@ fn late_joiner_gets_everything_in(mode: SendMode) {
     }
     assert!(blocked > 0, "the spawn burst should pass the unacked cap");
     assert_eq!(s.clients[joiner].core.map().len(), 700);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
+}
+
+#[test]
+fn a_quiet_tick_visits_no_entity() {
+    // REPL-20: once every client has every entity, the reliable path looks only at what
+    // changed: nothing on a quiet tick, and only the new entity when one spawns.
+    let mut s = Session::new(3);
+    s.connect_all();
+    for i in 0..200 {
+        let e = s.spawn();
+        insert_bulk(&mut s.server.world, e, 2, i as i64);
+        s.server.world.insert(e, Label(i as u32)).unwrap();
+    }
+    for _ in 0..600 {
+        s.step();
+        if s.check_all().is_ok() && s.clients.iter().all(|c| c.core.map().len() == 200) {
+            break;
+        }
+    }
+    s.check_complete().unwrap();
+    // Settle what the spawns left to look at once.
+    for _ in 0..3 {
+        s.step();
+    }
+    s.step();
+    assert_eq!(s.last_send.reliable_visits, 0, "{:?}", s.last_send);
+    let e = s.spawn();
+    s.server.world.insert(e, Label(9_999)).unwrap();
+    s.step();
+    assert!(
+        s.last_send.reliable_visits <= 3 * 2,
+        "a spawn is looked at by each client's spawn and EventState steps: {:?}",
+        s.last_send
+    );
+    s.step();
+    s.step();
+    assert_eq!(s.last_send.reliable_visits, 0, "{:?}", s.last_send);
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -285,7 +325,7 @@ fn oversize_entity_goes_on_events() {
     ] {
         insert_bulk(&mut s.server.world, e, n, i64::MIN + round);
         s.step();
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
         let sent = snapshot_event_states(&mut s);
         assert_eq!(sent > 0, oversize, "round {round}: {sent} `EventState`s");
         s.server
@@ -299,7 +339,7 @@ fn oversize_entity_goes_on_events() {
             )
             .unwrap();
         s.run(2);
-        s.check_all().unwrap();
+        s.check_complete().unwrap();
         assert_eq!(s.last_send.too_big, 0);
         snapshot_event_states(&mut s);
     }
@@ -325,7 +365,7 @@ fn tail_entities_are_not_starved() {
             return;
         }
     }
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -349,7 +389,7 @@ fn owner_change_moves_owner_only_state_in(mode: SendMode) {
     s.server.world.insert(e, Emote { id: 3 }).unwrap();
     s.own(e, 0);
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let holds = |s: &Session, i: usize| {
         let p = s.proxy(i, e).unwrap();
         let w = &s.clients[i].world;
@@ -364,12 +404,12 @@ fn owner_change_moves_owner_only_state_in(mode: SendMode) {
     assert_eq!(holds(&s, 1), (false, false, true, true));
     s.own(e, 1);
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert_eq!(holds(&s, 0), (false, false, true, true));
     assert_eq!(holds(&s, 1), (true, true, false, false));
     s.server.world.remove::<Owner>(e).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert_eq!(holds(&s, 0), (false, false, true, true));
     assert_eq!(holds(&s, 1), (false, false, true, true));
 }
@@ -392,7 +432,7 @@ fn event_stream_removal_and_condition_change_arrive_in(mode: SendMode) {
     s.server.world.insert(e, Label(5)).unwrap();
     s.server.world.insert(e, Secret { code: 1 }).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     let p = s.proxy(0, e).unwrap();
     assert_eq!(s.clients[0].world.get::<Label>(p), Some(&Label(5)));
     assert!(s.clients[0].world.get::<Secret>(p).is_none());
@@ -404,7 +444,7 @@ fn event_stream_removal_and_condition_change_arrive_in(mode: SendMode) {
     );
     s.server.world.remove::<Label>(e).unwrap();
     s.step();
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     assert!(s.clients[0].world.get::<Label>(p).is_none());
     // An equal write is not a change; a new value is.
     s.server.world.insert(e, Secret { code: 1 }).unwrap();
@@ -413,7 +453,7 @@ fn event_stream_removal_and_condition_change_arrive_in(mode: SendMode) {
     s.server.world.insert(e, Secret { code: 2 }).unwrap();
     s.step();
     assert_eq!(s.clients[0].last.as_ref().unwrap().updated, 1);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -476,7 +516,7 @@ fn index_reuse_orders_despawn_before_spawn_in(mode: SendMode) {
         c.endpoint.set_conditioner(&clean(400 + i as u64));
     }
     s.run(120);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -503,7 +543,7 @@ fn net_id_is_restored() {
     assert!(s.server.world.get::<NetId>(e).is_none());
     assert!(s.server.core.net_entity(e).is_none());
     assert!(!s.clients[0].world.is_alive(p));
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -536,7 +576,7 @@ fn net_id_follows_an_unknown_class() {
     assert!(s.server.world.get::<NetId>(e).is_none());
     assert!(!s.clients[0].world.is_alive(p));
     assert!(s.last_send.encode_errors > 0);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -584,7 +624,7 @@ fn class_change_respawns_in(mode: SendMode) {
             template: Session::template(42)
         })
     );
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -612,7 +652,7 @@ fn net_entity_ids() {
     s.step();
     let n = s.server.core.net_entity(b).unwrap();
     assert_eq!((n.index(), n.generation()), (1, 1));
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -679,7 +719,7 @@ fn team_only_never_arrives() {
     s.step();
     let p = s.proxy(0, e).unwrap();
     assert!(s.clients[0].world.get::<Plan>(p).is_none());
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -699,7 +739,7 @@ fn tail_entities_take_turns_in_delta_mode() {
         assert!(s.last_send.messages <= 4, "{:?}", s.last_send);
     }
     s.run(40);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
 }
 
 #[test]
@@ -712,7 +752,7 @@ fn a_quiet_tick_sends_nothing_in_delta_mode() {
         .insert(e, Position { x: 1.0, y: 1.0 })
         .unwrap();
     s.run(10);
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
     s.step();
     assert_eq!(s.last_send.messages, 0, "{:?}", s.last_send);
     s.server
@@ -721,5 +761,76 @@ fn a_quiet_tick_sends_nothing_in_delta_mode() {
         .unwrap();
     s.step();
     assert_eq!((s.last_send.messages, s.last_send.deltas), (1, 1));
-    s.check_all().unwrap();
+    s.check_complete().unwrap();
+}
+
+#[test]
+fn a_spawn_behind_a_blocked_despawn_still_arrives() {
+    a_spawn_behind_a_blocked_despawn_still_arrives_in(SendMode::Delta);
+}
+
+#[test]
+fn a_spawn_behind_a_blocked_despawn_still_arrives_full_state() {
+    a_spawn_behind_a_blocked_despawn_still_arrives_in(SendMode::FullState);
+}
+
+fn a_spawn_behind_a_blocked_despawn_still_arrives_in(mode: SendMode) {
+    // REPL-20: a `Despawn` the transport refuses holds back the whole reliable write, so
+    // this tick's new entity must wait in the view's pending list, not be dropped.
+    let mut s = Session::with(
+        1,
+        |_| Some(clean(6)),
+        |d| d.config.reliable_unacked_cap = 2 * 1024,
+    );
+    s.set_mode(mode);
+    s.connect_all();
+    let old = s.spawn();
+    s.server.world.insert(old, Label(1)).unwrap();
+    s.run(10);
+    s.check_complete().unwrap();
+    assert!(s.proxy(0, old).is_some());
+
+    // Drop everything both ways: no acks come back, so the unacked cap fills.
+    let dead = NetConditioner::symmetric(
+        LinkModel {
+            loss: LossModel::Random { p: 1.0 },
+            ..LinkModel::default()
+        },
+        7,
+    );
+    assert!(s.clients[0].endpoint.set_conditioner(&dead));
+    let mut filler = Vec::new();
+    for i in 0..40u32 {
+        for j in 0..50 {
+            let e = s.spawn();
+            s.server.world.insert(e, Label(i * 50 + j)).unwrap();
+            filler.push(e);
+        }
+        s.step();
+        if s.last_send.blocked > 0 {
+            break;
+        }
+    }
+    assert!(s.last_send.blocked > 0, "{:?}", s.last_send);
+
+    // The `Despawn` goes first and is refused; the new entity spawns in the same tick.
+    s.server.world.despawn(old).unwrap();
+    let new = s.spawn();
+    s.server.world.insert(new, Label(42)).unwrap();
+    s.step();
+    assert!(s.last_send.blocked > 0, "{:?}", s.last_send);
+
+    assert!(s.clients[0].endpoint.set_conditioner(&clean(8)));
+    s.run(240);
+    s.check_complete().unwrap();
+    assert!(
+        s.proxy(0, new).is_some(),
+        "the new entity never reached the client"
+    );
+    for e in filler {
+        assert!(s.proxy(0, e).is_some());
+    }
+    let client = &s.clients[0];
+    let label = client.world.get::<Label>(s.proxy(0, new).unwrap()).cloned();
+    assert_eq!(label, Some(Label(42)));
 }
