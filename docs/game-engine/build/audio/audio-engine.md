@@ -301,6 +301,66 @@ minimal binary that opens a headless 2D client, with and without `opus`, and the
 Implementation status quotes it. `engine/ci/pre-merge.ron` is a protected area: qa-lead approves
 the new step.
 
+### AUD-13 Chip sound effects, panned 2D play and placed code-made sounds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | AUD-03 | review |
+
+**Goal.** A 2D game makes every effect on the chip at start, with no files, and plays it louder
+or quieter by distance and panned toward where it happened, with pitch variation.
+
+**Read first.** AUD-03 above; `euc_audio_chip/src/chip.rs`, `lib.rs`; `euc_audio`'s
+`play_media`, banks and `ListenerPose`.
+
+**Change.** `euc_audio_chip` (`ChipSynth::render_frames`, `load_effect`), `euc_audio`
+(`PlayOptions`, `play_media_with`, `ListenerPose::overhead`).
+
+**API.**
+
+```rust
+// euc_audio_chip
+impl ChipSynth {
+    pub fn render_frames(&mut self, frames: u32, f: impl FnMut(&mut ChipSynth, u32)) -> Vec<f32>;
+}
+pub fn load_effect(engine: &mut AudioEngine, name: &str, frames: u32,
+    f: impl FnMut(&mut ChipSynth, u32)) -> Result<MediaId, AudioError>;
+// euc_audio
+pub struct PlayOptions { pub volume: f32, pub pan: f32, pub pitch: f32, pub looping: bool }
+impl AudioEngine {
+    pub fn play_media_with(&mut self, media: MediaId, bus: BusId, options: &PlayOptions)
+        -> Result<EventInstance, AudioError>;
+}
+impl ListenerPose { pub fn overhead(position: WorldPos, screen_up: Vec3) -> Self; }
+```
+
+**Steps.**
+1. `render_frames` calls the effect once a sequencer frame (70,224 clocks), before that frame's
+   samples, as `ChipPlayer` steps a song, and returns interleaved stereo; `load_effect` renders
+   on a fresh chip at the engine's rate and loads it under a name.
+2. `play_media_with` plays loaded media 2D with a volume, a pan that balances the front pair
+   (the far side fades, the near side keeps its level, so a centred voice is unchanged) and a
+   pitch as a rate factor; `play_media` is it with no pan or pitch.
+3. Code-made media already load under a name (`load_media`), so a bank event can name them and
+   gets variation, limits and a place on an emitter. `ListenerPose::overhead` is a listener for
+   a 2D game's ground plane: looking down, with the screen's up given, so a sound to the
+   screen's right pans right.
+
+**Tests.** `euc_audio_chip/tests/effects.rs`: `an_effect_writes_its_registers_once_a_frame`;
+`a_chip_effect_plays_panned_and_pitched`. `euc_audio` tests:
+`code_made_media_plays_as_a_placed_event_under_an_overhead_listener`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_audio -p euc_audio_chip`; `cargo clippy -p euc_audio
+-p euc_audio_chip --all-targets -- -D warnings`; `cargo run -p xtask -- ci`.
+
+**Review.** The device thread is untouched: pan and pitch are a 2D voice's gains and rate,
+computed on the game thread like every other voice's. Effects take no chip channels from the
+music: each renders on its own chip.
+
+**Built (review).** As above. Tests as listed.
+
 ## Module rules for implementers
 
 1. The device thread never allocates, frees or locks; `tests/rt_alloc.rs` guards it.

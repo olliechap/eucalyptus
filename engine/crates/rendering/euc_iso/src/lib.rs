@@ -9,7 +9,10 @@
 //! chunks ([`ChunkCache`]) may sway and take decals; a ground pass ([`IsoFrame::draw_ground`])
 //! floors the scene; anchored objects reveal whole through an under layer
 //! ([`reveal_anchors`]), and [`IsoFrame::cut_near`] and [`IsoFrame::xray`] see through what
-//! stands in front. Module spec: `docs/game-engine/modules/rendering/iso.md`.
+//! stands in front; a ground layer ([`IsoFrame::with_ground_layer`]) keeps the floor under
+//! both. Shadows may keep to chosen receivers and bake with their chunks ([`ShadowPass`],
+//! [`ChunkCache::with_baked_shadows`]); ramps may carry a surface [`Grain`]; and
+//! [`IsoFrame::light`] darkens the picture round pools of [`PointLight`]. Module spec: `docs/game-engine/modules/rendering/iso.md`.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +22,7 @@ mod frame;
 mod gpu;
 mod ground;
 mod layers;
+mod light;
 mod passes;
 mod projection;
 mod shade;
@@ -42,10 +46,14 @@ pub use gpu::{
 pub use gpu::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
 pub use ground::{GroundImage, GroundPaint, GroundSample};
 pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
-pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
+pub use light::{light_rgba, IsoLights, PointLight};
+pub use passes::{
+    sun_projection, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES, MAX_SHADOW_SIDE,
+};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{
-    bayer_threshold, lightness, IsoShading, Palette, Ramp, Sun, BAYER4, DITHER, MAX_RAMP_STEPS,
+    bayer_threshold, lightness, Grain, IsoShading, Palette, Ramp, StepOffset, Sun, BAYER4, DITHER,
+    MAX_RAMP_STEPS,
 };
 
 #[cfg(test)]
@@ -59,7 +67,11 @@ mod ground_tests;
 #[cfg(test)]
 mod layers_tests;
 #[cfg(test)]
+mod light_tests;
+#[cfg(test)]
 mod passes_tests;
+#[cfg(test)]
+mod round3_tests;
 #[cfg(test)]
 mod shade_tests;
 #[cfg(test)]

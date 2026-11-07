@@ -86,8 +86,10 @@ fn floored(proj: &IsoProjection) -> [i32; 2] {
 impl IsoFrame {
     /// Fills the ground plane at `height` metres under every pixel where it is nearer than what
     /// is drawn, asking `color` for each pixel's paint (`None` leaves the pixel). Ground texels
-    /// face straight up, so ramp paints shade like any surface. Draw it first, as the floor
-    /// under everything: primitives drawn after it depth-test against it.
+    /// face straight up, so ramp paints shade like any surface, and are flagged
+    /// [`Texel::GROUND`]. Draw it first, as the floor under everything: primitives drawn after it
+    /// depth-test against it. A frame with a ground layer ([`IsoFrame::with_ground_layer`]) also
+    /// keeps each ground texel there.
     pub fn draw_ground(
         &mut self,
         proj: &IsoProjection,
@@ -100,7 +102,7 @@ impl IsoFrame {
         if w == 0 {
             return;
         }
-        let (top, mut under) = self.layers_mut();
+        let (top, mut under, mut ground) = self.all_layers_mut();
         for (i, t) in top.iter_mut().enumerate() {
             let (x, y) = (i as u32 % w, i as u32 / w);
             let g = basis.screen_to_plane(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), height);
@@ -108,7 +110,8 @@ impl IsoFrame {
                 continue;
             }
             let depth = basis.depth(Vec3::new(g.x, g.y, height));
-            if under.is_none() && depth <= t.depth {
+            let ground_nearer = ground.as_deref().is_some_and(|gl| depth > gl[i].depth);
+            if under.is_none() && depth <= t.depth && !ground_nearer {
                 continue;
             }
             let sample = GroundSample {
@@ -121,14 +124,19 @@ impl IsoFrame {
                 depth,
                 normal: [0, 0, 127],
                 paint: gp.paint.code(),
-                flags: if gp.animated { Texel::ANIMATED } else { 0 },
+                flags: Texel::GROUND | if gp.animated { Texel::ANIMATED } else { 0 },
                 ..Texel::EMPTY
             };
-            insert(t, under.as_deref_mut().map(|u| &mut u[i]), new);
+            if let Some(gl) = ground.as_deref_mut().filter(|_| ground_nearer) {
+                gl[i] = new;
+            }
+            if under.is_some() || depth > t.depth {
+                insert(t, under.as_deref_mut().map(|u| &mut u[i]), new);
+            }
         }
     }
 
-    /// Recolours every texel flagged [`Texel::ANIMATED`], in both layers, from `color` at its
+    /// Recolours every texel flagged [`Texel::ANIMATED`], in every layer, from `color` at its
     /// ground point: water that moves, without tracing the ground again. Depth and normal stay.
     /// Call each frame after drawing (or composing) and before the shading passes. Returns the
     /// texels recoloured.
@@ -144,7 +152,7 @@ impl IsoFrame {
             return 0;
         }
         let mut count = 0;
-        let (top, under) = self.layers_mut();
+        let (top, under, ground) = self.all_layers_mut();
         let mut layer = |texels: &mut [Texel]| {
             for (i, t) in texels.iter_mut().enumerate() {
                 if t.flags & Texel::ANIMATED == 0 || t.is_empty() {
@@ -166,6 +174,9 @@ impl IsoFrame {
         layer(top);
         if let Some(u) = under {
             layer(u);
+        }
+        if let Some(g) = ground {
+            layer(g);
         }
         count
     }

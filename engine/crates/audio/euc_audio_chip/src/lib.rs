@@ -2,7 +2,8 @@
 //! ([`ChipSong`]), kept out of the core mixer.
 //!
 //! [`render_song`] plays a song into PCM with its loop point, and [`load_song`] loads it into an
-//! [`AudioEngine`] as looping media the mixer plays like any other.
+//! [`AudioEngine`] as looping media the mixer plays like any other. Sound effects made in code
+//! render frame by frame with [`ChipSynth::render_frames`] and load with [`load_effect`].
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +28,21 @@ pub fn load_song(
     let rendered = render_song(song, engine.config().sample_rate)
         .map_err(|e| AudioError::Config(e.to_string()))?;
     load_rendered(engine, name, &rendered)
+}
+
+/// Renders a sound effect made in code on a fresh chip at the engine's sample rate (see
+/// [`ChipSynth::render_frames`]) and loads it as stereo media under `name` (AUD-13), so it can
+/// be played with `play_media_with` (a pan and a pitch) or named by a bank event (variation,
+/// limits, and a place on an emitter).
+pub fn load_effect(
+    engine: &mut AudioEngine,
+    name: &str,
+    frames: u32,
+    f: impl FnMut(&mut ChipSynth, u32),
+) -> Result<MediaId, AudioError> {
+    let rate = engine.config().sample_rate;
+    let samples = ChipSynth::new(rate).render_frames(frames, f);
+    engine.load_media(name, &samples, 2, rate)
 }
 
 /// Loads a song rendered elsewhere (such as on a worker thread) under `name`. Returns the media

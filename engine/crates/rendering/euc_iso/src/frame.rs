@@ -122,6 +122,10 @@ pub struct Draw<'a> {
     /// A sway for baked scenery (ISO-09): a [`crate::ChunkCache`] keeps the primitive's texels
     /// apart and moves them sideways each flutter step. [`IsoFrame::draw`] ignores it.
     pub sway: Option<Sway>,
+    /// The paint of the primitive's upright faces (ISO-15): a box's four sides, a roof's gable
+    /// ends, a cylinder's side. `None` paints every face with [`Draw::paint`]. Spheres, capsules
+    /// and sprites have no upright faces and ignore it.
+    pub side: Option<Paint>,
 }
 
 impl<'a> Draw<'a> {
@@ -132,6 +136,7 @@ impl<'a> Draw<'a> {
             paint,
             anchor: None,
             sway: None,
+            side: None,
         }
     }
 
@@ -147,6 +152,15 @@ impl<'a> Draw<'a> {
     pub const fn with_sway(self, sway: Sway) -> Self {
         Self {
             sway: Some(sway),
+            ..self
+        }
+    }
+
+    /// Paints the upright faces with `side` (ISO-15): a gabled roof's ends in the wall's paint,
+    /// a box's walls apart from its top.
+    pub const fn with_side_paint(self, side: Paint) -> Self {
+        Self {
+            side: Some(side),
             ..self
         }
     }
@@ -225,6 +239,14 @@ impl Texel {
     };
     /// A [`Texel::flags`] bit: ground [`IsoFrame::repaint_animated`] recolours each frame.
     pub const ANIMATED: u8 = 1;
+    /// A [`Texel::flags`] bit: drawn by the ground pass ([`IsoFrame::draw_ground`]), so a
+    /// shadow pass can keep to the ground ([`crate::ShadowReceivers::Ground`], ISO-15).
+    pub const GROUND: u8 = 2;
+
+    /// Whether the ground pass drew this texel.
+    pub fn is_ground(&self) -> bool {
+        self.flags & Self::GROUND != 0
+    }
 
     pub fn is_empty(&self) -> bool {
         self.paint == Self::EMPTY_PAINT
@@ -290,6 +312,9 @@ pub struct IsoFrame {
     texels: Vec<Texel>,
     /// The under layer (ISO-08): empty when the frame keeps none, else one texel a pixel.
     under: Vec<Texel>,
+    /// The ground layer (ISO-19): empty when the frame keeps none, else the ground pass's texel
+    /// under each pixel, whatever stands on it.
+    ground: Vec<Texel>,
     /// Scratch texels the x-ray pass draws into, kept so a frame allocates once (ISO-11).
     pub(crate) scratch: Vec<Texel>,
     rgba: Vec<u8>,
@@ -303,6 +328,7 @@ impl IsoFrame {
             height,
             texels: vec![Texel::EMPTY; n],
             under: Vec::new(),
+            ground: Vec::new(),
             scratch: Vec::new(),
             rgba: vec![0; n * 4],
         }
@@ -327,9 +353,40 @@ impl IsoFrame {
         self.has_under_layer().then_some(&self.under[..])
     }
 
-    /// The top layer and the under layer (empty when the frame keeps none).
-    pub(crate) fn into_layers(self) -> (Vec<Texel>, Vec<Texel>) {
-        (self.texels, self.under)
+    /// Also keeps a ground layer (ISO-19): the ground pass's texel under every pixel, kept
+    /// apart from the top and under layers, so [`crate::reveal_anchors`] and
+    /// [`IsoFrame::cut_away`] always have ground to fall through to when the under layer has
+    /// nothing seen. Only [`IsoFrame::draw_ground`] writes it.
+    pub fn with_ground_layer(mut self) -> Self {
+        self.ground = vec![Texel::EMPTY; self.texels.len()];
+        self
+    }
+
+    /// Whether the frame keeps a ground layer.
+    pub fn has_ground_layer(&self) -> bool {
+        !self.texels.is_empty() && self.ground.len() == self.texels.len()
+    }
+
+    /// The ground layer, row by row, when the frame keeps one.
+    pub fn ground(&self) -> Option<&[Texel]> {
+        self.has_ground_layer().then_some(&self.ground[..])
+    }
+
+    /// The top, under and ground layers (the last two empty when the frame keeps none).
+    pub(crate) fn into_all_layers(self) -> [Vec<Texel>; 3] {
+        [self.texels, self.under, self.ground]
+    }
+
+    /// Every layer the frame keeps: the top, then the under and ground layers when kept.
+    pub(crate) fn all_layers_mut(
+        &mut self,
+    ) -> (&mut [Texel], Option<&mut [Texel]>, Option<&mut [Texel]>) {
+        let (layered, grounded) = (self.has_under_layer(), self.has_ground_layer());
+        (
+            &mut self.texels,
+            layered.then_some(&mut self.under[..]),
+            grounded.then_some(&mut self.ground[..]),
+        )
     }
 
     /// The top and under layers together; the under layer is `None` when the frame keeps none.
@@ -369,10 +426,11 @@ impl IsoFrame {
         Some(world_point(basis, x, y, t.depth))
     }
 
-    /// Empties every pixel, in both layers.
+    /// Empties every pixel, in every layer.
     pub fn clear(&mut self) {
         self.texels.fill(Texel::EMPTY);
         self.under.fill(Texel::EMPTY);
+        self.ground.fill(Texel::EMPTY);
     }
 
     /// Draws `draws` in order on this thread.
@@ -474,6 +532,7 @@ pub(crate) struct Prep<'a> {
     pub(crate) top: f32,
     pub(crate) shape: Shape<'a>,
     pub(crate) paint: Paint,
+    pub(crate) side: Option<Paint>,
     pub(crate) anchor: Option<Vec2>,
 }
 
@@ -630,6 +689,7 @@ pub(crate) fn prepare_one<'a>(
                     normal,
                 },
                 paint: d.paint,
+                side: None,
                 anchor: d.anchor,
             });
         }
@@ -653,6 +713,7 @@ pub(crate) fn prepare_one<'a>(
         top: basis.depth(center) + radius + 0.01,
         shape,
         paint: d.paint,
+        side: d.side,
         anchor: d.anchor,
     })
 }
@@ -738,7 +799,6 @@ fn hit(
     x: i32,
     y: i32,
 ) -> Option<(f32, Vec3, Rgba8, u16)> {
-    let color = prep.paint.color();
     if let Shape::Sprite {
         image,
         at,
@@ -779,12 +839,13 @@ fn hit(
         } => cylinder_hit(base, radius, height, o, down)?,
         Shape::Sprite { .. } => return None,
     };
-    Some((
-        prep.top - s,
-        n.normalize_or_zero(),
-        color,
-        prep.paint.code(),
-    ))
+    let n = n.normalize_or_zero();
+    // Upright faces (a box's sides, a roof's gable ends, a cylinder's side) take the side paint.
+    let paint = match prep.side {
+        Some(side) if n.z.abs() < 1e-3 => side,
+        _ => prep.paint,
+    };
+    Some((prep.top - s, n, paint.color(), paint.code()))
 }
 
 fn planes_hit(planes: &[(Vec3, f32)], o: Vec3, u: Vec3) -> Option<(f32, Vec3)> {

@@ -51,8 +51,8 @@ pub use cue::{
     SPEED_OF_SOUND_FROM_M,
 };
 pub use engine::{
-    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo, VoiceInfo,
-    STANDARD_BUSES, STEAL_FADE_MS,
+    AudioEngine, AudioStats, BankHandle, CaptionCue, MediaId, MixSettings, OutputInfo, PlayOptions,
+    VoiceInfo, STANDARD_BUSES, STEAL_FADE_MS,
 };
 pub use euc_audio_types::{GameplayLoudness, LoudnessKind};
 pub use event::{

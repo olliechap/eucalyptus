@@ -669,3 +669,57 @@ fn far_events_start_late_by_the_speed_of_sound() {
         (0, true, 256, true, 5)
     );
 }
+
+#[test]
+fn code_made_media_plays_as_a_placed_event_under_an_overhead_listener() {
+    // A sound made in code (no file), loaded under a name and named by a bank event, so it
+    // gets the event's spatial settings, variation and limits (AUD-13).
+    let mut audio = headless();
+    let pcm: Vec<f32> = (0..9600)
+        .map(|i| if (i / 40) % 2 == 0 { 0.5 } else { -0.5 })
+        .collect();
+    audio.load_media("groan", &pcm, 1, 48_000).unwrap();
+    let mut event = spatial("groan", "groan");
+    event.root = ContainerNode::Random {
+        children: vec![ContainerNode::Sample {
+            media: "groan".into(),
+            volume_db: 0.0,
+            pitch_semitones: 0.0,
+            looping: true,
+        }],
+        avoid_repeat: false,
+        volume_jitter_db: 0.0,
+        pitch_jitter_semitones: 2.0,
+    };
+    audio.load_bank(&bank(vec![event])).unwrap();
+    // A top-down game: x right on the screen, y up it, z out of the ground.
+    audio.set_listener(ListenerPose::overhead(
+        WorldPos(DVec3::new(0.0, 0.0, 0.0)),
+        euc_math::Vec3::new(0.0, 1.0, 0.0),
+    ));
+    let e = ent(9);
+    let id = SoundEventId::from_name("groan");
+    let mut sides = Vec::new();
+    for x in [4.0, -4.0, 12.0] {
+        audio.set_emitter(e, at(x, 0.0, 0.0));
+        let instance = audio.post(id, Some(e), &[]);
+        assert!(!instance.is_none());
+        audio.mix(1024);
+        let out = audio.mix(512);
+        sides.push((level(&out, 0), level(&out, 1)));
+        audio.stop(instance, 0);
+        audio.mix(512);
+    }
+    let [(l_right, r_right), (l_left, r_left), (l_far, r_far)] = sides[..] else {
+        unreachable!()
+    };
+    assert!(r_right > 4.0 * l_right, "{sides:?}");
+    assert!(l_left > 4.0 * r_left, "{sides:?}");
+    assert!(r_far < r_right * 0.5 && l_far < 1e-3, "{sides:?}");
+    // Up the screen is straight ahead of the listener's ears: centred.
+    let pose = ListenerPose::overhead(WorldPos::ORIGIN, euc_math::Vec3::new(0.0, 1.0, 0.0));
+    let local = pose.to_local(euc_math::Vec3::new(0.0, 5.0, 0.0));
+    assert!(local.x.abs() < 1e-5 && local.y > 4.9, "{local:?}");
+    let right = pose.to_local(euc_math::Vec3::new(5.0, 0.0, 0.0));
+    assert!(right.x > 4.9, "{right:?}");
+}

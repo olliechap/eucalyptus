@@ -1,9 +1,9 @@
 //! Pixel-art shading: colour ramps, light from one sun into ramp steps, and an ordered dither
 //! between steps.
 
-use euc_math::Vec3;
+use euc_math::{Noise, Vec2, Vec3};
 
-use crate::frame::{IsoFrame, Rgba8};
+use crate::frame::{world_point, IsoFrame, Rgba8};
 use crate::projection::IsoProjection;
 
 /// `iso.dither`: blends neighbouring ramp steps with a 4×4 Bayer dither. Off shows hard bands.
@@ -15,16 +15,81 @@ pub const MAX_RAMP_STEPS: usize = 16;
 /// The 4×4 Bayer matrix, row by row.
 pub const BAYER4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
+/// Surface texture on a ramp (ISO-18): noise on the surface nudges which step
+/// [`IsoFrame::shade`] picks, so planks, tile courses and bark read as grain rather than an even
+/// checker.
+///
+/// The noise lies on the surface itself, fixed to the world: along the face (the horizontal
+/// direction across an upright or sloped face, or world `x` on a flat one) by `cell.x` metres a
+/// noise cell, and up the face (world `y` on a flat one) by `cell.y`. So `cell` (2, 0.2) gives
+/// planks that run along any wall at any yaw, and tile courses along a roof's ridge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grain {
+    /// Metres a noise cell along and up the surface. A side of 0 or less turns the grain off.
+    pub cell: Vec2,
+    /// The most the step moves either way, in ramp steps (1 moves a texel up to one step).
+    pub strength: f32,
+    pub seed: u64,
+}
+
+impl Grain {
+    pub fn new(cell: Vec2, strength: f32) -> Self {
+        Self {
+            cell,
+            strength,
+            seed: 0,
+        }
+    }
+
+    pub fn with_seed(self, seed: u64) -> Self {
+        Self { seed, ..self }
+    }
+
+    /// The step offset (-strength to strength) at world point `p` on a surface facing
+    /// `normal`.
+    pub fn offset(&self, p: Vec3, normal: Vec3) -> f32 {
+        if !(self.cell.x > 0.0 && self.cell.y > 0.0) || self.strength == 0.0 {
+            return 0.0;
+        }
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let mut along = z.cross(normal).normalize_or_zero();
+        if along == Vec3::ZERO {
+            along = Vec3::new(1.0, 0.0, 0.0);
+        }
+        let up = normal.cross(along).normalize_or_zero();
+        let up = if up == Vec3::ZERO {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            up
+        };
+        let q = Vec2::new(p.dot(along) / self.cell.x, p.dot(up) / self.cell.y);
+        Noise::new(self.seed).value2(q) * self.strength
+    }
+}
+
 /// A material's colours from darkest to lightest: a few steps, built by hand or generated.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ramp {
     steps: Vec<Rgba8>,
+    grain: Option<Grain>,
 }
 
 impl Ramp {
     /// `None` without steps or with more than [`MAX_RAMP_STEPS`].
     pub fn new(steps: Vec<Rgba8>) -> Option<Self> {
-        (!steps.is_empty() && steps.len() <= MAX_RAMP_STEPS).then_some(Self { steps })
+        (!steps.is_empty() && steps.len() <= MAX_RAMP_STEPS).then_some(Self { steps, grain: None })
+    }
+
+    /// The ramp with a surface grain (ISO-18).
+    pub fn with_grain(self, grain: Grain) -> Self {
+        Self {
+            grain: Some(grain),
+            ..self
+        }
+    }
+
+    pub fn grain(&self) -> Option<&Grain> {
+        self.grain.as_ref()
     }
 
     /// `steps` colours (2 to [`MAX_RAMP_STEPS`]) around `base`, from a dark shadow to a light
@@ -69,7 +134,10 @@ impl Ramp {
                 }
             })
             .collect();
-        Self { steps: out }
+        Self {
+            steps: out,
+            grain: None,
+        }
     }
 
     pub fn steps(&self) -> &[Rgba8] {
@@ -151,7 +219,7 @@ fn linear_from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
 }
 
 /// The ramps [`Paint::Ramp`](crate::Paint::Ramp) indexes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Palette {
     pub ramps: Vec<Ramp>,
 }
@@ -221,11 +289,17 @@ pub fn bayer_threshold(x: u32, y: u32, origin: [i32; 2]) -> f32 {
     (BAYER4[wy][wx] as f32 + 0.5) / 16.0
 }
 
+/// A game's own step offset for [`IsoFrame::shade_with`]: given a texel's ramp, world point and
+/// normal, how many ramp steps to move it (ISO-18).
+pub type StepOffset<'a> = &'a (dyn Fn(u16, Vec3, Vec3) -> f32 + Sync);
+
 impl IsoFrame {
     /// Colours every ramp-painted pixel from its normal and `sun`: the light level picks a step
     /// of its ramp, dithered with [`BAYER4`] when `shading.dither` is on. Pixels marked in
-    /// shadow get the ambient level, and ambient occlusion dims the level. Flat and sprite pixels keep their colour. A pixel whose
-    /// ramp is not in `palette` turns magenta, so a missing ramp shows.
+    /// shadow get the ambient level, and ambient occlusion dims the level. A ramp with a
+    /// [`Grain`] moves the step by the grain at the texel's world point. Flat and sprite pixels
+    /// keep their colour. A pixel whose ramp is not in `palette` turns magenta, so a missing
+    /// ramp shows.
     pub fn shade(
         &mut self,
         proj: &IsoProjection,
@@ -233,16 +307,54 @@ impl IsoFrame {
         sun: &Sun,
         shading: &IsoShading,
     ) {
+        self.shade_inner(proj, palette, sun, shading, None);
+    }
+
+    /// [`IsoFrame::shade`], with `offset` adding the game's own step offset to every ramp
+    /// texel, from its ramp, world point and normal (ISO-18): a callback in place of, or on top
+    /// of, a ramp's [`Grain`].
+    pub fn shade_with(
+        &mut self,
+        proj: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: StepOffset<'_>,
+    ) {
+        self.shade_inner(proj, palette, sun, shading, Some(offset));
+    }
+
+    fn shade_inner(
+        &mut self,
+        proj: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: Option<StepOffset<'_>>,
+    ) {
         let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
+        let basis = proj.basis();
         let width = self.width();
         for (i, t) in self.texels_mut().iter_mut().enumerate() {
-            let Some(ramp) = t.ramp() else { continue };
-            let Some(ramp) = palette.ramps.get(ramp as usize) else {
+            let Some(id) = t.ramp() else { continue };
+            let Some(ramp) = palette.ramps.get(id as usize) else {
                 t.color = [255, 0, 255, 255];
                 continue;
             };
             let (x, y) = (i as u32 % width, i as u32 / width);
-            let light = sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
+            let mut light = sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
+            if ramp.grain.is_some() || offset.is_some() {
+                let p = world_point(&basis, x, y, t.depth);
+                let n = t.normal();
+                let mut steps = ramp.grain.map_or(0.0, |g| g.offset(p, n));
+                if let Some(f) = offset {
+                    steps += f(id, p, n);
+                }
+                let span = (ramp.steps.len().max(2) - 1) as f32;
+                if steps.is_finite() {
+                    light += steps / span;
+                }
+            }
             let threshold = shading.dither.then(|| bayer_threshold(x, y, origin));
             t.color = ramp.pick(light, threshold);
         }

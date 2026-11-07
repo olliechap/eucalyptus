@@ -1,11 +1,11 @@
 //! Passes over a drawn frame: long hard shadows from one sun, depth-edge outlines and rims, and
 //! a cheap ambient occlusion from depth differences.
 
-use euc_math::{det, Vec2};
+use euc_math::{det, Vec2, Vec3};
 use euc_reflect::settings::SettingValue;
 
-use crate::frame::{Draw, IsoFrame, Rgba8};
-use crate::projection::IsoProjection;
+use crate::frame::{world_point, Draw, IsoFrame, Prim, Rgba8, Texel};
+use crate::projection::{IsoBasis, IsoProjection};
 use crate::shade::{IsoShading, Sun};
 
 /// `iso.edge_outlines`: darkens silhouettes and lightens rims where depth jumps between
@@ -100,6 +100,81 @@ pub fn sun_projection(
     Some((proj, w, h))
 }
 
+/// Casters drawn from the sun, framed on their own bounds (ISO-15).
+pub(crate) struct SunView {
+    basis: IsoBasis,
+    view: IsoFrame,
+}
+
+impl SunView {
+    /// `None` without casters, or for a sun at or below the horizon.
+    pub(crate) fn of(sun: &Sun, pixels_per_metre: f32, casters: &[Draw<'_>]) -> Option<Self> {
+        let mut corners = Vec::with_capacity(casters.len() * 8);
+        for d in casters {
+            if let Some((c, r)) = world_bounds(&d.prim, pixels_per_metre) {
+                for k in 0..8u32 {
+                    let s = |bit: u32| if k & bit == 0 { -r } else { r };
+                    corners.push(c + Vec3::new(s(1), s(2), s(4)));
+                }
+            }
+        }
+        if corners.is_empty() {
+            return None;
+        }
+        let (proj, w, h) = sun_projection(sun, pixels_per_metre, corners.into_iter())?;
+        let mut view = IsoFrame::new(w, h);
+        view.draw(&proj, casters);
+        Some(Self {
+            basis: proj.basis(),
+            view,
+        })
+    }
+
+    /// Whether a caster is nearer the sun than world point `p`, with two sun texels of slack so
+    /// a surface does not shadow itself.
+    pub(crate) fn blocks(&self, p: Vec3) -> bool {
+        let s = self.basis.world_to_screen(p);
+        let (sx, sy) = (s.x.floor(), s.y.floor());
+        if !(sx >= 0.0 && sy >= 0.0) {
+            return false;
+        }
+        let Some(blocker) = self.view.texel(sx as u32, sy as u32) else {
+            return false;
+        };
+        let bias = 2.0 / self.basis.pixels_per_metre;
+        !blocker.is_empty() && blocker.depth > self.basis.depth(p) + bias
+    }
+}
+
+/// Marks one layer of a frame `width` pixels wide, drawn at `basis`, by `pass`. Returns the
+/// layer's texels in shadow after the pass.
+pub(crate) fn mark_shadows(
+    texels: &mut [Texel],
+    width: u32,
+    basis: &IsoBasis,
+    view: Option<&SunView>,
+    pass: &ShadowPass,
+) -> u32 {
+    let w = width.max(1);
+    let mut in_shadow = 0;
+    for (i, t) in texels.iter_mut().enumerate() {
+        if t.is_empty() {
+            continue;
+        }
+        if pass.receivers.receives(t) {
+            let blocked = view.is_some_and(|v| {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                v.blocks(world_point(basis, x, y, t.depth))
+            });
+            t.shadowed = blocked || (pass.keep && t.shadowed);
+        } else if !pass.keep {
+            t.shadowed = false;
+        }
+        in_shadow += u32::from(t.shadowed);
+    }
+    in_shadow
+}
+
 trait MapFloor {
     fn map_floor(self) -> Self;
 }
@@ -110,7 +185,115 @@ impl MapFloor for Vec2 {
     }
 }
 
+/// Which texels a shadow pass marks (ISO-15). The rest keep their mark when the pass
+/// [`ShadowPass::keep`]s marks, and are cleared otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ShadowReceivers {
+    /// Every drawn texel.
+    #[default]
+    All,
+    /// Only the ground pass's texels ([`Texel::GROUND`]), so rough casters never shade the
+    /// faces of the props they stand in for.
+    Ground,
+    /// Only texels painted with one of these paint codes ([`crate::Paint::code`]).
+    Paints(Vec<u16>),
+}
+
+impl ShadowReceivers {
+    /// Whether a shadow falls on `texel`.
+    pub fn receives(&self, texel: &Texel) -> bool {
+        match self {
+            ShadowReceivers::All => !texel.is_empty(),
+            ShadowReceivers::Ground => texel.is_ground(),
+            ShadowReceivers::Paints(codes) => !texel.is_empty() && codes.contains(&texel.paint),
+        }
+    }
+}
+
+/// How [`IsoFrame::shadows_with`] marks shadows (ISO-15).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShadowPass {
+    /// The texels the pass marks.
+    pub receivers: ShadowReceivers,
+    /// Keeps marks already on the texels (from a [`crate::ChunkCache`] that bakes its scenery's
+    /// shadows, ISO-16) and only adds this pass's: moving casters drawn over baked shadows.
+    pub keep: bool,
+}
+
+impl ShadowPass {
+    /// A pass that marks `receivers` and clears every other texel's mark.
+    pub fn new(receivers: ShadowReceivers) -> Self {
+        Self {
+            receivers,
+            keep: false,
+        }
+    }
+
+    /// Keeps the marks already on the texels and adds this pass's.
+    pub fn keeping(self) -> Self {
+        Self { keep: true, ..self }
+    }
+}
+
+/// A sphere holding everything `prim` draws, in world metres, at `pixels_per_metre` (sprites
+/// are sized in pixels). `None` for a primitive that draws nothing.
+fn world_bounds(prim: &Prim<'_>, pixels_per_metre: f32) -> Option<(Vec3, f32)> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let (c, r) = match *prim {
+        Prim::Box { center, half, .. } => (center, half.length()),
+        Prim::Sphere { center, radius } => (center, radius.abs()),
+        Prim::Capsule { a, b, radius } => ((a + b) * 0.5, (b - a).length() * 0.5 + radius.abs()),
+        Prim::Cylinder {
+            base,
+            radius,
+            height,
+        } => (
+            base + up * (height * 0.5),
+            Vec2::new(radius, height * 0.5).length(),
+        ),
+        Prim::Roof {
+            base, half, height, ..
+        } => (
+            base + up * (height.abs() * 0.5),
+            Vec3::new(half.x, half.y, height * 0.5).length(),
+        ),
+        Prim::Sprite { feet, image, .. } => {
+            if pixels_per_metre <= 0.0 {
+                return None;
+            }
+            let side = image.width.max(image.height) as f32 / pixels_per_metre;
+            (feet + up * (side * 0.5), side)
+        }
+    };
+    let ok = c.x.is_finite() && c.y.is_finite() && c.z.is_finite() && r.is_finite() && r > 0.0;
+    ok.then_some((c, r))
+}
+
 impl IsoFrame {
+    /// Marks shadows from `casters` on the texels `pass` names, in every layer the frame keeps
+    /// (ISO-15). Unlike [`IsoFrame::shadows`], the sun's view is framed on the casters rather
+    /// than on the whole frame, so a few moving casters cost little; with
+    /// [`ShadowPass::keep`] the pass adds to shadows already marked, such as a
+    /// [`crate::ChunkCache`]'s baked ones. Call before [`IsoFrame::shade`]. Returns the top
+    /// layer's texels in shadow after the pass.
+    pub fn shadows_with(
+        &mut self,
+        proj: &IsoProjection,
+        sun: &Sun,
+        casters: &[Draw<'_>],
+        pass: &ShadowPass,
+    ) -> u32 {
+        let view = SunView::of(sun, proj.pixels_per_metre, casters);
+        let basis = proj.basis();
+        let w = self.width();
+        let (top, under, ground) = self.all_layers_mut();
+        let in_shadow = mark_shadows(top, w, &basis, view.as_ref(), pass);
+        for layer in [under, ground].into_iter().flatten() {
+            mark_shadows(layer, w, &basis, view.as_ref(), pass);
+        }
+        in_shadow
+    }
+
     /// Marks every drawn pixel the sun cannot see as shadowed. `casters` are drawn from the
     /// sun's view into a depth frame at this frame's pixels a metre; a pixel is in shadow when
     /// that frame has something nearer the sun than the pixel's world point. Shadows fall on the
