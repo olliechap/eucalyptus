@@ -384,3 +384,77 @@ fn a_plugin_runs_only_in_a_process_session() {
     let next = call(&mut registry, "session_open", json!({})).unwrap();
     assert_eq!(next["session"], "s2");
 }
+
+/// Gives `root` a transport module whose `net.lag_ms` is a live session setting and whose
+/// `net.dev_tokens` is fixed when a session opens.
+fn with_session_settings(root: &Path) {
+    let dir = root.join("docs/game-engine/modules/networking");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("transport.md"),
+        "# Transport\n\n## What to build\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("transport.settings.ron"),
+        r#"(
+    module: "transport",
+    prefixes: ["net."],
+    settings: [
+        (key: "net.dev_tokens", name: "Dev tokens", help: "Accepts dev connect tokens.", kind: Toggle, default: false, scope: Session, restart: true, phase: 3, live: true, spec: "What to build"),
+        (key: "net.lag_ms", name: "Added lag", help: "Delays every packet.", kind: Int(min: 0, max: 500), default: 0, unit: "ms", scope: Session, phase: 3, live: true, spec: "What to build"),
+    ],
+)"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_process_session_receives_its_settings() {
+    let root = project("settings");
+    with_session_settings(&root);
+    let mut registry = server(&root, 0);
+    let opened = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "settings": { "net.dev_tokens": true, "net.lag_ms": 40 } }),
+    )
+    .unwrap();
+    let id = opened["session"].clone();
+    assert!(id.as_str().unwrap().starts_with('p'), "{opened}");
+    assert_eq!(
+        opened["settings"]["net.lag_ms"], 40,
+        "the child opened with them"
+    );
+
+    call(
+        &mut registry,
+        "session_set",
+        json!({ "session": id, "key": "net.lag_ms", "value": 90 }),
+    )
+    .unwrap();
+    let err = call(
+        &mut registry,
+        "session_set",
+        json!({ "session": id, "key": "net.dev_tokens", "value": false }),
+    )
+    .unwrap_err();
+    assert!(err.contains("is fixed when the session opens"), "{err}");
+    let got = call(&mut registry, "session_get", json!({ "session": id })).unwrap();
+    assert_eq!(
+        got["settings"],
+        json!({ "net.dev_tokens": true, "net.lag_ms": 90 })
+    );
+
+    // A refused key takes no child: the host checks before it starts one.
+    let err = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "settings": { "net.missing": 1 } }),
+    )
+    .unwrap_err();
+    assert!(err.contains("no module declares"), "{err}");
+    let next = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    assert_eq!(next["process"]["warm"], false);
+    assert_eq!(next["settings"], json!({}));
+}

@@ -173,6 +173,14 @@ fn with_surfaces(
     sessions: SharedSessions,
     processes: Option<ProcessConfig>,
 ) -> Result<Registry, RegistryError> {
+    if !sessions.has_catalogue() {
+        // Session settings are checked against the project's catalogue (MCP-22); a project
+        // without one has no settings to set.
+        let catalogue = euc_knowledge::settings::load_catalogue(root)
+            .map(|loaded| loaded.catalogue)
+            .unwrap_or_else(|_| euc_reflect::settings::Catalogue::new(Vec::new()));
+        sessions.set_catalogue(catalogue);
+    }
     let mut registry =
         registry.with_router(process::SessionRouter::new(sessions.clone(), processes));
     registry.register(EngineSurface::new(root))?;

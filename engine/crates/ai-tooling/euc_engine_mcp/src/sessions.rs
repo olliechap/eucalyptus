@@ -25,6 +25,7 @@ use euc_agent_surface::{
 pub use euc_ecs::ComponentType;
 use euc_ecs::{Component, Entity, Resource, SystemDesc, World, WorldDesc};
 use euc_input::{PlayerSlot, SessionInput};
+use euc_reflect::settings::{Catalogue, Scope, SessionValues, SettingValue, Values};
 #[cfg(test)]
 use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
@@ -285,6 +286,9 @@ pub(crate) struct Session {
     snapshots: Vec<(String, u64, String)>,
     next_snapshot: u32,
     pub(crate) kernel: SessionKernel,
+    /// The session's `Session` settings (MCP-22): checked against the catalogue when the session
+    /// opens and by `session_set`, never saved. A module's surface reads them as a part.
+    pub(crate) settings: SessionValues,
     /// What modules' surfaces keep on this session; dropped with it.
     parts: BTreeMap<TypeId, Box<dyn Any + Send>>,
     /// The calls that changed the session, in order ([`RecordedCall`]).
@@ -326,6 +330,9 @@ pub struct Sessions {
     plugin: Option<PathBuf>,
     /// Deterministic workers each new session's world runs its jobs on; 0 is the calling thread.
     workers: usize,
+    /// The settings catalogue `Session` values are checked against; `None` until a registry is
+    /// built over the store, which loads the project's (or a test sets its own).
+    catalogue: Option<Arc<Catalogue>>,
 }
 
 pub type SharedSessions = Arc<SessionStore>;
@@ -343,6 +350,21 @@ impl SessionStore {
     /// Sessions opened from now on run their world's jobs on `workers` deterministic workers.
     pub fn set_workers(&self, workers: usize) {
         lock_store(self).workers = workers;
+    }
+
+    /// The settings catalogue sessions check their `Session` values against, from now on.
+    pub fn set_catalogue(&self, catalogue: Catalogue) {
+        lock_store(self).catalogue = Some(Arc::new(catalogue));
+    }
+
+    pub(crate) fn has_catalogue(&self) -> bool {
+        lock_store(self).catalogue.is_some()
+    }
+
+    /// Checks `session_open`'s `settings` (a JSON object, or absent) as the session would.
+    pub(crate) fn check_settings(&self, settings: Option<&Value>) -> Result<(), ToolError> {
+        let catalogue = lock_store(self).catalogue();
+        session_values(&catalogue, settings).map(|_| ())
     }
 
     /// The tick of the open in-process session `id`.
@@ -384,6 +406,7 @@ impl Sessions {
             next_id: 1,
             plugin: None,
             workers: 0,
+            catalogue: None,
         })))
     }
 
@@ -478,6 +501,12 @@ impl Sessions {
             return Err(ToolError::not_found(format!("session `{id}`"), hint));
         }
         Ok(self.open.get_mut(id).expect("checked above"))
+    }
+
+    fn catalogue(&self) -> Arc<Catalogue> {
+        self.catalogue
+            .clone()
+            .unwrap_or_else(|| Arc::new(Catalogue::new(Vec::new())))
     }
 
     fn component_names(&self) -> Vec<&'static str> {
@@ -578,6 +607,9 @@ impl SessionMut for Session {
         if ty == TypeId::of::<SessionKernel>() {
             return Some(&self.kernel);
         }
+        if ty == TypeId::of::<SessionValues>() {
+            return Some(&self.settings);
+        }
         self.parts.get(&ty).map(|part| &**part as &dyn Any)
     }
 
@@ -595,7 +627,8 @@ impl SessionMut for Session {
 
     fn insert_part(&mut self, part: Box<dyn Any + Send>) {
         let ty = (*part).type_id();
-        if ty != TypeId::of::<World>() {
+        // A session's settings change only through `session_set`, which checks them.
+        if ty != TypeId::of::<World>() && ty != TypeId::of::<SessionValues>() {
             self.parts.insert(ty, part);
         }
     }
@@ -639,9 +672,10 @@ impl AgentSurface for SessionSurface {
             ToolDesc::new(
                 "session_open",
                 "Open a session",
-                "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once. With mode `process` the world runs in its own child process, from a warm pool when one is ready: a game plugin library, a crash or a runaway world cannot take the server down, and the session has a memory and wall-time limit. Process session ids start with `p`; every session tool works on them the same way.",
+                "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once. With mode `process` the world runs in its own child process, from a warm pool when one is ready: a game plugin library, a crash or a runaway world cannot take the server down, and the session has a memory and wall-time limit. Process session ids start with `p`; every session tool works on them the same way. `settings` sets the session's `Session` settings: each must be one the engine reads (`live`), and a `restart` one keeps its value while the session is open.",
                 Permission::SessionManage,
             )
+            .version(2)
             .example("A sandbox world", serde_json::json!({}))
             .example(
                 "A game plugin in its own process",
@@ -654,7 +688,8 @@ impl AgentSurface for SessionSurface {
                     "plugin": { "type": "string", "minLength": 1, "description": "A game plugin library (cdylib) the world registers; process sessions only." },
                     "memory_mb": { "type": "integer", "minimum": 256, "maximum": 131072, "description": "Process sessions: memory past which the child is stopped (default mcp.session_default_memory_mb)." },
                     "wall_s": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Process sessions: wall time after which the session is closed (default mcp.session_default_wall_s)." },
-                    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$", "description": "Open the session under this id instead of the next `s<n>`; a host names its process sessions this way." }
+                    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$", "description": "Open the session under this id instead of the next `s<n>`; a host names its process sessions this way." },
+                    "settings": settings_arg()
                 },
                 "additionalProperties": false
             })),
@@ -763,6 +798,34 @@ impl AgentSurface for SessionSurface {
                 "additionalProperties": false
             })),
             ToolDesc::new(
+                "session_set",
+                "Change a session setting",
+                "Changes one `Session` setting of an open session, for the rest of the session; nothing is saved. The setting must be one the engine reads (`live`), and a `restart` setting keeps the value it opened with. Returns the value the session now has.",
+                Permission::SessionManage,
+            )
+            .example(
+                "Add lag to a session",
+                serde_json::json!({"session": "s1", "key": "net.lag_ms", "value": 80}),
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "session": session_arg(),
+                    "key": { "type": "string", "minLength": 1, "description": "A `Session` setting's key, such as `net.lag_ms`." },
+                    "value": { "type": ["boolean", "number", "string"], "description": "The new value, as the setting's kind takes it." }
+                },
+                "required": ["session", "key", "value"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "session_get",
+                "Read a session's settings",
+                "The `Session` settings an open session was given, by `session_open` or `session_set`. A setting not listed has the game's value.",
+                Permission::WorldRead,
+            )
+            .example("A session's settings", serde_json::json!({"session": "s1"}))
+            .input(only_session.clone()),
+            ToolDesc::new(
                 "session_close",
                 "Close a session",
                 "Closes a session and frees its world and snapshots.",
@@ -793,6 +856,9 @@ impl AgentSurface for SessionSurface {
                         "a game plugin runs only in a process session: add \"mode\": \"process\"",
                     ));
                 }
+                // Checked before an id is taken, so a refusal leaves nothing behind.
+                let mut settings = session_values(&sessions.catalogue(), args.0.get("settings"))?;
+                settings.open();
                 if sessions.open.len() >= MAX_SESSIONS {
                     return Err(ToolError::failed(format!(
                         "{MAX_SESSIONS} sessions are open; close one with session_close"
@@ -832,7 +898,8 @@ impl AgentSurface for SessionSurface {
                     "tick": 0,
                     "tick_hz": TICK_HZ,
                     "components": sessions.component_names(),
-                    "systems": systems
+                    "systems": systems,
+                    "settings": values_json(settings.values())
                 });
                 if let Some((name, version)) = plugin.as_ref().and_then(|host| host.plugin()) {
                     out["plugin"] = json!({ "name": name, "version": version });
@@ -846,6 +913,7 @@ impl AgentSurface for SessionSurface {
                         snapshots: Vec::new(),
                         next_snapshot: 1,
                         kernel,
+                        settings,
                         parts: BTreeMap::new(),
                         log: Vec::new(),
                         _plugin: plugin,
@@ -972,6 +1040,37 @@ impl AgentSurface for SessionSurface {
                 let session = sessions.session(id)?;
                 observe(&session.world, session.tick, player, radius, limit, oracle)?
             }
+            "session_set" => {
+                let id = args.required_str("session")?;
+                let key = args.required_str("key")?;
+                let value = args.0.get("value").cloned().unwrap_or_default();
+                let catalogue = sessions.catalogue();
+                let session = sessions.session(id)?;
+                let value = SettingValue::from_json(&value).ok_or_else(|| {
+                    ToolError::invalid("/value", "expected a boolean, a number or a string")
+                })?;
+                // The key's own problems point at it; a value its setting refuses points at
+                // the value.
+                let pointer = match catalogue.setting(key) {
+                    Some(setting) if setting.scope == Scope::Session && setting.live => "/value",
+                    _ => "/key",
+                };
+                session
+                    .settings
+                    .set(&catalogue, key, value)
+                    .map_err(|message| ToolError::invalid(pointer, format!("`{key}` {message}")))?;
+                json!({
+                    "session": id,
+                    "key": key,
+                    "value": session.settings.get(key).map(SettingValue::to_json),
+                    "settings": values_json(session.settings.values())
+                })
+            }
+            "session_get" => {
+                let id = args.required_str("session")?;
+                let session = sessions.session(id)?;
+                json!({ "session": id, "settings": values_json(session.settings.values()) })
+            }
             "session_close" => {
                 let id = args.required_str("session")?;
                 sessions.session(id)?;
@@ -983,6 +1082,76 @@ impl AgentSurface for SessionSurface {
         };
         Ok(value.into())
     }
+}
+
+/// The `settings` argument of `session_open`.
+fn settings_arg() -> Value {
+    json!({
+        "type": "object",
+        "description": "`Session` settings for this session, by key, such as `{\"net.lag_ms\": 80}`. Never saved.",
+        "additionalProperties": { "type": ["boolean", "number", "string"] }
+    })
+}
+
+/// Checks `session_open`'s `settings` against `catalogue` (REFL-10's checks). Every refused key
+/// is named; the first one's is the error's pointer.
+fn session_values(
+    catalogue: &Catalogue,
+    settings: Option<&Value>,
+) -> Result<SessionValues, ToolError> {
+    let Some(settings) = settings else {
+        return Ok(SessionValues::new());
+    };
+    let Some(map) = settings.as_object() else {
+        return Err(ToolError::invalid(
+            "/settings",
+            "expected an object of setting keys",
+        ));
+    };
+    let mut values = Values::new();
+    for (key, value) in map {
+        let Some(value) = SettingValue::from_json(value) else {
+            return Err(ToolError::invalid(
+                format!("/settings/{}", pointer_token(key)),
+                "expected a boolean, a number or a string",
+            ));
+        };
+        values.set(key.clone(), value);
+    }
+    SessionValues::from_values(catalogue, &values).map_err(|problems| {
+        let first = problems
+            .first()
+            .and_then(|problem| problem.key.as_deref())
+            .map_or_else(
+                || "/settings".to_string(),
+                |key| format!("/settings/{}", pointer_token(key)),
+            );
+        let message = problems
+            .iter()
+            .map(|problem| {
+                format!(
+                    "`{}` {}",
+                    problem.key.as_deref().unwrap_or_default(),
+                    problem.message
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        ToolError::invalid(first, message)
+    })
+}
+
+/// A JSON Pointer reference token for `key` (RFC 6901).
+fn pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+fn values_json(values: &Values) -> Value {
+    values
+        .iter()
+        .map(|(key, value)| (key.clone(), value.to_json()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// What `session_run_until` watches: one entity's component value, or a part of it.
@@ -1398,5 +1567,154 @@ mod tests {
             call(&mut registry, "session_open", json!({})).unwrap();
         }
         assert!(call(&mut registry, "session_open", json!({})).is_err());
+    }
+    /// A transport module with a `restart` session setting, a live one and one not built yet.
+    pub(crate) const NET_SETTINGS: &str = r#"(
+    module: "transport",
+    prefixes: ["net."],
+    settings: [
+        (key: "net.dev_tokens", name: "Dev tokens", help: "Accepts dev connect tokens.", kind: Toggle, default: false, scope: Session, restart: true, phase: 3, live: true, spec: "What to build"),
+        (key: "net.lag_ms", name: "Added lag", help: "Delays every packet.", kind: Int(min: 0, max: 500), default: 0, unit: "ms", scope: Session, phase: 3, live: true, spec: "What to build"),
+        (key: "net.later", name: "Later", help: "Not read yet.", kind: Toggle, default: false, scope: Session, phase: 6, spec: "What to build"),
+        (key: "net.port", name: "Port", help: "The server's port.", kind: Int(min: 1, max: 65535), default: 7777, scope: Project, phase: 3, live: true, spec: "What to build"),
+    ],
+)"#;
+
+    fn settings_registry() -> (Registry, SharedSessions) {
+        let sessions = Sessions::sandbox();
+        sessions.set_catalogue(Catalogue::new(vec![
+            euc_reflect::settings::ModuleSettings::from_ron(NET_SETTINGS).unwrap(),
+        ]));
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        (registry, sessions)
+    }
+
+    #[test]
+    fn a_session_opens_with_settings_and_reads_them_back() {
+        let (mut registry, sessions) = settings_registry();
+        let opened = call(
+            &mut registry,
+            "session_open",
+            json!({ "settings": { "net.dev_tokens": true, "net.lag_ms": 80 } }),
+        )
+        .unwrap();
+        let expected = json!({ "net.dev_tokens": true, "net.lag_ms": 80 });
+        assert_eq!(opened["settings"], expected);
+        let got = call(&mut registry, "session_get", json!({ "session": "s1" })).unwrap();
+        assert_eq!(got["settings"], expected);
+
+        let set = call(
+            &mut registry,
+            "session_set",
+            json!({ "session": "s1", "key": "net.lag_ms", "value": 120 }),
+        )
+        .unwrap();
+        assert_eq!(set["value"], 120);
+        let got = call(&mut registry, "session_get", json!({ "session": "s1" })).unwrap();
+        assert_eq!(got["settings"]["net.lag_ms"], 120);
+
+        // A module's surface reads them as a part of the session.
+        let access: Arc<dyn SessionAccess> = sessions;
+        let lag = access
+            .with_session("s1", |session| {
+                Ok(session
+                    .get::<SessionValues>()
+                    .and_then(|values| values.get("net.lag_ms").cloned()))
+            })
+            .unwrap();
+        assert_eq!(lag, Some(SettingValue::Int(120)));
+
+        // A session opened without settings has none.
+        let plain = call(&mut registry, "session_open", json!({})).unwrap();
+        assert_eq!(plain["settings"], json!({}));
+    }
+
+    #[test]
+    fn session_open_refuses_keys_the_session_cannot_take() {
+        let (mut registry, _) = settings_registry();
+        for (settings, pointer, words) in [
+            (
+                json!({ "net.missing": 1 }),
+                "/settings/net.missing",
+                "no module declares",
+            ),
+            (
+                json!({ "net.port": 9000 }),
+                "/settings/net.port",
+                "not a session one",
+            ),
+            (
+                json!({ "net.later": true }),
+                "/settings/net.later",
+                "not built yet",
+            ),
+            (json!({ "net.lag_ms": 900 }), "/settings/net.lag_ms", "500"),
+            (
+                json!({ "net.lag_ms": [1] }),
+                "/settings/net.lag_ms",
+                "expected a boolean",
+            ),
+        ] {
+            let err = call(
+                &mut registry,
+                "session_open",
+                json!({ "settings": settings }),
+            )
+            .unwrap_err();
+            match &err {
+                ToolError::InvalidInput {
+                    pointer: at,
+                    message,
+                } => {
+                    assert_eq!(at, pointer, "{err}");
+                    assert!(message.contains(words), "{err}");
+                }
+                other => panic!("{other}"),
+            }
+        }
+        // Nothing opened.
+        let open = call(&mut registry, "session_open", json!({})).unwrap();
+        assert_eq!(open["session"], "s1");
+    }
+
+    #[test]
+    fn a_restart_setting_is_fixed_once_the_session_opens() {
+        let (mut registry, _) = settings_registry();
+        call(
+            &mut registry,
+            "session_open",
+            json!({ "settings": { "net.dev_tokens": true } }),
+        )
+        .unwrap();
+        let set = |registry: &mut Registry, key: &str, value: Value| {
+            call(
+                registry,
+                "session_set",
+                json!({ "session": "s1", "key": key, "value": value }),
+            )
+        };
+        let err = set(&mut registry, "net.dev_tokens", json!(false)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("`net.dev_tokens` is fixed when the session opens"),
+            "{err}"
+        );
+        // The value it opened with still sets; one it never had is refused, default or not.
+        set(&mut registry, "net.dev_tokens", json!(true)).unwrap();
+        let err = set(&mut registry, "net.later", json!(true)).unwrap_err();
+        assert!(err.to_string().contains("not built yet"), "{err}");
+        let err = set(&mut registry, "net.port", json!(9000)).unwrap_err();
+        assert!(
+            matches!(&err, ToolError::InvalidInput { pointer, .. } if pointer == "/key"),
+            "{err}"
+        );
+        let err = set(&mut registry, "net.lag_ms", json!(-1)).unwrap_err();
+        assert!(
+            matches!(&err, ToolError::InvalidInput { pointer, .. } if pointer == "/value"),
+            "{err}"
+        );
+        let got = call(&mut registry, "session_get", json!({ "session": "s1" })).unwrap();
+        assert_eq!(got["settings"], json!({ "net.dev_tokens": true }));
     }
 }

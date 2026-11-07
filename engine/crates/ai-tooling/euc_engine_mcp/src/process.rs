@@ -251,6 +251,8 @@ impl ProcessSessions {
                 format!("no plugin library at {}", path.display()),
             ));
         }
+        // Refused settings take no child from the pool; the child checks them again.
+        store.check_settings(args.get("settings"))?;
         let memory_mb = args["memory_mb"].as_u64().unwrap_or(self.config.memory_mb);
         let wall_s = args["wall_s"].as_u64().unwrap_or(self.config.wall_s);
         let key = (plugin, memory_mb);
@@ -268,8 +270,12 @@ impl ProcessSessions {
             }
         };
         let deadline = Instant::now() + Duration::from_secs(wall_s);
+        let mut open = json!({ "id": id });
+        if let Some(settings) = args.get("settings") {
+            open["settings"] = settings.clone();
+        }
         let opened = child
-            .call("session_open", &json!({ "id": id }), deadline, memory_mb)
+            .call("session_open", &open, deadline, memory_mb)
             .map_err(|why| ToolError::failed(format!("the process session did not open: {why}")))?;
         let mut output = match opened {
             Ok(output) => output,
