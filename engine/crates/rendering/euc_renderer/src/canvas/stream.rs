@@ -124,6 +124,10 @@ impl Canvas2d {
 
 /// Creates the streaming textures a frame needs and uploads what was written since the last
 /// one. Holds the canvas lock, then the device lock; nothing takes them the other way round.
+///
+/// A device call that fails leaves its work queued for the next frame: a texture that could not
+/// be made stays in the create queue, and a band that could not be written stays dirty. The
+/// rest of the frame's work still runs, and the first error is returned.
 pub(super) fn upload(canvas: &Canvas2d, gpu: &Arc<Mutex<Gpu>>) -> Result<(), RenderError> {
     let Ok(mut s) = canvas.0.lock() else {
         return Ok(());
@@ -134,37 +138,31 @@ pub(super) fn upload(canvas: &Canvas2d, gpu: &Arc<Mutex<Gpu>>) -> Result<(), Ren
     let Ok(mut gpu) = gpu.lock() else {
         return Ok(());
     };
-    let creates = std::mem::take(&mut s.stream_creates);
-    for id in creates {
-        let Some(stream) = s.streams.get(&id) else {
-            continue;
+    let gpu = &mut *gpu;
+    let mut first_error = None;
+    let shared = &mut *s;
+    let streams = &shared.streams;
+    shared.stream_creates.retain(|id| {
+        let Some(stream) = streams.get(id) else {
+            return false;
         };
-        if let Some(old) = gpu.textures.remove(&id) {
-            gpu.device.destroy_texture(old);
+        match create(gpu, *id, stream) {
+            Ok(()) => false,
+            Err(e) => {
+                first_error.get_or_insert(e);
+                true
+            }
         }
-        let texture = gpu.device.create_texture(&TextureDesc::d2(
-            "renderer.canvas2d.streaming",
-            stream.width,
-            stream.height,
-            Format::Rgba8UnormSrgb,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-        ))?;
-        // The staging is transparent until a write, which uploads its own rectangle after this.
-        gpu.device.write_texture(
-            texture,
-            &TextureRegion::full(stream.width, stream.height),
-            &stream.staging,
-            None,
-        )?;
-        gpu.textures.insert(id, texture);
-    }
-    for (id, stream) in s.streams.iter_mut() {
-        let Some([_, y, _, h]) = stream.dirty.take() else {
+    });
+    for (id, stream) in shared.streams.iter_mut() {
+        let Some(band) = stream.dirty else {
             continue;
         };
         let Some(&texture) = gpu.textures.get(id) else {
+            // Not on the device yet (its create failed): the band waits with it.
             continue;
         };
+        let [_, y, _, h] = band;
         // Whole rows of the dirty band: the staging rows are contiguous there, so the upload
         // reads one slice with no repacking.
         let pitch = stream.width * 4;
@@ -174,9 +172,45 @@ pub(super) fn upload(canvas: &Canvas2d, gpu: &Arc<Mutex<Gpu>>) -> Result<(), Ren
             extent: [stream.width, h, 1],
             ..TextureRegion::full(stream.width, h)
         };
-        gpu.device
-            .write_texture(texture, &region, &stream.staging[rows], None)?;
+        match gpu
+            .device
+            .write_texture(texture, &region, &stream.staging[rows], None)
+        {
+            Ok(()) => stream.dirty = None,
+            Err(e) => {
+                first_error.get_or_insert(e.into());
+            }
+        }
     }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Makes stream `id`'s texture on the device, replacing any old one, and writes its staging
+/// (transparent until a write, which uploads its own band after this).
+fn create(gpu: &mut Gpu, id: u32, stream: &Stream) -> Result<(), RenderError> {
+    if let Some(old) = gpu.textures.remove(&id) {
+        gpu.device.destroy_texture(old);
+    }
+    let texture = gpu.device.create_texture(&TextureDesc::d2(
+        "renderer.canvas2d.streaming",
+        stream.width,
+        stream.height,
+        Format::Rgba8UnormSrgb,
+        TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+    ))?;
+    if let Err(e) = gpu.device.write_texture(
+        texture,
+        &TextureRegion::full(stream.width, stream.height),
+        &stream.staging,
+        None,
+    ) {
+        gpu.device.destroy_texture(texture);
+        return Err(e.into());
+    }
+    gpu.textures.insert(id, texture);
     Ok(())
 }
 

@@ -1316,6 +1316,14 @@ Tests:
   after a simulated loss; red again after the next write.
 - `stream_alloc` (harness off): 600 frames of full and rectangle writes allocate nothing.
 
+The review of PR #345 found one must-fix, M1: a failed device call lost work for good. Now a
+create that fails stays queued, a band whose write fails stays dirty, the rest of the frame's
+work still runs, and `upload` returns the first error. `canvas.rs`'s
+`a_refused_streaming_texture_stays_queued_without_blocking_the_others` makes a stream wider than
+the adapter allows ahead of a normal one. Every frame fails while it is queued, and once it is
+removed the normal stream draws, which the old code dropped. The RHI test device cannot fail one
+`write_texture` on demand, so the band retry has no test of its own.
+
 
 ## Module rules for implementers
 

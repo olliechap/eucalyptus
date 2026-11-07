@@ -935,3 +935,42 @@ fn indexed_src_past_the_texture_reads_the_edge() {
     assert_eq!(got, want, "both clamp to the edge texel");
     assert_eq!(rgb(&got, 4, 3, 0), [0, 255, 0]);
 }
+
+/// REND-27: a streaming texture the device refuses stays queued and fails each frame, while the
+/// other streams are still made and drawn; once it is removed, frames succeed again.
+#[test]
+fn a_refused_streaming_texture_stays_queued_without_blocking_the_others() {
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    let mut r = renderer_2d(&device);
+    let feature = Canvas2dFeature::new();
+    let canvas = feature.canvas();
+    r.add_feature(Box::new(feature)).expect("canvas");
+    // Wider than any adapter's largest 2D texture, so every create fails validation.
+    let refused = canvas.create_streaming_texture(1 << 20, 1).unwrap();
+    let tex = canvas.create_streaming_texture(2, 2).unwrap();
+    canvas
+        .write_texture(tex, &[255, 0, 0, 255].repeat(4))
+        .unwrap();
+    let mut frame = CanvasFrame::new(2, 2);
+    frame.clear = [0.0, 0.0, 1.0, 1.0];
+    frame.push(CanvasQuad::new(tex, [0, 0, 2, 2], [0, 0]));
+    canvas.submit(frame);
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 2, 2);
+    for _ in 0..2 {
+        assert!(
+            r.render_and_capture(std::slice::from_ref(&view), ViewId(0))
+                .is_err(),
+            "the refused texture fails every frame it is queued"
+        );
+    }
+    canvas.remove_texture(refused);
+    let image = capture(&mut r, &view);
+    assert_eq!(
+        &image[..3],
+        &[255, 0, 0],
+        "the other stream was made and written"
+    );
+    let _ = device.take_validation_errors();
+}
