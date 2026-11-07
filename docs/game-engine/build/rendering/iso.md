@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 in review (ISO-01 to ISO-06) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06); GPU path started (ISO-07a) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `33ddbfb` |
 
@@ -15,7 +15,10 @@
   and exploration masks. A 2D isometric game in its own repository has a CPU version of most of
   v1; its feedback of 2026-11-07 is the source of these WPs. The engine takes no code or content
   from it: each WP builds from the spec and proves itself with generated scenes.
-- **Missing:** the GPU path (ISO-07).
+- **Built (review):** analytic primitives on the GPU into offscreen targets, matching the CPU
+  (ISO-07a).
+- **Missing:** GPU sprites, the canvas pass, GPU shading passes and GPU baking (ISO-07b to
+  ISO-07e).
 
 ## Work packages
 
@@ -225,16 +228,108 @@ in place bakes nothing; scrolling 40 views under a three-view budget stays under
 evicts a chunk in view, bakes each chunk once, and bakes evicted chunks again on return; a mask
 shows seen ground, fogs unseen ground and dithers the falloff ring.
 
-### ISO-07 GPU path
+The GPU path, ISO-07, was split on 2026-11-07, after Ollie decided the Open question (analytic: instanced quads with
+analytic depth in the fragment shader), into ISO-07a to ISO-07e below. The CPU path stays the
+reference: each part is checked against it.
+
+### ISO-07a GPU primitives with analytic depth
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | ISO-06 | todo |
+| P3c | M | ISO-02 | review |
 
-**Scope.** The same frame on the GPU, checked against the CPU reference, once the module spec's
-Open question on how is decided by a person. Split before it starts.
+**Scope.** A WGSL pipeline in `euc_iso::gpu` that draws boxes, roofs, spheres, capsules and
+cylinders as instanced quads over each primitive's pixel bounds. The fragment shader traces the
+CPU reference's ray (analytic ray-primitive intersection). It writes colour, depth, the coarse
+normal and the paint code into offscreen targets of canvas size, depth-tested so nearer wins and
+the earlier draw wins ties. Instances are built as the CPU builds its primitives, and the targets
+read back as `Texel`s. Tests: per-pixel comparison with `IsoFrame::draw` for the generated scene
+and a 500-primitive crowd from three views: at most 0.2% of pixels differing, depth within 1 mm,
+normals within 2/127. The tests skip with a message when there is no adapter.
 
-**Spec.** The iso module spec's design and Open questions.
+**Spec.** The iso module spec's design ("One reference, two paths") and its decided Open
+question on the GPU path.
+
+**Built (review).** In `src/gpu/`: `iso.wgsl` (one pipeline: instanced quads, the CPU's ray
+tests per fragment, colour to `Rgba8Unorm`, a `Rgba32Uint` surface target with the depth's
+bits, the normal, the paint code and a drawn flag, and `frag_depth` mapped over the frame's depth
+range into `Depth32Float` with a Greater test, so equal depths keep the earlier draw);
+`instances.rs` (`IsoInstance`, 144 bytes, and `gpu_instances`); `mod.rs` (`IsoGpu::new(&Device)`,
+`frame(w, h)`, `draw(&mut frame, &IsoProjection, &[Draw]) -> IsoGpuReport`, `read_texels`). It
+uses `euc_rhi` (L2), which the renderer links already, so a 2D build gains no crate.
+
+Measured on lavapipe: no pixel differs in the generated scene (160 × 90) or the 500-primitive
+crowd at 480 × 270 from the dimetric, a yaw 0.7 and pitch 0.9, and the top-down view; depth
+within 1.1e-4 m, normals within 1/127. The tolerances above leave room for other GPUs.
+
+Differences from the scope:
+- Upright sprites are skipped and counted (`skipped_sprites`); they need an atlas (ISO-07b).
+- `gpu_instances` repeats the CPU's per-primitive preparation (`frame.rs`'s private
+  `prepare_one`) rather than sharing it. The comparison tests catch drift; sharing it is a
+  small follow-up.
+- `IsoGpu::draw` clears the frame first, since the depth mapping is per frame; it does not add
+  onto an earlier draw as `IsoFrame::draw` can.
+- The targets are offscreen; the canvas pass is ISO-07c.
+
+### ISO-07b Upright sprites on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | S | ISO-07a | todo |
+
+**Scope.** Sprite images packed into an atlas texture, uploaded when a frame's images change.
+Sprites are drawn as instances whose fragment reads the texel, drops alpha under 128, and gives
+the card depth that rises row by row from the feet, as the CPU does. Tests: the generated scene
+with its sprite matches `IsoFrame::draw` within ISO-07a's tolerance, and a sprite behind a wall
+is hidden row by row on the GPU as on the CPU.
+
+**Spec.** The iso module spec's primitives item; ISO-02's sprite rule.
+
+### ISO-07c GPU frames in the canvas pass
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-07a, REND-27 | todo |
+
+**Scope.** The GPU frame drawn inside the pixel canvas's pass instead of uploaded from the CPU. A
+small additive hook in `euc_renderer`'s canvas, named in both module specs, lets a peer record a
+pass into a canvas texture before the canvas's quads. An `IsoGpu` frame then fills that texture
+each frame, so canvas lights, grade, ink layers and HUD text draw on top unchanged, and the 3D
+world stack stays unlinked. Tests: a `Forward2d` capture of a generated scene drawn through the
+GPU path equals the same scene uploaded from `IsoFrame` within tolerance; HUD text and a canvas
+light over it match the CPU-upload capture; the lean 2D client links no world crate.
+
+**Spec.** The iso module spec's "Output is canvas textures" and Integration points; the renderer
+spec's pixel canvas (REND-25 to REND-27).
+
+### ISO-07d Shading, shadows, edges and AO on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-07c, ISO-04 | todo |
+
+**Scope.** Ramps with the world-fixed Bayer dither, sun-view depth shadows, depth-edge outlines
+and rims, and ambient occlusion as full-screen passes over the GPU surface target, honouring
+`iso.dither` and `iso.edge_outlines`. Tests: each pass on and off matches `IsoFrame::shade`,
+`shadows`, `edges` and `ambient_occlusion` on the same scene within a stated tolerance (dither
+thresholds exact where both agree on the ramp step); the dither stays fixed as the camera scrolls
+by whole pixels.
+
+**Spec.** The iso module spec's shading item; `iso.settings.ron`.
+
+### ISO-07e Baked chunks and the frame budget on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | M | ISO-07d, ISO-06 | todo |
+
+**Scope.** ISO-06's cached chunk rasters kept as GPU textures. Dynamic primitives are
+depth-tested against them, the exploration mask dither is applied, and eviction stays under the
+memory budget. A bench draws a 480 × 270 frame of 500 primitives plus baked ground under an
+`euc_verify` budget. Tests: a baked GPU frame equals a fully redrawn GPU frame and the CPU baked
+frame within tolerance; eviction under budget; the bench reports against its budget.
+
+**Spec.** The iso module spec's baking item and Performance budgets; TILE-08.
 
 ## Module rules for implementers
 

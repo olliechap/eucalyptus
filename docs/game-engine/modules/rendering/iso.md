@@ -38,7 +38,11 @@
 - `ChunkCache`: static scenery baked per chunk under a memory budget and composed under dynamic
   primitives texel for texel, and TILE-08 exploration masks drawn as a dither.
 
-**Still to do.** The GPU path (ISO-07).
+The GPU path's first part (ISO-07a, review): `IsoGpu` draws the same primitives as instanced
+quads with analytic depth into offscreen targets, matching the CPU per pixel on lavapipe.
+
+**Still to do.** GPU sprites, drawing GPU frames in the canvas pass, the shading passes and
+baking on the GPU (ISO-07b to ISO-07e).
 
 ## Purpose and scope
 
