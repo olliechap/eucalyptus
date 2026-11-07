@@ -28,6 +28,7 @@ pub use gpu::{
     IsoInstances, SpriteAtlas, CHUNKS_SHADER, COLOR_FORMAT, DEPTH_FORMAT, GPU_BAKED_TEXEL_BYTES,
     INSTANCE_BYTES, ISO_SHADER, MAX_ATLAS_SIDE, SURFACE_FORMAT,
 };
+pub use gpu::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
 pub use passes::{sun_projection, EdgeStyle, EDGE_OUTLINES, MAX_SHADOW_SIDE};
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{

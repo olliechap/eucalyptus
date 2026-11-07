@@ -10,6 +10,7 @@
 
 mod chunks;
 mod instances;
+mod passes;
 
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -24,6 +25,7 @@ pub use chunks::{GpuChunkCache, CHUNKS_SHADER, GPU_BAKED_TEXEL_BYTES};
 pub use instances::{
     gpu_instances, IsoInstance, IsoInstances, SpriteAtlas, INSTANCE_BYTES, MAX_ATLAS_SIDE,
 };
+pub use passes::{IsoGpuLight, IsoGpuPasses, IsoGpuSunView, LIGHT_FORMAT, PASSES_SHADER};
 
 use crate::frame::{Draw, Texel};
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};

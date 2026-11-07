@@ -1,0 +1,542 @@
+//! The shading passes on the GPU (ISO-07d): shadows from a sun-view depth frame, ambient
+//! occlusion, ramps with the world-fixed Bayer dither, and depth-edge outlines and rims, as
+//! full-screen fragment passes over an [`IsoGpuFrame`]'s surface target.
+//!
+//! The CPU passes ([`IsoFrame::shadows`](crate::IsoFrame::shadows),
+//! [`ambient_occlusion`](crate::IsoFrame::ambient_occlusion),
+//! [`shade`](crate::IsoFrame::shade) and [`edges`](crate::IsoFrame::edges)) are the reference:
+//! each pass here follows the same rules from the same parameters, and the tests compare the two
+//! pixel by pixel. Run them in the CPU's order: [`IsoGpuPasses::shadows`] and
+//! [`IsoGpuPasses::ambient_occlusion`] into an [`IsoGpuLight`], then [`IsoGpuPasses::shade`],
+//! then [`IsoGpuPasses::edges`].
+
+use euc_math::Vec3;
+use euc_rhi::{
+    BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BufferDesc, BufferUsage, ColorAttachment, ColorTarget, Device,
+    Format, GraphicsPipelineDesc, PipelineDesc, PipelineHandle, PipelineStatus, RenderPassDesc,
+    RhiError, ShaderLibrary, ShaderStages, Texture, TextureDesc, TextureUsage,
+};
+
+use super::{invalid, IsoGpu, IsoGpuFrame, COLOR_FORMAT};
+use crate::frame::{Draw, Rgba8};
+use crate::gpu::gpu_instances;
+use crate::passes::{sun_projection, EdgeStyle};
+use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
+use crate::shade::{IsoShading, Palette, Sun, MAX_RAMP_STEPS};
+
+/// The passes' shader: one vertex entry (`vs`, a full-screen triangle) and the fragment entries
+/// `fs_shadow`, `fs_ao`, `fs_shade` and `fs_edges`.
+pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
+
+/// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
+pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
+
+const PARAM_WORDS: usize = 44;
+const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS;
+const FLAG_DITHER: u32 = 1;
+
+/// What the shadow and occlusion passes leave for [`IsoGpuPasses::shade`]: per pixel the
+/// [`Texel::shadowed`](crate::Texel::shadowed) flag and the
+/// [`Texel::occlusion`](crate::Texel::occlusion) byte. A new one is all lit and open.
+pub struct IsoGpuLight {
+    width: u32,
+    height: u32,
+    texture: Texture,
+}
+
+impl IsoGpuLight {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The target ([`LIGHT_FORMAT`]), sampleable.
+    pub fn texture(&self) -> Texture {
+        self.texture
+    }
+}
+
+/// The view the shadow pass drew the casters from: what [`sun_projection`] framed, and its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IsoGpuSunView {
+    pub projection: IsoProjection,
+    pub width: u32,
+    pub height: u32,
+}
+
+struct Pass {
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+}
+
+/// The four shading passes' pipelines, on one device.
+pub struct IsoGpuPasses {
+    device: Device,
+    shadow: Pass,
+    ao: Pass,
+    shade: Pass,
+    edges: Pass,
+}
+
+impl IsoGpuPasses {
+    /// Builds the pipelines on `device`.
+    pub fn new(device: &Device) -> Result<Self, RhiError> {
+        use BindingType as B;
+        let library = ShaderLibrary::new();
+        let mut light = ColorTarget::new(LIGHT_FORMAT);
+        light.write_mask = 0b01;
+        let shadow = pass(
+            device,
+            &library,
+            "shadow",
+            &[
+                (0, B::UniformBuffer),
+                (1, B::TEXTURE_2D_UINT),
+                (2, B::TEXTURE_2D_UINT),
+            ],
+            light,
+        )?;
+        light.write_mask = 0b10;
+        let ao = pass(
+            device,
+            &library,
+            "ao",
+            &[(0, B::UniformBuffer), (1, B::TEXTURE_2D_UINT)],
+            light,
+        )?;
+        let shade = pass(
+            device,
+            &library,
+            "shade",
+            &[
+                (0, B::UniformBuffer),
+                (1, B::TEXTURE_2D_UINT),
+                (3, B::TEXTURE_2D_UNFILTERED),
+                (4, B::STORAGE_READ),
+            ],
+            ColorTarget::new(COLOR_FORMAT),
+        )?;
+        let edges = pass(
+            device,
+            &library,
+            "edges",
+            &[(0, B::UniformBuffer), (1, B::TEXTURE_2D_UINT)],
+            ColorTarget::new(COLOR_FORMAT),
+        )?;
+        Ok(Self {
+            device: device.clone(),
+            shadow,
+            ao,
+            shade,
+            edges,
+        })
+    }
+
+    /// A light target for `frame`, all lit and open.
+    pub fn light(&self, frame: &IsoGpuFrame) -> Result<IsoGpuLight, RhiError> {
+        let texture = self.device.create_texture(&TextureDesc::d2(
+            "iso.gpu.light",
+            frame.width(),
+            frame.height(),
+            LIGHT_FORMAT,
+            TextureUsage::COLOR_TARGET | TextureUsage::SAMPLED | TextureUsage::COPY_SRC,
+        ))?;
+        self.device.submit_with("iso.gpu.light.clear", |enc| {
+            enc.begin_render_pass(&RenderPassDesc {
+                label: "iso.gpu.light.clear".into(),
+                color: vec![ColorAttachment::clear(texture, [0.0; 4])],
+                depth: None,
+                timestamps: None,
+            });
+            enc.end_render_pass();
+        });
+        Ok(IsoGpuLight {
+            width: frame.width(),
+            height: frame.height(),
+            texture,
+        })
+    }
+
+    /// Frees a light target.
+    pub fn destroy_light(&self, light: IsoGpuLight) {
+        self.device.destroy_texture(light.texture);
+    }
+
+    /// Marks every drawn pixel of `frame` the sun cannot see as shadowed in `light`, as
+    /// [`IsoFrame::shadows`](crate::IsoFrame::shadows) does: `casters` are drawn with `gpu`
+    /// from the sun's view ([`sun_projection`] at `proj`'s pixels a metre) into a second
+    /// frame, and a pixel is in shadow when that frame holds something nearer the sun than the
+    /// pixel's world point by more than two sun texels.
+    ///
+    /// The CPU frames the frame's drawn points; this frames, without reading the frame back,
+    /// the canvas between the lowest and highest depth the casters on it reach, which holds
+    /// every drawn point when the receivers are among the casters. The sun view's origin is
+    /// whole pixels either way, so its texels fall on the same world grid. Returns that view,
+    /// or `None` (nothing shadowed) for a sun at or below the horizon or no caster on the
+    /// canvas.
+    pub fn shadows(
+        &self,
+        gpu: &IsoGpu,
+        frame: &IsoGpuFrame,
+        light: &mut IsoGpuLight,
+        proj: &IsoProjection,
+        sun: &Sun,
+        casters: &[Draw<'_>],
+    ) -> Result<Option<IsoGpuSunView>, RhiError> {
+        check_light(frame, light)?;
+        let basis = proj.basis();
+        let (w, h) = (frame.width(), frame.height());
+        let built = gpu_instances(&basis, casters, w, h);
+        let lo = built
+            .instances
+            .iter()
+            .map(|i| i.floor_depth())
+            .fold(f32::INFINITY, f32::min);
+        let hi = built
+            .instances
+            .iter()
+            .map(|i| i.extra[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let view = (lo <= hi)
+            .then(|| {
+                sun_projection(
+                    sun,
+                    proj.pixels_per_metre,
+                    canvas_volume(&basis, w, h, lo, hi),
+                )
+            })
+            .flatten()
+            .map(|(projection, width, height)| IsoGpuSunView {
+                projection,
+                width,
+                height,
+            });
+        let mut params = Params::new(&basis, w, h);
+        let mut sun_frame = None;
+        if let Some(v) = view {
+            let mut f = gpu.frame(v.width, v.height)?;
+            if let Err(e) = gpu.draw(&mut f, &v.projection, casters) {
+                gpu.destroy_frame(f);
+                return Err(e);
+            }
+            let sb = v.projection.basis();
+            params.vec4f(4, [sb.cos_yaw, sb.sin_yaw, sb.cos_pitch, sb.sin_pitch]);
+            // Two sun texels of slack, so a surface does not shadow itself.
+            let bias = 2.0 / v.projection.pixels_per_metre;
+            params.vec4f(5, [sb.pixels_per_metre, sb.origin.x, sb.origin.y, bias]);
+            params.vec4u(6, [v.width, v.height, 0, 0]);
+            sun_frame = Some(f);
+        }
+        let sun_surface = sun_frame.as_ref().map_or(frame.surface(), |f| f.surface());
+        let result = self.run(
+            "iso.gpu.shadow",
+            &self.shadow,
+            light.texture,
+            &params,
+            vec![
+                (1, BindingResource::Texture(frame.surface())),
+                (2, BindingResource::Texture(sun_surface)),
+            ],
+        );
+        if let Some(f) = sun_frame {
+            gpu.destroy_frame(f);
+        }
+        result.map(|()| view)
+    }
+
+    /// Sets every drawn pixel's occlusion in `light`, as
+    /// [`IsoFrame::ambient_occlusion`](crate::IsoFrame::ambient_occlusion) does: the world
+    /// points `radius` pixels away in eight directions that rise above the pixel's surface
+    /// within `range` metres occlude it.
+    pub fn ambient_occlusion(
+        &self,
+        frame: &IsoGpuFrame,
+        light: &mut IsoGpuLight,
+        proj: &IsoProjection,
+        radius: u32,
+        range: f32,
+    ) -> Result<(), RhiError> {
+        check_light(frame, light)?;
+        let mut params = Params::new(&proj.basis(), frame.width(), frame.height());
+        let r = i32::try_from(radius.max(1)).unwrap_or(i32::MAX);
+        params.vec4i(8, [r, 0, 0, 0]);
+        params.vec4f(9, [if range > 0.0 { range } else { 1.0 }, 0.0, 0.0, 0.0]);
+        self.run(
+            "iso.gpu.ao",
+            &self.ao,
+            light.texture,
+            &params,
+            vec![(1, BindingResource::Texture(frame.surface()))],
+        )
+    }
+
+    /// Colours every ramp-painted pixel of `frame` from its normal, `sun` and `light`, as
+    /// [`IsoFrame::shade`](crate::IsoFrame::shade) does: the light level picks a step of its
+    /// ramp in `palette`, dithered by the 4×4 Bayer matrix indexed from `proj`'s floored
+    /// origin when `shading.dither` is on. Flat pixels keep their colour; a ramp missing from
+    /// `palette` shows magenta.
+    pub fn shade(
+        &self,
+        frame: &mut IsoGpuFrame,
+        light: &IsoGpuLight,
+        proj: &IsoProjection,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+    ) -> Result<(), RhiError> {
+        check_light(frame, light)?;
+        let mut params = Params::new(&proj.basis(), frame.width(), frame.height());
+        let count = u32::try_from(palette.ramps.len()).unwrap_or(u32::MAX);
+        let flags = if shading.dither { FLAG_DITHER } else { 0 };
+        params.vec4u(3, [frame.width(), frame.height(), count, flags]);
+        let d = sun.direction.normalize_or_zero();
+        params.vec4f(7, [d.x, d.y, d.z, sun.ambient.clamp(0.0, 1.0)]);
+        let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
+        params.vec4i(8, [1, origin[0], origin[1], 0]);
+        let mut words = Vec::with_capacity(palette.ramps.len().max(1) * RAMP_WORDS);
+        for ramp in &palette.ramps {
+            let steps = ramp.steps();
+            words.push(steps.len() as u32);
+            words.extend(steps.iter().map(|c| u32::from_le_bytes(*c)));
+            words.resize(words.len() + MAX_RAMP_STEPS - steps.len(), 0);
+        }
+        if words.is_empty() {
+            words.resize(RAMP_WORDS, 0);
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let ramps = self.device.create_buffer_init(
+            &BufferDesc::new("iso.gpu.ramps", bytes.len() as u64, BufferUsage::STORAGE),
+            &bytes,
+        )?;
+        let result = self.run(
+            "iso.gpu.shade",
+            &self.shade,
+            frame.color(),
+            &params,
+            vec![
+                (1, BindingResource::Texture(frame.surface())),
+                (3, BindingResource::Texture(light.texture)),
+                (4, BindingResource::buffer(ramps)),
+            ],
+        );
+        self.device.destroy_buffer(ramps);
+        result
+    }
+
+    /// Outlines silhouettes and lights rims of `frame` where depth jumps by more than
+    /// `style.threshold`, as [`IsoFrame::edges`](crate::IsoFrame::edges) does, when
+    /// `shading.edge_outlines` is on; nothing otherwise. Run it after [`Self::shade`].
+    pub fn edges(
+        &self,
+        frame: &mut IsoGpuFrame,
+        shading: &IsoShading,
+        style: &EdgeStyle,
+    ) -> Result<(), RhiError> {
+        if !shading.edge_outlines {
+            return Ok(());
+        }
+        let mut params = Params::sized(frame.width(), frame.height());
+        params.vec4f(9, [1.0, style.threshold, 0.0, 0.0]);
+        params.vec4u(10, [rgba(style.outline), rgba(style.rim), 0, 0]);
+        self.run(
+            "iso.gpu.edges",
+            &self.edges,
+            frame.color(),
+            &params,
+            vec![(1, BindingResource::Texture(frame.surface()))],
+        )
+    }
+
+    /// Reads `light` back, row by row: each pixel's shadowed flag and occlusion byte, as
+    /// [`Texel::shadowed`](crate::Texel::shadowed) and
+    /// [`Texel::occlusion`](crate::Texel::occlusion) hold them. Blocks until the GPU is done.
+    pub fn read_light(&self, light: &IsoGpuLight) -> Result<Vec<(bool, u8)>, RhiError> {
+        let bytes = self.device.read_texture(light.texture, 0, 0)?.bytes;
+        let n = light.width as usize * light.height as usize;
+        if bytes.len() != n * 2 {
+            return Err(RhiError::Readback(format!(
+                "iso light readback of {} bytes for {n} pixels",
+                bytes.len()
+            )));
+        }
+        Ok(bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[s, o]| (*s > 127, *o))
+            .collect())
+    }
+
+    /// Records one full-screen pass of `pass` into `target`, keeping what is there.
+    fn run(
+        &self,
+        label: &str,
+        pass: &Pass,
+        target: Texture,
+        params: &Params,
+        resources: Vec<(u32, BindingResource)>,
+    ) -> Result<(), RhiError> {
+        let bytes = params.bytes();
+        let uniform = self.device.create_buffer_init(
+            &BufferDesc::new(label, bytes.len() as u64, BufferUsage::UNIFORM),
+            &bytes,
+        )?;
+        let mut entries = vec![BindGroupEntry {
+            binding: 0,
+            resource: BindingResource::buffer(uniform),
+        }];
+        entries.extend(
+            resources
+                .into_iter()
+                .map(|(binding, resource)| BindGroupEntry { binding, resource }),
+        );
+        let group = BindGroupDesc {
+            label: label.into(),
+            layout: pass.layout,
+            entries,
+        };
+        self.device.submit_with(label, |enc| {
+            enc.begin_render_pass(&RenderPassDesc {
+                label: label.into(),
+                color: vec![ColorAttachment::load(target)],
+                depth: None,
+                timestamps: None,
+            });
+            enc.set_pipeline(pass.pipeline);
+            enc.bind_transient(0, &group);
+            enc.draw(3, 1, 0, 0);
+            enc.end_render_pass();
+        });
+        self.device.destroy_buffer(uniform);
+        Ok(())
+    }
+}
+
+fn pass(
+    device: &Device,
+    library: &ShaderLibrary,
+    name: &str,
+    bindings: &[(u32, BindingType)],
+    target: ColorTarget,
+) -> Result<Pass, RhiError> {
+    let label = format!("iso.gpu.{name}");
+    let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+        label.clone(),
+        bindings
+            .iter()
+            .map(|(b, ty)| BindGroupLayoutEntry::new(*b, ShaderStages::FRAGMENT, *ty))
+            .collect(),
+    ))?;
+    let mut desc = GraphicsPipelineDesc::new(label.clone(), library.stage(PASSES_SHADER, "vs"));
+    desc.fragment = Some(library.stage(PASSES_SHADER, &format!("fs_{name}")));
+    desc.color_targets = vec![target];
+    desc.layouts = vec![layout];
+    let cache = device.pipeline_cache();
+    let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), library);
+    if cache.status(pipeline) != PipelineStatus::Ready {
+        return Err(RhiError::Pipeline(
+            cache
+                .error(pipeline)
+                .unwrap_or_else(|| format!("{label} failed")),
+        ));
+    }
+    Ok(Pass { pipeline, layout })
+}
+
+fn check_light(frame: &IsoGpuFrame, light: &IsoGpuLight) -> Result<(), RhiError> {
+    if (frame.width(), frame.height()) != (light.width, light.height) {
+        return Err(invalid("an iso light target must match its frame's size"));
+    }
+    Ok(())
+}
+
+fn rgba(c: Rgba8) -> u32 {
+    u32::from_le_bytes(c)
+}
+
+/// The eight corners of the canvas between depths `lo` and `hi`: every point drawn there lies
+/// inside, since a pixel's world point is linear in its position and depth.
+fn canvas_volume(basis: &IsoBasis, w: u32, h: u32, lo: f32, hi: f32) -> impl Iterator<Item = Vec3> {
+    let toward = basis.toward_camera();
+    let (w, h) = (w as f32, h as f32);
+    let corners = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]];
+    let basis = *basis;
+    corners.into_iter().flat_map(move |[x, y]| {
+        let g = basis.screen_to_plane(euc_math::Vec2::new(x, y), 0.0);
+        let g = Vec3::new(g.x, g.y, 0.0);
+        let at = basis.depth(g);
+        [lo, hi].map(move |d| g + toward * (d - at))
+    })
+}
+
+/// The shader's uniforms (`Params` in `passes.wgsl`): eleven vec4s.
+struct Params {
+    words: [u32; PARAM_WORDS],
+}
+
+impl Params {
+    /// The view and canvas every pass reads.
+    fn new(basis: &IsoBasis, w: u32, h: u32) -> Self {
+        // As IsoBasis::screen_to_plane clamps it.
+        let sin_pitch = if basis.sin_pitch.abs() < MIN_PITCH {
+            MIN_PITCH.copysign(basis.sin_pitch)
+        } else {
+            basis.sin_pitch
+        };
+        let toward = basis.toward_camera();
+        let mut p = Self::sized(w, h);
+        p.vec4f(
+            0,
+            [
+                basis.cos_yaw,
+                basis.sin_yaw,
+                basis.cos_pitch,
+                basis.sin_pitch,
+            ],
+        );
+        p.vec4f(
+            1,
+            [
+                basis.pixels_per_metre,
+                basis.origin.x,
+                basis.origin.y,
+                sin_pitch,
+            ],
+        );
+        p.vec4f(2, [toward.x, toward.y, toward.z, 0.0]);
+        p
+    }
+
+    /// Only the canvas size, for a pass that reads no view.
+    fn sized(w: u32, h: u32) -> Self {
+        let mut p = Self {
+            words: [0; PARAM_WORDS],
+        };
+        p.vec4u(3, [w, h, 0, 0]);
+        p
+    }
+
+    fn vec4u(&mut self, slot: usize, v: [u32; 4]) {
+        self.words[slot * 4..slot * 4 + 4].copy_from_slice(&v);
+    }
+
+    fn vec4f(&mut self, slot: usize, v: [f32; 4]) {
+        self.vec4u(slot, v.map(f32::to_bits));
+    }
+
+    fn vec4i(&mut self, slot: usize, v: [i32; 4]) {
+        self.vec4u(slot, v.map(|i| i as u32));
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "passes_tests.rs"]
+mod tests;
