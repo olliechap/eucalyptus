@@ -74,6 +74,94 @@ fn nlerp(a: Quat, b: Quat, t: f32) -> Quat {
     })
 }
 
+/// A set of a rig's bones, by index (ISO-12), for blending a clip over part of a figure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BoneMask {
+    bits: [u64; MAX_BONES / 64],
+}
+
+impl BoneMask {
+    /// No bones.
+    pub const NONE: BoneMask = BoneMask {
+        bits: [0; MAX_BONES / 64],
+    };
+    /// Every bone.
+    pub const ALL: BoneMask = BoneMask {
+        bits: [u64::MAX; MAX_BONES / 64],
+    };
+
+    /// The mask of `bones`; indices past [`MAX_BONES`] are left out.
+    pub fn of(bones: &[u16]) -> Self {
+        let mut m = Self::NONE;
+        for &b in bones {
+            m.insert(b);
+        }
+        m
+    }
+
+    pub fn insert(&mut self, bone: u16) {
+        if (bone as usize) < MAX_BONES {
+            self.bits[bone as usize / 64] |= 1 << (bone % 64);
+        }
+    }
+
+    pub fn remove(&mut self, bone: u16) {
+        if (bone as usize) < MAX_BONES {
+            self.bits[bone as usize / 64] &= !(1 << (bone % 64));
+        }
+    }
+
+    pub fn contains(&self, bone: u16) -> bool {
+        (bone as usize) < MAX_BONES && self.bits[bone as usize / 64] & (1 << (bone % 64)) != 0
+    }
+
+    /// The bones in either mask.
+    pub fn union(self, other: BoneMask) -> BoneMask {
+        let mut bits = self.bits;
+        for (b, o) in bits.iter_mut().zip(other.bits) {
+            *b |= o;
+        }
+        BoneMask { bits }
+    }
+
+    /// The bones not in this mask.
+    pub fn inverse(self) -> BoneMask {
+        BoneMask {
+            bits: self.bits.map(|b| !b),
+        }
+    }
+}
+
+/// One bone's blend: `b` at `weight` 0, `a` at 1, exactly; between, the normalised lerp on the
+/// shorter arc.
+fn blend_one(a: Quat, b: Quat, weight: f32) -> Quat {
+    if weight.is_nan() || weight <= 0.0 {
+        b
+    } else if weight >= 1.0 {
+        a
+    } else {
+        nlerp(b, a, weight)
+    }
+}
+
+/// Blends two local poses (turns from rest, as [`Rig::pose`] takes them) into `out` (ISO-12):
+/// each bone in `mask` goes from `b` at `weight` 0 to `a` at 1 (exactly at both ends), and every
+/// other bone keeps `b`. A pose shorter than the other is the identity past its end. So a keyed
+/// clip's pose as `a` with a mask of the arms drives the arms over procedural legs in `b`.
+/// Clears `out` first; reuses its storage.
+pub fn blend_poses(a: &[Quat], b: &[Quat], weight: f32, mask: &BoneMask, out: &mut Vec<Quat>) {
+    out.clear();
+    let n = a.len().max(b.len());
+    out.extend((0..n).map(|i| {
+        let qb = b.get(i).copied().unwrap_or(Quat::IDENTITY);
+        if i < MAX_BONES && mask.contains(i as u16) {
+            blend_one(a.get(i).copied().unwrap_or(Quat::IDENTITY), qb, weight)
+        } else {
+            qb
+        }
+    }));
+}
+
 fn clamp_time(t: f32, duration: f32) -> f32 {
     if t.is_finite() {
         t.clamp(0.0, duration.max(0.0))
@@ -229,6 +317,23 @@ impl Rig {
 
     pub fn parts(&self) -> &[Part] {
         &self.parts
+    }
+
+    /// The mask of `bone` and every bone below it (ISO-12): an arm and its hand, so a clip can
+    /// drive them while code drives the rest. Empty for a bone the rig does not have.
+    pub fn subtree_mask(&self, bone: u16) -> BoneMask {
+        let mut mask = BoneMask::NONE;
+        if bone as usize >= self.bones.len() {
+            return mask;
+        }
+        mask.insert(bone);
+        // Parents come first, so one pass in order finds every descendant.
+        for (i, b) in self.bones.iter().enumerate().skip(bone as usize + 1) {
+            if b.parent.is_some_and(|p| mask.contains(p)) {
+                mask.insert(i as u16);
+            }
+        }
+        mask
     }
 
     /// Adds a bone and returns its index. Its parent must already be in the rig.
@@ -456,24 +561,55 @@ impl FigureClip {
             let Some(slot) = out.get_mut(track.bone as usize) else {
                 continue;
             };
-            let keys = &track.keys;
-            let next = keys.partition_point(|k| k.time_s <= t);
-            *slot = match (
-                next.checked_sub(1).map(|i| keys[i]),
-                keys.get(next).copied(),
-            ) {
-                (None, None) => continue,
-                (None, Some(k)) | (Some(k), None) => k.rotation,
-                (Some(a), Some(b)) => {
-                    let span = b.time_s - a.time_s;
-                    let f = if span > 0.0 {
-                        (t - a.time_s) / span
-                    } else {
-                        1.0
-                    };
-                    nlerp(a.rotation, b.rotation, f.clamp(0.0, 1.0))
-                }
+            if let Some(q) = sample_track(&track.keys, t) {
+                *slot = q;
+            }
+        }
+    }
+
+    /// Blends this clip at `time_s` over `pose` in place (ISO-12): each bone of `pose` in `mask`
+    /// goes toward the clip's turn for it (the identity for a bone without keys) by `weight`, 0
+    /// leaving it and 1 taking the clip's exactly; the other bones keep `pose`. The same as
+    /// [`blend_poses`] of [`FigureClip::sample`] over `pose`, with no allocation, so code can
+    /// pose the legs and a clip the arms each frame.
+    pub fn sample_over(&self, time_s: f32, weight: f32, mask: &BoneMask, pose: &mut [Quat]) {
+        if weight.is_nan() || weight <= 0.0 {
+            return;
+        }
+        let t = clamp_time(time_s, self.duration_s);
+        let mut tracks = self.tracks.iter().peekable();
+        for (i, slot) in pose.iter_mut().enumerate().take(MAX_BONES) {
+            // Tracks are in bone order.
+            while tracks.next_if(|tr| (tr.bone as usize) < i).is_some() {}
+            let keyed = tracks
+                .peek()
+                .filter(|tr| tr.bone as usize == i)
+                .and_then(|tr| sample_track(&tr.keys, t));
+            if !mask.contains(i as u16) {
+                continue;
+            }
+            *slot = blend_one(keyed.unwrap_or(Quat::IDENTITY), *slot, weight);
+        }
+    }
+}
+
+/// A track's turn at `t` (already clamped into the clip), `None` without keys.
+fn sample_track(keys: &[FigureKey], t: f32) -> Option<Quat> {
+    let next = keys.partition_point(|k| k.time_s <= t);
+    match (
+        next.checked_sub(1).map(|i| keys[i]),
+        keys.get(next).copied(),
+    ) {
+        (None, None) => None,
+        (None, Some(k)) | (Some(k), None) => Some(k.rotation),
+        (Some(a), Some(b)) => {
+            let span = b.time_s - a.time_s;
+            let f = if span > 0.0 {
+                (t - a.time_s) / span
+            } else {
+                1.0
             };
+            Some(nlerp(a.rotation, b.rotation, f.clamp(0.0, 1.0)))
         }
     }
 }

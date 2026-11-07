@@ -5,7 +5,7 @@
 //! back ([`IsoProjection`], [`IsoCamera`]) and draws depth-tested primitives into an
 //! [`IsoFrame`] on the CPU, the reference every faster path is checked against: ramps and
 //! dither ([`Ramp`], [`IsoFrame::shade`]), shadows, edges and ambient occlusion, and figures
-//! posed from bones ([`Rig`]). Baked
+//! posed from bones ([`Rig`]), with clips blended over part of a rig ([`blend_poses`]). Baked
 //! chunks ([`ChunkCache`]) may sway and take decals; a ground pass ([`IsoFrame::draw_ground`])
 //! floors the scene; anchored objects reveal whole through an under layer
 //! ([`reveal_anchors`]), and [`IsoFrame::cut_near`] and [`IsoFrame::xray`] see through what
@@ -27,8 +27,9 @@ pub use bake::{
     draw_explore_mask, BakeReport, ChunkCache, ChunkKey, Decal, DecalShape, FLUTTER_FPS,
 };
 pub use figure::{
-    rotation_about, Bone, BonePose, ClipPlayer, FigureClip, FigureError, FigureKey, FigureNotify,
-    FigurePlacement, FigureTrack, Part, PartShape, Rig, MAX_BONES, MAX_LOOPS_PER_TICK,
+    blend_poses, rotation_about, Bone, BoneMask, BonePose, ClipPlayer, FigureClip, FigureError,
+    FigureKey, FigureNotify, FigurePlacement, FigureTrack, Part, PartShape, Rig, MAX_BONES,
+    MAX_LOOPS_PER_TICK,
 };
 pub use frame::{
     sway_offset, Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, Texel, BAND_ROWS,
