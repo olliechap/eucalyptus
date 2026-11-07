@@ -56,6 +56,11 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Figures posed from bones, with keyed clips and notifies on a frame | `euc_iso::Rig`, `FigureClip`, `ClipPlayer` (`advance` returns the clip's `FigureNotify` ids) |
 | Baked static scenery per chunk | `euc_iso::ChunkCache` (`update`, `compose`) |
 | Fog of war drawn over an iso frame | `euc_iso::draw_explore_mask` |
+| Objects that appear whole when the ground they stand on is seen, with the ground behind showing until then | `Draw::with_anchor`, `IsoFrame::with_under_layer` (or `ChunkCache::with_under_layer`), `reveal_anchors` |
+| Leaves and grass that sway in baked chunks; stains added after the bake | `Draw::with_sway` and `ChunkCache::set_flutter_time`; `ChunkCache::add_decal` with a `Decal` |
+| Textured ground (grass, road, moving water) under everything | `IsoFrame::draw_ground` with `GroundPaint`, `repaint_animated`; `ChunkCache::update_with_ground` |
+| Roofs thinning round the player, a silhouette through walls | `IsoFrame::cut_near` / `CutAway`, `IsoFrame::xray` with `XRay` |
+| A keyed clip on the arms over procedural legs | `blend_poses` with a `BoneMask` (`Rig::subtree_mask`), `FigureClip::sample_over` |
 | The same frame on the GPU | `euc_iso::IsoGpu` and `GpuChunkCache`; switch when the CPU frame no longer fits the budget |
 
 ## Input
