@@ -25,7 +25,7 @@
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
 //! | `net` | the transport's conditioner profiles; with endpoints a host attaches, their connections, stats, channel layout and packet logs | `world.read`, `capture` |
-//! | `netcode` | with clients, servers and endpoints a host attaches: clock sync, buffers, prediction and reconcile reports, resolved hits, the conditioner, `.mnetcap` captures. The server attaches none | `world.read`, `capture`, `net.simulate` |
+//! | `netcode` | with clients, servers and endpoints a host attaches: clock sync, buffers, prediction and reconcile reports, resolved hits, the conditioner, `.mnetcap` captures. The server attaches none; hit-registration scenarios run on scenes of their own | `world.read`, `capture`, `net.simulate` |
 //! | `resource` | list results too large to return inline and read them in pages by their `euc://` URIs | `catalogue.read` |
 //! | `tasks` | list, get (with a task's review links), create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
@@ -218,7 +218,10 @@ fn with_surfaces(
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(NetSurface::new())?;
-    registry.register(NetcodeSurface::new())?;
+    registry.register(
+        NetcodeSurface::new()
+            .with_hitreg(Box::new(euc_gameplay_net::hitreg::HitregScenarios::new())),
+    )?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;

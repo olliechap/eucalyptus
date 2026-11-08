@@ -296,7 +296,10 @@ pub use smooth::{
 };
 pub use spawn::{PredictedDespawn, PredictedSpawn, SpawnKey};
 #[cfg(feature = "tools")]
-pub use surface::NetcodeSurface;
+pub use surface::{
+    HitregError, HitregReport, HitregRequest, HitregRunner, NetcodeSurface, HITREG_128HZ_PLAYERS,
+    HITREG_DEFAULT_TICKS, HITREG_MAX_TICKS, HITREG_SAMPLES,
+};
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

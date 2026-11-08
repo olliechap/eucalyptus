@@ -822,6 +822,12 @@ fn server_hitscan_view(
     if let Some(shot) = &shot {
         lag.note_shot(conn, shot);
     }
+    // NETC-19: a scenario run times the rewound view; wall time that only its report reads.
+    #[cfg(feature = "tools")]
+    #[allow(clippy::disallowed_methods)]
+    let timed = world
+        .resource::<crate::hitreg::RewindTimings>()
+        .map(|_| std::time::Instant::now());
     let view = shot
         .filter(ShotView::rewinds)
         .and_then(|shot| {
@@ -835,6 +841,12 @@ fn server_hitscan_view(
         });
     if view.is_none() {
         lag.note_live_fallback();
+    }
+    #[cfg(feature = "tools")]
+    if let (Some(started), true) = (timed, view.is_some())
+        && let Some(timings) = world.resource_mut::<crate::hitreg::RewindTimings>()
+    {
+        timings.push(started.elapsed().as_nanos() as u64);
     }
     // The cover rule, for a shot rewound further than the grace (NETC-07).
     let back = shot

@@ -1921,7 +1921,7 @@ here with the statics limit as its own physics WP).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-08 | todo |
+| P3b | M | NETC-08 | review |
 
 **Goal.** `netcode_hitreg_scenario` (`{scenario, profile, tick_hz, players, phase?}`), the spec's
 agent-surface command: run `euc_gameplay_net`'s hit-registration suite headless as a library
@@ -1936,3 +1936,39 @@ its plan review, because the suite lives a layer above netcode.
 **Done when.** `cargo test -p euc_gameplay_net -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** The refusal keeps a P6 run off the 150-player 128 Hz bench.
+
+**Built.** Provisional on: NETC-08 (`review`). One PR, on the plan the Decision Maker ruled
+(`reviews/netc19-plan-review.md`: the trait in netcode with the runner from `euc_gameplay_net`,
+`net.simulate` alone with a Resolution note and the multi-permission question Open, 128 Hz "not
+supported yet" behind its own gate).
+- **Netcode** (`src/surface.rs`, `tools`). `HitregRunner` (`scenarios`, `run`), `HitregRequest`,
+  `HitregReport`, `HitregError` (`Invalid`, `UnknownScenario`, `Unsupported`, `Failed`) and
+  `NetcodeSurface::with_hitreg`. `netcode_hitreg_scenario` checks the profile against transport's
+  `PROFILES`, the gate (`HITREG_128HZ_PLAYERS`, 48, unless `phase: "P7"`), the tick rate (60 or
+  128) and caps the ticks (`HITREG_DEFAULT_TICKS` 660, `HITREG_MAX_TICKS` 3,600) before a runner is
+  called; no runner attached is `not_found`. The description says each run builds its own worlds.
+- **Runner** (`euc_gameplay_net`, new `tools` feature: `dep:euc_kernel` and `euc_netcode/tools`).
+  `src/harness.rs` is `tests/common/mod.rs` moved into the library (with `Scene::with_conditioners`
+  and `try_connect_and_own`), and `tests/common/mod.rs` re-exports it; the tests turn `tools` on
+  through a dev-dependency on the crate itself, and `extern crate self as euc_gameplay_net` keeps
+  the harness's paths. `src/hitreg.rs` holds NETC-06's and NETC-18's scene pieces (rifle, heads,
+  placing, scripts, aims, `setup`, `press_setup`, `run`, `verdicts`, moved out of
+  `tests/hitreg.rs`), `run_bounded` (a tick cap and a deadline closure) and `HitregScenarios`: a
+  scene of its own per call with each client on the profile's conditioner (seeded per client),
+  2 to 16 players, 60 Hz only; a wall-clock budget from `Instant` under one `#[allow]`, deciding
+  only when to stop.
+- **Timing.** With `tools`, the server's hitscan view times the rewound view's build into a
+  `RewindTimings` ring when the runner has inserted one (allocated once); nothing reads it but the
+  report. The verdicts with the timing on and off are equal (tested).
+- **Samples** are `HitResolved` rows that disagree (`ServerOnly`, `NoHit`, `OriginMismatch`), at
+  most 16, reported as connection ids, entity bits, shot numbers, claims and verdicts.
+- **Bounds.** A game build has none of this: the feature is off outside dev and test builds,
+  `euc_kernel` is optional under it, and `cargo check -p euc_gameplay_net --lib` builds without
+  it. `xtask check-deps` and `check-server` pass in `ci`.
+- **Tests.** `euc_gameplay_net/tests/hitreg.rs`:
+  `the_runner_answers_what_the_scene_does_with_timing_on_or_off`,
+  `a_run_past_its_cap_or_budget_is_truncated`, `the_runner_refuses_what_it_cannot_run`; the
+  existing six hit-registration tests (and the ignored 16-player suite) unchanged. `euc_netcode/tests/plugins.rs`:
+  `hitreg_scenarios_keep_the_p7_gate_and_their_bounds` with a stub runner, and the contract test's
+  list. `euc_engine_mcp/tests/contract.rs`: `the_hitreg_scenario_runs_on_a_scene_of_its_own`.
+  `catalogue.json` regenerated.

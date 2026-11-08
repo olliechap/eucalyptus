@@ -15,278 +15,9 @@
 mod common;
 
 use common::*;
-use euc_ecs::{ChildOf, Component, Entity, SystemDesc, With, Without, World};
-use euc_gameplay::{
-    eye_of, hit_zone_collider, look_angles_to, CombatPlugin, GameplayClock, HitZone,
-    HitZoneCollider, TagRegistry, TagTable,
-};
-use euc_gameplay_net::{make_networked_weapon, NetPawn};
-use euc_gameplay_weapons::{ActiveWeapon, Weapon, WeaponDef, WeaponLibrary, WeaponsPlugin};
-use euc_math::{Vec3, WorldPos};
-use euc_netcode::{HitResolved, HitVerdict, LagCompensator, Predicted, VerdictCounts};
-use euc_physics::{drawn_transform, RigidBody, ShapeRef, WorldTransform};
-use euc_replication::ReplicationRegistry;
-
-const RIFLE: &str = r#"(
-    name: "hitreg_rifle",
-    fire_mode: Auto,
-    rpm: 300.0,
-    delivery: Hitscan(range_m: 100.0),
-    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
-    mag_size: 1000,
-    reload_secs: 0.5,
-    recoil: (kicks: [(0.0, 0.0)], noise_deg: 0.0, recovery_deg_per_s: 10.0),
-)"#;
-
-/// The gap between a shooter and its target, metres.
-const RANGE: f32 = 8.0;
-/// Script ticks a target strafes one way.
-const LEG: u64 = 30;
-/// The rifle fires from this script tick to `FIRE_END`.
-const FIRE_START: u64 = 30;
-const FIRE_END: u64 = 570;
-/// A head: a box above the pawn's 1.8 m capsule, clear of it so the pawn's own movement never
-/// meets it.
-const HEAD_Y: f32 = 1.95;
-const HEAD_HALF: Vec3 = Vec3::new(0.15, 0.1, 0.15);
-/// Chest height, on the capsule.
-const CHEST_Y: f32 = 1.2;
-
-/// On a pawn: its head entity.
-#[derive(Clone, Copy, Debug)]
-struct HasHead;
-
-impl Component for HasHead {}
-
-/// `test.heads`, before physics' sync in, on every side: each networked pawn gets a head, and
-/// each head is put on its pawn's pose, rotation and all, so both bodies reach physics together.
-fn heads(world: &mut World) {
-    let bare: Vec<Entity> = world
-        .query_filtered::<Entity, (With<NetPawn>, Without<HasHead>)>()
-        .iter(world)
-        .collect();
-    for pawn in bare {
-        let Some(at) = world.get::<WorldTransform>(pawn).copied() else {
-            continue;
-        };
-        let head = world.spawn();
-        world.insert(head, at).unwrap();
-        world.insert(head, RigidBody::kinematic()).unwrap();
-        world
-            .insert(head, hit_zone_collider(ShapeRef::cuboid(HEAD_HALF)))
-            .unwrap();
-        world
-            .insert(
-                head,
-                HitZoneCollider {
-                    owner: pawn,
-                    zone: HitZone::Head,
-                },
-            )
-            .unwrap();
-        world.insert(head, ChildOf(pawn)).unwrap();
-        world.insert(pawn, HasHead).unwrap();
-    }
-    let all: Vec<(Entity, Entity)> = world
-        .query::<(Entity, &HitZoneCollider)>()
-        .iter(world)
-        .map(|(e, z)| (e, z.owner))
-        .collect();
-    for (head, pawn) in all {
-        let Some(at) = world.get::<WorldTransform>(pawn).copied() else {
-            continue;
-        };
-        let pose = WorldTransform {
-            position: at
-                .position
-                .offset(at.rotation.rotate(Vec3::new(0.0, HEAD_Y, 0.0))),
-            rotation: at.rotation,
-        };
-        if world.get::<WorldTransform>(head) != Some(&pose) {
-            world.insert(head, pose).unwrap();
-        }
-    }
-}
-
-fn add_heads(world: &mut World) {
-    world.add_system_before(
-        euc_physics::SYNC_IN,
-        SystemDesc {
-            name: "test.heads",
-            reads: &[],
-            writes: &[euc_physics::TRANSFORM_ACCESS],
-        },
-        heads,
-    );
-}
-
-fn arsenal(world: &mut World) {
-    let table = TagTable {
-        tags: vec!["Damage.Bullet".into()],
-        redirects: Vec::new(),
-    };
-    world.insert_resource(TagRegistry::from_table(&table).unwrap());
-    CombatPlugin.install(world);
-    WeaponsPlugin.install(world);
-    let tags = world.resource::<TagRegistry>().unwrap().clone();
-    world
-        .resource_mut::<WeaponLibrary>()
-        .unwrap()
-        .add(WeaponDef::from_ron(RIFLE).unwrap(), &tags)
-        .unwrap();
-    add_heads(world);
-}
-
-/// A rifle for every shooter (the even pawns).
-fn arm_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
-    arsenal(world);
-    let class = reg.class("weapon").unwrap();
-    let library = world.resource::<WeaponLibrary>().unwrap().clone();
-    let id = euc_gameplay_weapons::WeaponId(0);
-    for (p, &pawn) in pawns
-        .iter()
-        .enumerate()
-        .filter(|(p, _)| p.is_multiple_of(2))
-    {
-        let weapon = world.spawn();
-        world
-            .insert(
-                weapon,
-                Weapon::new(id, pawn, &library).with_seed(0xA11 + p as u64),
-            )
-            .unwrap();
-        world.insert(pawn, ActiveWeapon(weapon)).unwrap();
-        make_networked_weapon(world, weapon, pawn, 0, class).unwrap();
-    }
-}
-
-/// Pair `i / 2` along x on the open floor west of the course's features: the shooter at z = 1
-/// facing +Z, its target `RANGE` further on facing back.
-fn place(i: usize) -> (WorldPos, f32) {
-    let x = -18.0 + 3.5 * (i / 2) as f64;
-    if i.is_multiple_of(2) {
-        (euc_gameplay::harness::wp(x, 0.0, 1.0), std::f32::consts::PI)
-    } else {
-        (
-            euc_gameplay::harness::wp(x, 0.0, 1.0 + f64::from(RANGE)),
-            0.0,
-        )
-    }
-}
-
-/// Shooters hold the trigger; targets strafe across their shooter's line, a leg each way.
-fn script_for(i: usize, t: u64) -> &'static [&'static str] {
-    if i.is_multiple_of(2) {
-        if (FIRE_START..FIRE_END).contains(&t) {
-            &["fire"]
-        } else {
-            &[]
-        }
-    } else if t < FIRE_END + 20 {
-        // Starting from the middle of the swing.
-        if ((t + LEG / 2) / LEG).is_multiple_of(2) {
-            &["move_left"]
-        } else {
-            &["move_right"]
-        }
-    } else {
-        &[]
-    }
-}
-
-/// A shooter's look at its target as drawn this frame, `height` above its feet; a target's
-/// look turns from side to side, by up to 0.7 rad, about its start yaw.
-fn aim_at(world: &mut World, i: usize, height: f32) -> Option<(f32, f32)> {
-    if i % 2 == 1 {
-        let t = world.resource::<GameplayClock>()?.tick as f32;
-        return Some((place(i).1 + 0.7 * (t * 0.07).sin(), 0.0));
-    }
-    let own = world
-        .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
-        .iter(world)
-        .next()?;
-    let lane = place(i + 1).0;
-    let remote: Vec<Entity> = world
-        .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
-        .iter(world)
-        .collect();
-    let target = remote
-        .into_iter()
-        .filter_map(|e| drawn_transform(world, e))
-        .min_by(|a, b| {
-            a.position
-                .relative_to(lane)
-                .length()
-                .total_cmp(&b.position.relative_to(lane).length())
-        })?;
-    let point = target
-        .position
-        .offset(target.rotation.rotate(Vec3::new(0.0, height, 0.0)));
-    let eye = eye_of(world, own)?;
-    Some(look_angles_to(world, own, eye, point))
-}
-
-fn aim_chest(world: &mut World, i: usize) -> Option<(f32, f32)> {
-    aim_at(world, i, CHEST_Y)
-}
-
-fn aim_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
-    aim_at(world, i, HEAD_Y)
-}
-
-fn hitreg(players: usize, link: Link) -> Scene {
-    Scene::with(players, link, false, setup())
-}
-
-fn setup() -> Setup {
-    Setup {
-        script: |_| &[],
-        server: arm_server,
-        client: arsenal,
-        place: Some(place),
-        script_for: Some(script_for),
-        aim: Some(aim_chest),
-        server_netcode: None,
-        client_netcode: None,
-        frames_per_tick: 1,
-        press_views: false,
-        press_ignored: false,
-    }
-}
-
-/// A client that draws remote players at least 80 ms back, so a strafing target is drawn
-/// about 0.3 m from where it is simulated: a trace at the simulated pose would miss its head.
-fn late_drawing() -> euc_netcode::NetcodeConfig {
-    let mut config = euc_netcode::NetcodeConfig::default();
-    config.interpolation.delay_min_ms = 80.0;
-    config
-}
-
-/// Runs the script, gathering every verdict the server sent.
-fn run(scene: &mut Scene) -> Vec<HitResolved> {
-    scene.connect_and_own();
-    let mut resolved = Vec::new();
-    for _ in 0..SCRIPT + 60 {
-        scene.frame();
-        let w = scene.server_world.lock().unwrap();
-        resolved.extend(w.read_events::<HitResolved>());
-    }
-    resolved
-}
-
-/// Each shooter's verdicts.
-fn verdicts(scene: &Scene) -> Vec<VerdictCounts> {
-    let w = scene.server_world.lock().unwrap();
-    let lc = w.resource::<LagCompensator>().unwrap();
-    (0..scene.clients.len())
-        .step_by(2)
-        .map(|i| {
-            lc.connection_stats(scene.conn(i).unwrap())
-                .unwrap()
-                .verdicts
-        })
-        .collect()
-}
+use euc_gameplay::HitZone;
+use euc_gameplay_net::hitreg::*;
+use euc_netcode::{HitResolved, HitVerdict, LagCompensator, VerdictCounts};
 
 /// Every shooter's shots reach the server claimed, the claims hit their strafing targets, and
 /// the server's own trace in the shooter's view agrees with them on at least `min_agreement` of
@@ -482,84 +213,8 @@ fn sixteen_players_hit_registration() {
 
 // ---------- NETC-18: the view time at the trigger press ----------
 
-/// Ticks between presses: the rifle's 300 rpm.
-const PRESS_EVERY: u64 = 12;
-
-/// The shooter taps fire (down one tick, up the next) every `PRESS_EVERY` ticks; the target
-/// strafes as in `script_for`.
-fn press_script(i: usize, t: u64) -> &'static [&'static str] {
-    if i.is_multiple_of(2) {
-        if (FIRE_START..FIRE_END).contains(&t) && (t - FIRE_START).is_multiple_of(PRESS_EVERY) {
-            &["fire"]
-        } else {
-            &[]
-        }
-    } else {
-        script_for(i, t)
-    }
-}
-
-/// The shooter aims at the trailing side of its target's drawn head, 3 cm inside its edge: a
-/// trace a fraction of a tick later than the frame on screen misses it. The target keeps its
-/// start yaw.
-fn aim_trailing_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
-    if i % 2 == 1 {
-        return Some((place(i).1, 0.0));
-    }
-    let own = world
-        .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
-        .iter(world)
-        .next()?;
-    let lane = place(i + 1).0;
-    let remote: Vec<Entity> = world
-        .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
-        .iter(world)
-        .collect();
-    let target = remote.into_iter().min_by(|&a, &b| {
-        let d = |e| {
-            drawn_transform(world, e)
-                .map_or(f64::MAX, |t| t.position.relative_to(lane).length() as f64)
-        };
-        d(a).total_cmp(&d(b))
-    })?;
-    let drawn = drawn_transform(world, target)?;
-    // Its drawn velocity along the lane, from its buffer at render time.
-    let rt = world
-        .resource::<euc_netcode::InterpolationClock>()?
-        .render_tick()?;
-    let vx = world
-        .get::<euc_netcode::InterpolationBuffer<NetPawn>>(target)?
-        .sample(rt, 0.1)?
-        .value()
-        .vx;
-    let side = if vx > 0.5 {
-        -1.0
-    } else if vx < -0.5 {
-        1.0
-    } else {
-        0.0
-    };
-    let point = drawn
-        .position
-        .offset(Vec3::new(side * (HEAD_HALF.x - 0.03), HEAD_Y, 0.0));
-    let eye = eye_of(world, own)?;
-    Some(look_angles_to(world, own, eye, point))
-}
-
 fn press_scene(link: Link, ignored: bool) -> Scene {
-    Scene::with(
-        2,
-        link,
-        false,
-        Setup {
-            script_for: Some(press_script),
-            aim: Some(aim_trailing_head),
-            frames_per_tick: 4,
-            press_views: true,
-            press_ignored: ignored,
-            ..setup()
-        },
-    )
+    Scene::with(2, link, false, press_setup(ignored))
 }
 
 /// The shooter's press counts and view checks after `run`.
@@ -645,4 +300,98 @@ fn ignoring_the_press_loses_the_head() {
         "{confirmed} of {} confirmed in the head",
         resolved.len()
     );
+}
+
+// ---------- NETC-19: the scenarios as an agent runs them ----------
+
+fn request(scenario: &str, players: u32) -> euc_netcode::HitregRequest {
+    euc_netcode::HitregRequest {
+        scenario: scenario.into(),
+        profile: "lan".into(),
+        tick_hz: 60,
+        players,
+        max_ticks: euc_netcode::HITREG_DEFAULT_TICKS,
+        budget_s: 600.0,
+    }
+}
+
+/// The runner's report is the scene's own: the verdicts of the same scene run directly, with the
+/// timing on and off, and the timing it reports comes from rewound shots.
+#[test]
+fn the_runner_answers_what_the_scene_does_with_timing_on_or_off() {
+    use euc_netcode::HitregRunner;
+    let req = request("strafe_chest", 2);
+    let timed = HitregScenarios::new().run(&req).unwrap();
+    let untimed = HitregScenarios { untimed: true }.run(&req).unwrap();
+    let lan = euc_transport::NetConditioner::profile("lan").unwrap();
+    let mut scene = Scene::with_conditioners(
+        2,
+        |i| euc_transport::NetConditioner {
+            seed: i as u64 + 11,
+            ..lan.clone()
+        },
+        false,
+        setup(),
+    );
+    let resolved = run(&mut scene);
+    check(&scene, &resolved, 0.99, true);
+    let direct = verdicts(&scene);
+    assert_eq!(timed.shooters, direct);
+    assert_eq!(untimed.shooters, direct, "timing changed the verdicts");
+    assert_eq!(timed.verdicts, direct[0]);
+    assert!(!timed.truncated);
+    assert_eq!(timed.ticks, SCRIPT + 60);
+    assert!(timed.verdicts.agreement().unwrap() >= 0.99);
+    assert!(timed.p99_rewind_us.is_some_and(|us| us > 0.0));
+    assert_eq!(untimed.p99_rewind_us, None);
+    // Agreement is 1 here, so there is nothing to sample.
+    assert!(timed.disagreements.len() <= euc_netcode::HITREG_SAMPLES);
+}
+
+/// A run stops at its tick cap or its wall-clock budget and says so.
+#[test]
+fn a_run_past_its_cap_or_budget_is_truncated() {
+    use euc_netcode::HitregRunner;
+    let capped = HitregScenarios::new()
+        .run(&euc_netcode::HitregRequest {
+            max_ticks: 90,
+            ..request("strafe_head", 2)
+        })
+        .unwrap();
+    assert!(capped.truncated);
+    assert_eq!(capped.ticks, 90);
+    let out_of_time = HitregScenarios::new()
+        .run(&euc_netcode::HitregRequest {
+            budget_s: 0.0,
+            ..request("strafe_chest", 2)
+        })
+        .unwrap();
+    assert!(out_of_time.truncated);
+    assert_eq!(out_of_time.ticks, 0);
+}
+
+#[test]
+fn the_runner_refuses_what_it_cannot_run() {
+    use euc_netcode::{HitregError, HitregRunner};
+    let mut r = HitregScenarios::new();
+    assert!(matches!(
+        r.run(&request("dance", 2)),
+        Err(HitregError::UnknownScenario { .. })
+    ));
+    assert!(matches!(
+        r.run(&request("strafe_chest", 3)),
+        Err(HitregError::Invalid { .. })
+    ));
+    assert!(matches!(
+        r.run(&request("strafe_chest", 18)),
+        Err(HitregError::Invalid { .. })
+    ));
+    assert!(matches!(
+        r.run(&euc_netcode::HitregRequest {
+            tick_hz: 128,
+            ..request("strafe_chest", 2)
+        }),
+        Err(HitregError::Unsupported(_))
+    ));
+    assert_eq!(r.scenarios(), SCENARIOS.to_vec());
 }

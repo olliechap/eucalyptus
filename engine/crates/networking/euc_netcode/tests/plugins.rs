@@ -1919,6 +1919,7 @@ mod surface {
                 ("netcode_hit", Permission::WorldRead),
                 ("netcode_inject_latency", Permission::NetSimulate),
                 ("netcode_capture", Permission::Capture),
+                ("netcode_hitreg_scenario", Permission::NetSimulate),
             ]
         );
         for t in &tools {
@@ -1938,6 +1939,10 @@ mod surface {
             ("netcode_hit", json!({ "match_tick": 1 })),
             ("netcode_inject_latency", json!({ "profile": "lan" })),
             ("netcode_capture", json!({})),
+            (
+                "netcode_hitreg_scenario",
+                json!({ "scenario": "strafe_chest" }),
+            ),
         ] {
             let err = call(&mut r, tool, args).unwrap_err();
             assert!(
@@ -1945,6 +1950,85 @@ mod surface {
                 "{tool}: {err}"
             );
         }
+    }
+
+    /// A runner that records what it was asked and answers a fixed report.
+    struct Stub(Arc<Mutex<Vec<euc_netcode::HitregRequest>>>);
+
+    impl euc_netcode::HitregRunner for Stub {
+        fn scenarios(&self) -> Vec<&'static str> {
+            vec!["strafe_chest"]
+        }
+
+        fn run(
+            &mut self,
+            request: &euc_netcode::HitregRequest,
+        ) -> Result<euc_netcode::HitregReport, euc_netcode::HitregError> {
+            self.0.lock().unwrap().push(request.clone());
+            if request.tick_hz == 128 {
+                return Err(euc_netcode::HitregError::Unsupported("60 Hz only".into()));
+            }
+            Ok(euc_netcode::HitregReport {
+                ticks: request.max_ticks,
+                truncated: true,
+                ..Default::default()
+            })
+        }
+    }
+
+    /// NETC-19: the surface checks the profile, the tick rate and the P7 gate before a runner
+    /// sees a call, and caps the ticks.
+    #[test]
+    fn hitreg_scenarios_keep_the_p7_gate_and_their_bounds() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let surface = NetcodeSurface::new().with_hitreg(Box::new(Stub(Arc::clone(&asked))));
+        let mut r = registry(surface, Grants::all());
+        let ok = call(
+            &mut r,
+            "netcode_hitreg_scenario",
+            json!({ "scenario": "strafe_chest", "profile": "lan", "max_ticks": 120 }),
+        )
+        .unwrap();
+        assert_eq!(ok["ticks"], 120);
+        assert_eq!(ok["truncated"], true);
+        assert_eq!(ok["players"], 4);
+        assert_eq!(ok["tick_hz"], 60);
+        // The gate: 128 Hz past 48 players needs phase P7, and the runner never sees the call.
+        let gate = call(
+            &mut r,
+            "netcode_hitreg_scenario",
+            json!({ "scenario": "strafe_chest", "tick_hz": 128, "players": 64 }),
+        )
+        .unwrap_err();
+        assert!(gate.contains("P7"), "{gate}");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let p7 = call(
+            &mut r,
+            "netcode_hitreg_scenario",
+            json!({ "scenario": "strafe_chest", "tick_hz": 128, "players": 64, "phase": "P7" }),
+        )
+        .unwrap_err();
+        assert!(p7.contains("not supported yet"), "{p7}");
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        for args in [
+            json!({ "scenario": "strafe_chest", "profile": "dialup" }),
+            json!({ "scenario": "strafe_chest", "tick_hz": 30 }),
+            json!({ "scenario": "strafe_chest", "max_ticks": 100000 }),
+        ] {
+            assert!(call(&mut r, "netcode_hitreg_scenario", args).is_err());
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        // Without `net.simulate` it is refused.
+        let mut r = registry(
+            NetcodeSurface::new().with_hitreg(Box::new(Stub(Arc::default()))),
+            Grants::only([Permission::WorldRead]),
+        );
+        assert!(call(
+            &mut r,
+            "netcode_hitreg_scenario",
+            json!({ "scenario": "strafe_chest" })
+        )
+        .is_err());
     }
 
     #[test]
