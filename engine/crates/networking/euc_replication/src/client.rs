@@ -119,6 +119,8 @@ pub struct ReplicationClient {
     /// [`Self::set_tick`], or else one tick per `receive` at the server's rate.
     tick: Option<(u64, u16)>,
     receives: u64,
+    /// Whether an RPC was sent before any `set_tick`, and warned about.
+    warned_tick: bool,
     /// `ToServer` RPCs for the next `send`, encoded, with their reliability.
     rpc_out: Vec<(bool, Vec<u8>)>,
     buckets: Buckets,
@@ -175,6 +177,7 @@ impl ReplicationClient {
             value_buf: Vec::new(),
             tick: None,
             receives: 0,
+            warned_tick: false,
             rpc_out: Vec::new(),
             buckets: Buckets::default(),
             rpc_filled: Vec::new(),
@@ -210,6 +213,13 @@ impl ReplicationClient {
         }
         let bytes = wire::rpc(self.server_tick.unwrap_or(0), id, None, |w| rpc.encode(w))?
             .ok_or(ReplicationError::RpcTooLarge { name: R::NAME })?;
+        if self.tick.is_none() && !self.warned_tick {
+            self.warned_tick = true;
+            tracing::warn!(
+                "replication sent an RPC before `set_tick`: its rate limiter counts each \
+                 `receive` as a tick, which runs fast when frames outrun ticks"
+            );
+        }
         let (now, hz) = self
             .tick
             .unwrap_or((self.receives, self.server_tick_rate.unwrap_or(60)));

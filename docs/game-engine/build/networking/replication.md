@@ -1418,6 +1418,7 @@ policy's `Drop` acts at once). The module spec's Implementation status has the w
   1.0 ms a tick median, 357 relevant per client. `measure_relevancy_64x10k` (the pass alone, 64
   clients, 10,000 entities over 11 km × 11 km, for REPL-13): 7.1 µs per client per tick, 0.46 ms
   a tick, 327 grid visits and 20 relevant per client. `bench_repl_16x60` unchanged at 0.6 ms.
+- From the REPL-05 recheck: a client that sends an RPC before any `set_tick` warns once.
 - **Allocation.** A spatial send with moving views allocates nothing once warm
   (`tests/alloc.rs`); a tick with entities entering and leaving does, in the spawn and despawn
   path, which is not gated here (REPL-23).
