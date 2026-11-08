@@ -64,6 +64,12 @@ pub(crate) fn cover_now(world: &mut World) -> Option<CoverNow> {
     now
 }
 
+/// Drops this tick's cover views once the tick's last shot has used them, so nothing holds a
+/// tick's views past it.
+pub(crate) fn end_tick(world: &mut World) {
+    world.remove_resource::<CoverCache>();
+}
+
 /// The hit-relevant colliders that make up `target`: its own body's and those of its hit-zone
 /// colliders.
 fn target_colliders(

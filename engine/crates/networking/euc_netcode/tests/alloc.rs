@@ -7,7 +7,7 @@
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{Quat, Vec3};
 use euc_memory::CountingAllocator;
-use euc_netcode::{NetVisualOffset, VisualDecay};
+use euc_netcode::{NetVisualOffset, PressViews, VisualDecay};
 use euc_physics::VisualOffset;
 
 mod interp_fixture;
@@ -71,4 +71,29 @@ fn main() {
     );
     assert_eq!(f.world.archetype_count(), archetypes);
     println!("netcode alloc: steady interpolation allocates nothing");
+
+    // NETC-18: a press every frame, stamped and taken as the view of the tick, with every remote
+    // entity posed at it for the tick's prediction and put back.
+    f.world.insert_resource(PressViews::default());
+    let press = |f: &mut interp_fixture::Fixture| {
+        f.frame();
+        let presses = f.world.resource_mut::<PressViews>().unwrap();
+        presses.record(0);
+        let at = presses.drawn_tick().unwrap() - 0.75;
+        f.client.begin_press_view(&mut f.world, at);
+        assert_eq!(f.client.press_posed(), 64);
+        f.client.end_press_view(&mut f.world);
+        assert_eq!(f.client.press_posed(), 0);
+    };
+    // The first builds the queries and the reused lists.
+    press(&mut f);
+    let archetypes = f.world.archetype_count();
+    let before = allocations();
+    for _ in 0..600 {
+        press(&mut f);
+    }
+    let allocated = allocations() - before;
+    assert_eq!(allocated, 0, "press views allocated {allocated} times");
+    assert_eq!(f.world.archetype_count(), archetypes);
+    println!("netcode alloc: a press view each tick allocates nothing");
 }

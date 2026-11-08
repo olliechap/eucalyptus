@@ -42,7 +42,12 @@ impl Ray {
 }
 
 /// Which colliders a query may hit.
+///
+/// Fields may be added: outside this crate, build one from [`QueryFilter::default`] and the
+/// builder methods ([`Self::layers`], [`Self::exclude_body`], [`Self::only_body`] and the rest),
+/// or set the public fields on a copy. A struct expression, even with `..base`, does not compile.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct QueryFilter {
     pub layers: LayerMask,
     /// Bodies to ignore, such as the querying character's own body.

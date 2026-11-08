@@ -359,10 +359,8 @@ fn foot_probes_batched_match_single() {
     let query = physics.query();
     let down = Vec3::new(0.0, -1.0, 0.0);
     let solids = euc_physics::QueryFilter::default();
-    let short = euc_physics::QueryFilter {
-        solids: false,
-        ..solids
-    };
+    let mut short = solids;
+    short.solids = false;
     // Rays over the floor, the step and nothing, under two filters, interleaved.
     let mut requests = Vec::new();
     for i in 0..12 {

@@ -1081,7 +1081,7 @@ fn the_server_schedule_runs_netcode_around_the_physics_step() {
 #[test]
 fn install_refuses_full_physics_and_mismatched_rates() {
     let net = LoopbackNet::new();
-    let client = |mode: StepMode, physics_hz: u32| {
+    let client_with = |mode: StepMode, physics_hz: u32, press: u64| {
         let endpoint = Endpoint::loopback(
             EndpointDesc::client(PROTOCOL, layout()),
             &net,
@@ -1110,9 +1110,20 @@ fn install_refuses_full_physics_and_mismatched_rates() {
             prediction(),
             schema(),
             |_: &InputRequest, _: &mut InputFrame| false,
-            NetcodeConfig::default(),
+            {
+                let mut config = NetcodeConfig::default();
+                config.view_press_buttons = press;
+                config
+            },
         )
     };
+    let client = |mode: StepMode, physics_hz: u32| client_with(mode, physics_hz, 0);
+    // NETC-18: a press button past the schema's (one button) is refused; its one is taken.
+    let press = client_with(StepMode::External, HZ, 0b10)
+        .unwrap_err()
+        .to_string();
+    assert!(press.contains("past the input schema's 1"), "{press}");
+    assert!(client_with(StepMode::External, HZ, 0b1).is_ok());
     let full = client(StepMode::Full, HZ).unwrap_err().to_string();
     assert!(full.contains("StepMode::External"), "{full}");
     let rate = client(StepMode::External, 30).unwrap_err().to_string();

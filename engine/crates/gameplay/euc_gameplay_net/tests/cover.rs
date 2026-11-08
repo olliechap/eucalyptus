@@ -17,7 +17,8 @@ use euc_gameplay::{
 };
 use euc_gameplay_net::{make_networked_weapon, NetPawn};
 use euc_gameplay_weapons::{
-    ActiveWeapon, ProjectileShot, Weapon, WeaponDef, WeaponFired, WeaponLibrary, WeaponsPlugin,
+    ActiveWeapon, ProjectileShot, ShotImpact, Weapon, WeaponDef, WeaponFired, WeaponLibrary,
+    WeaponsPlugin,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
@@ -186,6 +187,9 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             aim: Some(aim),
             server_netcode: cover.then_some(grace_100 as fn() -> NetcodeConfig),
             client_netcode: Some(late_drawing),
+            frames_per_tick: 1,
+            press_views: false,
+            press_ignored: false,
         },
     )
 }
@@ -204,6 +208,7 @@ fn move_behind_wall(scene: &Scene) {
 struct Outcome {
     resolved: Vec<HitResolved>,
     damaged: Vec<Damaged>,
+    impacts: Vec<ShotImpact>,
 }
 
 /// Waits past the view-time warm-up for a shot or launch on the server (`fired` says which tick
@@ -228,12 +233,14 @@ fn run(scene: &mut Scene, fired: fn(&mut World) -> bool, (period, lead): (u64, u
     let mut out = Outcome {
         resolved: Vec::new(),
         damaged: Vec::new(),
+        impacts: Vec::new(),
     };
     for _ in 0..60 {
         scene.frame();
         let w = scene.server_world.lock().unwrap();
         out.resolved.extend(w.read_events::<HitResolved>());
         out.damaged.extend(w.read_events::<Damaged>());
+        out.impacts.extend(w.read_events::<ShotImpact>());
     }
     out
 }
@@ -319,6 +326,13 @@ fn a_rocket_at_a_target_long_in_cover_does_no_damage() {
         "no damage through cover: {:?}",
         out.damaged
     );
+    // The refused impact still lands, and names no target.
+    assert!(!out.impacts.is_empty());
+    assert!(
+        out.impacts.iter().all(|i| i.target.is_none()),
+        "{:?}",
+        out.impacts
+    );
     let mut off = scene_off(true);
     let hit = run(&mut off, launched, (30, 24));
     let w = off.server_world.lock().unwrap();
@@ -331,6 +345,7 @@ fn a_rocket_at_a_target_long_in_cover_does_no_damage() {
     assert_eq!(v_off.projectile_in_cover, 0, "{v_off:?}");
     assert!(v_off.projectile_hits >= 1, "{v_off:?}");
     assert_eq!(hit.damaged.len(), 1, "with the rule off the rocket damages");
+    assert!(hit.impacts.iter().any(|i| i.target.is_some()));
 }
 
 fn scene_off(rockets: bool) -> Scene {

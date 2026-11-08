@@ -295,10 +295,7 @@ pub fn shoulder_pose(
     let right = Vec3::new(det::cos(yaw), 0.0, -det::sin(yaw));
     let dir = right * if offset < 0.0 { -1.0 } else { 1.0 };
     let reach = offset.abs();
-    let filter = QueryFilter {
-        layers: LayerMask(filter.layers.0 & rig.probe_layers.0),
-        ..*filter
-    };
+    let filter = filter.layers(LayerMask(filter.layers.0 & rig.probe_layers.0));
     let ball = ShapeRef::sphere(rig.probe_radius.max(0.01));
     let reach = query
         .sweep(&ball, pivot, Quat::IDENTITY, dir, reach, &filter)

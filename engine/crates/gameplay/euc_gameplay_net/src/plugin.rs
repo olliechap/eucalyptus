@@ -57,6 +57,17 @@ pub struct NetIntent {
 }
 
 impl NetIntent {
+    /// The frame buttons whose press is a shot: the fire and melee actions, as a mask for
+    /// `NetcodeConfig::view_press_buttons` (NETC-18). A press of one takes the frame's view time
+    /// from the render tick on screen when the game stamped it (`euc_netcode::PressViews`).
+    pub fn press_buttons(&self) -> u64 {
+        [self.bindings.fire, self.bindings.melee]
+            .into_iter()
+            .filter_map(|a| self.layout.button_of(a))
+            .filter(|&b| b < 64)
+            .fold(0, |m, b| m | (1u64 << b))
+    }
+
     /// `(slot, frame button)` for each slot action the layout has.
     fn slot_buttons(&self) -> Vec<(u8, u8)> {
         self.slots
@@ -159,6 +170,10 @@ impl GameplayNetPlugin {
         });
         prediction.add_after_physics(PROJECTILE_STEP, move |world, cx| {
             crate::projectile::step_projectiles(world, cx, server);
+            // Projectiles are the cover rule's last user this tick: its views go with the tick.
+            if server {
+                crate::cover::end_tick(world);
+            }
         });
     }
 

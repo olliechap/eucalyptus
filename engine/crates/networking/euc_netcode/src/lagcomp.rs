@@ -201,8 +201,8 @@ pub struct VerdictCounts {
     /// Claims that matched no shot the server fired that tick (a different shot number, a shot
     /// the server did not fire, or a fabricated claim): disagreements, and ACHT-01's signal.
     pub unmatched: u64,
-    /// Projectile hits on a target, which carry no claim (NETC-07): applied, and refused by the
-    /// cover rule. Apart from the claims above.
+    /// A remote shooter's projectile hits on an entity, which carry no claim (NETC-07): applied,
+    /// and refused by the cover rule. Apart from the claims above.
     pub projectile_hits: u64,
     pub projectile_in_cover: u64,
 }
