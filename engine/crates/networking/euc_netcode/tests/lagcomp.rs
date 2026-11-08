@@ -397,6 +397,41 @@ fn a_target_that_reached_cover_within_the_grace_is_not_refused() {
     assert!(views.rays() <= 7, "{} rays", views.rays());
 }
 
+/// Hit-relevant cover destroyed since still counts for the ticks it stood: a wall recorded in
+/// the rewind buffer and destroyed after the newest step is cover at every view the rule checks,
+/// though the live world no longer has it.
+#[test]
+fn destroyed_cover_counts_for_the_ticks_it_stood() {
+    let mut lag = covering(100);
+    let (mut physics, target) = cover_scene(1000, false);
+    // The target stands at x = 0 in the open; a hit-relevant wall between it and the eye.
+    let jobs = JobSystem::new(0);
+    let wall = hitbox(
+        &mut physics,
+        BodyKind::Static,
+        wp(0.0, 0.0, -5.0),
+        Vec3::new(1.0, 2.0, 0.1),
+    );
+    for _ in 0..10 {
+        physics.step(&jobs, 1.0 / 60.0);
+    }
+    physics.destroy_body(wall).unwrap();
+    let ray = Ray::new(EYE, Vec3::new(0.0, 0.0, 1.0), 20.0);
+    assert_eq!(
+        physics
+            .query()
+            .raycast(&ray, &QueryFilter::default())
+            .map(|h| h.body),
+        target.first().and_then(|c| physics.collider_body(*c)),
+        "live: the wall is gone"
+    );
+    let views = lag.cover_views(&physics).unwrap();
+    assert!(
+        views.in_cover(&physics, EYE, &target),
+        "it stood through the grace"
+    );
+}
+
 #[test]
 fn the_cover_rule_is_off_at_zero_grace_and_movers_are_never_cover() {
     let mut lag = covering(0);

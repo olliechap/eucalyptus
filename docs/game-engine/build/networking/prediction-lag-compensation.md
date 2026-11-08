@@ -1139,8 +1139,8 @@ its amendment on sub-tick fire).
   `euc_gameplay_net` by the newest tick, since hitscan runs before the physics step and
   projectiles after it). A target is in full cover at a tick when every ray from the eye to its
   sample points (each of its hit-relevant colliders' centres, its own and its hit zones', where
-  they were then) is blocked by fixed geometry: the statics, and cover destroyed since, which the
-  rewind buffer keeps. Movers (`skip_rewound`) and props that are not hit-relevant never count.
+  they were then) is blocked by fixed geometry: the statics, and hit-relevant cover destroyed
+  since, which the rewind buffer keeps. Movers (`skip_rewound`) and props that are not hit-relevant never count.
   In cover at every tick is `Rejected(TargetInCover)`. It applies only to a shot rewound further
   than the grace. The eye is the shooter's at the input tick for hitscan and the projectile's
   position at the start of its impact step for a projectile. The check runs before damage: for
@@ -1162,13 +1162,13 @@ its amendment on sub-tick fire).
 - **Tests.**
   - `euc_gameplay_weapons/tests/projectile_sight.rs`: a rewound mover is hit where the shooter
     saw it; a projectile passes where a mover is now but was not then; fixed geometry nearer
-    than a rewound mover stops it. Mutation: sweeping the live world without `skip_rewound`
-    fails the second.
+    than a rewound mover stops it; hit-relevant cover destroyed since still stops it in the
+    shooter's past. Mutation: sweeping the live world without `skip_rewound` fails the second.
   - `euc_physics/tests/rewind.rs`: `query_filters_leave_out_rewound_movers_or_keep_one_body`.
   - `euc_netcode/tests/lagcomp.rs`: a target in cover longer than the grace is refused; one that
     reached cover within the grace is not, after 4 rays; the rule is off at 0 and a mover between
-    is not cover; a view time between ticks is kept inside the band and the ceiling and clamped
-    outside them. `tests/plugins.rs`: a grace past the window is refused at install.
+    is not cover; destroyed cover counts for the ticks it stood; a view time between ticks is kept
+    inside the band and the ceiling and clamped outside them. `tests/plugins.rs`: a grace past the window is refused at install.
   - `euc_gameplay_net/tests/cover.rs` (50 ms each way, drawn 80 ms back, rewinds of about 17
     ticks, 100 ms grace): the server moves the target behind a wall; a hitscan shot processed 8
     ticks later is `Rejected(TargetInCover)` with no `Damaged`, and with the rule off the same
@@ -1181,7 +1181,11 @@ its amendment on sub-tick fire).
     (320 ms round trip). Mutation: expiring on the window fails it with 8 expired.
   - Bench, ignored: `bench_cover_rule_16` (16 clients on full auto, each landing a hit a tick, a
     quarter of the targets long behind the wall, 100 ms grace at 60 Hz): 40 rays and 0.03 ms a
-    tick (release, this container), against a target of about 80 rays.
+    tick (release, this container), against a target of about 80 rays. It gives each target one
+    collider; a real pawn with hit zones is about 260 rays.
+- **Known limits** (review of #374), for NETC-18's note: the cover rule's statics are the live
+  ones, so a destroyed static that is not hit-relevant is forgotten, and a static built or
+  teleported inside the grace counts as cover at every tick (a hit refused wrongly).
 
 > **From NETC-14's review (PR #362).**
 > - A confirmed spawn changes `Entity`: the server's entity replaces the local one, reported in
@@ -1696,3 +1700,17 @@ band and the ceiling.
 
 **Review.** Client and server trace the same moment; no wire change past input v3 unless the
 person approves one.
+
+> **From NETC-07's review (PR #374).** Also here, at the next touch of the lag compensator:
+> - The cover rule's statics are the live ones: a destroyed static that is not hit-relevant is
+>   forgotten, and a static built or teleported inside the grace counts as cover at every tick,
+>   so the hit is refused wrongly. Keep statics added or moved in the window in the rewind
+>   buffer, or check them against their own history.
+> - Clear the cover cache each tick (it is keyed by the newest recorded tick and kept).
+> - Make the `NetId` requirement on a projectile's cover target match hitscan's.
+> - `bench_cover_rule_16` gives each target one collider; measure with real pawns and hit zones
+>   (about 260 rays).
+> - Mark `QueryFilter` `#[non_exhaustive]` with a constructor note.
+> - `ShotImpact` names the target even when the cover rule refused the hit.
+> - `hitreg.rs`'s formulas do not subtract `in_cover`.
+> - At the minimum `physics.rewind_ticks`, a projectile at the window's edge flies live.

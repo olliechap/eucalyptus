@@ -136,3 +136,48 @@ fn fixed_geometry_nearer_than_a_rewound_mover_stops_the_projectile() {
         "the wall in front wins"
     );
 }
+
+#[test]
+fn destroyed_cover_still_stops_a_projectile_in_the_shooters_past() {
+    // A hit-relevant wall in front of where the mover was at tick 10, destroyed after the last
+    // step: the live world has no wall, the rewound view still has it.
+    let (mut world, _, _) = scene(false);
+    let wall = {
+        let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+        let b = physics
+            .create_body(&BodyDesc::new(BodyKind::Static, wp(5.0, 0.0, -2.0)))
+            .unwrap();
+        physics
+            .attach_collider(
+                b,
+                &ColliderDesc {
+                    hit_relevant: true,
+                    ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(1.0, 1.0, 0.1)))
+                },
+            )
+            .unwrap();
+        b
+    };
+    // Recorded as standing from tick 21 on.
+    {
+        let jobs = JobSystem::new(0);
+        let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+        for _ in 0..12 {
+            physics.step(&jobs, f64::from(DT));
+        }
+        physics.destroy_body(wall).unwrap();
+    }
+    let at = |world: &World| -> Option<RewoundView> {
+        let physics = world.resource::<PhysicsWorld>()?;
+        physics
+            .rewind()?
+            .view_at(&physics.query(), TickTime::new(25, 0.0))
+            .ok()
+    };
+    assert_eq!(
+        fly(&mut world, 5.0, |_| None),
+        None,
+        "live: the wall is gone"
+    );
+    assert_eq!(fly(&mut world, 5.0, at), Some(wall), "rewound: it stood");
+}
