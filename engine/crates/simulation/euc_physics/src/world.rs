@@ -904,6 +904,7 @@ impl PhysicsWorld {
                     user_tag: m.user_tag,
                     material: m.material,
                     triangle_materials: m.triangle_materials.clone(),
+                    hit_relevant: true,
                 })
             })
             .collect()
@@ -2337,6 +2338,7 @@ impl PhysicsWorld {
                 user_tag: m.user_tag,
                 material: m.material,
                 triangle_materials: m.triangle_materials.clone(),
+                hit_relevant: m.hit_relevant,
             });
         }
         out

@@ -1089,7 +1089,7 @@ the aim solve where the shooter saw the world, and the hit-registration suite.
 - **Not done, for follow-ups.**
   - Making `netcode.server_rewind_ms`, `netcode.claim_origin_tolerance_cm` and the two view-time
     settings live when the plugin reads settings.
-  - A body-only cast for each drawn body (N3).
+  - A body-only cast for each drawn body (N3): done in NETC-07 (`QueryFilter::only`).
   - For ACHT-01: transport's ack delay inflates srtt, so compare it with the arrival margin;
     ignore ceiling clamps at connect while srtt is still 0, or seed the ceiling from the
     handshake's RTT; a synthesised frame repeats the last lag (harmless).
@@ -1099,7 +1099,7 @@ the aim solve where the shooter saw the world, and the hit-registration suite.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-06, NETC-14, GAME-39 | todo |
+| P3b | M | NETC-06, NETC-14, GAME-39 | review |
 
 **Goal.** Projectile lag compensation, a cap on how much the shooter is favoured, and the cover rule.
 
@@ -1108,6 +1108,84 @@ the aim solve where the shooter saw the world, and the hit-registration suite.
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** Settings bounds enforced on the server.
+
+**Built.** One PR, on the plan the Decision Maker approved (`reviews/netc07-plan-review.md`, with
+its amendment on sub-tick fire).
+
+- **The favour cap** is `netcode.server_rewind_ms` (NETC-06's ruling): hitscan and projectiles
+  both rewind at most that far, and the cover rule's grace fits inside it.
+- **Projectiles in the shooter's view.** A client's projectile weapon aims in its `HitscanView` on
+  the server and at the drawn poses on the client, as hitscan does. At launch the server stores
+  the shot's rewind on the projectile (`ProjectileRewind`, server only): its view lag in ticks
+  behind the newest recorded tick once the tick's physics has stepped, within the window. The
+  rewind stays the same for the whole flight. Each server step sweeps the live world with
+  `QueryFilter::skip_rewound` (no hit-relevant movers) and a view `LagCompensator::view_back`
+  that far behind, which holds only the statics and the rewound movers, and takes the nearer hit
+  (`euc_gameplay_weapons::fly_projectiles_seen` with `ProjectileSight::Rewound`); each
+  hit-relevant mover is in exactly one of the two. Views are built once per distinct rewind a
+  tick. The client sweeps its predicted projectiles at the drawn poses
+  (`ProjectileSight::Drawn`), which are the same distance behind. Movers that are not
+  hit-relevant are swept live: a known limit until NETC-17. Projectile hits carry no claim; each
+  hit on a replicated target is counted (`VerdictCounts::projectile_hits` and
+  `projectile_in_cover`, apart from the claims). Catch-up stays with NETC-10.
+- **Physics** gains two filter fields, used through struct update everywhere:
+  `QueryFilter::skip_rewound` (leave out hit-relevant colliders on bodies that are not static)
+  and `QueryFilter::only` (one body). `only` also settles NETC-06's N3: each drawn body is now
+  cast alone.
+- **The cover rule.** `LagCompensationConfig::cover_grace_ms` (`netcode.cover_grace_ms`, 0 = off).
+  The server plugin refuses a grace longer than `server_rewind_ms`, and a settings rule says the
+  same. `LagCompensator::cover_views` builds the views for the newest recorded tick and each
+  tick back through the grace, once a tick, shared by every shot (`CoverViews`, cached in
+  `euc_gameplay_net` by the newest tick, since hitscan runs before the physics step and
+  projectiles after it). A target is in full cover at a tick when every ray from the eye to its
+  sample points (each of its hit-relevant colliders' centres, its own and its hit zones', where
+  they were then) is blocked by fixed geometry: the statics, and hit-relevant cover destroyed
+  since, which the rewind buffer keeps. Movers (`skip_rewound`) and props that are not hit-relevant never count.
+  In cover at every tick is `Rejected(TargetInCover)`. It applies only to a shot rewound further
+  than the grace. The eye is the shooter's at the input tick for hitscan and the projectile's
+  position at the start of its impact step for a projectile. The check runs before damage: for
+  hitscan through `HitscanView::cover` (a `CoverTest` that `fire_one` asks once per shot and
+  target, whatever its pellets), and for a projectile in `euc_gameplay_net`'s step, which plays
+  the impact without authority. The claim's verdict is `Rejected(TargetInCover)`, counted per
+  connection and left out of `agreement()` as `TooOld` is. The rule takes a hit's target as the
+  hit zone's owner or the entity, damageable or not (`euc_gameplay_weapons::hit_owner`).
+- **Spawn expiry** (NETC-14's note). A predicted spawn now expires once the server has been
+  heard a window past its tick (`ReplicationClient::server_tick`), so at a round trip longer
+  than the window a genuine spawn waits for its entity; before anything is heard, the window.
+- **Sub-tick fire.** By the amendment: each frame's view time stays the render tick the client
+  drew when it built the frame, in 1/16 ticks, interpolated between recorded ticks. The view time
+  at the trigger press, with the client recording the render tick at the press, is NETC-18.
+- **Settings.** `netcode.cover_grace_ms` is 0 to 450 (phase 3) with help on what counts as cover;
+  the rule `cover_grace_ms ≤ server_rewind_ms`; the `physics.rewind_ticks ≥ 33` rule is keyed on
+  `server_rewind_ms ≤ 250`; `server_rewind_ms`'s help ends "Changes need human review." None of
+  these is read from settings yet: `NetcodeConfig::lag_compensation` carries them.
+- **Tests.**
+  - `euc_gameplay_weapons/tests/projectile_sight.rs`: a rewound mover is hit where the shooter
+    saw it; a projectile passes where a mover is now but was not then; fixed geometry nearer
+    than a rewound mover stops it; hit-relevant cover destroyed since still stops it in the
+    shooter's past. Mutation: sweeping the live world without `skip_rewound` fails the second.
+  - `euc_physics/tests/rewind.rs`: `query_filters_leave_out_rewound_movers_or_keep_one_body`.
+  - `euc_netcode/tests/lagcomp.rs`: a target in cover longer than the grace is refused; one that
+    reached cover within the grace is not, after 4 rays; the rule is off at 0 and a mover between
+    is not cover; destroyed cover counts for the ticks it stood; a view time between ticks is kept
+    inside the band and the ceiling and clamped outside them. `tests/plugins.rs`: a grace past the window is refused at install.
+  - `euc_gameplay_net/tests/cover.rs` (50 ms each way, drawn 80 ms back, rewinds of about 17
+    ticks, 100 ms grace): the server moves the target behind a wall; a hitscan shot processed 8
+    ticks later is `Rejected(TargetInCover)` with no `Damaged`, and with the rule off the same
+    shot is confirmed and damages; a rocket in flight when the target moves, landing about 9 ticks
+    later, does no damage, and with the rule off it does. Mutation: applying damage despite the
+    rule fails the hitscan case.
+  - `euc_gameplay_net/tests/hitreg.rs`: `a_shot_between_ticks_is_confirmed_in_its_zone` (every
+    view time between ticks, each confirmed in the body zone).
+  - `euc_netcode/tests/prediction.rs`: `a_shot_at_a_long_round_trip_is_confirmed_not_expired`
+    (320 ms round trip). Mutation: expiring on the window fails it with 8 expired.
+  - Bench, ignored: `bench_cover_rule_16` (16 clients on full auto, each landing a hit a tick, a
+    quarter of the targets long behind the wall, 100 ms grace at 60 Hz): 40 rays and 0.03 ms a
+    tick (release, this container), against a target of about 80 rays. It gives each target one
+    collider; a real pawn with hit zones is about 260 rays.
+- **Known limits** (review of #374), for NETC-18's note: the cover rule's statics are the live
+  ones, so a destroyed static that is not hit-relevant is forgotten, and a static built or
+  teleported inside the grace counts as cover at every tick (a hit refused wrongly).
 
 > **From NETC-14's review (PR #362).**
 > - A confirmed spawn changes `Entity`: the server's entity replaces the local one, reported in
@@ -1600,3 +1678,39 @@ still goes through the prediction sink only.
 **Done when.** `cargo test -p euc_netcode -p euc_netcode_macros`; `cargo run -p xtask -- ci`.
 
 **Review.** One sink per component: no type is accepted by both sinks.
+
+### NETC-18 View time at the trigger press
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | NETC-07, NETC-17 | todo |
+
+**Goal.** A shot's view time is the render tick the client drew when the trigger was pressed,
+not when the frame was built. The client records the render tick at each press edge (not
+reconstructed from the edge's sub-tick fraction) and sends it as the frame's view lag when the
+frame has a fire press, and its drawn trace for that shot samples every interpolated pose at
+that time, so the client and the server trace one moment. From NETC-07's plan review
+(amendment): out of NETC-07, which keeps the per-frame view time.
+
+**Tests.** A press late in a frame against a fast strafer is confirmed in the right zone, and
+with the press time ignored it is adjusted or missed; the press's view time stays inside the
+band and the ceiling.
+
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Client and server trace the same moment; no wire change past input v3 unless the
+person approves one.
+
+> **From NETC-07's review (PR #374).** Also here, at the next touch of the lag compensator:
+> - The cover rule's statics are the live ones: a destroyed static that is not hit-relevant is
+>   forgotten, and a static built or teleported inside the grace counts as cover at every tick,
+>   so the hit is refused wrongly. Keep statics added or moved in the window in the rewind
+>   buffer, or check them against their own history.
+> - Clear the cover cache each tick (it is keyed by the newest recorded tick and kept).
+> - Make the `NetId` requirement on a projectile's cover target match hitscan's.
+> - `bench_cover_rule_16` gives each target one collider; measure with real pawns and hit zones
+>   (about 260 rays).
+> - Mark `QueryFilter` `#[non_exhaustive]` with a constructor note.
+> - `ShotImpact` names the target even when the cover rule refused the hit.
+> - `hitreg.rs`'s formulas do not subtract `in_cover`.
+> - At the minimum `physics.rewind_ticks`, a projectile at the window's edge flies live.

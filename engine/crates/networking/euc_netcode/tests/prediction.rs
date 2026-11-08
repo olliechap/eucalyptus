@@ -1840,10 +1840,12 @@ fn a_predicted_shot_is_confirmed_by_its_key() {
         let n = keys.len();
         keys.dedup();
         assert_eq!(keys.len(), n, "client {i}: {keys:?}");
-        // A local shot left is one the server has not sent yet.
+        // A local shot left is one the server has not sent yet: it waits until the server is
+        // heard a window past it.
         let newest = c.predict.newest_tick().unwrap();
+        let heard = c.core.server_tick().unwrap();
         for (_, p) in c.world.query::<(Entity, &PredictedSpawn)>().iter(&c.world) {
-            assert!(p.tick + ring > newest, "client {i}: {p:?}");
+            assert!(p.tick + ring > heard, "client {i}: {p:?}");
         }
         // Every despawn the client predicted, the server confirmed.
         for (_, d) in c
@@ -1878,7 +1880,28 @@ fn a_predicted_shot_is_confirmed_by_its_key() {
     }
 }
 
-/// A shot the server never spawns is removed once its tick leaves the window.
+/// NETC-07: at a 320 ms round trip, past the 21-tick prediction window, a shot's server entity
+/// arrives after the window has passed its tick. Expiry waits for the server to be heard past
+/// it, so the shot is confirmed by its key, never expired and spawned again.
+#[test]
+fn a_shot_at_a_long_round_trip_is_confirmed_not_expired() {
+    let mut s = Scene::new(
+        |seed| link(seed as u64, 0.0, 160.0),
+        PredictionConfig::default(),
+    );
+    s.shots(true, true);
+    s.run(300);
+    let ring = s.clients[0].predict.config().ring_ticks() as u64;
+    for (i, c) in s.clients.iter().enumerate() {
+        let lead = c.predict.newest_tick().unwrap() - c.core.server_tick().unwrap();
+        assert!(lead > ring, "client {i}: lead {lead}, window {ring}");
+        let stats = c.predict.stats();
+        assert!(stats.spawns_confirmed >= 2, "client {i}: {stats:?}");
+        assert_eq!(stats.spawns_expired, 0, "client {i}: {stats:?}");
+    }
+}
+
+/// A shot the server never spawns is removed once the server is heard a window past its tick.
 #[test]
 fn a_shot_the_server_never_spawns_is_removed_after_the_window() {
     let mut s = Scene::new(clean, PredictionConfig::default());
@@ -1889,11 +1912,12 @@ fn a_shot_the_server_never_spawns_is_removed_after_the_window() {
         let stats = c.predict.stats().clone();
         assert!(stats.spawns_expired >= 4, "client {i}: {stats:?}");
         assert_eq!(stats.spawns_confirmed, 0, "client {i}");
-        let newest = c.predict.newest_tick().unwrap();
+        let heard = c.core.server_tick().unwrap();
         for (_, p) in c.world.query::<(Entity, &PredictedSpawn)>().iter(&c.world) {
-            assert!(p.tick + ring > newest, "client {i}: {p:?}");
+            assert!(p.tick + ring > heard, "client {i}: {p:?}");
         }
-        assert!(own_shot_keys(&mut c.world).len() <= 1, "client {i}");
+        // Expiry waits for the server a window past the shot: at most two shots left.
+        assert!(own_shot_keys(&mut c.world).len() <= 2, "client {i}");
     }
 }
 

@@ -1024,6 +1024,39 @@ fn install_refuses_full_physics_and_mismatched_rates() {
         server.contains("physics.rewind_ticks is 21") && server.contains("at least 22"),
         "{server}"
     );
+    // A cover grace longer than the rewind window is refused (NETC-07).
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(physics_desc(true))
+        .install(&mut world)
+        .unwrap();
+    let reg = registry(&mut world);
+    let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+    let endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT + 2)).unwrap();
+    let host = ReplicationHost::new(
+        Arc::new(Mutex::new(world)),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::default(),
+        reg,
+    )
+    .unwrap();
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    let mut config = NetcodeConfig::default();
+    config.lag_compensation.cover_grace_ms = config.lag_compensation.server_rewind_ms + 1;
+    let server = NetcodeServerPlugin::new(
+        &replication,
+        prediction(),
+        schema(),
+        Arc::new(Mutex::new(START)),
+        config,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        server.contains("netcode.cover_grace_ms is 351 ms")
+            && server.contains("at most netcode.server_rewind_ms (350 ms)"),
+        "{server}"
+    );
 }
 
 /// At 5% loss each way, inputs and snapshots go missing: the server fills in inputs, the clients

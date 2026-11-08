@@ -53,6 +53,12 @@ pub struct QueryFilter {
     pub solids: bool,
     /// When non-zero, only colliders whose `user_tag` shares a bit with this mask.
     pub any_tags: u32,
+    /// Leave out the colliders a rewound view replaces: hit-relevant colliders on bodies that are
+    /// not static (NETC-07). A projectile swept in a shooter's past sweeps the live world with
+    /// this, and the rewound view for the rest.
+    pub skip_rewound: bool,
+    /// Only this body's colliders, when set.
+    pub only: Option<BodyHandle>,
 }
 
 impl Default for QueryFilter {
@@ -64,6 +70,8 @@ impl Default for QueryFilter {
             sensors: false,
             solids: true,
             any_tags: 0,
+            skip_rewound: false,
+            only: None,
         }
     }
 }
@@ -97,6 +105,18 @@ impl QueryFilter {
         self
     }
 
+    /// See [`Self::skip_rewound`].
+    pub fn skip_rewound(mut self) -> Self {
+        self.skip_rewound = true;
+        self
+    }
+
+    /// See [`Self::only`].
+    pub fn only_body(mut self, body: BodyHandle) -> Self {
+        self.only = Some(body);
+        self
+    }
+
     fn passes(&self, e: &QueryEntry) -> bool {
         if !self.layers.contains(e.layer) {
             return false;
@@ -105,6 +125,12 @@ impl QueryFilter {
             return false;
         }
         if self.any_tags != 0 && e.user_tag & self.any_tags == 0 {
+            return false;
+        }
+        if self.skip_rewound && e.hit_relevant && e.kind != BodyKind::Static {
+            return false;
+        }
+        if self.only.is_some_and(|b| b != e.body) {
             return false;
         }
         !self.exclude.contains(&Some(e.body))
@@ -269,6 +295,8 @@ pub(crate) struct QueryEntry {
     pub user_tag: u32,
     pub material: PhysicsMaterialId,
     pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
+    /// Recorded for rewind (`ColliderDesc::hit_relevant`).
+    pub hit_relevant: bool,
 }
 
 impl QueryEntry {

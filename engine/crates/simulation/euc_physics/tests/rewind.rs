@@ -1155,3 +1155,46 @@ fn rays_bench(name: &str, workers: usize) {
         out.iter().filter(|h| h.is_some()).count()
     });
 }
+
+#[test]
+fn query_filters_leave_out_rewound_movers_or_keep_one_body() {
+    // NETC-07: a projectile swept in a shooter's past sweeps the live world without the movers a
+    // rewound view replaces; a drawn body is cast alone.
+    let jobs = JobSystem::new(0);
+    let (mut w, body, _) = mover(&jobs, 20);
+    let (wall, _) = hitbox(&mut w, BodyKind::Static, wp(-5.0, 0.0, 0.0), 0.5);
+    let prop = w
+        .create_body(&BodyDesc::new(BodyKind::Kinematic, wp(-10.0, 0.0, 0.0)))
+        .unwrap();
+    w.attach_collider(
+        prop,
+        &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 0.5, 0.5))),
+    )
+    .unwrap();
+    step(&mut w, &jobs);
+    let live = w.query();
+    let all = QueryFilter::default();
+    assert_eq!(live.raycast(&from_left(), &all).map(|h| h.body), Some(prop));
+    // Hit-relevant statics (cover) and props that are not hit-relevant stay.
+    let skip = QueryFilter::default().skip_rewound();
+    assert_eq!(
+        live.raycast(&from_left(), &skip).map(|h| h.body),
+        Some(prop)
+    );
+    let past_prop = QueryFilter::default().skip_rewound().exclude_body(prop);
+    assert_eq!(
+        live.raycast(&from_left(), &past_prop).map(|h| h.body),
+        Some(wall)
+    );
+    let past_wall = past_prop.exclude_body(wall);
+    assert_eq!(
+        live.raycast(&from_left(), &past_wall),
+        None,
+        "the mover is left out"
+    );
+    // One body alone, past everything in front of it.
+    let alone = QueryFilter::default().only_body(body);
+    let hit = live.raycast(&from_left(), &alone).unwrap();
+    assert_eq!(hit.body, body);
+    assert!((hit.position.0.x - 9.75).abs() < 0.01, "{:?}", hit.position);
+}

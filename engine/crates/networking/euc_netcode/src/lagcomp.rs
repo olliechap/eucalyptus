@@ -25,12 +25,19 @@
 //! - **Rewound views.** [`LagCompensator::view_at`] maps the view time onto physics' own tick
 //!   count (the systems for tick `S` run before `S`'s physics step, so the rewind buffer's newest
 //!   tick is `S − 1`) and returns physics' owned `RewoundView`. The live simulation is never moved.
+//! - **Projectiles (NETC-07).** A client's projectile keeps its shot's rewind for its whole
+//!   flight: each step sweeps a view [`LagCompensator::view_back`] that far behind the newest
+//!   recorded tick, as the client sweeps its drawn poses.
+//! - **Cover rule (NETC-07).** With `netcode.cover_grace_ms` above 0, a hit from a shot rewound
+//!   further than the grace is refused (`Rejected(TargetInCover)`, no damage) when the target was
+//!   in full cover at every tick of the last grace: [`CoverViews`], built once a tick.
 
 use std::collections::BTreeMap;
 
 use euc_ecs::Entity;
 use euc_kernel::TickTime;
-use euc_physics::{PhysicsWorld, RewoundView};
+use euc_math::WorldPos;
+use euc_physics::{ColliderHandle, PhysicsWorld, QueryFilter, Ray, RewoundView};
 use euc_replication::NetEntity;
 use euc_transport::ConnectionId;
 
@@ -65,6 +72,10 @@ pub struct LagCompensationConfig {
     /// `netcode.claim_origin_tolerance_cm`: how far a hit claim's origin may be from the
     /// server's before the claim is rejected as `OriginMismatch`.
     pub claim_origin_tolerance_cm: f32,
+    /// `netcode.cover_grace_ms`: how long a target must have been in full cover, when the shot
+    /// is processed, for the hit to be refused. 0 turns the cover rule off; at most
+    /// `server_rewind_ms` (the server plugin refuses more).
+    pub cover_grace_ms: u32,
 }
 
 impl Default for LagCompensationConfig {
@@ -76,6 +87,7 @@ impl Default for LagCompensationConfig {
             view_deviation_k: 2.0,
             interp_delay_max_ms: 100.0,
             claim_origin_tolerance_cm: 50.0,
+            cover_grace_ms: 0,
         }
     }
 }
@@ -179,6 +191,8 @@ pub struct VerdictCounts {
     pub no_hit: u64,
     pub origin_mismatch: u64,
     pub too_old: u64,
+    /// Claims on a hit the cover rule refused: left out of agreement, as `too_old` is.
+    pub in_cover: u64,
     /// Claims judged before the connection's view times warmed up, traced in the live world:
     /// counted here only, apart from the kinds above and from agreement.
     pub warmup: u64,
@@ -187,6 +201,10 @@ pub struct VerdictCounts {
     /// Claims that matched no shot the server fired that tick (a different shot number, a shot
     /// the server did not fire, or a fabricated claim): disagreements, and ACHT-01's signal.
     pub unmatched: u64,
+    /// Projectile hits on a target, which carry no claim (NETC-07): applied, and refused by the
+    /// cover rule. Apart from the claims above.
+    pub projectile_hits: u64,
+    pub projectile_in_cover: u64,
 }
 
 impl VerdictCounts {
@@ -199,6 +217,7 @@ impl VerdictCounts {
             + self.no_hit
             + self.origin_mismatch
             + self.too_old
+            + self.in_cover
             + self.warmup
     }
 
@@ -206,7 +225,7 @@ impl VerdictCounts {
     /// target, in any zone, or both nothing), of those judged inside the rewind window after the
     /// warm-up, and the unmatched claims, which count as disagreements.
     pub fn agreement(&self) -> Option<f64> {
-        let judged = self.claims() - self.too_old - self.warmup + self.unmatched;
+        let judged = self.claims() - self.too_old - self.in_cover - self.warmup + self.unmatched;
         (judged > 0).then(|| (self.confirmed + self.adjusted + self.misses) as f64 / judged as f64)
     }
 
@@ -225,6 +244,7 @@ impl VerdictCounts {
             HitVerdict::Rejected(HitRejectReason::NoHit) => self.no_hit += 1,
             HitVerdict::Rejected(HitRejectReason::OriginMismatch) => self.origin_mismatch += 1,
             HitVerdict::Rejected(HitRejectReason::TooOld) => self.too_old += 1,
+            HitVerdict::Rejected(HitRejectReason::TargetInCover) => self.in_cover += 1,
         }
     }
 }
@@ -240,6 +260,9 @@ pub enum HitRejectReason {
     /// The claim's origin was further than `netcode.claim_origin_tolerance_cm` from the
     /// server's.
     OriginMismatch,
+    /// The server's trace hit a target that had been in full cover for longer than
+    /// `netcode.cover_grace_ms` when the shot was processed (NETC-07): no damage.
+    TargetInCover,
 }
 
 /// The server's verdict on one hit claim, against its own trace of the shot.
@@ -305,6 +328,93 @@ impl HitVerdict {
             }
             (Some(_), _) => HitVerdict::Rejected(HitRejectReason::NoHit),
         }
+    }
+}
+
+/// The cover rule's views for one server tick (NETC-07): the newest recorded tick and each tick
+/// back through `netcode.cover_grace_ms`, from [`LagCompensator::cover_views`].
+///
+/// A target is in full cover at a tick when every ray from the eye to its sample points (each
+/// of its colliders' centres, where they were then) is blocked by fixed geometry: statics,
+/// including cover destroyed since, which the rewind buffer keeps. Pawns and other movers never
+/// count as cover (`QueryFilter::skip_rewound`), nor do props that are not hit-relevant.
+pub struct CoverViews {
+    /// Index `k` is `k` ticks behind the newest.
+    views: Vec<RewoundView>,
+    rays: std::sync::atomic::AtomicU64,
+}
+
+impl CoverViews {
+    /// Ticks covered, the newest included.
+    pub fn len(&self) -> usize {
+        self.views.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
+    }
+
+    /// Rays cast so far, for the cost bench.
+    pub fn rays(&self) -> u64 {
+        self.rays.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the target made of `colliders` was in full cover from `eye` at every tick these
+    /// views hold. A target with no recorded collider at some tick is not in cover then.
+    pub fn in_cover(
+        &self,
+        physics: &PhysicsWorld,
+        eye: WorldPos,
+        colliders: &[ColliderHandle],
+    ) -> bool {
+        let Some(rewind) = physics.rewind() else {
+            return false;
+        };
+        let live = physics.query();
+        // Each collider's centre in its own frame, from its live pose.
+        let centres: Vec<(ColliderHandle, euc_math::Vec3)> = colliders
+            .iter()
+            .filter_map(|&c| {
+                let info = live.collider_info(c)?;
+                let mid = info.min.offset(info.max.relative_to(info.min) * 0.5);
+                Some((
+                    c,
+                    info.rotation
+                        .inverse()
+                        .rotate(mid.relative_to(info.position)),
+                ))
+            })
+            .collect();
+        if centres.is_empty() {
+            return false;
+        }
+        let filter = QueryFilter::default().skip_rewound();
+        // Newest first: a target seen at the newest tick is out of cover, which ends most checks
+        // after one tick.
+        self.views.iter().all(|view| {
+            let at = view.view_time();
+            let mut any = false;
+            for (c, local) in &centres {
+                let Some((pos, rot)) = rewind.pose_at(*c, at) else {
+                    continue;
+                };
+                any = true;
+                let point = pos.offset(rot.rotate(*local));
+                let to = point.relative_to(eye);
+                let dist = to.length();
+                if !(dist.is_finite() && dist > 1e-3) {
+                    return false;
+                }
+                self.rays.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let blocked = view
+                    .raycast(&Ray::new(eye, to * (1.0 / dist), dist), &filter)
+                    .is_some_and(|h| h.distance < dist - 0.01);
+                if !blocked {
+                    return false;
+                }
+            }
+            any
+        })
     }
 }
 
@@ -516,16 +626,39 @@ impl LagCompensator {
         tick: u64,
         view: TickTime,
     ) -> Result<RewoundView, NetcodeError> {
+        let back = tick.saturating_sub(1) as f64 - view.as_ticks_f64();
+        self.view_rewound(physics, back, view.tick, tick)
+    }
+
+    /// The hit-relevant colliders `back` ticks (fractional) behind the newest tick physics
+    /// recorded, and the rest of the world as it is: a projectile's view at each step, with the
+    /// rewind its shot was fired with (NETC-07). The same refusals as [`Self::view_at`].
+    pub fn view_back(
+        &mut self,
+        physics: &PhysicsWorld,
+        back: f64,
+    ) -> Result<RewoundView, NetcodeError> {
+        let newest = physics.rewind().map_or(0, |r| r.newest_tick());
+        let view_tick = (newest as f64 - back).floor().max(0.0) as u64;
+        self.view_rewound(physics, back, view_tick, newest + 1)
+    }
+
+    fn view_rewound(
+        &mut self,
+        physics: &PhysicsWorld,
+        back: f64,
+        view_tick: u64,
+        now: u64,
+    ) -> Result<RewoundView, NetcodeError> {
         let Some(rewind) = physics.rewind() else {
             self.stats.view_failures += 1;
             return Err(NetcodeError::NoRewind);
         };
-        let back = tick.saturating_sub(1) as f64 - view.as_ticks_f64();
         let at = rewind.newest_tick() as f64 - back;
         let max_ticks = self.max_rewind_ticks();
         let out = || NetcodeError::OutsideRewindWindow {
-            view_tick: view.tick,
-            now: tick,
+            view_tick,
+            now,
             max_ticks,
         };
         if !(back >= 0.0 && at >= rewind.oldest_tick() as f64) {
@@ -541,6 +674,59 @@ impl LagCompensator {
                 self.stats.view_failures += 1;
                 Err(out())
             }
+        }
+    }
+
+    /// The cover rule's grace in ticks, rounded; 0 when the rule is off.
+    pub fn cover_ticks(&self) -> u32 {
+        ((f64::from(self.config.cover_grace_ms) * f64::from(self.config.tick_hz)) / 1000.0).round()
+            as u32
+    }
+
+    /// Whether the cover rule looks at a shot rewound `back` ticks: the rule is on and the
+    /// shot is older than the grace (a target cannot have been in cover longer than the shot is
+    /// old, since the shooter saw it).
+    pub fn cover_applies(&self, back: f64) -> bool {
+        let grace = self.cover_ticks();
+        grace > 0 && back > f64::from(grace)
+    }
+
+    /// The views the cover rule checks this tick: one for each tick from the newest recorded
+    /// back through the grace. Built once a tick and shared by every shot (NETC-07). `None`
+    /// with the rule off or no rewind history.
+    pub fn cover_views(&mut self, physics: &PhysicsWorld) -> Option<CoverViews> {
+        let grace = self.cover_ticks();
+        if grace == 0 {
+            return None;
+        }
+        let rewind = physics.rewind()?;
+        let newest = rewind.newest_tick();
+        let oldest = rewind.oldest_tick();
+        let statics = physics.query();
+        let views: Vec<RewoundView> = (0..=u64::from(grace))
+            .map_while(|k| newest.checked_sub(k).filter(|t| *t >= oldest))
+            .filter_map(|t| rewind.view_at(&statics, TickTime::new(t, 0.0)).ok())
+            .collect();
+        self.stats.views += views.len() as u64;
+        (!views.is_empty()).then_some(CoverViews {
+            views,
+            rays: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    /// Counts a projectile's hit on a target from `conn` (NETC-07): applied, or refused by the
+    /// cover rule.
+    pub fn note_projectile_hit(&mut self, conn: ConnectionId, in_cover: bool) {
+        let bump = |v: &mut VerdictCounts| {
+            if in_cover {
+                v.projectile_in_cover += 1;
+            } else {
+                v.projectile_hits += 1;
+            }
+        };
+        bump(&mut self.stats.verdicts);
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            bump(&mut e.stats.verdicts);
         }
     }
 

@@ -173,7 +173,7 @@
         (
             key: "netcode.server_rewind_ms",
             name: "Server rewind window",
-            help: "How far back the server rewinds targets to check a client's shot: the oldest view time it favours the shooter to. The view lag is the round trip plus the interpolation delay and the input lead (about 100 ms at 60 Hz), so 350 ms favours round trips up to about 200 ms. A shot from further back is checked at the window's oldest point, so the shooter must lead; a hit claim from further back is rejected as too old. Lower it for competitive modes. Person check: Decision Maker.",
+            help: "How far back the server rewinds targets to check a client's shot: the oldest view time it favours the shooter to. The view lag is the round trip plus the interpolation delay and the input lead (about 100 ms at 60 Hz), so 350 ms favours round trips up to about 200 ms. A shot from further back is checked at the window's oldest point, so the shooter must lead; a hit claim from further back is rejected as too old. Lower it for competitive modes. It also bounds netcode.cover_grace_ms. Changes need human review.",
             section: "Lag compensation",
             kind: Int(min: 100, max: 450),
             default: 350,
@@ -220,14 +220,14 @@
         (
             key: "netcode.cover_grace_ms",
             name: "Victim in cover",
-            help: "Rejects a hit when the target had been in full cover this long when the server processed the shot. 0 turns it off. Competitive modes use 100 ms.",
+            help: "Refuses a hit, with no damage, when the target had been in full cover for longer than this when the server processed the shot: from the shooter's eye for a bullet, from the projectile for a rocket. Only fixed geometry counts as cover, including hit-relevant cover destroyed since; other players never do. Only shots rewound further than this are checked. 0 turns it off. Competitive modes use 100 ms. At most netcode.server_rewind_ms: the server refuses more.",
             section: "Lag compensation",
-            kind: Int(min: 0, max: 1000),
+            kind: Int(min: 0, max: 450),
             default: 0,
             unit: "ms",
             scope: Game,
-            phase: 6,
-            spec: "Data formats and schemas",
+            phase: 3,
+            spec: "Lag compensation on the server",
         ),
         (
             key: "netcode.predicted_hitmarkers",
@@ -329,9 +329,9 @@
             why: "Competitive modes add no input delay to movement and firing.",
         ),
         (
-            when: Not(AtMost("physics.rewind_ticks", 0)),
+            when: All([Not(AtMost("physics.rewind_ticks", 0)), AtMost("netcode.server_rewind_ms", 250)]),
             then: AtLeast("physics.rewind_ticks", 33),
-            why: "Physics keeps enough rewind history for the server's window: 250 ms at 128 Hz, the fastest tick rate, is 32 ticks plus the newest. 0 turns rewind off.",
+            why: "Physics keeps enough rewind history for the server's window (netcode.server_rewind_ms): up to 250 ms at 128 Hz, the fastest tick rate, is 32 ticks plus the newest. 0 turns rewind off.",
         ),
         (
             when: All([Not(AtMost("physics.rewind_ticks", 0)), Not(AtMost("netcode.server_rewind_ms", 250))]),
@@ -342,6 +342,10 @@
             when: All([Not(AtMost("physics.rewind_ticks", 0)), Not(AtMost("netcode.server_rewind_ms", 350))]),
             then: AtLeast("physics.rewind_ticks", 59),
             why: "A window up to 450 ms needs 58 ticks at 128 Hz plus the newest.",
+        ),
+        (
+            then: NoMoreThan("netcode.cover_grace_ms", "netcode.server_rewind_ms"),
+            why: "The cover rule looks back through the rewind history, so its grace fits in the server's window. The server refuses more at start.",
         ),
         (
             then: NoMoreThan("netcode.interp_delay_min_ms", "netcode.interp_delay_max_ms"),

@@ -474,8 +474,16 @@ impl PredictionClient {
     fn expire_spawns(&mut self, world: &mut World, client: &ReplicationClient, tick: u64) {
         let window = self.ring.len() as u64;
         let gone = |t: u64| t + window <= tick;
+        // A predicted spawn waits for the server's entity until the server has been heard a
+        // window past its tick (NETC-07): at any round trip it outlives the time its entity takes
+        // to arrive, which is at least the round trip. Before anything is heard, the window.
+        let heard = client.server_tick();
+        let spawn_gone = |t: u64| match heard {
+            Some(h) => t + window <= h,
+            None => gone(t),
+        };
         for (e, s) in spawn::with::<PredictedSpawn>(world) {
-            if gone(s.tick) {
+            if spawn_gone(s.tick) {
                 let _ = world.despawn(e);
                 self.stats.spawns_expired += 1;
             }
