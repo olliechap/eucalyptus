@@ -284,6 +284,10 @@ pub struct PredictionClient {
     /// While a tick is predicted at a press view: each posed entity and the `VisualOffset` it
     /// had, put back by [`Self::end_press_view`]. Reused.
     press_saved: Vec<(Entity, VisualOffset)>,
+    /// The server states the last reconcile compared, as a capture's list section (NETC-08),
+    /// allocated once, and how much of it is in use: until a capture takes it.
+    server_states: Vec<u8>,
+    server_states_len: usize,
 }
 
 impl std::fmt::Debug for PredictionClient {
@@ -322,6 +326,8 @@ impl PredictionClient {
             only_values: Arc::default(),
             press_scratch: Vec::new(),
             press_saved: Vec::new(),
+            server_states: vec![0; crate::capture::CAPTURE_TICK_BYTES],
+            server_states_len: 0,
         }
     }
 
@@ -894,6 +900,71 @@ impl PredictionClient {
         (slot.tick == Some(tick)).then_some(slot)
     }
 
+    /// Writes the capture sections of `tick` (NETC-08): the last reconcile's counts, the
+    /// predicted components at `tick` from the history, and the server states the last
+    /// reconcile compared (with the first tick recorded after it; later ticks carry none).
+    /// Never allocates.
+    pub fn capture_tick(
+        &mut self,
+        world: &World,
+        tick: u64,
+        w: &mut crate::capture::RecordWriter<'_>,
+    ) {
+        let r = &self.last;
+        for v in [
+            r.compared,
+            r.rollbacks,
+            r.ticks_resimulated,
+            r.too_old,
+            r.ahead,
+            r.late_ownership,
+        ] {
+            w.u32(v);
+        }
+        w.f32(r.max_position_error_m);
+        let Ok(components) = self.shared.lock() else {
+            return;
+        };
+        let slot = self.slot(tick);
+        w.list(|l| {
+            if let Some(slot) = slot {
+                for c in components.iter() {
+                    c.capture_predicted(world, &slot.columns, l);
+                }
+            }
+        });
+        drop(components);
+        // The server states the last reconcile compared go with the first tick recorded after
+        // it; later ticks carry none.
+        let n = std::mem::take(&mut self.server_states_len);
+        if n == 0 {
+            w.u16(0);
+        } else {
+            w.raw(&self.server_states[..n]);
+        }
+    }
+
+    /// Keeps the server states this reconcile compared for the next capture (NETC-08), in the
+    /// buffer allocated once: never allocates.
+    fn keep_server_states(&mut self, world: &World) {
+        let components = lock(&self.shared);
+        let mut w = crate::capture::RecordWriter::new(&mut self.server_states);
+        w.list(|l| {
+            for c in components.iter() {
+                c.capture_pending(world, l);
+            }
+        });
+        self.server_states_len = w.written();
+    }
+
+    /// The predicted components' names, in registration order.
+    pub(crate) fn component_names(&self) -> Vec<&'static str> {
+        self.shared
+            .lock()
+            .map(|c| c.iter().map(|e| e.name()).collect())
+            .unwrap_or_default()
+    }
+
     /// Puts the world's predicted components and bodies back to the history at `tick`.
     fn restore(&self, world: &mut World, tick: u64) -> bool {
         let Some(slot) = self.slot(tick) else {
@@ -981,6 +1052,7 @@ impl PredictionClient {
                 }
             }
             self.stats.late_ownership += u64::from(report.late_ownership);
+            self.keep_server_states(world);
             for c in lock(&self.shared).iter_mut() {
                 c.clear();
             }
@@ -1137,6 +1209,7 @@ impl PredictionClient {
                 report.max_position_error_m.max(error.translation.length());
             smooth(world, e, &error, &self.config.smoothing);
         }
+        self.keep_server_states(world);
         for c in lock(&self.shared).iter_mut() {
             c.clear();
         }

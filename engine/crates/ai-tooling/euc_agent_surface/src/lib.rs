@@ -254,10 +254,14 @@ pub enum Permission {
     /// Drive a person's running studio through its `editor_*` tools. Its edits are staged for
     /// the person to accept.
     EditorDrive,
+    /// Simulate network conditions on a session's transport (`netcode_inject_latency`, NETC-08).
+    /// Dev and test builds only: the tools that need it exist only with a `tools` feature.
+    NetSimulate,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 9] = [
+    /// In token bit order: a new permission goes last, so earlier tokens keep their bits.
+    pub const ALL: [Permission; 10] = [
         Permission::CatalogueRead,
         Permission::AssetRead,
         Permission::Capture,
@@ -267,6 +271,7 @@ impl Permission {
         Permission::TaskWrite,
         Permission::AssetWrite,
         Permission::EditorDrive,
+        Permission::NetSimulate,
     ];
 
     /// The scope name used in docs, logs and protocol metadata: `asset.read`.
@@ -281,6 +286,7 @@ impl Permission {
             Permission::TaskWrite => "task.write",
             Permission::AssetWrite => "asset.write",
             Permission::EditorDrive => "editor.drive",
+            Permission::NetSimulate => "net.simulate",
         }
     }
 

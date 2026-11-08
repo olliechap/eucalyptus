@@ -117,3 +117,46 @@ fn a_tool_with_arguments_shows_its_examples_to_discovery() {
     assert_eq!(step["examples"][0]["args"]["count"], 10);
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// NETC-08: the engine's server lists the `netcode_*` tools, and with no client, server or
+/// endpoint attached (its sessions run no networking) each refuses with `not_found`.
+#[test]
+fn the_netcode_tools_are_listed_and_refuse_with_nothing_attached() {
+    let mut registry = serve_registry(&root(), Grants::all()).unwrap();
+    let names: Vec<&str> = registry
+        .tools()
+        .iter()
+        .map(|t| t.name)
+        .filter(|n| n.starts_with("netcode_"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "netcode_buffers",
+            "netcode_capture",
+            "netcode_clock",
+            "netcode_hit",
+            "netcode_inject_latency",
+            "netcode_prediction",
+        ]
+    );
+    for (tool, args) in [
+        ("netcode_clock", serde_json::json!({})),
+        ("netcode_buffers", serde_json::json!({})),
+        ("netcode_prediction", serde_json::json!({})),
+        ("netcode_hit", serde_json::json!({ "match_tick": 1 })),
+        (
+            "netcode_inject_latency",
+            serde_json::json!({ "profile": "lan" }),
+        ),
+        ("netcode_capture", serde_json::json!({})),
+    ] {
+        let err = registry
+            .call(tool, &args, &euc_agent_surface::CallContext::new("test"))
+            .unwrap_err();
+        assert!(
+            matches!(err, euc_agent_surface::ToolError::NotFound { .. }),
+            "{tool}: {err}"
+        );
+    }
+}

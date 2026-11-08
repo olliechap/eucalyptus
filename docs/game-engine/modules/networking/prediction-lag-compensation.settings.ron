@@ -311,6 +311,19 @@
             phase: 3,
             spec: "What to build",
         ),
+        (
+            key: "netcode.capture_seconds",
+            name: "Net capture length",
+            help: "Seconds of netcode history a client keeps for a net capture (.mnetcap): inputs, predicted and server states, corrections and clock samples. 0 keeps none. The engine never sends a capture anywhere; uploading one, and asking the player first, is the game's bug-report flow.",
+            section: "Debugging",
+            kind: Int(min: 0, max: 30),
+            default: 10,
+            unit: "s",
+            scope: Game,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
     ],
     rules: [
         (

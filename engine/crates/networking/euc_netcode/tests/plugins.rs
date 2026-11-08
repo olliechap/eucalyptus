@@ -17,8 +17,8 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
     drawn_or, hermite, netcode_channels, Drawn, InputRequest, Interpolated, InterpolatedPose,
     InterpolationBuffer, InterpolationClock, NetVisualOffset, NetcodeClient, NetcodeClientPlugin,
-    NetcodeConfig, NetcodeServerPlugin, Predicted, PredictedComponent, PredictedPose, Prediction,
-    PredictionContext, VisualError, SERVER_AFTER, SERVER_BEFORE,
+    NetcodeConfig, NetcodeServer, NetcodeServerPlugin, Predicted, PredictedComponent,
+    PredictedPose, Prediction, PredictionContext, VisualError, SERVER_AFTER, SERVER_BEFORE,
 };
 use euc_physics::{
     drawn_transform, BodyDesc, BodyHandle, BodyKind, ColliderDesc, PhysicsPlugin, PhysicsWorld,
@@ -404,6 +404,7 @@ struct Scene {
     server_world: Arc<Mutex<World>>,
     server_core: Arc<Mutex<ReplicationServer>>,
     server_endpoint: Arc<Mutex<Endpoint>>,
+    server_netcode: NetcodeServer,
     clients: Vec<Client>,
     pawns: Vec<Entity>,
     /// Each client's request for its own time scale, every frame, after netcode's.
@@ -499,6 +500,7 @@ impl Scene {
         )
         .unwrap();
         netcode.install(&mut server).unwrap();
+        let server_netcode = netcode.handle();
         // Before a pawn has an owner, the server walks it along x, so proxies have to follow.
         let walk = Arc::clone(&server_world);
         server
@@ -688,6 +690,7 @@ impl Scene {
             server_world,
             server_core,
             server_endpoint: endpoint,
+            server_netcode,
             clients,
             pawns: spawned,
             forced_scale: forced_scale.to_vec(),
@@ -1683,4 +1686,375 @@ fn giving_a_pawn_back_eases_its_drawn_pose() {
     // Settled on the interpolated pose: behind the newest by about the delay at 1 m/s.
     let settled = dist(*path.drawn.last().unwrap(), *path.simulated.last().unwrap());
     assert!(settled < 0.1, "{settled}");
+}
+
+// ---------- NETC-08: captures and the agent surface ----------
+
+/// Whether `hay` holds any `n` bytes in a row of `secret` (`n` is at most the secret's length).
+fn holds(hay: &[u8], secret: &[u8], n: usize) -> bool {
+    let n = n.min(secret.len());
+    secret.windows(n).any(|w| hay.windows(n).any(|x| x == w))
+}
+
+/// The settled duel: both clients connected, each owning its pawn, 4 s on.
+fn duel() -> Scene {
+    let mut s = Scene::new(0.0, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(240);
+    s
+}
+
+/// A client's capture of the scripted duel holds every predicted tick of the last two seconds
+/// with its input, clock sample, reconcile counts and predicted and server states, matches the
+/// golden record stream, and holds no secret: not the connect token, the server, session or
+/// derived keys, the join data, an address or port, or a transport connection id, raw or
+/// compressed.
+#[test]
+fn a_capture_of_the_duel_matches_its_golden_and_holds_no_secret() {
+    let s = duel();
+    let c = &s.clients[0].netcode;
+    let bytes = c.capture(Some(2.0)).unwrap();
+    let mut file = euc_netcode::read_capture(&bytes).unwrap();
+    assert_eq!(file.tick_hz, HZ);
+    assert_eq!(file.schema_hash, schema().hash());
+    assert_eq!(file.build, env!("CARGO_PKG_VERSION"));
+    assert_eq!(file.records.len(), 120, "two seconds at 60 Hz");
+    assert!(file.records.windows(2).all(|w| w[1].tick > w[0].tick));
+    let own = s
+        .server_core
+        .lock()
+        .unwrap()
+        .net_entity(s.pawns[0])
+        .unwrap()
+        .to_bits();
+    let pawn = euc_netcode::name_hash(PawnState::NAME);
+    assert!(file
+        .components
+        .iter()
+        .any(|(h, n)| *h == pawn && n == PawnState::NAME));
+    for r in &file.records {
+        assert_eq!(r.flags & euc_netcode::RECORD_TRUNCATED, 0);
+        assert!(!r.input.is_empty());
+        assert!(r.lead_ms > 0.0);
+        let p = r
+            .predicted
+            .iter()
+            .find(|p| p.net_id == own && p.component == pawn)
+            .expect("the owned pawn's predicted state");
+        let state = PawnState::decode(&mut euc_math::BitReader::new(&p.bytes)).unwrap();
+        let held = c
+            .inspect(|predict, w, _| {
+                let e = w
+                    .query_filtered::<(Entity, &euc_replication::NetId), ()>()
+                    .iter(w)
+                    .find(|(_, id)| id.0.to_bits() == own)
+                    .map(|(e, _)| e)
+                    .unwrap();
+                predict.predicted_at::<PawnState>(e, r.tick)
+            })
+            .unwrap();
+        if let Some(held) = held {
+            assert!(PawnState::matches(&held, &state), "tick {}", r.tick);
+        }
+        assert!(r.server.iter().all(|p| p.tick < r.tick));
+    }
+    // A reconcile a frame: its server states go with the frame's first recorded tick.
+    let with_server = file
+        .records
+        .iter()
+        .filter(|r| {
+            r.server
+                .iter()
+                .any(|p| p.net_id == own && p.component == pawn)
+        })
+        .count();
+    assert!(with_server > 100, "{with_server} of 120 ticks");
+    // The record stream, decoded, against the golden (zstd's own bytes are not compared, so a
+    // zstd update does not churn it). `EUC_BLESS=1` rewrites it.
+    file.build = "golden".into();
+    let dump = file.dump();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/duel.mnetcap.txt");
+    if std::env::var_os("EUC_BLESS").is_some() {
+        std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden")).unwrap();
+        std::fs::write(path, &dump).unwrap();
+    }
+    let golden = std::fs::read_to_string(path).expect("run with EUC_BLESS=1 to write the golden");
+    assert!(
+        golden == dump,
+        "the duel's capture changed; run with EUC_BLESS=1 and review the diff"
+    );
+    // A second run of the same duel records the same stream.
+    let again = duel();
+    let mut second =
+        euc_netcode::read_capture(&again.clients[0].netcode.capture(Some(2.0)).unwrap()).unwrap();
+    second.build = "golden".into();
+    assert_eq!(second.dump(), dump);
+
+    // No secret, raw or decompressed.
+    let body = &file.body;
+    for id in 1..=2u64 {
+        let t = token_for(id);
+        let keys = [
+            server_key().0,
+            t.public.client_to_server_key.0,
+            t.public.server_to_client_key.0,
+            Key::derive("c2s", &id.to_le_bytes()).0,
+            Key::derive("s2c", &id.to_le_bytes()).0,
+            Key::derive("cookie", b"fixed").0,
+        ];
+        for hay in [&bytes[..], &body[..]] {
+            for k in &keys {
+                assert!(!holds(hay, k, 8), "a key's bytes are in the capture");
+            }
+            assert!(!holds(hay, &t.private_sealed[..], 8), "the sealed token");
+            // The token's public part (its nonce, times and addresses) is in the clear on the
+            // wire; its sealed part, which carries the keys and the join data, is checked here,
+            // and the keys and join data on their own.
+            assert!(
+                !holds(hay, &[id as u8; USER_DATA_BYTES], 16),
+                "the join data"
+            );
+            for port in [SERVER_PORT, 41_000 + id as u16 - 1] {
+                for a in [
+                    [&[127u8, 0, 0, 1][..], &port.to_be_bytes()[..]].concat(),
+                    [&[127u8, 0, 0, 1][..], &port.to_le_bytes()[..]].concat(),
+                    format!("127.0.0.1:{port}").into_bytes(),
+                ] {
+                    assert!(!holds(hay, &a, a.len()), "an address");
+                }
+            }
+        }
+        let conn = s.conn(id as usize - 1).unwrap().0;
+        assert!(
+            !holds(body, format!("{conn}").as_bytes(), 8)
+                && !file.records.iter().any(|r| {
+                    r.predicted
+                        .iter()
+                        .chain(&r.server)
+                        .any(|p| p.net_id == conn)
+                }),
+            "a connection id"
+        );
+    }
+}
+
+/// `netcode.capture_seconds` is read live: a change reallocates the ring once, at the change,
+/// and the ring then records at its new length; 0 records nothing.
+#[test]
+fn capture_seconds_is_read_live() {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/networking/prediction-lag-compensation.settings.ron"
+    );
+    let module = ModuleSettings::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let catalogue = Catalogue::new(vec![module]);
+    for key in euc_netcode::SETTING_KEYS {
+        assert!(catalogue.setting(key).is_some(), "{key} is not declared");
+    }
+    let mut config = NetcodeConfig::default();
+    config.apply_settings(&catalogue.resolve(&Values::new(), None));
+    assert_eq!(config.capture_seconds, 10);
+    let mut values = Values::new();
+    values.set("netcode.capture_seconds", SettingValue::Int(1));
+    let one = catalogue.resolve(&values, None);
+    config.apply_settings(&one);
+    assert_eq!(config.capture_seconds, 1);
+
+    let mut s = Scene::new(0.0, [None, None], true);
+    s.connect();
+    s.own();
+    s.frames(30);
+    let c = &s.clients[0].netcode;
+    let (stats, seconds, _) = c.capture_status().unwrap();
+    assert_eq!((seconds, stats.resizes), (10, 0));
+    assert!(c.apply_settings(&one));
+    assert!(!c.apply_settings(&one), "the same length changes nothing");
+    s.frames(120);
+    let c = &s.clients[0].netcode;
+    let (stats, seconds, held) = c.capture_status().unwrap();
+    assert_eq!((seconds, stats.resizes, held), (1, 1, 60));
+    values.set("netcode.capture_seconds", SettingValue::Int(0));
+    assert!(c.apply_settings(&catalogue.resolve(&values, None)));
+    s.frames(30);
+    let c = &s.clients[0].netcode;
+    assert_eq!(c.capture_status().unwrap().2, 0);
+    let file = euc_netcode::read_capture(&c.capture(None).unwrap()).unwrap();
+    assert!(file.records.is_empty());
+}
+
+#[cfg(feature = "tools")]
+mod surface {
+    use super::*;
+    use euc_agent_surface::{check_contract, AgentSurface, Grants, Permission, Registry};
+    use euc_netcode::NetcodeSurface;
+    use serde_json::{json, Value};
+
+    fn call(r: &mut Registry, tool: &str, args: Value) -> Result<Value, String> {
+        r.call(tool, &args, &euc_agent_surface::CallContext::new("test"))
+            .map(|o| o.value)
+            .map_err(|e| e.to_string())
+    }
+
+    fn registry(surface: NetcodeSurface, grants: Grants) -> Registry {
+        let mut r = Registry::new(grants);
+        r.register(surface).unwrap();
+        r
+    }
+
+    /// Every tool's schema, permission and examples; and with nothing attached, as in the
+    /// engine's MCP server, each answers `not_found`.
+    #[test]
+    fn the_tools_keep_their_contract_and_refuse_with_nothing_attached() {
+        let surface = NetcodeSurface::new();
+        let tools = surface.tools();
+        let perms: Vec<(&str, Permission)> = tools.iter().map(|t| (t.name, t.permission)).collect();
+        assert_eq!(
+            perms,
+            [
+                ("netcode_clock", Permission::WorldRead),
+                ("netcode_buffers", Permission::WorldRead),
+                ("netcode_prediction", Permission::WorldRead),
+                ("netcode_hit", Permission::WorldRead),
+                ("netcode_inject_latency", Permission::NetSimulate),
+                ("netcode_capture", Permission::Capture),
+            ]
+        );
+        for t in &tools {
+            assert!(
+                check_contract(t).is_empty(),
+                "{}: {:?}",
+                t.name,
+                check_contract(t)
+            );
+        }
+        let mut r = registry(surface, Grants::all());
+        for (tool, args) in [
+            ("netcode_clock", json!({})),
+            ("netcode_buffers", json!({})),
+            ("netcode_buffers", json!({ "connection": 1 })),
+            ("netcode_prediction", json!({})),
+            ("netcode_hit", json!({ "match_tick": 1 })),
+            ("netcode_inject_latency", json!({ "profile": "lan" })),
+            ("netcode_capture", json!({})),
+        ] {
+            let err = call(&mut r, tool, args).unwrap_err();
+            assert!(
+                err.contains("not found") || err.contains("attached no"),
+                "{tool}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tools_read_a_running_duel() {
+        let mut s = duel();
+        let dir = std::env::temp_dir().join(format!("euc_netcode_surface_{}", std::process::id()));
+        let surface = NetcodeSurface::new()
+            .with_client("client", s.clients[0].netcode.clone())
+            .with_client("client_2", s.clients[1].netcode.clone())
+            .with_server("server", s.server_netcode.clone())
+            .with_endpoint("client", Arc::clone(&s.clients[0].endpoint))
+            .with_capture_dir(&dir);
+        let mut r = registry(surface, Grants::all());
+        let clock = call(&mut r, "netcode_clock", json!({ "client": "client" })).unwrap();
+        assert_eq!(clock["synced"], true);
+        assert!(clock["lead_ms"].as_f64().unwrap() > 0.0);
+        assert!(clock["interpolation"]["delay_ms"].as_f64().unwrap() > 0.0);
+        let err = call(&mut r, "netcode_clock", json!({})).unwrap_err();
+        assert!(err.contains("more than one client"), "{err}");
+        let err = call(&mut r, "netcode_clock", json!({ "client": "nobody" })).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+
+        let b = call(&mut r, "netcode_buffers", json!({ "client": "client" })).unwrap();
+        assert!(b["redundancy"].as_u64().unwrap() >= 1);
+        assert!(b["interpolation"]["frames"].as_u64().unwrap() > 0);
+        let conn = s.conn(0).unwrap().0;
+        let sb = call(&mut r, "netcode_buffers", json!({ "connection": conn })).unwrap();
+        assert!(sb["real"].as_u64().unwrap() > 100, "{sb}");
+        assert_eq!(sb["malformed"], 0);
+
+        let p = call(&mut r, "netcode_prediction", json!({ "client": "client" })).unwrap();
+        assert!(
+            p["totals"]["predicted_ticks"].as_u64().unwrap() > 200,
+            "{p}"
+        );
+        let own = s.proxy(0, 0).unwrap();
+        let pe = call(
+            &mut r,
+            "netcode_prediction",
+            json!({ "client": "client", "entity": own.to_bits() }),
+        )
+        .unwrap();
+        assert_eq!(pe["entity"]["id"], own.to_bits());
+
+        // A tick the server ran: no hits in this duel, so an empty list; one long gone is not
+        // found.
+        let tick = s.server.clock().tick().0 - 1;
+        let h = call(&mut r, "netcode_hit", json!({ "match_tick": tick })).unwrap();
+        assert_eq!(h["hits"], json!([]));
+        assert!(call(&mut r, "netcode_hit", json!({ "match_tick": 1 })).is_err());
+
+        let err = call(
+            &mut r,
+            "netcode_inject_latency",
+            json!({ "profile": "moon" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("cross_continent"), "{err}");
+        let l = call(
+            &mut r,
+            "netcode_inject_latency",
+            json!({ "profile": "cross_continent" }),
+        )
+        .unwrap();
+        assert_eq!(l["applied"], true);
+        s.frames(30);
+
+        let cap = call(
+            &mut r,
+            "netcode_capture",
+            json!({ "client": "client", "seconds": 1 }),
+        )
+        .unwrap();
+        assert_eq!(cap["ticks"].as_u64().unwrap(), 60, "{cap}");
+        let written = std::fs::read(cap["path"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            euc_netcode::read_capture(&written).unwrap().records.len(),
+            60
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Without the permissions, the conditioner and the capture are refused.
+        let surface = NetcodeSurface::new()
+            .with_client("client", s.clients[0].netcode.clone())
+            .with_endpoint("client", Arc::clone(&s.clients[0].endpoint));
+        let mut r = registry(surface, Grants::only([Permission::WorldRead]));
+        assert!(call(&mut r, "netcode_clock", json!({})).is_ok());
+        for (tool, args) in [
+            ("netcode_inject_latency", json!({ "profile": "lan" })),
+            ("netcode_capture", json!({})),
+        ] {
+            let err = call(&mut r, tool, args).unwrap_err();
+            assert!(
+                err.contains("net.simulate") || err.contains("capture"),
+                "{tool}: {err}"
+            );
+        }
+    }
+}
+
+/// The hit log is kept only with `tools`: a build without it has no log type, no field and no
+/// tool, which this test, built without `tools` (`cargo test -p euc_netcode`), shows by what it
+/// can name.
+#[cfg(not(feature = "tools"))]
+#[test]
+fn a_build_without_tools_keeps_no_hit_log() {
+    // `NetcodeServer::hits_at`, `HIT_LOG_TICKS` and `NetcodeSurface` exist only with `tools`;
+    // naming any of them here would not compile. The server still runs and resolves nothing
+    // into a log.
+    let mut s = duel();
+    s.frames(10);
+    assert!(s.server_netcode.connections().len() == 2);
 }

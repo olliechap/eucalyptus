@@ -54,6 +54,9 @@ use euc_transport::{
     TransportStats,
 };
 
+use euc_reflect::settings::{Resolved, SettingValue};
+
+use crate::capture::{CaptureStats, NetCapture, DEFAULT_CAPTURE_SECONDS, MAX_CAPTURE_SECONDS};
 use crate::{
     describe_layout, send_timing_report, take_timing_report, ClaimOutbox, ClockSync,
     ClockSyncConfig, FrameClaims, InputBufferConfig, InputHistory, InputSender, InterpolationClock,
@@ -111,7 +114,11 @@ where
     }
 }
 
-/// The resolved netcode settings both plugins take. Nothing reads settings yet.
+/// Settings keys netcode reads, from `prediction-lag-compensation.settings.ron`.
+pub const SETTING_KEYS: [&str; 1] = ["netcode.capture_seconds"];
+
+/// The resolved netcode settings both plugins take. [`Self::apply_settings`] reads the live ones
+/// ([`SETTING_KEYS`]); the rest are set by the caller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct NetcodeConfig {
@@ -132,6 +139,9 @@ pub struct NetcodeConfig {
     /// keeps every frame's view at its build. A client plugin refuses a bit past the schema's
     /// buttons.
     pub view_press_buttons: u64,
+    /// `netcode.capture_seconds`: seconds of history a client keeps for a `.mnetcap` capture
+    /// (NETC-08), 0 to [`MAX_CAPTURE_SECONDS`]. 0 keeps none and records nothing.
+    pub capture_seconds: u16,
 }
 
 impl Default for NetcodeConfig {
@@ -145,11 +155,23 @@ impl Default for NetcodeConfig {
             interpolation: InterpolationConfig::default(),
             lag_compensation: LagCompensationConfig::default(),
             view_press_buttons: 0,
+            capture_seconds: DEFAULT_CAPTURE_SECONDS,
         }
     }
 }
 
 impl NetcodeConfig {
+    /// Applies the live settings in [`SETTING_KEYS`] that `values` holds.
+    pub fn apply_settings(&mut self, values: &Resolved) {
+        if let Some(v) = values
+            .get("netcode.capture_seconds")
+            .and_then(SettingValue::as_f64)
+            .filter(|v| v.is_finite())
+        {
+            self.capture_seconds = v.clamp(0.0, f64::from(MAX_CAPTURE_SECONDS)) as u16;
+        }
+    }
+
     /// Every tick rate netcode has, which must agree with the kernel's and physics'.
     fn tick_hz(&self) -> Result<u32, NetcodeError> {
         let hz = self.prediction.tick_hz;
@@ -291,6 +313,10 @@ struct ClientState {
     press_buttons: u64,
     /// The last built frame's buttons, for a press with no edge.
     last_buttons: u64,
+    /// The `.mnetcap` ring (NETC-08).
+    capture: NetCapture,
+    /// Whether a reconcile ran since the last recorded tick.
+    reconciled: bool,
 }
 
 /// The client's half. Build it with [`NetcodeClientPlugin::new`] and add it with
@@ -358,6 +384,12 @@ impl NetcodeClientPlugin {
                 .map_err(|e| NetcodeError::Plugin(format!("the prediction sink: {e}")))?;
         }
         let axes = schema.axes().len();
+        let capture = NetCapture::new(
+            config.capture_seconds,
+            hz,
+            schema.hash(),
+            predict.component_names(),
+        );
         let state = ClientState {
             sync: ClockSync::new(config.clock)?,
             predict,
@@ -375,6 +407,8 @@ impl NetcodeClientPlugin {
             counts: StepCounts::default(),
             press_buttons: config.view_press_buttons,
             last_buttons: 0,
+            capture,
+            reconciled: false,
         };
         Ok(Self {
             host,
@@ -396,6 +430,7 @@ impl NetcodeClientPlugin {
         NetcodeClient {
             state: Arc::clone(&self.state),
             world: Arc::clone(self.host.world()),
+            endpoint: Arc::clone(self.host.endpoint()),
         }
     }
 }
@@ -477,6 +512,7 @@ impl EnginePlugin for NetcodeClientPlugin {
                     None => {}
                 }
                 st.predict.reconcile(&mut world, &st.history);
+                st.reconciled = true;
                 if let Some(tick) = core.server_tick()
                     && let Some(clock) = world.resource_mut::<InterpolationClock>()
                 {
@@ -577,6 +613,23 @@ impl EnginePlugin for NetcodeClientPlugin {
                     let claims = std::mem::take(&mut outbox.claims);
                     st.history.set_claims(tick, claims);
                 }
+                // The tick into the capture ring (NETC-08): never allocates.
+                let snap = std::mem::take(&mut st.reconciled)
+                    && st.predict.last_report().max_position_error_m
+                        > st.predict.config().smoothing.snap_distance_m;
+                let (sync, predict, schema) = (&st.sync, &mut st.predict, &st.schema);
+                st.capture.record(tick, snap, |w| {
+                    w.f32(sync.lead_ms());
+                    w.f32(sync.lead_target_ms());
+                    w.f32(sync.time_dilation());
+                    w.f64(sync.server_tick_estimate());
+                    w.encoded(|b| {
+                        frame
+                            .write(None, b, schema)
+                            .map_err(|_| euc_math::BitError::Overrun)
+                    });
+                    predict.capture_tick(&world, tick, w);
+                });
                 st.send = true;
             },
         );
@@ -657,6 +710,7 @@ fn reset_frame(frame: &mut InputFrame, tick: u64) {
 pub struct NetcodeClient {
     state: Arc<Mutex<ClientState>>,
     world: Arc<Mutex<World>>,
+    endpoint: Arc<Mutex<Endpoint>>,
 }
 
 impl std::fmt::Debug for NetcodeClient {
@@ -678,6 +732,65 @@ impl NetcodeClient {
     /// The newest predicted tick.
     pub fn newest_tick(&self) -> Option<u64> {
         lock(&self.state, "netcode")?.predict.newest_tick()
+    }
+
+    /// The last `seconds` (all it holds when `None`) of the capture ring as an `.mnetcap` file
+    /// (NETC-08). The engine never sends it anywhere: uploading a capture, and asking the player
+    /// first, is the game's bug-report flow.
+    pub fn capture(&self, seconds: Option<f64>) -> Result<Vec<u8>, NetcodeError> {
+        let st = lock(&self.state, "netcode").ok_or_else(|| poisoned_error("netcode"))?;
+        st.capture
+            .write(seconds, env!("CARGO_PKG_VERSION"))
+            .map_err(|e| NetcodeError::Plugin(format!("capture: {e}")))
+    }
+
+    /// The capture ring's counts, length and ticks held.
+    pub fn capture_status(&self) -> Option<(CaptureStats, u16, usize)> {
+        let st = lock(&self.state, "netcode")?;
+        Some((st.capture.stats(), st.capture.seconds(), st.capture.len()))
+    }
+
+    /// Whether a recorded tick followed a reconcile that snapped; a bug-report flow reads it to
+    /// offer a capture. `clear` resets it.
+    pub fn snap_seen(&self, clear: bool) -> bool {
+        lock(&self.state, "netcode").is_some_and(|mut st| {
+            let seen = st.capture.snap_seen();
+            if clear {
+                st.capture.clear_snap_seen();
+            }
+            seen
+        })
+    }
+
+    /// Applies the live settings ([`SETTING_KEYS`]): a new `netcode.capture_seconds`
+    /// reallocates the capture ring once, now, and drops what it held. Returns whether it did.
+    pub fn apply_settings(&self, values: &Resolved) -> bool {
+        let Some(mut st) = lock(&self.state, "netcode") else {
+            return false;
+        };
+        let mut config = NetcodeConfig {
+            capture_seconds: st.capture.seconds(),
+            ..NetcodeConfig::default()
+        };
+        config.apply_settings(values);
+        st.capture.set_seconds(config.capture_seconds)
+    }
+
+    /// Input history and redundancy, for tools: the newest frame's tick, the acked tick and the
+    /// redundancy the sender would use now.
+    pub fn input_status(&self) -> Option<(Option<u64>, Option<u64>, usize)> {
+        let st = lock(&self.state, "netcode")?;
+        let endpoint = lock(&self.endpoint, "endpoint")?;
+        let none = TransportStats::default();
+        let stats = server_connection(&endpoint)
+            .and_then(|c| endpoint.connection(c))
+            .map_or(&none, |c| c.stats());
+        let redundancy = st.sender.redundancy(stats);
+        Some((
+            st.history.newest_tick(),
+            st.history.acked_through(),
+            redundancy,
+        ))
     }
 
     /// Runs `f` on the predictor, the world and the input history: netcode's state, then the
@@ -721,6 +834,58 @@ struct ServerState {
     tick_us: f64,
     /// Each connection's `(srtt_ms, rttvar_ms)` from its newest receive.
     rtt: BTreeMap<ConnectionId, (f32, f32)>,
+    /// The last ticks' resolved hits, for `netcode_hit` (NETC-08): only with `tools`.
+    #[cfg(feature = "tools")]
+    hits: HitLog,
+}
+
+/// Ticks of resolved hits a server keeps for `netcode_hit`.
+#[cfg(feature = "tools")]
+pub const HIT_LOG_TICKS: usize = 120;
+/// Rows a tick keeps; more are counted.
+#[cfg(feature = "tools")]
+pub const HIT_LOG_ROWS: usize = 32;
+
+/// The server's last [`HIT_LOG_TICKS`] ticks of [`HitResolved`] rows, allocated once.
+#[cfg(feature = "tools")]
+#[derive(Debug)]
+struct HitLog {
+    ticks: Vec<(u64, usize)>,
+    rows: Vec<Option<crate::HitResolved>>,
+    dropped: u64,
+}
+
+#[cfg(feature = "tools")]
+impl HitLog {
+    fn new() -> Self {
+        Self {
+            ticks: vec![(u64::MAX, 0); HIT_LOG_TICKS],
+            rows: vec![None; HIT_LOG_TICKS * HIT_LOG_ROWS],
+            dropped: 0,
+        }
+    }
+
+    fn put(&mut self, tick: u64, hits: &[crate::HitResolved]) {
+        let k = (tick % HIT_LOG_TICKS as u64) as usize;
+        let keep = hits.len().min(HIT_LOG_ROWS);
+        self.dropped += (hits.len() - keep) as u64;
+        for (slot, hit) in self.rows[k * HIT_LOG_ROWS..].iter_mut().zip(&hits[..keep]) {
+            *slot = Some(*hit);
+        }
+        self.ticks[k] = (tick, keep);
+    }
+
+    fn at(&self, tick: u64) -> Option<Vec<crate::HitResolved>> {
+        let k = (tick % HIT_LOG_TICKS as u64) as usize;
+        let (t, n) = self.ticks[k];
+        (t == tick).then(|| {
+            self.rows[k * HIT_LOG_ROWS..k * HIT_LOG_ROWS + n]
+                .iter()
+                .flatten()
+                .copied()
+                .collect()
+        })
+    }
 }
 
 /// The server's half (dedicated or listen). Build it with [`NetcodeServerPlugin::new`] after
@@ -788,6 +953,8 @@ impl NetcodeServerPlugin {
             poll_time,
             tick_us: 1e6 / f64::from(hz),
             rtt: BTreeMap::new(),
+            #[cfg(feature = "tools")]
+            hits: HitLog::new(),
         };
         Ok(Self {
             host,
@@ -810,6 +977,74 @@ impl NetcodeServerPlugin {
         check_kernel(app, self.hz)?;
         app.add_plugin(self)
             .map_err(|e| NetcodeError::Plugin(e.to_string()))
+    }
+
+    /// A handle on the running server, for tools and tests.
+    pub fn handle(&self) -> NetcodeServer {
+        NetcodeServer {
+            state: Arc::clone(&self.state),
+            world: Arc::clone(self.host.world()),
+        }
+    }
+}
+
+/// One connection's input buffer as tools see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerBufferStatus {
+    pub occupancy_ticks: f32,
+    pub target_ticks: f32,
+    pub arrival_margin: Option<f64>,
+    pub stats: crate::InputBufferStats,
+    /// `(srtt_ms, rttvar_ms)` at the newest receive.
+    pub rtt_ms: (f32, f32),
+}
+
+/// The running server, shared with its plugin's callbacks. Each call locks netcode's state (and
+/// the world where it says so); call between frames.
+#[derive(Clone)]
+pub struct NetcodeServer {
+    state: Arc<Mutex<ServerState>>,
+    world: Arc<Mutex<World>>,
+}
+
+impl std::fmt::Debug for NetcodeServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetcodeServer").finish_non_exhaustive()
+    }
+}
+
+impl NetcodeServer {
+    /// The connections with an input buffer, in order.
+    pub fn connections(&self) -> Vec<ConnectionId> {
+        lock(&self.state, "netcode")
+            .map_or_else(Vec::new, |st| st.buffers.keys().copied().collect())
+    }
+
+    /// `conn`'s input buffer.
+    pub fn buffer(&self, conn: ConnectionId) -> Option<ServerBufferStatus> {
+        let st = lock(&self.state, "netcode")?;
+        let b = st.buffers.get(&conn)?;
+        Some(ServerBufferStatus {
+            occupancy_ticks: b.occupancy_ticks(),
+            target_ticks: b.target_ticks(),
+            arrival_margin: b.arrival_margin(),
+            stats: *b.stats(),
+            rtt_ms: st.rtt.get(&conn).copied().unwrap_or_default(),
+        })
+    }
+
+    /// Runs `f` on the server's world, locked.
+    pub fn inspect<R>(&self, f: impl FnOnce(&mut World) -> R) -> Option<R> {
+        let mut world = lock(&self.world, "world")?;
+        Some(f(&mut world))
+    }
+
+    /// The hits resolved at server tick `tick`, while the log holds it, and the rows dropped
+    /// for a full tick so far. Only with `tools`.
+    #[cfg(feature = "tools")]
+    pub fn hits_at(&self, tick: u64) -> Option<(Vec<crate::HitResolved>, u64)> {
+        let st = lock(&self.state, "netcode")?;
+        Some((st.hits.at(tick)?, st.hits.dropped))
     }
 }
 
@@ -1004,6 +1239,8 @@ impl EnginePlugin for NetcodeServerPlugin {
         );
         let state = Arc::clone(&self.state);
         let core = Arc::clone(&self.core);
+        #[cfg(feature = "tools")]
+        let host = self.host.clone();
         app.frame_loop_mut().add_phase_callback(
             FramePhase::NetSend,
             SEND_ORDER,
@@ -1015,6 +1252,12 @@ impl EnginePlugin for NetcodeServerPlugin {
                 let Some(mut st) = lock(&state, "netcode") else {
                     return;
                 };
+                // The tick's resolved hits into the tools' log (NETC-08).
+                #[cfg(feature = "tools")]
+                if let Some(world) = lock(host.world(), "world") {
+                    let hits = world.read_events::<crate::HitResolved>();
+                    st.hits.put(ctx.tick.0, &hits);
+                }
                 for (conn, buffer) in &mut st.buffers {
                     let report = buffer.timing_report(ctx.tick.0);
                     if let Err(e) = send_timing_report(&mut core, *conn, &report) {

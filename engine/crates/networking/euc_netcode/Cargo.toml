@@ -10,8 +10,15 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `netcode_*` agent surface (NETC-08): dev builds and the engine's MCP server only.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
 # Default features off (the workspace entry): frames and schemas, no window or SDL on a server.
+euc_agent_surface = { workspace = true, optional = true }
+# `.mnetcap` captures are zstd frames (NETC-08); zstd is used only through euc_compress.
+euc_compress = { workspace = true }
 euc_ecs = { workspace = true }
 euc_input = { workspace = true }
 euc_kernel = { workspace = true }
@@ -21,12 +28,16 @@ euc_physics = { workspace = true }
 euc_reflect = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# tests/plugins.rs calls the `netcode_*` tools through a registry when `tools` is on.
+euc_agent_surface = { workspace = true, features = ["host"] }
 # tests/alloc.rs counts allocations.
 euc_memory = { workspace = true }
+serde_json = { workspace = true }
 euc_verify_harness = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.

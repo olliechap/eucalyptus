@@ -218,6 +218,7 @@
 //! Everything else in the module spec is still to come.
 
 mod buffer;
+mod capture;
 mod channels;
 mod claim;
 mod clock;
@@ -231,10 +232,18 @@ mod reconcile;
 mod report;
 mod smooth;
 mod spawn;
+#[cfg(feature = "tools")]
+mod surface;
 
 pub use buffer::{
     InputBufferConfig, InputBufferStats, ReceiveOutcome, ServerInputBuffer, TakenInput,
     MAX_MESSAGES_PER_TICK,
+};
+pub use capture::{
+    name_hash, read_body, read_capture, CaptureError, CaptureFile, CaptureRecord, CaptureStats,
+    CapturedState, ListWriter, NetCapture, RecordWriter, CAPTURE_MAGIC, CAPTURE_TICK_BYTES,
+    CAPTURE_VERSION, DEFAULT_CAPTURE_SECONDS, MAX_CAPTURE_SECONDS, NO_NET_ID, RECORD_SNAP,
+    RECORD_TRUNCATED,
 };
 pub use channels::{
     describe_layout, netcode_channels, NetcodeChannels, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME,
@@ -264,10 +273,12 @@ pub use lagcomp::{
     ViewCheck, ViewMeasure, VIEW_WARMUP_SAMPLES,
 };
 pub use plugin::{
-    InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
-    NetcodeServerPlugin, ServerInputs, StepCounts, NETCODE_PLUGIN, NETCODE_TICK_ORDER,
-    SERVER_AFTER, SERVER_BEFORE,
+    InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig, NetcodeServer,
+    NetcodeServerPlugin, ServerBufferStatus, ServerInputs, StepCounts, NETCODE_PLUGIN,
+    NETCODE_TICK_ORDER, SERVER_AFTER, SERVER_BEFORE, SETTING_KEYS,
 };
+#[cfg(feature = "tools")]
+pub use plugin::{HIT_LOG_ROWS, HIT_LOG_TICKS};
 pub use predict::{
     BodyPose, HostOwned, PoseApply, Predicted, PredictedComponent, PredictedPose, Prediction,
     PredictionContext, PredictionSystem, ServerStateOutcome, ServerStateTick, VisualError,
@@ -284,6 +295,8 @@ pub use smooth::{
     decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig, VisualDecay,
 };
 pub use spawn::{PredictedDespawn, PredictedSpawn, SpawnKey};
+#[cfg(feature = "tools")]
+pub use surface::NetcodeSurface;
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
