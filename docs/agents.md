@@ -123,6 +123,7 @@ from another machine through a tunnel you set up.
 | `netcode` | `netcode_clock`, `netcode_buffers`, `netcode_prediction`, `netcode_hit`: over the netcode clients and servers a host attaches, a client's lead, interp delay, dilation and server-tick estimate, its redundancy, history, starvation and press stats or a server connection's input buffer, the last reconcile report and an entity's visual offset, and a server tick's resolved hits (last 120 ticks) with verdict counts. The server attaches none | `world.read` |
 | | `netcode_inject_latency`: set an attached endpoint's conditioner to a named profile (`tools` builds only) | `net.simulate` |
 | | `netcode_capture`: write a client's last `netcode.capture_seconds` as a `.mnetcap` | `capture` |
+| | `netcode_hitreg_scenario`: run a hit-registration scenario (`strafe_chest`, `strafe_head`, `press_between_frames`) headless on a server, clients and loopback network of its own, through a transport profile, bounded by `max_ticks` and `budget_s`: agreement, verdict counts, p99 rewound-view cost and disagreement samples. 128 Hz past 48 players needs `phase: "P7"` | `net.simulate` |
 | `io` | `io_stats`, `io_residency`, `io_misses`, `io_mounts`, `io_overlay`: the IO service's counters and queue, residency by category with the largest assets, recent deadline misses, the mount stack, and the overlay's streaming page | `world.read` |
 | `light` | `light_list`, `light_get_settings`, `light_pass_timings`: a session's lights, a quality tier's shadow and GI settings, and lighting GPU pass timings from a built-in scene on this machine | `world.read` |
 | `mat` | `mat_list`, `mat_get`, `mat_compile`, `mat_permutation_report`, `mat_set_parameter`, `mat_create_instance`: the standard materials and `content/materials/`, parameters, graph compiles with errors by node and pin, permutation counts; writes change instance files | `asset.read`, `asset.write` |
@@ -288,7 +289,7 @@ memory and never touch the project.
 | `task.write` | Filing and updating tasks |
 | `asset.write` | Writing project files: today, saved settings |
 | `editor.drive` | Driving a running studio through its `editor_*` tools. Its changes are staged for the person to accept |
-| `net.simulate` | Changing a networked session's link: today, `netcode_inject_latency` |
+| `net.simulate` | Changing a networked session's link (`netcode_inject_latency`) and running networked scenarios (`netcode_hitreg_scenario`) |
 
 Paths are relative to the project root and cannot leave it.
 

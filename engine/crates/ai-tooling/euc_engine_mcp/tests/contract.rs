@@ -136,6 +136,7 @@ fn the_netcode_tools_are_listed_and_refuse_with_nothing_attached() {
             "netcode_capture",
             "netcode_clock",
             "netcode_hit",
+            "netcode_hitreg_scenario",
             "netcode_inject_latency",
             "netcode_prediction",
         ]
@@ -159,4 +160,30 @@ fn the_netcode_tools_are_listed_and_refuse_with_nothing_attached() {
             "{tool}: {err}"
         );
     }
+}
+
+/// NETC-19: the server attaches the hit-registration runner, which runs a scene of its own; a
+/// run capped short of the script says it was cut short.
+#[test]
+fn the_hitreg_scenario_runs_on_a_scene_of_its_own() {
+    let mut registry = serve_registry(&root(), Grants::all()).unwrap();
+    let out = registry
+        .call(
+            "netcode_hitreg_scenario",
+            &serde_json::json!({ "scenario": "strafe_chest", "profile": "lan", "players": 2, "max_ticks": 60 }),
+            &euc_agent_surface::CallContext::new("test"),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(out["ticks"], 60);
+    assert_eq!(out["truncated"], true);
+    assert_eq!(out["shooters"].as_array().unwrap().len(), 1);
+    let refused = registry
+        .call(
+            "netcode_hitreg_scenario",
+            &serde_json::json!({ "scenario": "strafe_chest", "tick_hz": 128, "players": 150 }),
+            &euc_agent_surface::CallContext::new("test"),
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("P7"), "{refused}");
 }

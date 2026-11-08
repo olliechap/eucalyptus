@@ -10,11 +10,18 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+default = []
+# Dev and test builds: the scene the tests share and NETC-19's hit-registration scenarios, run
+# by netcode's `netcode_hitreg_scenario` (`HitregScenarios`), which `euc_engine_mcp` attaches.
+tools = ["dep:euc_kernel", "euc_netcode/tools"]
+
 [dependencies]
 euc_ecs = { workspace = true }
 euc_gameplay = { workspace = true }
 euc_gameplay_weapons = { workspace = true }
 euc_input = { workspace = true }
+euc_kernel = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_netcode = { workspace = true }
 euc_physics = { workspace = true }
@@ -24,6 +31,8 @@ euc_transport = { workspace = true }
 
 [dev-dependencies]
 euc_kernel = { workspace = true }
+# The tests run on the harness the `tools` feature builds.
+euc_gameplay_net = { path = ".", features = ["tools"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -3915,6 +3915,74 @@
           "examples": [
             {
               "args": {
+                "players": 4,
+                "profile": "lan",
+                "scenario": "strafe_chest"
+              },
+              "title": "Two pairs on a clean link"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "budget_s": {
+                "description": "Wall-clock seconds before the run stops and reports what it has; default 120.",
+                "exclusiveMinimum": 0,
+                "maximum": 600,
+                "type": "number"
+              },
+              "max_ticks": {
+                "description": "Server ticks of script; default 660.",
+                "maximum": 3600,
+                "minimum": 60,
+                "type": "integer"
+              },
+              "phase": {
+                "enum": [
+                  "P3",
+                  "P4",
+                  "P5",
+                  "P6",
+                  "P7"
+                ],
+                "type": "string"
+              },
+              "players": {
+                "description": "Even: shooter and target pairs. Default 4.",
+                "maximum": 1000,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "profile": {
+                "description": "A transport conditioner profile; default good_wifi.",
+                "type": "string"
+              },
+              "scenario": {
+                "description": "strafe_chest, strafe_head or press_between_frames.",
+                "type": "string"
+              },
+              "tick_hz": {
+                "description": "60 (default) or 128.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "scenario"
+            ],
+            "type": "object"
+          },
+          "name": "netcode_hitreg_scenario",
+          "permission": "net.simulate",
+          "summary": "Runs a hit-registration scenario headless: a server and its clients in worlds of their own on a loopback network the runner builds (never a session the host has open), pairs of shooters firing at strafing targets through the transport profile's link. Answers the claim agreement, the verdict counts summed and per shooter, the p99 cost of the server's rewound trace in µs (wall time on shared cores), up to 16 disagreement samples (connection ids, entity bits, shot numbers and verdicts only), and whether the run was cut short by `max_ticks` or `budget_s`. 128 Hz with more than 48 players is refused unless `phase` is \"P7\".",
+          "title": "Hit-registration scenario",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "profile": "cross_continent"
               },
               "title": "A long round trip"

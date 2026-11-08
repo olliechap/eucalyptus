@@ -39,7 +39,14 @@
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
+// The harness and the scenarios name this crate by its own name, as its tests do.
+extern crate self as euc_gameplay_net;
+
 mod cover;
+#[cfg(feature = "tools")]
+pub mod harness;
+#[cfg(feature = "tools")]
+pub mod hitreg;
 mod mirror;
 mod plugin;
 mod projectile;
