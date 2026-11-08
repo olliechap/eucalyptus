@@ -1282,7 +1282,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-02 | todo |
+| P3b | M | REPL-02 | review |
 
 **Goal.** `#[rpc]` client-to-server and server-to-client calls with server-side validators and rate
 limits.
@@ -1302,6 +1302,55 @@ schema hash as a new section under encoding version 2.
 
 **Review.** Every client-to-server RPC has a validator and a rate limit above 0, hand-written `Rpc`
 impls included.
+
+**Built.** On the plan ruled in `reviews/repl05-plan-review.md` (Q1 and Q3 as proposed; Q2
+amended so protocol errors disconnect and gameplay rejections never do), with its six required
+items.
+- **Registry.** `register_rpc` (`ToClient`, `Multicast`) and `register_rpc_validated(validator)`
+  (`ToServer` only), so every `ToServer` RPC has a validator and a limit above 0, hand-written
+  impls included; `DuplicateRpc`, `BadRpcName`, `RpcNeedsValidator`, `RpcValidatorUnused`,
+  `RpcWithoutLimit`, `TooManyRpcs` (4,096). Sorted by `NAME`; the id is the index. The RPC
+  section joins the schema hash under `SCHEMA_ENCODING` 2, and `export_schema` lists `rpcs`.
+- **Wire version 4**, `Rpc` kind 8 `{kind, tick, id u16, [NetEntity], payload}`, at most 1,024
+  payload bytes, reliable on `events` and unreliable on `rpc_unreliable`.
+- **Sending.** Client `send_rpc` with a local token bucket matching the server's
+  (`RpcRateLimited`), written by the new `ReplicationClient::send` in `NetSend`; server
+  `send_rpc_to` and `multicast`, written after the tick's `Spawn`s. Queues of 64. Multicast
+  relevance is one function, `multicast_relevant`, for REPL-06 to replace.
+- **Receiving.** Unknown id, wrong direction, oversize and malformed are recorded, counted and
+  disconnect; the rate limit and the validator never disconnect. Accepted RPCs go into the
+  `RpcInbox<R>` resource, emptied and refilled by each `receive`, so gameplay reads tick N's RPCs
+  on tick N (deviation: a resource, not an ECS event, which would arrive a run later).
+  Rejections go into `RpcRejections` and `rpc_stats()` (by reason, by RPC, disconnects). Buckets
+  only for the `ToServer` RPCs a connection sent, freed with it. Server kinds from a client
+  (REPL-08's note) disconnect it.
+- **Function form** of `#[rpc]`: a `PascalCase` struct with the parameters as fields, `Rpc`, and
+  `call(self)`.
+- **Tests.** `tests/rpc.rs` (11), `tests/registry.rs` (RPC registration, hash, golden),
+  `tests/alloc.rs` (20,000 random messages into each decoder through `euc_replication::fuzz`, no
+  panic, no allocation over 64 KB), macro unit tests and compile checks. Pins that moved on
+  purpose: the empty-registry hashes, the golden schema, and `every_payload_sent_is_pinned`
+  (only the server `Hello` changed: version and hashes). `tests/ownership.rs`'s client-claims
+  test now expects the disconnect.
+- **Review fixes (`reviews/repl05-pr380-review.md`).**
+  - R1: the client's bucket refills by its simulation tick (`set_tick`, called by the plugin
+    with the kernel's tick), not per `receive`; the server's holds a burst of two seconds' worth
+    (`SERVER_BURST_SECONDS`), documented on `Rpc::MAX_PER_SECOND`. Tests:
+    `a_client_receiving_every_frame_sends_no_faster` and
+    `an_honest_client_at_its_limit_is_never_rate_limited_over_a_jittery_lossy_link` (six seeds,
+    0 and 10% loss, 8 ms jitter); the flood test now passes eight of 40.
+  - R2: under the plugin, inboxes and `RpcRejections` are emptied only in the first
+    `NetReceive` after a `Tick`. Test: `rpcs_reach_each_tick_once_on_a_frame_loop_faster_than_the_tick`
+    (240 Hz frames, 60 Hz ticks, both ways).
+  - R3: a reliable multicast copy blocked by backpressure waits in that client's queue, in order
+    behind its blocked RPCs. Test: `a_reliable_multicast_behind_backpressure_waits_in_order`.
+  - Each test was checked against the old behaviour (a server burst of one, a refill per
+    `receive`, no hold in the plugin, a dropped multicast copy) and fails on it.
+  - N1: at most 16 rejections recorded per connection between emptyings; all counted. N3: the
+    `UnknownRpc` doc. N4: a queued message is copied at its exact length. N5 and N6: documented
+    on `register_rpc_validated` and `RpcValidator`. N2 is not done: the hand-written test codecs
+    declare a loose `MAX_BITS` on purpose to reach the runtime cap, and a derived codec's bound is
+    already exact, so the runtime check stays the proof.
 
 ### REPL-06 Interest management
 

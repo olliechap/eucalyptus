@@ -5,23 +5,30 @@
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::sync::Arc;
 
 use euc_asset_db::{ContentHash, ContentHasher};
 use euc_ecs::{ComponentId, Entity, World, WorldId};
 use euc_reflect::{FieldInfo, TypeInfo, TypeKind};
 use euc_replication_attrs::{parse_replicated, AttrError};
 use euc_transport::{
-    check_net_plan, net_plan, BitReader, BitWriter, CodecError, FieldCodec, OwnedNetPlan,
+    check_net_plan, net_plan, BitReader, BitWriter, CodecError, FieldCodec, NetPlan, OwnedNetPlan,
 };
 use serde_json::{json, Value};
 
+use crate::rpc::{Deliver, NoValidator, Typed};
 use crate::{
     ComponentNetId, NetClass, NetClassDesc, Replicated, ReplicatedDesc, ReplicationCondition,
-    ReplicationError, StreamKind,
+    ReplicationError, Rpc, RpcDirection, RpcValidator, StreamKind,
 };
 
 /// The version of the hash encoding and of [`ReplicationRegistry::export_schema`]'s shape.
-pub const SCHEMA_ENCODING: u16 = 1;
+/// Version 2 adds the RPC section (REPL-05).
+pub const SCHEMA_ENCODING: u16 = 2;
+
+/// The most RPCs a registry holds.
+pub const MAX_RPCS: usize = 4096;
 
 const SCHEMA_DOMAIN: &[u8] = b"euc.replication.schema";
 const CLASSES_DOMAIN: &[u8] = b"euc.replication.classes";
@@ -96,6 +103,57 @@ pub enum RegistryError {
     /// More than 65,536 components, or classes: ids are `u16`.
     #[error("more than 65,536 replicated components or net classes")]
     TooMany,
+    /// Two RPCs with one `NAME`, or one RPC registered twice.
+    #[error("two RPCs are named `{name}`, or it is registered twice")]
+    DuplicateRpc { name: &'static str },
+    /// `Rpc::NAME` is not a `::`-separated path of at least two non-empty segments, as
+    /// `#[rpc]` writes it.
+    #[error("`{name}` is not an RPC name: `NAME` is `module::path::Type`, as `#[rpc]` writes it")]
+    BadRpcName { name: &'static str },
+    /// A `ToServer` RPC given to `register_rpc`: it needs a validator
+    /// (`register_rpc_validated`).
+    #[error("`{name}` goes to the server and needs a validator; use `register_rpc_validated`")]
+    RpcNeedsValidator { name: &'static str },
+    /// `register_rpc_validated` with a `ToClient` or `Multicast` RPC, which nothing validates.
+    #[error("`{name}` does not go to the server, so it takes no validator; use `register_rpc`")]
+    RpcValidatorUnused { name: &'static str },
+    /// A `ToServer` RPC whose `MAX_PER_SECOND` is 0, as a hand-written `Rpc` can have.
+    #[error("`{name}` goes to the server with no rate limit; `MAX_PER_SECOND` must be above 0")]
+    RpcWithoutLimit { name: &'static str },
+    /// More than [`MAX_RPCS`] RPCs.
+    #[error("more than 4,096 RPCs")]
+    TooManyRpcs,
+}
+
+/// A registered RPC, in [`ReplicationRegistry`].
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct RegisteredRpc {
+    /// Its id on the wire: its index in `NAME` order.
+    pub id: u16,
+    /// [`Rpc::NAME`].
+    pub name: &'static str,
+    pub direction: RpcDirection,
+    pub reliable: bool,
+    pub max_per_second: u16,
+    pub max_bits: u32,
+    /// The derived codec plan; `None` for a hand-written codec.
+    pub plan: Option<&'static NetPlan>,
+    pub(crate) type_id: TypeId,
+    pub(crate) deliver: Arc<dyn Deliver>,
+}
+
+impl std::fmt::Debug for RegisteredRpc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredRpc")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("direction", &self.direction)
+            .field("reliable", &self.reliable)
+            .field("max_per_second", &self.max_per_second)
+            .field("max_bits", &self.max_bits)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A registered component, in [`ReplicationRegistry`].
@@ -155,6 +213,7 @@ struct Pending {
 pub struct ReplicationRegistryBuilder {
     components: Vec<Pending>,
     classes: Vec<NetClassDesc>,
+    rpcs: Vec<RegisteredRpc>,
 }
 
 impl ReplicationRegistryBuilder {
@@ -275,6 +334,83 @@ impl ReplicationRegistryBuilder {
         Ok(())
     }
 
+    /// Registers a `ToClient` or `Multicast` RPC. A `ToServer` RPC is refused
+    /// ([`RegistryError::RpcNeedsValidator`]): it goes through
+    /// [`register_rpc_validated`](Self::register_rpc_validated), so every client-to-server RPC
+    /// has a validator.
+    ///
+    /// Refuses, besides: a `NAME` that is not `module::Type` ([`RegistryError::BadRpcName`]), a
+    /// second RPC with one `NAME` or the same type twice ([`RegistryError::DuplicateRpc`]), and
+    /// more than [`MAX_RPCS`] ([`RegistryError::TooManyRpcs`]).
+    pub fn register_rpc<R: Rpc>(&mut self) -> Result<(), RegistryError> {
+        if R::DIRECTION == RpcDirection::ToServer {
+            return Err(RegistryError::RpcNeedsValidator { name: R::NAME });
+        }
+        self.push_rpc::<R>(Arc::new(Typed::<R, NoValidator> {
+            validator: None,
+            _rpc: PhantomData,
+        }))
+    }
+
+    /// Registers a `ToServer` RPC with the validator the server runs on every arrival, after
+    /// the id, direction, size, rate limit and decode checks. Both ends register it the same
+    /// way; only the server calls the validator. Refuses a `ToClient` or `Multicast` RPC
+    /// ([`RegistryError::RpcValidatorUnused`]) and a `MAX_PER_SECOND` of 0
+    /// ([`RegistryError::RpcWithoutLimit`]), then what [`register_rpc`](Self::register_rpc)
+    /// refuses.
+    ///
+    /// The validator must not panic: it runs inside the replication receive, where a panic
+    /// poisons the world's lock under the plugin. Refuse with a [`crate::RpcRejectReason`]
+    /// instead.
+    /// An RPC with a hand-written `NetCodec` parses a client's bytes with the game's own code;
+    /// the derived codec is checked against its declared ranges and is the one to use here.
+    pub fn register_rpc_validated<R: Rpc>(
+        &mut self,
+        validator: impl RpcValidator<R>,
+    ) -> Result<(), RegistryError> {
+        if R::DIRECTION != RpcDirection::ToServer {
+            return Err(RegistryError::RpcValidatorUnused { name: R::NAME });
+        }
+        if R::MAX_PER_SECOND == 0 {
+            return Err(RegistryError::RpcWithoutLimit { name: R::NAME });
+        }
+        self.push_rpc::<R>(Arc::new(Typed::<R, _> {
+            validator: Some(validator),
+            _rpc: PhantomData,
+        }))
+    }
+
+    fn push_rpc<R: Rpc>(&mut self, deliver: Arc<dyn Deliver>) -> Result<(), RegistryError> {
+        let name = R::NAME;
+        let segments: Vec<&str> = name.split("::").collect();
+        if segments.len() < 2 || segments.iter().any(|s| s.is_empty()) {
+            return Err(RegistryError::BadRpcName { name });
+        }
+        let type_id = TypeId::of::<R>();
+        if self
+            .rpcs
+            .iter()
+            .any(|r| r.name == name || r.type_id == type_id)
+        {
+            return Err(RegistryError::DuplicateRpc { name });
+        }
+        if self.rpcs.len() >= MAX_RPCS {
+            return Err(RegistryError::TooManyRpcs);
+        }
+        self.rpcs.push(RegisteredRpc {
+            id: 0,
+            name,
+            direction: R::DIRECTION,
+            reliable: R::RELIABLE,
+            max_per_second: R::MAX_PER_SECOND,
+            max_bits: R::MAX_BITS,
+            plan: R::NET_PLAN,
+            type_id,
+            deliver,
+        });
+        Ok(())
+    }
+
     /// Sorts components by [`Replicated::NAME`] and classes by name (byte order), assigns ids,
     /// registers each component in `world` and computes both hashes.
     ///
@@ -286,13 +422,24 @@ impl ReplicationRegistryBuilder {
         let Self {
             mut components,
             mut classes,
+            mut rpcs,
         } = self;
-        // Both counts first, so no `bind` runs before a step that can fail.
+        // The counts first, so no `bind` runs before a step that can fail.
         if components.len() > MAX_ENTRIES || classes.len() > MAX_ENTRIES {
             return Err(RegistryError::TooMany);
         }
+        if rpcs.len() > MAX_RPCS {
+            return Err(RegistryError::TooManyRpcs);
+        }
         components.sort_by(|a, b| a.entry.name.cmp(b.entry.name));
         classes.sort_by(|a, b| a.name.cmp(&b.name));
+        rpcs.sort_by(|a, b| a.name.cmp(b.name));
+        let mut rpc_by_type = BTreeMap::new();
+        for (index, rpc) in rpcs.iter_mut().enumerate() {
+            // `MAX_RPCS` keeps every index within `u16`.
+            rpc.id = index as u16;
+            rpc_by_type.insert(rpc.type_id, rpc.id);
+        }
         let mut by_type = BTreeMap::new();
         let mut by_component: Vec<Option<ComponentNetId>> = Vec::new();
         let mut entries = Vec::with_capacity(components.len());
@@ -312,7 +459,7 @@ impl ReplicationRegistryBuilder {
                 ..pending.entry
             });
         }
-        let schema_hash = schema_hash(&entries);
+        let schema_hash = schema_hash(&entries, &rpcs);
         let class_table_hash = class_table_hash(&classes);
         Ok(ReplicationRegistry {
             world: world.id(),
@@ -320,6 +467,8 @@ impl ReplicationRegistryBuilder {
             by_type,
             by_component,
             classes,
+            rpcs,
+            rpc_by_type,
             schema_hash,
             class_table_hash,
         })
@@ -353,7 +502,7 @@ impl ReplicationRegistryBuilder {
 ///
 /// ```text
 /// schema_hash = ContentHash prefix_u64 of:
-///   field(b"euc.replication.schema")   u16 version = 1   u32 component count
+///   field(b"euc.replication.schema")   u16 version = 2   u32 component count
 ///   per component, in ComponentNetId order:
 ///     field(NAME)
 ///     u8  stream       Snapshot 0, Event 1
@@ -369,9 +518,18 @@ impl ReplicationRegistryBuilder {
 ///       IntRange:      i128 min, i128 max, u32 bits
 ///       UintBits:      u32 bits
 ///       FloatRange:    u32 min.to_bits(), u32 max.to_bits(), u32 bits
+///   u32 RPC count                                                       (version 2)
+///   per RPC, in id order (NAME order):
+///     field(NAME)
+///     u8  direction    ToServer 0, ToClient 1, Multicast 2
+///     u8  reliable     u16 max_per_second     u32 MAX_BITS
+///     u8  has_plan     0 for a hand-written codec, then nothing more
+///     u8  is_enum      u32 shape count, per shape: u32 field count, then per field the
+///                      codec as above, except that Inner hashes no type name (an RPC need
+///                      not reflect, so only `MAX_BITS` covers an inner field's type)
 ///
 /// class_table_hash = ContentHash prefix_u64 of:
-///   field(b"euc.replication.classes")  u16 version = 1   u32 class count
+///   field(b"euc.replication.classes")  u16 version = 2   u32 class count
 ///   per class, in NetClass order:
 ///     field(name)
 ///     u32 relevancy_radius_m, base_priority, min_hz, max_hz, dormancy_after_s (each to_bits)
@@ -395,6 +553,10 @@ pub struct ReplicationRegistry {
     by_component: Vec<Option<ComponentNetId>>,
     /// In `NetClass` order, which is name order.
     classes: Vec<NetClassDesc>,
+    /// In id order, which is name order.
+    rpcs: Vec<RegisteredRpc>,
+    /// Lookup only.
+    rpc_by_type: BTreeMap<TypeId, u16>,
     schema_hash: u64,
     class_table_hash: u64,
 }
@@ -458,6 +620,20 @@ impl ReplicationRegistry {
             .map(|(i, c)| (NetClass::new(i as u16), c))
     }
 
+    /// The id of RPC `R`, when registered.
+    pub fn rpc_id<R: Rpc>(&self) -> Option<u16> {
+        self.rpc_by_type.get(&TypeId::of::<R>()).copied()
+    }
+
+    pub fn rpc(&self, id: u16) -> Option<&RegisteredRpc> {
+        self.rpcs.get(usize::from(id))
+    }
+
+    /// In id order, which is `NAME` order.
+    pub fn rpcs(&self) -> impl ExactSizeIterator<Item = &RegisteredRpc> + '_ {
+        self.rpcs.iter()
+    }
+
     pub fn schema_hash(&self) -> u64 {
         self.schema_hash
     }
@@ -489,10 +665,14 @@ impl ReplicationRegistry {
     }
 
     /// The registry as JSON, which `net.repl.registry` returns (REPL-11): the encoding version,
-    /// both hashes as `0x`-prefixed 16-digit hex strings, components in net id order and classes
-    /// in `NetClass` order.
+    /// both hashes as `0x`-prefixed 16-digit hex strings, components in net id order, classes
+    /// in `NetClass` order, and (since version 2) RPCs in id order, each with its `id`, `name`,
+    /// `direction` (`to_server`, `to_client` or `multicast`), `reliable`, `max_per_second`,
+    /// `max_bits` and, for a derived codec, its `plan` (`is_enum` and the codec of each field of
+    /// each shape, as for components but without field names).
     pub fn export_schema(&self) -> Value {
         let components: Vec<Value> = self.components.iter().map(component_json).collect();
+        let rpcs: Vec<Value> = self.rpcs.iter().map(rpc_json).collect();
         let classes: Vec<Value> = self
             .classes()
             .map(|(id, c)| {
@@ -514,6 +694,7 @@ impl ReplicationRegistry {
             "class_table_hash": format!("{:#018x}", self.class_table_hash),
             "components": components,
             "classes": classes,
+            "rpcs": rpcs,
         })
     }
 }
@@ -792,7 +973,51 @@ fn shapes(info: &'static TypeInfo) -> Vec<&'static [FieldInfo]> {
     }
 }
 
-fn schema_hash(components: &[RegisteredComponent]) -> u64 {
+fn direction_code(direction: RpcDirection) -> u8 {
+    match direction {
+        RpcDirection::ToServer => 0,
+        RpcDirection::ToClient => 1,
+        RpcDirection::Multicast => 2,
+    }
+}
+
+fn direction_text(direction: RpcDirection) -> &'static str {
+    match direction {
+        RpcDirection::ToServer => "to_server",
+        RpcDirection::ToClient => "to_client",
+        RpcDirection::Multicast => "multicast",
+    }
+}
+
+/// A field codec's parameters, after its code; `Inner` hashes `inner` when given.
+fn hash_codec(enc: &mut Enc, codec: FieldCodec, inner: Option<&str>) {
+    match codec {
+        FieldCodec::Inner => {
+            enc.u8(0);
+            if let Some(name) = inner {
+                enc.field(name.as_bytes());
+            }
+        }
+        FieldCodec::IntRange { min, max, bits } => {
+            enc.u8(1);
+            enc.i128(min);
+            enc.i128(max);
+            enc.u32(bits);
+        }
+        FieldCodec::UintBits { bits } => {
+            enc.u8(2);
+            enc.u32(bits);
+        }
+        FieldCodec::FloatRange { min, max, bits } => {
+            enc.u8(3);
+            enc.u32(min.to_bits());
+            enc.u32(max.to_bits());
+            enc.u32(bits);
+        }
+    }
+}
+
+fn schema_hash(components: &[RegisteredComponent], rpcs: &[RegisteredRpc]) -> u64 {
     let mut enc = Enc::new(SCHEMA_DOMAIN, components.len());
     for c in components {
         let ReplicatedDesc {
@@ -815,27 +1040,25 @@ fn schema_hash(components: &[RegisteredComponent]) -> u64 {
         for (codecs, fields) in c.plan.variants.iter().zip(shapes(c.type_info)) {
             enc.count(codecs.len());
             for (codec, field) in codecs.iter().zip(fields) {
-                match *codec {
-                    FieldCodec::Inner => {
-                        enc.u8(0);
-                        enc.field(field.type_name.as_bytes());
-                    }
-                    FieldCodec::IntRange { min, max, bits } => {
-                        enc.u8(1);
-                        enc.i128(min);
-                        enc.i128(max);
-                        enc.u32(bits);
-                    }
-                    FieldCodec::UintBits { bits } => {
-                        enc.u8(2);
-                        enc.u32(bits);
-                    }
-                    FieldCodec::FloatRange { min, max, bits } => {
-                        enc.u8(3);
-                        enc.u32(min.to_bits());
-                        enc.u32(max.to_bits());
-                        enc.u32(bits);
-                    }
+                hash_codec(&mut enc, *codec, Some(field.type_name));
+            }
+        }
+    }
+    enc.count(rpcs.len());
+    for r in rpcs {
+        enc.field(r.name.as_bytes());
+        enc.u8(direction_code(r.direction));
+        enc.u8(u8::from(r.reliable));
+        enc.u16(r.max_per_second);
+        enc.u32(r.max_bits);
+        enc.u8(u8::from(r.plan.is_some()));
+        if let Some(plan) = r.plan {
+            enc.u8(u8::from(plan.is_enum));
+            enc.count(plan.variants.len());
+            for codecs in plan.variants {
+                enc.count(codecs.len());
+                for codec in *codecs {
+                    hash_codec(&mut enc, *codec, None);
                 }
             }
         }
@@ -874,25 +1097,49 @@ fn fields_json(codecs: &[FieldCodec], fields: &[FieldInfo]) -> Vec<Value> {
         .zip(fields)
         .map(|(codec, field)| {
             let mut entry = json!({ "name": field.name, "type": field.type_name });
-            let extra = match *codec {
-                FieldCodec::Inner => json!({ "codec": "inner" }),
-                FieldCodec::IntRange { min, max, bits } => json!({
-                    "codec": "int_range", "min": int_json(min), "max": int_json(max), "bits": bits,
-                }),
-                FieldCodec::UintBits { bits } => json!({ "codec": "uint_bits", "bits": bits }),
-                FieldCodec::FloatRange { min, max, bits } => json!({
-                    "codec": "float_range",
-                    "min": f64::from(min),
-                    "max": f64::from(max),
-                    "bits": bits,
-                }),
-            };
+            let extra = codec_json(*codec);
             if let (Some(entry), Value::Object(extra)) = (entry.as_object_mut(), extra) {
                 entry.extend(extra);
             }
             entry
         })
         .collect()
+}
+
+fn codec_json(codec: FieldCodec) -> Value {
+    match codec {
+        FieldCodec::Inner => json!({ "codec": "inner" }),
+        FieldCodec::IntRange { min, max, bits } => json!({
+            "codec": "int_range", "min": int_json(min), "max": int_json(max), "bits": bits,
+        }),
+        FieldCodec::UintBits { bits } => json!({ "codec": "uint_bits", "bits": bits }),
+        FieldCodec::FloatRange { min, max, bits } => json!({
+            "codec": "float_range",
+            "min": f64::from(min),
+            "max": f64::from(max),
+            "bits": bits,
+        }),
+    }
+}
+
+fn rpc_json(r: &RegisteredRpc) -> Value {
+    let plan = r.plan.map(|plan| {
+        let shapes: Vec<Value> = plan
+            .variants
+            .iter()
+            .map(|codecs| Value::from(codecs.iter().map(|c| codec_json(*c)).collect::<Vec<_>>()))
+            .collect();
+        json!({ "is_enum": plan.is_enum, "shapes": shapes })
+    });
+    json!({
+        "id": r.id,
+        "name": r.name,
+        "direction": direction_text(r.direction),
+        "reliable": r.reliable,
+        "max_per_second": r.max_per_second,
+        "max_bits": r.max_bits,
+        "plan": plan,
+    })
 }
 
 fn component_json(c: &RegisteredComponent) -> Value {

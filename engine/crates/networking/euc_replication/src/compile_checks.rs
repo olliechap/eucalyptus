@@ -175,12 +175,47 @@
 //! pub struct RequestReload { pub weapon: NetEntity }
 //! ```
 //!
-//! `#[rpc]` on a function ("`#[rpc]` on a function arrives with REPL-05"):
+//! `#[rpc]` on a function (REPL-05) builds: it generates the message `RequestReload`, whose
+//! fields carry the parameters' `#[net]`, and `call` runs the function:
+//!
+//! ```
+//! # use euc_replication::{rpc, NetEntity, Rpc, RpcDirection};
+//! #[rpc(to_server, max_per_second = 4)]
+//! pub fn request_reload(weapon: NetEntity, #[net(range = 0..=3)] slot: u8) -> u8 {
+//!     slot
+//! }
+//! let message = RequestReload { weapon: NetEntity::from_bits(1), slot: 2 };
+//! assert_eq!(RequestReload::DIRECTION, RpcDirection::ToServer);
+//! assert!(RequestReload::NAME.ends_with("::RequestReload"));
+//! assert_eq!(message.clone().call(), 2);
+//! assert_eq!(request_reload(message.weapon, 1), 1);
+//! ```
+//!
+//! `#[rpc]` on a method ("`#[rpc]` does not take `self`"):
 //!
 //! ```compile_fail
 //! # use euc_replication::{rpc, NetEntity};
+//! struct Gun;
+//! impl Gun {
+//!     #[rpc(to_server, max_per_second = 4)]
+//!     pub fn request_reload(&self, weapon: NetEntity) {}
+//! }
+//! ```
+//!
+//! An `impl Trait` parameter ("parameter `slot` is `impl Trait`"):
+//!
+//! ```compile_fail
+//! # use euc_replication::rpc;
 //! #[rpc(to_server, max_per_second = 4)]
-//! pub fn request_reload(weapon: NetEntity) {}
+//! pub fn request_reload(slot: impl Into<u8>) {}
+//! ```
+//!
+//! An `async` function ("`#[rpc]` does not take an `async` function"):
+//!
+//! ```compile_fail
+//! # use euc_replication::rpc;
+//! #[rpc(to_server, max_per_second = 4)]
+//! pub async fn request_reload(slot: u8) {}
 //! ```
 //!
 //! `NetId` written in place ("this component is immutable"):

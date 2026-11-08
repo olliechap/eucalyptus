@@ -196,7 +196,87 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 
 **Done (owned entities in every snapshot, REPL-24, review).** Each entity a client owns is a candidate in every snapshot to that client, sent as an empty delta entry when unchanged, so its sink (prediction) gets a server state every tick. Up to 8 a client a tick go, in round-robin order; the rest count in `owned_resends_deferred`. No wire change; unowned entities keep the empty-delta skip.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), RPC sending and validation (REPL-05), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (RPCs and validators, REPL-05, review).** Wire version 4 and schema encoding 2, on the
+plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
+- **Registration.** `register_rpc::<R>()` takes `ToClient` and `Multicast` RPCs;
+  `register_rpc_validated::<R>(validator)` takes `ToServer` ones, so every client-to-server RPC
+  has an `RpcValidator` (`validate(from, &R, &World) -> Result<(), RpcRejectReason>`, closures
+  included) by construction. Refused: a `ToServer` RPC without a validator
+  (`RpcNeedsValidator`), a validator on another direction (`RpcValidatorUnused`), a `ToServer`
+  `MAX_PER_SECOND` of 0, hand-written impls included (`RpcWithoutLimit`), a `NAME` that is not
+  `path::Type` (`BadRpcName`), two RPCs with one `NAME` or one RPC twice (`DuplicateRpc`), and
+  more than `MAX_RPCS` (4,096). `finish` sorts RPCs by `NAME`; an RPC's wire id is its index
+  (`rpc_id::<R>()`, `rpc(id)`, `rpcs()`).
+- **Schema hash, encoding 2.** After the components, a `u32` RPC count and, per RPC in id order,
+  its name, direction, reliability, limit, `MAX_BITS` and derived codec plan (or a marker for a
+  hand-written codec; an inner field's type is covered by `MAX_BITS` only, since RPCs need not
+  reflect). Validators are not hashed. Both pinned empty hashes and the golden schema moved;
+  `export_schema` lists `rpcs` (id, name, direction, reliable, max_per_second, max_bits, plan).
+  The nested-codec gap above stands: version 2 does not recurse.
+- **Wire version 4.** `Rpc` is kind 8 both ways: `{kind, tick u64, rpc id u16, [NetEntity 32,
+  multicast only], payload}`, the payload the RPC's `NetCodec` bits padded to a byte and at most
+  `MAX_RPC_BYTES` (1,024). Reliable RPCs go on `events`, unreliable ones on `rpc_unreliable`. The
+  server's tick goes in server messages, the newest server tick heard in client ones.
+- **Sending.** `ReplicationClient::send_rpc(rpc)` (`ToServer`) and the server's
+  `send_rpc_to(connection, rpc)` (`ToClient`) and `multicast(about: NetEntity, rpc)` queue the
+  encoded message, at most `MAX_QUEUED_RPCS` (64) per connection or for multicast
+  (`RpcQueueFull`); the wrong direction, an unregistered RPC, an oversize payload and no
+  connection are refused. The server writes queues in `send` after the tick's `Spawn`s; the client
+  in the new `ReplicationClient::send`, which the plugin runs in `NetSend`. A reliable RPC that
+  transport refuses for backpressure stays queued in order, a reliable multicast copy included (in
+  that client's queue, dropped and counted only past 64). A multicast goes to each client whose
+  view holds `about` then, decided in one function (`multicast_relevant`) that REPL-06 replaces.
+  `SendReport` counts `rpcs` and `rpcs_dropped`.
+- **The client's limiter.** `send_rpc` takes a token from its own bucket (`MAX_PER_SECOND` a
+  second, a burst of the same, refilled by the client's simulation tick, which the plugin sets
+  each `NetReceive` from the kernel with `set_tick`, so frames without a tick add nothing) and
+  refuses `RpcRateLimited` locally. The server's bucket holds twice the burst
+  (`SERVER_BURST_SECONDS` 2), so a burst the network delays and delivers at once still fits: an
+  honest client at its limit gets 0 server rate-limit rejections over a 30 ms link with 8 ms of
+  jitter and 0 or 10% loss, on six seeds.
+- **Receiving on the server.** In `receive`, before the tick's gameplay: an unknown id, a
+  `ToClient` or `Multicast` id, an oversize payload, and a malformed one (a decode error, a value
+  outside its declared range, trailing bytes, a set padding bit, or the wrong channel for its
+  reliability) are protocol errors: the rejection is recorded, then the client is disconnected.
+  The rate limit (a token bucket per connection and `ToServer` RPC, refilled by the server tick)
+  and the validator are gameplay rejections that never disconnect. An accepted RPC goes into the
+  world resource `RpcInbox<R>` as `RpcReceived { from, rpc, tick, about }`, so gameplay reads
+  them during the next tick (ECS events reach readers one run later, which is why RPCs use a
+  resource; deviation from the spec's `Events<RpcReceived>`). Under the plugin the inboxes are
+  emptied in the first `NetReceive` after a `Tick` has run, so on a client or listen server whose
+  frames outrun its ticks every RPC still reaches a tick; a frame with several ticks shows them to
+  each, and a reader that must see each once drains. A core driven directly empties them in each
+  `receive`. A rejection goes into the resource `RpcRejections` as
+  `RpcRejected { from, rpc, reason, disconnected }`, at most 16 per connection between emptyings
+  (`MAX_RECORDED_REJECTIONS`), and always into `rpc_stats()` (per reason, per RPC, and
+  disconnects); its bytes are not kept. Validators must not panic (under the plugin a panic
+  poisons the world's lock), and an RPC with a hand-written codec parses client bytes with game
+  code, which the registration docs say. A queued message holds its exact length. Buckets exist only for the `ToServer` RPCs a
+  connection has sent and go with it (`rpc_buckets()`).
+- **Server kinds from a client.** `Spawn`, `Despawn`, `EventState` and `Ownership` from a client
+  are now protocol errors that disconnect it (the note REPL-08 left for REPL-05), where REPL-08
+  dropped and counted them; other unknown kinds are still dropped and counted.
+- **Receiving on the client.** A `ToClient` or `Multicast` RPC goes into its `RpcInbox` with the
+  server's tick (and `about` for a multicast). A `ToServer` id, an unknown id, a malformed or
+  oversize payload or the wrong channel from the server is a protocol error.
+- **The function form of `#[rpc]`.** On a free function it keeps the function and generates a
+  struct named for it in `PascalCase`, a public field per parameter carrying the parameter's
+  `#[net(..)]`, deriving `NetCodec`, `Clone`, `Debug` and `PartialEq`, with `Rpc` and `call(self)`,
+  which calls the function. `self`, generics, `async`, variadics, patterns and `impl Trait`
+  parameters are compile errors naming the parameter. `name = ".."` stays reserved.
+- **Tests.** `tests/rpc.rs`: reliable RPCs arrive once in order and a server `Tick` system reads
+  them on the tick they arrived; unreliable ones arrive under no loss; `ToClient` reaches only its
+  client and a multicast only clients holding the entity (not one despawned that tick, an unknown
+  one, or a client that has not spawned it yet); ten protocol-error cases and the four server
+  kinds each disconnect the attacker while the honest client's RPCs still arrive; a flood and a
+  validator refusal never disconnect; the client limiter; buckets freed on disconnect; send
+  refusals; a bad server RPC disconnects the client; the message bytes. `tests/registry.rs`:
+  registration refusals, sort order, the hash moving with an RPC but not with a validator, and the
+  golden schema. `tests/alloc.rs`: 20,000 seeded random messages into each of the server's and
+  the client's RPC decoders (`euc_replication::fuzz`, the fuzzers' entry points) with no panic
+  and no allocation over 64 KB. Compile checks for the function form.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 

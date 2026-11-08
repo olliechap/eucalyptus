@@ -930,13 +930,15 @@ fn every_payload_sent_is_pinned() {
 }
 
 /// Generated on `main` at cbcacbc3 (before REPL-21, which kept them). REPL-24 changed the two
-/// delta-mode digests on purpose: owned entities now go to their owner every tick. The full-state
-/// digest is unchanged.
+/// delta-mode digests on purpose: owned entities now go to their owner every tick. REPL-05
+/// changed all three on purpose and only through the server's `Hello`: wire version 4 and the
+/// encoding-version-2 schema and class table hashes. No RPC is sent in these runs.
 const PINNED: [u64; 3] = [
-    0xb49b_6ccb_fd01_122f,
-    0x09bc_197a_4a8a_5cc6,
-    0x5704_5eb6_827f_4d0c,
+    0x719b_48da_5675_2f0d,
+    0x5698_1fa0_6e7b_8098,
+    0x4434_a5ed_e62b_4cba,
 ];
+// Before REPL-05: [0xb49b_6ccb_fd01_122f, 0x09bc_197a_4a8a_5cc6, 0x5704_5eb6_827f_4d0c].
 // Before REPL-24: [0x56a1_d313_b2c0_6bc3, 0x09bc_197a_4a8a_5cc6, 0xb901_efcf_82b2_19c3].
 
 /// REPL-21: a client's records hold ticks as their low 32 bits. An entity sent at t0 that idles

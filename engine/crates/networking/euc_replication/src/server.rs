@@ -1,5 +1,5 @@
 //! The server core: NetEntity ids, the per-client views, baselines and deltas (REPL-04), the
-//! full-state oracle (REPL-03), and ownership and the owner slot (REPL-08).
+//! full-state oracle (REPL-03), ownership and the owner slot (REPL-08), and RPCs (REPL-05).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -7,22 +7,25 @@ use std::sync::Arc;
 use euc_asset_db::AssetId;
 use euc_ecs::{ComponentId, Entity, World};
 use euc_transport::{
-    AckState, BitWriter, ChannelId, Connection, ConnectionId, DisconnectReason, Endpoint,
-    MessageId, SendError, TransportEvents, MAX_PACKETS_PER_FLUSH,
+    AckState, BitReader, BitWriter, ChannelId, Connection, ConnectionId, DisconnectReason,
+    Endpoint, MessageId, SendError, TransportEvents, MAX_PACKETS_PER_FLUSH,
 };
 
 use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
 use crate::records::{key, Base, ByEntity, Facts, Hot, Reliable, Table, Views, SWEEP_TICKS};
+use crate::rpc::{clear_rejected, push_rejected, Buckets, MAX_RECORDED_REJECTIONS};
 use crate::state::{ReplicatedState, SendReport};
 use crate::wire::{
-    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_HELLO, KIND_NACK, KIND_SNAPSHOT,
-    MAX_NACK, MAX_OWNER_SLOT, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
+    self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE,
+    KIND_HELLO, KIND_NACK, KIND_OWNERSHIP, KIND_RPC, KIND_SNAPSHOT, KIND_SPAWN, MAX_NACK,
+    MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
     ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, OwnerChange,
     ReplicationChannels, ReplicationCondition, ReplicationConfig, ReplicationError,
-    ReplicationRegistry, StreamKind,
+    ReplicationRegistry, Rpc, RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind,
+    MAX_QUEUED_RPCS, MAX_RPC_BYTES,
 };
 
 /// The tick rate a server's `Hello` carries until [`ReplicationServer::set_tick_rate`].
@@ -103,6 +106,22 @@ struct ClientView {
     /// Netcode's owner slot for the next send (REPL-08), and whether it is set.
     slot: Vec<u8>,
     slot_set: bool,
+    /// `ToClient` RPCs for the next send, encoded, with their reliability (REPL-05).
+    rpc_out: Vec<(bool, Vec<u8>)>,
+    /// The rate-limit buckets of the `ToServer` RPCs this client has sent.
+    buckets: Buckets,
+    /// Rejections recorded in `RpcRejections` since it was last emptied.
+    rejections_recorded: usize,
+    /// Whether a reliable multicast copy was dropped for a full queue, and warned about.
+    warned_multicast: bool,
+}
+
+/// A `Multicast` RPC for the next send.
+#[derive(Debug)]
+struct Multicast {
+    about: NetEntity,
+    reliable: bool,
+    bytes: Vec<u8>,
 }
 
 /// A `SnapshotMsg` in flight.
@@ -342,6 +361,15 @@ pub struct ReplicationServer {
     owner_notes_net: Vec<(NetEntity, Concerned)>,
     /// Scratch for `OwnerChange` records.
     owner_seen: Vec<Entity>,
+    // RPCs (REPL-05).
+    /// The tick of the last `receive`, which RPCs sent after it carry.
+    rpc_tick: u64,
+    rpc_multicast: Vec<Multicast>,
+    rpc_stats: RpcStats,
+    /// RPC ids whose inbox has arrivals, to empty next.
+    rpc_filled: Vec<u16>,
+    /// Whether `receive` leaves the inboxes for [`Self::clear_rpc_inboxes`] (the plugin).
+    rpc_hold: bool,
 }
 
 impl std::fmt::Debug for ReplicationServer {
@@ -380,6 +408,7 @@ impl ReplicationServer {
                 .map(|c| (c.max_bits, c.desc.stream == StreamKind::Snapshot)),
             ring_ticks,
         );
+        let rpc_stats = RpcStats::new(registry.rpcs().map(|r| r.name));
         Self {
             gatherer: Gatherer::new(&registry),
             history,
@@ -415,6 +444,30 @@ impl ReplicationServer {
             owner_notes: Vec::new(),
             owner_notes_net: Vec::new(),
             owner_seen: Vec::new(),
+            rpc_tick: 0,
+            rpc_multicast: Vec::new(),
+            rpc_stats,
+            rpc_filled: Vec::new(),
+            rpc_hold: false,
+        }
+    }
+
+    /// Leaves the RPC inboxes and rejections to [`Self::clear_rpc_inboxes`] instead of each
+    /// `receive`: the plugin's mode, where `receive` runs every frame and ticks do not.
+    pub(crate) fn hold_rpc_inboxes(&mut self) {
+        self.rpc_hold = true;
+    }
+
+    /// Empties every [`crate::RpcInbox`] with arrivals and [`crate::RpcRejections`].
+    pub(crate) fn clear_rpc_inboxes(&mut self, world: &mut World) {
+        for id in self.rpc_filled.drain(..) {
+            if let Some(rpc) = self.registry.rpc(id) {
+                rpc.deliver.clear(world);
+            }
+        }
+        clear_rejected(world);
+        for view in self.clients.values_mut() {
+            view.rejections_recorded = 0;
         }
     }
 
@@ -453,10 +506,25 @@ impl ReplicationServer {
     }
 
     /// Applies disconnects, reconciles with `Endpoint::connections()`, reads `Hello`s, applies
-    /// transport's acks and losses to the snapshot baselines, and reads `SnapshotNack`s. Drops
-    /// every other client message: no client message changes ownership. Then schedules new
+    /// transport's acks and losses to the snapshot baselines, reads `SnapshotNack`s, and
+    /// receives RPCs. A client message of a server kind (`Spawn`, `Despawn`, `EventState`,
+    /// `Ownership`) is a protocol error and disconnects the client; other client messages are
+    /// dropped and counted. No client message changes ownership. Then schedules new
     /// [`OwnerChange`]s and applies the ones due at `tick`, before that tick's simulation.
     /// `Err` only for `WrongWorld`.
+    ///
+    /// **RPCs.** It first empties the [`crate::RpcInbox`]es and [`crate::RpcRejections`] the
+    /// previous `receive` filled (under the plugin, only once a tick has run since). Each `Rpc` message from a client is then checked in order: a
+    /// known id, a `ToServer` RPC, at most [`MAX_RPC_BYTES`] of payload on the channel of the
+    /// RPC's reliability, the connection's rate limit for that RPC (a token bucket of
+    /// `MAX_PER_SECOND` per second with a burst of [`crate::SERVER_BURST_SECONDS`] times that,
+    /// refilled by `tick`), a payload that
+    /// decodes to its end (ranges included), then the validator. An RPC that passes goes into
+    /// `RpcInbox<R>` with `tick`, so gameplay reads it during this tick. One that fails goes
+    /// into `RpcRejections` (at most [`crate::MAX_RECORDED_REJECTIONS`] per connection between
+    /// two emptyings) and [`Self::rpc_stats`] (always); its bytes are dropped. The first four
+    /// failures are protocol errors that disconnect the client after the rejection is recorded;
+    /// a rate limit or a validator refusal never disconnects.
     pub fn receive(
         &mut self,
         world: &mut World,
@@ -465,6 +533,10 @@ impl ReplicationServer {
         tick: u64,
     ) -> Result<(), ReplicationError> {
         self.registry.check_world(world)?;
+        if !self.rpc_hold {
+            self.clear_rpc_inboxes(world);
+        }
+        self.rpc_tick = tick;
         for (id, _) in &events.disconnected {
             self.clients.remove(id);
         }
@@ -499,8 +571,68 @@ impl ReplicationServer {
                 continue;
             };
             if view.hello_ok {
-                if m.channel == self.channels.events && m.payload.first() == Some(&KIND_HELLO) {
+                let kind = m.payload.first().copied();
+                if m.channel == self.channels.events && kind == Some(KIND_HELLO) {
                     refused.push((m.connection, wire::protocol("a second `Hello`")));
+                } else if (m.channel == self.channels.events
+                    || m.channel == self.channels.rpc_unreliable)
+                    && kind == Some(KIND_RPC)
+                {
+                    let (id, outcome) = receive_rpc(
+                        &self.registry,
+                        &mut view.buckets,
+                        world,
+                        m.connection,
+                        m.channel == self.channels.events,
+                        &m.payload,
+                        tick,
+                        self.tick_rate,
+                    );
+                    self.rpc_stats
+                        .count(id, outcome.map_err(|(reason, _)| reason));
+                    match outcome {
+                        Ok(()) => {
+                            if let Some(id) = id
+                                && !self.rpc_filled.contains(&id)
+                            {
+                                self.rpc_filled.push(id);
+                            }
+                        }
+                        Err((reason, disconnect)) => {
+                            let name = id
+                                .and_then(|id| self.registry.rpc(id))
+                                .map_or("unknown", |r| r.name);
+                            if view.rejections_recorded < MAX_RECORDED_REJECTIONS {
+                                view.rejections_recorded += 1;
+                                push_rejected(
+                                    world,
+                                    RpcRejected {
+                                        from: m.connection,
+                                        rpc: name,
+                                        reason,
+                                        disconnected: disconnect,
+                                    },
+                                );
+                            }
+                            if disconnect {
+                                self.rpc_stats.disconnects += 1;
+                                refused.push((
+                                    m.connection,
+                                    wire::protocol("a client RPC that breaks the protocol"),
+                                ));
+                            }
+                        }
+                    }
+                } else if m.channel == self.channels.events
+                    && matches!(
+                        kind,
+                        Some(KIND_SPAWN | KIND_DESPAWN | KIND_EVENT_STATE | KIND_OWNERSHIP)
+                    )
+                {
+                    refused.push((
+                        m.connection,
+                        wire::protocol("a server message kind from a client"),
+                    ));
                 } else if m.channel == self.channels.snapshot
                     && self.mode == SendMode::Delta
                     && m.payload.first() == Some(&KIND_NACK)
@@ -521,7 +653,7 @@ impl ReplicationServer {
                         Err(_) => self.nacks_dropped += 1,
                     }
                 } else {
-                    // REPL-05 gives other client messages a meaning; until then none is decoded.
+                    // Unknown kinds, and anything else on a channel that does not take it.
                     self.dropped_messages += 1;
                 }
                 continue;
@@ -774,11 +906,151 @@ impl ReplicationServer {
             cx.id = id;
             send_client(&mut cx, conn, view, &mut report);
         }
+        self.flush_rpcs(endpoint, &mut report);
         for view in self.clients.values_mut() {
             view.slot_set = false;
         }
         self.free_retired();
         Ok(report)
+    }
+
+    /// Queues a `ToClient` RPC for `connection`, sent in the next [`Self::send`] after that
+    /// tick's `Spawn`s, with the tick of the last `receive`. Refused when `R` is not registered
+    /// (`RpcNotRegistered`), not `ToClient` (`RpcWrongDirection`), over [`MAX_RPC_BYTES`]
+    /// (`RpcTooLarge`), for a connection that is not a client (`RpcNotConnected`), and past
+    /// [`MAX_QUEUED_RPCS`] queued for it (`RpcQueueFull`). A reliable RPC transport refuses for
+    /// backpressure stays queued for the next send; an unreliable one is dropped and counted.
+    pub fn send_rpc_to<R: Rpc>(
+        &mut self,
+        connection: ConnectionId,
+        rpc: R,
+    ) -> Result<(), ReplicationError> {
+        let (id, reliable) = self.outgoing::<R>(RpcDirection::ToClient)?;
+        let view = self
+            .clients
+            .get_mut(&connection)
+            .ok_or(ReplicationError::RpcNotConnected)?;
+        if view.rpc_out.len() >= MAX_QUEUED_RPCS {
+            return Err(ReplicationError::RpcQueueFull);
+        }
+        let bytes = encode_rpc(self.rpc_tick, id, None, &rpc)?;
+        view.rpc_out.push((reliable, bytes));
+        Ok(())
+    }
+
+    /// Queues a `Multicast` RPC about `about`, sent in the next [`Self::send`] to every client
+    /// for which `about` is relevant then: today, one whose view has it spawned, checked after
+    /// that send's `Spawn`s ([`multicast_relevant`], which REPL-06's interest management
+    /// replaces). Refused as [`Self::send_rpc_to`] is, the queue being [`MAX_QUEUED_RPCS`] for
+    /// all clients together. A reliable copy transport refuses for backpressure waits in that
+    /// client's queue, in order, as a `ToClient` RPC does, and is dropped and counted only past
+    /// [`MAX_QUEUED_RPCS`]; any other refused copy is dropped and counted.
+    pub fn multicast<R: Rpc>(&mut self, about: NetEntity, rpc: R) -> Result<(), ReplicationError> {
+        let (id, reliable) = self.outgoing::<R>(RpcDirection::Multicast)?;
+        if self.rpc_multicast.len() >= MAX_QUEUED_RPCS {
+            return Err(ReplicationError::RpcQueueFull);
+        }
+        let bytes = encode_rpc(self.rpc_tick, id, Some(about), &rpc)?;
+        self.rpc_multicast.push(Multicast {
+            about,
+            reliable,
+            bytes,
+        });
+        Ok(())
+    }
+
+    /// `R`'s id and reliability, when it is registered and goes `direction`.
+    fn outgoing<R: Rpc>(&self, direction: RpcDirection) -> Result<(u16, bool), ReplicationError> {
+        let id = self
+            .registry
+            .rpc_id::<R>()
+            .ok_or(ReplicationError::RpcNotRegistered { name: R::NAME })?;
+        if R::DIRECTION != direction {
+            return Err(ReplicationError::RpcWrongDirection { name: R::NAME });
+        }
+        Ok((id, R::RELIABLE))
+    }
+
+    /// What RPC receive has accepted, rejected and disconnected for since the server started.
+    pub fn rpc_stats(&self) -> &RpcStats {
+        &self.rpc_stats
+    }
+
+    /// The rate-limit buckets held over every client: one per client and `ToServer` RPC it has
+    /// sent, freed when the client goes.
+    pub fn rpc_buckets(&self) -> usize {
+        self.clients.values().map(|v| v.buckets.len()).sum()
+    }
+
+    /// Writes each ready client's queued RPCs, then the multicasts relevant to it.
+    fn flush_rpcs(&mut self, endpoint: &mut Endpoint, report: &mut SendReport) {
+        let channel = |reliable: bool| {
+            if reliable {
+                self.channels.events
+            } else {
+                self.channels.rpc_unreliable
+            }
+        };
+        for (&id, view) in self.clients.iter_mut() {
+            let Some(conn) = endpoint.connection_mut(id) else {
+                continue;
+            };
+            if !conn.is_connected() || !view.hello_ok || !view.hello_sent {
+                continue;
+            }
+            let mut kept = 0;
+            let mut blocked = false;
+            for i in 0..view.rpc_out.len() {
+                let (reliable, ref bytes) = view.rpc_out[i];
+                if blocked && reliable {
+                    view.rpc_out.swap(kept, i);
+                    kept += 1;
+                    continue;
+                }
+                match put(conn, channel(reliable), bytes, report) {
+                    Put::Sent(_) => report.rpcs += 1,
+                    Put::Blocked if reliable => {
+                        blocked = true;
+                        view.rpc_out.swap(kept, i);
+                        kept += 1;
+                    }
+                    _ => report.rpcs_dropped += 1,
+                }
+            }
+            view.rpc_out.truncate(kept);
+            for m in &self.rpc_multicast {
+                if !multicast_relevant(view, m.about) {
+                    continue;
+                }
+                // A reliable copy behind a blocked one waits in order, as a `ToClient` RPC does.
+                let put = if blocked && m.reliable {
+                    Put::Blocked
+                } else {
+                    put(conn, channel(m.reliable), &m.bytes, report)
+                };
+                match put {
+                    Put::Sent(_) => report.rpcs += 1,
+                    Put::Blocked if m.reliable => {
+                        blocked = true;
+                        if view.rpc_out.len() < MAX_QUEUED_RPCS {
+                            view.rpc_out.push((true, m.bytes.clone()));
+                        } else {
+                            report.rpcs_dropped += 1;
+                            if !view.warned_multicast {
+                                view.warned_multicast = true;
+                                tracing::warn!(
+                                    connection = id.0,
+                                    "replication dropped a reliable multicast RPC: the \
+                                     client's RPC queue is full"
+                                );
+                            }
+                        }
+                    }
+                    _ => report.rpcs_dropped += 1,
+                }
+            }
+        }
+        self.rpc_multicast.clear();
     }
 
     pub fn net_entity(&self, entity: Entity) -> Option<NetEntity> {
@@ -806,8 +1078,8 @@ impl ReplicationServer {
         Some(state)
     }
 
-    /// Client messages dropped undecoded: everything after a client's `Hello` but its
-    /// `SnapshotNack`s until REPL-05, and anything on another channel before it.
+    /// Client messages dropped undecoded: after a client's `Hello`, those of an unknown kind or
+    /// on a channel that does not take their kind, and anything on another channel before it.
     pub fn dropped_client_messages(&self) -> u64 {
         self.dropped_messages
     }
@@ -1393,6 +1665,69 @@ impl SendCtx<'_> {
         }
         Some((now, self.tick))
     }
+}
+
+/// Whether a `Multicast` RPC about `about` goes to the client with `view`: whether the view has
+/// it spawned. The one place multicast relevance is decided; REPL-06's interest management
+/// replaces it.
+fn multicast_relevant(view: &ClientView, about: NetEntity) -> bool {
+    view.spawned.contains(about)
+}
+
+/// An RPC's message, or `RpcTooLarge`.
+fn encode_rpc<R: Rpc>(
+    tick: u64,
+    id: u16,
+    about: Option<NetEntity>,
+    rpc: &R,
+) -> Result<Vec<u8>, ReplicationError> {
+    wire::rpc(tick, id, about, |w| rpc.encode(w))?
+        .ok_or(ReplicationError::RpcTooLarge { name: R::NAME })
+}
+
+/// Checks and delivers one client `Rpc` message: its id when known, and the rejection with
+/// whether it is a protocol error.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn receive_rpc(
+    registry: &ReplicationRegistry,
+    buckets: &mut Buckets,
+    world: &mut World,
+    from: ConnectionId,
+    on_events: bool,
+    bytes: &[u8],
+    tick: u64,
+    tick_rate: u16,
+) -> (Option<u16>, Result<(), (RpcRejectReason, bool)>) {
+    let mut r = BitReader::new(bytes);
+    let Ok((_, id)) = wire::read_rpc_header(&mut r) else {
+        return (None, Err((RpcRejectReason::Malformed, true)));
+    };
+    let Some(rpc) = registry.rpc(id) else {
+        return (None, Err((RpcRejectReason::UnknownRpc, true)));
+    };
+    let outcome = if rpc.direction != RpcDirection::ToServer {
+        Err((RpcRejectReason::WrongDirection, true))
+    } else if bytes.len() > (RPC_HEADER_BITS / 8) as usize + MAX_RPC_BYTES {
+        Err((RpcRejectReason::Oversize, true))
+    } else if rpc.reliable != on_events {
+        Err((RpcRejectReason::Malformed, true))
+    } else if !buckets.take(
+        id,
+        tick,
+        rpc.max_per_second,
+        tick_rate,
+        crate::rpc::SERVER_BURST_SECONDS,
+    ) {
+        Err((RpcRejectReason::RateLimited, false))
+    } else {
+        rpc.deliver
+            .deliver(world, &mut r, from, tick, None)
+            .map_err(|refusal| match refusal {
+                None => (RpcRejectReason::Malformed, true),
+                Some(reason) => (reason, false),
+            })
+    };
+    (Some(id), outcome)
 }
 
 /// Stops a client's reliable writes for the tick, counting the client once.

@@ -1,11 +1,11 @@
 //! The replication registry through its public API: ids, hashes, binding, classes and the
-//! exported schema (REPL-02).
+//! exported schema (REPL-02), and RPC registration (REPL-05).
 
 use euc_ecs::{Component, World, WorldDesc};
 use euc_reflect::Reflect;
 use euc_replication::{
-    NetClassDesc, RegistryError, Replicated, ReplicationError, ReplicationRegistry,
-    ReplicationRegistryBuilder, SCHEMA_ENCODING,
+    rpc, NetClassDesc, NetEntity, RegistryError, Replicated, ReplicationError, ReplicationRegistry,
+    ReplicationRegistryBuilder, Rpc, RpcDirection, RpcRejectReason, SCHEMA_ENCODING,
 };
 use euc_transport::NetCodec;
 use serde_json::Value;
@@ -89,8 +89,218 @@ fn reg<T: Replicated>(builder: &mut ReplicationRegistryBuilder) {
 }
 
 /// The golden set: every codec, a struct, a tuple struct and an enum, two classes.
+pub mod rpcs {
+    use super::*;
+
+    #[rpc(to_server, reliable, max_per_second = 4)]
+    #[derive(NetCodec, Clone, Debug, PartialEq)]
+    pub struct Reload {
+        #[net(range = 0..=3)]
+        pub slot: u8,
+    }
+
+    #[rpc(to_client, unreliable)]
+    #[derive(NetCodec, Clone, Debug, PartialEq)]
+    pub struct Hint {
+        pub text_id: u16,
+    }
+
+    #[rpc(multicast, reliable)]
+    #[derive(NetCodec, Clone, Debug, PartialEq)]
+    pub enum Emote {
+        Wave,
+        Point(NetEntity),
+    }
+
+    /// The function form.
+    #[rpc(to_server, unreliable, max_per_second = 30)]
+    pub fn aim(#[net(range = -90..=90)] pitch: i16) -> i16 {
+        pitch
+    }
+
+    /// A hand-written `Rpc`: a `ToServer` RPC with no limit, which `#[rpc]` refuses to write.
+    #[derive(NetCodec, Clone, Debug, PartialEq)]
+    pub struct Unlimited {
+        pub v: u8,
+    }
+    impl Rpc for Unlimited {
+        const NAME: &'static str = "registry::rpcs::Unlimited";
+        const DIRECTION: RpcDirection = RpcDirection::ToServer;
+        const RELIABLE: bool = true;
+        const MAX_PER_SECOND: u16 = 0;
+    }
+
+    /// Hand-written with a name that is not a path.
+    #[derive(NetCodec, Clone, Debug, PartialEq)]
+    pub struct Bare {
+        pub v: u8,
+    }
+    impl Rpc for Bare {
+        const NAME: &'static str = "Bare";
+        const DIRECTION: RpcDirection = RpcDirection::ToClient;
+        const RELIABLE: bool = true;
+        const MAX_PER_SECOND: u16 = 0;
+    }
+
+    /// Hand-written with `Hint`'s name.
+    #[derive(NetCodec, Clone, Debug, PartialEq)]
+    pub struct HintAgain {
+        pub v: u8,
+    }
+    impl Rpc for HintAgain {
+        const NAME: &'static str = <Hint as Rpc>::NAME;
+        const DIRECTION: RpcDirection = RpcDirection::ToClient;
+        const RELIABLE: bool = true;
+        const MAX_PER_SECOND: u16 = 0;
+    }
+}
+
+/// Accepts every `Reload`.
+fn any_reload(
+    _: euc_transport::ConnectionId,
+    _: &rpcs::Reload,
+    _: &World,
+) -> Result<(), RpcRejectReason> {
+    Ok(())
+}
+
+fn golden_rpcs(builder: &mut ReplicationRegistryBuilder) {
+    builder.register_rpc::<rpcs::Emote>().unwrap();
+    builder.register_rpc_validated(any_reload).unwrap();
+    builder.register_rpc::<rpcs::Hint>().unwrap();
+    builder
+        .register_rpc_validated::<rpcs::Aim>(|_, aim: &rpcs::Aim, _: &World| {
+            if aim.pitch.abs() <= 89 {
+                Ok(())
+            } else {
+                Err(RpcRejectReason::Invalid("pitch"))
+            }
+        })
+        .unwrap();
+}
+
 fn golden_registry(world: &mut World) -> ReplicationRegistry {
     let mut builder = ReplicationRegistry::builder();
+    golden_rpcs(&mut builder);
+    register_golden_components(&mut builder);
+    builder.finish(world).unwrap()
+}
+
+#[test]
+fn rpcs_sort_by_name_and_every_to_server_rpc_has_a_validator_and_a_limit() {
+    let registry = golden_registry(&mut world());
+    let names: Vec<&str> = registry.rpcs().map(|r| r.name).collect();
+    assert_eq!(
+        names,
+        [
+            "registry::rpcs::Aim",
+            "registry::rpcs::Emote",
+            "registry::rpcs::Hint",
+            "registry::rpcs::Reload",
+        ]
+    );
+    for (i, r) in registry.rpcs().enumerate() {
+        assert_eq!(usize::from(r.id), i);
+    }
+    assert_eq!(registry.rpc_id::<rpcs::Aim>(), Some(0));
+    assert_eq!(registry.rpc_id::<rpcs::Reload>(), Some(3));
+    assert_eq!(registry.rpc_id::<rpcs::Bare>(), None);
+
+    let mut b = ReplicationRegistry::builder();
+    // A `ToServer` RPC needs a validator, and only it takes one.
+    assert_eq!(
+        b.register_rpc::<rpcs::Reload>(),
+        Err(RegistryError::RpcNeedsValidator {
+            name: "registry::rpcs::Reload"
+        })
+    );
+    assert_eq!(
+        b.register_rpc_validated(|_, _: &rpcs::Hint, _: &World| Ok(())),
+        Err(RegistryError::RpcValidatorUnused {
+            name: "registry::rpcs::Hint"
+        })
+    );
+    // A hand-written `ToServer` RPC with no limit is refused, validator or not.
+    assert_eq!(
+        b.register_rpc_validated(|_, _: &rpcs::Unlimited, _: &World| Ok(())),
+        Err(RegistryError::RpcWithoutLimit {
+            name: "registry::rpcs::Unlimited"
+        })
+    );
+    assert_eq!(
+        b.register_rpc::<rpcs::Unlimited>(),
+        Err(RegistryError::RpcNeedsValidator {
+            name: "registry::rpcs::Unlimited"
+        })
+    );
+    assert_eq!(
+        b.register_rpc::<rpcs::Bare>(),
+        Err(RegistryError::BadRpcName { name: "Bare" })
+    );
+    // Two RPCs with one name, and one RPC twice.
+    b.register_rpc::<rpcs::Hint>().unwrap();
+    assert_eq!(
+        b.register_rpc::<rpcs::HintAgain>(),
+        Err(RegistryError::DuplicateRpc {
+            name: "registry::rpcs::Hint"
+        })
+    );
+    assert_eq!(
+        b.register_rpc::<rpcs::Hint>(),
+        Err(RegistryError::DuplicateRpc {
+            name: "registry::rpcs::Hint"
+        })
+    );
+    // Nothing refused was recorded.
+    assert_eq!(b.finish(&mut world()).unwrap().rpcs().len(), 1);
+}
+
+#[test]
+fn the_schema_hash_moves_when_an_rpc_changes() {
+    let hash = |rpcs: &dyn Fn(&mut ReplicationRegistryBuilder)| {
+        let mut b = ReplicationRegistry::builder();
+        register_golden_components(&mut b);
+        rpcs(&mut b);
+        b.finish(&mut world()).unwrap().schema_hash()
+    };
+    let base = golden_registry(&mut world()).schema_hash();
+    assert_eq!(hash(&golden_rpcs), base);
+    // Registration order and validators are not hashed.
+    let reordered = hash(&|b| {
+        b.register_rpc::<rpcs::Hint>().unwrap();
+        b.register_rpc_validated(|_, _: &rpcs::Aim, _: &World| Ok(()))
+            .unwrap();
+        b.register_rpc_validated(|_, _: &rpcs::Reload, _: &World| {
+            Err(RpcRejectReason::Invalid("never"))
+        })
+        .unwrap();
+        b.register_rpc::<rpcs::Emote>().unwrap();
+    });
+    assert_eq!(reordered, base);
+    // `HintAgain` has `Hint`'s name, another reliability and another codec.
+    let changed = hash(&|b| {
+        b.register_rpc::<rpcs::HintAgain>().unwrap();
+        b.register_rpc_validated(any_reload).unwrap();
+        b.register_rpc_validated(|_, _: &rpcs::Aim, _: &World| Ok(()))
+            .unwrap();
+        b.register_rpc::<rpcs::Emote>().unwrap();
+    });
+    let missing = hash(&|b| {
+        b.register_rpc_validated(any_reload).unwrap();
+        b.register_rpc_validated(|_, _: &rpcs::Aim, _: &World| Ok(()))
+            .unwrap();
+        b.register_rpc::<rpcs::Emote>().unwrap();
+    });
+    let none = hash(&|_| {});
+    let all = [base, changed, missing, none];
+    for i in 0..all.len() {
+        for j in i + 1..all.len() {
+            assert_ne!(all[i], all[j], "{i} and {j}");
+        }
+    }
+}
+
+fn register_golden_components(builder: &mut ReplicationRegistryBuilder) {
     builder.register::<Stance>().unwrap();
     builder.register::<a::Health>().unwrap();
     builder.register::<Ammo>().unwrap();
@@ -107,7 +317,6 @@ fn golden_registry(world: &mut World) -> ReplicationRegistry {
                 .with_always_relevant_to_owner(true),
         )
         .unwrap();
-    builder.finish(world).unwrap()
 }
 
 #[test]
@@ -506,9 +715,9 @@ fn export_writes_hashes_as_hex_strings() {
 
 /// The encoding version and both hashes of the golden set. Changing any of them is a protocol
 /// change: bump `SCHEMA_ENCODING` when the encoding changes, and bless the golden file.
-const GOLDEN_ENCODING: u16 = 1;
-const GOLDEN_SCHEMA_HASH: u64 = 0x2d48_04f7_5e97_4c49;
-const GOLDEN_CLASS_TABLE_HASH: u64 = 0xf363_4505_b554_4216;
+const GOLDEN_ENCODING: u16 = 2;
+const GOLDEN_SCHEMA_HASH: u64 = 0x5f4d_4646_54a5_c365;
+const GOLDEN_CLASS_TABLE_HASH: u64 = 0x9616_7566_35c0_7350;
 
 /// Compares parsed JSON, whose objects compare without order. `EUC_BLESS=1` rewrites the file.
 #[test]

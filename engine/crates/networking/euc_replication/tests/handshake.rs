@@ -74,8 +74,8 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 3,
-                    remote: 4
+                    local: 4,
+                    remote: 5
                 }
             )
         }),
@@ -84,7 +84,7 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 3,
+                    local: 4,
                     remote: 1
                 }
             )
@@ -174,7 +174,9 @@ fn hello_rules_on_the_server() {
     let before = s.server.core.dropped_client_messages();
     for _ in 0..50 {
         let mut m = noise();
-        m[0] |= 1; // never kind 0, a second `Hello`
+        // Kinds past 8: never a second `Hello`, a server kind (a protocol error since REPL-05)
+        // or an RPC.
+        m[0] = m[0].max(9);
         raw.send(s.channels.events, &m);
         raw.send(s.channels.blob, &noise());
     }
@@ -283,22 +285,22 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(4, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(5, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 3,
-            remote: 4
+            local: 4,
+            remote: 5
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 4 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v4 = hello(4, r.schema_hash(), r.class_table_hash(), 0, 0);
-    v4.extend_from_slice(&[0; 8]);
-    c.send(s.channels.events, &v4);
+    // A version 5 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v5 = hello(5, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v5.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v5);
     c.run(&mut s, 4);
     assert!(!c.connected());
 }
@@ -922,4 +924,127 @@ fn the_newest_slot_in_one_receive_wins() {
     let older = raw.snapshot(slot_msg(18, &[3]));
     assert_eq!(raw.step(&[older]).as_ref().unwrap().owner_slots, 0);
     assert_eq!(raw.client.core.take_owner_slot(), None);
+}
+
+/// R2 of the REPL-05 review: apps whose frames run at 240 Hz over a 60 Hz tick, so three frames
+/// in four have no `Tick`. Every RPC reaches a `Tick` system exactly once, both ways.
+#[test]
+fn rpcs_reach_each_tick_once_on_a_frame_loop_faster_than_the_tick() {
+    use common::rpcs::{rpc_builder, Chat, Hint};
+    use euc_kernel::FramePhase;
+    use euc_replication::RpcInbox;
+
+    let net = LoopbackNet::new();
+    let start = NetClock::Simulated { start: START };
+    let (server_world, server_endpoint, server_events) = host_parts(true, &net, SERVER_PORT);
+    let server_registry = Arc::new(
+        rpc_builder()
+            .finish(&mut server_world.lock().unwrap())
+            .unwrap(),
+    );
+    let server_host = ReplicationHost::new(
+        Arc::clone(&server_world),
+        Arc::clone(&server_endpoint),
+        Arc::clone(&server_events),
+        server_registry,
+    )
+    .unwrap();
+    let (client_world, client_endpoint, client_events) = host_parts(false, &net, 41_000);
+    client_endpoint
+        .lock()
+        .unwrap()
+        .connect(START, token_for(1))
+        .unwrap();
+    let client_registry = Arc::new(
+        rpc_builder()
+            .finish(&mut client_world.lock().unwrap())
+            .unwrap(),
+    );
+    let client_host = ReplicationHost::new(
+        Arc::clone(&client_world),
+        Arc::clone(&client_endpoint),
+        Arc::clone(&client_events),
+        client_registry,
+    )
+    .unwrap();
+    let desc = AppDesc {
+        tick_rate: 60,
+        ..AppDesc::default()
+    };
+
+    let mut server_app = App::new(desc).unwrap();
+    server_app
+        .add_plugin(&TransportPlugin::new(
+            Arc::clone(&server_endpoint),
+            server_events,
+            start,
+        ))
+        .unwrap();
+    let server_plugin = ReplicationPlugin::new(NetRole::DedicatedServer, server_host).unwrap();
+    server_app.add_plugin(&server_plugin).unwrap();
+    let mut client_app = App::new(desc).unwrap();
+    client_app
+        .add_plugin(&TransportPlugin::new(client_endpoint, client_events, start))
+        .unwrap();
+    let client_plugin = ReplicationPlugin::new(NetRole::Client, client_host).unwrap();
+    client_app.add_plugin(&client_plugin).unwrap();
+
+    // Gameplay: a `Tick` system on each side that reads its inbox.
+    let chats = Arc::new(Mutex::new(Vec::new()));
+    let hints = Arc::new(Mutex::new(Vec::new()));
+    let (seen, world) = (Arc::clone(&chats), Arc::clone(&server_world));
+    server_app
+        .frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, 0, "test.chats", move |_| {
+            if let Some(inbox) = world.lock().unwrap().resource::<RpcInbox<Chat>>() {
+                seen.lock()
+                    .unwrap()
+                    .extend(inbox.received().iter().map(|r| r.rpc.seq));
+            }
+        });
+    let (seen, world) = (Arc::clone(&hints), Arc::clone(&client_world));
+    client_app
+        .frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, 0, "test.hints", move |_| {
+            if let Some(inbox) = world.lock().unwrap().resource::<RpcInbox<Hint>>() {
+                seen.lock()
+                    .unwrap()
+                    .extend(inbox.received().iter().map(|r| r.rpc.id));
+            }
+        });
+
+    let server = server_plugin.server().unwrap();
+    let client = client_plugin.client().unwrap();
+    let (mut sent_chats, mut sent_hints) = (Vec::new(), Vec::new());
+    for frame in 0..1_200u16 {
+        let sending = (60..1_000).contains(&frame);
+        if sending && frame % 3 == 0 {
+            let seq = frame;
+            if client.lock().unwrap().send_rpc(Chat { seq }).is_ok() {
+                sent_chats.push(seq);
+            }
+        }
+        if sending && frame % 5 == 0 {
+            let conn = server_endpoint
+                .lock()
+                .unwrap()
+                .connections()
+                .find(|c| c.is_connected())
+                .map(|c| c.id());
+            if let Some(conn) = conn
+                && server
+                    .lock()
+                    .unwrap()
+                    .send_rpc_to(conn, Hint { id: frame })
+                    .is_ok()
+            {
+                sent_hints.push(frame);
+            }
+        }
+        client_app.step_frames(1, 1.0 / 240.0);
+        server_app.step_frames(1, 1.0 / 240.0);
+    }
+    assert!(sent_chats.len() > 200 && sent_hints.len() > 150);
+    assert_eq!(*chats.lock().unwrap(), sent_chats);
+    assert_eq!(*hints.lock().unwrap(), sent_hints);
 }

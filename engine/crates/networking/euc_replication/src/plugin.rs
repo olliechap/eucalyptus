@@ -1,6 +1,6 @@
-//! The kernel plugin: runs the client core in `NetReceive`, and the server core in
-//! `NetReceive` and `NetSend`.
+//! The kernel plugin: runs both cores in `NetReceive` and `NetSend`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use euc_kernel::{App, EnginePlugin, FramePhase};
@@ -40,8 +40,13 @@ enum Core {
 /// worlds use one `App` per world, or drive [`ReplicationServer`] and [`ReplicationClient`]
 /// directly.
 ///
-/// The client applies in `NetReceive` after `transport.poll`; the server reads `Hello`s there
-/// and sends in `NetSend` before `transport.flush`, at most once per tick. Each callback locks
+/// The client applies in `NetReceive` after `transport.poll` and writes its queued RPCs in
+/// `NetSend` before `transport.flush`; the server reads `Hello`s and receives RPCs in
+/// `NetReceive` and sends in `NetSend`, at most once per tick. RPCs received in `NetReceive`
+/// stay in their `RpcInbox` (and rejections in `RpcRejections`) until the first `NetReceive`
+/// after a `Tick` has run, so a frame with no tick keeps them for the next frame's: every RPC
+/// reaches the next tick's gameplay. A frame with several ticks shows them to each; a reader
+/// that must see each once drains the inbox. Each callback locks
 /// the core, then the world, then the endpoint, then the events; a poisoned lock skips the
 /// frame with a warning.
 #[non_exhaustive]
@@ -133,8 +138,21 @@ impl EnginePlugin for ReplicationPlugin {
 
     fn build(&self, app: &mut App) {
         let host = self.host.clone();
+        // Set by every `Tick`; the next `NetReceive` empties the RPC inboxes and clears it.
+        let ticked = Arc::new(AtomicBool::new(false));
+        let mark = Arc::clone(&ticked);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Tick,
+            0,
+            "replication.tick_mark",
+            move |_| mark.store(true, Ordering::Relaxed),
+        );
         match self.core.clone() {
             Core::Server(core) => {
+                if let Ok(mut c) = core.lock() {
+                    c.hold_rpc_inboxes();
+                }
+                let receive_ticked = Arc::clone(&ticked);
                 let (receive_host, receive_core) = (host.clone(), Arc::clone(&core));
                 app.frame_loop_mut().add_phase_callback(
                     FramePhase::NetReceive,
@@ -153,6 +171,9 @@ impl EnginePlugin for ReplicationPlugin {
                         let Ok(events) = receive_host.events.lock() else {
                             return poisoned("events");
                         };
+                        if receive_ticked.swap(false, Ordering::Relaxed) {
+                            core.clear_rpc_inboxes(&mut world);
+                        }
                         core.set_tick_rate(
                             u16::try_from(ctx.clock.tick_rate()).unwrap_or(u16::MAX),
                         );
@@ -183,11 +204,29 @@ impl EnginePlugin for ReplicationPlugin {
                 );
             }
             Core::Client(core) => {
+                if let Ok(mut c) = core.lock() {
+                    c.hold_rpc_inboxes();
+                }
+                let (send_host, send_core) = (host.clone(), Arc::clone(&core));
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::NetSend,
+                    SEND_ORDER,
+                    "replication.client.send",
+                    move |_| {
+                        let Ok(mut core) = send_core.lock() else {
+                            return poisoned("client");
+                        };
+                        let Ok(mut endpoint) = send_host.endpoint.lock() else {
+                            return poisoned("endpoint");
+                        };
+                        core.send(&mut endpoint);
+                    },
+                );
                 app.frame_loop_mut().add_phase_callback(
                     FramePhase::NetReceive,
                     RECEIVE_ORDER,
                     "replication.client.receive",
-                    move |_| {
+                    move |ctx| {
                         let Ok(mut core) = core.lock() else {
                             return poisoned("client");
                         };
@@ -200,6 +239,13 @@ impl EnginePlugin for ReplicationPlugin {
                         let Ok(events) = host.events.lock() else {
                             return poisoned("events");
                         };
+                        if ticked.swap(false, Ordering::Relaxed) {
+                            core.clear_rpc_inboxes(&mut world);
+                        }
+                        core.set_tick(
+                            ctx.tick.0,
+                            u16::try_from(ctx.clock.tick_rate()).unwrap_or(u16::MAX),
+                        );
                         if let Err(e) = core.receive(&mut world, &mut endpoint, &events) {
                             tracing::warn!("replication receive failed: {e}");
                         }

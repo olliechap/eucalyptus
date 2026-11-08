@@ -1,5 +1,6 @@
 //! A steady send allocates nothing, and what a steady client receive allocates is reported
-//! (REPL-04; REPL-22 gates the client). Its own test binary without libtest's harness, so nothing
+//! (REPL-04; REPL-22 gates the client). The RPC decoders take 20,000 seeded random messages
+//! each without a panic or an allocation over 64 KB (REPL-05). Its own test binary without libtest's harness, so nothing
 //! else allocates on another thread while the counting allocator counts.
 
 mod common;
@@ -57,6 +58,85 @@ fn main() {
     println!("steady_send_allocates_nothing ... ok");
     a_routed_component_allocates_no_more();
     println!("a_routed_component_allocates_no_more ... ok");
+    rpc_decoders_take_random_messages();
+    println!("rpc_decoders_take_random_messages ... ok");
+}
+
+/// The most one untrusted input may make a decoder allocate (the replication spec's fuzz row).
+const MAX_ALLOCATION: u64 = 64 * 1024;
+
+/// One random message: a quarter are a registered RPC's well-formed message, half of those with
+/// a bit flipped; a quarter keep a real header over random bytes; the rest are random bytes.
+fn random_rpc(rng: &mut Rng, ids: &[u16]) -> Vec<u8> {
+    use common::rpcs::*;
+    use euc_transport::NetCodec;
+    let pick = rng.below(4);
+    if pick == 0 {
+        let mut m = match rng.below(5) {
+            0 => rpc_message(
+                rng.next(),
+                ids[rng.below(ids.len() as u64) as usize],
+                None,
+                |w| w.write_bits(0, 16).unwrap(),
+            ),
+            1 => message(|w| {
+                w.write_bits(8, 8).unwrap();
+                w.write_bits(rng.next(), 64).unwrap();
+            }),
+            _ => {
+                let id = ids[rng.below(ids.len() as u64) as usize];
+                let words = rng.below(140) as u16;
+                rpc_message(rng.next(), id, None, |w| Words(words).encode(w).unwrap())
+            }
+        };
+        if rng.chance(50) && !m.is_empty() {
+            let bit = rng.below(m.len() as u64 * 8);
+            m[(bit / 8) as usize] ^= 1 << (bit % 8);
+        }
+        return m;
+    }
+    let len = rng.below(1200) as usize;
+    let mut m: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+    if pick == 1 && m.len() >= 11 {
+        m[0] = 8;
+        let id = ids[rng.below(ids.len() as u64) as usize];
+        m[9..11].copy_from_slice(&id.to_le_bytes());
+    }
+    m
+}
+
+/// 20,000 seeded random messages into the server's RPC receive and 20,000 into the client's:
+/// none panics, and none makes either allocate more than 64 KB at once. The deterministic
+/// stand-in for the nightly fuzzers.
+fn rpc_decoders_take_random_messages() {
+    use euc_replication::fuzz;
+    let (mut world, registry) = world_with(&common::rpcs::rpc_builder());
+    let mut ids: Vec<u16> = registry.rpcs().map(|r| r.id).collect();
+    // Ids past the registry's.
+    ids.extend([ids.len() as u16, 999, u16::MAX]);
+    let mut rng = Rng(0x05);
+    let (mut server_ok, mut client_ok) = (0, 0);
+    for i in 0..20_000u64 {
+        let m = random_rpc(&mut rng, &ids);
+        let on_events = rng.chance(50);
+        GLOBAL.reset_largest();
+        server_ok += u32::from(fuzz::server_rpc(&registry, &mut world, on_events, &m, i).is_ok());
+        let largest = GLOBAL.largest_allocation();
+        assert!(
+            largest <= MAX_ALLOCATION,
+            "server input {i}: {largest} bytes"
+        );
+        let m = random_rpc(&mut rng, &ids);
+        GLOBAL.reset_largest();
+        client_ok += u32::from(fuzz::client_rpc(&registry, &mut world, on_events, &m).is_ok());
+        let largest = GLOBAL.largest_allocation();
+        assert!(
+            largest <= MAX_ALLOCATION,
+            "client input {i}: {largest} bytes"
+        );
+    }
+    // Some inputs were well formed, so delivery ran too.
+    assert!(server_ok > 0 && client_ok > 0, "{server_ok} {client_ok}");
 }
 
 /// A sink that takes `Position` and allocates nothing.
