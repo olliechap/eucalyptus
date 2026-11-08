@@ -115,13 +115,17 @@ pub struct ReplicationClient {
     /// A value read from an `events` message, re-encoded for a sink's record.
     value_buf: Vec<u8>,
     // RPCs (REPL-05).
-    /// The client's tick: one per `receive`. The rate limiter refills by it.
-    local_tick: u64,
+    /// The client's tick and tick rate, which the rate limiter refills by: set by
+    /// [`Self::set_tick`], or else one tick per `receive` at the server's rate.
+    tick: Option<(u64, u16)>,
+    receives: u64,
     /// `ToServer` RPCs for the next `send`, encoded, with their reliability.
     rpc_out: Vec<(bool, Vec<u8>)>,
     buckets: Buckets,
-    /// RPC ids whose inbox the last `receive` filled, to empty in the next.
+    /// RPC ids whose inbox has arrivals, to empty next.
     rpc_filled: Vec<u16>,
+    /// Whether `receive` leaves the inboxes for [`Self::clear_rpc_inboxes`] (the plugin).
+    rpc_hold: bool,
 }
 
 impl std::fmt::Debug for ReplicationClient {
@@ -169,18 +173,22 @@ impl ReplicationClient {
             slot_in: Vec::new(),
             sinks,
             value_buf: Vec::new(),
-            local_tick: 0,
+            tick: None,
+            receives: 0,
             rpc_out: Vec::new(),
             buckets: Buckets::default(),
             rpc_filled: Vec::new(),
+            rpc_hold: false,
         }
     }
 
     /// Queues a `ToServer` RPC for the next [`Self::send`], with the newest server tick heard.
     ///
     /// The client's own limiter checks it first: a token bucket of `MAX_PER_SECOND` per second
-    /// with a burst of the same, refilled by the client's tick (one per `receive`) at the
-    /// server's tick rate, the bucket the server keeps for this connection. Over it, nothing is
+    /// with a burst of the same, refilled by the client's tick ([`Self::set_tick`], which the
+    /// plugin calls with the kernel's tick), so it runs at the simulation's pace whatever the
+    /// frame rate. The server's bucket for
+    /// this connection holds twice the burst (see [`Rpc::MAX_PER_SECOND`]). Over it, nothing is
     /// queued and the call returns `RpcRateLimited`, so an honest client learns of the limit
     /// instead of having the server drop the RPC. Also refused: an unregistered RPC
     /// (`RpcNotRegistered`), one that is not `ToServer` (`RpcWrongDirection`), one over
@@ -202,11 +210,10 @@ impl ReplicationClient {
         }
         let bytes = wire::rpc(self.server_tick.unwrap_or(0), id, None, |w| rpc.encode(w))?
             .ok_or(ReplicationError::RpcTooLarge { name: R::NAME })?;
-        let hz = self.server_tick_rate.unwrap_or(60);
-        if !self
-            .buckets
-            .take(id, self.local_tick, R::MAX_PER_SECOND, hz)
-        {
+        let (now, hz) = self
+            .tick
+            .unwrap_or((self.receives, self.server_tick_rate.unwrap_or(60)));
+        if !self.buckets.take(id, now, R::MAX_PER_SECOND, hz, 1) {
             return Err(ReplicationError::RpcRateLimited { name: R::NAME });
         }
         self.rpc_out.push((R::RELIABLE, bytes));
@@ -269,6 +276,29 @@ impl ReplicationClient {
         Ok(())
     }
 
+    /// Sets the client's simulation tick and its rate, which the RPC rate limiter refills by.
+    /// [`crate::ReplicationPlugin`] calls it each `NetReceive` with the kernel's tick, which
+    /// advances once per simulated tick however many frames run. A core driven directly calls it
+    /// once per tick; until it is called, each `receive` counts as one tick at the server's rate.
+    pub fn set_tick(&mut self, tick: u64, tick_rate: u16) {
+        self.tick = Some((tick, tick_rate));
+    }
+
+    /// Leaves the RPC inboxes to [`Self::clear_rpc_inboxes`] instead of each `receive`: the
+    /// plugin's mode, where `receive` runs every frame and ticks do not.
+    pub(crate) fn hold_rpc_inboxes(&mut self) {
+        self.rpc_hold = true;
+    }
+
+    /// Empties every [`crate::RpcInbox`] with arrivals.
+    pub(crate) fn clear_rpc_inboxes(&mut self, world: &mut World) {
+        for id in self.rpc_filled.drain(..) {
+            if let Some(rpc) = self.registry.rpc(id) {
+                rpc.deliver.clear(world);
+            }
+        }
+    }
+
     /// Adds a sink: for each registered component, and for owned and unowned entities, the first
     /// sink that [`ReplicationSink::accepts`] it takes its decoded values instead of the world.
     /// Refused with [`ReplicationError::SinksClosed`] after the first `receive` and past 255
@@ -280,7 +310,8 @@ impl ReplicationClient {
 
     /// Sends the `Hello` once connected; applies `events` messages in order, then `rpc_unreliable`
     /// ones, then each `SnapshotMsg`. RPCs go into their [`crate::RpcInbox`]es, which the call
-    /// first empties of the previous call's, so gameplay reads them during this tick; any fault
+    /// first empties of the previous call's (under the plugin, only once a tick has run since),
+    /// so gameplay reads them during the next tick; any fault
     /// in a server RPC is a protocol error. A refused server `Hello` or a malformed `events` message disconnects and
     /// returns the error; a malformed `SnapshotMsg` is dropped whole and counted. Deltas whose
     /// baseline the client no longer holds are skipped and nacked. When the connection goes, every
@@ -293,11 +324,9 @@ impl ReplicationClient {
     ) -> Result<ApplyReport, ReplicationError> {
         self.registry.check_world(world)?;
         self.sinks.closed = true;
-        self.local_tick += 1;
-        for id in self.rpc_filled.drain(..) {
-            if let Some(rpc) = self.registry.rpc(id) {
-                rpc.deliver.clear(world);
-            }
+        self.receives += 1;
+        if !self.rpc_hold {
+            self.clear_rpc_inboxes(world);
         }
         let mut report = ApplyReport::default();
         let current = endpoint

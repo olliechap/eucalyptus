@@ -1332,6 +1332,25 @@ items.
   purpose: the empty-registry hashes, the golden schema, and `every_payload_sent_is_pinned`
   (only the server `Hello` changed: version and hashes). `tests/ownership.rs`'s client-claims
   test now expects the disconnect.
+- **Review fixes (`reviews/repl05-pr380-review.md`).**
+  - R1: the client's bucket refills by its simulation tick (`set_tick`, called by the plugin
+    with the kernel's tick), not per `receive`; the server's holds a burst of two seconds' worth
+    (`SERVER_BURST_SECONDS`), documented on `Rpc::MAX_PER_SECOND`. Tests:
+    `a_client_receiving_every_frame_sends_no_faster` and
+    `an_honest_client_at_its_limit_is_never_rate_limited_over_a_jittery_lossy_link` (six seeds,
+    0 and 10% loss, 8 ms jitter); the flood test now passes eight of 40.
+  - R2: under the plugin, inboxes and `RpcRejections` are emptied only in the first
+    `NetReceive` after a `Tick`. Test: `rpcs_reach_each_tick_once_on_a_frame_loop_faster_than_the_tick`
+    (240 Hz frames, 60 Hz ticks, both ways).
+  - R3: a reliable multicast copy blocked by backpressure waits in that client's queue, in order
+    behind its blocked RPCs. Test: `a_reliable_multicast_behind_backpressure_waits_in_order`.
+  - Each test was checked against the old behaviour (a server burst of one, a refill per
+    `receive`, no hold in the plugin, a dropped multicast copy) and fails on it.
+  - N1: at most 16 rejections recorded per connection between emptyings; all counted. N3: the
+    `UnknownRpc` doc. N4: a queued message is copied at its exact length. N5 and N6: documented
+    on `register_rpc_validated` and `RpcValidator`. N2 is not done: the hand-written test codecs
+    declare a loose `MAX_BITS` on purpose to reach the runtime cap, and a derived codec's bound is
+    already exact, so the runtime check stays the proof.
 
 ### REPL-06 Interest management
 

@@ -457,8 +457,9 @@ pub(crate) fn rpc(
         return Ok(None);
     }
     let used = w.finish();
-    buf.truncate(used);
-    Ok(Some(buf))
+    // Copied at its exact length, so a queued message does not keep the encode buffer's
+    // capacity (about 1 KB each, up to `MAX_QUEUED_RPCS` per client).
+    Ok(Some(buf[..used].to_vec()))
 }
 
 /// An `Rpc` header's tick and id, after its kind.

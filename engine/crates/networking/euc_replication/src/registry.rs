@@ -358,6 +358,12 @@ impl ReplicationRegistryBuilder {
     /// ([`RegistryError::RpcValidatorUnused`]) and a `MAX_PER_SECOND` of 0
     /// ([`RegistryError::RpcWithoutLimit`]), then what [`register_rpc`](Self::register_rpc)
     /// refuses.
+    ///
+    /// The validator must not panic: it runs inside the replication receive, where a panic
+    /// poisons the world's lock under the plugin. Refuse with a [`crate::RpcRejectReason`]
+    /// instead.
+    /// An RPC with a hand-written `NetCodec` parses a client's bytes with the game's own code;
+    /// the derived codec is checked against its declared ranges and is the one to use here.
     pub fn register_rpc_validated<R: Rpc>(
         &mut self,
         validator: impl RpcValidator<R>,

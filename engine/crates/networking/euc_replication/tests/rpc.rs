@@ -401,14 +401,15 @@ fn a_flood_and_a_validator_refusal_never_disconnect() {
     let events = s.channels.events;
     let id = id_of::<Reload>(&s);
     let reload = |slot: u64| rpc_message(0, id, None, move |w| w.write_bits(slot, 2).unwrap());
-    // Twenty in one tick, past the client's own limiter: the burst of four passes.
-    for _ in 0..20 {
+    // Forty in one tick, past the client's own limiter: the server's burst of eight passes.
+    // Of the 32 refused, the first 16 are recorded and every one is counted.
+    for _ in 0..40 {
         raw_send(&mut s, 1, events, &reload(1));
     }
     s.step();
-    assert_eq!(server_inbox::<Reload>(&s).len(), 4);
+    assert_eq!(server_inbox::<Reload>(&s).len(), 8);
     let rejected = rejections(&s);
-    assert_eq!(rejected.len(), 16);
+    assert_eq!(rejected.len(), euc_replication::MAX_RECORDED_REJECTIONS);
     assert!(rejected
         .iter()
         .all(|r| r.2 == RpcRejectReason::RateLimited && !r.3));
@@ -435,14 +436,14 @@ fn a_flood_and_a_validator_refusal_never_disconnect() {
             stats.invalid,
             stats.disconnects
         ),
-        (4, 16, 1, 0)
+        (8, 32, 1, 0)
     );
     let reload_count = stats
         .by_rpc
         .iter()
         .find(|c| c.name.ends_with("::Reload"))
         .unwrap();
-    assert_eq!((reload_count.accepted, reload_count.rejected), (4, 17));
+    assert_eq!((reload_count.accepted, reload_count.rejected), (8, 33));
     // An honest client keeps sending.
     s.clients[1].core.send_rpc(Reload { slot: 0 }).unwrap();
     s.step();
@@ -475,6 +476,112 @@ fn the_client_limiter_refuses_locally_and_the_server_never_drops_an_honest_rpc()
     assert_eq!(received, sent);
     // The burst, then four a second.
     assert!((4 + 15..=4 + 17).contains(&sent), "{sent}");
+}
+
+/// How many `Reload`s a client sending whenever its limiter allows gets queued over `ticks`, with
+/// `extra` more `receive` calls (empty, as in frames with no tick) after each step.
+fn sends_at_the_limit(s: &mut Session, ticks: usize, extra: usize) -> (usize, usize) {
+    let (mut sent, mut received) = (0, 0);
+    for _ in 0..ticks {
+        s.step();
+        received += server_inbox::<Reload>(s).len();
+        for _ in 0..extra {
+            let c = &mut s.clients[0];
+            c.core
+                .receive(
+                    &mut c.world,
+                    &mut c.endpoint,
+                    &euc_transport::TransportEvents::default(),
+                )
+                .unwrap();
+        }
+        while s.clients[0].core.send_rpc(Reload { slot: 1 }).is_ok() {
+            sent += 1;
+        }
+    }
+    (sent, received)
+}
+
+#[test]
+fn a_client_receiving_every_frame_sends_no_faster() {
+    // Four `receive`s a tick, as a 240 Hz client of a 60 Hz server makes: the same count as
+    // one, since the limiter refills by the server's tick.
+    let mut once = session(1);
+    let mut often = session(1);
+    let a = sends_at_the_limit(&mut once, 240, 0).0;
+    let b = sends_at_the_limit(&mut often, 240, 3).0;
+    assert_eq!(a, b);
+    assert!((4 + 15..=4 + 17).contains(&b), "{b}");
+    assert_eq!(often.server.core.rpc_stats().rate_limited, 0);
+}
+
+fn jittery(seed: u64, loss: f32) -> euc_transport::NetConditioner {
+    euc_transport::NetConditioner::symmetric(
+        euc_transport::LinkModel {
+            latency_ms: 30.0,
+            jitter: euc_transport::JitterModel::Normal { sigma_ms: 8.0 },
+            loss: euc_transport::LossModel::Random { p: loss },
+            ..euc_transport::LinkModel::default()
+        },
+        seed,
+    )
+}
+
+#[test]
+fn an_honest_client_at_its_limit_is_never_rate_limited_over_a_jittery_lossy_link() {
+    for seed in 0..6u64 {
+        for loss in [0.0, 0.1] {
+            let mut s = Session::with_builder(1, |_| Some(jittery(seed, loss)), &rpc_builder());
+            s.connect_all();
+            s.run(30);
+            let (sent, _) = sends_at_the_limit(&mut s, 600, 0);
+            s.run(120);
+            assert!(sent > 40, "seed {seed}, loss {loss}: {sent}");
+            assert_eq!(
+                s.server.core.rpc_stats().rate_limited,
+                0,
+                "seed {seed}, loss {loss}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_reliable_multicast_behind_backpressure_waits_in_order() {
+    let mut s = Session::with_builder_tweaked(
+        2,
+        |_| None,
+        |d| d.config.reliable_unacked_cap = 2 * 1024,
+        &rpc_builder(),
+    );
+    s.connect_all();
+    let e = s.spawn();
+    s.run(5);
+    let net = s.server.core.net_entity(e).unwrap();
+    let to = s.server_conn(0).unwrap();
+    // Three near-1 KB reliable RPCs to client 0 fill its unacked window, then five multicasts.
+    for _ in 0..3 {
+        s.server.core.send_rpc_to(to, Download(Words(120))).unwrap();
+    }
+    for id in 1..=5 {
+        s.server.core.multicast(net, Wave { id }).unwrap();
+    }
+    let mut waves = [Vec::new(), Vec::new()];
+    let mut downloads = 0;
+    for _ in 0..20 {
+        s.step();
+        assert_eq!(s.last_send.rpcs_dropped, 0);
+        downloads += client_inbox::<Download>(&s, 0).len();
+        for (i, w) in waves.iter_mut().enumerate() {
+            w.extend(client_inbox::<Wave>(&s, i).into_iter().map(|x| x.0.id));
+        }
+        assert!(
+            waves[0].is_empty() || downloads == 3,
+            "a multicast overtook a blocked RPC"
+        );
+    }
+    assert_eq!(downloads, 3);
+    assert_eq!(waves, [vec![1, 2, 3, 4, 5], vec![1, 2, 3, 4, 5]]);
 }
 
 #[test]

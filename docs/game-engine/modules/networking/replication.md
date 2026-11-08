@@ -223,26 +223,35 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
   (`RpcQueueFull`); the wrong direction, an unregistered RPC, an oversize payload and no
   connection are refused. The server writes queues in `send` after the tick's `Spawn`s; the client
   in the new `ReplicationClient::send`, which the plugin runs in `NetSend`. A reliable RPC that
-  transport refuses for backpressure stays queued in order. A multicast goes to each client whose
+  transport refuses for backpressure stays queued in order, a reliable multicast copy included (in
+  that client's queue, dropped and counted only past 64). A multicast goes to each client whose
   view holds `about` then, decided in one function (`multicast_relevant`) that REPL-06 replaces.
   `SendReport` counts `rpcs` and `rpcs_dropped`.
-- **The client's limiter.** `send_rpc` takes a token from the bucket the server keeps for the
-  connection (`MAX_PER_SECOND` a second, a burst of the same, refilled by the client's tick, one
-  per `receive`, at the server's tick rate) and refuses `RpcRateLimited` locally, so an honest
-  client never has an RPC dropped without knowing: four seconds at the limit give 0 server
-  rate-limit rejections.
+- **The client's limiter.** `send_rpc` takes a token from its own bucket (`MAX_PER_SECOND` a
+  second, a burst of the same, refilled by the client's simulation tick, which the plugin sets
+  each `NetReceive` from the kernel with `set_tick`, so frames without a tick add nothing) and
+  refuses `RpcRateLimited` locally. The server's bucket holds twice the burst
+  (`SERVER_BURST_SECONDS` 2), so a burst the network delays and delivers at once still fits: an
+  honest client at its limit gets 0 server rate-limit rejections over a 30 ms link with 8 ms of
+  jitter and 0 or 10% loss, on six seeds.
 - **Receiving on the server.** In `receive`, before the tick's gameplay: an unknown id, a
   `ToClient` or `Multicast` id, an oversize payload, and a malformed one (a decode error, a value
   outside its declared range, trailing bytes, a set padding bit, or the wrong channel for its
   reliability) are protocol errors: the rejection is recorded, then the client is disconnected.
   The rate limit (a token bucket per connection and `ToServer` RPC, refilled by the server tick)
   and the validator are gameplay rejections that never disconnect. An accepted RPC goes into the
-  world resource `RpcInbox<R>` as `RpcReceived { from, rpc, tick, about }`; each `receive` first
-  empties the inboxes the previous one filled, so gameplay reads tick N's RPCs during tick N
-  (ECS events reach readers one run later, which is why RPCs use a resource; deviation from the
-  spec's `Events<RpcReceived>`). A rejection goes into the resource `RpcRejections` as
-  `RpcRejected { from, rpc, reason, disconnected }` and into `rpc_stats()` (per reason, per RPC,
-  and disconnects); its bytes are not kept. Buckets exist only for the `ToServer` RPCs a
+  world resource `RpcInbox<R>` as `RpcReceived { from, rpc, tick, about }`, so gameplay reads
+  them during the next tick (ECS events reach readers one run later, which is why RPCs use a
+  resource; deviation from the spec's `Events<RpcReceived>`). Under the plugin the inboxes are
+  emptied in the first `NetReceive` after a `Tick` has run, so on a client or listen server whose
+  frames outrun its ticks every RPC still reaches a tick; a frame with several ticks shows them to
+  each, and a reader that must see each once drains. A core driven directly empties them in each
+  `receive`. A rejection goes into the resource `RpcRejections` as
+  `RpcRejected { from, rpc, reason, disconnected }`, at most 16 per connection between emptyings
+  (`MAX_RECORDED_REJECTIONS`), and always into `rpc_stats()` (per reason, per RPC, and
+  disconnects); its bytes are not kept. Validators must not panic (under the plugin a panic
+  poisons the world's lock), and an RPC with a hand-written codec parses client bytes with game
+  code, which the registration docs say. A queued message holds its exact length. Buckets exist only for the `ToServer` RPCs a
   connection has sent and go with it (`rpc_buckets()`).
 - **Server kinds from a client.** `Spawn`, `Despawn`, `EventState` and `Ownership` from a client
   are now protocol errors that disconnect it (the note REPL-08 left for REPL-05), where REPL-08

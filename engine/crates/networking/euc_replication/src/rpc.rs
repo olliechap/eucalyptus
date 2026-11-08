@@ -30,6 +30,14 @@ pub trait Rpc: NetCodec + Send + Sync + 'static {
     const RELIABLE: bool;
     /// Enforced per connection on receipt, and by the client before it sends. 0: no limit,
     /// which the registry refuses for a `ToServer` RPC.
+    ///
+    /// The two ends differ on purpose. The client's bucket holds a burst of `MAX_PER_SECOND` and
+    /// refills by the server ticks it has heard; the server's holds twice that
+    /// ([`SERVER_BURST_SECONDS`]) and refills by its own tick. A burst the network delays and
+    /// then delivers at once would otherwise leave the server's bucket short of the client's, so
+    /// an honest client that keeps to its own limit is never rate-limited by the server, even
+    /// under jitter and loss. A client that ignores its limit gets at most one extra second's
+    /// worth through, once.
     const MAX_PER_SECOND: u16;
 }
 
@@ -43,7 +51,7 @@ pub trait Rpc: NetCodec + Send + Sync + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RpcRejectReason {
-    /// The id names no registered RPC, or the message is too short to name one.
+    /// The id names no registered RPC. A message too short to hold an id is `Malformed`.
     UnknownRpc,
     /// The RPC goes the other way: a `ToClient` or `Multicast` RPC from a client, or a
     /// `ToServer` one from the server.
@@ -87,7 +95,8 @@ pub const MAX_QUEUED_RPCS: usize = 64;
 /// `Fn(ConnectionId, &R, &World) -> Result<(), RpcRejectReason>` is one.
 ///
 /// It runs in the server's replication receive (`NetReceive`), before that tick's gameplay, with
-/// the world as the previous tick left it.
+/// the world as the previous tick left it. It must not panic: under the plugin a panic poisons
+/// the world's lock. Refuse with a reason instead.
 pub trait RpcValidator<R: Rpc>: Send + Sync + 'static {
     fn validate(&self, from: ConnectionId, rpc: &R, world: &World) -> Result<(), RpcRejectReason>;
 }
@@ -114,12 +123,17 @@ pub struct RpcReceived<R: Rpc> {
     pub about: Option<NetEntity>,
 }
 
-/// One tick's [`RpcReceived`] of type `R`, a world resource.
+/// The [`RpcReceived`] of type `R` since the last tick, a world resource.
 ///
-/// Replication's receive (`NetReceive`) empties it, then fills it with that tick's arrivals in
-/// the order they arrived, so gameplay systems read the RPCs received on tick N during tick N.
-/// ECS events would reach readers one schedule run later, which is why RPCs use a resource. It
-/// exists from the first arrival on.
+/// Replication's receive (`NetReceive`) fills it with arrivals in the order they arrived, so
+/// gameplay systems read the RPCs received before tick N during tick N. ECS events would reach
+/// readers one schedule run later, which is why RPCs use a resource. It exists from the first
+/// arrival on.
+///
+/// Under [`crate::ReplicationPlugin`] it is emptied in the first `NetReceive` after a `Tick` has
+/// run, not every frame: arrivals in a frame with no tick stay for the next frame's tick, and
+/// in a frame with several ticks every tick sees them. A reader that runs every tick and must
+/// see each RPC once uses [`Self::drain`]. A core driven directly empties it in each `receive`.
 #[derive(Debug)]
 pub struct RpcInbox<R: Rpc> {
     received: Vec<RpcReceived<R>>,
@@ -162,9 +176,11 @@ pub struct RpcRejected {
     pub disconnected: bool,
 }
 
-/// One tick's [`RpcRejected`], a world resource on the server, emptied and filled like
-/// [`RpcInbox`] so anti-cheat reads tick N's rejections during tick N. It exists from the first
-/// rejection on.
+/// The [`RpcRejected`] since the last tick, a world resource on the server, emptied and filled
+/// like [`RpcInbox`] so anti-cheat reads them during the next tick. At most
+/// [`MAX_RECORDED_REJECTIONS`] per connection are recorded between two emptyings; the rest are
+/// counted in [`crate::ReplicationServer::rpc_stats`] only. It exists from the first rejection
+/// on.
 #[derive(Clone, Debug, Default)]
 pub struct RpcRejections {
     rejected: Vec<RpcRejected>,
@@ -257,8 +273,14 @@ impl RpcStats {
     }
 }
 
-/// A token bucket of `MAX_PER_SECOND` per second with a burst of the same, refilled by ticks, in
-/// whole units of `1 / tick_rate` of a token so it is exact and deterministic.
+/// The seconds' worth of `MAX_PER_SECOND` the server's bucket holds; the client's holds one.
+pub const SERVER_BURST_SECONDS: u16 = 2;
+
+/// The rejections recorded per connection in [`RpcRejections`] between two emptyings.
+pub const MAX_RECORDED_REJECTIONS: usize = 16;
+
+/// A token bucket of `MAX_PER_SECOND` per second with a burst of `burst` seconds' worth, refilled
+/// by ticks, in whole units of `1 / tick_rate` of a token so it is exact and deterministic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bucket {
     units: u64,
@@ -267,17 +289,17 @@ pub(crate) struct Bucket {
 
 impl Bucket {
     /// A full bucket at `now`.
-    pub fn full(now: u64, per_second: u16, hz: u16) -> Self {
+    pub fn full(now: u64, per_second: u16, hz: u16, burst: u16) -> Self {
         Self {
-            units: u64::from(per_second) * u64::from(hz.max(1)),
+            units: u64::from(per_second) * u64::from(hz.max(1)) * u64::from(burst.max(1)),
             last: now,
         }
     }
 
     /// Refills to `now`, then takes one token if there is one.
-    pub fn take(&mut self, now: u64, per_second: u16, hz: u16) -> bool {
+    pub fn take(&mut self, now: u64, per_second: u16, hz: u16, burst: u16) -> bool {
         let hz = u64::from(hz.max(1));
-        let cap = u64::from(per_second) * hz;
+        let cap = u64::from(per_second) * hz * u64::from(burst.max(1));
         let elapsed = now.saturating_sub(self.last);
         self.units = cap.min(
             self.units
@@ -300,15 +322,16 @@ impl Bucket {
 pub(crate) struct Buckets(Vec<(u16, Bucket)>);
 
 impl Buckets {
-    pub fn take(&mut self, id: u16, now: u64, per_second: u16, hz: u16) -> bool {
+    pub fn take(&mut self, id: u16, now: u64, per_second: u16, hz: u16, burst: u16) -> bool {
         let at = match self.0.binary_search_by_key(&id, |(i, _)| *i) {
             Ok(at) => at,
             Err(at) => {
-                self.0.insert(at, (id, Bucket::full(now, per_second, hz)));
+                self.0
+                    .insert(at, (id, Bucket::full(now, per_second, hz, burst)));
                 at
             }
         };
-        self.0[at].1.take(now, per_second, hz)
+        self.0[at].1.take(now, per_second, hz, burst)
     }
 
     pub fn len(&self) -> usize {
@@ -429,21 +452,21 @@ mod tests {
     #[test]
     fn a_bucket_allows_its_burst_then_its_rate() {
         // 4 per second at 60 Hz: a burst of 4, then one every 15 ticks.
-        let mut b = Bucket::full(0, 4, 60);
-        assert!((0..4).all(|_| b.take(0, 4, 60)));
-        assert!(!b.take(0, 4, 60));
-        assert!(!b.take(14, 4, 60));
-        assert!(b.take(15, 4, 60));
-        assert!(!b.take(15, 4, 60));
+        let mut b = Bucket::full(0, 4, 60, 1);
+        assert!((0..4).all(|_| b.take(0, 4, 60, 1)));
+        assert!(!b.take(0, 4, 60, 1));
+        assert!(!b.take(14, 4, 60, 1));
+        assert!(b.take(15, 4, 60, 1));
+        assert!(!b.take(15, 4, 60, 1));
         // A long gap refills to the burst, never past it.
-        assert!((0..4).all(|_| b.take(10_000, 4, 60)));
-        assert!(!b.take(10_000, 4, 60));
+        assert!((0..4).all(|_| b.take(10_000, 4, 60, 1)));
+        assert!(!b.take(10_000, 4, 60, 1));
         // Over a second, at most burst + rate.
-        let mut b = Bucket::full(0, 10, 60);
+        let mut b = Bucket::full(0, 10, 60, 1);
         let mut taken = 0;
         for t in 0..60u64 {
             for _ in 0..5 {
-                taken += usize::from(b.take(t, 10, 60));
+                taken += usize::from(b.take(t, 10, 60, 1));
             }
         }
         assert_eq!(
@@ -451,15 +474,21 @@ mod tests {
             10 + 9,
             "the burst, then one every 6 ticks from tick 6 to 54"
         );
+        // The server's burst of two seconds' worth.
+        let mut b = Bucket::full(0, 4, 60, SERVER_BURST_SECONDS);
+        assert!((0..8).all(|_| b.take(0, 4, 60, SERVER_BURST_SECONDS)));
+        assert!(!b.take(0, 4, 60, SERVER_BURST_SECONDS));
+        assert!((0..8).all(|_| b.take(10_000, 4, 60, SERVER_BURST_SECONDS)));
+        assert!(!b.take(10_000, 4, 60, SERVER_BURST_SECONDS));
     }
 
     #[test]
     fn buckets_are_kept_only_for_rpcs_sent() {
         let mut b = Buckets::default();
         assert_eq!(b.len(), 0);
-        assert!(b.take(7, 0, 1, 60));
-        assert!(!b.take(7, 0, 1, 60));
-        assert!(b.take(3, 0, 1, 60));
+        assert!(b.take(7, 0, 1, 60, 1));
+        assert!(!b.take(7, 0, 1, 60, 1));
+        assert!(b.take(3, 0, 1, 60, 1));
         assert_eq!(b.len(), 2);
     }
 

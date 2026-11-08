@@ -257,6 +257,24 @@ impl Session {
         )
     }
 
+    /// A session whose registries come from `builder` and whose server endpoint `tweak_server`
+    /// adjusts.
+    pub fn with_builder_tweaked(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        tweak_server: impl FnOnce(&mut EndpointDesc),
+        builder: &ReplicationRegistryBuilder,
+    ) -> Self {
+        Self::build(
+            clients,
+            conditioner,
+            tweak_server,
+            WorldDesc::default(),
+            &ReplicationConfig::default(),
+            builder,
+        )
+    }
+
     /// A session whose server world and replication config are given.
     pub fn configured(
         clients: usize,
@@ -354,6 +372,7 @@ impl Session {
         self.tick += 1;
         let now = self.now;
         for c in &mut self.clients {
+            c.core.set_tick(self.tick, 60);
             c.core.send(&mut c.endpoint);
             c.endpoint.flush(now).unwrap();
         }
