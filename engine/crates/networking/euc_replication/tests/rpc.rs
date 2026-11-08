@@ -11,6 +11,9 @@ use euc_replication::{
 };
 use euc_transport::{ChannelId, ConnectionId, DisconnectReason, NetCodec};
 
+/// Builds one case's message: whether it goes reliable, and its bytes.
+type MakeMessage = Box<dyn Fn(&Session) -> (bool, Vec<u8>)>;
+
 fn session(clients: usize) -> Session {
     let mut s = Session::with_builder(clients, |_| None, &rpc_builder());
     s.connect_all();
@@ -233,12 +236,7 @@ fn attack(
 #[test]
 fn protocol_errors_are_rejected_counted_and_disconnect() {
     let chat = |s: &Session| id_of::<Chat>(s);
-    let cases: Vec<(
-        &str,
-        Box<dyn Fn(&Session) -> (bool, Vec<u8>)>,
-        &str,
-        RpcRejectReason,
-    )> = vec![
+    let cases: Vec<(&str, MakeMessage, &str, RpcRejectReason)> = vec![
         (
             "an unknown id",
             Box::new(|_| {
@@ -564,7 +562,7 @@ fn sending_refuses_what_cannot_go() {
 
 #[test]
 fn a_bad_rpc_from_the_server_disconnects_the_client() {
-    let cases: Vec<(&str, Box<dyn Fn(&Session) -> (bool, Vec<u8>)>)> = vec![
+    let cases: Vec<(&str, MakeMessage)> = vec![
         (
             "a client-to-server id",
             Box::new(|s| {
