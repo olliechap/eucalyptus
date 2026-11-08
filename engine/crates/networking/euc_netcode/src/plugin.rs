@@ -188,7 +188,7 @@ fn check_rewind_window(world: &World, lag: &LagCompensator) -> Result<(), Netcod
     if have < need {
         return Err(NetcodeError::Plugin(format!(
             "physics.rewind_ticks is {have}; the server's {} ms rewind window needs at least {need}",
-            lag.config().max_rewind_ms
+            lag.config().server_rewind_ms
         )));
     }
     Ok(())

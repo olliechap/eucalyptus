@@ -364,7 +364,7 @@ fn the_server_traces_client_shots_where_the_client_saw_them() {
         .unwrap()
         .stats();
     eprintln!("{rewind:?}");
-    assert_eq!((rewind.slots, rewind.colliders, rewind.dropped), (33, 1, 0));
+    assert_eq!((rewind.slots, rewind.colliders, rewind.dropped), (49, 1, 0));
     // 16 automatic shots, 3 single shots and 2 bursts of 3, each its own firing step.
     assert!(s.views >= 25, "{s:?}");
     assert_eq!(

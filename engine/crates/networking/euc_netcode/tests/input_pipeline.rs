@@ -1297,3 +1297,38 @@ fn a_claim_sent_three_times_is_taken_once() {
     }
     assert_eq!(taken, vec![claim], "one claim, once");
 }
+
+#[test]
+fn a_claim_arriving_late_joins_its_stored_frame() {
+    let schema = typical_schema();
+    let mut h = InputHistory::new(64);
+    let mut b = buffer(&schema);
+    let claim = ShotClaim {
+        slot: 0,
+        shot: 3,
+        target: None,
+        zone: 0,
+        origin_cm: [0, 150, 0],
+    };
+    let sender = InputSender::new(6);
+    let mut messages = Vec::new();
+    for tick in 10..15u64 {
+        h.push(play_frame(tick, &schema)).unwrap();
+        if tick == 10 {
+            let mut c = FrameClaims::default();
+            c.push(claim);
+            h.set_claims(tick, c);
+        }
+        let mut out = Vec::new();
+        sender
+            .encode(&h, &TransportStats::default(), &schema, &mut out)
+            .unwrap();
+        messages.push(out);
+    }
+    // Tick 14's message holds frame 10 past its newest three, without the claim, and arrives
+    // first; tick 11's, with it, arrives after.
+    b.receive(&messages[4], 9.0, 9);
+    b.receive(&messages[1], 9.0, 9);
+    b.take(10).unwrap();
+    assert_eq!(b.taken_claims().as_slice(), [claim]);
+}

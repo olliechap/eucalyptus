@@ -17,7 +17,7 @@
 //!   `netcode.view_time_slack_ticks`. The lag is never less than one tick: the newest state
 //!   recorded when the systems for `S` run is `S − 1`'s. Clamping is per frame; escalation is
 //!   anti-cheat's, from each connection's [`ConnectionViewStats`].
-//! - **Window.** A lag past `netcode.max_rewind_ms` rewinds to the window's oldest tick (the
+//! - **Window.** A lag past `netcode.server_rewind_ms` rewinds to the window's oldest tick (the
 //!   shooter must lead the target) and is counted as too old.
 //! - **No view time.** Before the warm-up, the shots trace the live world. After it, the
 //!   connection's average lag stands in, clamped like any other, so a client cannot pick the
@@ -52,8 +52,9 @@ const RATE_GAIN: f32 = 1.0 / 60.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LagCompensationConfig {
     pub tick_hz: u32,
-    /// `netcode.max_rewind_ms`: the oldest view time a shot is checked at.
-    pub max_rewind_ms: u32,
+    /// `netcode.server_rewind_ms`: the oldest view time a shot is checked at, and the favour
+    /// cap (a hit claim from further back is rejected as too old).
+    pub server_rewind_ms: u32,
     /// `netcode.view_time_slack_ticks`: the band's and the ceiling's fixed part, in ticks.
     pub view_slack_ticks: f32,
     /// `netcode.view_time_deviation_k`: the band's multiple of the lag's mean deviation.
@@ -70,7 +71,7 @@ impl Default for LagCompensationConfig {
     fn default() -> Self {
         Self {
             tick_hz: 60,
-            max_rewind_ms: 250,
+            server_rewind_ms: 350,
             view_slack_ticks: 1.0,
             view_deviation_k: 2.0,
             interp_delay_max_ms: 100.0,
@@ -178,11 +179,18 @@ pub struct VerdictCounts {
     pub no_hit: u64,
     pub origin_mismatch: u64,
     pub too_old: u64,
+    /// Claims judged before the connection's view times warmed up, traced in the live world:
+    /// counted here only, apart from the kinds above and from agreement.
+    pub warmup: u64,
+    /// Shots the server traced with no claim.
     pub unclaimed: u64,
+    /// Claims that matched no shot the server fired that tick (a different shot number, a shot
+    /// the server did not fire, or a fabricated claim): disagreements, and ACHT-01's signal.
+    pub unmatched: u64,
 }
 
 impl VerdictCounts {
-    /// Claims resolved.
+    /// Claims matched to a shot and judged.
     pub fn claims(&self) -> u64 {
         self.confirmed
             + self.adjusted
@@ -191,16 +199,24 @@ impl VerdictCounts {
             + self.no_hit
             + self.origin_mismatch
             + self.too_old
+            + self.warmup
     }
 
     /// Claims on which the client's trace and the server's agreed on what was hit (the same
-    /// target, in any zone, or both nothing), of those inside the rewind window.
+    /// target, in any zone, or both nothing), of those judged inside the rewind window after the
+    /// warm-up, and the unmatched claims, which count as disagreements.
     pub fn agreement(&self) -> Option<f64> {
-        let judged = self.claims() - self.too_old;
+        let judged = self.claims() - self.too_old - self.warmup + self.unmatched;
         (judged > 0).then(|| (self.confirmed + self.adjusted + self.misses) as f64 / judged as f64)
     }
 
-    fn add(&mut self, verdict: &HitVerdict) {
+    fn add(&mut self, verdict: &HitVerdict, check: ViewCheck) {
+        if check == ViewCheck::Missing
+            && !matches!(verdict, HitVerdict::Rejected(HitRejectReason::TooOld))
+        {
+            self.warmup += 1;
+            return;
+        }
         match verdict {
             HitVerdict::Confirmed { .. } => self.confirmed += 1,
             HitVerdict::Adjusted { .. } => self.adjusted += 1,
@@ -339,9 +355,9 @@ impl LagCompensator {
         &self.config
     }
 
-    /// `netcode.max_rewind_ms` in ticks, rounded down.
+    /// `netcode.server_rewind_ms` in ticks, rounded down.
     pub fn max_rewind_ticks(&self) -> u32 {
-        (u64::from(self.config.max_rewind_ms) * u64::from(self.config.tick_hz) / 1000) as u32
+        (u64::from(self.config.server_rewind_ms) * u64::from(self.config.tick_hz) / 1000) as u32
     }
 
     /// The most lag a connection with `measure` can have, in ticks (see the module docs).
@@ -529,10 +545,21 @@ impl LagCompensator {
     }
 
     /// Counts a verdict on one of `conn`'s claims.
-    pub fn note_verdict(&mut self, conn: ConnectionId, verdict: &HitVerdict) {
-        self.stats.verdicts.add(verdict);
+    ///
+    /// A claim judged under `ViewCheck::Missing` (before the warm-up, traced live) is counted
+    /// as `warmup` only.
+    pub fn note_verdict(&mut self, conn: ConnectionId, verdict: &HitVerdict, check: ViewCheck) {
+        self.stats.verdicts.add(verdict, check);
         if let Some(e) = self.estimates.get_mut(&conn) {
-            e.stats.verdicts.add(verdict);
+            e.stats.verdicts.add(verdict, check);
+        }
+    }
+
+    /// Counts `n` of `conn`'s claims that matched no shot the server fired.
+    pub fn note_unmatched(&mut self, conn: ConnectionId, n: u64) {
+        self.stats.verdicts.unmatched += n;
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            e.stats.verdicts.unmatched += n;
         }
     }
 
@@ -566,7 +593,7 @@ mod tests {
         Some(TickTime::from_ticks_f64(ticks))
     }
 
-    /// A 200 ms round trip: a ceiling of 20 ticks, past the 15-tick window.
+    /// A 200 ms round trip: a ceiling of 20 ticks, inside the 21-tick window.
     fn far() -> ViewMeasure {
         ViewMeasure {
             srtt_ms: 200.0,
@@ -671,11 +698,17 @@ mod tests {
     #[test]
     fn a_lag_past_the_window_rewinds_to_its_oldest_tick() {
         let mut lc = LagCompensator::new(LagCompensationConfig::default());
-        assert_eq!(lc.max_rewind_ticks(), 15);
-        let v = lc.observe(conn(), 100, at(100.0 - 18.0), &far(), false);
+        // 350 ms at 60 Hz.
+        assert_eq!(lc.max_rewind_ticks(), 21);
+        // A 300 ms round trip: a ceiling past the window.
+        let very_far = ViewMeasure {
+            srtt_ms: 300.0,
+            ..far()
+        };
+        let v = lc.observe(conn(), 100, at(100.0 - 24.0), &very_far, false);
         assert_eq!(v.check, ViewCheck::TooOld);
         assert!(v.rewinds());
-        assert_eq!(v.view, TickTime::new(85, 0.0));
+        assert_eq!(v.view, TickTime::new(79, 0.0));
         let s = lc.stats();
         assert_eq!((s.too_old, s.observed), (1, 1));
         assert_eq!(lc.connection_stats(conn()).unwrap().too_old, 1);
@@ -802,16 +835,20 @@ mod tests {
             no_hit,
             HitVerdict::Rejected(HitRejectReason::TooOld),
         ] {
-            lc.note_verdict(conn(), &v);
+            lc.note_verdict(conn(), &v, ViewCheck::Accepted);
         }
         lc.note_unclaimed(conn());
+        // A claim before the warm-up is counted apart; one matching no shot is a disagreement.
+        lc.note_verdict(conn(), &no_hit, ViewCheck::Missing);
+        lc.note_unmatched(conn(), 1);
         let v = lc.connection_stats(conn()).unwrap().verdicts;
         assert_eq!(
             (v.confirmed, v.misses, v.no_hit, v.too_old, v.unclaimed),
             (1, 1, 1, 1, 1)
         );
-        assert_eq!(v.claims(), 4);
-        assert!((v.agreement().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!((v.warmup, v.unmatched), (1, 1));
+        assert_eq!(v.claims(), 5);
+        assert!((v.agreement().unwrap() - 2.0 / 4.0).abs() < 1e-9);
         assert_eq!(lc.stats().verdicts, v);
     }
 }

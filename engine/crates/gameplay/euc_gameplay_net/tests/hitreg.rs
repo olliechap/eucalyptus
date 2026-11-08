@@ -1,9 +1,10 @@
 //! NETC-06: hit registration. Pairs of players face each other 8 m apart across the course's
 //! open floor: in each pair a shooter stands still with an over-the-shoulder aim rig (every
-//! networked pawn has one) and fires a hitscan rifle with no spread or recoil at the chest of its
-//! target as the shooter's client draws it, while the target strafes from side to side. Each
-//! shot's hit claim goes to the server with the frame that fired it; the server traces the shot
-//! itself in the world rewound to the shooter's view and judges the claim.
+//! networked pawn has one) and fires a hitscan rifle with no spread or recoil at the chest (or
+//! the head) of its target as the shooter's client draws it, while the target strafes from side
+//! to side and turns. Each pawn has a head: a hit-zone collider entity, a child of the pawn, on
+//! both sides. Each shot's hit claim goes to the server with the frame that fired it; the server
+//! traces the shot itself in the world rewound to the shooter's view and judges the claim.
 //!
 //! The 16-player suite is ignored for its run time:
 //!
@@ -14,15 +15,16 @@
 mod common;
 
 use common::*;
-use euc_ecs::{Entity, With, Without, World};
-use euc_gameplay::{eye_of, look_angles_to, CombatPlugin, TagRegistry, TagTable};
+use euc_ecs::{ChildOf, Component, Entity, SystemDesc, With, Without, World};
+use euc_gameplay::{
+    eye_of, hit_zone_collider, look_angles_to, CombatPlugin, GameplayClock, HitZone,
+    HitZoneCollider, TagRegistry, TagTable,
+};
 use euc_gameplay_net::{make_networked_weapon, NetPawn};
 use euc_gameplay_weapons::{ActiveWeapon, Weapon, WeaponDef, WeaponLibrary, WeaponsPlugin};
 use euc_math::{Vec3, WorldPos};
-use euc_netcode::{
-    HitResolved, HitVerdict, LagCompensator, NetcodeConfig, Predicted, VerdictCounts,
-};
-use euc_physics::drawn_transform;
+use euc_netcode::{HitResolved, HitVerdict, LagCompensator, Predicted, VerdictCounts};
+use euc_physics::{drawn_transform, RigidBody, ShapeRef, WorldTransform};
 use euc_replication::ReplicationRegistry;
 
 const RIFLE: &str = r#"(
@@ -43,6 +45,80 @@ const LEG: u64 = 30;
 /// The rifle fires from this script tick to `FIRE_END`.
 const FIRE_START: u64 = 30;
 const FIRE_END: u64 = 570;
+/// A head: a box above the pawn's 1.8 m capsule, clear of it so the pawn's own movement never
+/// meets it.
+const HEAD_Y: f32 = 1.95;
+const HEAD_HALF: Vec3 = Vec3::new(0.15, 0.1, 0.15);
+/// Chest height, on the capsule.
+const CHEST_Y: f32 = 1.2;
+
+/// On a pawn: its head entity.
+#[derive(Clone, Copy, Debug)]
+struct HasHead;
+
+impl Component for HasHead {}
+
+/// `test.heads`, before physics' sync in, on every side: each networked pawn gets a head, and
+/// each head is put on its pawn's pose, rotation and all, so both bodies reach physics together.
+fn heads(world: &mut World) {
+    let bare: Vec<Entity> = world
+        .query_filtered::<Entity, (With<NetPawn>, Without<HasHead>)>()
+        .iter(world)
+        .collect();
+    for pawn in bare {
+        let Some(at) = world.get::<WorldTransform>(pawn).copied() else {
+            continue;
+        };
+        let head = world.spawn();
+        world.insert(head, at).unwrap();
+        world.insert(head, RigidBody::kinematic()).unwrap();
+        world
+            .insert(head, hit_zone_collider(ShapeRef::cuboid(HEAD_HALF)))
+            .unwrap();
+        world
+            .insert(
+                head,
+                HitZoneCollider {
+                    owner: pawn,
+                    zone: HitZone::Head,
+                },
+            )
+            .unwrap();
+        world.insert(head, ChildOf(pawn)).unwrap();
+        world.insert(pawn, HasHead).unwrap();
+    }
+    let all: Vec<(Entity, Entity)> = world
+        .query::<(Entity, &HitZoneCollider)>()
+        .iter(world)
+        .map(|(e, z)| (e, z.owner))
+        .collect();
+    for (head, pawn) in all {
+        let Some(at) = world.get::<WorldTransform>(pawn).copied() else {
+            continue;
+        };
+        let pose = WorldTransform {
+            position: at
+                .position
+                .offset(at.rotation.rotate(Vec3::new(0.0, HEAD_Y, 0.0))),
+            rotation: at.rotation,
+        };
+        if world.get::<WorldTransform>(head) != Some(&pose) {
+            world.insert(head, pose).unwrap();
+        }
+    }
+}
+
+fn add_heads(world: &mut World) {
+    world.add_system_before(
+        euc_physics::SYNC_IN,
+        SystemDesc {
+            name: "test.heads",
+            reads: &[],
+            writes: &[euc_physics::TRANSFORM_ACCESS],
+        },
+        heads,
+    );
+}
 
 fn arsenal(world: &mut World) {
     let table = TagTable {
@@ -58,6 +134,7 @@ fn arsenal(world: &mut World) {
         .unwrap()
         .add(WeaponDef::from_ron(RIFLE).unwrap(), &tags)
         .unwrap();
+    add_heads(world);
 }
 
 /// A rifle for every shooter (the even pawns).
@@ -117,10 +194,12 @@ fn script_for(i: usize, t: u64) -> &'static [&'static str] {
     }
 }
 
-/// A shooter's look at the chest of its target as drawn this frame.
-fn aim(world: &mut World, i: usize) -> Option<(f32, f32)> {
+/// A shooter's look at its target as drawn this frame, `height` above its feet; a target's
+/// look turns from side to side, by up to 0.7 rad, about its start yaw.
+fn aim_at(world: &mut World, i: usize, height: f32) -> Option<(f32, f32)> {
     if i % 2 == 1 {
-        return None;
+        let t = world.resource::<GameplayClock>()?.tick as f32;
+        return Some((place(i).1 + 0.7 * (t * 0.07).sin(), 0.0));
     }
     let own = world
         .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
@@ -133,15 +212,26 @@ fn aim(world: &mut World, i: usize) -> Option<(f32, f32)> {
         .collect();
     let target = remote
         .into_iter()
-        .filter_map(|e| Some(drawn_transform(world, e)?.position))
+        .filter_map(|e| drawn_transform(world, e))
         .min_by(|a, b| {
-            a.relative_to(lane)
+            a.position
+                .relative_to(lane)
                 .length()
-                .total_cmp(&b.relative_to(lane).length())
+                .total_cmp(&b.position.relative_to(lane).length())
         })?;
-    let point = target.offset(Vec3::new(0.0, 1.2, 0.0));
+    let point = target
+        .position
+        .offset(target.rotation.rotate(Vec3::new(0.0, height, 0.0)));
     let eye = eye_of(world, own)?;
     Some(look_angles_to(world, own, eye, point))
+}
+
+fn aim_chest(world: &mut World, i: usize) -> Option<(f32, f32)> {
+    aim_at(world, i, CHEST_Y)
+}
+
+fn aim_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
+    aim_at(world, i, HEAD_Y)
 }
 
 fn hitreg(players: usize, link: Link) -> Scene {
@@ -155,15 +245,17 @@ fn setup() -> Setup {
         client: arsenal,
         place: Some(place),
         script_for: Some(script_for),
-        aim: Some(aim),
+        aim: Some(aim_chest),
         server_netcode: None,
+        client_netcode: None,
     }
 }
 
-/// The server's rewind window raised to 400 ms (physics keeps 32 ticks, 533 ms).
-fn wide_window() -> NetcodeConfig {
-    let mut config = NetcodeConfig::default();
-    config.lag_compensation.max_rewind_ms = 400;
+/// A client that draws remote players at least 80 ms back, so a strafing target is drawn
+/// about 0.3 m from where it is simulated: a trace at the simulated pose would miss its head.
+fn late_drawing() -> euc_netcode::NetcodeConfig {
+    let mut config = euc_netcode::NetcodeConfig::default();
+    config.interpolation.delay_min_ms = 80.0;
     config
 }
 
@@ -205,13 +297,15 @@ fn check(scene: &Scene, resolved: &[HitResolved], min_agreement: f64, in_window:
         assert_eq!(v.origin_mismatch, 0, "shooter {}: {v:?}", 2 * k);
         let hits = v.confirmed + v.adjusted + v.no_hit;
         assert!(
-            hits as f64 >= 0.9 * (v.claims() - v.too_old) as f64,
+            hits as f64 >= 0.9 * (v.claims() - v.too_old - v.warmup) as f64,
             "shooter {} claimed too few hits: {v:?}",
             2 * k
         );
         if in_window {
             assert_eq!(v.too_old, 0, "shooter {}: {v:?}", 2 * k);
         }
+        // Every claim matched a shot the server fired.
+        assert_eq!(v.unmatched, 0, "shooter {}: {v:?}", 2 * k);
         if let Some(agreement) = v.agreement() {
             assert!(
                 agreement >= min_agreement,
@@ -238,12 +332,42 @@ fn check(scene: &Scene, resolved: &[HitResolved], min_agreement: f64, in_window:
         .all(|r| !matches!(r.verdict, HitVerdict::Rejected(_)) || r.claim.target.is_some()));
 }
 
-/// The CI cut: two pairs on a clean 30 ms link.
+/// The CI cut: two pairs on a clean 30 ms link, the targets strafing and turning.
 #[test]
 fn claims_agree_with_the_servers_rewound_trace() {
     let mut scene = hitreg(4, CLEAN);
     let resolved = run(&mut scene);
     check(&scene, &resolved, 0.99, true);
+}
+
+/// Aimed at the head of a strafing, turning target, drawn 80 ms or more behind its newest state:
+/// the head is a hit-zone child of the pawn, traced where it is drawn on the client and rewound
+/// on the server, and every claim is confirmed in the head zone.
+#[test]
+fn a_strafing_head_is_hit_in_the_head_zone() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            aim: Some(aim_head),
+            client_netcode: Some(late_drawing),
+            ..setup()
+        },
+    );
+    let resolved = run(&mut scene);
+    check(&scene, &resolved, 0.99, true);
+    let head = HitZone::Head as u8;
+    let in_head = resolved
+        .iter()
+        .filter(|r| matches!(r.verdict, HitVerdict::Confirmed { zone, .. } if zone == head))
+        .count();
+    assert!(
+        in_head >= 40 && in_head == resolved.len(),
+        "{in_head} of {} confirmed in the head: {:?}",
+        resolved.len(),
+        resolved.iter().map(|r| r.verdict).collect::<Vec<_>>()
+    );
 }
 
 /// 10% loss each way: a frame's claims ride in the next two input messages too, and each shot is
@@ -272,32 +396,18 @@ fn a_claim_sent_three_times_under_loss_is_judged_once() {
     assert!(v.unclaimed * 20 <= c.shots, "{v:?} {c:?}");
 }
 
-/// The suite: 16 players, eight pairs, with 2% loss each way. The view lag is the round trip,
-/// the interpolation delay and the input lead: about 12 ticks (200 ms) at a 60 ms round trip, so
-/// the default 250 ms window covers round trips up to about 80 ms. Past that the claims beyond
-/// the window are rejected `TooOld` and counted apart, and agreement is measured over the claims
-/// inside it. With the server's window raised to 400 ms, a 150 ms round trip is covered whole.
+/// The suite: 16 players, eight pairs, with 2% loss each way, at round trips of 60, 100 and
+/// 150 ms. The view lag is the round trip plus the interpolation delay and the input lead
+/// (about 6 ticks); the default 350 ms window (`netcode.server_rewind_ms`) covers all three.
 #[test]
 #[ignore = "16 players: run with --ignored"]
 fn sixteen_players_hit_registration() {
-    type Window = Option<fn() -> NetcodeConfig>;
-    let runs: [(f32, Window, bool); 4] = [
-        (30.0, None, true),
-        (50.0, None, false),
-        (75.0, None, false),
-        (75.0, Some(wide_window), true),
-    ];
-    for (latency_ms, server_netcode, in_window) in runs {
-        let mut scene = Scene::with(
+    for latency_ms in [30.0, 50.0, 75.0] {
+        let mut scene = hitreg(
             16,
             Link {
                 latency_ms,
                 loss: 0.02,
-            },
-            false,
-            Setup {
-                server_netcode,
-                ..setup()
             },
         );
         let resolved = run(&mut scene);
@@ -308,22 +418,22 @@ fn sixteen_players_hit_registration() {
             .resource::<LagCompensator>()
             .unwrap()
             .config()
-            .max_rewind_ms;
+            .server_rewind_ms;
         eprintln!("one way {latency_ms} ms, window {window} ms:");
-        check(&scene, &resolved, 0.99, in_window);
+        check(&scene, &resolved, 0.99, true);
         let all = verdicts(&scene);
         let sum = |f: fn(&VerdictCounts) -> u64| all.iter().map(f).sum::<u64>();
-        let (judged, agreed) = (
-            sum(|v| v.claims() - v.too_old),
-            sum(|v| v.confirmed + v.adjusted + v.misses),
-        );
+        let agreed = sum(|v| v.confirmed + v.adjusted + v.misses);
+        let judged = sum(|v| v.claims() - v.too_old - v.warmup + v.unmatched);
         let w = scene.server_world.lock().unwrap();
         let lc = w.resource::<LagCompensator>().unwrap();
         let lag = lc.lag_estimate(scene.conn(0).unwrap()).unwrap().0;
         eprintln!(
-            "  {} claims, {} too old, {} unclaimed; agreement {:.4} over {judged}; view lag {lag:.2} ticks; mean rewind {:.1} ms",
+            "  {} claims, {} too old, {} warm-up, {} unmatched, {} unclaimed; agreement {:.4} over {judged}; view lag {lag:.2} ticks; mean rewind {:.1} ms",
             sum(VerdictCounts::claims),
             sum(|v| v.too_old),
+            sum(|v| v.warmup),
+            sum(|v| v.unmatched),
             sum(|v| v.unclaimed),
             agreed as f64 / judged.max(1) as f64,
             resolved.iter().map(|r| f64::from(r.rewind_ms)).sum::<f64>() / resolved.len() as f64,

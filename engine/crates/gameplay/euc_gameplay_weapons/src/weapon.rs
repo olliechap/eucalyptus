@@ -1,6 +1,6 @@
 //! The weapon component, its state machine and the fire system.
 
-use euc_ecs::{Component, Entity, Event, With, World};
+use euc_ecs::{ChildOf, Component, Entity, Event, With, World};
 use euc_gameplay::{
     resolve_hit, send_damage, Carried, DamageRequest, DamageSource, ExternalStep, GameplayClock,
     PawnActions, PawnInput, ViewKick,
@@ -219,14 +219,45 @@ pub struct DrawnBodies {
     moved: Vec<(BodyHandle, WorldTransform, WorldTransform)>,
 }
 
+/// Whether `e` has a `ChildOf` ancestor carrying a `VisualOffset`, and none that is `owner`.
+fn drawn_through_ancestor(world: &World, e: Entity, owner: Entity) -> bool {
+    let mut at = e;
+    let mut drawn = false;
+    // As deep as `drawn_transform` climbs.
+    for _ in 0..16 {
+        let Some(ChildOf(parent)) = world.get::<ChildOf>(at).copied() else {
+            return drawn;
+        };
+        if parent == owner {
+            return false;
+        }
+        drawn |= world.get::<VisualOffset>(parent).is_some();
+        at = parent;
+    }
+    drawn
+}
+
 impl DrawnBodies {
     pub fn of(world: &mut World, owner: Entity) -> Self {
-        let drawn: Vec<Entity> = world
+        let mut drawn: Vec<Entity> = world
             .query_filtered::<Entity, With<VisualOffset>>()
             .iter(world)
             .filter(|&e| e != owner)
             .collect();
+        // Their descendants too: hit-zone colliders on bones are children of the pawn, drawn
+        // with it.
+        let children: Vec<Entity> = world
+            .query_filtered::<Entity, With<ChildOf>>()
+            .iter(world)
+            .collect();
         let world = &*world;
+        let below: Vec<Entity> = children
+            .into_iter()
+            .filter(|&e| {
+                world.get::<VisualOffset>(e).is_none() && drawn_through_ancestor(world, e, owner)
+            })
+            .collect();
+        drawn.extend(below);
         let mut moved = Vec::new();
         let Some(physics) = world.resource::<PhysicsWorld>() else {
             return Self { moved };

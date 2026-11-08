@@ -84,11 +84,11 @@ pub use bots::{
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
-pub use combat::{CombatPlugin, DAMAGE, EFFECTS, INTERACTION};
+pub use combat::{CombatPlugin, DAMAGE, EFFECTS, HIT_ZONES, INTERACTION};
 pub use damage::{
-    apply_damage, mitigate, resolve_hit, revive, send_damage, DamageLog, DamageLogEntry,
-    DamageQueue, DamageRequest, DamageSource, DamageTaker, Damaged, Downed, HitZone,
-    HitZoneCollider, Killed, LifeState,
+    apply_damage, hit_zone_collider, mitigate, resolve_hit, revive, send_damage, DamageLog,
+    DamageLogEntry, DamageQueue, DamageRequest, DamageSource, DamageTaker, Damaged, Downed,
+    HitZone, HitZoneCollider, Killed, LifeState,
 };
 pub use effects::{
     apply_effect, remove_effect, tick_effects, ActiveEffect, ActiveEffectHandle, ActiveEffects,

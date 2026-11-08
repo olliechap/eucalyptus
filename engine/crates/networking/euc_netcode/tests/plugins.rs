@@ -994,7 +994,7 @@ fn install_refuses_full_physics_and_mismatched_rates() {
     // A server whose physics keeps less history than the 250 ms rewind window is refused.
     let mut world = World::new(WorldDesc::default());
     PhysicsPlugin::new(PhysicsWorldDesc {
-        rewind_ticks: 15,
+        rewind_ticks: 21,
         ..physics_desc(true)
     })
     .install(&mut world)
@@ -1021,7 +1021,7 @@ fn install_refuses_full_physics_and_mismatched_rates() {
     .unwrap_err()
     .to_string();
     assert!(
-        server.contains("physics.rewind_ticks is 15") && server.contains("at least 16"),
+        server.contains("physics.rewind_ticks is 21") && server.contains("at least 22"),
         "{server}"
     );
 }

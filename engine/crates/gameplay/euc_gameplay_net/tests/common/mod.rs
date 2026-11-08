@@ -172,6 +172,8 @@ pub struct Setup {
     pub aim: Option<AimFn>,
     /// The server's netcode configuration; `None` is the default.
     pub server_netcode: Option<fn() -> NetcodeConfig>,
+    /// Each client's netcode configuration; `None` is the default.
+    pub client_netcode: Option<fn() -> NetcodeConfig>,
 }
 
 impl Setup {
@@ -184,6 +186,7 @@ impl Setup {
             script_for: None,
             aim: None,
             server_netcode: None,
+            client_netcode: None,
         }
     }
 }
@@ -573,7 +576,9 @@ impl Scene {
                 prediction(NetSide::Client, &records),
                 intent().layout.schema().clone(),
                 source,
-                NetcodeConfig::default(),
+                setup
+                    .client_netcode
+                    .map_or_else(NetcodeConfig::default, |f| f()),
             )
             .unwrap();
             netcode.install(&mut app).unwrap();

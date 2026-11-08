@@ -12,9 +12,9 @@ use euc_transport::ConnectionId;
 const START: u64 = 1000;
 const SHOOTER: ConnectionId = ConnectionId(7);
 
-/// A 200 ms round trip: a measured ceiling of 20 ticks, past the 15-tick window.
+/// A 300 ms round trip: a measured ceiling of 26 ticks, past the 21-tick window (350 ms).
 const FAR: ViewMeasure = ViewMeasure {
-    srtt_ms: 200.0,
+    srtt_ms: 300.0,
     rttvar_ms: 0.0,
     arrival_lead_ticks: Some(1.0),
     buffer_target_ticks: 1.0,
@@ -170,26 +170,26 @@ fn a_backtracked_view_is_clamped_to_the_band() {
 fn a_view_past_the_window_rewinds_to_its_oldest_tick() {
     let mut server = Server::new();
     let mut lc = LagCompensator::new(LagCompensationConfig::default());
-    // 250 ms is 15 ticks at 60 Hz; 16 is past it before the band has warmed up.
-    let tick = server.tick + 20;
+    // 350 ms is 21 ticks at 60 Hz; 22 is past it before the band has warmed up.
+    let tick = server.tick + 26;
     warm(&mut server, &mut lc, tick, 6.0);
     let mut fresh = LagCompensator::new(LagCompensationConfig::default());
     let shot = fresh.observe(
         SHOOTER,
         tick,
-        Some(TickTime::from_ticks_f64(tick as f64 - 16.0)),
+        Some(TickTime::from_ticks_f64(tick as f64 - 22.0)),
         &FAR,
         false,
     );
     // It rewinds to the window's oldest tick: the shooter must lead the target.
     assert_eq!(shot.check, ViewCheck::TooOld);
-    assert_eq!(shot.view, TickTime::new(tick - 15, 0.0));
+    assert_eq!(shot.view, TickTime::new(tick - 21, 0.0));
     let view = fresh.view_at(&server.physics, tick, shot.view).unwrap();
     assert_eq!(
-        hits(&view, target_x((tick - 15) as f64)),
+        hits(&view, target_x((tick - 21) as f64)),
         Some(server.target)
     );
-    assert_eq!(hits(&view, target_x((tick - 16) as f64)), None);
+    assert_eq!(hits(&view, target_x((tick - 22) as f64)), None);
     // Physics' own window (32 ticks) bounds a direct request too, and so does the present.
     warm(&mut server, &mut lc, START + 60, 6.0);
     let tick = server.tick;

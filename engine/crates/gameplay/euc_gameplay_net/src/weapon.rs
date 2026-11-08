@@ -652,6 +652,9 @@ fn step_weapons_with(
         .collect();
     weapons.sort_unstable_by_key(|e| e.to_bits());
     let mut step = WeaponStep::default();
+    // On the server, which of each pawn's claims this tick matched a shot.
+    let mut matched: std::collections::BTreeMap<u64, [bool; MAX_CLAIMS_PER_FRAME]> =
+        std::collections::BTreeMap::new();
     for e in weapons {
         let (Some(net), Some(binding), Some(seed)) = (
             world.get::<NetWeapon>(e).copied(),
@@ -717,7 +720,8 @@ fn step_weapons_with(
             }
             if judge {
                 let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
-                judge_claims(world, cx, (e, pawn, binding.slot), &traces.0, shot);
+                let used = matched.entry(pawn.to_bits()).or_default();
+                judge_claims(world, cx, (e, pawn, binding.slot), &traces.0, shot, used);
             }
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
@@ -752,6 +756,37 @@ fn step_weapons_with(
             },
         );
     }
+    if server {
+        count_unmatched(world, cx, &pawns, &matched);
+    }
+}
+
+/// The server's count of each client's claims this tick that matched no shot it fired.
+fn count_unmatched(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    pawns: &[Entity],
+    matched: &std::collections::BTreeMap<u64, [bool; MAX_CLAIMS_PER_FRAME]>,
+) {
+    let Some(mut lag) = world.remove_resource::<LagCompensator>() else {
+        return;
+    };
+    for &pawn in pawns {
+        let claims = cx.hit_claims(world, pawn).len();
+        if claims == 0 {
+            continue;
+        }
+        let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+            continue;
+        };
+        let used = matched
+            .get(&pawn.to_bits())
+            .map_or(0, |u| u[..claims].iter().filter(|&&m| m).count());
+        if claims > used {
+            lag.note_unmatched(conn, (claims - used) as u64);
+        }
+    }
+    world.insert_resource(lag);
 }
 
 /// The server's view for a client's hitscan shots on `tick` (NETC-06): the world rewound to the
@@ -822,6 +857,7 @@ fn judge_claims(
     (weapon, pawn, slot): (Entity, Entity, u8),
     traces: &[HitscanTrace],
     shot: Option<ShotView>,
+    used: &mut [bool; MAX_CLAIMS_PER_FRAME],
 ) {
     let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
         return;
@@ -837,7 +873,6 @@ fn judge_claims(
     let rewind_ms = shot.filter(ShotView::rewinds).map_or(0.0, |s| {
         ((cx.tick as f64 - 1.0 - s.view.as_ticks_f64()).max(0.0) * 1000.0 / hz) as f32
     });
-    let mut used = [false; MAX_CLAIMS_PER_FRAME];
     for t in traces
         .iter()
         .filter(|t| t.weapon == weapon && t.pellet == 0)
@@ -855,7 +890,7 @@ fn judge_claims(
         // A shooter with no position cannot be checked: its claim's origin is refused.
         let origin_cm = claim_origin(world, pawn, t.origin).unwrap_or([MAX_ORIGIN_CM; 3]);
         let verdict = HitVerdict::judge(claim, server, origin_cm, check, tolerance);
-        lag.note_verdict(conn, &verdict);
+        lag.note_verdict(conn, &verdict, check);
         world.send_event(HitResolved {
             shooter: conn,
             weapon,

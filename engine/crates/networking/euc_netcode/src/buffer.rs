@@ -263,6 +263,11 @@ impl ServerInputBuffer {
                 let slot = self.slot(tick);
                 if self.ring[slot].as_ref().is_some_and(|f| f.tick == tick) {
                     self.stats.duplicates += 1;
+                    // A copy that arrived out of order with its claims, after one that had
+                    // dropped them (a frame past the newest three of its message): keep them.
+                    if self.claims[slot].is_empty() {
+                        self.claims[slot] = extra.claims;
+                    }
                 } else {
                     self.ring[slot] = Some(frame);
                     self.views[slot] = extra.view_lag;
