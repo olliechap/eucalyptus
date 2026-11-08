@@ -310,7 +310,11 @@ ruled on in `reviews/repl06-plan-review.md`:
   relevance, so a pending `Spawn` for an entity that has left is not sent and a pending `Despawn`
   for one that came back is not either. `NetDespawned` now means the entity left this client's
   view. Re-entry is a fresh spawn with full state. An owned entity whose class is owner-always
-  never leaves its owner. A multicast RPC (REPL-05) still goes to the clients holding the
+  never leaves its owner. Every send path, snapshot full states and deltas, `EventState`s,
+  `Ownership` and multicast, sends only about an entity that is spawned **and** relevant to the
+  client (grace included): while a `Despawn` is held back (a client can hold it by withholding
+  acks) nothing more about the entity goes, and one that comes back before it goes is sent in
+  full again. A multicast RPC (REPL-05) still goes to the clients holding the
   entity after that send's `Spawn`s and `Despawn`s, which now follows relevance: a policy's drop
   is excluded and an entity in grace included.
 - **Teams.** `NetTeam(u16)` (immutable component) is an entity's team; `set_team(connection,
@@ -584,6 +588,9 @@ flowchart TB
 - **Dormancy**: an entity whose replicated components have not changed for 2 s is dormant: it is
   excluded from priority accumulation until it changes. Most props are dormant; this is
   what keeps 60k entities affordable.
+- **Relevant, not merely spawned, on every path**: whatever a client gets about an entity
+  (state, events, ownership, multicast RPCs) requires the entity to be relevant to it, not only
+  spawned there, so a held-back `Despawn` leaks nothing (REPL-06 review).
 - **`RelevancyPolicy` chain**: policies are trait objects registered at startup in order. Each
   sees candidate entities and can veto or scale priority. Anti-cheat registers a visibility policy
   (potentially visible set + line-of-sight checks against coarse occluders) so wall-hack clients

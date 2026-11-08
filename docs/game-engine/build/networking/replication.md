@@ -1419,6 +1419,15 @@ policy's `Drop` acts at once). The module spec's Implementation status has the w
   clients, 10,000 entities over 11 km × 11 km, for REPL-13): 7.1 µs per client per tick, 0.46 ms
   a tick, 327 grid visits and 20 relevant per client. `bench_repl_16x60` unchanged at 0.6 ms.
 - From the REPL-05 recheck: a client that sends an RPC before any `set_tick` warns once.
+- From the PR review (`reviews/repl06-pr381-review.md`, R1): every send path (full states,
+  deltas and resends, `EventState`s, `Ownership`, multicast) requires spawned **and** relevant,
+  so a client that withholds acks to hold a `Despawn` back gets nothing more about the entity; an
+  entity back in view before its `Despawn` went is marked dirty and starts over in full. Tests:
+  `nothing_about_a_dropped_entity_reaches_a_client_holding_back_its_despawn` (both send modes),
+  `nothing_about_an_entity_past_its_grace_reaches_a_client_holding_back_its_despawn`,
+  `a_multicast_about_an_entity_out_of_view_is_not_delivered`; all three fail on the previous
+  head, and the first also on a return without the full resend. Docs for N1 to N3 (late
+  policies, `set_view` entries, force expiry).
 - **Allocation.** A spatial send with moving views allocates nothing once warm
   (`tests/alloc.rs`); a tick with entities entering and leaving does, in the spawn and despawn
   path, which is not gated here (REPL-23).
@@ -1454,7 +1463,9 @@ ruling.
 **From REPL-06.** Policies run before priority, and the pass already computes, per candidate,
 `distance_m`, `in_view` and the `Scale` verdict, and per entity whether it is dormant
 (`is_dormant`). REPL-06 keeps only membership: REPL-07 stores what the accumulator needs (the
-verdict's scale is treated as `Keep` until then), and gives dormancy its bandwidth effect.
+verdict's scale is treated as `Keep` until then), and gives dormancy its bandwidth effect. For
+headroom: `bench_repl_relevancy_16x60` (357 relevant per client) takes about 1.0 ms a tick against
+the 0.4 ms gate, which is measured on REPL-04's fixture and does not move.
 
 **From REPL-20.** At REPL-20 `bench_repl_16x60` measured a 0.6 ms median, and gather (0.10 ms)
 and the reliable checks (0.20 ms) sit outside the accumulator and the budget. If the 0.4 ms gate

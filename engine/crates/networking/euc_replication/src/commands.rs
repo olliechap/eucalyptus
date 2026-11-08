@@ -30,7 +30,9 @@ pub trait ReplicationCommandsExt: sealed::Sealed {
     /// Makes `e` relevant to `client` until `until_tick` (inclusive), whatever its distance and
     /// whatever any [`crate::RelevancyPolicy`] says: for kill cams and spectating a killer, so it
     /// reaches the client even behind a wall. A later call for the same client replaces the
-    /// tick. Taken by the server's next send; on a client it does nothing.
+    /// tick. Taken by the server's next send; on a client it does nothing. When it expires, a
+    /// placed entity out of range leaves after the spatial grace (`repl.despawn_grace_s`), so a
+    /// kill cam's target stays visible that long after the cam ends.
     fn force_relevant(&mut self, e: Entity, client: ConnectionId, until_tick: u64);
 
     /// Ends `e`'s dormancy at the server's next send, as if it changed.

@@ -533,7 +533,9 @@ impl ReplicationServer {
 
     /// Sets where `connection` looks from, for the next send on. In plugin mode the
     /// `NetViews` resource is copied in before each send and overwrites this; call it directly
-    /// only when driving the core yourself. A client with no view sees no placed entity.
+    /// only when driving the core yourself. A client with no view sees no placed entity. An
+    /// entry is kept for any connection id given, until the next send's reconcile drops one that
+    /// is not connected (the relevancy measurement relies on that).
     pub fn set_view(&mut self, connection: ConnectionId, view: Option<ViewPoint>) {
         self.clients.entry(connection).or_default().rel.view = view;
     }
@@ -563,7 +565,8 @@ impl ReplicationServer {
     }
 
     /// Adds a policy after the ones already added; every client's candidates go through each in
-    /// order.
+    /// order. Add policies before the first send: a policy added later judges entities already
+    /// relevant only on its cadence, up to `cadence − 1` ticks later; new candidates at once.
     pub fn add_policy(&mut self, policy: impl RelevancyPolicy) {
         self.relevancy.add_policy(Box::new(policy));
     }
@@ -1937,10 +1940,17 @@ impl SendCtx<'_> {
 }
 
 /// Whether a `Multicast` RPC about `about` goes to the client with `view`: whether the view has
-/// it spawned. Since REPL-06 a spawned entity is one relevant to the client, or one leaving
-/// its view whose `Despawn` has not gone yet. The one place multicast relevance is decided.
+/// it spawned and it is relevant to it ([`sendable`]). The one place multicast relevance is
+/// decided.
 fn multicast_relevant(view: &ClientState, about: NetEntity) -> bool {
-    view.spawned.contains(about)
+    sendable(view, about)
+}
+
+/// Whether anything about `net` may go to the client: spawned there **and** relevant to it
+/// (grace included). An entity whose `Despawn` is held back is spawned but not relevant, and
+/// gets nothing, so a client that withholds acks to hold its `Despawn`s learns nothing more.
+fn sendable(view: &ClientState, net: NetEntity) -> bool {
+    view.spawned.contains(net) && view.rel.is_relevant(net)
 }
 
 /// An RPC's message, or `RpcTooLarge`.
@@ -2116,6 +2126,15 @@ fn send_client(
         spawns.retain(|n| {
             cx.table.get(n).is_some() && !view.spawned.contains(*n) && view.rel.is_relevant(*n)
         });
+        // Back in view before its `Despawn` went: nothing about it was sent meanwhile, so its
+        // event-stream values are checked again and its snapshot state starts over in full.
+        for i in 0..view.rel.entered.len() {
+            let net = view.rel.entered[i];
+            if view.spawned.contains(net) {
+                view.dirty.push(net);
+                forget_baselines(view, net, true);
+            }
+        }
     } else {
         nets.extend(
             view.spawned
@@ -2286,6 +2305,11 @@ fn send_client(
             if !view.spawned.contains(net) {
                 continue;
             }
+            if !view.rel.is_relevant(net) {
+                // Held until it is back in view, or dropped with its `Despawn`.
+                view.ownership.push(net);
+                continue;
+            }
             let Some((owned, at)) = cx.ownership(net) else {
                 continue;
             };
@@ -2331,6 +2355,7 @@ fn send_client(
     if every {
         view.spawned.sorted_into(&mut nets);
         view.dirty.clear();
+        nets.retain(|n| view.rel.is_relevant(*n));
     } else {
         cx.scratch.dirty.clear();
         cx.scratch.dirty.append(&mut view.dirty);
@@ -2340,7 +2365,7 @@ fn send_client(
         nets.extend_from_slice(&cx.scratch.dirty);
         nets.sort_unstable();
         nets.dedup();
-        nets.retain(|n| view.spawned.contains(*n));
+        nets.retain(|n| sendable(view, *n));
     }
     report.reliable_visits += nets.len() as u32;
     let mut bufs = std::mem::take(&mut cx.scratch.facts_bufs);
@@ -2524,7 +2549,7 @@ fn send_full_states(
     let mut plan: Vec<Planned> = Vec::new();
     cx.scratch.arena.clear();
     for sp in view.spawned.iter() {
-        if sp.oversize() {
+        if sp.oversize() || !view.rel.is_relevant(sp.net()) {
             continue;
         }
         let net = &sp.net();
@@ -2806,6 +2831,9 @@ fn send_deltas(
         candidates.extend(view.resend.iter().filter(|n| view.spawned.contains(**n)));
         candidates.extend_from_slice(&view.owned);
     }
+    // Nothing about an entity the client is not relevant to, even while its `Despawn` waits;
+    // one that comes back starts over in full.
+    candidates.retain(|n| view.rel.is_relevant(*n));
     candidates.sort_unstable_by_key(|n| key(*n));
     candidates.dedup();
     view.queue.clear();

@@ -743,3 +743,153 @@ fn every_relevant_set_on_the_walk_is_pinned() {
     s.check_all().unwrap();
     assert_eq!(hash, HASH, "the walk's relevant sets changed");
 }
+
+/// The client's copy of `e`'s `Position.x`, if it holds `e`.
+fn client_x(s: &Session, client: usize, e: Entity) -> Option<f32> {
+    let proxy = s.proxy(client, e)?;
+    s.clients[client].world.get::<Position>(proxy).map(|p| p.x)
+}
+
+/// The REPL-06 review's probe: a policy drops an enemy whose `Despawn` the client holds back
+/// (as a client withholding acks would). Nothing about it reaches the client after the drop, in
+/// either send mode; once it is back in view its state is current again.
+#[test]
+fn nothing_about_a_dropped_entity_reaches_a_client_holding_back_its_despawn() {
+    for mode in [
+        euc_replication::SendMode::Delta,
+        euc_replication::SendMode::FullState,
+    ] {
+        let mut s = spatial(1, 0.5);
+        s.server.core.set_mode(mode);
+        look(&mut s, 0, at(0.0, 0.0));
+        let drop = Arc::new(Mutex::new(Vec::new()));
+        s.server.core.add_policy(Wall {
+            drop: Arc::clone(&drop),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        });
+        let enemy = thing(&mut s, "prop", Some(at(5.0, 0.0)));
+        s.run(5);
+        assert!(holds(&s, 0, enemy));
+        let conn = s.server_conn(0).unwrap();
+        faults::inject(conn, FaultKind::Despawn, SendFault::Blocked, 1_000);
+        drop.lock()
+            .unwrap()
+            .push(s.server.core.net_entity(enemy).unwrap());
+        // Dropped within one cadence; from then on its copy is frozen.
+        let mut frozen = None;
+        for k in 0..40 {
+            let x = 10.0 + k as f32;
+            s.server
+                .world
+                .insert(enemy, Position { x, y: 0.0 })
+                .unwrap();
+            s.step();
+            let conn = s.server_conn(0).unwrap();
+            let relevant = s
+                .server
+                .core
+                .is_relevant(conn, s.server.core.net_entity(enemy).unwrap());
+            if !relevant && frozen.is_none() {
+                frozen = Some(client_x(&s, 0, enemy).expect("held, its `Despawn` blocked"));
+            }
+            if let Some(f) = frozen {
+                assert_eq!(client_x(&s, 0, enemy), Some(f), "{mode:?}, tick {k}");
+            }
+        }
+        assert!(frozen.is_some(), "{mode:?}: dropped");
+        // A change while out of view, then back in view before the `Despawn` went: current
+        // again, with no further change to carry it.
+        s.server
+            .world
+            .insert(enemy, Position { x: 99.0, y: 0.0 })
+            .unwrap();
+        s.run(3);
+        drop.lock().unwrap().clear();
+        s.run(10);
+        faults::clear();
+        s.run(10);
+        assert!(
+            (client_x(&s, 0, enemy).unwrap() - 99.0).abs() < 0.02,
+            "{mode:?}"
+        );
+        s.check_all().unwrap();
+    }
+}
+
+#[test]
+fn nothing_about_an_entity_past_its_grace_reaches_a_client_holding_back_its_despawn() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    let e = thing(&mut s, "prop", Some(at(5.0, 0.0)));
+    s.run(5);
+    let conn = s.server_conn(0).unwrap();
+    faults::inject(conn, FaultKind::Despawn, SendFault::Blocked, 1_000);
+    place(&mut s, e, at(1_000.0, 0.0));
+    let mut frozen = None;
+    for k in 0..(GRACE_TICKS + 40) {
+        s.server
+            .world
+            .insert(
+                e,
+                Position {
+                    x: k as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.step();
+        let net = s.server.core.net_entity(e).unwrap();
+        if k + 2 < GRACE_TICKS {
+            assert!(s.server.core.is_relevant(conn, net), "in grace, still sent");
+        }
+        if !s.server.core.is_relevant(conn, net) && frozen.is_none() {
+            frozen = client_x(&s, 0, e);
+        }
+        if let Some(f) = frozen {
+            assert_eq!(client_x(&s, 0, e), Some(f), "tick {k}");
+        }
+    }
+    assert!(frozen.is_some());
+    faults::clear();
+    s.run(5);
+    assert!(!holds(&s, 0, e));
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_multicast_about_an_entity_out_of_view_is_not_delivered() {
+    use common::rpcs::{rpc_builder, Wave};
+    let mut b = rpc_builder();
+    b.register::<Orders>().unwrap();
+    let mut s = Session::configured_with(1, |_| None, &config(0.5), &b);
+    s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+    s.connect_all();
+    look(&mut s, 0, at(0.0, 0.0));
+    let drop = Arc::new(Mutex::new(Vec::new()));
+    s.server.core.add_policy(Wall {
+        drop: Arc::clone(&drop),
+        seen: Arc::new(Mutex::new(Vec::new())),
+    });
+    let e = thing(&mut s, "pawn", Some(at(5.0, 0.0)));
+    s.run(5);
+    let net = s.server.core.net_entity(e).unwrap();
+    let conn = s.server_conn(0).unwrap();
+    s.server.core.multicast(net, Wave { id: 1 }).unwrap();
+    s.step();
+    let waves = |s: &Session| {
+        s.clients[0]
+            .world
+            .resource::<euc_replication::RpcInbox<Wave>>()
+            .map_or(0, |i| i.received().len())
+    };
+    assert_eq!(waves(&s), 1);
+    faults::inject(conn, FaultKind::Despawn, SendFault::Blocked, 1_000);
+    drop.lock().unwrap().push(net);
+    s.run(5);
+    assert!(holds(&s, 0, e), "its `Despawn` is held back");
+    assert!(!s.server.core.is_relevant(conn, net));
+    s.server.core.multicast(net, Wave { id: 2 }).unwrap();
+    s.step();
+    assert_eq!(waves(&s), 0, "not delivered");
+    faults::clear();
+}
