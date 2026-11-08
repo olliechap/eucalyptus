@@ -886,7 +886,7 @@ the dilated tick clock (NETC-01 review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-08, GAME-38, PHYS-19 | doing |
+| P3b | L | PHYS-08, GAME-38, PHYS-19 | review |
 
 **Goal.** `LagCompensator` checks `HitClaim`s against rewound hitboxes (≤ 250 ms) and returns
 `HitVerdict`s, with sub-tick fire times.
@@ -914,8 +914,8 @@ the dilated tick clock (NETC-01 review).
 > - The input message carries `render_tick()` (the view time the server rewinds to), as a new
 >   message version.
 
-**Built so far (part A of two).** The view time on the wire, the lag compensator, and the server's
-hitscan in the rewound world. The WP stays in progress until part B.
+**Built (part A).** The view time on the wire, the lag compensator, and the server's hitscan in
+the rewound world.
 - **Input message v2.** After each frame, a presence bit and a varuint of its view lag: how far
   its tick is ahead of `InterpolationClock::render_tick()` when it was made, in 1/16 ticks, at
   most `MAX_VIEW_LAG` (256 ticks). `euc.netcode.input` is version 2, so a build at 1 has another
@@ -987,16 +987,113 @@ hitscan in the rewound world. The WP stays in progress until part B.
     - `a_client_that_stops_sending_view_times_is_still_rewound`.
   - `a_hitscan_view_replaces_the_live_world_for_its_shooter` (`euc_gameplay_weapons`), and the
     rewind-window refusal in `install_refuses_full_physics_and_mismatched_rates`.
-- **Part B's Steps.**
-  1. The `HitClaim` message (a later input message version), `HitVerdict`s and `HitResolved`. A
-     claim older than the window is rejected as `TooOld`.
-  2. The client's trace at the drawn poses (targets at `render_tick()`).
-  3. Run `solve_aim` in the shooter's `HitscanView`, so an over-the-shoulder shot converges on the
-     rewound target; test one at a strafing target.
-  4. The 16-player hit-registration suite (≥ 99% agreement at ≤ 150 ms RTT).
-- **Notes from the review, not yet done.** A separate server rewind setting (Valve's
-  `sv_maxunlag`), since `netcode.max_rewind_ms` also sizes the client's prediction ring. Making
-  the two view-time settings live when the plugin reads settings.
+- **Notes from the review.** A separate server rewind setting (Valve's `sv_maxunlag`): done in
+  part B as `netcode.server_rewind_ms`. Making the two view-time settings live when the plugin
+  reads settings: not yet.
+
+**Built (part B).** Hit claims on the input wire, verdicts, the client's trace at the drawn poses,
+the aim solve where the shooter saw the world, and the hit-registration suite.
+- **Input message v3** (`src/claim.rs`). After each frame's view lag, its hit claims: a presence
+  bit, a 2-bit count less one (at most `MAX_CLAIMS_PER_FRAME`, 4), and per claim the weapon slot,
+  the low 8 bits of the shot's sequence number, the target's `NetEntity` if any, the hit zone,
+  and the origin less the shooter's position in centimetres (3 × 14 bits, ±81.91 m). Only the
+  newest `CLAIM_REDUNDANCY` (3) frames of a message carry claims, so a claim rides in three
+  messages; the server's buffer keeps one copy per tick, and a synthesised frame has none. The
+  worst-case message grows from 725 to 861 bytes (limit 958). A v1 or v2 peer is refused at
+  connect (`an_older_peer_is_refused`). The client's prediction pushes into the `ClaimOutbox`
+  resource (a fifth claim in a tick is counted as dropped), and the plugin moves it into the
+  tick's frame. `ServerInputs::claims` and `PredictionContext::hit_claims(world, entity)` give
+  the server's systems the tick's claims.
+- **The server's rewind window** (review of #373, delegated ruling of 2026-11-08).
+  `netcode.server_rewind_ms` (100 to 450, default 350) is the server's window for shots and the
+  favour cap; `LagCompensationConfig::server_rewind_ms` replaces its `max_rewind_ms`, and the
+  install check reads it. `netcode.max_rewind_ms` keeps only the client's prediction history
+  (50 to 250, default 250), and `netcode.max_favor_ms` is removed. `physics.rewind_ticks` goes from
+  32 to 48 (350 ms at 128 Hz is 45 ticks plus the newest), with three settings rules tying it to
+  the window at 128 Hz (0 still turns rewind off). Measured: one pawn's capsule at 49 slots is
+  5.6 KB of rewind memory (`RewindStats::memory_bytes`, up from 4.7 KB at 33); PHYS-19's pin case
+  of 16 players × 20 colliders is about 0.68 MB at 48 ticks, within its 1 MiB.
+- **Verdicts** (`src/lagcomp.rs`). `HitVerdict::judge` compares a claim with the server's own
+  result for the shot, in order: a view past the window is `Rejected(TooOld)`; an origin further
+  than `netcode.claim_origin_tolerance_cm` (50, declared, not read yet) from the server's is
+  `Rejected(OriginMismatch)`; the same target and zone is `Confirmed`, the same target in another
+  zone `Adjusted`; a claimed target the server did not hit is `Rejected(NoHit)`; a server hit with
+  no claimed target is `ServerOnly` (review of the plan, counted per connection); both missing is
+  `Miss`. Damage always comes from the server's trace: a verdict changes nothing in the world.
+  `note_verdict`, `note_unclaimed` and `note_unmatched` keep `VerdictCounts` overall and per
+  connection (`ConnectionViewStats::verdicts`). A claim that matches no shot the server fired that
+  tick is counted `unmatched` (the fabricated-claim signal for ACHT-01) and is a disagreement; a
+  claim judged before the warm-up (`ViewCheck::Missing`, traced live) is counted `warmup` only.
+  `agreement()` is Confirmed, Adjusted and Miss over the judged claims less TooOld and warm-up,
+  plus the unmatched.
+- **Gameplay** (`euc_gameplay_net`). On a shot's first prediction, the client traces at the drawn
+  poses and sends a claim for each hitscan shot (its first pellet). The server records each
+  pellet it traces (`euc_gameplay_weapons::HitscanTraces`, set around a client's weapon step),
+  matches each shot's first pellet with the claim of the same slot and shot number, once, sends
+  `HitResolved { shooter, weapon, shot_seq, claim, verdict, rewind_ms }` and counts it; a shot with
+  no claim is counted `unclaimed`, with no event. A claim's target is the replicated entity hit
+  (a hit-zone collider's owner), whether or not it takes damage, since a client's copy has no
+  `DamageTaker`. This differs from the spec's API sketch: the claim carries no view time, fire
+  time, direction or seed (the frame's view lag and the server's own step give them), and
+  `ServerOnly` is a verdict of its own.
+- **The drawn poses.** `trace_hitscan_drawn` (and `DrawnBodies`, taken once a tick) trace a body
+  with a `VisualOffset`, and every `ChildOf` descendant of one (hit-zone colliders on bones), where
+  it is drawn: the live world once with those bodies left out, then each alone with the ray moved
+  into its simulated frame, the nearest hit winning. Bodies with no `VisualOffset` on themselves or
+  an ancestor trace at their live pose (props, doors and NPCs that are not interpolated wait for
+  NETC-17). Each per-body cast is still a cast of the whole world, kept to that body's hits
+  (review N3: a body-only cast needs a physics filter, not done).
+- **Hit zones are rewound.** `euc_gameplay::hit_zone_collider` builds a hit zone's collider
+  hit-relevant, and `gameplay.hit_zones` (before `physics.sync_in`) marks any `HitZoneCollider`'s
+  collider hit-relevant, so physics records it and the server rewinds it with its owner.
+- **Late claims.** When a duplicate frame arrives with claims and the stored copy has none (a
+  frame past the newest three of an earlier message), the buffer keeps the claims (review N1).
+- **The aim solve.** `euc_gameplay::solve_aim_with` takes the trace that finds the aim's target
+  point; `pellet_line_in` runs it at the drawn poses on a client and in the shooter's
+  `HitscanView` on the server (the shoulder probe stays in the live world), so an
+  over-the-shoulder shot converges on the same point on both sides.
+- **Tests.**
+  - `tests/hitreg.rs` in `euc_gameplay_net`: pairs of players 8 m apart, the shooter still with
+    the default over-the-shoulder rig firing a hitscan rifle with no spread at its target as
+    drawn, the target strafing and turning (up to 0.7 rad either way); every pawn has a head, a
+    hit-zone child above its capsule, on both sides.
+    - The CI cut, `claims_agree_with_the_servers_rewound_trace` (4 players, 30 ms each way):
+      every claim a hit, 100% agreement over 90 claims, none unmatched. Mutations: tracing the
+      server's shots in the live world gives 60%; running the aim solve in the live world gives
+      20%.
+    - `a_strafing_head_is_hit_in_the_head_zone`: a client drawing 80 ms or more back (so the
+      target is drawn about 0.25 m from where it is simulated); every claim confirmed in the
+      head zone. Mutations: leaving the descendants out of the drawn poses gives 51% (the rest
+      `ServerOnly`); a head collider not hit-relevant gives 0% (`NoHit`).
+    - Turning targets do not catch a rotation error in the drawn mapping, since the capsule and
+      head sit on the pawn's vertical axis; `a_drawn_trace_hits_targets_where_they_are_drawn`
+      (`euc_gameplay_weapons`) does (review N4, part done).
+  - `a_claim_sent_three_times_under_loss_is_judged_once` (10% loss): each shot judged once or
+    counted unclaimed, one event per verdict, no shot judged twice;
+    `a_claim_arriving_late_joins_its_stored_frame` (`input_pipeline.rs`).
+  - The 16-player suite, ignored for its run time:
+    `cargo test -p euc_gameplay_net --test hitreg -- --ignored --nocapture`. With 2% loss, at the
+    default 350 ms window:
+
+    | Round trip | View lag | Claims | Too old | Warm-up | Unmatched | Unclaimed | Agreement | Mean rewind |
+    |---|---|---|---|---|---|---|---|---|
+    | 60 ms | 11.9 ticks | 360 | 0 | 0 | 0 | 0 | 100% | 164 ms |
+    | 100 ms | 14.9 ticks | 360 | 0 | 0 | 0 | 0 | 100% | 235 ms |
+    | 150 ms | 16.5 ticks | 360 | 0 | 0 | 0 | 0 | 100% | 270 ms |
+
+    The view lag is the round trip plus the interpolation delay and the input lead (about 6
+    ticks), so every claim at these round trips is inside the window.
+  - `HitVerdict::judge`'s rules and the counts (unit test); `a_drawn_trace_hits_targets_where_they_are_drawn`
+    (`euc_gameplay_weapons`); the claim codec round trip and clamps; `a_claim_sent_three_times_is_taken_once`
+    and the worst-case message (`input_pipeline.rs`).
+- **Not done, for follow-ups.**
+  - Making `netcode.server_rewind_ms`, `netcode.claim_origin_tolerance_cm` and the two view-time
+    settings live when the plugin reads settings.
+  - A body-only cast for each drawn body (N3).
+  - For ACHT-01: transport's ack delay inflates srtt, so compare it with the arrival margin;
+    ignore ceiling clamps at connect while srtt is still 0, or seed the ceiling from the
+    handshake's RTT; a synthesised frame repeats the last lag (harmless).
+  - Sub-tick fire times, the favour cap and the cover rule are NETC-07's.
 
 ### NETC-07 Projectiles, favour cap and cover rule
 
@@ -1034,6 +1131,10 @@ hitscan in the rewound world. The WP stays in progress until part B.
 > **From NETC-05's review (PR #370).** Projectile favour and rewinds use the view time the client
 > saw, `InterpolationClock::render_tick()`, and the client's trace tests drawn poses: see NETC-06's
 > note.
+
+> **From NETC-06's review (PR #373).** The favour cap is `netcode.server_rewind_ms` (default 350),
+> the same key as the server's rewind window: `netcode.max_favor_ms` is gone, and projectile favour
+> uses `server_rewind_ms` too (`LagCompensationConfig::server_rewind_ms`).
 
 ### NETC-08 Agent surface and net captures
 

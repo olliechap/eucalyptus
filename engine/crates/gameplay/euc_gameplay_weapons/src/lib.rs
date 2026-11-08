@@ -27,9 +27,10 @@ pub use def::{DamageProfile, Delivery, FireMode, WeaponDef, WeaponId, WeaponLibr
 pub use plugin::{WeaponsPlugin, WEAPONS};
 pub use recoil::{pellet_seed, shot_direction, shot_rng, RecoilPattern, RecoilState, SpreadModel};
 pub use weapon::{
-    aim_of, apply_weapon_step, apply_weapon_step_with, look_from_eye, pellet_line, reserve_for,
-    run_weapons, shot_line, step_weapon, trace_hitscan, weapon_actions, ActiveWeapon, Launch,
-    ShotHit, StepShot, Weapon, WeaponEvent, WeaponFired, WeaponState, WeaponStep,
+    aim_of, apply_weapon_step, apply_weapon_step_with, look_from_eye, pellet_line, pellet_line_in,
+    reserve_for, run_weapons, shot_line, step_weapon, trace_hitscan, trace_hitscan_drawn,
+    trace_hitscan_drawn_in, weapon_actions, ActiveWeapon, DrawnBodies, HitscanTrace, HitscanTraces,
+    Launch, ShotHit, StepShot, Weapon, WeaponEvent, WeaponFired, WeaponState, WeaponStep,
 };
 #[allow(deprecated)]
 pub use weapon::{AimOrigin, HitscanView};

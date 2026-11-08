@@ -6,7 +6,7 @@
 use euc_ecs::{SystemDesc, World};
 use euc_physics::PhysicsWorld;
 
-use crate::damage::apply_damage;
+use crate::damage::{apply_damage, mark_hit_zones};
 use crate::effects::tick_effects;
 use crate::interaction::run_interaction;
 use crate::{DamageLog, DamageQueue, EffectLibrary, GameplayClock, TagRegistry, GAMEPLAY_ACCESS};
@@ -14,6 +14,7 @@ use crate::{DamageLog, DamageQueue, EffectLibrary, GameplayClock, TagRegistry, G
 pub const EFFECTS: &str = "gameplay.effects";
 pub const DAMAGE: &str = "gameplay.damage";
 pub const INTERACTION: &str = "gameplay.interaction";
+pub const HIT_ZONES: &str = "gameplay.hit_zones";
 
 const ACCESS: &[&str] = &[GAMEPLAY_ACCESS];
 
@@ -50,6 +51,17 @@ impl CombatPlugin {
         world.add_system_with(desc(EFFECTS), effects);
         world.add_system_after(EFFECTS, desc(DAMAGE), apply_damage);
         world.add_system_after(DAMAGE, desc(INTERACTION), run_interaction);
+        if world.resource::<PhysicsWorld>().is_some() {
+            world.add_system_before(
+                euc_physics::SYNC_IN,
+                SystemDesc {
+                    name: HIT_ZONES,
+                    reads: &[],
+                    writes: &[GAMEPLAY_ACCESS, euc_physics::TRANSFORM_ACCESS],
+                },
+                mark_hit_zones,
+            );
+        }
     }
 }
 

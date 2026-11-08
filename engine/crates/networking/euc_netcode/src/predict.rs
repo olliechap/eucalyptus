@@ -15,6 +15,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
 use euc_transport::ConnectionId;
 
+use crate::claim::{FrameClaims, ShotClaim};
 use crate::interp::{Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler};
 use crate::lagcomp::ShotView;
 
@@ -142,6 +143,8 @@ pub(crate) enum Inputs<'a> {
         by_connection: &'a BTreeMap<ConnectionId, InputFrame>,
         /// Each connection's checked view time, when the plugin runs the systems.
         views: Option<&'a BTreeMap<ConnectionId, ShotView>>,
+        /// Each connection's hit claims with this tick's frame.
+        claims: Option<&'a BTreeMap<ConnectionId, FrameClaims>>,
         host: Option<&'a InputFrame>,
     },
 }
@@ -169,6 +172,22 @@ impl<'a> PredictionContext<'a> {
     /// On the server, the checked view time of the client owning `entity` this tick: where its
     /// shots rewind to (NETC-06). `None` on a client, for a pawn no client owns (the host's, a
     /// bot's), and when the systems were not run by the netcode server plugin.
+    /// On the server, the hit claims the client owning `entity` sent with this tick's frame
+    /// (NETC-06), each once. Empty on a client, for a pawn no client owns, and when the systems
+    /// were not run by the netcode server plugin.
+    pub fn hit_claims(&self, world: &World, entity: Entity) -> &'a [ShotClaim] {
+        match self.inputs {
+            Inputs::Server {
+                claims: Some(claims),
+                ..
+            } => world
+                .get::<Owner>(entity)
+                .and_then(|o| claims.get(&o.0))
+                .map_or(&[], FrameClaims::as_slice),
+            _ => &[],
+        }
+    }
+
     pub fn shot_view(&self, world: &World, entity: Entity) -> Option<ShotView> {
         match self.inputs {
             Inputs::Server {

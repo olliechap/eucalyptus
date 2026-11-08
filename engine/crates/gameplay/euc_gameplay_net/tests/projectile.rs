@@ -220,6 +220,7 @@ fn armed(
             script,
             server,
             client: arm_client,
+            ..Setup::pawn()
         },
     )
 }
@@ -572,6 +573,7 @@ fn another_players_projectiles_are_drawn_at_render_time() {
             script: volley,
             server: arm_first_server,
             client: arm_client,
+            ..Setup::pawn()
         },
     );
     scene.connect_and_own();

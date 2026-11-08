@@ -32,7 +32,8 @@
 use euc_input::{AimAssistDelta, InputFrame, InputFrameFlags, InputSchema};
 use euc_kernel::TickTime;
 
-use crate::input::{read_message, Visit};
+use crate::claim::FrameClaims;
+use crate::input::{read_message, FrameExtra, Visit};
 use crate::{max_lead_ticks, NetcodeError, ServerTimingReport, MAX_WIRE_TICK};
 
 /// Messages decoded per client per server tick. A client sends one a tick, or a few after a
@@ -140,6 +141,9 @@ pub struct ServerInputBuffer {
     ring: Vec<Option<InputFrame>>,
     /// Each slot's view lag (in 1/16 ticks), beside its frame.
     views: Vec<Option<u16>>,
+    claims: Vec<FrameClaims>,
+    /// The claims of the frame the last take returned (none for a synthesised frame).
+    taken_claims: FrameClaims,
     /// The view lag of the frame the last take returned: a real frame's own, or for a
     /// synthesised one the last real frame's.
     taken_view: Option<u16>,
@@ -180,6 +184,8 @@ impl ServerInputBuffer {
             max_lead_ticks,
             ring: vec![None; ring_len],
             views: vec![None; ring_len],
+            claims: vec![FrameClaims::default(); ring_len],
+            taken_claims: FrameClaims::default(),
             taken_view: None,
             last_taken: None,
             synthesized_bits: 0,
@@ -227,9 +233,9 @@ impl ServerInputBuffer {
         let lowest_useful = self.lowest_useful(low, high);
         // Decode newest first up to the oldest useful tick, then apply only if the part read
         // was well formed: a malformed message changes nothing but its count.
-        let mut frames: Vec<(InputFrame, Option<u16>)> = Vec::new();
-        let read = read_message(bytes, &self.schema, |frame, view| {
-            frames.push((frame.clone(), view));
+        let mut frames: Vec<(InputFrame, FrameExtra)> = Vec::new();
+        let read = read_message(bytes, &self.schema, |frame, extra| {
+            frames.push((frame.clone(), *extra));
             if frame.tick <= lowest_useful {
                 Visit::Stop
             } else {
@@ -242,7 +248,7 @@ impl ServerInputBuffer {
         }
         let mut kept = 0;
         let mut newest_in_window = None;
-        for (mut frame, view) in frames {
+        for (mut frame, extra) in frames {
             if frame.flags.contains(InputFrameFlags::SYNTHESIZED) {
                 frame.flags.0 &= !InputFrameFlags::SYNTHESIZED;
                 self.stats.forged_flags += 1;
@@ -257,9 +263,15 @@ impl ServerInputBuffer {
                 let slot = self.slot(tick);
                 if self.ring[slot].as_ref().is_some_and(|f| f.tick == tick) {
                     self.stats.duplicates += 1;
+                    // A copy that arrived out of order with its claims, after one that had
+                    // dropped them (a frame past the newest three of its message): keep them.
+                    if self.claims[slot].is_empty() {
+                        self.claims[slot] = extra.claims;
+                    }
                 } else {
                     self.ring[slot] = Some(frame);
-                    self.views[slot] = view;
+                    self.views[slot] = extra.view_lag;
+                    self.claims[slot] = extra.claims;
                     kept += 1;
                 }
             }
@@ -340,6 +352,7 @@ impl ServerInputBuffer {
         let taken = match held {
             Some(frame) if frame.tick == tick => {
                 self.taken_view = self.views[slot];
+                self.taken_claims = self.claims[slot];
                 self.stats.real += 1;
                 self.stats.synthesized_streak = 0;
                 self.last_real_tick = tick;
@@ -352,6 +365,7 @@ impl ServerInputBuffer {
                 TakenInput::Real(frame)
             }
             _ => {
+                self.taken_claims = FrameClaims::default();
                 let frame = self.synthesize(tick);
                 self.synthesized_bits |= 1;
                 self.stats.synthesized += 1;
@@ -446,6 +460,12 @@ impl ServerInputBuffer {
     /// synthesised frame the last real frame's; `None` before a real frame with one.
     pub fn taken_view_lag(&self) -> Option<u16> {
         self.taken_view
+    }
+
+    /// After a take: the hit claims sent with the frame it returned, each once (a repeat of the
+    /// frame in a later message is a duplicate and keeps nothing); none for a synthesised frame.
+    pub fn taken_claims(&self) -> &FrameClaims {
+        &self.taken_claims
     }
 
     /// After `take(tick)`: the server tick the client was drawing when it made the frame, from

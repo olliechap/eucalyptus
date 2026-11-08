@@ -55,11 +55,11 @@ use euc_transport::{
 };
 
 use crate::{
-    describe_layout, send_timing_report, take_timing_report, ClockSync, ClockSyncConfig,
-    InputBufferConfig, InputHistory, InputSender, InterpolationClock, InterpolationConfig,
-    LagCompensationConfig, LagCompensator, NetcodeChannels, NetcodeError, PredictedStep,
-    Prediction, PredictionClient, PredictionConfig, PredictionServer, ServerInputBuffer, ShotView,
-    TakenInput, ViewMeasure, VisualDecay,
+    describe_layout, send_timing_report, take_timing_report, ClaimOutbox, ClockSync,
+    ClockSyncConfig, FrameClaims, InputBufferConfig, InputHistory, InputSender, InterpolationClock,
+    InterpolationConfig, LagCompensationConfig, LagCompensator, NetcodeChannels, NetcodeError,
+    PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionServer,
+    ServerInputBuffer, ShotView, TakenInput, ViewMeasure, VisualDecay,
 };
 
 /// The plugins' name in the kernel: a process is a client or a server.
@@ -177,7 +177,6 @@ fn lock<'a, T>(m: &'a Mutex<T>, what: &str) -> Option<MutexGuard<'a, T>> {
     }
 }
 
-/// Checks the physics world: installed, in `mode` if given, at `hz`.
 /// Refuses a server whose physics keeps fewer ticks of rewind history than the lag
 /// compensator's window needs (`physics.rewind_ticks` ≥ the window's ticks + 1), so no shot
 /// falls back to the live world for want of history.
@@ -189,12 +188,13 @@ fn check_rewind_window(world: &World, lag: &LagCompensator) -> Result<(), Netcod
     if have < need {
         return Err(NetcodeError::Plugin(format!(
             "physics.rewind_ticks is {have}; the server's {} ms rewind window needs at least {need}",
-            lag.config().max_rewind_ms
+            lag.config().server_rewind_ms
         )));
     }
     Ok(())
 }
 
+/// Checks the physics world: installed, in `mode` if given, at `hz`.
 fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), NetcodeError> {
     let physics = world.resource::<PhysicsWorld>().ok_or_else(|| {
         NetcodeError::Plugin("install euc_physics' PhysicsPlugin on the world first".to_string())
@@ -312,6 +312,7 @@ impl NetcodeClientPlugin {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
             check_physics(&world, hz, Some(StepMode::External))?;
             world.insert_resource(InterpolationClock::new(config.interpolation));
+            world.insert_resource(ClaimOutbox::default());
             let endpoint = host
                 .endpoint()
                 .lock()
@@ -510,8 +511,18 @@ impl EnginePlugin for NetcodeClientPlugin {
                 if let Err(e) = st.history.push_with_view(frame.clone(), view) {
                     tracing::warn!("netcode: input history refused tick {tick}: {e}");
                 }
+                if let Some(outbox) = world.resource_mut::<ClaimOutbox>() {
+                    outbox.claims = FrameClaims::default();
+                }
                 st.predict
                     .advance(&mut world, &mut core, step, Some(&frame));
+                // The hit claims gameplay made predicting this tick go with its frame.
+                if let Some(outbox) = world.resource_mut::<ClaimOutbox>()
+                    && !outbox.claims.is_empty()
+                {
+                    let claims = std::mem::take(&mut outbox.claims);
+                    st.history.set_claims(tick, claims);
+                }
                 st.send = true;
             },
         );
@@ -638,6 +649,8 @@ pub struct ServerInputs {
     pub by_connection: BTreeMap<ConnectionId, InputFrame>,
     /// Each connection's view time for this tick, checked by the [`LagCompensator`] (NETC-06).
     pub views: BTreeMap<ConnectionId, ShotView>,
+    /// Each connection's hit claims with this tick's frame (NETC-06), once each.
+    pub claims: BTreeMap<ConnectionId, FrameClaims>,
     pub host: Option<InputFrame>,
 }
 
@@ -884,6 +897,7 @@ impl EnginePlugin for NetcodeServerPlugin {
                 inputs.tick = tick;
                 inputs.by_connection.clear();
                 inputs.views.clear();
+                inputs.claims.clear();
                 for (conn, buffer) in &mut st.buffers {
                     match buffer.take(tick) {
                         Ok(taken) => {
@@ -906,6 +920,9 @@ impl EnginePlugin for NetcodeServerPlugin {
                                 inputs.views.insert(*conn, view);
                             }
                             inputs.by_connection.insert(*conn, taken.frame().clone());
+                            if !buffer.taken_claims().is_empty() {
+                                inputs.claims.insert(*conn, *buffer.taken_claims());
+                            }
                         }
                         Err(e) => tracing::warn!("netcode: input take: {e}"),
                     }

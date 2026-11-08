@@ -1116,6 +1116,7 @@ impl PredictionServer {
             inputs: Inputs::Server {
                 by_connection,
                 views: None,
+                claims: None,
                 host,
             },
         };
@@ -1132,6 +1133,7 @@ impl PredictionServer {
             inputs: Inputs::Server {
                 by_connection: &inputs.by_connection,
                 views: Some(&inputs.views),
+                claims: Some(&inputs.claims),
                 host: inputs.host.as_ref(),
             },
         };
@@ -1152,6 +1154,7 @@ impl PredictionServer {
             inputs: Inputs::Server {
                 by_connection,
                 views: None,
+                claims: None,
                 host,
             },
         };
@@ -1166,6 +1169,7 @@ impl PredictionServer {
             inputs: Inputs::Server {
                 by_connection: &inputs.by_connection,
                 views: Some(&inputs.views),
+                claims: Some(&inputs.claims),
                 host: inputs.host.as_ref(),
             },
         };

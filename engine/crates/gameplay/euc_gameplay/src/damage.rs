@@ -151,6 +151,34 @@ pub struct HitZoneCollider {
 
 impl Component for HitZoneCollider {}
 
+/// The collider for a hit zone: hit-relevant, so physics records its pose for lag compensation
+/// and a server rewinds it with its owner (NETC-06).
+pub fn hit_zone_collider(shape: euc_physics::ShapeRef) -> euc_physics::Collider {
+    euc_physics::Collider {
+        hit_relevant: true,
+        ..euc_physics::Collider::new(shape)
+    }
+}
+
+/// `gameplay.hit_zones`, before `physics.sync_in`: a hit zone's collider built without
+/// [`hit_zone_collider`] is made hit-relevant, so no hit zone is left out of the rewind.
+pub(crate) fn mark_hit_zones(world: &mut World) {
+    let zones: Vec<Entity> = world
+        .query_filtered::<Entity, euc_ecs::With<HitZoneCollider>>()
+        .iter(world)
+        .filter(|&e| {
+            world
+                .get::<euc_physics::Collider>(e)
+                .is_some_and(|c| !c.hit_relevant)
+        })
+        .collect();
+    for e in zones {
+        if let Some(c) = world.get_mut::<euc_physics::Collider>(e) {
+            c.hit_relevant = true;
+        }
+    }
+}
+
 /// The damageable entity and zone a query hit on `hit` means: the owner of a hit-zone collider,
 /// or the entity itself when it takes damage. `None` for anything else.
 pub fn resolve_hit(world: &World, hit: Entity) -> Option<(Entity, HitZone)> {

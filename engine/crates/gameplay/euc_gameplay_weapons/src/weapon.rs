@@ -1,12 +1,15 @@
 //! The weapon component, its state machine and the fire system.
 
-use euc_ecs::{Component, Entity, Event, World};
+use euc_ecs::{ChildOf, Component, Entity, Event, With, World};
 use euc_gameplay::{
     resolve_hit, send_damage, Carried, DamageRequest, DamageSource, ExternalStep, GameplayClock,
     PawnActions, PawnInput, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
-use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, SceneQuery};
+use euc_physics::{
+    drawn_transform, BodyHandle, PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, RayHit,
+    SceneQuery, VisualOffset, WorldTransform,
+};
 
 use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing};
 use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
@@ -162,6 +165,24 @@ pub struct HitscanView {
 
 impl euc_ecs::Resource for HitscanView {}
 
+/// One hitscan pellet as the authority traced it: its line's origin and what it hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitscanTrace {
+    pub weapon: Entity,
+    pub shot_seq: u32,
+    pub pellet: u8,
+    pub origin: WorldPos,
+    pub hit: Option<ShotHit>,
+}
+
+/// When present, [`apply_weapon_step_with`] records each hitscan pellet it traces here: a
+/// networked server sets it around a client's weapon step to judge the client's hit claims
+/// against its own trace (NETC-06), and takes it out after.
+#[derive(Clone, Debug, Default)]
+pub struct HitscanTraces(pub Vec<HitscanTrace>);
+
+impl euc_ecs::Resource for HitscanTraces {}
+
 /// The first thing a hitscan ray from `origin` hits, skipping the shooter's own colliders. A
 /// [`HitscanView`] for `owner` replaces the live world.
 pub fn trace_hitscan(
@@ -171,30 +192,179 @@ pub fn trace_hitscan(
     dir: Vec3,
     range: f32,
 ) -> Option<ShotHit> {
+    trace_in(world, owner, &Ray::new(origin, dir, range), None).map(shot_hit)
+}
+
+fn shot_hit(h: RayHit) -> ShotHit {
+    ShotHit {
+        position: h.position,
+        normal: h.normal,
+        distance: h.distance,
+        entity: h.entity,
+        material: h.material,
+    }
+}
+
+/// Whether a hit is one of the shooter's own colliders (hit-zone colliders on its bones too).
+fn own_hit(world: &World, owner: Entity, h: &RayHit) -> bool {
+    matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
+}
+
+/// The bodies a client draws away from where they are simulated, as one shooter sees them
+/// (NETC-06): each entity with a `VisualOffset` (a remote entity drawn at render time, or a
+/// corrected one being eased) other than the shooter, with its body and its simulated and drawn
+/// poses. Taken once per tick and passed to [`trace_hitscan_drawn_in`] and [`pellet_line_in`].
+#[derive(Clone, Debug, Default)]
+pub struct DrawnBodies {
+    moved: Vec<(BodyHandle, WorldTransform, WorldTransform)>,
+}
+
+/// Whether `e` has a `ChildOf` ancestor carrying a `VisualOffset`, and none that is `owner`.
+fn drawn_through_ancestor(world: &World, e: Entity, owner: Entity) -> bool {
+    let mut at = e;
+    let mut drawn = false;
+    // As deep as `drawn_transform` climbs.
+    for _ in 0..16 {
+        let Some(ChildOf(parent)) = world.get::<ChildOf>(at).copied() else {
+            return drawn;
+        };
+        if parent == owner {
+            return false;
+        }
+        drawn |= world.get::<VisualOffset>(parent).is_some();
+        at = parent;
+    }
+    drawn
+}
+
+impl DrawnBodies {
+    pub fn of(world: &mut World, owner: Entity) -> Self {
+        let mut drawn: Vec<Entity> = world
+            .query_filtered::<Entity, With<VisualOffset>>()
+            .iter(world)
+            .filter(|&e| e != owner)
+            .collect();
+        // Their descendants too: hit-zone colliders on bones are children of the pawn, drawn
+        // with it.
+        let children: Vec<Entity> = world
+            .query_filtered::<Entity, With<ChildOf>>()
+            .iter(world)
+            .collect();
+        let world = &*world;
+        let below: Vec<Entity> = children
+            .into_iter()
+            .filter(|&e| {
+                world.get::<VisualOffset>(e).is_none() && drawn_through_ancestor(world, e, owner)
+            })
+            .collect();
+        drawn.extend(below);
+        let mut moved = Vec::new();
+        let Some(physics) = world.resource::<PhysicsWorld>() else {
+            return Self { moved };
+        };
+        for e in drawn {
+            let (Some(body), Some(sim), Some(at)) = (
+                physics.body_of(e),
+                world.get::<WorldTransform>(e).copied(),
+                drawn_transform(world, e),
+            ) else {
+                continue;
+            };
+            if sim != at {
+                moved.push((body, sim, at));
+            }
+        }
+        moved.sort_unstable_by_key(|(b, _, _)| *b);
+        Self { moved }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.moved.is_empty()
+    }
+}
+
+/// The first hit along `ray` not part of `owner`: at the drawn poses with `drawn`, else in
+/// `owner`'s [`HitscanView`] or the live world.
+fn trace_in(
+    world: &World,
+    owner: Entity,
+    ray: &Ray,
+    drawn: Option<&DrawnBodies>,
+) -> Option<RayHit> {
     let physics = world.resource::<PhysicsWorld>()?;
     let mut filter = QueryFilter::default();
     if let Some(body) = physics.body_of(owner) {
         filter = filter.exclude_body(body);
     }
     let mut hits = Vec::new();
-    let ray = Ray::new(origin, dir, range);
-    match world.resource::<HitscanView>().filter(|v| v.owner == owner) {
-        Some(HitscanView { query: Some(q), .. }) => q.raycast_all(&ray, &filter, &mut hits),
-        Some(HitscanView { query: None, .. }) => return None,
-        None => physics.query().raycast_all(&ray, &filter, &mut hits),
+    let Some(drawn) = drawn else {
+        match world.resource::<HitscanView>().filter(|v| v.owner == owner) {
+            Some(HitscanView { query: Some(q), .. }) => q.raycast_all(ray, &filter, &mut hits),
+            Some(HitscanView { query: None, .. }) => return None,
+            None => physics.query().raycast_all(ray, &filter, &mut hits),
+        }
+        return hits.into_iter().find(|h| !own_hit(world, owner, h));
+    };
+    // The live world once with the drawn bodies left out, then each drawn body alone with the
+    // ray moved into its simulated frame; the nearest hit wins, reported at the drawn pose.
+    let moved = &drawn.moved;
+    let query = physics.query();
+    query.raycast_all(ray, &filter, &mut hits);
+    let mut best = hits
+        .into_iter()
+        .find(|h| !own_hit(world, owner, h) && !moved.iter().any(|(b, _, _)| *b == h.body));
+    for (body, sim, at) in moved {
+        // The ray in the body's simulated frame: q = at.p + R (p − sim.p), R = at.r · sim.r⁻¹.
+        let back = |v: Vec3| sim.rotation.rotate(at.rotation.inverse().rotate(v));
+        let local = sim
+            .position
+            .offset(back(ray.origin.relative_to(at.position)));
+        let mut alone = Vec::new();
+        query.raycast_all(
+            &Ray::new(local, back(ray.dir), ray.max_dist),
+            &filter,
+            &mut alone,
+        );
+        if let Some(h) = alone.into_iter().find(|h| h.body == *body)
+            && best.as_ref().is_none_or(|b| h.distance < b.distance)
+        {
+            let ahead = |v: Vec3| at.rotation.rotate(sim.rotation.inverse().rotate(v));
+            best = Some(RayHit {
+                position: at
+                    .position
+                    .offset(ahead(h.position.relative_to(sim.position))),
+                normal: ahead(h.normal),
+                ..h
+            });
+        }
     }
-    hits.into_iter()
-        .find(|h| {
-            // Hit-zone colliders on the shooter's own bones are not targets.
-            !matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
-        })
-        .map(|h| ShotHit {
-            position: h.position,
-            normal: h.normal,
-            distance: h.distance,
-            entity: h.entity,
-            material: h.material,
-        })
+    best
+}
+
+/// [`trace_hitscan`] against the poses the player sees (NETC-06): a body whose entity carries a
+/// `VisualOffset` is hit where it is drawn, not where it is simulated. A client's cosmetic hit
+/// and its hit claim use it; the server, which draws nothing, uses [`trace_hitscan`].
+pub fn trace_hitscan_drawn(
+    world: &mut World,
+    owner: Entity,
+    origin: WorldPos,
+    dir: Vec3,
+    range: f32,
+) -> Option<ShotHit> {
+    let drawn = DrawnBodies::of(world, owner);
+    trace_hitscan_drawn_in(world, owner, &drawn, origin, dir, range)
+}
+
+/// [`trace_hitscan_drawn`] with the drawn bodies already taken.
+pub fn trace_hitscan_drawn_in(
+    world: &World,
+    owner: Entity,
+    drawn: &DrawnBodies,
+    origin: WorldPos,
+    dir: Vec3,
+    range: f32,
+) -> Option<ShotHit> {
+    trace_in(world, owner, &Ray::new(origin, dir, range), Some(drawn)).map(shot_hit)
 }
 
 fn reserve_of(world: &World, owner: Entity, item: Option<&str>) -> u32 {
@@ -456,14 +626,29 @@ pub fn pellet_line(
     shot: &StepShot,
     pellet: u8,
 ) -> Option<(WorldPos, Vec3)> {
+    pellet_line_in(world, w, shot, pellet, None)
+}
+
+/// [`pellet_line`] with the aim converged on what the shooter sees: with `drawn`, the target
+/// point is found at the drawn poses (a client, NETC-06); without, in the shooter's
+/// [`HitscanView`] when the server set one, else the live world.
+pub fn pellet_line_in(
+    world: &World,
+    w: &Weapon,
+    shot: &StepShot,
+    pellet: u8,
+    drawn: Option<&DrawnBodies>,
+) -> Option<(WorldPos, Vec3)> {
     let seed = crate::pellet_seed(w.seed, pellet);
     let (origin, look) = look_from_eye(world, w.owner)?;
     let dir = if world.get::<euc_gameplay::AimRig>(w.owner).is_some() {
         // Recoil turns the look, the aim converges on the target point, and spread applies
         // to the final direction.
         let kicked = shot_direction(look, &shot.recoil, 0.0, seed, shot.shot_seq);
-        let converged =
-            euc_gameplay::solve_aim(world, w.owner, kicked, origin).map_or(kicked, |s| s.dir);
+        let converged = euc_gameplay::solve_aim_with(world, w.owner, kicked, origin, |ray| {
+            trace_in(world, w.owner, ray, drawn).map(|h| h.position)
+        })
+        .map_or(kicked, |s| s.dir);
         shot_direction(
             converged,
             &RecoilState::default(),
@@ -541,6 +726,17 @@ fn fire_one(
         }
         Delivery::Melee { .. } => None,
     };
+    if matches!(def.delivery, Delivery::Hitscan { .. })
+        && let Some(traces) = world.resource_mut::<HitscanTraces>()
+    {
+        traces.0.push(HitscanTrace {
+            weapon: entity,
+            shot_seq,
+            pellet,
+            origin,
+            hit,
+        });
+    }
     if let (Some(hit), Some(damage_type)) = (hit, library.damage_type(w.def))
         && let Some((target, zone)) = hit.entity.and_then(|e| resolve_hit(world, e))
     {

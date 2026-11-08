@@ -10,10 +10,11 @@ use euc_input::{ActionEdge, AimAssistDelta, InputFrame, InputFrameFlags, InputSc
 use euc_kernel::TickClock;
 use euc_math::{Rng, StreamId};
 use euc_netcode::{
-    decode_input_message, netcode_channels, ClockSync, ClockSyncConfig, InputBufferConfig,
-    InputHistory, InputSender, NetcodeChannels, NetcodeError, PredictedStep, ReceiveOutcome,
-    ServerInputBuffer, ServerTimingReport, TakenInput, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME,
-    INPUT_MESSAGE_SCHEMA_VERSION, MAX_MESSAGES_PER_TICK, MAX_SENT_FRAMES, MAX_VIEW_LAG,
+    decode_input_message, decode_input_message_with_views, netcode_channels, ClockSync,
+    ClockSyncConfig, FrameClaims, InputBufferConfig, InputHistory, InputSender, NetcodeChannels,
+    NetcodeError, PredictedStep, ReceiveOutcome, ServerInputBuffer, ServerTimingReport, ShotClaim,
+    TakenInput, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION,
+    MAX_CLAIMS_PER_FRAME, MAX_MESSAGES_PER_TICK, MAX_ORIGIN_CM, MAX_SENT_FRAMES, MAX_VIEW_LAG,
     MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME,
 };
 use euc_transport::wire::PACKET_OVERHEAD;
@@ -75,6 +76,8 @@ fn raw_message(frame: &InputFrame, schema: &InputSchema) -> Vec<u8> {
     let mut w = euc_transport::BitWriter::new(&mut buf);
     w.write_bits(1, 4).unwrap();
     frame.write(None, &mut w, schema).unwrap();
+    // No view lag, no claims.
+    w.write_bool(false).unwrap();
     w.write_bool(false).unwrap();
     let n = w.finish();
     buf[..n].to_vec()
@@ -952,8 +955,20 @@ fn worst_case_message_fits_the_mtu_floor() {
             target: Some(255),
         };
         f.flags = InputFrameFlags(0xf & !InputFrameFlags::SYNTHESIZED);
-        // The largest view lag the wire carries.
+        // The largest view lag the wire carries, and a frame full of the largest claims.
+        let tick = f.tick;
         h.push_with_view(f, Some(MAX_VIEW_LAG)).unwrap();
+        let mut claims = FrameClaims::default();
+        for _ in 0..MAX_CLAIMS_PER_FRAME {
+            claims.push(ShotClaim {
+                slot: 7,
+                shot: 255,
+                target: Some(euc_replication::NetEntity::from_bits(u32::MAX)),
+                zone: 7,
+                origin_cm: [-MAX_ORIGIN_CM; 3],
+            });
+        }
+        assert!(h.set_claims(tick, claims));
     }
     let mut out = Vec::new();
     let n = InputSender::new(12)
@@ -1236,4 +1251,84 @@ fn older_copies_are_not_decoded() {
         1,
         "tick 20 reached through the held 21 to 24"
     );
+}
+
+#[test]
+fn a_claim_sent_three_times_is_taken_once() {
+    let schema = typical_schema();
+    let mut h = InputHistory::new(64);
+    let mut b = buffer(&schema);
+    let claim = ShotClaim {
+        slot: 1,
+        shot: 9,
+        target: euc_replication::NetEntity::new(40, 2),
+        zone: 1,
+        origin_cm: [10, 160, -5],
+    };
+    let sender = InputSender::new(3);
+    let mut taken = Vec::new();
+    for tick in 10..16u64 {
+        h.push(play_frame(tick, &schema)).unwrap();
+        if tick == 10 {
+            let mut c = FrameClaims::default();
+            c.push(claim);
+            h.set_claims(tick, c);
+        }
+        let mut out = Vec::new();
+        sender
+            .encode(&h, &TransportStats::default(), &schema, &mut out)
+            .unwrap();
+        // The messages for ticks 10 to 12 all carry tick 10's claim.
+        let carried = decode_input_message_with_views(&out, &schema)
+            .unwrap()
+            .iter()
+            .filter(|(f, e)| f.tick == 10 && e.claims.as_slice() == [claim])
+            .count();
+        assert_eq!(carried, usize::from(tick <= 12), "message for tick {tick}");
+        // The first message is lost; the claim comes in the next two, a duplicate the second
+        // time.
+        if tick != 10 {
+            b.receive(&out, tick as f64 - 1.0, tick - 1);
+        }
+        if tick >= 12 {
+            b.take(tick - 2).unwrap();
+            taken.extend(b.taken_claims().as_slice().iter().copied());
+        }
+    }
+    assert_eq!(taken, vec![claim], "one claim, once");
+}
+
+#[test]
+fn a_claim_arriving_late_joins_its_stored_frame() {
+    let schema = typical_schema();
+    let mut h = InputHistory::new(64);
+    let mut b = buffer(&schema);
+    let claim = ShotClaim {
+        slot: 0,
+        shot: 3,
+        target: None,
+        zone: 0,
+        origin_cm: [0, 150, 0],
+    };
+    let sender = InputSender::new(6);
+    let mut messages = Vec::new();
+    for tick in 10..15u64 {
+        h.push(play_frame(tick, &schema)).unwrap();
+        if tick == 10 {
+            let mut c = FrameClaims::default();
+            c.push(claim);
+            h.set_claims(tick, c);
+        }
+        let mut out = Vec::new();
+        sender
+            .encode(&h, &TransportStats::default(), &schema, &mut out)
+            .unwrap();
+        messages.push(out);
+    }
+    // Tick 14's message holds frame 10 past its newest three, without the claim, and arrives
+    // first; tick 11's, with it, arrives after.
+    b.receive(&messages[4], 9.0, 9);
+    b.receive(&messages[1], 9.0, 9);
+    b.take(10).unwrap();
+    assert_eq!(b.taken_claims().as_slice(), [claim]);
 }

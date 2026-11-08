@@ -212,7 +212,7 @@ fn settings_drive_the_window_and_budget() {
     let defaults = PhysicsWorldDesc::from_settings(&catalogue.resolve(&Values::new(), None));
     assert_eq!(
         (defaults.rewind_ticks, defaults.rewind_max_colliders),
-        (32, 6000)
+        (48, 6000)
     );
     let mut saved = Values::new();
     saved.set("physics.rewind_ticks", SettingValue::Int(16));
@@ -223,7 +223,7 @@ fn settings_drive_the_window_and_budget() {
     assert!(SETTING_KEYS.contains(&"physics.rewind_ticks"));
     assert!(SETTING_KEYS.contains(&"physics.rewind_max_colliders"));
     let d = PhysicsWorldDesc::default();
-    assert_eq!((d.rewind_ticks, d.rewind_max_colliders), (32, 6000));
+    assert_eq!((d.rewind_ticks, d.rewind_max_colliders), (48, 6000));
     // Validation refuses only impossible values; tests may use a small budget.
     assert!(PhysicsWorld::new(PhysicsWorldDesc {
         rewind_ticks: 65,

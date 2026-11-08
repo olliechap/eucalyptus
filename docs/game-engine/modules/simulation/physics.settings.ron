@@ -159,10 +159,10 @@
         (
             key: "physics.rewind_ticks",
             name: "Rewind ticks",
-            help: "Ticks of hit-relevant collider poses kept for lag-compensated hits. 32 ticks span 250 ms at 128 Hz, and 0 turns rewind off.",
+            help: "Ticks of hit-relevant collider poses kept for lag-compensated hits. It must cover netcode.server_rewind_ms at the tick rate plus the newest tick: 48 ticks span 350 ms at 128 Hz. 0 turns rewind off.",
             section: "Queries and rewind",
             kind: Int(min: 0, max: 64),
-            default: 32,
+            default: 48,
             unit: "ticks",
             scope: Game,
             phase: 3,

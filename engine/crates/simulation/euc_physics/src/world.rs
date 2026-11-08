@@ -95,7 +95,7 @@ impl Default for PhysicsWorldDesc {
             max_active_bodies: 20_000,
             matrix: CollisionMatrix::all(),
             materials: MaterialTable::new(),
-            rewind_ticks: 32,
+            rewind_ticks: 48,
             rewind_max_colliders: 6000,
         }
     }

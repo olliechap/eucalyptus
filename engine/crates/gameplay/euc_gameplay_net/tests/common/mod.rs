@@ -152,6 +152,9 @@ pub struct Records {
     pub projectiles: ProjectileRecord,
 }
 
+/// A client's look (yaw, pitch) from its world, by client index.
+pub type AimFn = fn(&mut World, usize) -> Option<(f32, f32)>;
+
 /// What a scene's worlds get beyond the pawns: the script each client holds, and the server's
 /// and clients' extra setup.
 #[derive(Clone, Copy)]
@@ -160,6 +163,17 @@ pub struct Setup {
     /// The server world, its registry and the pawns, before anything connects.
     pub server: fn(&mut World, &ReplicationRegistry, &[Entity]),
     pub client: fn(&mut World),
+    /// Each pawn's feet and yaw by index; `None` lines them up on lane C facing +X.
+    pub place: Option<fn(usize) -> (euc_math::WorldPos, f32)>,
+    /// Each client's script by index; `None` runs `script` on every client.
+    pub script_for: Option<fn(usize, u64) -> &'static [&'static str]>,
+    /// Each client's look by index, from its world after the frame's remote entities are drawn
+    /// (`Extract`), held into the next frame's input; `None` keeps the pawn's start yaw.
+    pub aim: Option<AimFn>,
+    /// The server's netcode configuration; `None` is the default.
+    pub server_netcode: Option<fn() -> NetcodeConfig>,
+    /// Each client's netcode configuration; `None` is the default.
+    pub client_netcode: Option<fn() -> NetcodeConfig>,
 }
 
 impl Setup {
@@ -168,6 +182,11 @@ impl Setup {
             script: held,
             server: |_, _, _| {},
             client: |_| {},
+            place: None,
+            script_for: None,
+            aim: None,
+            server_netcode: None,
+            client_netcode: None,
         }
     }
 }
@@ -410,16 +429,22 @@ impl Scene {
         let mut pawns = Vec::new();
         for i in 0..clients {
             // Lane C, the ladder, for the first pawn; the others a lane over.
-            let feet = course
-                .ladder
-                .offset(euc_math::Vec3::new(0.0, 0.0, 6.0 * i as f32));
+            let (feet, yaw) = setup.place.map_or_else(
+                || {
+                    let feet = course
+                        .ladder
+                        .offset(euc_math::Vec3::new(0.0, 0.0, 6.0 * i as f32));
+                    (feet, FACE_PLUS_X)
+                },
+                |place| place(i),
+            );
             let (_, pawn) = spawn_player(
                 &mut world,
                 PlayerId(i as u64 + 1),
                 ControllerKind::Bot,
                 MovementParams::default(),
                 feet,
-                FACE_PLUS_X,
+                yaw,
             )
             .unwrap();
             make_networked(&mut world, pawn, class).unwrap();
@@ -449,7 +474,9 @@ impl Scene {
             prediction(NetSide::Server, &server_records),
             intent().layout.schema().clone(),
             transport.poll_time(),
-            NetcodeConfig::default(),
+            setup
+                .server_netcode
+                .map_or_else(NetcodeConfig::default, |f| f()),
         )
         .unwrap();
         netcode.install(&mut server).unwrap();
@@ -507,12 +534,36 @@ impl Scene {
             let start = ScriptStart::default();
             let script = Arc::clone(&start);
             let layout = intent().layout;
+            let yaw0 = setup.place.map_or(FACE_PLUS_X, |place| place(i).1);
+            let look: Arc<Mutex<Option<(f32, f32)>>> = Arc::default();
+            if let Some(aim) = setup.aim {
+                let look = Arc::clone(&look);
+                let world = Arc::clone(&world);
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::Extract,
+                    0,
+                    "test.aim",
+                    move |_| {
+                        let mut w = world.lock().unwrap();
+                        *look.lock().unwrap() = aim(&mut w, i);
+                    },
+                );
+            }
             let source = move |req: &InputRequest, out: &mut InputFrame| {
-                out.view.yaw = FACE_PLUS_X;
+                out.view.yaw = yaw0;
+                if let Some((yaw, pitch)) = *look.lock().unwrap() {
+                    out.view.yaw = yaw;
+                    out.view.pitch = pitch;
+                }
                 if let Some(t0) = *script.lock().unwrap()
                     && req.predicted_tick >= t0
                 {
-                    for name in (setup.script)(req.predicted_tick - t0) {
+                    let t = req.predicted_tick - t0;
+                    let names = match setup.script_for {
+                        Some(f) => f(i, t),
+                        None => (setup.script)(t),
+                    };
+                    for name in names {
                         let b = layout.button_of(ActionId::from_name(name)).unwrap();
                         out.set_button(b, true);
                     }
@@ -525,7 +576,9 @@ impl Scene {
                 prediction(NetSide::Client, &records),
                 intent().layout.schema().clone(),
                 source,
-                NetcodeConfig::default(),
+                setup
+                    .client_netcode
+                    .map_or_else(NetcodeConfig::default, |f| f()),
             )
             .unwrap();
             netcode.install(&mut app).unwrap();
