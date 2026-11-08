@@ -29,8 +29,8 @@ use euc_netcode::{
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_replication::{
     replication_channels, ComponentNetId, NetClassDesc, NetRole, Owner, RegisteredComponent,
-    Replicated, ReplicationHost, ReplicationPlugin, ReplicationRegistry, ReplicationSink,
-    SinkRemoval, SinkValue,
+    RelevancyMode, Replicated, ReplicationConfig, ReplicationHost, ReplicationPlugin,
+    ReplicationRegistry, ReplicationSink, SinkRemoval, SinkValue,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
@@ -541,7 +541,10 @@ impl Scene {
             reg,
         )
         .unwrap();
-        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+        // Every entity to every client until gameplay_net writes `NetOrigin` and views (REPL-06).
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host)
+            .unwrap()
+            .with_config(ReplicationConfig::default().with_relevancy(RelevancyMode::Everyone));
         server.add_plugin(&replication).unwrap();
         let server_records = Records::default();
         let netcode = NetcodeServerPlugin::new(

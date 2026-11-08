@@ -125,6 +125,9 @@ mod client;
 mod commands;
 mod config;
 mod desc;
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub mod faults;
 #[doc(hidden)]
 pub mod fuzz;
 // The state history and the gather are wired into sending by the rest of REPL-04.
@@ -137,6 +140,7 @@ mod ids;
 mod plugin;
 mod records;
 mod registry;
+mod relevancy;
 mod rpc;
 mod server;
 mod sink;
@@ -164,6 +168,10 @@ pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
 pub use registry::{
     RegisteredComponent, RegisteredRpc, RegistryError, ReplicationRegistry,
     ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,
+};
+pub use relevancy::{
+    ClientView, NetOrigin, NetTeam, NetViews, RelevancyCandidate, RelevancyMode, RelevancyPolicy,
+    RelevancyVerdict, RelevancyVerdicts, ViewPoint, CELL_SIZE_M,
 };
 pub use rpc::{
     Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,

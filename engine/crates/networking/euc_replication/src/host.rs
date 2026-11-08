@@ -9,7 +9,7 @@ use euc_transport::{
     MAX_MESSAGE_BYTES,
 };
 
-use crate::{ReplicationCondition, ReplicationError, ReplicationRegistry};
+use crate::{ReplicationError, ReplicationRegistry};
 
 const SNAPSHOT: &str = "snapshot";
 const EVENTS: &str = "events";
@@ -127,8 +127,7 @@ impl ReplicationHost {
 
     /// `WrongWorld` if `registry` was finished in another world; `Layout` if the endpoint's
     /// layout fails [`ReplicationChannels::from_layout`]. `events` must be the `Arc`
-    /// `euc_transport::TransportPlugin` polls into, or replication never sees a message. Logs a
-    /// warning naming each `TeamOnly` component, which no client receives until REPL-06.
+    /// `euc_transport::TransportPlugin` polls into, or replication never sees a message.
     pub fn new(
         world: Arc<Mutex<World>>,
         endpoint: Arc<Mutex<Endpoint>>,
@@ -142,17 +141,6 @@ impl ReplicationHost {
                 .unwrap_or_else(PoisonError::into_inner)
                 .layout(),
         )?;
-        let team_only: Vec<&str> = registry
-            .components()
-            .filter(|c| c.desc.condition == ReplicationCondition::TeamOnly)
-            .map(|c| c.name)
-            .collect();
-        if !team_only.is_empty() {
-            tracing::warn!(
-                components = ?team_only,
-                "`TeamOnly` components reach no client until REPL-06 adds teams"
-            );
-        }
         Ok(Self {
             world,
             endpoint,

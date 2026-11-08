@@ -2,8 +2,9 @@
 //! stamps and ECS-19 removal records, encoded once into the state history.
 //!
 //! At bind (the first gather) the gatherer tracks removals for every bound component and for
-//! `NetReplicate`, `NetId` and `Owner`, and resyncs. Every input that decides what a client may
-//! see (today `Owner`) is read through both change stamps and removal records. Each later
+//! `NetReplicate`, `NetId`, `Owner`, `NetOrigin` and `NetTeam`, and resyncs. Every input that
+//! decides what a client may see (`Owner`, and since REPL-06 `NetOrigin` and `NetTeam`) is read
+//! through both change stamps and removal records; the last two go to `placed`. Each later
 //! gather:
 //!
 //! 1. `now = world.advance_change_tick()`;
@@ -32,7 +33,9 @@ use euc_ecs::{ComponentId, EcsError, Entity, World};
 use euc_transport::BitWriter;
 
 use crate::history::StateHistory;
-use crate::{ComponentNetId, NetEntity, NetId, NetReplicate, Owner, ReplicationRegistry};
+use crate::{
+    ComponentNetId, NetEntity, NetId, NetOrigin, NetReplicate, NetTeam, Owner, ReplicationRegistry,
+};
 
 /// What one gather found. Reused between gathers.
 #[derive(Debug, Default)]
@@ -44,6 +47,8 @@ pub(crate) struct Changes {
     pub touched: Vec<Entity>,
     /// Entities whose `Owner` changed or was removed, with repeats.
     pub owners: Vec<Entity>,
+    /// Entities whose `NetOrigin` or `NetTeam` changed or was removed, with repeats (REPL-06).
+    pub placed: Vec<Entity>,
     /// Component changes and removals by entity, with repeats.
     components: Vec<(Entity, ComponentNetId)>,
 }
@@ -67,6 +72,8 @@ pub(crate) struct Gatherer {
     net_replicate: Option<ComponentId>,
     net_id: Option<ComponentId>,
     owner: Option<ComponentId>,
+    origin: Option<ComponentId>,
+    team: Option<ComponentId>,
     /// Net ids by world `ComponentId`.
     by_component: Vec<Option<ComponentNetId>>,
     /// Scratch for one encoding, sized for the largest `max_bits`.
@@ -89,6 +96,8 @@ impl Gatherer {
             net_replicate: None,
             net_id: None,
             owner: None,
+            origin: None,
+            team: None,
             by_component: Vec::new(),
             scratch: vec![0; (max as usize).div_ceil(8) + 1],
             pending: Vec::new(),
@@ -104,6 +113,7 @@ impl Gatherer {
         changes.resync = false;
         changes.touched.clear();
         changes.owners.clear();
+        changes.placed.clear();
         changes.components.clear();
         let Some(last) = self.last else {
             self.bind(world, registry);
@@ -119,6 +129,8 @@ impl Gatherer {
                         changes.touched.push(r.entity);
                     } else if Some(r.component) == self.owner {
                         changes.owners.push(r.entity);
+                    } else if Some(r.component) == self.origin || Some(r.component) == self.team {
+                        changes.placed.push(r.entity);
                     } else if let Some(id) = self
                         .by_component
                         .get(usize::from(r.component.0))
@@ -147,6 +159,9 @@ impl Gatherer {
         }
         if let Some(id) = self.owner {
             changes.owners.extend(world.changed_since(id, last));
+        }
+        for id in [self.origin, self.team].into_iter().flatten() {
+            changes.placed.extend(world.changed_since(id, last));
         }
         self.last = Some(now);
     }
@@ -300,9 +315,17 @@ impl Gatherer {
         self.net_replicate = Some(bind::<NetReplicate>(world));
         self.net_id = Some(bind::<NetId>(world));
         self.owner = Some(bind::<Owner>(world));
-        for id in [self.net_replicate, self.net_id, self.owner]
-            .into_iter()
-            .flatten()
+        self.origin = Some(bind_named::<NetOrigin>(world, "euc_replication::NetOrigin"));
+        self.team = Some(bind::<NetTeam>(world));
+        for id in [
+            self.net_replicate,
+            self.net_id,
+            self.owner,
+            self.origin,
+            self.team,
+        ]
+        .into_iter()
+        .flatten()
         {
             world.track_removals(id);
         }
@@ -315,6 +338,16 @@ fn bind<T: euc_ecs::Component + euc_reflect::Reflect>(world: &mut World) -> Comp
     world
         .component_id_of::<T>()
         .unwrap_or_else(|| world.register_component::<T>(T::type_info().path, false))
+}
+
+/// The world's id for `T`, registering it under `name` when the world has none yet.
+pub(crate) fn bind_named<T: euc_ecs::Component>(
+    world: &mut World,
+    name: &'static str,
+) -> ComponentId {
+    world
+        .component_id_of::<T>()
+        .unwrap_or_else(|| world.register_component::<T>(name, false))
 }
 
 #[cfg(test)]

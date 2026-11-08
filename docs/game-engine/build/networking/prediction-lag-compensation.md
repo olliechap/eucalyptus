@@ -896,6 +896,12 @@ the dilated tick clock (NETC-01 review).
 
 **Done when.** `cargo test -p euc_netcode -p euc_physics -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
+**From REPL-06.** A hit claim on an entity that was not spawned on the shooter's client at the
+claimed view tick is suspect. Replication answers `is_relevant(connection, net)` for the current
+tick only; a "left at tick" record, if lag compensation wants one, is a NETC follow-up. A spatial
+leave waits `repl.despawn_grace_s` (2 s), longer than the rewind window, so spatial leaves do not
+starve lag compensation; a policy's drop does not wait.
+
 **Review.** A person reviews: the client never decides a hit. The server takes each shot's origin and direction from gameplay's `aim_of` (eye from
 `eye_of`) on the shooter's state at the fire tick; a claim's `origin` is compared with it, never used.
 
@@ -1528,6 +1534,11 @@ overrules.
 
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
+**From REPL-06.** `NetDespawned` now means the entity left this client's view, not that it was
+destroyed. An owned entity is never despawned to its owner by relevancy while its class keeps
+`always_relevant_to_owner` (the default), so a `Despawn` of an owned entity is still a
+destruction. A class that opts out cannot carry predicted spawns.
+
 **Review.** Re-simulation never matches a spawn by `Entity`.
 
 **Built.** `src/spawn.rs`. `PredictionContext::spawn(world, by, key)`: on the server a new
@@ -1643,6 +1654,10 @@ matched, zero rollbacks; a match whose state differs still re-simulates; GAME-39
 `predicted_projectiles_match_server_spawns` asserts zero rollbacks.
 
 **Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**From REPL-06.** As NETC-14's note: re-entry is a fresh `Spawn` with full state on the same
+NetEntity, and an owned entity of an owner-always class never leaves its owner, so a matched spawn
+is never undone by relevancy.
 
 **Review.** History after adoption is the server entity's; no handle to the local copy survives
 unless it is the same entity.

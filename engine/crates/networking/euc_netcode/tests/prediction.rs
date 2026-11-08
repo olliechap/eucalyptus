@@ -29,7 +29,7 @@ use euc_physics::{
 };
 use euc_reflect::Reflect;
 use euc_replication::{
-    replication_channels, NetClass, NetClassDesc, NetReplicate, Owner, Replicated,
+    replication_channels, NetClass, NetClassDesc, NetReplicate, Owner, RelevancyMode, Replicated,
     ReplicationChannels, ReplicationClient, ReplicationCommandsExt, ReplicationRegistry,
     ReplicationServer,
 };
@@ -565,7 +565,8 @@ impl Scene {
         add_wall(&mut ph);
         server_world.insert_resource(ph);
         let channels = ReplicationChannels::from_layout(server_endpoint.layout()).unwrap();
-        let server = ReplicationServer::new(Arc::clone(&reg), channels);
+        let mut server = ReplicationServer::new(Arc::clone(&reg), channels);
+        server.set_relevancy_mode(RelevancyMode::Everyone);
         let mut clients = Vec::new();
         for i in 0..2 {
             let id = i as u64 + 1;

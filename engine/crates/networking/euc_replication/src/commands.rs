@@ -1,9 +1,10 @@
-//! Ownership commands (REPL-08). The trait is sealed, so the methods REPL-06 adds
-//! (`force_relevant`, `wake`) are additive.
+//! Ownership commands (REPL-08) and relevancy commands (REPL-06). The trait is sealed, so
+//! methods can be added.
 
 use euc_ecs::{Commands, Entity, World};
 use euc_transport::ConnectionId;
 
+use crate::relevancy::RelevancyRequests;
 use crate::{Owner, OwnerChange};
 
 mod sealed {
@@ -25,6 +26,24 @@ pub trait ReplicationCommandsExt: sealed::Sealed {
     ///   owner; a `t` it can no longer meet applies the next tick. Clients are told ahead, with
     ///   the tick it takes effect.
     fn set_owner(&mut self, e: Entity, owner: Option<ConnectionId>, at_tick: Option<u64>);
+
+    /// Makes `e` relevant to `client` until `until_tick` (inclusive), whatever its distance and
+    /// whatever any [`crate::RelevancyPolicy`] says: for kill cams and spectating a killer, so it
+    /// reaches the client even behind a wall. A later call for the same client replaces the
+    /// tick. Taken by the server's next send; on a client it does nothing.
+    fn force_relevant(&mut self, e: Entity, client: ConnectionId, until_tick: u64);
+
+    /// Ends `e`'s dormancy at the server's next send, as if it changed.
+    fn wake(&mut self, e: Entity);
+}
+
+fn requests(world: &mut World) -> &mut RelevancyRequests {
+    if world.resource::<RelevancyRequests>().is_none() {
+        world.insert_resource(RelevancyRequests::default());
+    }
+    world
+        .resource_mut::<RelevancyRequests>()
+        .expect("inserted above")
 }
 
 fn apply(world: &mut World, e: Entity, owner: Option<ConnectionId>, at_tick: Option<u64>) {
@@ -47,10 +66,26 @@ impl ReplicationCommandsExt for World {
     fn set_owner(&mut self, e: Entity, owner: Option<ConnectionId>, at_tick: Option<u64>) {
         apply(self, e, owner, at_tick);
     }
+
+    fn force_relevant(&mut self, e: Entity, client: ConnectionId, until_tick: u64) {
+        requests(self).force.push((e, client, until_tick));
+    }
+
+    fn wake(&mut self, e: Entity) {
+        requests(self).wake.push(e);
+    }
 }
 
 impl ReplicationCommandsExt for Commands<'_, '_> {
     fn set_owner(&mut self, e: Entity, owner: Option<ConnectionId>, at_tick: Option<u64>) {
         self.push(move |world| apply(world, e, owner, at_tick));
+    }
+
+    fn force_relevant(&mut self, e: Entity, client: ConnectionId, until_tick: u64) {
+        self.push(move |world| world.force_relevant(e, client, until_tick));
+    }
+
+    fn wake(&mut self, e: Entity) {
+        self.push(move |world| world.wake(e));
     }
 }

@@ -1,8 +1,11 @@
-//! The `repl.*` settings (`replication.settings.ron`). Nothing reads the config yet, so no row
-//! is `live`.
+//! The `repl.*` settings (`replication.settings.ron`). The server reads `repl.ring_ticks`
+//! (REPL-04), `repl.relevancy_hysteresis` and `repl.despawn_grace_s` (REPL-06); those rows are
+//! `live`.
 
 use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
+
+use crate::RelevancyMode;
 
 const SEND_HZ_KEY: &str = "repl.send_hz";
 const BUDGET_AVG_KEY: &str = "repl.budget_kbps_avg";
@@ -38,6 +41,9 @@ pub struct ReplicationConfig {
     pub mesh_handoff_hysteresis_m: u8,
     pub desync_check: bool,
     pub debug_relevancy: bool,
+    /// Not a setting: how the server picks each client's entities (REPL-06). `Spatial` unless
+    /// the game or a test says otherwise.
+    pub relevancy: RelevancyMode,
 }
 
 impl Default for ReplicationConfig {
@@ -57,11 +63,18 @@ impl Default for ReplicationConfig {
             mesh_handoff_hysteresis_m: 16,
             desync_check: false,
             debug_relevancy: false,
+            relevancy: RelevancyMode::Spatial,
         }
     }
 }
 
 impl ReplicationConfig {
+    /// See [`Self::relevancy`].
+    pub fn with_relevancy(mut self, mode: RelevancyMode) -> Self {
+        self.relevancy = mode;
+        self
+    }
+
     /// Reads every `repl.*` key through `get`. A value out of range or of the wrong kind keeps
     /// the default.
     pub fn from_settings(get: impl Fn(&str) -> Option<SettingValue>) -> Self {

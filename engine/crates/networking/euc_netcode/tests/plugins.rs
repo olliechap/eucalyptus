@@ -26,8 +26,8 @@ use euc_physics::{
 };
 use euc_reflect::Reflect;
 use euc_replication::{
-    replication_channels, NetClassDesc, NetReplicate, NetRole, Owner, Replicated, ReplicationHost,
-    ReplicationPlugin, ReplicationRegistry, ReplicationServer,
+    replication_channels, NetClassDesc, NetReplicate, NetRole, Owner, RelevancyMode, Replicated,
+    ReplicationConfig, ReplicationHost, ReplicationPlugin, ReplicationRegistry, ReplicationServer,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
@@ -489,7 +489,10 @@ impl Scene {
             reg,
         )
         .unwrap();
-        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+        // Every entity to every client until gameplay_net writes `NetOrigin` and views (REPL-06).
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host)
+            .unwrap()
+            .with_config(ReplicationConfig::default().with_relevancy(RelevancyMode::Everyone));
         server.add_plugin(&replication).unwrap();
         let netcode = NetcodeServerPlugin::new(
             &replication,
@@ -1158,7 +1161,10 @@ fn install_refuses_full_physics_and_mismatched_rates() {
         reg,
     )
     .unwrap();
-    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    // Every entity to every client until gameplay_net writes `NetOrigin` and views (REPL-06).
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host)
+        .unwrap()
+        .with_config(ReplicationConfig::default().with_relevancy(RelevancyMode::Everyone));
     let server = NetcodeServerPlugin::new(
         &replication,
         prediction(),
@@ -1191,7 +1197,10 @@ fn install_refuses_full_physics_and_mismatched_rates() {
         reg,
     )
     .unwrap();
-    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    // Every entity to every client until gameplay_net writes `NetOrigin` and views (REPL-06).
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host)
+        .unwrap()
+        .with_config(ReplicationConfig::default().with_relevancy(RelevancyMode::Everyone));
     let server = NetcodeServerPlugin::new(
         &replication,
         prediction(),
@@ -1221,7 +1230,10 @@ fn install_refuses_full_physics_and_mismatched_rates() {
         reg,
     )
     .unwrap();
-    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    // Every entity to every client until gameplay_net writes `NetOrigin` and views (REPL-06).
+    let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host)
+        .unwrap()
+        .with_config(ReplicationConfig::default().with_relevancy(RelevancyMode::Everyone));
     let mut config = NetcodeConfig::default();
     config.lag_compensation.cover_grace_ms = config.lag_compensation.server_rewind_ms + 1;
     let server = NetcodeServerPlugin::new(

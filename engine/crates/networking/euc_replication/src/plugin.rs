@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::{
-    ReplicationClient, ReplicationConfig, ReplicationError, ReplicationHost, ReplicationServer,
+    NetViews, ReplicationClient, ReplicationConfig, ReplicationError, ReplicationHost,
+    ReplicationServer,
 };
 
 /// The plugin's name in the kernel.
@@ -197,6 +198,9 @@ impl EnginePlugin for ReplicationPlugin {
                         let Ok(mut endpoint) = host.endpoint.lock() else {
                             return poisoned("endpoint");
                         };
+                        if let Some(views) = world.resource::<NetViews>() {
+                            core.apply_views(views);
+                        }
                         if let Err(e) = core.send(&mut world, &mut endpoint, ctx.tick.0) {
                             tracing::warn!("replication send failed: {e}");
                         }

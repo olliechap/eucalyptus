@@ -13,7 +13,11 @@ use euc_transport::{
 
 use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
-use crate::records::{key, Base, ByEntity, Facts, Hot, Reliable, Table, Views, SWEEP_TICKS};
+use crate::records::{
+    key, Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM,
+    SWEEP_TICKS,
+};
+use crate::relevancy::{ClientRelevancy, Relevancy, RelevancyRequests};
 use crate::rpc::{clear_rejected, push_rejected, Buckets, MAX_RECORDED_REJECTIONS};
 use crate::state::{ReplicatedState, SendReport};
 use crate::wire::{
@@ -22,10 +26,11 @@ use crate::wire::{
     MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
-    ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, OwnerChange,
-    ReplicationChannels, ReplicationCondition, ReplicationConfig, ReplicationError,
-    ReplicationRegistry, Rpc, RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind,
-    MAX_QUEUED_RPCS, MAX_RPC_BYTES,
+    ClientView, ComponentNetId, NetClass, NetEntity, NetId, NetOrigin, NetReplicate, NetTeam,
+    NetViews, Owner, OwnerChange, RelevancyMode, RelevancyPolicy, ReplicationChannels,
+    ReplicationCondition, ReplicationConfig, ReplicationError, ReplicationRegistry, Rpc,
+    RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind, ViewPoint, MAX_QUEUED_RPCS,
+    MAX_RPC_BYTES,
 };
 
 /// The tick rate a server's `Hello` carries until [`ReplicationServer::set_tick_rate`].
@@ -59,11 +64,13 @@ struct Record {
     template: Option<AssetId>,
     /// The entity's `Owner`, as last gathered.
     owner: Option<ConnectionId>,
+    /// Its `NetTeam`, as last gathered (REPL-06).
+    team: Option<NetTeam>,
 }
 
 /// One connection's view: what transport has accepted for it.
 #[derive(Debug, Default)]
-struct ClientView {
+struct ClientState {
     hello_sent: bool,
     /// The server `Hello`'s message, until transport acks it.
     hello_id: Option<MessageId>,
@@ -114,6 +121,8 @@ struct ClientView {
     rejections_recorded: usize,
     /// Whether a reliable multicast copy was dropped for a full queue, and warned about.
     warned_multicast: bool,
+    /// Its view point, team and relevant set (REPL-06).
+    rel: ClientRelevancy,
 }
 
 /// A `Multicast` RPC for the next send.
@@ -219,13 +228,14 @@ struct Scratch {
     counts: Vec<u32>,
     /// By NetEntity index: its position in this tick's change list, when `tick` is this one.
     change_pos: Vec<ChangePos>,
-    /// This tick's `Spawn`s, encoded once per (NetEntity, owned) and shared by every client
-    /// (REPL-20): the message and the components it carries.
+    /// This tick's `Spawn`s, encoded once per (NetEntity, facts) and shared by every client
+    /// with those facts (REPL-20): the message and the components it carries.
     spawn_msgs: Vec<SpawnMsg>,
     /// By NetEntity index: this tick's `spawn_msgs` entries.
     spawn_at: Vec<FactsAt>,
-    /// This tick's filtered state per (NetEntity, owns), shared by every client with those
-    /// facts (REPL-20), and by NetEntity index its entries.
+    /// This tick's filtered state per (NetEntity, facts), shared by every client with those
+    /// facts (REPL-20, keyed on the whole facts value since REPL-06), and by NetEntity index
+    /// its entries.
     facts_bufs: Vec<FactsState>,
     facts_used: usize,
     state_at: Vec<FactsAt>,
@@ -236,20 +246,20 @@ struct Scratch {
 struct FactsAt {
     tick: u64,
     net: u32,
-    /// By `owns`: the entry, or [`NO_ENTRY`].
-    slot: [u32; 2],
+    /// By the whole facts value: the entry, or [`NO_ENTRY`].
+    slot: [u32; FACTS_VALUES],
 }
 
-/// The entry for (`net`, `owns`) at `tick`, if one was made.
-fn facts_get(at: &[FactsAt], tick: u64, net: NetEntity, owns: Facts) -> Option<u32> {
+/// The entry for (`net`, `facts`) at `tick`, if one was made.
+fn facts_get(at: &[FactsAt], tick: u64, net: NetEntity, facts: Facts) -> Option<u32> {
     at.get(net.index() as usize)
         .filter(|a| a.tick == tick && a.net == net.to_bits())
-        .map(|a| a.slot[usize::from(owns)])
+        .map(|a| a.slot[usize::from(facts)])
         .filter(|&slot| slot != NO_ENTRY)
 }
 
-/// Records `slot` as the entry for (`net`, `owns`) at `tick`.
-fn facts_set(at: &mut Vec<FactsAt>, tick: u64, net: NetEntity, owns: Facts, slot: u32) {
+/// Records `slot` as the entry for (`net`, `facts`) at `tick`.
+fn facts_set(at: &mut Vec<FactsAt>, tick: u64, net: NetEntity, facts: Facts, slot: u32) {
     let i = net.index() as usize;
     if at.len() <= i {
         at.resize(i + 1, FactsAt::default());
@@ -259,10 +269,10 @@ fn facts_set(at: &mut Vec<FactsAt>, tick: u64, net: NetEntity, owns: Facts, slot
         *a = FactsAt {
             tick,
             net: net.to_bits(),
-            slot: [NO_ENTRY; 2],
+            slot: [NO_ENTRY; FACTS_VALUES],
         };
     }
-    a.slot[usize::from(owns)] = slot;
+    a.slot[usize::from(facts)] = slot;
 }
 
 /// An entity's `Spawn` for one value of the facts, this tick.
@@ -322,7 +332,7 @@ pub struct ReplicationServer {
     retired: BTreeSet<NetEntity>,
     /// The NetEntities this send retired, sorted.
     retired_now: Vec<NetEntity>,
-    clients: BTreeMap<ConnectionId, ClientView>,
+    clients: BTreeMap<ConnectionId, ClientState>,
     last_sent: Option<u64>,
     /// The send tick of the last `raise_older` sweep over the views' ticks (REPL-21).
     swept: u64,
@@ -370,6 +380,14 @@ pub struct ReplicationServer {
     rpc_filled: Vec<u16>,
     /// Whether `receive` leaves the inboxes for [`Self::clear_rpc_inboxes`] (the plugin).
     rpc_hold: bool,
+    // Relevancy (REPL-06).
+    relevancy: Relevancy,
+    /// `force_relevant` requests still running: `(entity, client, until_tick)`, sorted.
+    forced: Vec<(Entity, ConnectionId, u64)>,
+    /// Scratch for the full refresh.
+    refresh: Vec<NetEntity>,
+    /// Entities whose `NetTeam` changed this send, sorted.
+    team_changes: Vec<NetEntity>,
 }
 
 impl std::fmt::Debug for ReplicationServer {
@@ -409,6 +427,13 @@ impl ReplicationServer {
             ring_ticks,
         );
         let rpc_stats = RpcStats::new(registry.rpcs().map(|r| r.name));
+        let relevancy = Relevancy::new(
+            &registry,
+            config.relevancy,
+            config.relevancy_hysteresis,
+            config.despawn_grace_s,
+            DEFAULT_TICK_RATE,
+        );
         Self {
             gatherer: Gatherer::new(&registry),
             history,
@@ -449,6 +474,10 @@ impl ReplicationServer {
             rpc_stats,
             rpc_filled: Vec::new(),
             rpc_hold: false,
+            relevancy,
+            forced: Vec::new(),
+            refresh: Vec::new(),
+            team_changes: Vec::new(),
         }
     }
 
@@ -489,6 +518,89 @@ impl ReplicationServer {
     /// The tick rate the server's `Hello` announces; the plugin sets it from the kernel clock.
     pub fn set_tick_rate(&mut self, hz: u16) {
         self.tick_rate = hz;
+        self.relevancy.set_tick_rate(hz);
+    }
+
+    /// How the server picks each client's entities (REPL-06); `Spatial` unless the config said
+    /// otherwise. Set it before the first send.
+    pub fn set_relevancy_mode(&mut self, mode: RelevancyMode) {
+        self.relevancy.mode = mode;
+    }
+
+    pub fn relevancy_mode(&self) -> RelevancyMode {
+        self.relevancy.mode
+    }
+
+    /// Sets where `connection` looks from, for the next send on. In plugin mode the
+    /// `NetViews` resource is copied in before each send and overwrites this; call it directly
+    /// only when driving the core yourself. A client with no view sees no placed entity.
+    pub fn set_view(&mut self, connection: ConnectionId, view: Option<ViewPoint>) {
+        self.clients.entry(connection).or_default().rel.view = view;
+    }
+
+    /// Sets `connection`'s team, for `TeamOnly` components; `None` matches no entity. A change
+    /// sends the client full state for every entity it holds.
+    pub fn set_team(&mut self, connection: ConnectionId, team: Option<NetTeam>) {
+        let rel = &mut self.clients.entry(connection).or_default().rel;
+        if rel.team != team {
+            rel.team = team;
+            rel.team_changed = true;
+        }
+    }
+
+    /// Copies every client's view point and team from `views`: the plugin does this before each
+    /// send when the world has [`NetViews`].
+    pub fn apply_views(&mut self, views: &NetViews) {
+        for (&id, client) in &mut self.clients {
+            let rel = &mut client.rel;
+            rel.view = views.view(id);
+            let team = views.team(id);
+            if rel.team != team {
+                rel.team = team;
+                rel.team_changed = true;
+            }
+        }
+    }
+
+    /// Adds a policy after the ones already added; every client's candidates go through each in
+    /// order.
+    pub fn add_policy(&mut self, policy: impl RelevancyPolicy) {
+        self.relevancy.add_policy(Box::new(policy));
+    }
+
+    /// `connection`'s relevancy as of the last send, for tools and policies.
+    pub fn client_view(&self, connection: ConnectionId) -> Option<ClientView<'_>> {
+        let state = self.clients.get(&connection)?;
+        Some(Relevancy::client_view(connection, &state.rel))
+    }
+
+    /// Whether `net` is relevant to `connection` as of the last send, in grace included.
+    pub fn is_relevant(&self, connection: ConnectionId, net: NetEntity) -> bool {
+        self.clients
+            .get(&connection)
+            .is_some_and(|c| c.rel.is_relevant(net))
+    }
+
+    /// Whether `net` is dormant: unchanged for its class's `dormancy_after_s`, and nothing about
+    /// it waits to go to any client (newer state than a client's covered state, or a pending
+    /// spawn). REPL-07 leaves dormant entities out of priority.
+    pub fn is_dormant(&self, net: NetEntity) -> bool {
+        let Some(tick) = self.last_sent else {
+            return false;
+        };
+        if self.table.get(&net).is_none() || !self.relevancy.quiet(net, tick) {
+            return false;
+        }
+        let latest = self.history.changed_tick(net).unwrap_or(0);
+        self.clients.values().all(|c| {
+            if c.pending_spawn.contains(&net) {
+                return false;
+            }
+            match c.spawned.get(net) {
+                Some(sp) => sp.covered(tick).is_some_and(|b| b.tick >= latest),
+                None => !c.rel.is_relevant(net),
+            }
+        })
     }
 
     /// The newest sent tick's encoded state; `None` before the first send, and in
@@ -835,6 +947,7 @@ impl ReplicationServer {
         report.entities = u32::try_from(self.table.len()).unwrap_or(u32::MAX);
         self.new.sort_unstable_by_key(|(n, _)| *n);
         self.retired_now.sort_unstable();
+        self.update_relevancy(world, tick, full.is_some(), &mut report);
         self.owner_notes_net.clear();
         for (e, concerned) in self.owner_notes.drain(..) {
             if let Some(net) = self.by_entity.get(e) {
@@ -859,13 +972,13 @@ impl ReplicationServer {
             owner_notes: &self.owner_notes_net,
             pending_owner: &self.pending_owner,
             resync: self.mode == SendMode::Delta && self.gatherer.changes.resync,
-            new: &self.new,
             retired_now: &self.retired_now,
             ring: u64::from(self.ring_ticks),
             logged: &mut self.logged,
             scratch: &mut self.scratch,
             tick,
             id: ConnectionId(0),
+            team: None,
         };
         if cx.scratch.heads.len() < cx.changes.len() {
             cx.scratch.heads.resize(cx.changes.len(), NO_ENTRY);
@@ -891,9 +1004,12 @@ impl ReplicationServer {
         cx.scratch.facts_used = 0;
         for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
+                view.walked = false;
                 continue;
             };
             if !conn.is_connected() || !view.hello_ok {
+                // This pass's enters and leaves are not sent: the next send walks again.
+                view.walked = false;
                 continue;
             }
             if !view.hello_acked
@@ -904,6 +1020,7 @@ impl ReplicationServer {
             }
             report.clients += 1;
             cx.id = id;
+            cx.team = view.rel.team;
             send_client(&mut cx, conn, view, &mut report);
         }
         self.flush_rpcs(endpoint, &mut report);
@@ -912,6 +1029,137 @@ impl ReplicationServer {
         }
         self.free_retired();
         Ok(report)
+    }
+
+    /// Brings relevancy up to date with this send's entities, origins, teams, owners, changes
+    /// and requests, then runs the pass that gives every client its `entered` and `left`.
+    fn update_relevancy(
+        &mut self,
+        world: &mut World,
+        tick: u64,
+        full: bool,
+        report: &mut SendReport,
+    ) {
+        self.team_changes.clear();
+        let mut nets = std::mem::take(&mut self.refresh);
+        nets.clear();
+        if full || self.gatherer.changes.resync {
+            nets.extend(self.table.keys().copied());
+        } else {
+            nets.extend(self.new.iter().map(|(n, _)| *n));
+            for &e in &self.gatherer.changes.placed {
+                if let Some(net) = self.by_entity.get(e) {
+                    nets.push(net);
+                }
+            }
+            nets.extend_from_slice(&self.owner_changes);
+            nets.sort_unstable();
+            nets.dedup();
+        }
+        for &net in &nets {
+            self.refresh_one(world, net, tick);
+        }
+        self.refresh = nets;
+        // A team change is a facts change: full state to every client holding the entity.
+        if !self.team_changes.is_empty() {
+            self.team_changes.sort_unstable();
+            self.changes.extend_from_slice(&self.team_changes);
+            self.changes.sort_unstable();
+            self.changes.dedup();
+            self.owner_changes.extend_from_slice(&self.team_changes);
+            self.owner_changes.sort_unstable();
+            self.owner_changes.dedup();
+        }
+        for &net in &self.changes {
+            self.relevancy.touch(net, tick);
+        }
+        // `force_relevant` and `wake` requests.
+        if let Some(req) = world.resource_mut::<RelevancyRequests>() {
+            for (e, c, until) in req.force.drain(..) {
+                match self
+                    .forced
+                    .binary_search_by_key(&(e.to_bits(), c), |(fe, fc, _)| (fe.to_bits(), *fc))
+                {
+                    Ok(i) => self.forced[i].2 = until,
+                    Err(i) => self.forced.insert(i, (e, c, until)),
+                }
+            }
+            for e in req.wake.drain(..) {
+                if let Some(net) = self.by_entity.get(e) {
+                    self.relevancy.touch(net, tick);
+                }
+            }
+        }
+        self.forced
+            .retain(|(e, _, until)| *until >= tick && world.is_alive(*e));
+        self.relevancy.forced.clear();
+        for &(e, c, until) in &self.forced {
+            if let Some(net) = self.by_entity.get(e) {
+                self.relevancy.forced.push((c, net, until));
+            }
+        }
+        self.relevancy.forced.sort_unstable();
+        // A client's team change: every entity it holds goes again with its new facts.
+        for view in self.clients.values_mut() {
+            if std::mem::take(&mut view.rel.team_changed) {
+                let ClientState {
+                    spawned,
+                    queue,
+                    dirty,
+                    ..
+                } = view;
+                for i in 0..spawned.len() {
+                    let hot = spawned.hot_mut(i);
+                    let net = hot.net();
+                    dirty.push(net);
+                    enqueue(queue, hot, net);
+                }
+            }
+        }
+        let pass = self
+            .relevancy
+            .pass(tick, world, &mut self.clients, |c| &mut c.rel);
+        report.relevancy_enters = pass.enters;
+        report.relevancy_leaves = pass.leaves;
+        report.relevant = pass.relevant;
+        report.relevancy_visits = pass.visits;
+        report.relevancy_dropped = pass.dropped;
+        report.no_view = pass.no_view;
+        report.withheld_unplaced = self.relevancy.withheld_unplaced();
+        report.dormant = self.relevancy.quiet_count(tick);
+    }
+
+    /// The relevancy pass alone over every client's state, for benchmarks: no gather and no
+    /// send, so its enters and leaves are dropped. Returns the grid members visited and the
+    /// relevant entities, summed over clients.
+    #[doc(hidden)]
+    pub fn bench_relevancy_pass(&mut self, world: &World, tick: u64) -> (u32, u32) {
+        let pass = self
+            .relevancy
+            .pass(tick, world, &mut self.clients, |c| &mut c.rel);
+        (pass.visits, pass.relevant)
+    }
+
+    /// Reads one entity's origin, team and owner into relevancy and its record.
+    fn refresh_one(&mut self, world: &World, net: NetEntity, tick: u64) {
+        let Some(rec) = self.table.get_mut(&net) else {
+            return;
+        };
+        let origin = world.get::<NetOrigin>(rec.entity).map(|o| o.0 .0);
+        let team = world.get::<NetTeam>(rec.entity).copied();
+        if team != rec.team {
+            let new = self.new.binary_search_by_key(&net, |(n, _)| *n).is_ok();
+            rec.team = team;
+            if !new {
+                self.team_changes.push(net);
+            }
+        }
+        if self.relevancy.has(net) {
+            self.relevancy.set_origin(net, origin);
+            self.relevancy.set_owner(net, rec.owner);
+        } else {
+            self.relevancy.add(net, rec.class, origin, rec.owner, tick);
+        }
     }
 
     /// Queues a `ToClient` RPC for `connection`, sent in the next [`Self::send`] after that
@@ -939,12 +1187,13 @@ impl ReplicationServer {
     }
 
     /// Queues a `Multicast` RPC about `about`, sent in the next [`Self::send`] to every client
-    /// for which `about` is relevant then: today, one whose view has it spawned, checked after
-    /// that send's `Spawn`s ([`multicast_relevant`], which REPL-06's interest management
-    /// replaces). Refused as [`Self::send_rpc_to`] is, the queue being [`MAX_QUEUED_RPCS`] for
-    /// all clients together. A reliable copy transport refuses for backpressure waits in that
-    /// client's queue, in order, as a `ToClient` RPC does, and is dropped and counted only past
-    /// [`MAX_QUEUED_RPCS`]; any other refused copy is dropped and counted.
+    /// for which `about` is relevant then: one whose view has it spawned, checked after that
+    /// send's relevancy pass, `Spawn`s and `Despawn`s ([`multicast_relevant`]), so a client the
+    /// entity is not relevant to never gets it. Refused as [`Self::send_rpc_to`] is, the queue
+    /// being [`MAX_QUEUED_RPCS`] for all clients together. A reliable copy transport refuses for
+    /// backpressure waits in that client's queue, in order, as a `ToClient` RPC does, and is
+    /// dropped and counted only past [`MAX_QUEUED_RPCS`]; any other refused copy is dropped and
+    /// counted.
     pub fn multicast<R: Rpc>(&mut self, about: NetEntity, rpc: R) -> Result<(), ReplicationError> {
         let (id, reliable) = self.outgoing::<R>(RpcDirection::Multicast)?;
         if self.rpc_multicast.len() >= MAX_QUEUED_RPCS {
@@ -1062,8 +1311,11 @@ impl ReplicationServer {
     pub fn view(&self, world: &World, connection: ConnectionId) -> Option<ReplicatedState> {
         let view = self.clients.get(&connection)?;
         let mut state = ReplicatedState::default();
-        for hot in view.spawned.iter() {
-            let net = &hot.net();
+        if !view.hello_ok {
+            return Some(state);
+        }
+        // By the relevance verdict, never by what was sent: a lost `Spawn` shows (REPL-06).
+        for net in &view.rel.relevant {
             let Some(rec) = self.table.get(net) else {
                 continue;
             };
@@ -1071,8 +1323,10 @@ impl ReplicationServer {
                 continue;
             }
             let owner = world.get::<Owner>(rec.entity).map(|o| o.0);
+            let team = world.get::<NetTeam>(rec.entity).copied();
+            let facts = facts_of(owner, team, connection, view.rel.team);
             state.add(&self.registry, world, *net, rec.entity, |id| {
-                passes(self.meta[usize::from(id.index())].1, owner, connection)
+                passes(self.meta[usize::from(id.index())].1, facts)
             });
         }
         Some(state)
@@ -1103,7 +1357,7 @@ impl ReplicationServer {
         });
         for c in endpoint.connections() {
             if c.is_connected() && !self.clients.contains_key(&c.id()) {
-                self.clients.insert(c.id(), ClientView::default());
+                self.clients.insert(c.id(), ClientState::default());
             }
         }
         let mut hello = None;
@@ -1315,6 +1569,7 @@ impl ReplicationServer {
         self.logged.remove(&rec.entity.to_bits());
         self.retired.insert(net);
         self.history.despawn(net);
+        self.relevancy.remove(net);
         world.is_alive(rec.entity).then_some(rec.entity)
     }
 
@@ -1359,6 +1614,7 @@ impl ReplicationServer {
                 class,
                 template,
                 owner: world.get::<Owner>(entity).map(|o| o.0),
+                team: world.get::<NetTeam>(entity).copied(),
             },
         );
         self.by_entity.insert(entity, net);
@@ -1438,7 +1694,7 @@ fn restore_net_id(world: &mut World, entity: Entity, net: NetEntity) {
 }
 
 /// Forgets every baseline and flight, and queues every spawned entity.
-fn reset_baselines(view: &mut ClientView) {
+fn reset_baselines(view: &mut ClientState) {
     view.flights.clear();
     view.members.clear();
     view.queue.clear();
@@ -1471,13 +1727,13 @@ fn enqueue(view_queue: &mut Vec<NetEntity>, sp: &mut Hot, net: NetEntity) {
 
 /// A `SnapshotNack` for `net`: its baselines go, its delta flights no longer make one, and it is
 /// queued for full state.
-fn on_nack(view: &mut ClientView, net: NetEntity) {
+fn on_nack(view: &mut ClientState, net: NetEntity) {
     forget_baselines(view, net, false);
 }
 
 /// Drops `net`'s baselines and queues it; its delta flights (and with `all`, its full ones) no
 /// longer make a baseline when acked.
-fn forget_baselines(view: &mut ClientView, net: NetEntity, all: bool) {
+fn forget_baselines(view: &mut ClientState, net: NetEntity, all: bool) {
     let Some(sp) = view.spawned.get_mut(net) else {
         return;
     };
@@ -1492,7 +1748,7 @@ fn forget_baselines(view: &mut ClientView, net: NetEntity, all: bool) {
 }
 
 /// Transport acked (`true`) or lost `msg`: the baselines of its entities move.
-fn settle(view: &mut ClientView, msg: MessageId, acked: bool, now: u64) {
+fn settle(view: &mut ClientState, msg: MessageId, acked: bool, now: u64) {
     let Ok(at) = view.flights.binary_search_by_key(&msg.0, |f| f.id.0) else {
         return;
     };
@@ -1506,7 +1762,7 @@ fn settle(view: &mut ClientView, msg: MessageId, acked: bool, now: u64) {
 }
 
 /// `now` is at or after every tick the view holds.
-fn resolve(view: &mut ClientView, flight: Flight, acked: bool, now: u64) {
+fn resolve(view: &mut ClientState, flight: Flight, acked: bool, now: u64) {
     let first = (flight.start - view.member_base) as usize;
     for k in first..first + flight.len as usize {
         let Some(&m) = view.members.get(k) else {
@@ -1539,7 +1795,7 @@ fn resolve(view: &mut ClientView, flight: Flight, acked: bool, now: u64) {
     }
 }
 
-fn pop_done(view: &mut ClientView) {
+fn pop_done(view: &mut ClientState) {
     while view.flights.front().is_some_and(|f| f.done) {
         if let Some(f) = view.flights.pop_front() {
             let end = f.start + u64::from(f.len);
@@ -1551,28 +1807,33 @@ fn pop_done(view: &mut ClientView) {
     }
 }
 
-/// Whether a component with `condition` goes to `client` on an entity owned by `owner`.
-fn passes(
-    condition: ReplicationCondition,
+/// A client's facts for an entity owned by `owner` with team `team`: `client` owns it, and
+/// both have the same team (a missing team matches nothing).
+fn facts_of(
     owner: Option<ConnectionId>,
+    team: Option<NetTeam>,
     client: ConnectionId,
-) -> bool {
-    match condition {
-        ReplicationCondition::All => true,
-        ReplicationCondition::OwnerOnly => owner == Some(client),
-        ReplicationCondition::SkipOwner => owner != Some(client),
-        // Teams arrive with REPL-06 and custom conditions with REPL-17: until then, withheld.
-        ReplicationCondition::TeamOnly | ReplicationCondition::Custom(_) => false,
+    client_team: Option<NetTeam>,
+) -> Facts {
+    let mut facts = 0;
+    if owner == Some(client) {
+        facts |= OWNS;
     }
+    if team.is_some() && team == client_team {
+        facts |= SAME_TEAM;
+    }
+    facts
 }
 
-/// Whether a component with `condition` passes for a client with `owns`.
-fn passes_facts(condition: ReplicationCondition, owns: Facts) -> bool {
+/// Whether a component with `condition` goes to a client with `facts`.
+fn passes(condition: ReplicationCondition, facts: Facts) -> bool {
     match condition {
         ReplicationCondition::All => true,
-        ReplicationCondition::OwnerOnly => owns,
-        ReplicationCondition::SkipOwner => !owns,
-        ReplicationCondition::TeamOnly | ReplicationCondition::Custom(_) => false,
+        ReplicationCondition::OwnerOnly => facts & OWNS != 0,
+        ReplicationCondition::SkipOwner => facts & OWNS == 0,
+        ReplicationCondition::TeamOnly => facts & SAME_TEAM != 0,
+        // Custom conditions arrive with REPL-17: until then, withheld.
+        ReplicationCondition::Custom(_) => false,
     }
 }
 
@@ -1625,17 +1886,25 @@ struct SendCtx<'a> {
     owner_notes: &'a [(NetEntity, Concerned)],
     pending_owner: &'a BTreeMap<u64, (Entity, Option<ConnectionId>, u64)>,
     resync: bool,
-    /// This send's new NetEntities and the ones it retired, sorted.
-    new: &'a [(NetEntity, Entity)],
+    /// The NetEntities this send retired, sorted.
     retired_now: &'a [NetEntity],
     ring: u64,
     logged: &'a mut BTreeSet<u64>,
     scratch: &'a mut Scratch,
     tick: u64,
     id: ConnectionId,
+    /// The client's team.
+    team: Option<NetTeam>,
 }
 
 impl SendCtx<'_> {
+    /// This client's facts for `net`.
+    fn facts(&self, net: NetEntity) -> Facts {
+        self.table
+            .get(&net)
+            .map_or(0, |r| facts_of(r.owner, r.team, self.id, self.team))
+    }
+
     fn log_once(&mut self, net: NetEntity, what: &str) {
         if let Some(rec) = self.table.get(&net)
             && self.logged.insert(rec.entity.to_bits())
@@ -1668,9 +1937,9 @@ impl SendCtx<'_> {
 }
 
 /// Whether a `Multicast` RPC about `about` goes to the client with `view`: whether the view has
-/// it spawned. The one place multicast relevance is decided; REPL-06's interest management
-/// replaces it.
-fn multicast_relevant(view: &ClientView, about: NetEntity) -> bool {
+/// it spawned. Since REPL-06 a spawned entity is one relevant to the client, or one leaving
+/// its view whose `Despawn` has not gone yet. The one place multicast relevance is decided.
+fn multicast_relevant(view: &ClientState, about: NetEntity) -> bool {
     view.spawned.contains(about)
 }
 
@@ -1740,6 +2009,21 @@ fn block(report: &mut SendReport, reliable: &mut bool) {
 
 /// Sends `msg` (already written into `buf[..len]`), counting it.
 fn put(conn: &mut Connection, channel: ChannelId, bytes: &[u8], report: &mut SendReport) -> Put {
+    #[cfg(feature = "test-faults")]
+    if let Some(fault) = crate::faults::take(conn.id(), bytes) {
+        return match fault {
+            crate::faults::SendFault::Blocked => Put::Blocked,
+            crate::faults::SendFault::TooBig => {
+                report.too_big += 1;
+                Put::TooBig
+            }
+            crate::faults::SendFault::Failed => {
+                report.encode_errors += 1;
+                Put::Failed
+            }
+            crate::faults::SendFault::Swallow => Put::Sent(MessageId(u64::MAX)),
+        };
+    }
     match conn.send(channel, bytes) {
         Ok(id) => {
             report.messages += 1;
@@ -1780,7 +2064,7 @@ fn write_msg(
 fn send_client(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
-    view: &mut ClientView,
+    view: &mut ClientState,
     report: &mut SendReport,
 ) {
     let tick = cx.tick;
@@ -1807,8 +2091,10 @@ fn send_client(
     }
 
     // What to despawn and what to spawn, each in NetEntity order. The first send walks the
-    // table; after that only this send's retired and new entities and what a refused or failed
-    // write held back (REPL-20).
+    // relevant set; after that only this send's retired entities, relevancy's enters and
+    // leaves, and what a refused or failed write held back (REPL-20). Every list is checked
+    // against relevance, so a held `Spawn` for an entity that left, or a held `Despawn` for one
+    // that came back, is dropped (REPL-06).
     let mut nets = std::mem::take(&mut cx.scratch.nets);
     let mut spawns = std::mem::take(&mut cx.scratch.spawns);
     nets.clear();
@@ -1816,26 +2102,35 @@ fn send_client(
     if view.walked {
         nets.append(&mut view.pending_despawn);
         nets.extend_from_slice(cx.retired_now);
+        nets.extend_from_slice(&view.rel.left);
         spawns.append(&mut view.pending_spawn);
-        spawns.extend(cx.new.iter().map(|(n, _)| *n));
+        spawns.extend_from_slice(&view.rel.entered);
         report.reliable_visits += (nets.len() + spawns.len()) as u32;
         nets.sort_unstable();
         nets.dedup();
-        nets.retain(|n| view.spawned.contains(*n));
+        nets.retain(|n| {
+            view.spawned.contains(*n) && (cx.table.get(n).is_none() || !view.rel.is_relevant(*n))
+        });
         spawns.sort_unstable();
         spawns.dedup();
-        spawns.retain(|n| cx.table.get(n).is_some() && !view.spawned.contains(*n));
+        spawns.retain(|n| {
+            cx.table.get(n).is_some() && !view.spawned.contains(*n) && view.rel.is_relevant(*n)
+        });
     } else {
         nets.extend(
             view.spawned
                 .iter()
                 .map(Hot::net)
-                .filter(|n| cx.table.get(n).is_none()),
+                .filter(|n| cx.table.get(n).is_none() || !view.rel.is_relevant(*n)),
         );
         nets.sort_unstable();
-        spawns.extend(cx.table.keys().filter(|n| !view.spawned.contains(**n)));
-        spawns.sort_unstable();
-        report.reliable_visits += (view.spawned.len() + cx.table.len()) as u32;
+        spawns.extend(
+            view.rel
+                .relevant
+                .iter()
+                .filter(|n| cx.table.get(n).is_some() && !view.spawned.contains(**n)),
+        );
+        report.reliable_visits += (view.spawned.len() + view.rel.relevant.len()) as u32;
         view.walked = true;
     }
     let restore = |cx: &mut SendCtx<'_>, nets, spawns| {
@@ -1878,15 +2173,14 @@ fn send_client(
             let Some(rec) = cx.table.get(&net) else {
                 continue;
             };
-            let owner = rec.owner;
-            let owned = owner == Some(cx.id);
-            let made = facts_get(&cx.scratch.spawn_at, tick, net, owned);
+            let facts = cx.facts(net);
+            let owned = facts & OWNS != 0;
+            let made = facts_get(&cx.scratch.spawn_at, tick, net, facts);
             if made.is_none() {
                 let mut comps: Vec<(ComponentNetId, Enc)> = Vec::new();
                 let meta = cx.meta;
-                let me = cx.id;
                 let present = cx.source.each(net, |id, bits, bytes| {
-                    if passes(meta[usize::from(id.index())].1, owner, me) {
+                    if passes(meta[usize::from(id.index())].1, facts) {
                         comps.push((
                             id,
                             Enc {
@@ -1912,9 +2206,9 @@ fn send_client(
                 };
                 let slot = cx.scratch.spawn_msgs.len() as u32;
                 cx.scratch.spawn_msgs.push(SpawnMsg { msg, comps });
-                facts_set(&mut cx.scratch.spawn_at, tick, net, owned, slot);
+                facts_set(&mut cx.scratch.spawn_at, tick, net, facts, slot);
             }
-            let Some(spawn) = facts_get(&cx.scratch.spawn_at, tick, net, owned)
+            let Some(spawn) = facts_get(&cx.scratch.spawn_at, tick, net, facts)
                 .and_then(|slot| cx.scratch.spawn_msgs.get(slot as usize))
             else {
                 continue;
@@ -2011,7 +2305,11 @@ fn send_client(
                     restore(cx, nets, spawns);
                     return;
                 }
-                Put::TooBig | Put::Failed => cx.log_once(net, "an `Ownership` failed to send"),
+                Put::TooBig => cx.log_once(net, "an `Ownership` larger than the `events` limit"),
+                Put::Failed => {
+                    view.ownership.push(net);
+                    cx.log_once(net, "an `Ownership` failed to send");
+                }
             }
         }
         cx.scratch.owned = list;
@@ -2047,12 +2345,11 @@ fn send_client(
     report.reliable_visits += nets.len() as u32;
     let mut bufs = std::mem::take(&mut cx.scratch.facts_bufs);
     'entities: for &net in &nets {
-        let owner = cx.owner(net);
         let meta = cx.meta;
         // The entity's state for this client's facts, filtered and sized once per tick for
         // every client with the same facts (REPL-20).
-        let owns = owner == Some(cx.id);
-        let idx = match facts_get(&cx.scratch.state_at, tick, net, owns) {
+        let facts = cx.facts(net);
+        let idx = match facts_get(&cx.scratch.state_at, tick, net, facts) {
             Some(idx) => idx as usize,
             None => {
                 let idx = cx.scratch.facts_used;
@@ -2062,9 +2359,8 @@ fn send_client(
                 }
                 let entry = &mut bufs[idx];
                 entry.state.clear();
-                let me = cx.id;
                 entry.present = cx.source.each(net, |id, bits, bytes| {
-                    if passes(meta[usize::from(id.index())].1, owner, me) {
+                    if passes(meta[usize::from(id.index())].1, facts) {
                         entry.state.push(id, bits, bytes);
                     }
                 });
@@ -2080,7 +2376,7 @@ fn send_client(
                     }
                 }
                 entry.body_bits = body + varuint_bits(count);
-                facts_set(&mut cx.scratch.state_at, tick, net, owns, idx as u32);
+                facts_set(&mut cx.scratch.state_at, tick, net, facts, idx as u32);
                 idx
             }
         };
@@ -2154,7 +2450,11 @@ fn send_client(
                     return;
                 }
                 Put::TooBig => cx.log_once(net, "a component larger than the `events` limit"),
-                Put::Failed => cx.log_once(net, "an `EventState` failed to send"),
+                Put::Failed => {
+                    // Tried again next send, like a refused write (REPL-20 review, N1).
+                    view.dirty.push(net);
+                    cx.log_once(net, "an `EventState` failed to send");
+                }
             }
         }
     }
@@ -2180,7 +2480,7 @@ fn send_client(
 fn send_slot(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
-    view: &mut ClientView,
+    view: &mut ClientState,
     report: &mut SendReport,
 ) {
     if !view.slot_set {
@@ -2203,7 +2503,7 @@ fn send_slot(
 }
 
 /// The bits the view's owner slot adds to a `SnapshotMsg`, when it is set.
-fn slot_bits(view: &ClientView) -> u64 {
+fn slot_bits(view: &ClientState) -> u64 {
     if view.slot_set {
         8 * view.slot.len() as u64
     } else {
@@ -2216,7 +2516,7 @@ fn slot_bits(view: &ClientView) -> u64 {
 fn send_full_states(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
-    view: &mut ClientView,
+    view: &mut ClientState,
     report: &mut SendReport,
     limit_bits: u64,
 ) {
@@ -2228,15 +2528,13 @@ fn send_full_states(
             continue;
         }
         let net = &sp.net();
-        let owner = cx.owner(*net);
-        let facts = owner == Some(cx.id);
+        let facts = cx.facts(*net);
         cx.scratch.target.clear();
         let target = &mut cx.scratch.target;
         let meta = cx.meta;
-        let id = cx.id;
         if !cx.source.each(*net, |c, bits, bytes| {
             let (stream, condition) = meta[usize::from(c.index())];
-            if stream == StreamKind::Snapshot && passes(condition, owner, id) {
+            if stream == StreamKind::Snapshot && passes(condition, facts) {
                 target.push(c, bits, bytes);
             }
         }) {
@@ -2493,7 +2791,7 @@ fn write_snapshot(
 fn send_deltas(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
-    view: &mut ClientView,
+    view: &mut ClientState,
     report: &mut SendReport,
     limit_bits: u64,
 ) {
@@ -2549,7 +2847,7 @@ fn send_deltas(
         if sp.oversize() || cx.history.born(net).is_none() {
             continue;
         }
-        let facts = rec.owner == Some(cx.id);
+        let facts = facts_of(rec.owner, rec.team, cx.id, cx.team);
         let latest = cx.history.changed_tick(net).unwrap_or(0);
         let needs = match sp.covered(tick) {
             None => true,
@@ -2557,7 +2855,7 @@ fn send_deltas(
         };
         // An owned entity goes to its owner every tick, unchanged or not (REPL-24), up to the
         // owned cap a tick; the rest wait for the next tick's round robin.
-        if facts {
+        if facts & OWNS != 0 {
             if owned_planned >= OWNED_RESEND_CAP && !needs {
                 report.owned_resends_deferred += 1;
                 continue;
@@ -2581,7 +2879,7 @@ fn send_deltas(
             // Nothing the client lacks. With nothing newer in flight it is covered as it is;
             // otherwise it goes, so the client ends on this tick's state.
             let sp = view.spawned.hot_mut(slot);
-            if !facts && sp.covered_is_acked() && !sp.resent() {
+            if facts & OWNS == 0 && sp.covered_is_acked() && !sp.resent() {
                 sp.set_covered(Some(Base { tick, facts }));
                 continue;
             }
@@ -2650,7 +2948,7 @@ fn send_deltas(
         if view.resend.contains(&net) {
             continue;
         }
-        let facts = cx.table.get(&net).is_some_and(|r| r.owner == Some(cx.id));
+        let facts = cx.facts(net);
         let latest = cx.history.changed_tick(net).unwrap_or(0);
         let behind = sp
             .acked(tick)
@@ -2705,7 +3003,7 @@ fn order_plan(scratch: &mut Scratch, plan: &mut Vec<Planned>, ring: u64) {
 fn flush_plan(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
-    view: &mut ClientView,
+    view: &mut ClientState,
     report: &mut SendReport,
     plan: &mut Vec<Planned>,
     limit_bits: u64,
@@ -2755,7 +3053,7 @@ fn flush_plan(
                         facts: p.facts,
                     }));
                     // An owned entity resends every tick until acked, up to the cap.
-                    if p.facts {
+                    if p.facts & OWNS != 0 {
                         if view.resend.len() < OWNED_RESEND_CAP {
                             sp.cover_acked();
                             view.resend.push(p.net);
@@ -2853,7 +3151,7 @@ fn filtered(
 ) {
     out.clear();
     for (id, bits, bytes) in history.components_at(net, tick) {
-        if passes_facts(meta[usize::from(id.index())].1, facts) {
+        if passes(meta[usize::from(id.index())].1, facts) {
             out.push(id, bits, bytes);
         }
     }
@@ -2913,19 +3211,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn passes_matches_passes_facts() {
+    fn facts_decide_each_condition() {
         let me = ConnectionId(1);
-        for condition in [
-            ReplicationCondition::All,
-            ReplicationCondition::OwnerOnly,
-            ReplicationCondition::SkipOwner,
-            ReplicationCondition::TeamOnly,
-        ] {
-            for owner in [None, Some(me), Some(ConnectionId(2))] {
-                assert_eq!(
-                    passes(condition, owner, me),
-                    passes_facts(condition, owner == Some(me))
-                );
+        let (red, blue) = (Some(NetTeam(1)), Some(NetTeam(2)));
+        for owner in [None, Some(me), Some(ConnectionId(2))] {
+            for team in [None, red, blue] {
+                for mine in [None, red] {
+                    let facts = facts_of(owner, team, me, mine);
+                    let owns = owner == Some(me);
+                    let same = team.is_some() && team == mine;
+                    assert!(passes(ReplicationCondition::All, facts));
+                    assert_eq!(passes(ReplicationCondition::OwnerOnly, facts), owns);
+                    assert_eq!(passes(ReplicationCondition::SkipOwner, facts), !owns);
+                    assert_eq!(passes(ReplicationCondition::TeamOnly, facts), same);
+                }
             }
         }
     }

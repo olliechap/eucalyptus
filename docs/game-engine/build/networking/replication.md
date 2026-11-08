@@ -1356,7 +1356,7 @@ items.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-20 | todo |
+| P3b | L | REPL-20 | review |
 
 **Goal.** A spatial grid, relevancy classes, hysteresis and dormancy at 16 clients.
 
@@ -1387,6 +1387,43 @@ retry.
 
 **Review.** Policy hook ready for anti-cheat's visibility rules (REPL-14).
 
+**Built.** On the plan ruled in `reviews/repl06-plan-review.md` (R1 to R10, Q4 overruled: a
+policy's `Drop` acts at once). The module spec's Implementation status has the whole; in short:
+- `RelevancyMode::Spatial` is the default and withholds an entity that is not global, owned (when
+  its class is owner-always), forced or placed in range. The shared test `Session`, the netcode
+  plugin tests and `euc_gameplay_net`'s harness set `Everyone`, until GAME-41 gives the pawn its
+  inputs.
+- `NetOrigin(WorldPos)` places an entity; `set_view` or the `NetViews` resource (which wins under
+  the plugin) places a client. A 2D grid of 128 m columns, no hashing, behind a crate-private
+  `CellIndex` seam shaped like `cell_membership` (one batched query, members listed once per
+  cell), so WPART-17 replaces the grid and not the pass.
+- Enter at `r`, stay to `repl.relevancy_hysteresis × r`, then `repl.despawn_grace_s` (as
+  `ceil(s × tick_hz)` ticks) before leaving; both settings are live. Squared distances, `≤` at both
+  edges, NetEntity order.
+- Policies: new candidates are judged by every policy the tick they enter, the rest on each
+  policy's cadence offset by connection; `Drop` acts at once; `Scale` is kept (counted as `Keep`
+  until REPL-07). `force_relevant` skips policies and distance, by design (kill cams, spectating a
+  killer), as do global and owner-always entities.
+- The reliable path's spawn and despawn lists check relevance (R3); the oracle `view()` filters by
+  the relevant set, computed apart from `spawned`, so a lost `Spawn` fails `check_all` (R4, and
+  REPL-20's N2).
+- `NetTeam(u16)`: facts are a bitset (owns, same team), every per-tick cache keys on the whole
+  value, `None` never matches.
+- Dormancy is state and stats only (`is_dormant`, `wake`), the class value always wins, and
+  `repl.dormancy_s` stays not live.
+- The `test-faults` feature's send-fault hook closes REPL-20's N1: tests inject `Blocked`,
+  `TooBig`, `Failed` and a swallowed send per connection and message kind. It found that an
+  `EventState` or `Ownership` send transport failed was never retried; both are now.
+- **Measured.** `bench_repl_relevancy_16x60` (mixed radii over 1 km², reported, no gate row):
+  1.0 ms a tick median, 357 relevant per client. `measure_relevancy_64x10k` (the pass alone, 64
+  clients, 10,000 entities over 11 km × 11 km, for REPL-13): 7.1 µs per client per tick, 0.46 ms
+  a tick, 327 grid visits and 20 relevant per client. `bench_repl_16x60` unchanged at 0.6 ms.
+- **Allocation.** A spatial send with moving views allocates nothing once warm
+  (`tests/alloc.rs`); a tick with entities entering and leaving does, in the spawn and despawn
+  path, which is not gated here (REPL-23).
+- Tests: `tests/relevancy.rs` (15), mutation-checked for the team cache keyed on owns only, new
+  candidates judged only on the policy's cadence, and an `EventState` failure not retried.
+
 ### REPL-07 Priorities and the bandwidth budgeter
 
 | Milestone | Size | Depends on | Status |
@@ -1412,6 +1449,11 @@ ruling.
 **Review.** No entity starves indefinitely.
 
 **From REPL-24.** Budgets never drop an owned entity's entry to its owner.
+
+**From REPL-06.** Policies run before priority, and the pass already computes, per candidate,
+`distance_m`, `in_view` and the `Scale` verdict, and per entity whether it is dormant
+(`is_dormant`). REPL-06 keeps only membership: REPL-07 stores what the accumulator needs (the
+verdict's scale is treated as `Keep` until then), and gives dormancy its bandwidth effect.
 
 **From REPL-20.** At REPL-20 `bench_repl_16x60` measured a 0.6 ms median, and gather (0.10 ms)
 and the reliable checks (0.20 ms) sit outside the accumulator and the budget. If the 0.4 ms gate
@@ -1591,6 +1633,12 @@ policy drops.
 
 **Review.** Policy runs before priority.
 
+**From REPL-06.** The chain is in place: `add_policy`, new candidates judged by every policy the
+tick they enter, `Drop` acting at once with no grace, and `force_relevant` skipping policies.
+`tests/relevancy.rs` already has a cadence-4 policy dropping an entity that enters between its
+runs and is never spawned. What is left is the hook anti-cheat registers through and ACHT-03's
+policy, which keeps its own 150 ms hysteresis.
+
 ### REPL-12 Serialise-once cache and parallel packet build
 
 | Milestone | Size | Depends on | Status |
@@ -1617,6 +1665,11 @@ allocates twice per component per entity in the state history; size an entity's 
 
 **Scope.** Fairness guarantees, distance-based quantisation, dormancy at scale, JIP at 150 players,
 replay compression with trained dictionaries.
+
+**From REPL-06.** The relevancy pass for 64 clients over 10,000 entities on 11 km × 11 km costs
+7.1 µs per client per tick (0.46 ms a tick; `measure_relevancy_64x10k`). For 150 clients at 128 Hz
+stagger clients across ticks and gather by radius tier, and skip re-checking a dormant entity only
+with an epsilon measured from its last check.
 
 **From REPL-04.** `net.delta` (integer delta coding of slowly changing fields, What to build
 item 7) stays refused by `derive(NetCodec)` until this WP gives it a meaning in transport's key
