@@ -60,10 +60,8 @@ impl<'a> PhysicsSource<'a> {
 impl NavGeometrySource for PhysicsSource<'_> {
     fn triangles(&self, bounds: Aabb, out: &mut NavGeometry) {
         let (min, max) = self.world(bounds);
-        let filter = QueryFilter {
-            sensors: false,
-            ..self.filter
-        };
+        let mut filter = self.filter;
+        filter.sensors = false;
         let mut tris = Vec::new();
         self.query
             .triangles(min, max, self.origin, &filter, &mut tris);
@@ -104,10 +102,8 @@ impl NavGeometrySource for PhysicsSource<'_> {
             return;
         }
         let (min, max) = self.world(bounds);
-        let filter = QueryFilter {
-            sensors: false,
-            ..self.filter
-        };
+        let mut filter = self.filter;
+        filter.sensors = false;
         let mut tris: Vec<ColliderTriangle> = Vec::new();
         self.query
             .triangles(min, max, self.origin, &filter, &mut tris);

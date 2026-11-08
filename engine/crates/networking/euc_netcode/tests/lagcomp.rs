@@ -448,9 +448,11 @@ fn the_cover_rule_is_off_at_zero_grace_and_movers_are_never_cover() {
 
 /// The cover rule's cost for one server tick (NETC-07): 16 clients on full auto, each landing a
 /// hit at 60 Hz with a 100 ms grace. A quarter of the targets have been behind the wall for
-/// longer than the grace (every view casts), the rest are in the open (one ray). The views are
-/// built once and shared; each (shot, target) pair is checked once. Records the time and the
-/// rays a tick.
+/// longer than the grace (every view casts, one ray per collider), the rest are in the open (one
+/// ray). Each target is a pawn: its body's collider and nine hit zones (head, chest, pelvis, two
+/// arms, two thighs, two shins), ten hit-relevant colliders as the cover rule sees them (NETC-18,
+/// from NETC-07's review). The views are built once and shared; each (shot, target) pair is
+/// checked once. Records the time and the rays a tick.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_cover_rule_16() {
@@ -480,14 +482,44 @@ fn bench_cover_rule_16() {
             -(i as f64) + sway
         }
     };
+    // The hit zones, inside the body's box: (centre, half extents).
+    const ZONES: [([f32; 3], [f32; 3]); 9] = [
+        ([0.0, 0.8, 0.0], [0.1, 0.12, 0.1]),
+        ([0.0, 0.4, 0.0], [0.2, 0.25, 0.12]),
+        ([0.0, 0.0, 0.0], [0.18, 0.12, 0.12]),
+        ([-0.22, 0.4, 0.0], [0.03, 0.25, 0.05]),
+        ([0.22, 0.4, 0.0], [0.03, 0.25, 0.05]),
+        ([-0.1, -0.35, 0.0], [0.08, 0.22, 0.08]),
+        ([0.1, -0.35, 0.0], [0.08, 0.22, 0.08]),
+        ([-0.1, -0.78, 0.0], [0.06, 0.2, 0.06]),
+        ([0.1, -0.78, 0.0], [0.06, 0.2, 0.06]),
+    ];
     let targets: Vec<BodyHandle> = (0..16)
         .map(|i| {
-            hitbox(
+            let body = hitbox(
                 &mut physics,
                 BodyKind::Kinematic,
                 wp(x_of(i, 0), 0.0, 0.0),
                 Vec3::new(0.25, 1.0, 0.25),
-            )
+            );
+            for (at, half) in ZONES {
+                physics
+                    .attach_collider(
+                        body,
+                        &ColliderDesc {
+                            hit_relevant: true,
+                            local: euc_math::Transform {
+                                translation: Vec3::new(at[0], at[1], at[2]),
+                                ..euc_math::Transform::IDENTITY
+                            },
+                            ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(
+                                half[0], half[1], half[2],
+                            )))
+                        },
+                    )
+                    .unwrap();
+            }
+            body
         })
         .collect();
     let colliders: Vec<Vec<ColliderHandle>> =
@@ -525,7 +557,8 @@ fn bench_cover_rule_16() {
             rays.push(views.rays() as f64);
         }
         assert_eq!(covered, 4, "the four hidden targets");
-        assert!(views.rays() <= 80, "{} rays", views.rays());
+        // Four hidden pawns: 7 views by 10 colliders each; the open ones one ray each.
+        assert!(views.rays() <= 300, "{} rays", views.rays());
     }
     record("euc_netcode::bench_cover_rule_16", "ms", &samples);
     record("euc_netcode::bench_cover_rule_16_rays", "rays", &rays);

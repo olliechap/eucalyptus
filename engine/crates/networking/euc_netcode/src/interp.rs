@@ -599,7 +599,28 @@ pub(crate) trait Sampler: Send + Sync {
         smoothing: &SmoothingConfig,
         frame: &mut SampleFrame,
     );
+
+    /// Each remote entity with a pose that is drawn (has a `VisualOffset`): the offset that would
+    /// draw it at `render_tick`, the way [`Sampler::run`] draws it, appended to `out` (NETC-18's
+    /// press poses).
+    fn offsets_at(
+        &mut self,
+        world: &World,
+        render_tick: f64,
+        cap_s: f32,
+        out: &mut Vec<(Entity, VisualOffset)>,
+    );
 }
+
+type PressQuery<T> = QueryState<
+    (
+        Entity,
+        &'static InterpolationBuffer<T>,
+        &'static WorldTransform,
+        Option<&'static NetVisualOffset>,
+    ),
+    (Without<Predicted>, Without<Unspawned>, With<VisualOffset>),
+>;
 
 type Remote<T> = QueryState<
     (
@@ -641,6 +662,7 @@ fn hold(drawn: WorldTransform, to: (WorldPos, Quat)) -> NetVisualOffset {
 
 pub(crate) struct TypedSampler<T: Component> {
     remote: Option<Remote<T>>,
+    press: Option<PressQuery<T>>,
     taken: Option<Taken<T>>,
     /// Entities to give a `VisualOffset`, reused.
     insert: Vec<(Entity, VisualOffset)>,
@@ -659,6 +681,7 @@ impl<T: Component> TypedSampler<T> {
     pub(crate) fn new() -> Self {
         Self {
             remote: None,
+            press: None,
             taken: None,
             insert: Vec::new(),
             left: Vec::new(),
@@ -777,6 +800,25 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                     let _ = world.insert(e, Drawn(value));
                 }
             }
+        }
+    }
+
+    fn offsets_at(
+        &mut self,
+        world: &World,
+        render_tick: f64,
+        cap_s: f32,
+        out: &mut Vec<(Entity, VisualOffset)>,
+    ) {
+        let press = self.press.get_or_insert_with(|| QueryState::new(world));
+        for (e, buffer, wt, net) in press.iter(world) {
+            let Some(pose) = buffer
+                .sample(render_tick, cap_s)
+                .and_then(|s| s.value().pose())
+            else {
+                continue;
+            };
+            out.push((e, remote_offset(wt, pose, net)));
         }
     }
 }

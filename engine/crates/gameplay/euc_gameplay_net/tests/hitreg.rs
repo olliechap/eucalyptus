@@ -248,6 +248,9 @@ fn setup() -> Setup {
         aim: Some(aim_chest),
         server_netcode: None,
         client_netcode: None,
+        frames_per_tick: 1,
+        press_views: false,
+        press_ignored: false,
     }
 }
 
@@ -297,7 +300,7 @@ fn check(scene: &Scene, resolved: &[HitResolved], min_agreement: f64, in_window:
         assert_eq!(v.origin_mismatch, 0, "shooter {}: {v:?}", 2 * k);
         let hits = v.confirmed + v.adjusted + v.no_hit;
         assert!(
-            hits as f64 >= 0.9 * (v.claims() - v.too_old - v.warmup) as f64,
+            hits as f64 >= 0.9 * (v.claims() - v.too_old - v.in_cover - v.warmup) as f64,
             "shooter {} claimed too few hits: {v:?}",
             2 * k
         );
@@ -460,7 +463,7 @@ fn sixteen_players_hit_registration() {
         let all = verdicts(&scene);
         let sum = |f: fn(&VerdictCounts) -> u64| all.iter().map(f).sum::<u64>();
         let agreed = sum(|v| v.confirmed + v.adjusted + v.misses);
-        let judged = sum(|v| v.claims() - v.too_old - v.warmup + v.unmatched);
+        let judged = sum(|v| v.claims() - v.too_old - v.in_cover - v.warmup + v.unmatched);
         let w = scene.server_world.lock().unwrap();
         let lc = w.resource::<LagCompensator>().unwrap();
         let lag = lc.lag_estimate(scene.conn(0).unwrap()).unwrap().0;
@@ -475,4 +478,171 @@ fn sixteen_players_hit_registration() {
             resolved.iter().map(|r| f64::from(r.rewind_ms)).sum::<f64>() / resolved.len() as f64,
         );
     }
+}
+
+// ---------- NETC-18: the view time at the trigger press ----------
+
+/// Ticks between presses: the rifle's 300 rpm.
+const PRESS_EVERY: u64 = 12;
+
+/// The shooter taps fire (down one tick, up the next) every `PRESS_EVERY` ticks; the target
+/// strafes as in `script_for`.
+fn press_script(i: usize, t: u64) -> &'static [&'static str] {
+    if i.is_multiple_of(2) {
+        if (FIRE_START..FIRE_END).contains(&t) && (t - FIRE_START).is_multiple_of(PRESS_EVERY) {
+            &["fire"]
+        } else {
+            &[]
+        }
+    } else {
+        script_for(i, t)
+    }
+}
+
+/// The shooter aims at the trailing side of its target's drawn head, 3 cm inside its edge: a
+/// trace a fraction of a tick later than the frame on screen misses it. The target keeps its
+/// start yaw.
+fn aim_trailing_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
+    if i % 2 == 1 {
+        return Some((place(i).1, 0.0));
+    }
+    let own = world
+        .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+        .iter(world)
+        .next()?;
+    let lane = place(i + 1).0;
+    let remote: Vec<Entity> = world
+        .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
+        .iter(world)
+        .collect();
+    let target = remote.into_iter().min_by(|&a, &b| {
+        let d = |e| {
+            drawn_transform(world, e)
+                .map_or(f64::MAX, |t| t.position.relative_to(lane).length() as f64)
+        };
+        d(a).total_cmp(&d(b))
+    })?;
+    let drawn = drawn_transform(world, target)?;
+    // Its drawn velocity along the lane, from its buffer at render time.
+    let rt = world
+        .resource::<euc_netcode::InterpolationClock>()?
+        .render_tick()?;
+    let vx = world
+        .get::<euc_netcode::InterpolationBuffer<NetPawn>>(target)?
+        .sample(rt, 0.1)?
+        .value()
+        .vx;
+    let side = if vx > 0.5 {
+        -1.0
+    } else if vx < -0.5 {
+        1.0
+    } else {
+        0.0
+    };
+    let point = drawn
+        .position
+        .offset(Vec3::new(side * (HEAD_HALF.x - 0.03), HEAD_Y, 0.0));
+    let eye = eye_of(world, own)?;
+    Some(look_angles_to(world, own, eye, point))
+}
+
+fn press_scene(link: Link, ignored: bool) -> Scene {
+    Scene::with(
+        2,
+        link,
+        false,
+        Setup {
+            script_for: Some(press_script),
+            aim: Some(aim_trailing_head),
+            frames_per_tick: 4,
+            press_views: true,
+            press_ignored: ignored,
+            ..setup()
+        },
+    )
+}
+
+/// The shooter's press counts and view checks after `run`.
+fn press_counts(scene: &Scene) -> (euc_netcode::PressStats, euc_netcode::ConnectionViewStats) {
+    let presses = scene.clients[0]
+        .netcode
+        .inspect(|_, w, _| w.resource::<euc_netcode::PressViews>().unwrap().stats())
+        .unwrap();
+    let w = scene.server_world.lock().unwrap();
+    let view = w
+        .resource::<LagCompensator>()
+        .unwrap()
+        .connection_stats(scene.conn(0).unwrap())
+        .unwrap();
+    (presses, view)
+}
+
+fn in_head(resolved: &[HitResolved]) -> usize {
+    let head = HitZone::Head as u8;
+    resolved
+        .iter()
+        .filter(|r| matches!(r.verdict, HitVerdict::Confirmed { zone, .. } if zone == head))
+        .count()
+}
+
+/// A client drawing four frames a tick taps fire in the first frame after a tick, aimed at the
+/// trailing edge of a strafing target's head as drawn then; the shot goes out with the next
+/// tick's frame, three frames later. Its view time is the press's, so the server traces the
+/// frame the player saw: every claim is confirmed in the head, and an honest client's press
+/// views are never clamped, at a 60 ms and a 150 ms round trip.
+#[test]
+fn a_press_between_frames_is_traced_at_the_frame_on_screen() {
+    for link in [
+        CLEAN,
+        Link {
+            latency_ms: 75.0,
+            loss: 0.0,
+        },
+    ] {
+        let rtt = link.latency_ms * 2.0;
+        let mut scene = press_scene(link, false);
+        let resolved = run(&mut scene);
+        let (presses, view) = press_counts(&scene);
+        let confirmed = in_head(&resolved);
+        eprintln!(
+            "rtt {rtt}: {confirmed} of {} in the head; {presses:?}; clamped {} ceiling {}",
+            resolved.len(),
+            view.clamped,
+            view.ceiling_clamped
+        );
+        assert!(resolved.len() >= 40, "rtt {rtt}: {} claims", resolved.len());
+        assert!(
+            presses.used >= resolved.len() as u64,
+            "rtt {rtt}: {presses:?}"
+        );
+        assert_eq!(presses.unstamped_presses, 0, "rtt {rtt}: {presses:?}");
+        assert_eq!(view.clamped, 0, "rtt {rtt}: {view:?}");
+        assert_eq!(view.ceiling_clamped, 0, "rtt {rtt}: {view:?}");
+        assert!(
+            confirmed * 100 >= resolved.len() * 95,
+            "rtt {rtt}: {confirmed} of {} confirmed in the head: {:?}",
+            resolved.len(),
+            resolved.iter().map(|r| r.verdict).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// The mutation: the same presses, stamped and aimed the same way, but netcode not told the
+/// fire button, so the frame's view is the one at its build, three frames later. The server and
+/// the client trace a moment the player did not see, and the shots at the head's trailing edge
+/// are adjusted or miss.
+#[test]
+fn ignoring_the_press_loses_the_head() {
+    let mut scene = press_scene(CLEAN, true);
+    let resolved = run(&mut scene);
+    let (presses, _) = press_counts(&scene);
+    let confirmed = in_head(&resolved);
+    eprintln!("{confirmed} of {} in the head; {presses:?}", resolved.len());
+    assert_eq!(presses.used, 0);
+    assert!(resolved.len() >= 40, "{} claims", resolved.len());
+    assert!(
+        confirmed * 2 < resolved.len(),
+        "{confirmed} of {} confirmed in the head",
+        resolved.len()
+    );
 }

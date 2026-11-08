@@ -1769,7 +1769,7 @@ still goes through the prediction sink only.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-07, NETC-17 | todo |
+| P3b | S | NETC-07, NETC-17 | review |
 
 **Goal.** A shot's view time is the render tick the client drew when the trigger was pressed,
 not when the frame was built. The client records the render tick at each press edge (not
@@ -1800,3 +1800,57 @@ person approves one.
 > - `ShotImpact` names the target even when the cover rule refused the hit.
 > - `hitreg.rs`'s formulas do not subtract `in_cover`.
 > - At the minimum `physics.rewind_ticks`, a projectile at the window's edge flies live.
+
+**Built.** Provisional on: NETC-07 and NETC-17 (`review`). One PR, on the plan the Decision Maker
+ruled (`PressViews::record` from the game's pump, the mask in `NetcodeConfig`, the review items
+here with the statics limit as its own physics WP).
+- **Press views.** `euc_netcode`'s `PressViews` (new `src/press.rs`), a client world resource: a
+  fixed ring of `PRESS_VIEWS` (8) presses, each a button and the render tick on screen when the
+  game handled it, and the drawn render tick, which `PredictionClient::interpolate` sets at each
+  `Extract`. `record(button)` stamps a press (`false` and counted in `dropped` when the ring is full
+  or nothing has been drawn); `stats()` gives `PressStats { recorded, used, unstamped_presses,
+  dropped }`. There is no engine-owned input pump, so the game calls `record`; a game that does
+  not keeps today's per-frame view and counts each masked press as unstamped (logged once, debug).
+- **The frame's view.** `NetcodeConfig::view_press_buttons: u64` (default 0; game wiring, not a
+  setting) names the buttons whose press takes its view; `NetcodeClientPlugin::new` refuses a bit
+  past the input schema's buttons. A frame with a masked press (an edge, or the button down where
+  the last built frame had it up) takes the first recorded press of a masked button as its view
+  lag; the rest of the ring goes with the frame. Two masked buttons pressed in one frame share the
+  first press's view. No wire change: input stays v3, and the server's band and ceiling apply.
+  `euc_gameplay_net`'s `NetIntent::press_buttons()` gives the mask of the fire and melee buttons.
+- **The client's trace at the press.** `PredictionClient::begin_press_view(world, render_tick)`
+  poses each remote interpolated entity at the press render tick for the tick's prediction, by
+  swapping its `VisualOffset` for the offset at that tick (`Sampler::offsets_at`, into reused
+  buffers); `end_press_view` restores the offsets right after `advance`. Re-simulation runs in
+  `reconcile`, never inside the press view, and the drawn trace runs only on the first prediction,
+  so nothing else sees the press poses (`press_posed()` is 0 after). Deviation from the plan: the
+  poses go through `VisualOffset`, so there is no `PressPoses` resource and `DrawnBodies` is
+  unchanged.
+- **From NETC-07's review**, item by item:
+  - Statics in the window: physics' **PHYS-20** (P3b, M, after PHYS-19 and NETC-07). Tracked.
+  - Cover cache: `cover::end_tick` drops it after the server's projectile step, the tick's last
+    user. Done.
+  - `NetId` requirement: a projectile's cover check takes whatever it hit (a hit zone's owner or
+    the entity), as hitscan's does; `projectile_hits` counts hits on an entity. Done.
+  - `bench_cover_rule_16`: each target is a body collider and nine hit zones (ten hit-relevant
+    colliders): 292 rays, 0.32 ms a tick median (release, this container; was 40 rays, 0.03 ms with
+    one collider). Done; the bound is now 300 rays.
+  - `QueryFilter` is `#[non_exhaustive]` with a constructor note; the five struct expressions
+    outside `euc_physics` use the builder methods or a copy. Done.
+  - `ShotImpact`: `projectile_impact` takes an `ImpactAuthority` (`Damage`, `Cosmetic`,
+    `Refused`); a refused hit's impact names no target. Done.
+  - `hitreg.rs` subtracts `in_cover` in both sums. Done.
+  - The projectile at the minimum `physics.rewind_ticks` that flies live: left documented. Tracked
+    here.
+- **Tests.** `euc_gameplay_net/tests/hitreg.rs` (a client drawing 4 frames a tick, `Setup::
+  frames_per_tick`; the shooter taps fire in the first frame after a tick, aiming 3 cm inside the
+  trailing edge of a strafer's head): `a_press_between_frames_is_traced_at_the_frame_on_screen`
+  gets 45 of 45 in the head at 60 and 150 ms round trips, with 45 presses used, none unstamped and
+  no view clamped (no ceiling allowance needed); `ignoring_the_press_loses_the_head` gets 10 of 45,
+  and so does skipping `begin_press_view` (a manual mutation). `tests/cover.rs`: the refused
+  rocket's impacts name no target, and with the rule off one does (mutation: naming the target
+  fails it). `euc_netcode/tests/alloc.rs`: a press every frame with 64 remote entities posed and
+  restored allocates nothing. `tests/plugins.rs`: a mask past the schema is refused. Unit test:
+  the first press of a masked button wins and the rest go.
+- Still open: a game-side input pump that calls `record` (the 3D slice's), and NETC-17's
+  follow-ups (its Built note).

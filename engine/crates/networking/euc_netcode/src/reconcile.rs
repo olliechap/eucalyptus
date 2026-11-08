@@ -30,6 +30,7 @@ use crate::predict::{
     BodyPose, CopyCompare, Erased, HostOwned, Inputs, OnlyEntry, Predicted, PredictedComponent,
     Prediction, PredictionContext, ServerStateOutcome, ServerStateTick,
 };
+use crate::press::PressViews;
 use crate::smooth::{smooth, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
 use crate::{
@@ -278,6 +279,11 @@ pub struct PredictionClient {
     warned_two_poses: std::sync::atomic::AtomicBool,
     /// Values the interpolation sink has taken (NETC-17).
     only_values: Arc<std::sync::atomic::AtomicU64>,
+    /// The press poses' offsets as sampled, reused (NETC-18).
+    press_scratch: Vec<(Entity, VisualOffset)>,
+    /// While a tick is predicted at a press view: each posed entity and the `VisualOffset` it
+    /// had, put back by [`Self::end_press_view`]. Reused.
+    press_saved: Vec<(Entity, VisualOffset)>,
 }
 
 impl std::fmt::Debug for PredictionClient {
@@ -314,6 +320,8 @@ impl PredictionClient {
             entities: Vec::new(),
             warned_two_poses: std::sync::atomic::AtomicBool::new(false),
             only_values: Arc::default(),
+            press_scratch: Vec::new(),
+            press_saved: Vec::new(),
         }
     }
 
@@ -394,6 +402,10 @@ impl PredictionClient {
         let (Some(render_tick), cap_s) = (clock.render_tick(), clock.extrapolate_cap_s()) else {
             return;
         };
+        // What a press handled before the next `Extract` sees (NETC-18).
+        if let Some(presses) = world.resource_mut::<PressViews>() {
+            presses.set_drawn(render_tick);
+        }
         let mut frame = SampleFrame::default();
         for (_, sampler) in &mut self.prediction.samplers {
             sampler.run(
@@ -408,6 +420,47 @@ impl PredictionClient {
             frame.starved = frame.primed && clock.starved();
             clock.record(&frame);
         }
+    }
+
+    /// Poses every drawn remote entity at `render_tick` for the tick about to be predicted (a
+    /// press's view, NETC-18): each one's `VisualOffset` becomes the offset the sampler would draw
+    /// it with then, so the drawn trace and aim read the poses on screen at the press. Undone by
+    /// [`Self::end_press_view`], which the client plugin calls straight after the tick's
+    /// prediction; a re-simulation runs later, from `reconcile`, after the next `Extract` has
+    /// drawn every entity afresh, and never makes the drawn trace (that is a first prediction's).
+    /// Allocates nothing once warm.
+    pub fn begin_press_view(&mut self, world: &mut World, render_tick: f64) {
+        self.end_press_view(world);
+        let Some(cap_s) = world
+            .resource::<InterpolationClock>()
+            .map(InterpolationClock::extrapolate_cap_s)
+        else {
+            return;
+        };
+        self.press_scratch.clear();
+        for (_, sampler) in &mut self.prediction.samplers {
+            sampler.offsets_at(world, render_tick, cap_s, &mut self.press_scratch);
+        }
+        for &(e, offset) in &self.press_scratch {
+            if let Some(v) = world.get_mut::<VisualOffset>(e) {
+                self.press_saved.push((e, *v));
+                *v = offset;
+            }
+        }
+    }
+
+    /// Puts back the offsets [`Self::begin_press_view`] replaced.
+    pub fn end_press_view(&mut self, world: &mut World) {
+        for (e, saved) in self.press_saved.drain(..) {
+            if let Some(v) = world.get_mut::<VisualOffset>(e) {
+                *v = saved;
+            }
+        }
+    }
+
+    /// Entities posed at a press view now (0 outside a tick's prediction).
+    pub fn press_posed(&self) -> usize {
+        self.press_saved.len()
     }
 
     /// One kernel tick of clock sync's [`PredictedStep`]: predict the tick, drop the history and

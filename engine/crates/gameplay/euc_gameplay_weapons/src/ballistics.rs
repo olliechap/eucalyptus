@@ -40,7 +40,8 @@ pub struct ShotImpact {
     pub owner: Entity,
     pub shot_seq: u32,
     pub hit: ShotHit,
-    /// The damage target the hit resolved to, if any.
+    /// The damage target the hit resolved to, if any. `None` when the server's cover rule
+    /// refused the hit (NETC-07).
     pub target: Option<Entity>,
 }
 
@@ -317,15 +318,27 @@ fn shot_hit(hit: &SweepHit) -> ShotHit {
     }
 }
 
-/// Damages what `hit` resolves to (with `authority`) and reports the impact. Returns the
-/// target.
+/// What a reported impact does to what it hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImpactAuthority {
+    /// Damages what the hit resolves to, and names it on the `ShotImpact`.
+    Damage,
+    /// A client's cosmetic impact: names the target and damages nothing (GAME-39).
+    Cosmetic,
+    /// The server's cover rule refused the hit (NETC-07): nothing is damaged and the
+    /// `ShotImpact` names no target.
+    Refused,
+}
+
+/// Damages what `hit` resolves to (with [`ImpactAuthority::Damage`]) and reports the impact.
+/// Returns the target the impact names.
 fn impact(
     world: &mut World,
     library: &WeaponLibrary,
     shot: ShotRef,
     hit: &SweepHit,
     (dir, distance): (Vec3, f32),
-    authority: bool,
+    authority: ImpactAuthority,
 ) -> Option<Entity> {
     let ShotRef {
         weapon,
@@ -333,8 +346,11 @@ fn impact(
         def,
         shot_seq,
     } = shot;
-    let resolved = hit.entity.and_then(|e| resolve_hit(world, e));
-    if authority
+    let resolved = hit
+        .entity
+        .filter(|_| authority != ImpactAuthority::Refused)
+        .and_then(|e| resolve_hit(world, e));
+    if authority == ImpactAuthority::Damage
         && let (Some((target, zone)), Some(d), Some(damage_type)) =
             (resolved, library.get(def), library.damage_type(def))
     {
@@ -460,15 +476,16 @@ pub fn fly_projectiles_seen(
     }
 }
 
-/// Reports `shot`'s hit with a `ShotImpact`, and with `authority` damages what it hit. Returns
-/// the damage target. A client predicting a networked projectile reports its hit without
-/// authority, as a cosmetic impact (GAME-39).
+/// Reports `shot`'s hit with a `ShotImpact`, and with [`ImpactAuthority::Damage`] damages what
+/// it hit. Returns the target the impact names. A client predicting a networked projectile
+/// reports its hit as [`ImpactAuthority::Cosmetic`] (GAME-39); a hit the server's cover rule
+/// refused is [`ImpactAuthority::Refused`] (NETC-07).
 pub fn projectile_impact(
     world: &mut World,
     library: &WeaponLibrary,
     shot: &ProjectileShot,
     (hit, dir, distance): (&SweepHit, Vec3, f32),
-    authority: bool,
+    authority: ImpactAuthority,
 ) -> Option<Entity> {
     let r = ShotRef {
         weapon: shot.weapon,
@@ -506,7 +523,13 @@ pub fn run_projectiles(world: &mut World, library: &WeaponLibrary) {
                 let _ = world.insert(entity, s);
             }
             ProjectileFate::Hit { hit, dir, distance } => {
-                projectile_impact(world, library, &s, (&hit, dir, distance), true);
+                projectile_impact(
+                    world,
+                    library,
+                    &s,
+                    (&hit, dir, distance),
+                    ImpactAuthority::Damage,
+                );
                 let _ = world.despawn(entity);
             }
             ProjectileFate::Expired { position } => {
@@ -581,7 +604,14 @@ pub fn run_swing(
                 def,
                 shot_seq: swing.shot_seq,
             };
-            let target = impact(world, library, shot, &hit, (dir, hit.distance), true);
+            let target = impact(
+                world,
+                library,
+                shot,
+                &hit,
+                (dir, hit.distance),
+                ImpactAuthority::Damage,
+            );
             if let (Some(t), Some(slot)) = (target, swing.hit.iter_mut().find(|s| s.is_none())) {
                 *slot = Some(t);
             }

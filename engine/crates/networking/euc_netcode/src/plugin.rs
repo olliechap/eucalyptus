@@ -58,7 +58,7 @@ use crate::{
     describe_layout, send_timing_report, take_timing_report, ClaimOutbox, ClockSync,
     ClockSyncConfig, FrameClaims, InputBufferConfig, InputHistory, InputSender, InterpolationClock,
     InterpolationConfig, LagCompensationConfig, LagCompensator, NetcodeChannels, NetcodeError,
-    PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionServer,
+    PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionServer, PressViews,
     ServerInputBuffer, ShotView, TakenInput, ViewMeasure, VisualDecay,
 };
 
@@ -126,6 +126,12 @@ pub struct NetcodeConfig {
     pub interpolation: InterpolationConfig,
     /// The server's view-time checks and rewind window (NETC-06).
     pub lag_compensation: LagCompensationConfig,
+    /// The buttons (bits of the input schema's) whose press gives a frame its view time: the
+    /// render tick on screen when the game stamped the press with [`PressViews::record`]
+    /// (NETC-18). Game wiring, not a setting: `euc_gameplay_net` gives its fire buttons. 0
+    /// keeps every frame's view at its build. A client plugin refuses a bit past the schema's
+    /// buttons.
+    pub view_press_buttons: u64,
 }
 
 impl Default for NetcodeConfig {
@@ -138,6 +144,7 @@ impl Default for NetcodeConfig {
             input_redundancy: 3,
             interpolation: InterpolationConfig::default(),
             lag_compensation: LagCompensationConfig::default(),
+            view_press_buttons: 0,
         }
     }
 }
@@ -280,6 +287,10 @@ struct ClientState {
     /// Whether a tick was predicted since the last send.
     send: bool,
     counts: StepCounts,
+    /// `NetcodeConfig::view_press_buttons` (NETC-18).
+    press_buttons: u64,
+    /// The last built frame's buttons, for a press with no edge.
+    last_buttons: u64,
 }
 
 /// The client's half. Build it with [`NetcodeClientPlugin::new`] and add it with
@@ -314,12 +325,25 @@ impl NetcodeClientPlugin {
             NetcodeError::Plugin("the replication plugin does not run a client".to_string())
         })?;
         let hz = config.tick_hz()?;
+        let buttons = schema.buttons().len().min(64);
+        let known = if buttons == 64 {
+            u64::MAX
+        } else {
+            (1u64 << buttons) - 1
+        };
+        if config.view_press_buttons & !known != 0 {
+            return Err(NetcodeError::Plugin(format!(
+                "view_press_buttons {:#x} names a button past the input schema's {buttons}",
+                config.view_press_buttons
+            )));
+        }
         let host = replication.host().clone();
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
             check_physics(&world, hz, Some(StepMode::External))?;
             world.insert_resource(InterpolationClock::new(config.interpolation));
             world.insert_resource(ClaimOutbox::default());
+            world.insert_resource(PressViews::default());
             let endpoint = host
                 .endpoint()
                 .lock()
@@ -349,6 +373,8 @@ impl NetcodeClientPlugin {
             tick_dt: 1.0 / f64::from(hz),
             send: false,
             counts: StepCounts::default(),
+            press_buttons: config.view_press_buttons,
+            last_buttons: 0,
         };
         Ok(Self {
             host,
@@ -510,19 +536,40 @@ impl EnginePlugin for NetcodeClientPlugin {
                 }
                 st.frame.tick = tick;
                 let frame = st.frame.quantized(&st.schema);
-                // The server tick drawn this frame: the view time a shot on this tick rewinds to.
-                let view = world
-                    .resource::<InterpolationClock>()
-                    .and_then(InterpolationClock::render_tick)
-                    .and_then(|view| crate::view_lag(tick, view));
+                // A masked press: a rising edge, or the button down where the last frame had it
+                // up. Its stamped render tick is the frame's view (NETC-18).
+                let edges = frame
+                    .edges
+                    .iter()
+                    .filter(|e| e.pressed && e.button < 64)
+                    .fold(0u64, |m, e| m | (1u64 << e.button));
+                let pressed = (edges | (frame.buttons & !st.last_buttons)) & st.press_buttons;
+                st.last_buttons = frame.buttons;
+                let press = world
+                    .resource_mut::<PressViews>()
+                    .and_then(|p| p.take(pressed));
+                // Else the server tick drawn this frame: the view time a shot on this tick
+                // rewinds to.
+                let view_tick = press.or_else(|| {
+                    world
+                        .resource::<InterpolationClock>()
+                        .and_then(InterpolationClock::render_tick)
+                });
+                let view = view_tick.and_then(|view| crate::view_lag(tick, view));
                 if let Err(e) = st.history.push_with_view(frame.clone(), view) {
                     tracing::warn!("netcode: input history refused tick {tick}: {e}");
                 }
                 if let Some(outbox) = world.resource_mut::<ClaimOutbox>() {
                     outbox.claims = FrameClaims::default();
                 }
+                // Remote entities posed as on screen at the press, for this tick's prediction
+                // only.
+                if let Some(at) = press {
+                    st.predict.begin_press_view(&mut world, at);
+                }
                 st.predict
                     .advance(&mut world, &mut core, step, Some(&frame));
+                st.predict.end_press_view(&mut world);
                 // The hit claims gameplay made predicting this tick go with its frame.
                 if let Some(outbox) = world.resource_mut::<ClaimOutbox>()
                     && !outbox.claims.is_empty()

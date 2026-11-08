@@ -31,8 +31,8 @@ use euc_ecs::{Component, Entity, World};
 use euc_gameplay::ExternalStep;
 use euc_gameplay_weapons::{
     fly_projectiles_seen, pellet_line_in, projectile_impact, projectile_life, projectile_shot,
-    DrawnBodies, ProjectileExpired, ProjectileFate, ProjectileShot, ProjectileSight, Weapon,
-    WeaponLibrary, WeaponStep,
+    DrawnBodies, ImpactAuthority, ProjectileExpired, ProjectileFate, ProjectileShot,
+    ProjectileSight, Weapon, WeaponLibrary, WeaponStep,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
@@ -392,7 +392,13 @@ fn step_projectiles_with(
             }
             ProjectileFate::Hit { hit, dir, distance } => {
                 // The cover rule, before damage (NETC-07).
-                let authority = server && !server_refuses(world, &s, &hit, back);
+                let authority = if !server {
+                    ImpactAuthority::Cosmetic
+                } else if server_refuses(world, &s, &hit, back) {
+                    ImpactAuthority::Refused
+                } else {
+                    ImpactAuthority::Damage
+                };
                 if cosmetic {
                     projectile_impact(world, library, &s, (&hit, dir, distance), authority);
                 }
@@ -458,10 +464,10 @@ fn server_refuses(
     let Some(back) = back else {
         return false;
     };
+    // Whatever the projectile hit, as hitscan's rule takes it: a hit zone's owner or the entity.
     let Some(target) = hit
         .entity
         .map(|e| euc_gameplay_weapons::hit_owner(world, e))
-        .filter(|t| world.get::<euc_replication::NetId>(*t).is_some())
     else {
         return false;
     };

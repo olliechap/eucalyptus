@@ -226,6 +226,7 @@ mod interp;
 mod lagcomp;
 mod plugin;
 mod predict;
+mod press;
 mod reconcile;
 mod report;
 mod smooth;
@@ -271,6 +272,7 @@ pub use predict::{
     BodyPose, HostOwned, PoseApply, Predicted, PredictedComponent, PredictedPose, Prediction,
     PredictionContext, PredictionSystem, ServerStateOutcome, ServerStateTick, VisualError,
 };
+pub use press::{PressStats, PressViews, PRESS_VIEWS};
 pub use reconcile::{
     send_timing_report, take_timing_report, PredictionClient, PredictionConfig, PredictionServer,
     PredictionStats, ReconcileReport, SpawnMatch,

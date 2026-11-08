@@ -174,6 +174,16 @@ pub struct Setup {
     pub server_netcode: Option<fn() -> NetcodeConfig>,
     /// Each client's netcode configuration; `None` is the default.
     pub client_netcode: Option<fn() -> NetcodeConfig>,
+    /// Frames each client draws per server tick (a 240 Hz screen on a 60 Hz tick is 4).
+    pub frames_per_tick: u32,
+    /// Whether a client stamps its fire presses (NETC-18): the fire button's press takes its
+    /// view time from the frame on screen at the press. The test's pump presses in the first
+    /// frame after the tick before the one the script fires on, and the look sent is the one
+    /// at the press.
+    pub press_views: bool,
+    /// With `press_views`: the presses are stamped and the look sent is the press's, but netcode
+    /// is not told the fire button (the mutation: the frame keeps the view at its build).
+    pub press_ignored: bool,
 }
 
 impl Setup {
@@ -187,6 +197,9 @@ impl Setup {
             aim: None,
             server_netcode: None,
             client_netcode: None,
+            frames_per_tick: 1,
+            press_views: false,
+            press_ignored: false,
         }
     }
 }
@@ -441,6 +454,7 @@ pub struct Scene {
     pub server_projectiles: ProjectileRecord,
     pub clients: Vec<Client>,
     pub pawns: Vec<Entity>,
+    pub frames_per_tick: u32,
 }
 
 pub struct Link {
@@ -595,6 +609,35 @@ impl Scene {
                     },
                 );
             }
+            // NETC-18's press: armed when the script's next tick presses fire, stamped by the
+            // next frame's pump with the look then on screen.
+            let armed: Arc<Mutex<bool>> = Arc::default();
+            let press_look: Arc<Mutex<Option<(f32, f32)>>> = Arc::default();
+            let fire = layout.button_of(ActionId::from_name("fire")).unwrap();
+            if setup.press_views {
+                let (armed, press_look, look, world) = (
+                    Arc::clone(&armed),
+                    Arc::clone(&press_look),
+                    Arc::clone(&look),
+                    Arc::clone(&world),
+                );
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::InputSample,
+                    0,
+                    "test.press",
+                    move |_| {
+                        if !std::mem::take(&mut *armed.lock().unwrap()) {
+                            return;
+                        }
+                        let mut w = world.lock().unwrap();
+                        if let Some(p) = w.resource_mut::<euc_netcode::PressViews>() {
+                            p.record(fire);
+                        }
+                        *press_look.lock().unwrap() = *look.lock().unwrap();
+                    },
+                );
+            }
+            let press_views = setup.press_views;
             let source = move |req: &InputRequest, out: &mut InputFrame| {
                 out.view.yaw = yaw0;
                 if let Some((yaw, pitch)) = *look.lock().unwrap() {
@@ -602,29 +645,50 @@ impl Scene {
                     out.view.pitch = pitch;
                 }
                 if let Some(t0) = *script.lock().unwrap()
-                    && req.predicted_tick >= t0
+                    && req.predicted_tick + 1 >= t0
                 {
-                    let t = req.predicted_tick - t0;
-                    let names = match setup.script_for {
+                    let names_at = |t: u64| match setup.script_for {
                         Some(f) => f(i, t),
                         None => (setup.script)(t),
                     };
-                    for name in names {
-                        let b = layout.button_of(ActionId::from_name(name)).unwrap();
-                        out.set_button(b, true);
+                    let fires = |t: Option<u64>| t.is_some_and(|t| names_at(t).contains(&"fire"));
+                    let t = req.predicted_tick.checked_sub(t0);
+                    if let Some(t) = t {
+                        for name in names_at(t) {
+                            let b = layout.button_of(ActionId::from_name(name)).unwrap();
+                            out.set_button(b, true);
+                        }
+                    }
+                    if press_views {
+                        let prev = t.and_then(|t| t.checked_sub(1));
+                        if fires(t) && !fires(prev) {
+                            // The player pressed looking at the frame stamped with the press.
+                            if let Some((yaw, pitch)) = press_look.lock().unwrap().take() {
+                                out.view.yaw = yaw;
+                                out.view.pitch = pitch;
+                            }
+                        }
+                        let next = Some(t.map_or(0, |t| t + 1));
+                        if fires(next) && !fires(t) {
+                            *armed.lock().unwrap() = true;
+                        }
                     }
                 }
                 true
             };
             let records = Records::default();
+            let mut config = setup
+                .client_netcode
+                .map_or_else(NetcodeConfig::default, |f| f());
+            if setup.press_views && !setup.press_ignored {
+                config.view_press_buttons = intent().press_buttons();
+            }
             let netcode = NetcodeClientPlugin::new(
                 &replication,
                 prediction(NetSide::Client, &records),
                 intent().layout.schema().clone(),
                 source,
-                setup
-                    .client_netcode
-                    .map_or_else(NetcodeConfig::default, |f| f()),
+                config,
             )
             .unwrap();
             netcode.install(&mut app).unwrap();
@@ -651,13 +715,17 @@ impl Scene {
             server_projectiles: server_records.projectiles,
             clients: out,
             pawns,
+            frames_per_tick: setup.frames_per_tick,
         }
     }
 
     pub fn frame(&mut self) {
         self.server.step_frames(1, DT);
+        let n = self.frames_per_tick.max(1);
         for c in &mut self.clients {
-            c.app.step_frames(1, DT);
+            for _ in 0..n {
+                c.app.step_frames(1, DT / f64::from(n));
+            }
         }
     }
 

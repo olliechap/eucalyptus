@@ -311,10 +311,7 @@ impl CameraRig {
             CameraMode::ThirdPerson => {
                 let from = pose.shoulder.offset(offset + shake_move);
                 let ball = ShapeRef::sphere(p.collision_radius);
-                let filter = &QueryFilter {
-                    layers: LayerMask(filter.layers.0 & p.collision_layers.0),
-                    ..*filter
-                };
+                let filter = &filter.layers(LayerMask(filter.layers.0 & p.collision_layers.0));
                 let dist = lerp(p.follow_distance, aim.follow_distance, t);
                 let back = rotation.rotate(Vec3::Z);
                 let reach = query

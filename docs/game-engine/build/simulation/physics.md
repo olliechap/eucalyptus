@@ -430,6 +430,48 @@ Still open:
   and four workers on a 4-vCPU VM.
 - Person check: the rewind benches on the reference machine (14 workers).
 
+### PHYS-20 Statics in the rewind window
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-19, NETC-07 | todo |
+
+**Goal.** A rewound view sees the statics that stood at its time. Today the rewind buffer records
+hit-relevant colliders on bodies that move and removed cover, and a view takes every other static
+from the live world. NETC-07's cover rule casts against those live statics, so a static that is
+not hit-relevant and was destroyed inside the window is forgotten, and a static built or teleported
+inside the window counts as cover at every view time, which refuses a hit wrongly. From NETC-07's
+review (PR #374), split out of NETC-18 as physics work.
+
+**Read first.** Physics spec: Rewind for lag compensation. Prediction and lag compensation spec:
+the cover rule. PHYS-19's Built note (`CoverTree`, removed cover with `[since, removed_at)`).
+
+**Change.**
+- A static collider created, moved (a teleport or a changed pose) or destroyed within
+  `physics.rewind_ticks` is kept beside the window with its live span: `[since, until)` per pose.
+  A view at time `t` takes such a static only when its span holds `t`, and leaves the live
+  collider out when it was created or moved after `t`.
+- This applies to every static that a view's casts can meet with `skip_rewound`, not only to
+  hit-relevant ones, so it covers static cover that is not a hit target.
+- Records age out with the window. They count toward `physics.rewind_max_colliders`, or toward a
+  separate cap if the budget needs one; an overflow is counted and the view falls back to the live
+  static, as now.
+
+**Tests.** A wall built 3 ticks ago is not cover at a view 10 ticks back, and is at a view 1 tick
+back; a wall destroyed 3 ticks ago is cover at a view 10 ticks back, hit-relevant or not; a wall
+teleported 5 ticks ago blocks at its old place before then and at its new place after. A world
+whose statics never change gives the same `RayHit`s as today. `stats().memory_bytes` stays within
+the 1 MiB pin at 16 × 20 × 33.
+
+**Benches.** `bench_rewind_rays_16` stays within its row with no static changes, and with eight
+static changes in the window.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No change to a view when no static changed in the window; the cover rule's results in
+`euc_gameplay_net/tests/cover.rs` are unchanged.
+
 ### PHYS-17 Snapshot and restore cost
 
 | Milestone | Size | Depends on | Status |

@@ -243,6 +243,9 @@ fn scene(client: fn(&mut World)) -> Scene {
             aim: Some(aim),
             server_netcode: None,
             client_netcode: Some(late_drawing),
+            frames_per_tick: 1,
+            press_views: false,
+            press_ignored: false,
         },
     )
 }
