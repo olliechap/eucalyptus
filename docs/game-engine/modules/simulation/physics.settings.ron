@@ -172,7 +172,7 @@
         (
             key: "physics.rewind_max_colliders",
             name: "Rewind collider budget",
-            help: "Most hit-relevant colliders recorded in each rewind slot, and most removed hit-relevant cover kept. Colliders past it are dropped and counted, and cannot be hit in a rewound check.",
+            help: "Most hit-relevant colliders recorded in each rewind slot, and most static changes kept together: removed cover for every static, and statics built or moved inside the window. Past it they are dropped and counted: a dropped hitbox cannot be hit in a rewound check, a dropped removed static is forgotten, and a dropped changed static is seen at its live pose.",
             section: "Queries and rewind",
             kind: Int(min: 256, max: 16384),
             default: 6000,

@@ -472,6 +472,8 @@ impl QueryTree {
         }
     }
 
+    /// The entries a query can see. On a masked tree it does a `find` per hidden collider: for
+    /// stats only, never a hot path.
     pub(crate) fn len(&self) -> usize {
         if let Some((base, hidden)) = &self.masked {
             let gone = hidden.iter().filter(|c| base.find(**c).is_some()).count();

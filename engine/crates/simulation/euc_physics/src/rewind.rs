@@ -55,6 +55,10 @@ pub struct RewindStats {
     /// created. A dropped hitbox cannot be hit in a rewound check; a view sees a dropped changed
     /// static at its live pose.
     pub dropped: u64,
+    /// Of `dropped`, the removed cover and changed statics: a dropped removed static is
+    /// forgotten (favouring the shooter), a dropped changed one is seen at its live pose (which
+    /// can cover falsely). The rest are hitboxes, which favour the target.
+    pub dropped_statics: u64,
     /// Slot buffers, side table, removed cover and cached interval trees, by capacity.
     pub memory_bytes: usize,
 }
@@ -134,7 +138,7 @@ struct RecordAge {
 
 /// A static collider attached or teleported inside the window: its live pose is in the state
 /// from `since` on.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Changed {
     collider: ColliderHandle,
     body: BodyHandle,
@@ -151,6 +155,9 @@ struct Cover {
     /// The first tick whose state lacks it.
     removed_at: u64,
     entry: Arc<QueryEntry>,
+    /// The change record this pose had when it was live, which `since` came from. A restore
+    /// that brings the pose back puts it back, so views before `since` still leave it out.
+    from_change: Option<Changed>,
 }
 
 /// Marks a member with no continuous entry in the interval's next slot.
@@ -351,6 +358,7 @@ pub struct RewindBuffer {
     /// Statics attached or teleported inside the window, one per collider.
     changed: Vec<Changed>,
     dropped: u64,
+    dropped_statics: u64,
 }
 
 impl RewindBuffer {
@@ -371,6 +379,7 @@ impl RewindBuffer {
             cover_tree: OnceLock::new(),
             changed: Vec::new(),
             dropped: 0,
+            dropped_statics: 0,
         }
     }
 
@@ -418,6 +427,7 @@ impl RewindBuffer {
             removed_cover: self.cover.len() as u32,
             changed_statics: self.changed.len() as u32,
             dropped: self.dropped,
+            dropped_statics: self.dropped_statics,
             memory_bytes: slots + table + cover,
         }
     }
@@ -550,21 +560,21 @@ impl RewindBuffer {
             .chain(changed.map(|i| self.changed[i].since))
             .max()
             .unwrap_or(0);
-        if let Some(i) = changed {
-            self.changed.swap_remove(i);
-        }
+        let from_change = changed.map(|i| self.changed.swap_remove(i));
         // Removed twice in one tick, or in the tick it came: the state never held this pose.
         if since >= removed_at {
             return;
         }
         if self.cover.len() + self.changed.len() >= self.max_colliders {
             self.dropped += 1;
+            self.dropped_statics += 1;
             return;
         }
         self.cover.push(Cover {
             since,
             removed_at,
             entry: Arc::new(entry),
+            from_change,
         });
         self.cover_tree = OnceLock::new();
     }
@@ -589,6 +599,7 @@ impl RewindBuffer {
         }
         if self.cover.len() + self.changed.len() >= self.max_colliders {
             self.dropped += 1;
+            self.dropped_statics += 1;
             return;
         }
         self.changed.push(Changed {
@@ -603,7 +614,10 @@ impl RewindBuffer {
     /// or `tick`, drops the slot at `tick` (the caller records it again from the restored
     /// world), and drops cover whose removal the restore undid: a removal after `tick` whose
     /// collider the restore brought back (`undone`), and changed statics whose change after
-    /// `tick` the restore undid (`undone_change`: body, collider, attached). Side-table records of colliders that are
+    /// `tick` the restore undid (`undone_change`: body, collider, attached). Cover whose removal
+    /// is undone and whose pose came from a change after the oldest tick puts that change back,
+    /// so a static built inside the window, then moved or removed, and restored to between the
+    /// two is still left out of views before it was built. Side-table records of colliders that are
     /// not in the newest remaining slot and were seen at or after `tick` are forgotten, so a
     /// handle reused after the restore gets its own record.
     pub(crate) fn restore(
@@ -623,11 +637,30 @@ impl RewindBuffer {
         if self.slots.is_empty() {
             self.empty_at = tick;
         }
-        self.cover
-            .retain(|c| c.removed_at <= tick || !undone(&c.entry));
+        let oldest = self.oldest_tick();
+        let mut back = Vec::new();
+        self.cover.retain(|c| {
+            let keep = c.removed_at <= tick || !undone(&c.entry);
+            if !keep
+                && let Some(change) = c.from_change
+                && c.since <= tick
+                && c.since > oldest
+            {
+                back.push(Changed {
+                    since: c.since,
+                    ..change
+                });
+            }
+            keep
+        });
         self.cover_tree = OnceLock::new();
         self.changed
             .retain(|c| c.since <= tick || !undone_change(c.body, c.collider, c.attached));
+        // After the undone changes are gone: a pose brought back is its collider's record.
+        for change in back {
+            self.changed.retain(|c| c.collider != change.collider);
+            self.changed.push(change);
+        }
         // A forgotten record leaves the index, so a reused handle gets a record of its own, but
         // stays in the table until older slots that hold it leave the window.
         let newest = self.slots.back();

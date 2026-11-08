@@ -1374,6 +1374,70 @@ fn a_wall_teleported_inside_the_window_blocks_at_its_old_place_then_its_new_one(
     );
 }
 
+/// A wall built at tick 21 (after 20 steps), a snapshot at 23, then `change` (a move or a
+/// destroy), two steps, and a restore to 23: the wall is still left out of views before it was
+/// built, and is at its first place after (the PHYS-20 review's required change 1).
+fn built_changed_then_restored(full: bool, change: impl Fn(&mut PhysicsWorld, BodyHandle)) {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    for _ in 0..20 {
+        step(&mut w, &jobs);
+    }
+    let (body, wall) = static_wall(&mut w, wp(0.0, 0.0, 0.0), false);
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    let snapshot = if full {
+        w.snapshot()
+    } else {
+        w.snapshot_filtered(&PhysicsSnapshotFilter::all()).unwrap()
+    };
+    change(&mut w, body);
+    for _ in 0..2 {
+        step(&mut w, &jobs);
+    }
+    w.restore(&snapshot).unwrap();
+    for _ in 0..2 {
+        step(&mut w, &jobs);
+    }
+    let ray = |z: f64| Ray::new(wp(-50.0, 0.0, z), Vec3::new(1.0, 0.0, 0.0), 200.0);
+    assert_eq!(
+        hit_at(&w, tt(19, 0.5), &ray(0.0)),
+        None,
+        "before it was built"
+    );
+    assert_eq!(
+        hit_at(&w, tt(20, 0.5), &ray(0.0)),
+        None,
+        "before it was built"
+    );
+    assert_eq!(hit_at(&w, tt(21, 0.0), &ray(0.0)), Some(wall));
+    assert_eq!(hit_at(&w, tt(24, 0.5), &ray(0.0)), Some(wall));
+    assert_eq!(
+        hit_at(&w, tt(24, 0.5), &ray(6.0)),
+        None,
+        "the move was undone"
+    );
+    assert_eq!(w.rewind().unwrap().stats().changed_statics, 1);
+}
+
+#[test]
+fn a_wall_built_then_moved_keeps_its_build_tick_through_a_restore_to_between() {
+    for full in [true, false] {
+        built_changed_then_restored(full, |w, body| {
+            w.teleport_body(body, wp(0.0, 0.0, 6.0), Quat::IDENTITY)
+                .unwrap();
+        });
+    }
+}
+
+#[test]
+fn a_wall_built_then_destroyed_keeps_its_build_tick_through_a_restore_to_between() {
+    built_changed_then_restored(true, |w, body| {
+        w.destroy_body(body).unwrap();
+    });
+}
+
 #[test]
 fn statics_that_never_change_give_the_same_hits_and_a_full_restore_undoes_a_change() {
     let jobs = JobSystem::new(0);

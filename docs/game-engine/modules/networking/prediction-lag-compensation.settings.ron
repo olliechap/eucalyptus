@@ -220,7 +220,7 @@
         (
             key: "netcode.cover_grace_ms",
             name: "Victim in cover",
-            help: "Refuses a hit, with no damage, when the target had been in full cover for longer than this when the server processed the shot: from the shooter's eye for a bullet, from the projectile for a rocket. Only fixed geometry counts as cover, including hit-relevant cover destroyed since; other players never do. Only shots rewound further than this are checked. 0 turns it off. Competitive modes use 100 ms. At most netcode.server_rewind_ms: the server refuses more.",
+            help: "Refuses a hit, with no damage, when the target had been in full cover for longer than this when the server processed the shot: from the shooter's eye for a bullet, from the projectile for a rocket. Only fixed geometry counts as cover, including cover destroyed since, and statics built or moved since are left out until then; other players never do. Only shots rewound further than this are checked. 0 turns it off. Competitive modes use 100 ms. At most netcode.server_rewind_ms: the server refuses more.",
             section: "Lag compensation",
             kind: Int(min: 0, max: 450),
             default: 0,

@@ -1140,8 +1140,10 @@ its amendment on sub-tick fire).
   `euc_gameplay_net` by the newest tick, since hitscan runs before the physics step and
   projectiles after it). A target is in full cover at a tick when every ray from the eye to its
   sample points (each of its hit-relevant colliders' centres, its own and its hit zones', where
-  they were then) is blocked by fixed geometry: the statics, and hit-relevant cover destroyed
-  since, which the rewind buffer keeps. Movers (`skip_rewound`) and props that are not hit-relevant never count.
+  they were then) is blocked by fixed geometry: the statics as they stood then, which the rewind
+  buffer keeps since PHYS-20 (cover destroyed since, hit-relevant or not, and statics built or
+  moved since left out before then). Movers (`skip_rewound`) and props that are not hit-relevant
+  never count.
   In cover at every tick is `Rejected(TargetInCover)`. It applies only to a shot rewound further
   than the grace. The eye is the shooter's at the input tick for hitscan and the projectile's
   position at the start of its impact step for a projectile. The check runs before damage: for
@@ -1164,7 +1166,8 @@ its amendment on sub-tick fire).
   - `euc_gameplay_weapons/tests/projectile_sight.rs`: a rewound mover is hit where the shooter
     saw it; a projectile passes where a mover is now but was not then; fixed geometry nearer
     than a rewound mover stops it; hit-relevant cover destroyed since still stops it in the
-    shooter's past. Mutation: sweeping the live world without `skip_rewound` fails the second.
+    shooter's past. Since PHYS-20 a projectile also stops on a destroyed static that is not
+    hit-relevant, when it stood at the view time, as hitscan and the cover rule do. Mutation: sweeping the live world without `skip_rewound` fails the second.
   - `euc_physics/tests/rewind.rs`: `query_filters_leave_out_rewound_movers_or_keep_one_body`.
   - `euc_netcode/tests/lagcomp.rs`: a target in cover longer than the grace is refused; one that
     reached cover within the grace is not, after 4 rays; the rule is off at 0 and a mover between
@@ -1884,7 +1887,9 @@ here with the statics limit as its own physics WP).
   poses go through `VisualOffset`, so there is no `PressPoses` resource and `DrawnBodies` is
   unchanged.
 - **From NETC-07's review**, item by item:
-  - Statics in the window: physics' **PHYS-20** (P3b, M, after PHYS-19 and NETC-07). Tracked.
+  - Statics in the window: built by physics' **PHYS-20** (review). Open, from its review: a
+    `degraded` counter beside `view_failures` for views and cover checks taken while the window
+    holds dropped statics (`RewindStats::dropped_statics`), so ACHT-01 can discount them.
   - Cover cache: `cover::end_tick` drops it after the server's projectile step, the tick's last
     user. Done.
   - `NetId` requirement: a projectile's cover check takes whatever it hit (a hit zone's owner or

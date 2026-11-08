@@ -487,15 +487,24 @@ static changes in the window.
   as before, so an unchanged world's views are as they were.
 - **Budget.** Removed cover and changed statics together count toward
   `physics.rewind_max_colliders`; an overflow is counted in `dropped` and the view sees the live
-  pose. `RewindStats::changed_statics` is new, and `memory_bytes` counts the records.
+  pose. `RewindStats::changed_statics` is new, as is `dropped_statics`, the part of `dropped` that
+  is removed cover and changed statics (the rest is hitboxes, which err the other way); a NETC
+  follow-up can count verdicts taken while it is above 0. `memory_bytes` counts the records.
 - **Restore.** A full restore drops every change after its tick; a body-state restore drops a
-  teleport of a restored body and keeps an attachment, which the restore does not take away.
+  teleport of a restored body and keeps an attachment, which the restore does not take away. Cover
+  made from a change record keeps it (`Cover::from_change`), and a restore that brings that pose
+  back puts the record back with the cover's `since`, so a static built inside the window, then
+  moved or destroyed, and restored to between the two is still left out before it was built
+  (the review's required change 1).
 - **Tests** (`tests/rewind.rs`): `a_wall_built_inside_the_window_is_cover_only_from_then`,
   `a_wall_destroyed_inside_the_window_is_cover_before_then_hit_relevant_or_not`,
   `a_wall_teleported_inside_the_window_blocks_at_its_old_place_then_its_new_one` (with a wall built
   and destroyed in the window),
   `statics_that_never_change_give_the_same_hits_and_a_full_restore_undoes_a_change`,
-  `changed_statics_past_the_budget_are_counted_and_seen_live`. The old teleport test's last check
+  `changed_statics_past_the_budget_are_counted_and_seen_live`,
+  `a_wall_built_then_moved_keeps_its_build_tick_through_a_restore_to_between` (full and
+  body-state snapshots), `a_wall_built_then_destroyed_keeps_its_build_tick_through_a_restore_to_between`.
+  The old teleport test's last check
   now expects the new pose to be left out before the move. The 1 MiB memory pin holds;
   `euc_netcode`, `euc_gameplay_net` and `euc_gameplay_weapons` tests pass unchanged.
 - **Benches** (release, this container): `bench_rewind_rays_16` 0.036 ms median;
