@@ -32,6 +32,12 @@ pub fn derive_replicated(input: proc_macro::TokenStream) -> proc_macro::TokenStr
 }
 
 /// Implements `euc_replication::Rpc` for the struct or enum it is on, which it leaves as it is.
+///
+/// On a function it keeps the function and generates the message: a struct named for the
+/// function in `PascalCase`, with a public field per parameter (a parameter's `#[net(..)]`
+/// moves to its field), deriving `NetCodec`, `Clone`, `Debug` and `PartialEq`, implementing
+/// `Rpc`, with a `call(self)` that calls the function with the fields. The crate needs
+/// `euc_transport` for the derive.
 #[proc_macro_attribute]
 pub fn rpc(
     args: proc_macro::TokenStream,
@@ -40,9 +46,17 @@ pub fn rpc(
     let item = TokenStream::from(item);
     match expand_rpc(args.into(), item.clone()) {
         Ok(out) => out.into(),
-        // Keep the item, so one mistake gives one error.
+        // Keep the item, so one mistake gives one error; a function loses its parameters'
+        // `#[net(..)]`, which nothing else reads.
         Err(e) => {
             let e = e.into_compile_error();
+            let item = match syn::parse2::<syn::Item>(item.clone()) {
+                Ok(syn::Item::Fn(mut f)) => {
+                    strip_net(&mut f);
+                    quote!(#f)
+                }
+                _ => item,
+            };
             quote!(#item #e).into()
         }
     }
@@ -430,16 +444,7 @@ fn expand_rpc(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let (ident, generics) = match &item {
         syn::Item::Struct(s) => (&s.ident, &s.generics),
         syn::Item::Enum(e) => (&e.ident, &e.generics),
-        syn::Item::Fn(f) => {
-            return Err(Error::new_spanned(
-                &f.sig.ident,
-                format!(
-                    "function `{}`: `#[rpc]` on a function arrives with REPL-05; for now put it \
-                     on a struct or enum that holds the arguments",
-                    f.sig.ident.unraw()
-                ),
-            ))
-        }
+        syn::Item::Fn(f) => return expand_rpc_fn(args, f.clone()),
         syn::Item::Union(u) => {
             return Err(Error::new(
                 u.union_token.span,
@@ -472,6 +477,15 @@ fn expand_rpc(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     };
     let spec =
         parse_rpc(args_of(&parsed)).map_err(|e| attr_error(&e, &parsed, fallback, &place))?;
+    let imp = rpc_impl(ident, &name, &spec);
+    Ok(quote! {
+        #item
+        #imp
+    })
+}
+
+/// The `Rpc` impl for `ident`, named `name`.
+fn rpc_impl(ident: &syn::Ident, name: &str, spec: &euc_replication_attrs::RpcSpec) -> TokenStream {
     let direction = match spec.direction {
         Direction::ToServer => quote!(ToServer),
         Direction::ToClient => quote!(ToClient),
@@ -479,8 +493,7 @@ fn expand_rpc(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     };
     let reliable = spec.reliable;
     let max = proc_macro2::Literal::u16_suffixed(spec.max_per_second.unwrap_or(0));
-    Ok(quote! {
-        #item
+    quote! {
         impl ::euc_replication::Rpc for #ident {
             const NAME: &'static str = ::core::concat!(::core::module_path!(), "::", #name);
             const DIRECTION: ::euc_replication::RpcDirection =
@@ -488,7 +501,166 @@ fn expand_rpc(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
             const RELIABLE: bool = #reliable;
             const MAX_PER_SECOND: u16 = #max;
         }
+    }
+}
+
+/// Removes `#[net(..)]` from the function's parameters.
+fn strip_net(f: &mut syn::ItemFn) {
+    for input in &mut f.sig.inputs {
+        if let syn::FnArg::Typed(p) = input {
+            p.attrs.retain(|a| !a.path().is_ident("net"));
+        }
+    }
+}
+
+/// `request_reload` as `RequestReload`.
+fn pascal_case(name: &str) -> String {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The function form of `#[rpc]`.
+fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
+    let fn_name = f.sig.ident.unraw().to_string();
+    let place = format!("function `{fn_name}`");
+    let struct_name = pascal_case(&fn_name);
+    if struct_name.is_empty() {
+        return Err(Error::new_spanned(
+            &f.sig.ident,
+            format!("{place}: `#[rpc]` needs a function name with a letter, to name the message"),
+        ));
+    }
+    if let Some(token) = &f.sig.asyncness {
+        return Err(Error::new_spanned(
+            token,
+            format!("{place}: `#[rpc]` does not take an `async` function"),
+        ));
+    }
+    if !f.sig.generics.params.is_empty() || f.sig.generics.where_clause.is_some() {
+        return Err(Error::new_spanned(
+            &f.sig.generics,
+            format!(
+                "{place}: `#[rpc]` does not take generic parameters (type, lifetime or const) or \
+                 a `where` clause"
+            ),
+        ));
+    }
+    if let Some(v) = &f.sig.variadic {
+        return Err(Error::new_spanned(
+            v,
+            format!("{place}: `#[rpc]` does not take a variadic function"),
+        ));
+    }
+    let mut fields = Vec::new();
+    for input in &f.sig.inputs {
+        let p = match input {
+            syn::FnArg::Receiver(r) => {
+                return Err(Error::new_spanned(
+                    r,
+                    format!("{place}: `#[rpc]` does not take `self`; put it on a free function"),
+                ))
+            }
+            syn::FnArg::Typed(p) => p,
+        };
+        let ident = match &*p.pat {
+            syn::Pat::Ident(pi) if pi.by_ref.is_none() && pi.subpat.is_none() => &pi.ident,
+            other => {
+                return Err(Error::new_spanned(
+                    other,
+                    format!(
+                        "{place}: parameter `{}` is a pattern; `#[rpc]` takes a plain name for \
+                         each parameter, which names its field",
+                        quote!(#other)
+                    ),
+                ))
+            }
+        };
+        if contains_impl_trait(&p.ty) {
+            return Err(Error::new_spanned(
+                &p.ty,
+                format!(
+                    "{place}: parameter `{}` is `impl Trait`; `#[rpc]` needs a concrete type for \
+                     its field",
+                    ident.unraw()
+                ),
+            ));
+        }
+        let net: Vec<&Attribute> = p
+            .attrs
+            .iter()
+            .filter(|a| a.path().is_ident("net"))
+            .collect();
+        let ty = &p.ty;
+        fields.push((ident.clone(), quote!(#(#net)* pub #ident: #ty)));
+    }
+    let name_ident = syn::Ident::new(&struct_name, f.sig.ident.span());
+    let place = format!("RPC `{struct_name}`");
+    let cx = Ctx {
+        ns: "rpc",
+        place: &place,
+    };
+    let parsed = (|input: ParseStream| parse_args(input, &cx)).parse2(args.clone())?;
+    check_kinds(&parsed, &place)?;
+    let fallback = if args.is_empty() {
+        f.sig.ident.span()
+    } else {
+        args.span()
+    };
+    let spec =
+        parse_rpc(args_of(&parsed)).map_err(|e| attr_error(&e, &parsed, fallback, &place))?;
+    strip_net(&mut f);
+    let vis = &f.vis;
+    let fn_ident = &f.sig.ident;
+    let output = &f.sig.output;
+    let decls = fields.iter().map(|(_, decl)| decl);
+    let names = fields.iter().map(|(ident, _)| ident);
+    let doc = format!("The message of RPC function `{fn_name}`, from `#[rpc]`.");
+    let rpc = rpc_impl(&name_ident, &struct_name, &spec);
+    Ok(quote! {
+        #f
+
+        #[doc = #doc]
+        #[derive(
+            ::euc_transport::NetCodec,
+            ::core::clone::Clone,
+            ::core::fmt::Debug,
+            ::core::cmp::PartialEq,
+        )]
+        #vis struct #name_ident {
+            #(#decls,)*
+        }
+
+        impl #name_ident {
+            /// Calls the function with the fields.
+            #[allow(dead_code)]
+            #vis fn call(self) #output {
+                #fn_ident(#(self.#names),*)
+            }
+        }
+
+        #rpc
     })
+}
+
+/// Whether `ty` holds an `impl Trait` anywhere.
+fn contains_impl_trait(ty: &syn::Type) -> bool {
+    struct Find(bool);
+    impl<'ast> syn::visit::Visit<'ast> for Find {
+        fn visit_type_impl_trait(&mut self, _: &'ast syn::TypeImplTrait) {
+            self.0 = true;
+        }
+    }
+    let mut find = Find(false);
+    syn::visit::visit_type(&mut find, ty);
+    find.0
 }
 
 #[cfg(test)]

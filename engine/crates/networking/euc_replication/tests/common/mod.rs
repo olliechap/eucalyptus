@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod raw;
+pub mod rpcs;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -236,6 +237,23 @@ impl Session {
             tweak_server,
             WorldDesc::default(),
             &ReplicationConfig::default(),
+            &builder(),
+        )
+    }
+
+    /// A session whose server and clients finish their registries from `builder`.
+    pub fn with_builder(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        builder: &ReplicationRegistryBuilder,
+    ) -> Self {
+        Self::build(
+            clients,
+            conditioner,
+            |_| {},
+            WorldDesc::default(),
+            &ReplicationConfig::default(),
+            builder,
         )
     }
 
@@ -246,7 +264,7 @@ impl Session {
         world: WorldDesc,
         config: &ReplicationConfig,
     ) -> Self {
-        Self::build(clients, conditioner, |_| {}, world, config)
+        Self::build(clients, conditioner, |_| {}, world, config, &builder())
     }
 
     fn build(
@@ -255,6 +273,7 @@ impl Session {
         tweak_server: impl FnOnce(&mut EndpointDesc),
         world_desc: WorldDesc,
         config: &ReplicationConfig,
+        registrations: &ReplicationRegistryBuilder,
     ) -> Self {
         let net = LoopbackNet::new();
         let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
@@ -263,7 +282,7 @@ impl Session {
         tweak_server(&mut desc);
         let endpoint = Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap();
         let mut world = World::new(world_desc);
-        let registry = Arc::new(builder().finish(&mut world).unwrap());
+        let registry = Arc::new(registrations.clone().finish(&mut world).unwrap());
         let channels = ReplicationChannels::from_layout(endpoint.layout()).unwrap();
         let core = ReplicationServer::with_config(Arc::clone(&registry), channels, config);
         let mut session = Self {
@@ -285,7 +304,7 @@ impl Session {
             spawned: Vec::new(),
         };
         for i in 0..clients {
-            session.add_client_with(conditioner(i), &builder());
+            session.add_client_with(conditioner(i), registrations);
         }
         session
     }
@@ -328,13 +347,14 @@ impl Session {
         self.add_client_with(None, &builder())
     }
 
-    /// One tick: clients flush; the server polls, receives, sends and flushes; clients poll
-    /// and receive.
+    /// One tick: clients write their RPCs and flush; the server polls, receives, sends and
+    /// flushes; clients poll and receive.
     pub fn step(&mut self) {
         self.now = self.now.add_micros(TICK_US);
         self.tick += 1;
         let now = self.now;
         for c in &mut self.clients {
+            c.core.send(&mut c.endpoint);
             c.endpoint.flush(now).unwrap();
         }
         let s = &mut self.server;

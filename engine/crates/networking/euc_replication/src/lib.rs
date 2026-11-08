@@ -125,6 +125,8 @@ mod client;
 mod commands;
 mod config;
 mod desc;
+#[doc(hidden)]
+pub mod fuzz;
 // The state history and the gather are wired into sending by the rest of REPL-04.
 #[cfg_attr(not(test), allow(dead_code))]
 mod gather;
@@ -160,10 +162,13 @@ pub use ids::{
 };
 pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
 pub use registry::{
-    RegisteredComponent, RegistryError, ReplicationRegistry, ReplicationRegistryBuilder,
-    SCHEMA_ENCODING,
+    RegisteredComponent, RegisteredRpc, RegistryError, ReplicationRegistry,
+    ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,
 };
-pub use rpc::{Rpc, RpcDirection};
+pub use rpc::{
+    Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
+    RpcRejections, RpcStats, RpcValidator, MAX_QUEUED_RPCS, MAX_RPC_BYTES,
+};
 pub use server::{EncodedComponent, ReplicationServer, SendMode, Snapshot};
 pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{
@@ -225,4 +230,23 @@ pub enum ReplicationError {
     /// A [`NetRole`] whose replication is not built yet.
     #[error("replication does not run as {0:?} yet")]
     UnsupportedRole(NetRole),
+    /// The RPC type is not in the registry.
+    #[error("RPC `{name}` is not registered")]
+    RpcNotRegistered { name: &'static str },
+    /// The RPC goes the other way: `send_rpc` takes `ToServer` RPCs, `send_rpc_to` `ToClient`
+    /// ones and `multicast` `Multicast` ones.
+    #[error("RPC `{name}` does not go this way")]
+    RpcWrongDirection { name: &'static str },
+    /// The payload is over [`MAX_RPC_BYTES`].
+    #[error("RPC `{name}` is over 1,024 bytes")]
+    RpcTooLarge { name: &'static str },
+    /// [`MAX_QUEUED_RPCS`] are already waiting for the connection, or for multicast.
+    #[error("too many RPCs are queued")]
+    RpcQueueFull,
+    /// The client's own limiter: over the RPC's `MAX_PER_SECOND`. Nothing was queued.
+    #[error("RPC `{name}` is over its rate limit")]
+    RpcRateLimited { name: &'static str },
+    /// No connection to send on: the client is not connected, or the server has no such client.
+    #[error("no replication connection to send the RPC on")]
+    RpcNotConnected,
 }

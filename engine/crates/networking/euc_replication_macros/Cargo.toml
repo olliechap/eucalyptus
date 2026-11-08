@@ -16,8 +16,9 @@ proc-macro = true
 
 [dependencies]
 euc_replication_attrs = { workspace = true }
-# `#[rpc]` parses a whole item (`syn::Item`), which needs `full`.
-syn = { workspace = true, features = ["full"] }
+# `#[rpc]` parses a whole item (`syn::Item`), which needs `full`, and looks through a
+# parameter's type for `impl Trait` with `visit`.
+syn = { workspace = true, features = ["full", "visit"] }
 quote = { workspace = true }
 proc-macro2 = { workspace = true }
 

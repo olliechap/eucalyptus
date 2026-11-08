@@ -1,5 +1,5 @@
 {
-  "class_table_hash": "0xf3634505b5544216",
+  "class_table_hash": "0x9616756635c07350",
   "classes": [
     {
       "always_relevant_to_owner": true,
@@ -169,6 +169,87 @@
       "type": "r#loop"
     }
   ],
-  "encoding": 1,
-  "schema_hash": "0x2d4804f75e974c49"
+  "encoding": 2,
+  "rpcs": [
+    {
+      "direction": "to_server",
+      "id": 0,
+      "max_bits": 8,
+      "max_per_second": 30,
+      "name": "registry::rpcs::Aim",
+      "plan": {
+        "is_enum": false,
+        "shapes": [
+          [
+            {
+              "bits": 8,
+              "codec": "int_range",
+              "max": 90,
+              "min": -90
+            }
+          ]
+        ]
+      },
+      "reliable": false
+    },
+    {
+      "direction": "multicast",
+      "id": 1,
+      "max_bits": 33,
+      "max_per_second": 0,
+      "name": "registry::rpcs::Emote",
+      "plan": {
+        "is_enum": true,
+        "shapes": [
+          [],
+          [
+            {
+              "codec": "inner"
+            }
+          ]
+        ]
+      },
+      "reliable": true
+    },
+    {
+      "direction": "to_client",
+      "id": 2,
+      "max_bits": 16,
+      "max_per_second": 0,
+      "name": "registry::rpcs::Hint",
+      "plan": {
+        "is_enum": false,
+        "shapes": [
+          [
+            {
+              "codec": "inner"
+            }
+          ]
+        ]
+      },
+      "reliable": false
+    },
+    {
+      "direction": "to_server",
+      "id": 3,
+      "max_bits": 2,
+      "max_per_second": 4,
+      "name": "registry::rpcs::Reload",
+      "plan": {
+        "is_enum": false,
+        "shapes": [
+          [
+            {
+              "bits": 2,
+              "codec": "int_range",
+              "max": 3,
+              "min": 0
+            }
+          ]
+        ]
+      },
+      "reliable": true
+    }
+  ],
+  "schema_hash": "0x5f4d464654a5c365"
 }

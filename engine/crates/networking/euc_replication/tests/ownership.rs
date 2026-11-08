@@ -692,7 +692,6 @@ fn client_cannot_claim_ownership() {
         w.write_varuint(0).unwrap();
         w.write_varuint(0).unwrap();
     });
-    let dropped = s.server.core.dropped_client_messages();
     let (ev, sn) = (s.channels.events, s.channels.snapshot);
     let conn = s.clients[1].endpoint.connections_mut().next().unwrap();
     for m in &events {
@@ -703,20 +702,17 @@ fn client_cannot_claim_ownership() {
     for _ in 0..4 {
         s.step();
         nacks_dropped += s.last_send.nacks_dropped;
-        s.check_complete().unwrap();
     }
-    // Every one is dropped and counted; the snapshot is not taken for a nack.
-    assert_eq!(s.server.core.dropped_client_messages() - dropped, 5);
+    // A server kind from a client is a protocol error since REPL-05: the client is
+    // disconnected, and nothing it sent changes ownership. The snapshot is not taken for a nack.
+    assert!(s.server_conn(1).is_none(), "disconnected");
     assert_eq!(nacks_dropped, 0);
     assert!(s.server.world.get::<Owner>(prop).is_none());
     assert_eq!(
         s.server.world.get::<Owner>(pawn),
         Some(&Owner(s.server_conn(0).unwrap()))
     );
-    assert!(s.server_conn(1).is_some(), "still connected");
-    assert_eq!(holds(&s, 1, prop), (false, true));
-    assert_eq!(client_owner(&s, 1, prop), None);
-    assert_eq!(client_owner(&s, 1, pawn), None);
+    assert!(s.server_conn(0).is_some(), "the other client stays");
 }
 
 #[test]

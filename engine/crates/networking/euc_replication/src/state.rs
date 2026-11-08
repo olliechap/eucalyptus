@@ -242,6 +242,11 @@ pub struct SendReport {
     /// Entities the reliable path (`Despawn`, `Spawn`, `EventState`) looked at, over every
     /// client: with nothing changed, none (REPL-20).
     pub reliable_visits: u32,
+    /// RPC messages written, a multicast once per client (REPL-05).
+    pub rpcs: u32,
+    /// RPC messages transport refused and that were dropped: unreliable ones, and multicast
+    /// copies. A refused reliable `ToClient` RPC stays queued and is not counted.
+    pub rpcs_dropped: u32,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`

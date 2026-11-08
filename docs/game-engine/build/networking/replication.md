@@ -1282,7 +1282,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-02 | todo |
+| P3b | M | REPL-02 | review |
 
 **Goal.** `#[rpc]` client-to-server and server-to-client calls with server-side validators and rate
 limits.
@@ -1302,6 +1302,36 @@ schema hash as a new section under encoding version 2.
 
 **Review.** Every client-to-server RPC has a validator and a rate limit above 0, hand-written `Rpc`
 impls included.
+
+**Built.** On the plan ruled in `reviews/repl05-plan-review.md` (Q1 and Q3 as proposed; Q2
+amended so protocol errors disconnect and gameplay rejections never do), with its six required
+items.
+- **Registry.** `register_rpc` (`ToClient`, `Multicast`) and `register_rpc_validated(validator)`
+  (`ToServer` only), so every `ToServer` RPC has a validator and a limit above 0, hand-written
+  impls included; `DuplicateRpc`, `BadRpcName`, `RpcNeedsValidator`, `RpcValidatorUnused`,
+  `RpcWithoutLimit`, `TooManyRpcs` (4,096). Sorted by `NAME`; the id is the index. The RPC
+  section joins the schema hash under `SCHEMA_ENCODING` 2, and `export_schema` lists `rpcs`.
+- **Wire version 4**, `Rpc` kind 8 `{kind, tick, id u16, [NetEntity], payload}`, at most 1,024
+  payload bytes, reliable on `events` and unreliable on `rpc_unreliable`.
+- **Sending.** Client `send_rpc` with a local token bucket matching the server's
+  (`RpcRateLimited`), written by the new `ReplicationClient::send` in `NetSend`; server
+  `send_rpc_to` and `multicast`, written after the tick's `Spawn`s. Queues of 64. Multicast
+  relevance is one function, `multicast_relevant`, for REPL-06 to replace.
+- **Receiving.** Unknown id, wrong direction, oversize and malformed are recorded, counted and
+  disconnect; the rate limit and the validator never disconnect. Accepted RPCs go into the
+  `RpcInbox<R>` resource, emptied and refilled by each `receive`, so gameplay reads tick N's RPCs
+  on tick N (deviation: a resource, not an ECS event, which would arrive a run later).
+  Rejections go into `RpcRejections` and `rpc_stats()` (by reason, by RPC, disconnects). Buckets
+  only for the `ToServer` RPCs a connection sent, freed with it. Server kinds from a client
+  (REPL-08's note) disconnect it.
+- **Function form** of `#[rpc]`: a `PascalCase` struct with the parameters as fields, `Rpc`, and
+  `call(self)`.
+- **Tests.** `tests/rpc.rs` (11), `tests/registry.rs` (RPC registration, hash, golden),
+  `tests/alloc.rs` (20,000 random messages into each decoder through `euc_replication::fuzz`, no
+  panic, no allocation over 64 KB), macro unit tests and compile checks. Pins that moved on
+  purpose: the empty-registry hashes, the golden schema, and `every_payload_sent_is_pinned`
+  (only the server `Hello` changed: version and hashes). `tests/ownership.rs`'s client-claims
+  test now expects the disconnect.
 
 ### REPL-06 Interest management
 

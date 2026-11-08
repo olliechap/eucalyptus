@@ -74,8 +74,8 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 3,
-                    remote: 4
+                    local: 4,
+                    remote: 5
                 }
             )
         }),
@@ -84,7 +84,7 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 3,
+                    local: 4,
                     remote: 1
                 }
             )
@@ -174,7 +174,9 @@ fn hello_rules_on_the_server() {
     let before = s.server.core.dropped_client_messages();
     for _ in 0..50 {
         let mut m = noise();
-        m[0] |= 1; // never kind 0, a second `Hello`
+        // Kinds past 8: never a second `Hello`, a server kind (a protocol error since REPL-05)
+        // or an RPC.
+        m[0] = m[0].max(9);
         raw.send(s.channels.events, &m);
         raw.send(s.channels.blob, &noise());
     }
@@ -283,22 +285,22 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(4, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(5, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 3,
-            remote: 4
+            local: 4,
+            remote: 5
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 4 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v4 = hello(4, r.schema_hash(), r.class_table_hash(), 0, 0);
-    v4.extend_from_slice(&[0; 8]);
-    c.send(s.channels.events, &v4);
+    // A version 5 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v5 = hello(5, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v5.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v5);
     c.run(&mut s, 4);
     assert!(!c.connected());
 }

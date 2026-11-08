@@ -1,14 +1,14 @@
-//! Replication's wire format, version 3 (REPL-04; REPL-08 adds ownership).
+//! Replication's wire format, version 4 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs).
 //!
 //! Every message starts with a `u8` kind, then the tick. Fields use `BitWriter`; the writer pads
 //! to a byte with zeros, and a reader refuses more than 7 trailing bits or any set padding bit.
 //! `NetEntity` is 32 bits except in a `SnapshotMsg`, `ComponentNetId` a varuint below the
 //! registry's count, ticks `u64`. Kinds are append-only: kind 1 (version 1's `SnapshotChunk`) is
-//! retired and never reused, and kinds 8 to 255 are reserved.
+//! retired and never reused, and kinds 9 to 255 are reserved.
 //!
 //! ```text
 //! events (Reliable ordered):
-//!   Hello      { kind 0, version u16 = 3, schema_hash u64, class_table_hash u64, tick_rate u16,
+//!   Hello      { kind 0, version u16 = 4, schema_hash u64, class_table_hash u64, tick_rate u16,
 //!                server_tick u64, ring_ticks u16 (0 from a client) }          // 31 bytes
 //!   Spawn      { kind 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
 //!                owned: bool, components: count varuint, [ ComponentNetId, encode(T) ] }
@@ -17,6 +17,12 @@
 //!   EventState { kind 4, tick u64, NetEntity, ComponentNetId, present: bool [+ encode(T)] }
 //!   Ownership  { kind 7, tick u64, NetEntity, owned: bool, at_tick u64 }  // server to client;
 //!                at_tick >= tick, the tick the change takes effect; newest by tick wins
+//! events (reliable RPCs) and rpc_unreliable (unreliable RPCs), both ways:
+//!   Rpc        { kind 8, tick u64, rpc id u16, [about NetEntity 32: Multicast only],
+//!                payload: the RPC's NetCodec bits }       // payload at most 1,024 bytes padded
+//!                tick: the server's tick from the server; the newest server tick heard from a
+//!                client. A client may send only kind 0 and kind 8 on `events`; the server
+//!                disconnects one that sends a server kind (2, 3, 4, 7).
 //! snapshot (Unreliable), server to client:
 //!   SnapshotMsg { kind 5, tick u64,
 //!     owner_slot: len varuint (0..=64), bytes,          // netcode's, opaque (REPL-08)
@@ -49,7 +55,7 @@ use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 3;
+pub const WIRE_VERSION: u16 = 4;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
@@ -64,6 +70,11 @@ pub(crate) const KIND_EVENT_STATE: u8 = 4;
 pub(crate) const KIND_SNAPSHOT: u8 = 5;
 pub(crate) const KIND_NACK: u8 = 6;
 pub(crate) const KIND_OWNERSHIP: u8 = 7;
+pub(crate) const KIND_RPC: u8 = 8;
+
+/// Bits of an `Rpc` header: kind, tick and id, then a multicast's entity. Both are whole bytes.
+pub(crate) const RPC_HEADER_BITS: u64 = 8 + 64 + 16;
+pub(crate) const RPC_ABOUT_BITS: u64 = 32;
 
 /// `Hello`'s length since version 2.
 pub(crate) const HELLO_BYTES: usize = 31;
@@ -418,6 +429,48 @@ pub(crate) fn event_state(
     })
 }
 
+/// An `Rpc` message: the header, then the payload `write` writes. `Ok(None)` when the payload
+/// takes more than [`crate::MAX_RPC_BYTES`].
+pub(crate) fn rpc(
+    tick: u64,
+    id: u16,
+    about: Option<NetEntity>,
+    write: impl FnOnce(&mut BitWriter<'_>) -> Result<(), BitError>,
+) -> Result<Option<Vec<u8>>, BitError> {
+    let header = RPC_HEADER_BITS + if about.is_some() { RPC_ABOUT_BITS } else { 0 };
+    let limit = crate::MAX_RPC_BYTES as u64 * 8;
+    // Slack past the limit: the writer flushes whole words, and the bit count below decides.
+    let mut buf = vec![0u8; (header / 8) as usize + crate::MAX_RPC_BYTES + 8];
+    let mut w = BitWriter::new(&mut buf);
+    w.write_bits(u64::from(KIND_RPC), 8)?;
+    w.write_bits(tick, 64)?;
+    w.write_bits(u64::from(id), 16)?;
+    if let Some(net) = about {
+        w.write_bits(u64::from(net.to_bits()), 32)?;
+    }
+    match write(&mut w) {
+        Ok(()) => {}
+        Err(BitError::Overrun) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    if w.bits_written() - header > limit {
+        return Ok(None);
+    }
+    let used = w.finish();
+    buf.truncate(used);
+    Ok(Some(buf))
+}
+
+/// An `Rpc` header's tick and id, after its kind.
+pub(crate) fn read_rpc_header(r: &mut BitReader<'_>) -> Result<(u64, u16), BitError> {
+    if r.read_bits(8)? as u8 != KIND_RPC {
+        return Err(BitError::Overrun);
+    }
+    let tick = r.read_bits(64)?;
+    let id = r.read_bits(16)? as u16;
+    Ok((tick, id))
+}
+
 /// The handshake message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hello {
@@ -608,24 +661,24 @@ mod tests {
         let bytes = hello.encode();
         assert_eq!(bytes.len(), HELLO_BYTES);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
-        // A version 2 `Hello` (the same length) and a version 4 one.
-        let mut v2 = bytes.clone();
-        v2[1] = 2;
+        // A version 3 `Hello` (the same length) and a version 5 one.
+        let mut v3 = bytes.clone();
+        v3[1] = 3;
         assert!(matches!(
-            Hello::decode(&v2),
+            Hello::decode(&v3),
             Err(ReplicationError::ProtocolVersion {
-                local: 3,
-                remote: 2
+                local: 4,
+                remote: 3
             })
         ));
-        let mut v4 = bytes.clone();
-        v4[1] = 4;
-        v4.push(0);
+        let mut v5 = bytes.clone();
+        v5[1] = 5;
+        v5.push(0);
         assert!(matches!(
-            Hello::decode(&v4),
+            Hello::decode(&v5),
             Err(ReplicationError::ProtocolVersion {
-                local: 3,
-                remote: 4
+                local: 4,
+                remote: 5
             })
         ));
         assert!(matches!(

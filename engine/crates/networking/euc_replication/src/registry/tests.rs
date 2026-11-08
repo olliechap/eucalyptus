@@ -591,7 +591,7 @@ fn the_encoding_is_the_documented_bytes() {
 
     let mut c = Vec::new();
     field(&mut c, b"euc.replication.classes");
-    c.extend_from_slice(&1u16.to_le_bytes());
+    c.extend_from_slice(&2u16.to_le_bytes());
     c.extend_from_slice(&1u32.to_le_bytes());
     field(&mut c, b"pawn");
     for v in [150.0f32, 1.0, 1.0, 60.0, 2.0] {
@@ -603,7 +603,7 @@ fn the_encoding_is_the_documented_bytes() {
     // `Priority`: "game::Comp", snapshot, All, 2.5, no cap, no profile, one u16 in 0..=100.
     let mut s = Vec::new();
     field(&mut s, b"euc.replication.schema");
-    s.extend_from_slice(&1u16.to_le_bytes());
+    s.extend_from_slice(&2u16.to_le_bytes());
     s.extend_from_slice(&1u32.to_le_bytes());
     field(&mut s, b"game::Comp");
     s.push(0);
@@ -620,12 +620,15 @@ fn the_encoding_is_the_documented_bytes() {
     s.extend_from_slice(&0i128.to_le_bytes());
     s.extend_from_slice(&100i128.to_le_bytes());
     s.extend_from_slice(&7u32.to_le_bytes());
+    // No RPCs (version 2).
+    s.extend_from_slice(&0u32.to_le_bytes());
     assert_eq!(hash_of::<Priority>().0, hash(&s));
 
-    // An empty table is the domain, the version and a zero count.
+    // An empty table is the domain, the version and two zero counts.
     let mut e = Vec::new();
     field(&mut e, b"euc.replication.schema");
-    e.extend_from_slice(&1u16.to_le_bytes());
+    e.extend_from_slice(&2u16.to_le_bytes());
+    e.extend_from_slice(&0u32.to_le_bytes());
     e.extend_from_slice(&0u32.to_le_bytes());
     let empty = ReplicationRegistry::builder()
         .finish(&mut World::new(WorldDesc::default()))
@@ -633,11 +636,12 @@ fn the_encoding_is_the_documented_bytes() {
     assert_eq!(empty.schema_hash(), hash(&e));
 }
 
-/// The empty registry's hashes, as recomputed in the REPL-02 review (N3).
+/// The empty registry's hashes under encoding version 2 (REPL-05); version 1's were recomputed
+/// in the REPL-02 review (N3).
 #[test]
 fn the_empty_registry_hashes_are_pinned() {
-    const EMPTY_SCHEMA_HASH: u64 = 0xd724_64b3_0ec0_dbf2;
-    const EMPTY_CLASS_TABLE_HASH: u64 = 0xe9cd_4e0b_7e83_f489;
+    const EMPTY_SCHEMA_HASH: u64 = 0x35b7_7be6_0a4b_e5ac;
+    const EMPTY_CLASS_TABLE_HASH: u64 = 0x2d68_33f1_e1b0_3e66;
     let empty = ReplicationRegistry::builder()
         .finish(&mut World::new(WorldDesc::default()))
         .unwrap();

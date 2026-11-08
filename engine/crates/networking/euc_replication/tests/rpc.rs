@@ -1,0 +1,667 @@
+//! RPCs end to end (REPL-05): delivery on loopback, the client's limiter, the server's checks
+//! against a malicious client, and the client's against a bad server.
+
+mod common;
+
+use common::rpcs::*;
+use common::*;
+use euc_ecs::{Resource, World};
+use euc_replication::{
+    rpc, NetEntity, ReplicationError, RpcInbox, RpcRejectReason, RpcRejections, MAX_QUEUED_RPCS,
+};
+use euc_transport::{ChannelId, ConnectionId, DisconnectReason, NetCodec};
+
+fn session(clients: usize) -> Session {
+    let mut s = Session::with_builder(clients, |_| None, &rpc_builder());
+    s.connect_all();
+    s
+}
+
+fn id_of<R: euc_replication::Rpc>(s: &Session) -> u16 {
+    s.server.registry.rpc_id::<R>().unwrap()
+}
+
+/// What the server's inbox for `R` holds now: this tick's arrivals.
+fn server_inbox<R: euc_replication::Rpc + Clone>(s: &Session) -> Vec<(ConnectionId, R, u64)> {
+    s.server
+        .world
+        .resource::<RpcInbox<R>>()
+        .map(|i| {
+            i.received()
+                .iter()
+                .map(|r| (r.from, r.rpc.clone(), r.tick))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn client_inbox<R: euc_replication::Rpc + Clone>(
+    s: &Session,
+    i: usize,
+) -> Vec<(R, u64, Option<NetEntity>)> {
+    s.clients[i]
+        .world
+        .resource::<RpcInbox<R>>()
+        .map(|i| {
+            i.received()
+                .iter()
+                .map(|r| (r.rpc.clone(), r.tick, r.about))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn rejections(s: &Session) -> Vec<(ConnectionId, &'static str, RpcRejectReason, bool)> {
+    s.server
+        .world
+        .resource::<RpcRejections>()
+        .map(|r| {
+            r.rejected()
+                .iter()
+                .map(|r| (r.from, r.rpc, r.reason, r.disconnected))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Sends `bytes` from client `i`'s endpoint, past its replication core.
+fn raw_send(s: &mut Session, i: usize, channel: ChannelId, bytes: &[u8]) {
+    let conn = s.clients[i].endpoint.connections_mut().next().unwrap();
+    conn.send(channel, bytes).unwrap();
+}
+
+#[derive(Default)]
+struct Seen(Vec<(u64, u16, u64)>);
+impl Resource for Seen {}
+
+#[test]
+fn reliable_rpcs_arrive_once_in_order_and_gameplay_reads_them_on_their_tick() {
+    let mut s = session(2);
+    s.simulate = true;
+    s.server.world.insert_resource(Seen::default());
+    // A gameplay system on the server: each `Chat` it sees, with the tick it ran on.
+    s.server.world.add_system("read chat", |w: &mut World| {
+        let tick = w.resource::<SessionTick>().unwrap().0;
+        let got: Vec<(u16, u64)> = w
+            .resource::<RpcInbox<Chat>>()
+            .map(|i| i.received().iter().map(|r| (r.rpc.seq, r.tick)).collect())
+            .unwrap_or_default();
+        let seen = w.resource_mut::<Seen>().unwrap();
+        for (seq, at) in got {
+            seen.0.push((tick, seq, at));
+        }
+    });
+    for seq in 0..10u16 {
+        s.clients[0].core.send_rpc(Chat { seq }).unwrap();
+        if seq % 3 == 0 {
+            s.clients[0]
+                .core
+                .send_rpc(Chat { seq: 1000 + seq })
+                .unwrap();
+        }
+        s.step();
+    }
+    s.run(3);
+    let seen = &s.server.world.resource::<Seen>().unwrap().0;
+    let seqs: Vec<u16> = seen.iter().map(|(_, seq, _)| *seq).collect();
+    let mut expected = Vec::new();
+    for seq in 0..10u16 {
+        expected.push(seq);
+        if seq % 3 == 0 {
+            expected.push(1000 + seq);
+        }
+    }
+    assert_eq!(seqs, expected, "once each, in order");
+    // Received on tick N, read by gameplay on tick N.
+    for (ran, _, at) in seen {
+        assert_eq!(ran, at);
+    }
+    // The function form, and who sent it.
+    s.clients[1].core.send_rpc(Spray { count: 7 }).unwrap();
+    s.step();
+    let got = server_inbox::<Spray>(&s);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, s.server_conn(1).unwrap());
+    assert_eq!(got[0].1.clone().call(), 7);
+    // The next receive empties the inbox.
+    s.step();
+    assert!(server_inbox::<Spray>(&s).is_empty());
+    assert_eq!(s.server.core.rpc_stats().rejected(), 0);
+}
+
+#[test]
+fn unreliable_rpcs_arrive_under_no_loss() {
+    let mut s = session(1);
+    let mut got = Vec::new();
+    for pitch in [-90i16, -3, 0, 45, 90] {
+        s.clients[0].core.send_rpc(Aim { pitch }).unwrap();
+        s.step();
+        got.extend(server_inbox::<Aim>(&s).into_iter().map(|(_, a, _)| a.pitch));
+    }
+    assert_eq!(got, [-90, -3, 0, 45, 90]);
+}
+
+#[test]
+fn to_client_reaches_only_its_client_and_multicast_only_clients_holding_the_entity() {
+    let mut s = session(3);
+    let e = s.spawn();
+    s.run(3);
+    let net = s.server.core.net_entity(e).unwrap();
+    let to = s.server_conn(1).unwrap();
+    s.server.core.send_rpc_to(to, Hint { id: 5 }).unwrap();
+    s.server.core.send_rpc_to(to, Ping { n: 9 }).unwrap();
+    s.server.core.multicast(net, Wave { id: 1 }).unwrap();
+    s.step();
+    let tick = s.tick;
+    for i in 0..3 {
+        let hints = client_inbox::<Hint>(&s, i);
+        let pings = client_inbox::<Ping>(&s, i);
+        if i == 1 {
+            assert_eq!(hints, [(Hint { id: 5 }, tick - 1, None)]);
+            assert_eq!(pings, [(Ping { n: 9 }, tick - 1, None)]);
+        } else {
+            assert!(hints.is_empty() && pings.is_empty(), "client {i}");
+        }
+        assert_eq!(
+            client_inbox::<Wave>(&s, i),
+            [(Wave { id: 1 }, tick - 1, Some(net))],
+            "client {i} holds the entity"
+        );
+    }
+    // An entity no client holds, and one despawned this tick: no client gets either.
+    let gone = s.spawn();
+    s.run(3);
+    let gone_net = s.server.core.net_entity(gone).unwrap();
+    s.server.world.despawn(gone).unwrap();
+    s.server.core.multicast(gone_net, Wave { id: 2 }).unwrap();
+    s.server
+        .core
+        .multicast(NetEntity::from_bits(0x3ff_fff0), Wave { id: 3 })
+        .unwrap();
+    s.run(2);
+    for i in 0..3 {
+        assert!(s.clients[i]
+            .world
+            .resource::<RpcInbox<Wave>>()
+            .unwrap()
+            .is_empty());
+    }
+    // A client that joins later gets a multicast only once it holds the entity.
+    let late = s.add_client_with(None, &rpc_builder());
+    s.server.core.multicast(net, Wave { id: 4 }).unwrap();
+    s.step();
+    assert!(client_inbox::<Wave>(&s, late).is_empty());
+    s.connect_all();
+    s.run(2);
+    s.server.core.multicast(net, Wave { id: 5 }).unwrap();
+    s.step();
+    assert_eq!(client_inbox::<Wave>(&s, late)[0].0, Wave { id: 5 });
+}
+
+/// One malicious message from client 1: the rejection the server records for it, then whether
+/// the client is gone, while client 0's RPCs still arrive.
+fn attack(
+    build: impl FnOnce(&Session) -> (bool, Vec<u8>),
+) -> (
+    Session,
+    Vec<(ConnectionId, &'static str, RpcRejectReason, bool)>,
+) {
+    let mut s = session(2);
+    let (reliable, bytes) = build(&s);
+    let channel = if reliable {
+        s.channels.events
+    } else {
+        s.channels.rpc_unreliable
+    };
+    raw_send(&mut s, 1, channel, &bytes);
+    s.step();
+    let rejected = rejections(&s);
+    // The server goes on, and the honest client's RPCs arrive.
+    s.clients[0].core.send_rpc(Chat { seq: 1 }).unwrap();
+    s.run(3);
+    let mut seen = 0;
+    for _ in 0..3 {
+        s.clients[0].core.send_rpc(Chat { seq: 2 }).unwrap();
+        s.step();
+        seen += server_inbox::<Chat>(&s).len();
+    }
+    assert_eq!(seen, 3, "the honest client's RPCs still arrive");
+    assert!(s.server_conn(0).is_some());
+    (s, rejected)
+}
+
+#[test]
+fn protocol_errors_are_rejected_counted_and_disconnect() {
+    let chat = |s: &Session| id_of::<Chat>(s);
+    let cases: Vec<(
+        &str,
+        Box<dyn Fn(&Session) -> (bool, Vec<u8>)>,
+        &str,
+        RpcRejectReason,
+    )> = vec![
+        (
+            "an unknown id",
+            Box::new(|_| {
+                (
+                    true,
+                    rpc_message(0, 999, None, |w| w.write_bits(0, 16).unwrap()),
+                )
+            }),
+            "unknown",
+            RpcRejectReason::UnknownRpc,
+        ),
+        (
+            "a server-only id",
+            Box::new(|s| {
+                let id = id_of::<Hint>(s);
+                (
+                    true,
+                    rpc_message(0, id, None, |w| w.write_bits(5, 16).unwrap()),
+                )
+            }),
+            "rpc::common::rpcs::Hint",
+            RpcRejectReason::WrongDirection,
+        ),
+        (
+            "a multicast id",
+            Box::new(|s| {
+                let id = id_of::<Wave>(s);
+                (
+                    true,
+                    rpc_message(0, id, None, |w| w.write_bits(5, 8).unwrap()),
+                )
+            }),
+            "rpc::common::rpcs::Wave",
+            RpcRejectReason::WrongDirection,
+        ),
+        (
+            "an oversize payload",
+            Box::new(move |s| {
+                let id = chat(s);
+                (
+                    true,
+                    rpc_message(0, id, None, |w| {
+                        for _ in 0..1100 {
+                            w.write_bits(0, 8).unwrap();
+                        }
+                    }),
+                )
+            }),
+            "rpc::common::rpcs::Chat",
+            RpcRejectReason::Oversize,
+        ),
+        (
+            "an out-of-range value",
+            Box::new(|s| {
+                let id = id_of::<Aim>(s);
+                // 255 in `pitch`'s 8 bits: past -90..=90.
+                (
+                    false,
+                    rpc_message(0, id, None, |w| w.write_bits(255, 8).unwrap()),
+                )
+            }),
+            "rpc::common::rpcs::Aim",
+            RpcRejectReason::Malformed,
+        ),
+        (
+            "trailing garbage",
+            Box::new(move |s| {
+                let id = chat(s);
+                (
+                    true,
+                    rpc_message(0, id, None, |w| {
+                        w.write_bits(1, 16).unwrap();
+                        w.write_bits(0xff, 8).unwrap();
+                    }),
+                )
+            }),
+            "rpc::common::rpcs::Chat",
+            RpcRejectReason::Malformed,
+        ),
+        (
+            "a set padding bit",
+            Box::new(|s| {
+                let id = id_of::<Reload>(s);
+                // `slot` takes 2 bits; the next one is set.
+                (
+                    true,
+                    rpc_message(0, id, None, |w| w.write_bits(0b100, 3).unwrap()),
+                )
+            }),
+            "rpc::common::rpcs::Reload",
+            RpcRejectReason::Malformed,
+        ),
+        (
+            "a truncated payload",
+            Box::new(move |s| {
+                let id = chat(s);
+                (
+                    true,
+                    rpc_message(0, id, None, |w| w.write_bits(1, 8).unwrap()),
+                )
+            }),
+            "rpc::common::rpcs::Chat",
+            RpcRejectReason::Malformed,
+        ),
+        (
+            "a reliable RPC on the unreliable channel",
+            Box::new(move |s| {
+                let id = chat(s);
+                (
+                    false,
+                    rpc_message(0, id, None, |w| w.write_bits(1, 16).unwrap()),
+                )
+            }),
+            "rpc::common::rpcs::Chat",
+            RpcRejectReason::Malformed,
+        ),
+        (
+            "a header cut short",
+            Box::new(|_| (true, vec![8, 0, 0])),
+            "unknown",
+            RpcRejectReason::Malformed,
+        ),
+    ];
+    for (what, build, name, reason) in cases {
+        let (s, rejected) = attack(build);
+        let from = rejected.first().map(|r| r.0);
+        assert_eq!(rejected.len(), 1, "{what}: {rejected:?}");
+        assert_eq!(rejected[0].1, name, "{what}");
+        assert_eq!(rejected[0].2, reason, "{what}");
+        assert!(rejected[0].3, "{what}: a protocol error disconnects");
+        assert!(from.is_some());
+        assert!(s.server_conn(1).is_none(), "{what}: disconnected");
+        let stats = s.server.core.rpc_stats();
+        assert_eq!(stats.disconnects, 1, "{what}");
+        assert_eq!(stats.rejected(), 1, "{what}");
+        assert_eq!(stats.accepted, 4, "{what}: the honest client's");
+    }
+}
+
+#[test]
+fn a_server_kind_from_a_client_disconnects_it() {
+    // Spawn, Despawn, EventState and Ownership, each a well-formed-looking server message.
+    for kind in [2u64, 3, 4, 7] {
+        let (s, rejected) = attack(|_| {
+            (
+                true,
+                message(|w| {
+                    w.write_bits(kind, 8).unwrap();
+                    w.write_bits(1, 64).unwrap();
+                    w.write_bits(1, 32).unwrap();
+                }),
+            )
+        });
+        assert!(rejected.is_empty(), "not an RPC rejection");
+        assert!(s.server_conn(1).is_none(), "kind {kind}");
+    }
+}
+
+#[test]
+fn a_flood_and_a_validator_refusal_never_disconnect() {
+    let mut s = session(2);
+    let events = s.channels.events;
+    let id = id_of::<Reload>(&s);
+    let reload = |slot: u64| rpc_message(0, id, None, move |w| w.write_bits(slot, 2).unwrap());
+    // Twenty in one tick, past the client's own limiter: the burst of four passes.
+    for _ in 0..20 {
+        raw_send(&mut s, 1, events, &reload(1));
+    }
+    s.step();
+    assert_eq!(server_inbox::<Reload>(&s).len(), 4);
+    let rejected = rejections(&s);
+    assert_eq!(rejected.len(), 16);
+    assert!(rejected
+        .iter()
+        .all(|r| r.2 == RpcRejectReason::RateLimited && !r.3));
+    // The validator's refusal, once the bucket has refilled.
+    s.run(30);
+    raw_send(&mut s, 1, events, &reload(3));
+    s.step();
+    assert_eq!(
+        rejections(&s),
+        [(
+            s.server_conn(1).unwrap(),
+            "rpc::common::rpcs::Reload",
+            RpcRejectReason::Invalid("slot 3 is empty"),
+            false
+        )]
+    );
+    s.run(5);
+    assert!(s.server_conn(1).is_some(), "still connected");
+    let stats = s.server.core.rpc_stats();
+    assert_eq!(
+        (
+            stats.accepted,
+            stats.rate_limited,
+            stats.invalid,
+            stats.disconnects
+        ),
+        (4, 16, 1, 0)
+    );
+    let reload_count = stats
+        .by_rpc
+        .iter()
+        .find(|c| c.name.ends_with("::Reload"))
+        .unwrap();
+    assert_eq!((reload_count.accepted, reload_count.rejected), (4, 17));
+    // An honest client keeps sending.
+    s.clients[1].core.send_rpc(Reload { slot: 0 }).unwrap();
+    s.step();
+    assert_eq!(server_inbox::<Reload>(&s).len(), 1);
+}
+
+#[test]
+fn the_client_limiter_refuses_locally_and_the_server_never_drops_an_honest_rpc() {
+    let mut s = session(1);
+    for _ in 0..4 {
+        s.clients[0].core.send_rpc(Reload { slot: 1 }).unwrap();
+    }
+    assert!(matches!(
+        s.clients[0].core.send_rpc(Reload { slot: 1 }),
+        Err(ReplicationError::RpcRateLimited { .. })
+    ));
+    // A client that sends whenever its limiter allows, for four seconds.
+    let mut sent = 4;
+    let mut received = 0;
+    for _ in 0..240 {
+        s.step();
+        received += server_inbox::<Reload>(&s).len();
+        while s.clients[0].core.send_rpc(Reload { slot: 1 }).is_ok() {
+            sent += 1;
+        }
+    }
+    s.step();
+    received += server_inbox::<Reload>(&s).len();
+    assert_eq!(s.server.core.rpc_stats().rate_limited, 0);
+    assert_eq!(received, sent);
+    // The burst, then four a second.
+    assert!((4 + 15..=4 + 17).contains(&sent), "{sent}");
+}
+
+#[test]
+fn buckets_are_kept_per_rpc_sent_and_freed_on_disconnect() {
+    let mut s = session(2);
+    assert_eq!(s.server.core.rpc_buckets(), 0);
+    s.clients[0].core.send_rpc(Chat { seq: 0 }).unwrap();
+    s.clients[0].core.send_rpc(Chat { seq: 1 }).unwrap();
+    s.clients[0].core.send_rpc(Aim { pitch: 0 }).unwrap();
+    s.clients[1].core.send_rpc(Chat { seq: 0 }).unwrap();
+    s.run(2);
+    assert_eq!(s.server.core.rpc_buckets(), 3);
+    let conn = s.server_conn(0).unwrap();
+    s.server.endpoint.disconnect(conn, DisconnectReason::Kicked);
+    s.run(3);
+    assert_eq!(s.server.core.rpc_buckets(), 1);
+}
+
+/// Never registered.
+#[rpc(to_client, reliable)]
+#[derive(NetCodec, Clone, Debug, PartialEq)]
+pub struct Stray {
+    pub v: u8,
+}
+
+#[test]
+fn sending_refuses_what_cannot_go() {
+    let mut s = session(1);
+    let conn = s.server_conn(0).unwrap();
+    let c = &mut s.clients[0].core;
+    assert!(matches!(
+        c.send_rpc(Hint { id: 1 }),
+        Err(ReplicationError::RpcWrongDirection { .. })
+    ));
+    assert!(matches!(
+        c.send_rpc(Upload(Words(200))),
+        Err(ReplicationError::RpcTooLarge { .. })
+    ));
+    c.send_rpc(Upload(Words(127))).unwrap();
+    let srv = &mut s.server.core;
+    assert!(matches!(
+        srv.send_rpc_to(conn, Stray { v: 1 }),
+        Err(ReplicationError::RpcNotRegistered { .. })
+    ));
+    assert!(matches!(
+        srv.send_rpc_to(conn, Wave { id: 1 }),
+        Err(ReplicationError::RpcWrongDirection { .. })
+    ));
+    assert!(matches!(
+        srv.multicast(NetEntity::from_bits(1), Hint { id: 1 }),
+        Err(ReplicationError::RpcWrongDirection { .. })
+    ));
+    assert!(matches!(
+        srv.send_rpc_to(ConnectionId(9999), Hint { id: 1 }),
+        Err(ReplicationError::RpcNotConnected)
+    ));
+    assert!(matches!(
+        srv.send_rpc_to(conn, Download(Words(128))),
+        Err(ReplicationError::RpcTooLarge { .. })
+    ));
+    for i in 0..MAX_QUEUED_RPCS {
+        srv.send_rpc_to(conn, Hint { id: i as u16 }).unwrap();
+    }
+    assert!(matches!(
+        srv.send_rpc_to(conn, Hint { id: 0 }),
+        Err(ReplicationError::RpcQueueFull)
+    ));
+    s.step();
+    // 127 words plus the count: 1,018 bytes, under the limit.
+    let up = server_inbox::<Upload>(&s);
+    assert_eq!(up.len(), 1);
+    assert_eq!(up[0].1, Upload(Words(127)));
+    let hints = client_inbox::<Hint>(&s, 0);
+    assert_eq!(hints.len(), MAX_QUEUED_RPCS);
+    assert!(hints.iter().enumerate().all(|(i, h)| h.0.id == i as u16));
+    // Without a connection.
+    let mut lone = Session::with_builder(1, |_| None, &rpc_builder());
+    assert!(matches!(
+        lone.clients[0].core.send_rpc(Chat { seq: 0 }),
+        Err(ReplicationError::RpcNotConnected)
+    ));
+    lone.connect_all();
+    lone.clients[0].core.send_rpc(Chat { seq: 0 }).unwrap();
+}
+
+#[test]
+fn a_bad_rpc_from_the_server_disconnects_the_client() {
+    let cases: Vec<(&str, Box<dyn Fn(&Session) -> (bool, Vec<u8>)>)> = vec![
+        (
+            "a client-to-server id",
+            Box::new(|s| {
+                let id = id_of::<Chat>(s);
+                (
+                    true,
+                    rpc_message(1, id, None, |w| w.write_bits(1, 16).unwrap()),
+                )
+            }),
+        ),
+        (
+            "an unknown id",
+            Box::new(|_| (true, rpc_message(1, 999, None, |_| {}))),
+        ),
+        (
+            "a malformed payload",
+            Box::new(|s| {
+                let id = id_of::<Hint>(s);
+                (
+                    true,
+                    rpc_message(1, id, None, |w| w.write_bits(1, 8).unwrap()),
+                )
+            }),
+        ),
+        (
+            "the wrong channel",
+            Box::new(|s| {
+                let id = id_of::<Ping>(s);
+                (
+                    true,
+                    rpc_message(1, id, None, |w| w.write_bits(1, 32).unwrap()),
+                )
+            }),
+        ),
+        (
+            "an oversize payload",
+            Box::new(|s| {
+                let id = id_of::<Download>(s);
+                (
+                    true,
+                    rpc_message(1, id, None, |w| {
+                        w.write_bits(130, 16).unwrap();
+                        for _ in 0..130 {
+                            w.write_bits(0, 64).unwrap();
+                        }
+                    }),
+                )
+            }),
+        ),
+    ];
+    for (what, build) in cases {
+        let mut s = session(1);
+        let (reliable, bytes) = build(&s);
+        let channel = if reliable {
+            s.channels.events
+        } else {
+            s.channels.rpc_unreliable
+        };
+        let conn = s.server_conn(0).unwrap();
+        s.server
+            .endpoint
+            .connection_mut(conn)
+            .unwrap()
+            .send(channel, &bytes)
+            .unwrap();
+        s.server.endpoint.flush(s.now).unwrap();
+        s.step();
+        assert!(
+            matches!(s.clients[0].last, Err(ReplicationError::Protocol { .. })),
+            "{what}: {:?}",
+            s.clients[0].last
+        );
+        s.run(3);
+        assert!(s.server_conn(0).is_none(), "{what}");
+    }
+}
+
+#[test]
+fn the_rpc_messages_are_the_documented_bytes() {
+    let mut s = session(1);
+    let e = s.spawn();
+    s.run(3);
+    let net = s.server.core.net_entity(e).unwrap();
+    s.record = true;
+    s.server.core.multicast(net, Wave { id: 7 }).unwrap();
+    s.step();
+    let tick = s.tick - 1;
+    let id = id_of::<Wave>(&s);
+    let want = rpc_message(tick, id, Some(net), |w| w.write_bits(7, 8).unwrap());
+    let got: Vec<&Vec<u8>> = s.clients[0]
+        .received
+        .last()
+        .unwrap()
+        .iter()
+        .filter(|(_, p)| p.first() == Some(&8))
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(got, [&want]);
+    assert_eq!(want.len(), 1 + 8 + 2 + 4 + 1);
+}

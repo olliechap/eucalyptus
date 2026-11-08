@@ -1,5 +1,4 @@
-//! The kernel plugin: runs the client core in `NetReceive`, and the server core in
-//! `NetReceive` and `NetSend`.
+//! The kernel plugin: runs both cores in `NetReceive` and `NetSend`.
 
 use std::sync::{Arc, Mutex};
 
@@ -40,8 +39,10 @@ enum Core {
 /// worlds use one `App` per world, or drive [`ReplicationServer`] and [`ReplicationClient`]
 /// directly.
 ///
-/// The client applies in `NetReceive` after `transport.poll`; the server reads `Hello`s there
-/// and sends in `NetSend` before `transport.flush`, at most once per tick. Each callback locks
+/// The client applies in `NetReceive` after `transport.poll` and writes its queued RPCs in
+/// `NetSend` before `transport.flush`; the server reads `Hello`s and receives RPCs in
+/// `NetReceive` and sends in `NetSend`, at most once per tick. RPCs received in `NetReceive`
+/// are in their `RpcInbox` for the rest of that tick's frame, gameplay included. Each callback locks
 /// the core, then the world, then the endpoint, then the events; a poisoned lock skips the
 /// frame with a warning.
 #[non_exhaustive]
@@ -183,6 +184,21 @@ impl EnginePlugin for ReplicationPlugin {
                 );
             }
             Core::Client(core) => {
+                let (send_host, send_core) = (host.clone(), Arc::clone(&core));
+                app.frame_loop_mut().add_phase_callback(
+                    FramePhase::NetSend,
+                    SEND_ORDER,
+                    "replication.client.send",
+                    move |_| {
+                        let Ok(mut core) = send_core.lock() else {
+                            return poisoned("client");
+                        };
+                        let Ok(mut endpoint) = send_host.endpoint.lock() else {
+                            return poisoned("endpoint");
+                        };
+                        core.send(&mut endpoint);
+                    },
+                );
                 app.frame_loop_mut().add_phase_callback(
                     FramePhase::NetReceive,
                     RECEIVE_ORDER,

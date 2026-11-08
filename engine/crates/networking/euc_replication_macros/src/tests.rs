@@ -236,15 +236,64 @@ fn rpc_error_messages() {
     for (args, expected) in cases {
         assert_eq!(rpc_error(args.clone(), item.clone()), expected, "{args}");
     }
+    let function_errors = [
+        (
+            quote!(
+                async fn reload() {}
+            ),
+            "function `reload`: `#[rpc]` does not take an `async` function",
+        ),
+        (
+            quote!(
+                fn reload<T>(t: T) {}
+            ),
+            "function `reload`: `#[rpc]` does not take generic parameters (type, lifetime or \
+             const) or a `where` clause",
+        ),
+        (
+            quote!(
+                fn reload(&self) {}
+            ),
+            "function `reload`: `#[rpc]` does not take `self`; put it on a free function",
+        ),
+        (
+            quote!(
+                fn reload((a, b): (u8, u8)) {}
+            ),
+            "function `reload`: parameter `(a , b)` is a pattern; `#[rpc]` takes a plain name \
+             for each parameter, which names its field",
+        ),
+        (
+            quote!(
+                fn reload(slot: impl Into<u8>) {}
+            ),
+            "function `reload`: parameter `slot` is `impl Trait`; `#[rpc]` needs a concrete \
+             type for its field",
+        ),
+        (
+            quote!(
+                fn __() {}
+            ),
+            "function `__`: `#[rpc]` needs a function name with a letter, to name the message",
+        ),
+    ];
+    for (item, expected) in function_errors {
+        assert_eq!(
+            rpc_error(quote!(to_client), item.clone()),
+            expected,
+            "{item}"
+        );
+    }
+    // A function's key errors name the generated message.
     assert_eq!(
         rpc_error(
-            quote!(to_client),
+            quote!(to_server),
             quote!(
-                fn reload() {}
+                fn request_reload() {}
             )
         ),
-        "function `reload`: `#[rpc]` on a function arrives with REPL-05; for now put it on a \
-         struct or enum that holds the arguments"
+        "RPC `RequestReload`: a `to_server` RPC needs `max_per_second = n`, the most it accepts \
+         per second from one connection (1 to 1000)"
     );
     assert_eq!(
         rpc_error(quote!(to_client), quote!(union U { a: u32 })),
@@ -300,6 +349,41 @@ fn desc_calls_follow_a_fixed_order_and_skip_absent_keys() {
     .unwrap()
     .to_string();
     assert!(!bare.contains("with_"), "{bare}");
+}
+
+#[test]
+fn the_function_form_keeps_the_function_and_generates_its_message() {
+    let out = expand_rpc(
+        quote!(to_server, reliable, max_per_second = 4),
+        quote!(
+            pub fn request_reload(#[net(range = 0..=3)] slot: u8, r#weapon: NetEntity) -> bool {
+                slot < 2
+            }
+        ),
+    )
+    .unwrap()
+    .to_string();
+    // The function, without its parameters' `#[net]`.
+    assert!(
+        out.contains("pub fn request_reload (slot : u8 , r#weapon : NetEntity) -> bool"),
+        "{out}"
+    );
+    // The message, its fields carrying the `#[net]`.
+    assert!(out.contains("pub struct RequestReload"), "{out}");
+    assert!(
+        out.contains("# [net (range = 0 ..= 3)] pub slot : u8 , pub r#weapon : NetEntity ,"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "pub fn call (self) -> bool { request_reload (self . slot , self . r#weapon) }"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("\"RequestReload\""), "{out}");
+    assert!(out.contains("RpcDirection :: ToServer"), "{out}");
+    assert!(out.contains("MAX_PER_SECOND : u16 = 4u16"), "{out}");
+    assert_eq!(pascal_case("a__b_c1"), "AB C1".replace(' ', ""));
 }
 
 #[test]
