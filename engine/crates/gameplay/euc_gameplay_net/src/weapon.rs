@@ -29,7 +29,7 @@ use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
     apply_weapon_step_with, look_from_eye, reserve_for, run_swing, shot_line, step_weapon,
-    trace_hitscan, ActiveWeapon, Delivery, HitscanView, Launch, RecoilState, Swing, Weapon,
+    trace_hitscan_drawn, ActiveWeapon, Delivery, HitscanView, Launch, RecoilState, Swing, Weapon,
     WeaponEvent, WeaponFired, WeaponId, WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
@@ -829,8 +829,9 @@ fn predict_fire(
                 continue;
             };
             let hit = match def.delivery {
+                // What the player sees: remote targets at their drawn poses (NETC-06).
                 Delivery::Hitscan { range_m } => {
-                    trace_hitscan(world, w.owner, origin, dir, range_m)
+                    trace_hitscan_drawn(world, w.owner, origin, dir, range_m)
                 }
                 _ => None,
             };

@@ -396,3 +396,43 @@ fn a_hitscan_view_replaces_the_live_world_for_its_shooter() {
     assert_eq!(fire_once(&mut r), None);
     assert_eq!(health(&r.h.world, body), 980.0);
 }
+
+#[test]
+fn a_drawn_trace_hits_targets_where_they_are_drawn() {
+    let mut r = range(|_| {}, None);
+    let (body, _) = target(&mut r.h.world);
+    r.h.step(idle());
+    let ray = |z: f64| (wp(1.0, 0.9, z), Vec3::new(1.0, 0.0, 0.0));
+    let w = &mut r.h.world;
+    let (o, d) = ray(18.0);
+    // Undrawn: the drawn trace and the simulated one agree.
+    let live = trace_hitscan(w, r.h.pawn, o, d, 50.0).unwrap();
+    assert_eq!(live.entity, Some(body));
+    assert_eq!(trace_hitscan_drawn(w, r.h.pawn, o, d, 50.0), Some(live));
+    // Drawn 2 m along +z and turned a quarter about y: hit there, not where it is simulated.
+    w.insert(
+        body,
+        euc_physics::VisualOffset {
+            translation: Vec3::new(0.0, 0.0, 2.0),
+            rotation: euc_math::Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.5),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        trace_hitscan(w, r.h.pawn, o, d, 50.0).unwrap().entity,
+        Some(body)
+    );
+    assert_ne!(
+        trace_hitscan_drawn(w, r.h.pawn, o, d, 50.0).and_then(|h| h.entity),
+        Some(body)
+    );
+    let (o, d) = ray(20.0);
+    let hit = trace_hitscan_drawn(w, r.h.pawn, o, d, 50.0).unwrap();
+    assert_eq!(hit.entity, Some(body));
+    // The box (half 0.2 in x) turned 0.5 rad about y, drawn at x 5.2, z 20: a ray through its
+    // centre meets the turned face at 5.2 − 0.2 / cos 0.5 ≈ 4.97.
+    let near = 5.2 - 0.2 / 0.5f64.cos();
+    assert!((hit.position.0.x - near).abs() < 0.01, "{:?}", hit.position);
+    assert!((hit.position.0.z - 20.0).abs() < 1e-3);
+    assert!(trace_hitscan(w, r.h.pawn, o, d, 50.0).is_none_or(|h| h.entity != Some(body)));
+}

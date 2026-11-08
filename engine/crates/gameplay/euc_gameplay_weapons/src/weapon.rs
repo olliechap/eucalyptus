@@ -1,12 +1,15 @@
 //! The weapon component, its state machine and the fire system.
 
-use euc_ecs::{Component, Entity, Event, World};
+use euc_ecs::{Component, Entity, Event, With, World};
 use euc_gameplay::{
     resolve_hit, send_damage, Carried, DamageRequest, DamageSource, ExternalStep, GameplayClock,
     PawnActions, PawnInput, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
-use euc_physics::{PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, SceneQuery};
+use euc_physics::{
+    drawn_transform, PhysicsMaterialId, PhysicsWorld, QueryFilter, Ray, RayHit, SceneQuery,
+    VisualOffset, WorldTransform,
+};
 
 use crate::ballistics::{run_projectiles, run_swing, spawn_projectile, ShotRef, Swing};
 use crate::{shot_direction, Delivery, FireMode, RecoilState, WeaponId, WeaponLibrary};
@@ -184,10 +187,7 @@ pub fn trace_hitscan(
         None => physics.query().raycast_all(&ray, &filter, &mut hits),
     }
     hits.into_iter()
-        .find(|h| {
-            // Hit-zone colliders on the shooter's own bones are not targets.
-            !matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
-        })
+        .find(|h| !own_hit(world, owner, h))
         .map(|h| ShotHit {
             position: h.position,
             normal: h.normal,
@@ -195,6 +195,83 @@ pub fn trace_hitscan(
             entity: h.entity,
             material: h.material,
         })
+}
+/// Whether a hit is one of the shooter's own colliders (hit-zone colliders on its bones too).
+fn own_hit(world: &World, owner: Entity, h: &RayHit) -> bool {
+    matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
+}
+
+/// [`trace_hitscan`] against the poses the player sees (NETC-06): a body whose entity carries a
+/// `VisualOffset` (a remote entity drawn at render time, or a corrected one being eased) is hit
+/// where it is drawn, not where it is simulated. The live world is traced once with those bodies
+/// left out, then each is traced alone with the ray moved into its simulated frame, and the
+/// nearest hit wins, reported at the drawn pose. A client's cosmetic hit and its hit claim use
+/// it; the server, which draws nothing, uses [`trace_hitscan`].
+pub fn trace_hitscan_drawn(
+    world: &mut World,
+    owner: Entity,
+    origin: WorldPos,
+    dir: Vec3,
+    range: f32,
+) -> Option<ShotHit> {
+    let drawn: Vec<Entity> = world
+        .query_filtered::<Entity, With<VisualOffset>>()
+        .iter(world)
+        .filter(|&e| e != owner)
+        .collect();
+    let world = &*world;
+    let physics = world.resource::<PhysicsWorld>()?;
+    let mut filter = QueryFilter::default();
+    if let Some(body) = physics.body_of(owner) {
+        filter = filter.exclude_body(body);
+    }
+    // Each drawn body: its handle, and its simulated and drawn poses.
+    let mut moved = Vec::new();
+    for e in drawn {
+        let (Some(body), Some(sim), Some(at)) = (
+            physics.body_of(e),
+            world.get::<WorldTransform>(e).copied(),
+            drawn_transform(world, e),
+        ) else {
+            continue;
+        };
+        if sim != at {
+            moved.push((body, sim, at));
+        }
+    }
+    let query = physics.query();
+    let ray = Ray::new(origin, dir, range);
+    let mut hits = Vec::new();
+    query.raycast_all(&ray, &filter, &mut hits);
+    let mut best = hits
+        .into_iter()
+        .find(|h| !own_hit(world, owner, h) && !moved.iter().any(|(b, _, _)| *b == h.body));
+    for (body, sim, at) in &moved {
+        // The ray in the body's simulated frame: q = at.p + R (p − sim.p), R = at.r · sim.r⁻¹.
+        let back = |v: Vec3| sim.rotation.rotate(at.rotation.inverse().rotate(v));
+        let local = sim.position.offset(back(origin.relative_to(at.position)));
+        let mut alone = Vec::new();
+        query.raycast_all(&Ray::new(local, back(dir), range), &filter, &mut alone);
+        if let Some(h) = alone.into_iter().find(|h| h.body == *body)
+            && best.as_ref().is_none_or(|b| h.distance < b.distance)
+        {
+            let ahead = |v: Vec3| at.rotation.rotate(sim.rotation.inverse().rotate(v));
+            best = Some(RayHit {
+                position: at
+                    .position
+                    .offset(ahead(h.position.relative_to(sim.position))),
+                normal: ahead(h.normal),
+                ..h
+            });
+        }
+    }
+    best.map(|h| ShotHit {
+        position: h.position,
+        normal: h.normal,
+        distance: h.distance,
+        entity: h.entity,
+        material: h.material,
+    })
 }
 
 fn reserve_of(world: &World, owner: Entity, item: Option<&str>) -> u32 {
