@@ -25,6 +25,7 @@
 //! | `script` | compile the project's visual-script graphs, list their errors by node and pin, hot-reload a graph into the server's script host | `asset.read`, `world.write` |
 //! | `ui` | the engine's sample menu and HUD: dump the widget tree, focus, press menu keys through the player's input path, read text | `world.read`, `world.write` |
 //! | `net` | the transport's conditioner profiles; with endpoints a host attaches, their connections, stats, channel layout and packet logs | `world.read`, `capture` |
+//! | `netcode` | with clients, servers and endpoints a host attaches: clock sync, buffers, prediction and reconcile reports, resolved hits, the conditioner, `.mnetcap` captures. The server attaches none | `world.read`, `capture`, `net.simulate` |
 //! | `resource` | list results too large to return inline and read them in pages by their `euc://` URIs | `catalogue.read` |
 //! | `tasks` | list, get (with a task's review links), create, update the task board | `catalogue.read`, `task.write` |
 //! | `settings` | list module settings, read a game's values and broken rules, change live ones | `catalogue.read`, `asset.write` |
@@ -73,6 +74,7 @@ pub use euc_lighting::LightSurface;
 pub use euc_materials::MaterialSurface;
 pub use euc_narrative::{NarrativeSurface, NARRATIVE_CONTENT_DIR};
 pub use euc_nav_build::NavSurface;
+pub use euc_netcode::NetcodeSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
 pub use euc_post::PostSurface;
@@ -216,6 +218,7 @@ fn with_surfaces(
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(NetSurface::new())?;
+    registry.register(NetcodeSurface::new())?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;

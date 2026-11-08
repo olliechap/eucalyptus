@@ -1203,6 +1203,7 @@ dependencies = [
  "euc_narrative",
  "euc_nav",
  "euc_nav_build",
+ "euc_netcode",
  "euc_package",
  "euc_physics",
  "euc_platform",
@@ -1504,6 +1505,8 @@ dependencies = [
 name = "euc_netcode"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
+ "euc_compress",
  "euc_ecs",
  "euc_input",
  "euc_kernel",
@@ -1515,6 +1518,7 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "euc_verify_harness",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]

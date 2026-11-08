@@ -7,7 +7,7 @@
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{Quat, Vec3};
 use euc_memory::CountingAllocator;
-use euc_netcode::{NetVisualOffset, PressViews, VisualDecay};
+use euc_netcode::{NetCapture, NetVisualOffset, PressViews, VisualDecay};
 use euc_physics::VisualOffset;
 
 mod interp_fixture;
@@ -96,4 +96,40 @@ fn main() {
     assert_eq!(allocated, 0, "press views allocated {allocated} times");
     assert_eq!(f.world.archetype_count(), archetypes);
     println!("netcode alloc: a press view each tick allocates nothing");
+
+    // NETC-08: recording each tick into the capture ring, with the reconcile counts and the
+    // predicted and server states the client holds, and an encoded frame.
+    let mut capture = NetCapture::new(10, 60, 0, vec!["fixture"]);
+    let record = |capture: &mut NetCapture, f: &mut interp_fixture::Fixture, tick: u64| {
+        f.frame();
+        capture.record(tick, false, |w| {
+            w.f32(1.0);
+            w.f32(1.0);
+            w.f32(0.0);
+            w.f64(tick as f64);
+            w.encoded(|b| b.write_bits(tick, 32));
+            f.client.capture_tick(&f.world, tick, w);
+        });
+    };
+    record(&mut capture, &mut f, 0);
+    let before = allocations();
+    for tick in 1..=1200 {
+        record(&mut capture, &mut f, tick);
+    }
+    let allocated = allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "recording a capture allocated {allocated} times"
+    );
+    assert_eq!(capture.stats().recorded, 1201);
+    assert_eq!(capture.len(), 600, "the ring holds ten seconds");
+    // With the length at 0 nothing is recorded, and nothing allocates.
+    capture.set_seconds(0);
+    let before = allocations();
+    for tick in 0..600 {
+        record(&mut capture, &mut f, tick);
+    }
+    assert_eq!(allocations() - before, 0);
+    assert!(capture.is_empty());
+    println!("netcode alloc: recording a capture allocates nothing");
 }

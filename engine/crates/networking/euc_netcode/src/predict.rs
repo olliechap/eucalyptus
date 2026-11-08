@@ -16,6 +16,7 @@ use euc_physics::{PhysicsWorld, WorldTransform};
 use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
 use euc_transport::ConnectionId;
 
+use crate::capture::{name_hash, ListWriter, NO_NET_ID};
 use crate::claim::{FrameClaims, ShotClaim};
 use crate::interp::{
     Drawn, Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler,
@@ -248,7 +249,25 @@ pub(crate) trait Erased: Send + Sync {
     fn carries_pose(&self, world: &World, entity: Entity) -> bool;
     /// Copies the component from `from` to `to`, when `from` has it.
     fn copy(&self, world: &mut World, from: Entity, to: Entity);
+    /// Adds an entry per entity holding the component in `history` (a predicted tick's): its
+    /// net id, the name hash and the value as replication's codec writes it (NETC-08).
+    fn capture_predicted(
+        &self,
+        world: &World,
+        history: &ColumnSnapshot,
+        list: &mut ListWriter<'_, '_>,
+    );
+    /// Adds an entry per newest server value held: as [`Self::capture_predicted`], with its
+    /// server tick.
+    fn capture_pending(&self, world: &World, list: &mut ListWriter<'_, '_>);
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
+/// An entity's net id for a capture, or [`NO_NET_ID`].
+fn capture_net_id(world: &World, entity: Entity) -> u32 {
+    world
+        .get::<euc_replication::NetId>(entity)
+        .map_or(NO_NET_ID, |n| n.0.to_bits())
 }
 
 /// Pushes a remote entity's state into its interpolation buffer.
@@ -377,6 +396,36 @@ impl<T: PredictedComponent> Erased for Typed<T> {
     fn copy(&self, world: &mut World, from: Entity, to: Entity) {
         if let Some(v) = world.get::<T>(from).copied() {
             let _ = world.insert(to, v);
+        }
+    }
+
+    fn capture_predicted(
+        &self,
+        world: &World,
+        history: &ColumnSnapshot,
+        list: &mut ListWriter<'_, '_>,
+    ) {
+        let hash = name_hash(T::NAME);
+        for &entity in history.entities() {
+            if let Some(v) = history.get::<T>(entity) {
+                list.entry(|w| {
+                    w.u32(capture_net_id(world, entity));
+                    w.u32(hash);
+                    w.encoded(|b| v.encode(b));
+                });
+            }
+        }
+    }
+
+    fn capture_pending(&self, world: &World, list: &mut ListWriter<'_, '_>) {
+        let hash = name_hash(T::NAME);
+        for (entity, tick, v) in self.pending.values() {
+            list.entry(|w| {
+                w.u32(capture_net_id(world, *entity));
+                w.u32(hash);
+                w.u64(*tick);
+                w.encoded(|b| v.encode(b));
+            });
         }
     }
 

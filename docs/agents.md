@@ -120,6 +120,9 @@ from another machine through a tunnel you set up.
 | | `anim_spawn_demo`, `anim_set_param`: add the animation systems and a neutral fixture biped to a session, and set a graph parameter | `world.write` |
 | `net` | `net_list_profiles`, and over the transport endpoints a host attaches `net_list_connections`, `net_stats`, `net_channel_layout`: conditioner profiles, connections with RTT, loss, rates and path MTU, one connection's stats, and the channel layout with its hash. The server attaches none | `world.read` |
 | | `net_packet_log`: up to 2 s of a connection's packet log (headers, acks, messages per channel; payload bytes on request) with the dissector's text | `capture` |
+| `netcode` | `netcode_clock`, `netcode_buffers`, `netcode_prediction`, `netcode_hit`: over the netcode clients and servers a host attaches, a client's lead, interp delay, dilation and server-tick estimate, its redundancy, history, starvation and press stats or a server connection's input buffer, the last reconcile report and an entity's visual offset, and a server tick's resolved hits (last 120 ticks) with verdict counts. The server attaches none | `world.read` |
+| | `netcode_inject_latency`: set an attached endpoint's conditioner to a named profile (`tools` builds only) | `net.simulate` |
+| | `netcode_capture`: write a client's last `netcode.capture_seconds` as a `.mnetcap` | `capture` |
 | `io` | `io_stats`, `io_residency`, `io_misses`, `io_mounts`, `io_overlay`: the IO service's counters and queue, residency by category with the largest assets, recent deadline misses, the mount stack, and the overlay's streaming page | `world.read` |
 | `light` | `light_list`, `light_get_settings`, `light_pass_timings`: a session's lights, a quality tier's shadow and GI settings, and lighting GPU pass timings from a built-in scene on this machine | `world.read` |
 | `mat` | `mat_list`, `mat_get`, `mat_compile`, `mat_permutation_report`, `mat_set_parameter`, `mat_create_instance`: the standard materials and `content/materials/`, parameters, graph compiles with errors by node and pin, permutation counts; writes change instance files | `asset.read`, `asset.write` |
@@ -285,6 +288,7 @@ memory and never touch the project.
 | `task.write` | Filing and updating tasks |
 | `asset.write` | Writing project files: today, saved settings |
 | `editor.drive` | Driving a running studio through its `editor_*` tools. Its changes are staged for the person to accept |
+| `net.simulate` | Changing a networked session's link: today, `netcode_inject_latency` |
 
 Paths are relative to the project root and cannot leave it.
 

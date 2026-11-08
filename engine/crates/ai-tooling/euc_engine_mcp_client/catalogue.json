@@ -3782,6 +3782,197 @@
       ]
     },
     {
+      "name": "netcode",
+      "summary": "Prediction and lag compensation: a client's clock sync, buffers and reconcile reports, a server's input buffers and resolved hits, the transport conditioner, and .mnetcap captures.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "client": "client"
+              },
+              "title": "A client's buffers"
+            },
+            {
+              "args": {
+                "connection": 16384,
+                "server": "server"
+              },
+              "title": "A server's buffer for one connection"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "The client's name; optional when the host attached one.",
+                "type": "string"
+              },
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "netcode_buffers",
+          "permission": "world.read",
+          "summary": "With `connection`: a server's input buffer for it (occupancy and target in ticks, arrival margin, RTT, real, synthesised, late, dropped, duplicate, malformed and flooded counts). Without: a client's input history (newest and acked tick, unacked frames, redundancy), interpolation starvation counts and press-view counts.",
+          "title": "Netcode buffers",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "seconds": 2
+              },
+              "title": "The last two seconds"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "The client's name; optional when the host attached one.",
+                "type": "string"
+              },
+              "seconds": {
+                "exclusiveMinimum": 0,
+                "maximum": 30,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "name": "netcode_capture",
+          "permission": "capture",
+          "summary": "Writes the last `seconds` (default all, at most 30) of a client's capture ring as an .mnetcap file in the host's capture directory: per tick the clock sample, the input frame, the reconcile counts and the predicted and server states as replication encodes them. It holds no token, key, address or user id, and goes nowhere else.",
+          "title": "Net capture",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "The only client"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "The client's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "netcode_clock",
+          "permission": "world.read",
+          "summary": "A client's clock: whether it is synced, the predicted tick, the server-tick estimate, the lead and its target in ms, the time dilation, resyncs and holds, and the interpolation delay and render tick.",
+          "title": "Clock sync",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "match_tick": 600
+              },
+              "title": "One tick"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "match_tick": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "match_tick"
+            ],
+            "type": "object"
+          },
+          "name": "netcode_hit",
+          "permission": "world.read",
+          "summary": "A server's HitResolved rows for one server tick (shooter, weapon, shot, claim, verdict, rewind), kept for the last 120 ticks, and the verdict counts overall and per connection.",
+          "title": "Resolved hits",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "profile": "cross_continent"
+              },
+              "title": "A long round trip"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": {
+                "description": "The endpoint's name; optional when the host attached one.",
+                "type": "string"
+              },
+              "profile": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "profile"
+            ],
+            "type": "object"
+          },
+          "name": "netcode_inject_latency",
+          "permission": "net.simulate",
+          "summary": "Sets an attached endpoint's network conditioner to a named profile (lan, good_wifi, cross_continent, mobile_hotspot, terrible). Dev and test builds only.",
+          "title": "Inject latency",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "The only client"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "The client's name; optional when the host attached one.",
+                "type": "string"
+              },
+              "entity": {
+                "description": "An entity's bits in the client's world.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "name": "netcode_prediction",
+          "permission": "world.read",
+          "summary": "A client's prediction: the newest predicted tick, the history depth, step counts, the last ReconcileReport (compared, rollbacks, ticks re-simulated, largest correction, mismatched components) and totals; with `entity`, its visual offset.",
+          "title": "Prediction",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "package",
       "summary": "Sideload packs of a built game, signed with a dev key made per server run, and checks of a packed image or archive.",
       "tools": [

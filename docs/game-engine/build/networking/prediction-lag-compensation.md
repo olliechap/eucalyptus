@@ -1219,7 +1219,7 @@ its amendment on sub-tick fire).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-06 | todo |
+| P3b | S | NETC-06 | review |
 
 **Goal.** `netcode.*` tools (prediction stats, hit traces) and `.mnetcap` captures for bug reports.
 
@@ -1228,6 +1228,63 @@ its amendment on sub-tick fire).
 **Done when.** `cargo test -p euc_netcode -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Captures contain no tokens.
+
+**Built.** Provisional on: NETC-06 and NETC-18 (`review`). One PR, on the plan the Decision Maker
+ruled (`reviews/netc08-plan-review.md`: `netcode_*` names with a Resolution note, `hitreg_scenario`
+to NETC-19, binary plus zstd with the RON form left Open, captures allowed in a shipping client).
+- **Captures** (`src/capture.rs`). `NetCapture`, in the client plugin's state, is a ring of
+  `CAPTURE_TICK_BYTES` (4 KiB) slots, `netcode.capture_seconds × tick rate` long (2.4 MiB at 10 s
+  and 60 Hz), allocated at install. Each predicted tick writes the tick, a flags byte, the
+  clock-sync sample, the input frame's wire bytes, the reconcile report's six counts and largest
+  error, the predicted components at that tick (`Erased::capture_predicted`, the codec's bytes
+  keyed by net id and `name_hash`) and the server states reconcile compared since the last record
+  (`PredictionClient` keeps them in a fixed buffer at reconcile time, before it clears them).
+  Entries go through `RecordWriter::list`, which rolls an entry back whole when it does not fit and
+  flags the record `RECORD_TRUNCATED`. `RECORD_SNAP` marks a record after a reconcile whose largest
+  error passed `snap_distance_m`; `NetcodeClient::snap_seen(clear)` reports it. The file is
+  `MNETCAP\0`, version 1 (`u16`), then one zstd frame at level 3 through `euc_compress` holding the
+  header (tick rate, schema hash, `CARGO_PKG_VERSION` capped at 64 bytes, the component name
+  table, first and last tick) and the records oldest first. `read_capture` and `read_body` decode
+  it (a reader caps the body it inflates), and `CaptureFile::dump` writes one line a record.
+- **Setting.** `netcode.capture_seconds` (Int 0 to 30, default 10, `live: true`) in
+  `prediction-lag-compensation.settings.ron`, read by `NetcodeConfig::apply_settings` at install
+  and `NetcodeClient::apply_settings` live: a new length reallocates the ring once and the same
+  length does nothing (`CaptureStats::resizes`); 0 frees it and records nothing. Deviation from the
+  ruling: it asked for scope Client, which the settings format does not have (Game, Project,
+  Studio, Session), so the scope is Game. The help text says the engine never sends a capture.
+- **Cost.** 3.2 µs a recorded tick in release, over 496 ticks of the two-pawn duel (this
+  container, timed around the record call and then removed); allocation-free (`tests/alloc.rs`).
+- **No secrets.** A capture holds only the netcode records above. The duel test scans the file
+  and the decompressed body for the server's and client's keys, the sealed connect token, the
+  join data, both addresses (bytes in both orders and as text) and the connection ids (as text and
+  as a net id). The connect nonce is left out of the scan: it is public, and the test's nonce is
+  mostly zeros.
+- **Surface** (`src/surface.rs`, `tools` feature over optional `euc_agent_surface` and
+  `serde_json`). `NetcodeSurface::with_client`, `with_server`, `with_endpoint` and
+  `with_capture_dir`; tools `netcode_clock`, `netcode_buffers`, `netcode_prediction`,
+  `netcode_hit` (`world.read`), `netcode_inject_latency` (`net.simulate`, a new `Permission`
+  appended last so token bits keep their places) and `netcode_capture` (`capture`, writing
+  `<dir>/<name>-<first>-<last>-<n>.mnetcap`). Each refuses with `not_found` when nothing of its
+  kind is attached. The server gains `NetcodeServerPlugin::handle()` (`NetcodeServer`:
+  `connections`, `buffer`, `inspect`, and `hits_at` with `tools`) and the client
+  `NetcodeClient::capture`, `capture_status`, `snap_seen` and `input_status`. `euc_engine_mcp`
+  turns `tools` on and registers the surface with nothing attached.
+- **Hit log, tools only.** The server's `HitLog` (120 ticks × 32 rows, dropped rows counted) is
+  filled from `HitResolved` in the server's `NetSend` callback and exists only with `tools`:
+  `cargo tree -p euc_netcode -e normal` without it has no `euc_agent_surface`, and
+  `a_build_without_tools_keeps_no_hit_log` builds only without it.
+- **Tests.** `tests/plugins.rs`: `a_capture_of_the_duel_matches_its_golden_and_holds_no_secret`
+  (120 records over two seconds, predicted states equal to the client's history, more than 100
+  records with server states, the decoded dump against `tests/golden/duel.mnetcap.txt` with the
+  build set to `golden`, `EUC_BLESS=1` to rewrite it, a second duel identical, and the secret
+  scan), `capture_seconds_is_read_live`, and with `tools` the surface's contract, its refusals
+  with nothing attached and with only `world.read`, and each tool read from a running duel.
+  Unit tests in `capture.rs`: a compressed round trip keeping the last seconds, a tick past its
+  slot, a resize, bad files. `tests/alloc.rs`: 1200 records allocate nothing, and length 0 records
+  nothing. `euc_engine_mcp/tests/contract.rs`:
+  `the_netcode_tools_are_listed_and_refuse_with_nothing_attached`.
+- Still open: `netcode_hitreg_scenario` (NETC-19); attaching a capture to a bug report (the
+  game's flow, which reads `snap_seen`); the RON form (Open in the spec).
 
 ### NETC-09 Rollback sessions
 
@@ -1854,3 +1911,23 @@ here with the statics limit as its own physics WP).
   the first press of a masked button wins and the rest go.
 - Still open: a game-side input pump that calls `record` (the 3D slice's), and NETC-17's
   follow-ups (its Built note).
+
+### NETC-19 Hit-registration scenarios as an agent tool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-08 | todo |
+
+**Goal.** `netcode_hitreg_scenario` (`{scenario, profile, tick_hz, players, phase?}`), the spec's
+agent-surface command: run `euc_gameplay_net`'s hit-registration suite headless as a library
+behind that crate's `tools` feature, and answer agreement, p99 rewind µs and disagreement
+samples. It refuses `tick_hz: 128` with more than 48 players unless `phase: "P7"` is set. Needs
+`session.manage` and `net.simulate`, plus `perf.measure` for its timings. Split out of NETC-08 by
+its plan review, because the suite lives a layer above netcode.
+
+**Tests.** Contract tests; a 4-player scenario answers the same agreement as `tests/hitreg.rs`; the
+128 Hz refusal.
+
+**Done when.** `cargo test -p euc_gameplay_net -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** The refusal keeps a P6 run off the 150-player 128 Hz bench.
