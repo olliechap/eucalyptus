@@ -1750,7 +1750,16 @@ still goes through the prediction sink only.
   - `euc_gameplay_weapons` `tests/weapons.rs`: a door that is not hit-relevant is traced at its
     simulated pose, a hit-relevant target at its drawn one.
   - `bench_interp_only_450`: the 450 entities registered interpolated-only, reported apart from
-    `bench_interp_450` (review N4).
+    `bench_interp_450` (review N4): 0.117 ms median in release, against 0.116 ms for
+    `bench_interp_450` in the same run on the same machine (budget 0.15 ms).
+  - `euc_gameplay_net` `tests/derive_interpolated.rs` (PR review): mirrors of `NetPawn` and
+    `NetProjectile` with the derive (`hermite` on x, y, z, `angle` on yaw, `step` on the mode) give
+    the hand-written `interpolate`, `extrapolate` and `pose` bit for bit over 2,240 and 2,240 cases;
+    with `angle` left off yaw the pawn's fails.
+- **Follow-ups from PR #375's review (non-blocking).** Teleport the body only when the pose
+  changed; the sink and `Drawn<T>` paths in the allocation test; no `Vec` from `colliders_of` in
+  `DrawnBodies::of`; `phase` limited to unsigned integers or its signed wrap documented; a game
+  type named like a primitive (`f32`, `bool`) would take that primitive's rule, to be documented.
 - **Still open.** Easing the drawn pose when an interpolated-only entity moves to prediction is
   NETC-05's path (the sampler drops the buffer and eases from the drawn pose) and is untested here
   (review N2). Moving `NetPawn` and `NetProjectile` onto the derive. Registering `AnimNetState`
