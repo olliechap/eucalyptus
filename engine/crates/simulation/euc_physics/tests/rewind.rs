@@ -376,11 +376,8 @@ fn a_detached_collider_is_cover_and_a_teleported_static_moves_its_cover() {
         Some(gate)
     );
     assert_eq!(after.raycast(&ray_at_z(4.0), &f).map(|h| h.collider), None);
-    // The new pose is a current static, so it is in every view.
-    assert_eq!(
-        before.raycast(&ray_at_z(8.0), &f).map(|h| h.collider),
-        Some(gate)
-    );
+    // The new pose is there only from the move on (PHYS-20): a view before it leaves it out.
+    assert_eq!(before.raycast(&ray_at_z(8.0), &f).map(|h| h.collider), None);
     assert_eq!(
         after.raycast(&ray_at_z(8.0), &f).map(|h| h.collider),
         Some(gate)
@@ -1025,8 +1022,24 @@ fn record_bench(name: &str, rewind_ticks: u16) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_rewind_rays_16() {
+    rays_16_bench("euc_physics::bench_rewind_rays_16", 0);
+}
+
+/// [`bench_rewind_rays_16`] with eight static walls teleported inside the window (PHYS-20): one
+/// every four ticks, across the rays' plane, so views mask the live statics.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_rewind_rays_16_changed_statics() {
+    rays_16_bench("euc_physics::bench_rewind_rays_16_changed_statics", 8);
+}
+
+fn rays_16_bench(name: &str, walls: usize) {
     let jobs = JobSystem::new(0);
     let (mut w, bodies) = crowd(16, 20);
+    let walls: Vec<BodyHandle> = (0..walls)
+        .map(|k| static_wall(&mut w, wp(20.0 + k as f64, 0.5, 0.0), false).0)
+        .collect();
+    let mut moves = 0usize;
     for _ in 0..40 {
         drive(&mut w, &bodies, &jobs);
     }
@@ -1039,6 +1052,17 @@ fn bench_rewind_rays_16() {
     let mut views: Vec<RewoundView> = Vec::with_capacity(16);
     let mut samples = Vec::new();
     for sample in 0..=sample_count() {
+        if !walls.is_empty() && sample % 4 == 0 {
+            let k = moves % walls.len();
+            let a = moves as f64 * 0.7;
+            w.teleport_body(
+                walls[k],
+                wp(20.0 * a.cos(), 0.5, 20.0 * a.sin()),
+                Quat::IDENTITY,
+            )
+            .unwrap();
+            moves += 1;
+        }
         drive(&mut w, &bodies, &jobs);
         let live = w.query();
         let rewind = w.rewind().unwrap();
@@ -1064,7 +1088,7 @@ fn bench_rewind_rays_16() {
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
         }
     }
-    record("euc_physics::bench_rewind_rays_16", "ms", &samples);
+    record(name, "ms", &samples);
 }
 
 /// One view at 16 clients (320 hitboxes) whose interval tree is built: what a view costs
@@ -1197,4 +1221,276 @@ fn query_filters_leave_out_rewound_movers_or_keep_one_body() {
     let hit = live.raycast(&from_left(), &alone).unwrap();
     assert_eq!(hit.body, body);
     assert!((hit.position.0.x - 9.75).abs() < 0.01, "{:?}", hit.position);
+}
+
+// ------------------------------------------------------------------------------- PHYS-20
+
+/// A static wall across the `from_left` ray at `at`, hit-relevant or not.
+fn static_wall(
+    w: &mut PhysicsWorld,
+    at: WorldPos,
+    hit_relevant: bool,
+) -> (BodyHandle, ColliderHandle) {
+    let body = w.create_body(&BodyDesc::new(BodyKind::Static, at)).unwrap();
+    let collider = w
+        .attach_collider(
+            body,
+            &ColliderDesc {
+                hit_relevant,
+                ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.2, 1.0, 1.0)))
+            },
+        )
+        .unwrap();
+    (body, collider)
+}
+
+fn hit_at(w: &PhysicsWorld, t: TickTime, ray: &Ray) -> Option<ColliderHandle> {
+    w.rewind()
+        .unwrap()
+        .view_at(&w.query(), t)
+        .unwrap()
+        .raycast(ray, &QueryFilter::default())
+        .map(|h| h.collider)
+}
+
+#[test]
+fn a_wall_built_inside_the_window_is_cover_only_from_then() {
+    let jobs = JobSystem::new(0);
+    for hit_relevant in [false, true] {
+        let mut w = world();
+        for _ in 0..20 {
+            step(&mut w, &jobs);
+        }
+        // Built at tick 20: its first state is 21. Three ticks later the newest is 23.
+        let (_, wall) = static_wall(&mut w, wp(0.0, 0.0, 0.0), hit_relevant);
+        for _ in 0..3 {
+            step(&mut w, &jobs);
+        }
+        assert_eq!(w.rewind().unwrap().stats().changed_statics, 1);
+        assert_eq!(hit_at(&w, tt(13, 0.5), &from_left()), None, "10 ticks back");
+        assert_eq!(
+            hit_at(&w, tt(20, 0.9), &from_left()),
+            None,
+            "the tick it was built"
+        );
+        assert_eq!(hit_at(&w, tt(21, 0.0), &from_left()), Some(wall));
+        assert_eq!(
+            hit_at(&w, tt(22, 0.0), &from_left()),
+            Some(wall),
+            "1 tick back"
+        );
+        // The live world always has it, and the change leaves with the window.
+        assert!(w
+            .query()
+            .raycast(&from_left(), &QueryFilter::default())
+            .is_some());
+        for _ in 0..40 {
+            step(&mut w, &jobs);
+        }
+        assert_eq!(w.rewind().unwrap().stats().changed_statics, 0);
+        let newest = w.rewind().unwrap().newest_tick();
+        assert_eq!(hit_at(&w, tt(newest - 30, 0.0), &from_left()), Some(wall));
+    }
+}
+
+#[test]
+fn a_wall_destroyed_inside_the_window_is_cover_before_then_hit_relevant_or_not() {
+    let jobs = JobSystem::new(0);
+    for hit_relevant in [false, true] {
+        let mut w = world();
+        let (body, wall) = static_wall(&mut w, wp(0.0, 0.0, 0.0), hit_relevant);
+        for _ in 0..20 {
+            step(&mut w, &jobs);
+        }
+        w.destroy_body(body).unwrap();
+        for _ in 0..3 {
+            step(&mut w, &jobs);
+        }
+        assert_eq!(w.rewind().unwrap().stats().removed_cover, 1);
+        assert_eq!(
+            hit_at(&w, tt(13, 0.0), &from_left()),
+            Some(wall),
+            "10 ticks back"
+        );
+        assert_eq!(hit_at(&w, tt(20, 0.5), &from_left()), Some(wall));
+        assert_eq!(
+            hit_at(&w, tt(21, 0.0), &from_left()),
+            None,
+            "gone from its removal tick"
+        );
+        assert_eq!(hit_at(&w, tt(22, 0.0), &from_left()), None);
+    }
+}
+
+#[test]
+fn a_wall_teleported_inside_the_window_blocks_at_its_old_place_then_its_new_one() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let (body, wall) = static_wall(&mut w, wp(0.0, 0.0, 0.0), false);
+    for _ in 0..20 {
+        step(&mut w, &jobs);
+    }
+    // Moved from z = 0 to z = 6 at tick 20; the newest is 25, five ticks on.
+    w.teleport_body(body, wp(0.0, 0.0, 6.0), Quat::IDENTITY)
+        .unwrap();
+    for _ in 0..5 {
+        step(&mut w, &jobs);
+    }
+    let at = |t: TickTime| {
+        [0.0, 6.0].map(|z| {
+            hit_at(
+                &w,
+                t,
+                &Ray::new(wp(-50.0, 0.0, z), Vec3::new(1.0, 0.0, 0.0), 200.0),
+            )
+        })
+    };
+    assert_eq!(at(tt(15, 0.0)), [Some(wall), None]);
+    assert_eq!(at(tt(20, 0.5)), [Some(wall), None]);
+    assert_eq!(at(tt(21, 0.0)), [None, Some(wall)]);
+    assert_eq!(at(tt(24, 0.5)), [None, Some(wall)]);
+    // A wall built in the window and then destroyed is cover only between the two.
+    let (body2, wall2) = static_wall(&mut w, wp(0.0, 0.0, -6.0), false);
+    for _ in 0..2 {
+        step(&mut w, &jobs);
+    }
+    w.destroy_body(body2).unwrap();
+    for _ in 0..2 {
+        step(&mut w, &jobs);
+    }
+    let ray = Ray::new(wp(-50.0, 0.0, -6.0), Vec3::new(1.0, 0.0, 0.0), 200.0);
+    assert_eq!(hit_at(&w, tt(25, 0.5), &ray), None, "before it was built");
+    assert_eq!(hit_at(&w, tt(26, 0.0), &ray), Some(wall2));
+    assert_eq!(hit_at(&w, tt(27, 0.5), &ray), Some(wall2));
+    assert_eq!(
+        hit_at(&w, tt(28, 0.0), &ray),
+        None,
+        "after it was destroyed"
+    );
+    assert_eq!(
+        w.rewind().unwrap().stats().changed_statics,
+        1,
+        "only the moved wall"
+    );
+}
+
+/// A wall built at tick 21 (after 20 steps), a snapshot at 23, then `change` (a move or a
+/// destroy), two steps, and a restore to 23: the wall is still left out of views before it was
+/// built, and is at its first place after (the PHYS-20 review's required change 1).
+fn built_changed_then_restored(full: bool, change: impl Fn(&mut PhysicsWorld, BodyHandle)) {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    for _ in 0..20 {
+        step(&mut w, &jobs);
+    }
+    let (body, wall) = static_wall(&mut w, wp(0.0, 0.0, 0.0), false);
+    for _ in 0..3 {
+        step(&mut w, &jobs);
+    }
+    let snapshot = if full {
+        w.snapshot()
+    } else {
+        w.snapshot_filtered(&PhysicsSnapshotFilter::all()).unwrap()
+    };
+    change(&mut w, body);
+    for _ in 0..2 {
+        step(&mut w, &jobs);
+    }
+    w.restore(&snapshot).unwrap();
+    for _ in 0..2 {
+        step(&mut w, &jobs);
+    }
+    let ray = |z: f64| Ray::new(wp(-50.0, 0.0, z), Vec3::new(1.0, 0.0, 0.0), 200.0);
+    assert_eq!(
+        hit_at(&w, tt(19, 0.5), &ray(0.0)),
+        None,
+        "before it was built"
+    );
+    assert_eq!(
+        hit_at(&w, tt(20, 0.5), &ray(0.0)),
+        None,
+        "before it was built"
+    );
+    assert_eq!(hit_at(&w, tt(21, 0.0), &ray(0.0)), Some(wall));
+    assert_eq!(hit_at(&w, tt(24, 0.5), &ray(0.0)), Some(wall));
+    assert_eq!(
+        hit_at(&w, tt(24, 0.5), &ray(6.0)),
+        None,
+        "the move was undone"
+    );
+    assert_eq!(w.rewind().unwrap().stats().changed_statics, 1);
+}
+
+#[test]
+fn a_wall_built_then_moved_keeps_its_build_tick_through_a_restore_to_between() {
+    for full in [true, false] {
+        built_changed_then_restored(full, |w, body| {
+            w.teleport_body(body, wp(0.0, 0.0, 6.0), Quat::IDENTITY)
+                .unwrap();
+        });
+    }
+}
+
+#[test]
+fn a_wall_built_then_destroyed_keeps_its_build_tick_through_a_restore_to_between() {
+    built_changed_then_restored(true, |w, body| {
+        w.destroy_body(body).unwrap();
+    });
+}
+
+#[test]
+fn statics_that_never_change_give_the_same_hits_and_a_full_restore_undoes_a_change() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    // Statics made before the first step are never changes: no view can come before them.
+    let walls: Vec<_> = (0..6)
+        .map(|k| static_wall(&mut w, wp(f64::from(k) * 3.0, 0.0, 0.0), k % 2 == 0).1)
+        .collect();
+    for _ in 0..10 {
+        step(&mut w, &jobs);
+    }
+    assert_eq!(w.rewind().unwrap().stats().changed_statics, 0);
+    for t in 1..10 {
+        assert_eq!(hit_at(&w, tt(t, 0.0), &from_left()), Some(walls[0]));
+        let live = w.query().raycast(&from_left(), &QueryFilter::default());
+        let view = w
+            .rewind()
+            .unwrap()
+            .view_at(&w.query(), tt(t, 0.25))
+            .unwrap();
+        assert_eq!(view.raycast(&from_left(), &QueryFilter::default()), live);
+    }
+    let before = w.snapshot();
+    let (_, gate) = static_wall(&mut w, wp(-5.0, 0.0, 0.0), false);
+    step(&mut w, &jobs);
+    assert_eq!(hit_at(&w, tt(10, 0.0), &from_left()), Some(walls[0]));
+    assert_eq!(hit_at(&w, tt(11, 0.0), &from_left()), Some(gate));
+    // A full restore to 10 takes the gate away again, and its change with it.
+    w.restore(&before).unwrap();
+    assert_eq!(w.rewind().unwrap().stats().changed_statics, 0);
+}
+
+#[test]
+fn changed_statics_past_the_budget_are_counted_and_seen_live() {
+    let jobs = JobSystem::new(0);
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        gravity: Vec3::ZERO,
+        rewind_ticks: 32,
+        rewind_max_colliders: 2,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    for _ in 0..5 {
+        step(&mut w, &jobs);
+    }
+    let walls: Vec<_> = (0..3)
+        .map(|k| static_wall(&mut w, wp(f64::from(k) * 3.0, 0.0, 0.0), false).1)
+        .collect();
+    step(&mut w, &jobs);
+    let stats = w.rewind().unwrap().stats();
+    assert_eq!(stats.changed_statics, 2);
+    assert_eq!(stats.dropped, 1);
+    // The two kept are left out before they came; the dropped one is seen at its live pose.
+    assert_eq!(hit_at(&w, tt(3, 0.0), &from_left()), Some(walls[2]));
 }

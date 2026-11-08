@@ -872,8 +872,9 @@ impl PhysicsWorld {
         self.rewind_jump_all = false;
     }
 
-    /// Query entries of a static body's hit-relevant colliders (or of one collider), at their
-    /// current pose, to keep as removed cover before they go.
+    /// Query entries of a static body's colliders (or of one collider), hit-relevant or not, at
+    /// their current pose, to keep as removed cover before they go (PHYS-20: every static, so
+    /// cover that is not a hit target is kept too).
     fn cover_entries(&self, body: BodyHandle, only: Option<ColliderHandle>) -> Vec<QueryEntry> {
         if self.rewind.is_none() {
             return Vec::new();
@@ -887,7 +888,7 @@ impl PhysicsWorld {
         self.state
             .collider_meta
             .iter()
-            .filter(|(h, m)| m.body == body && m.hit_relevant && only.is_none_or(|o| o == **h))
+            .filter(|(h, m)| m.body == body && only.is_none_or(|o| o == **h))
             .filter_map(|(h, m)| {
                 let c = self.state.colliders.get(raw_collider(*h))?;
                 let pose = self.parent_pose(c);
@@ -904,19 +905,30 @@ impl PhysicsWorld {
                     user_tag: m.user_tag,
                     material: m.material,
                     triangle_materials: m.triangle_materials.clone(),
-                    hit_relevant: true,
+                    hit_relevant: m.hit_relevant,
                 })
             })
             .collect()
     }
 
-    /// Keeps removed hit-relevant statics in the rewind buffer: their removal tick is the first
-    /// tick whose state lacks them.
+    /// Keeps removed statics in the rewind buffer: their removal tick is the first tick whose
+    /// state lacks them.
     fn keep_cover(&mut self, entries: Vec<QueryEntry>) {
         let removed_at = self.state.tick + 1;
         if let Some(buf) = self.rewind.as_mut() {
             for entry in entries {
                 buf.remove_cover(entry, removed_at);
+            }
+        }
+    }
+
+    /// Records static colliders that come (`attached`) or move to a new pose now: the first
+    /// tick whose state has them is the next one, and a rewound view before it leaves them out.
+    fn keep_changed(&mut self, body: BodyHandle, colliders: &[ColliderHandle], attached: bool) {
+        let since = self.state.tick + 1;
+        if let Some(buf) = self.rewind.as_mut() {
+            for c in colliders {
+                buf.change_static(*c, body, since, attached);
             }
         }
     }
@@ -1263,10 +1275,12 @@ impl PhysicsWorld {
         let local = self.local("position", position)?;
         let rotation = unit_quat("rotation", rotation)?;
         let target = pose(local, rotation);
-        // A moved hit-relevant static is a removal at its old pose plus an addition; a moved
+        // A moved static is a removal at its old pose plus an addition at the new one; a moved
         // body's recorded colliders do not interpolate across the jump.
         let cover = self.cover_entries(body, None);
+        let moved: Vec<ColliderHandle> = cover.iter().map(|e| e.collider).collect();
         self.keep_cover(cover);
+        self.keep_changed(body, &moved, false);
         if kind != BodyKind::Static && self.rewind.is_some() {
             self.rewind_jumps.insert(body);
         }
@@ -1370,6 +1384,9 @@ impl PhysicsWorld {
                 layers: desc.layer.mask(),
                 tick: self.state.tick,
             });
+        }
+        if meta.kind == BodyKind::Static {
+            self.keep_changed(body, &[handle], true);
         }
         self.invalidate(meta.kind == BodyKind::Static);
         Ok(handle)
@@ -2435,10 +2452,19 @@ impl PhysicsWorld {
                 Content::Full(_) => None,
                 Content::Bodies(states) => Some(states.bodies.iter().map(|b| b.handle).collect()),
             };
-            buf.restore(snapshot.tick, |e| match &restored {
-                None => true,
-                Some(bodies) => bodies.contains(&e.body) && metas.contains_key(&e.collider),
-            });
+            buf.restore(
+                snapshot.tick,
+                |e| match &restored {
+                    None => true,
+                    Some(bodies) => bodies.contains(&e.body) && metas.contains_key(&e.collider),
+                },
+                // A static changed after the snapshot: a full restore undoes every change; a
+                // body-state restore undoes a teleport of a restored body, not an attachment.
+                |body, _, attached| match &restored {
+                    None => true,
+                    Some(bodies) => !attached && bodies.contains(&body),
+                },
+            );
             match &snapshot.content {
                 Content::Full(_) => self.rewind_jump_all = true,
                 Content::Bodies(states) => self

@@ -434,7 +434,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-19, NETC-07 | todo |
+| P3b | M | PHYS-19, NETC-07 | review |
 
 **Goal.** A rewound view sees the statics that stood at its time. Today the rewind buffer records
 hit-relevant colliders on bodies that move and removed cover, and a view takes every other static
@@ -471,6 +471,45 @@ static changes in the window.
 
 **Review.** No change to a view when no static changed in the window; the cover rule's results in
 `euc_gameplay_net/tests/cover.rs` are unchanged.
+
+**Built.** Provisional on: PHYS-19 and NETC-07 (`review`).
+- **Removed cover for every static.** `cover_entries` no longer filters on `hit_relevant`: a
+  detached, destroyed or teleported static is kept at its old pose with `[since, removed_at)`, and
+  its query entry keeps its own `hit_relevant`.
+- **Changed statics.** `RewindBuffer::change_static(collider, body, since, attached)`, called from
+  `attach_collider` on a static body and `teleport_body` on a static one with `since` = tick + 1:
+  one record a collider, updated by a later move, dropped when it is removed (its cover then
+  starts at `since`, so a static built and destroyed in the window is cover only between the two)
+  and when `since` leaves the window. A change at or before the oldest tick is not kept, so a level
+  built before the first step records nothing. A view at a tick before `since` gets a masked static
+  tree (`QueryTree::masked`: the shared live tree and the hidden handles, sorted, filtered in
+  `by_ray`, `by_aabb`, `find` and `len`); with no change after the view time the live tree is shared
+  as before, so an unchanged world's views are as they were.
+- **Budget.** Removed cover and changed statics together count toward
+  `physics.rewind_max_colliders`; an overflow is counted in `dropped` and the view sees the live
+  pose. `RewindStats::changed_statics` is new, as is `dropped_statics`, the part of `dropped` that
+  is removed cover and changed statics (the rest is hitboxes, which err the other way); a NETC
+  follow-up can count verdicts taken while it is above 0. `memory_bytes` counts the records.
+- **Restore.** A full restore drops every change after its tick; a body-state restore drops a
+  teleport of a restored body and keeps an attachment, which the restore does not take away. Cover
+  made from a change record keeps it (`Cover::from_change`), and a restore that brings that pose
+  back puts the record back with the cover's `since`, so a static built inside the window, then
+  moved or destroyed, and restored to between the two is still left out before it was built
+  (the review's required change 1).
+- **Tests** (`tests/rewind.rs`): `a_wall_built_inside_the_window_is_cover_only_from_then`,
+  `a_wall_destroyed_inside_the_window_is_cover_before_then_hit_relevant_or_not`,
+  `a_wall_teleported_inside_the_window_blocks_at_its_old_place_then_its_new_one` (with a wall built
+  and destroyed in the window),
+  `statics_that_never_change_give_the_same_hits_and_a_full_restore_undoes_a_change`,
+  `changed_statics_past_the_budget_are_counted_and_seen_live`,
+  `a_wall_built_then_moved_keeps_its_build_tick_through_a_restore_to_between` (full and
+  body-state snapshots), `a_wall_built_then_destroyed_keeps_its_build_tick_through_a_restore_to_between`.
+  The old teleport test's last check
+  now expects the new pose to be left out before the move. The 1 MiB memory pin holds;
+  `euc_netcode`, `euc_gameplay_net` and `euc_gameplay_weapons` tests pass unchanged.
+- **Benches** (release, this container): `bench_rewind_rays_16` 0.036 ms median;
+  `bench_rewind_rays_16_changed_statics`, the same with eight static walls teleported across the
+  rays' plane inside the window, 0.026 ms. Both are inside the 0.1 ms row.
 
 ### PHYS-17 Snapshot and restore cost
 
