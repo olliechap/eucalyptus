@@ -221,10 +221,17 @@ mod tests {
             );
         }
         assert_eq!(text.matches("key: \"repl.").count(), 14);
-        // The server reads `ring_ticks` (REPL-04); nothing else is read yet.
-        assert_eq!(text.matches("live: true").count(), 1);
-        let at = text.find("key: \"repl.ring_ticks\"").unwrap();
-        let end = text[at..].find("\n        ),").unwrap();
-        assert!(text[at..at + end].contains("live: true"));
+        // The server reads `ring_ticks` (REPL-04), and the hysteresis and despawn grace
+        // (REPL-06); nothing else is read yet.
+        assert_eq!(text.matches("live: true").count(), 3);
+        for key in [
+            "repl.ring_ticks",
+            "repl.relevancy_hysteresis",
+            "repl.despawn_grace_s",
+        ] {
+            let at = text.find(&format!("key: \"{key}\"")).unwrap();
+            let end = text[at..].find("\n        ),").unwrap();
+            assert!(text[at..at + end].contains("live: true"), "{key}");
+        }
     }
 }
