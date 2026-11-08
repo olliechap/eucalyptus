@@ -15,10 +15,10 @@ use euc_input::{ActionEdge, InputFrame, InputSchema, SubTick};
 use euc_kernel::{App, AppDesc, AppMode, FramePhase};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
-    hermite, netcode_channels, InputRequest, Interpolated, InterpolationClock, NetVisualOffset,
-    NetcodeClient, NetcodeClientPlugin, NetcodeConfig, NetcodeServerPlugin, Predicted,
-    PredictedComponent, PredictedPose, Prediction, PredictionContext, VisualError, SERVER_AFTER,
-    SERVER_BEFORE,
+    drawn_or, hermite, netcode_channels, Drawn, InputRequest, Interpolated, InterpolatedPose,
+    InterpolationBuffer, InterpolationClock, NetVisualOffset, NetcodeClient, NetcodeClientPlugin,
+    NetcodeConfig, NetcodeServerPlugin, Predicted, PredictedComponent, PredictedPose, Prediction,
+    PredictionContext, VisualError, SERVER_AFTER, SERVER_BEFORE,
 };
 use euc_physics::{
     drawn_transform, BodyDesc, BodyHandle, BodyKind, ColliderDesc, PhysicsPlugin, PhysicsWorld,
@@ -102,6 +102,92 @@ impl Interpolated for PawnState {
     }
 }
 
+/// A door nothing predicts (NETC-17): it swings on a hinge at a fixed place; its pose is the
+/// hinge's turn.
+#[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+#[interpolated(pose)]
+struct Door {
+    #[net(range = -4.0..=4.0, precision = 0.0005)]
+    #[interpolate(angle)]
+    hinge: f32,
+}
+impl Component for Door {}
+
+const DOOR_AT: WorldPos = WorldPos(DVec3::new(0.0, 0.0, 12.0));
+
+impl InterpolatedPose for Door {
+    fn interpolated_pose(&self) -> (WorldPos, Quat) {
+        (
+            DOOR_AT,
+            Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), self.hinge),
+        )
+    }
+}
+
+/// An NPC nothing predicts (NETC-17): it walks a circle, facing along it, and its stance steps.
+#[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+#[interpolated(pose)]
+struct Npc {
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[interpolate(hermite = vx)]
+    x: f32,
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[interpolate(hermite = vz)]
+    z: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    vx: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    vz: f32,
+    #[net(range = -4.0..=4.0, precision = 0.001)]
+    #[interpolate(angle)]
+    yaw: f32,
+    stance: u8,
+}
+impl Component for Npc {}
+
+impl InterpolatedPose for Npc {
+    fn interpolated_pose(&self) -> (WorldPos, Quat) {
+        (
+            WorldPos(DVec3::new(f64::from(self.x), 0.0, f64::from(self.z))),
+            Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), self.yaw),
+        )
+    }
+}
+
+/// Where the NPC walks: a circle of `NPC_R` m about `NPC_AT`, one turn in `NPC_TURN_S` s.
+const NPC_AT: (f32, f32) = (0.0, -20.0);
+const NPC_R: f32 = 6.0;
+const NPC_TURN_S: f32 = 8.0;
+
+fn npc_at(tick: u64) -> Npc {
+    let w = std::f32::consts::TAU / NPC_TURN_S;
+    let a = w * tick as f32 / HZ as f32;
+    let (s, c) = (a.sin(), a.cos());
+    Npc {
+        x: NPC_AT.0 + NPC_R * c,
+        z: NPC_AT.1 + NPC_R * s,
+        vx: -NPC_R * w * s,
+        vz: NPC_R * w * c,
+        yaw: euc_netcode::lerp_angle(0.0, a + std::f32::consts::FRAC_PI_2, 1.0),
+        stance: ((tick / 45) % 3) as u8,
+    }
+}
+
+/// Animation state with no pose (NETC-17): drawn through `Drawn<Gait>`. Its phase runs round
+/// a ring of 65536 steps, 1500 a tick, so it wraps every 44 ticks.
+#[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+struct Gait {
+    state: u16,
+    #[interpolate(phase = 65536)]
+    phase: u16,
+}
+impl Component for Gait {}
+
+const GAIT_STEP: u64 = 1500;
+
 fn pos(s: &PawnState) -> WorldPos {
     WorldPos(DVec3::new(f64::from(s.x), 0.0, f64::from(s.z)))
 }
@@ -143,6 +229,19 @@ fn body(world: &World, e: Entity) -> Option<BodyHandle> {
 fn prediction() -> Prediction {
     let mut p = Prediction::new();
     p.interpolate::<PawnState>();
+    props(&mut p);
+    systems(&mut p);
+    p
+}
+
+/// The props nothing predicts (NETC-17).
+fn props(p: &mut Prediction) {
+    p.interpolate_only::<Door>()
+        .interpolate_only::<Npc>()
+        .interpolate_only::<Gait>();
+}
+
+fn systems(p: &mut Prediction) {
     p.add_system("drive", |world: &mut World, cx: &PredictionContext<'_>| {
         for e in predicted(world) {
             let Some(mut s) = world.get::<PawnState>(e).copied() else {
@@ -181,7 +280,6 @@ fn prediction() -> Prediction {
             }
         },
     );
-    p
 }
 
 fn physics_desc(deterministic: bool) -> PhysicsWorldDesc {
@@ -217,6 +315,9 @@ fn add_pawn_body(world: &mut World, e: Entity, dynamic: bool) {
 fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     let mut b = ReplicationRegistry::builder();
     b.register::<PawnState>().unwrap();
+    b.register::<Door>().unwrap();
+    b.register::<Npc>().unwrap();
+    b.register::<Gait>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
 }
@@ -322,6 +423,15 @@ impl Scene {
         forced_scale: [Option<f64>; 2],
         deterministic: bool,
     ) -> Self {
+        Self::with_prediction(links, forced_scale, deterministic, &prediction)
+    }
+
+    fn with_prediction(
+        links: &dyn Fn(usize) -> NetConditioner,
+        forced_scale: [Option<f64>; 2],
+        deterministic: bool,
+        prediction: &dyn Fn() -> Prediction,
+    ) -> Self {
         let net = LoopbackNet::new();
         // Server.
         let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
@@ -412,6 +522,32 @@ impl Scene {
                         vz: 0.0,
                     };
                     w.insert(e, s).unwrap();
+                }
+            });
+        // The props walk, swing and play on the server's own tick count (NETC-17).
+        let props = Arc::clone(&server_world);
+        let mut tick = 0u64;
+        server
+            .frame_loop_mut()
+            .add_phase_callback(FramePhase::Tick, -4, "game.props", move |_| {
+                tick += 1;
+                let mut w = props.lock().unwrap();
+                let doors: Vec<Entity> =
+                    w.query_filtered::<Entity, With<Door>>().iter(&w).collect();
+                for e in doors {
+                    let hinge = 1.2 * (tick as f32 * 0.05).sin();
+                    w.insert(e, Door { hinge }).unwrap();
+                }
+                let npcs: Vec<Entity> = w.query_filtered::<Entity, With<Npc>>().iter(&w).collect();
+                for e in npcs {
+                    w.insert(e, npc_at(tick)).unwrap();
+                }
+                let gaits: Vec<Entity> =
+                    w.query_filtered::<Entity, With<Gait>>().iter(&w).collect();
+                for e in gaits {
+                    let phase = ((tick * GAIT_STEP) % 65_536) as u16;
+                    let state = ((tick / 90) % 4) as u16;
+                    w.insert(e, Gait { state, phase }).unwrap();
                 }
             });
         run_schedule(&mut server, &server_world);
@@ -634,9 +770,40 @@ impl Scene {
         }
     }
 
+    /// Spawns a door, an NPC and a separate animated entity on the server, which nothing
+    /// predicts (NETC-17).
+    fn spawn_props(&self) -> [Entity; 3] {
+        let mut w = self.server_world.lock().unwrap();
+        let class = w.get::<NetReplicate>(self.pawns[0]).unwrap().class;
+        let mut out = Vec::new();
+        for k in 0..3 {
+            let e = w.spawn();
+            w.insert(
+                e,
+                NetReplicate {
+                    class,
+                    template: None,
+                },
+            )
+            .unwrap();
+            match k {
+                0 => w.insert(e, Door { hinge: 0.0 }).unwrap(),
+                1 => w.insert(e, npc_at(0)).unwrap(),
+                _ => w.insert(e, Gait { state: 0, phase: 0 }).unwrap(),
+            }
+            out.push(e);
+        }
+        [out[0], out[1], out[2]]
+    }
+
     /// Client `i`'s proxy of server pawn `k`.
     fn proxy(&self, i: usize, k: usize) -> Option<Entity> {
-        let net = self.server_core.lock().unwrap().net_entity(self.pawns[k])?;
+        self.proxy_of(i, self.pawns[k])
+    }
+
+    /// Client `i`'s proxy of server entity `e`.
+    fn proxy_of(&self, i: usize, e: Entity) -> Option<Entity> {
+        let net = self.server_core.lock().unwrap().net_entity(e)?;
         self.clients[i]
             .netcode
             .inspect(|_, w, _| {
@@ -1182,6 +1349,166 @@ fn remote_pawns_are_interpolated_on_cross_continent() {
             drawn < simulated * 0.25,
             "client {i}: drawn {drawn} vs simulated {simulated}"
         );
+    }
+}
+
+/// The rotation `q` makes about +y, in radians.
+fn yaw_of(q: Quat) -> f32 {
+    2.0 * q.y.atan2(q.w)
+}
+
+/// NETC-17 on `cross_continent`: a door, an NPC and an animated entity that nothing predicts come
+/// through the interpolation sink. Each prop with a pose simulates at its newest server pose
+/// (`WorldTransform`, which the sink applies) and is drawn at render time through its
+/// `VisualOffset`, on the server's path; the NPC's stance (a field of a type with a pose) is drawn
+/// at its newest value; the animation state, which has no pose, is drawn through `Drawn<Gait>`,
+/// its phase wrapping the short way round.
+#[test]
+fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
+    let mut s = Scene::with_links(
+        &|i| NetConditioner {
+            seed: 11 + i as u64,
+            ..NetConditioner::profile("cross_continent").unwrap()
+        },
+        [None, None],
+        true,
+    );
+    let [door, npc, gait] = s.spawn_props();
+    s.connect();
+    s.frames(60);
+    let (door, npc, gait) = (
+        s.proxy_of(0, door).unwrap(),
+        s.proxy_of(0, npc).unwrap(),
+        s.proxy_of(0, gait).unwrap(),
+    );
+    let mut path = Path::default();
+    let mut last_phase: Option<u16> = None;
+    let (mut checked, mut wrapped, mut stances) = (0u32, 0u32, std::collections::BTreeSet::new());
+    for _ in 0..1800 {
+        s.frame(&mut |i, w| {
+            if i != 0 {
+                return;
+            }
+            let clock = w.resource::<InterpolationClock>().unwrap();
+            let (Some(rt), cap) = (clock.render_tick(), clock.extrapolate_cap_s()) else {
+                return;
+            };
+            // The NPC: simulated at its newest state, drawn at render time.
+            let buffer = w.get::<InterpolationBuffer<Npc>>(npc).unwrap();
+            let newest = buffer.newest().unwrap().interpolated_pose();
+            let sampled = buffer.sample(rt, cap).unwrap().value().interpolated_pose();
+            let wt = *w.get::<WorldTransform>(npc).unwrap();
+            assert_eq!((wt.position, wt.rotation), newest, "the newest server pose");
+            let drawn = drawn_transform(w, npc).unwrap();
+            assert!(
+                drawn.position.distance(sampled.0) < 1e-3,
+                "drawn {:?} sampled {:?}",
+                drawn.position,
+                sampled.0
+            );
+            assert!((yaw_of(drawn.rotation) - yaw_of(sampled.1)).abs() < 1e-3);
+            // On the circle the server walks.
+            let d = drawn.position.0;
+            let r =
+                ((d.x - f64::from(NPC_AT.0)).powi(2) + (d.z - f64::from(NPC_AT.1)).powi(2)).sqrt();
+            assert!((r - f64::from(NPC_R)).abs() < 0.02, "{r} m from the centre");
+            path.push(w, npc);
+            // The stance is drawn at its newest value: no `Drawn<Npc>`.
+            assert!(w.get::<Drawn<Npc>>(npc).is_none());
+            let now = w.get::<Npc>(npc).unwrap();
+            assert_eq!(drawn_or::<Npc>(w, npc).unwrap().stance, now.stance);
+            stances.insert(now.stance);
+            // The door: turned to its newest hinge, drawn at the sampled one.
+            let buffer = w.get::<InterpolationBuffer<Door>>(door).unwrap();
+            let newest = buffer.newest().unwrap().hinge;
+            let sampled = buffer.sample(rt, cap).unwrap().value().hinge;
+            let wt = *w.get::<WorldTransform>(door).unwrap();
+            assert_eq!(wt.position, DOOR_AT);
+            assert!((yaw_of(wt.rotation) - newest).abs() < 1e-4);
+            let drawn = drawn_transform(w, door).unwrap();
+            assert!((yaw_of(drawn.rotation) - sampled).abs() < 1e-3);
+            assert!(drawn.position.distance(DOOR_AT) < 1e-4);
+            // The animation state: drawn through `Drawn<Gait>` at render time.
+            let buffer = w.get::<InterpolationBuffer<Gait>>(gait).unwrap();
+            let want = *buffer.sample(rt, cap).unwrap().value();
+            let drawn = w.get::<Drawn<Gait>>(gait).unwrap().0;
+            assert_eq!(drawn, want);
+            assert_eq!(*drawn_or::<Gait>(w, gait).unwrap(), want);
+            if let Some(last) = last_phase {
+                // Forward by under a tick and a half's run each frame, never back the long way.
+                let step = drawn.phase.wrapping_sub(last);
+                assert!(
+                    u64::from(step) <= GAIT_STEP * 3 / 2,
+                    "{last} -> {}",
+                    drawn.phase
+                );
+                wrapped += u32::from(drawn.phase < last);
+            }
+            last_phase = Some(drawn.phase);
+            checked += 1;
+        });
+    }
+    assert!(checked > 1700, "{checked}");
+    assert!(wrapped > 30, "the phase wrapped {wrapped} times");
+    assert_eq!(stances.len(), 3, "{stances:?}");
+    let (drawn, simulated) = (
+        Path::roughness(&path.drawn[60..]),
+        Path::roughness(&path.simulated[60..]),
+    );
+    assert!(
+        drawn < simulated * 0.25,
+        "drawn {drawn} vs simulated {simulated}"
+    );
+    let taken = s.clients[0]
+        .netcode
+        .inspect(|p, _, _| p.interpolated_only_values())
+        .unwrap();
+    assert!(taken > 3 * 1500, "{taken}");
+}
+
+/// NETC-17's review rule: a type registered both predicted and interpolated-only, in either
+/// order, is predicted, and only the prediction sink takes it.
+#[test]
+fn a_type_registered_both_ways_goes_only_through_the_prediction_sink() {
+    for only_first in [true, false] {
+        let make = move || {
+            let mut p = Prediction::new();
+            if only_first {
+                p.interpolate_only::<PawnState>();
+                p.interpolate::<PawnState>();
+            } else {
+                p.interpolate::<PawnState>();
+                p.interpolate_only::<PawnState>();
+            }
+            assert!(p.interpolates::<PawnState>());
+            assert!(!p.interpolates_only::<PawnState>());
+            props(&mut p);
+            systems(&mut p);
+            p
+        };
+        let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &make);
+        s.connect();
+        s.frames(60);
+        s.own();
+        s.frames(120);
+        for (i, c) in s.clients.iter().enumerate() {
+            let remote = s.proxy(i, 1 - i).unwrap();
+            let (taken, samples, buffered) = c
+                .netcode
+                .inspect(|p, w, _| {
+                    (
+                        p.interpolated_only_values(),
+                        w.resource::<InterpolationClock>().unwrap().stats().samples,
+                        w.get::<InterpolationBuffer<PawnState>>(remote).is_some(),
+                    )
+                })
+                .unwrap();
+            assert_eq!(taken, 0, "only_first {only_first}, client {i}");
+            assert!(
+                samples > 100 && buffered,
+                "only_first {only_first}, client {i}"
+            );
+        }
     }
 }
 

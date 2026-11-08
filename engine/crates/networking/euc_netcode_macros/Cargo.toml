@@ -1,6 +1,6 @@
 [package]
 name = "euc_netcode_macros"
-description = "#[derive(PredictedComponent)] for euc_netcode."
+description = "#[derive(PredictedComponent)] and #[derive(Interpolated)] for euc_netcode."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

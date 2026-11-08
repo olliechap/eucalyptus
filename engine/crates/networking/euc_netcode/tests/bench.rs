@@ -139,3 +139,12 @@ fn bench_interp_450() {
     let mut f = interp_fixture::Fixture::new(450);
     measure("euc_netcode::bench_interp_450", || f.frame());
 }
+
+/// NETC-17: the same 450 entities registered interpolated-only, as doors, props and NPCs that
+/// nothing predicts are; reported apart so the line above stays comparable with NETC-05's.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_interp_only_450() {
+    let mut f = interp_fixture::Fixture::registered(450, true);
+    measure("euc_netcode::bench_interp_only_450", || f.frame());
+}

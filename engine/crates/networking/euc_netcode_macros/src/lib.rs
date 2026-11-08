@@ -1,4 +1,4 @@
-//! `#[derive(PredictedComponent)]` (NETC-12). Use it through `euc_netcode`, which re-exports it;
+//! `#[derive(PredictedComponent)]` (NETC-12) and `#[derive(Interpolated)]` (NETC-17, `interp.rs`). Use it through `euc_netcode`, which re-exports it;
 //! the generated code names `::euc_netcode`.
 //!
 //! The type carries one `#[predicted]` (or `#[predicted(pose)]`), and each quantised field a
@@ -40,6 +40,18 @@ pub fn derive_predicted(input: proc_macro::TokenStream) -> proc_macro::TokenStre
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }
+
+/// Implements `euc_netcode::Interpolated` field by field (NETC-17): see `interp.rs` for the
+/// rules.
+#[proc_macro_derive(Interpolated, attributes(interpolated, interpolate))]
+pub fn derive_interpolated(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    interp::expand(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+mod interp;
 
 /// One `key` or `key = value`: the value as REFL-04 canonical text when it is a number or a range
 /// of numbers, `None` when bare, and `Other` for anything else (another derive reports it).

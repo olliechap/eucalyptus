@@ -110,6 +110,111 @@
 //! # impl euc_ecs::Component for Walker {}
 //! ```
 //!
+//! `#[derive(Interpolated)]` (NETC-17) blends each field by the rule its written type gives
+//! (linear for floats, vectors and positions, slerp for `Quat`, step for `bool`, integers and
+//! `char`) or its `#[interpolate(..)]` says:
+//!
+//! ```rust
+//! # use euc_netcode::Interpolated;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! struct Npc {
+//!     #[interpolate(hermite = vx)]
+//!     x: f32,
+//!     vx: f32,
+//!     #[interpolate(angle)]
+//!     yaw: f32,
+//!     #[interpolate(phase = 65536)]
+//!     gait: u16,
+//!     stance: u8,
+//! }
+//! # impl euc_ecs::Component for Npc {}
+//! ```
+//!
+//! A field of a type it does not recognise (an alias, a nested struct, an enum) names its rule,
+//! so nothing continuous steps by mistake:
+//!
+//! ```compile_fail
+//! # use euc_netcode::Interpolated;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! type Metres = f32;
+//! #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! struct Lift {
+//!     height: Metres,
+//! }
+//! # impl euc_ecs::Component for Lift {}
+//! ```
+//!
+//! `hermite` names an `f32` velocity field of the same type:
+//!
+//! ```compile_fail
+//! # use euc_netcode::Interpolated;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! struct Npc {
+//!     #[interpolate(hermite = vx)]
+//!     x: f32,
+//! }
+//! # impl euc_ecs::Component for Npc {}
+//! ```
+//!
+//! ```compile_fail
+//! # use euc_netcode::Interpolated;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! struct Npc {
+//!     #[interpolate(hermite = moving)]
+//!     x: f32,
+//!     moving: bool,
+//! }
+//! # impl euc_ecs::Component for Npc {}
+//! ```
+//!
+//! `#[interpolated(pose)]` takes the pose from the type's `InterpolatedPose` impl:
+//!
+//! ```compile_fail
+//! # use euc_netcode::Interpolated;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! #[interpolated(pose)]
+//! struct Door {
+//!     #[interpolate(angle)]
+//!     hinge: f32,
+//! }
+//! # impl euc_ecs::Component for Door {}
+//! ```
+//!
+//! An enum steps as a whole, and takes no field rules:
+//!
+//! ```compile_fail
+//! # use euc_netcode::Interpolated;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+//! #[replicated(stream = snapshot, condition = All)]
+//! enum Stance {
+//!     Stand,
+//!     Lean(#[interpolate(linear)] f32),
+//! }
+//! # impl euc_ecs::Component for Stance {}
+//! ```
+//!
 //! Everything else in the module spec is still to come.
 
 mod buffer;
@@ -136,14 +241,21 @@ pub use channels::{
 };
 pub use claim::{ClaimOutbox, FrameClaims, ShotClaim, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM};
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
-pub use euc_netcode_macros::PredictedComponent;
+pub use euc_netcode_macros::{Interpolated, PredictedComponent};
+
+/// Paths `#[derive(Interpolated)]` generates, so a game crate needs no edge of its own.
+#[doc(hidden)]
+pub mod __private {
+    pub use euc_math::{Quat, WorldPos};
+}
 pub use input::{
     decode_input_message, decode_input_message_with_views, view_lag, FrameExtra, InputHistory,
     InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
-    hermite, lerp_angle, Interpolated, InterpolationBuffer, InterpolationClock,
-    InterpolationConfig, InterpolationStats, Sampled, INTERPOLATION_STATES,
+    drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, Interpolated, InterpolatedPose,
+    InterpolationBuffer, InterpolationClock, InterpolationConfig, InterpolationStats, Sampled,
+    INTERPOLATION_STATES,
 };
 pub use lagcomp::{
     ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitVerdict,
@@ -156,7 +268,7 @@ pub use plugin::{
     SERVER_AFTER, SERVER_BEFORE,
 };
 pub use predict::{
-    BodyPose, HostOwned, Predicted, PredictedComponent, PredictedPose, Prediction,
+    BodyPose, HostOwned, PoseApply, Predicted, PredictedComponent, PredictedPose, Prediction,
     PredictionContext, PredictionSystem, ServerStateOutcome, ServerStateTick, VisualError,
 };
 pub use reconcile::{

@@ -84,15 +84,23 @@ fn range(edit: impl FnOnce(&mut WeaponDef), carried_ammo: Option<u32>) -> Range 
 
 /// A target box 5 m in front of the shooter, with a head-zone box on top.
 fn target(world: &mut World) -> (Entity, Entity) {
+    target_at(world, 18.0, false)
+}
+
+/// A target at `z`, its body's collider hit-relevant (rewound on a server) or not.
+fn target_at(world: &mut World, z: f64, hit_relevant: bool) -> (Entity, Entity) {
     let body = world.spawn();
     world
-        .insert(body, WorldTransform::at(wp(5.2, 0.9, 18.0)))
+        .insert(body, WorldTransform::at(wp(5.2, 0.9, z)))
         .unwrap();
     world.insert(body, RigidBody::fixed()).unwrap();
     world
         .insert(
             body,
-            Collider::new(ShapeRef::cuboid(Vec3::new(0.2, 0.9, 0.4))),
+            Collider {
+                hit_relevant,
+                ..Collider::new(ShapeRef::cuboid(Vec3::new(0.2, 0.9, 0.4)))
+            },
         )
         .unwrap();
     world
@@ -104,7 +112,7 @@ fn target(world: &mut World) -> (Entity, Entity) {
     world.insert(body, DamageTaker::default()).unwrap();
     let head = world.spawn();
     world
-        .insert(head, WorldTransform::at(wp(5.2, 2.0, 18.0)))
+        .insert(head, WorldTransform::at(wp(5.2, 2.0, z)))
         .unwrap();
     world.insert(head, RigidBody::fixed()).unwrap();
     world
@@ -422,8 +430,28 @@ fn a_hitscan_view_replaces_the_live_world_for_its_shooter() {
 #[test]
 fn a_drawn_trace_hits_targets_where_they_are_drawn() {
     let mut r = range(|_| {}, None);
-    let (body, _) = target(&mut r.h.world);
+    // Hit-relevant, as a pawn's hit zones are: the server rewinds it.
+    let (body, _) = target_at(&mut r.h.world, 18.0, true);
+    // Not hit-relevant (a door, a prop): the server traces it live (NETC-17).
+    let (door, _) = target_at(&mut r.h.world, 30.0, false);
     r.h.step(idle());
+    // The door is drawn 2 m along +z, but traced where it is simulated, on both traces.
+    let w = &mut r.h.world;
+    w.insert(
+        door,
+        euc_physics::VisualOffset {
+            translation: Vec3::new(0.0, 0.0, 2.0),
+            rotation: euc_math::Quat::IDENTITY,
+        },
+    )
+    .unwrap();
+    let (o, d) = (wp(1.0, 0.9, 30.0), Vec3::new(1.0, 0.0, 0.0));
+    assert_eq!(
+        trace_hitscan_drawn(w, r.h.pawn, o, d, 50.0).and_then(|h| h.entity),
+        Some(door)
+    );
+    let (o, d) = (wp(1.0, 0.9, 32.0), Vec3::new(1.0, 0.0, 0.0));
+    assert!(trace_hitscan_drawn(w, r.h.pawn, o, d, 50.0).is_none_or(|h| h.entity != Some(door)));
     let ray = |z: f64| (wp(1.0, 0.9, z), Vec3::new(1.0, 0.0, 0.0));
     let w = &mut r.h.world;
     let (o, d) = ray(18.0);

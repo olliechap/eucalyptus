@@ -30,7 +30,7 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 
 use euc_ecs::{Component, Entity, QueryState, Resource, With, Without, World};
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{det, DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{VisualOffset, WorldTransform};
 use euc_replication::Replicated;
 
@@ -43,9 +43,9 @@ pub const INTERPOLATION_STATES: usize = 8;
 
 /// A replicated component remote entities are drawn with, between received states.
 ///
-/// Implement it by hand until the `#[interpolated]` derive exists: [`hermite`] for a position
-/// with its velocity, [`lerp_angle`] for an angle, and the earlier state's value for discrete
-/// fields (a step at the later state's tick).
+/// `#[derive(Interpolated)]` writes it field by field (NETC-17); by hand, use [`hermite`] for a
+/// position with its velocity, [`lerp_angle`] for an angle, and the earlier state's value for
+/// discrete fields (a step at the later state's tick).
 pub trait Interpolated: Replicated + Clone {
     /// The state `t` (0..1) of the way from `a` to `b`, which are `dt_s` seconds apart.
     fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self;
@@ -73,6 +73,135 @@ pub fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     let d = (b - a + PI).rem_euclid(TAU) - PI;
     (a + d * t + PI).rem_euclid(TAU) - PI
+}
+
+/// A remote entity's interpolated value of `T` at render time, for a component that does not
+/// carry the entity's pose (animation state, a door's open fraction kept apart from its hinge):
+/// presentation reads it, while the simulation keeps the newest server value in `T` (NETC-17).
+/// The sampler writes it every frame for each remote entity with a buffer of `T`; an entity the
+/// client starts to predict loses it with the buffer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drawn<T>(pub T);
+
+impl<T: Send + Sync + 'static> Component for Drawn<T> {}
+
+/// What presentation draws of `T` on `e`: its [`Drawn<T>`] when the sampler wrote one (a remote
+/// entity's value at render time), else its `T` (an entity the client predicts, or one not yet
+/// sampled). `None` when it has neither.
+pub fn drawn_or<T: Interpolated>(world: &World, e: Entity) -> Option<&T> {
+    world
+        .get::<Drawn<T>>(e)
+        .map(|d| &d.0)
+        .or_else(|| world.get::<T>(e))
+}
+
+/// The pose a type with `#[interpolated(pose)]` draws its entity at (NETC-17), as
+/// [`crate::PredictedPose`] is for `#[predicted(pose)]`.
+pub trait InterpolatedPose {
+    fn interpolated_pose(&self) -> (WorldPos, Quat);
+}
+
+/// A value `#[derive(Interpolated)]` blends linearly (slerps, for a rotation) between two
+/// states (NETC-17). Implemented for the float, vector, position and rotation types the derive
+/// recognises; a field of another type that implements it takes `#[interpolate(linear)]`.
+pub trait Blend {
+    /// The value `t` (0..1) of the way from `a` to `b`.
+    fn blend(a: &Self, b: &Self, t: f32) -> Self;
+}
+
+impl Blend for f32 {
+    fn blend(a: &Self, b: &Self, t: f32) -> Self {
+        a + (b - a) * t
+    }
+}
+
+impl Blend for f64 {
+    fn blend(a: &Self, b: &Self, t: f32) -> Self {
+        a + (b - a) * f64::from(t)
+    }
+}
+
+impl Blend for Vec3 {
+    fn blend(a: &Self, b: &Self, t: f32) -> Self {
+        a.lerp(*b, t)
+    }
+}
+
+impl Blend for DVec3 {
+    fn blend(a: &Self, b: &Self, t: f32) -> Self {
+        let t = f64::from(t);
+        DVec3::new(
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t,
+        )
+    }
+}
+
+impl Blend for WorldPos {
+    fn blend(a: &Self, b: &Self, t: f32) -> Self {
+        WorldPos(DVec3::blend(&a.0, &b.0, t))
+    }
+}
+
+impl Blend for Quat {
+    /// The shortest arc.
+    fn blend(a: &Self, b: &Self, t: f32) -> Self {
+        slerp(*a, *b, t)
+    }
+}
+
+/// Shortest-arc slerp from `euc_math`'s deterministic functions, falling back to a normalised
+/// lerp below a small angle (as physics' rewind blends rotations).
+fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let mut dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    let mut b = b;
+    if dot < 0.0 {
+        b = Quat {
+            x: -b.x,
+            y: -b.y,
+            z: -b.z,
+            w: -b.w,
+        };
+        dot = -dot;
+    }
+    let (wa, wb) = if dot > 0.9995 {
+        (1.0 - t, t)
+    } else {
+        let sin = (1.0 - dot * dot).max(0.0).sqrt();
+        let theta = det::atan2(sin, dot);
+        (det::sin((1.0 - t) * theta) / sin, det::sin(t * theta) / sin)
+    };
+    let q = Quat {
+        x: a.x * wa + b.x * wb,
+        y: a.y * wa + b.y * wb,
+        z: a.z * wa + b.z * wb,
+        w: a.w * wa + b.w * wb,
+    };
+    let len = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
+    if len > 0.0 {
+        Quat {
+            x: q.x / len,
+            y: q.y / len,
+            z: q.z / len,
+            w: q.w / len,
+        }
+    } else {
+        a
+    }
+}
+
+/// The phase `t` of the way from `a` to `b` on a ring of `wrap` steps (`0..wrap`), the short way
+/// round, rounded to a step: `lerp_angle` on integers (an animation state's `u16` phase).
+pub fn lerp_phase(a: u64, b: u64, wrap: u64, t: f32) -> u64 {
+    let wrap = wrap.max(1) as i128;
+    let (a, b) = (i128::from(a) % wrap, i128::from(b) % wrap);
+    let mut d = (b - a).rem_euclid(wrap);
+    if d * 2 > wrap {
+        d -= wrap;
+    }
+    let step = (d as f64 * f64::from(t)).round() as i128;
+    (a + step).rem_euclid(wrap) as u64
 }
 
 /// What [`InterpolationBuffer::sample`] gives.
@@ -476,7 +605,7 @@ type Remote<T> = QueryState<
     (
         Entity,
         &'static mut InterpolationBuffer<T>,
-        &'static WorldTransform,
+        Option<&'static WorldTransform>,
         Option<&'static mut VisualOffset>,
         Option<&'static mut NetVisualOffset>,
         Option<&'static HandBack>,
@@ -521,6 +650,8 @@ pub(crate) struct TypedSampler<T: Component> {
     nets: Vec<(Entity, NetVisualOffset)>,
     /// Handed-back entities drawn this frame, reused.
     handed: Vec<Entity>,
+    /// Sampled values of a type without a pose, for [`Drawn`], reused.
+    values: Vec<(Entity, T)>,
     _t: PhantomData<fn() -> T>,
 }
 
@@ -533,6 +664,7 @@ impl<T: Component> TypedSampler<T> {
             left: Vec::new(),
             nets: Vec::new(),
             handed: Vec::new(),
+            values: Vec::new(),
             _t: PhantomData,
         }
     }
@@ -558,9 +690,11 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                 leave(world, e, drawn, smoothing);
             }
             let _ = world.remove::<InterpolationBuffer<T>>(e);
+            let _ = world.remove::<Drawn<T>>(e);
         }
 
         self.insert.clear();
+        self.values.clear();
         self.nets.clear();
         self.handed.clear();
         let half_life_s = smoothing.half_life_ms as f32 / 1000.0;
@@ -583,6 +717,11 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                 frame.capped += u64::from(*age_s > cap_s);
             }
             let Some(pose) = pose else {
+                self.values.push((e, sampled.value().clone()));
+                continue;
+            };
+            // A pose is drawn as an offset from the simulated one; none yet, nothing to draw.
+            let Some(wt) = wt else {
                 continue;
             };
             // The first draw of an entity the client stopped predicting keeps it where it was
@@ -630,6 +769,14 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         }
         for &e in &self.handed {
             let _ = world.remove::<HandBack>(e);
+        }
+        for (e, value) in self.values.drain(..) {
+            match world.get_mut::<Drawn<T>>(e) {
+                Some(d) => d.0 = value,
+                None => {
+                    let _ = world.insert(e, Drawn(value));
+                }
+            }
         }
     }
 }
