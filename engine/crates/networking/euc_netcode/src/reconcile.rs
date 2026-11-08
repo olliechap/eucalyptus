@@ -27,8 +27,8 @@ use euc_transport::ConnectionId;
 
 use crate::interp::{HandBack, InterpolationClock, SampleFrame};
 use crate::predict::{
-    BodyPose, CopyCompare, Erased, HostOwned, Inputs, Predicted, PredictedComponent, Prediction,
-    PredictionContext, ServerStateOutcome, ServerStateTick,
+    BodyPose, CopyCompare, Erased, HostOwned, Inputs, OnlyEntry, Predicted, PredictedComponent,
+    Prediction, PredictionContext, ServerStateOutcome, ServerStateTick,
 };
 use crate::smooth::{smooth, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
 use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
@@ -196,6 +196,63 @@ impl ReplicationSink for PredictionSink {
     }
 }
 
+/// The sink for interpolated components that nothing predicts (NETC-17), added after the
+/// prediction sink. Its names are never predicted ones, so no component reaches both sinks.
+struct InterpolationSink {
+    entries: Vec<OnlyEntry>,
+    /// Each accepted component's net id and its entry, from `accepts`.
+    ids: Mutex<Vec<(ComponentNetId, usize)>>,
+    values: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl InterpolationSink {
+    fn entry(&self, id: ComponentNetId) -> Option<OnlyEntry> {
+        let ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.iter()
+            .find(|(n, _)| *n == id)
+            .map(|&(_, k)| self.entries[k])
+    }
+}
+
+impl ReplicationSink for InterpolationSink {
+    fn accepts(&self, component: &RegisteredComponent, _owned: bool) -> bool {
+        let Some(k) = self.entries.iter().position(|e| e.name == component.name) else {
+            return false;
+        };
+        let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        if !ids.iter().any(|(n, _)| *n == component.net_id) {
+            ids.push((component.net_id, k));
+        }
+        true
+    }
+
+    fn receive(&mut self, world: &mut World, entity: Entity, tick: u64, value: SinkValue<'_>) {
+        if let Some(e) = self.entry(value.component().net_id) {
+            (e.insert)(world, entity, tick, &value);
+            self.values
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn remove(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        _tick: u64,
+        component: ComponentNetId,
+        why: SinkRemoval,
+    ) {
+        // A reroute keeps the world value; the buffer stays for the sampler, which drops it if
+        // the client now predicts the entity.
+        if why == SinkRemoval::Rerouted {
+            return;
+        }
+        if let Some(e) = self.entry(component) {
+            (e.remove)(world, entity);
+        }
+    }
+}
+
 /// The client's predictor and reconciler.
 pub struct PredictionClient {
     prediction: Prediction,
@@ -219,6 +276,8 @@ pub struct PredictionClient {
     entities: Vec<Entity>,
     /// Whether the debug check of two pose-carrying components on one entity has warned.
     warned_two_poses: std::sync::atomic::AtomicBool,
+    /// Values the interpolation sink has taken (NETC-17).
+    only_values: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for PredictionClient {
@@ -254,18 +313,49 @@ impl PredictionClient {
             bodies: Vec::new(),
             entities: Vec::new(),
             warned_two_poses: std::sync::atomic::AtomicBool::new(false),
+            only_values: Arc::default(),
         }
     }
 
-    /// Adds the sink that takes predicted components' server values; before the client's first
-    /// `receive`, and before any other sink that accepts them.
+    /// Adds the sink that takes predicted components' server values, then, when any are
+    /// registered, the one that takes interpolated components nothing predicts (NETC-17); before
+    /// the client's first `receive`, and before any other sink that accepts them.
     pub fn install(&self, client: &mut ReplicationClient) -> Result<(), ReplicationError> {
-        client
-            .add_sink(Box::new(PredictionSink {
-                names: self.prediction.names.clone(),
-                shared: Arc::clone(&self.shared),
-            }))
-            .map(|_| ())
+        // `Prediction` keeps the two lists apart; a name in both would reach only the first sink.
+        debug_assert!(
+            self.prediction
+                .only
+                .iter()
+                .all(|o| !self.prediction.names.contains(&o.name)),
+            "a component is registered both predicted and interpolated-only"
+        );
+        client.add_sink(Box::new(PredictionSink {
+            names: self.prediction.names.clone(),
+            shared: Arc::clone(&self.shared),
+        }))?;
+        // On the final lists, whatever order the game registered in: a predicted name never goes
+        // to the interpolation sink.
+        let entries: Vec<OnlyEntry> = self
+            .prediction
+            .only
+            .iter()
+            .filter(|o| !self.prediction.names.contains(&o.name))
+            .copied()
+            .collect();
+        if !entries.is_empty() {
+            client.add_sink(Box::new(InterpolationSink {
+                entries,
+                ids: Mutex::new(Vec::new()),
+                values: Arc::clone(&self.only_values),
+            }))?;
+        }
+        Ok(())
+    }
+
+    /// Values of interpolated components nothing predicts that the interpolation sink has taken
+    /// (NETC-17).
+    pub fn interpolated_only_values(&self) -> u64 {
+        self.only_values.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn stats(&self) -> &PredictionStats {

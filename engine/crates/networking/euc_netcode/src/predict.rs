@@ -12,11 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use euc_ecs::{ColumnSnapshot, Component, Entity, RollbackSetBuilder, World};
 use euc_input::InputFrame;
 use euc_math::{Quat, Vec3, WorldPos};
+use euc_physics::{PhysicsWorld, WorldTransform};
 use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
 use euc_transport::ConnectionId;
 
 use crate::claim::{FrameClaims, ShotClaim};
-use crate::interp::{Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler};
+use crate::interp::{
+    Drawn, Interpolated, InterpolationBuffer, InterpolationClock, Sampler, TypedSampler,
+};
 use crate::lagcomp::ShotView;
 
 /// Where a predicted component puts its entity's physics body after a correction.
@@ -384,23 +387,104 @@ impl<T: PredictedComponent> Erased for Typed<T> {
 
 /// Pushes `value` into `entity`'s buffer, at the render clock's time; nothing without an
 /// [`InterpolationClock`] (no client plugin).
-fn push_state<T: PredictedComponent + Interpolated>(
-    world: &mut World,
-    entity: Entity,
-    tick: u64,
-    value: &T,
-) {
+fn push_state<T: Interpolated>(world: &mut World, entity: Entity, tick: u64, value: &T) {
     let Some(clock) = world.resource::<InterpolationClock>() else {
         return;
     };
     let (at, hz) = (clock.now_s(), clock.config().tick_hz);
     if let Some(buffer) = world.get_mut::<InterpolationBuffer<T>>(entity) {
-        buffer.push(tick, at, *value);
+        buffer.push(tick, at, value.clone());
         return;
     }
     let mut buffer = InterpolationBuffer::new(hz);
-    buffer.push(tick, at, *value);
+    buffer.push(tick, at, value.clone());
     let _ = world.insert(entity, buffer);
+}
+
+/// Writes an interpolated-only component's value into the world as replication would (a changed
+/// value, or the first), and pushes it into the entity's buffer unless the client predicts the
+/// entity (NETC-17).
+pub(crate) type OnlyInsertFn = fn(&mut World, Entity, u64, &SinkValue<'_>);
+/// Drops an interpolated-only component's buffer and drawn value from an entity.
+pub(crate) type OnlyRemoveFn = fn(&mut World, Entity);
+
+fn insert_only<T: Interpolated, const APPLY: bool>(
+    world: &mut World,
+    entity: Entity,
+    tick: u64,
+    value: &SinkValue<'_>,
+) {
+    let Some(v) = value.downcast_ref::<T>() else {
+        return;
+    };
+    if value.changed() || world.get::<T>(entity).is_none() {
+        let _ = world.insert(entity, v.clone());
+    }
+    if world.get::<Predicted>(entity).is_some() {
+        return;
+    }
+    // Every state, changed or not, as the prediction sink pushes (NETC-05).
+    push_state(world, entity, tick, v);
+    // The simulation keeps the newest server pose, which the drawn pose is an offset from: the
+    // buffer's newest, so a state that arrives late does not move it back.
+    if APPLY {
+        let newest = match world.get::<InterpolationBuffer<T>>(entity) {
+            Some(b) => b.newest().and_then(Interpolated::pose),
+            None => v.pose(),
+        };
+        if let Some(pose) = newest {
+            apply_pose(world, entity, pose);
+        }
+    }
+}
+
+/// Puts `entity`'s `WorldTransform`, and its body if it has one, at `pose`.
+fn apply_pose(world: &mut World, entity: Entity, pose: (WorldPos, Quat)) {
+    let to = WorldTransform {
+        position: pose.0,
+        rotation: pose.1,
+    };
+    match world.get_mut::<WorldTransform>(entity) {
+        Some(wt) => {
+            if *wt != to {
+                *wt = to;
+            }
+        }
+        None => {
+            let _ = world.insert(entity, to);
+        }
+    }
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>()
+        && let Some(body) = physics.body_of(entity)
+        && let Err(e) = physics.teleport_body(body, pose.0, pose.1)
+    {
+        tracing::warn!("netcode: could not move an interpolated body: {e}");
+    }
+}
+
+fn remove_only<T: Interpolated>(world: &mut World, entity: Entity) {
+    let _ = world.remove::<InterpolationBuffer<T>>(entity);
+    let _ = world.remove::<Drawn<T>>(entity);
+}
+
+/// Who puts an interpolated-only component's newest pose on its entity (NETC-17). The drawn
+/// pose is always an offset from it (`VisualOffset`), so something must.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PoseApply {
+    /// The interpolation sink sets the `WorldTransform`, and moves the body, from each state
+    /// it receives for an entity the client does not predict.
+    #[default]
+    Netcode,
+    /// A game system does, from the component the sink writes.
+    Game,
+}
+
+/// An interpolated component that nothing predicts (NETC-17).
+#[derive(Clone, Copy)]
+pub(crate) struct OnlyEntry {
+    pub name: &'static str,
+    pub insert: OnlyInsertFn,
+    pub remove: OnlyRemoveFn,
 }
 
 /// The game's predicted components and prediction systems, registered once and shared by the
@@ -414,8 +498,11 @@ pub struct Prediction {
     pub(crate) names: Vec<&'static str>,
     /// Local components a matched spawn's server entity takes from its copy on adoption.
     pub(crate) carried: Vec<(&'static str, CarryFn)>,
-    /// The interpolated components' samplers (NETC-05).
+    /// The interpolated components' samplers (NETC-05), predicted or not.
     pub(crate) samplers: Vec<(&'static str, Box<dyn Sampler>)>,
+    /// Interpolated components nothing predicts, which the interpolation sink takes (NETC-17).
+    /// Never a name in `names`.
+    pub(crate) only: Vec<OnlyEntry>,
 }
 
 /// How one predicted component of a matched spawn compares (NETC-16).
@@ -439,6 +526,10 @@ impl std::fmt::Debug for Prediction {
             .field(
                 "interpolated",
                 &self.samplers.iter().map(|c| c.0).collect::<Vec<_>>(),
+            )
+            .field(
+                "interpolated_only",
+                &self.only.iter().map(|c| c.name).collect::<Vec<_>>(),
             )
             .field(
                 "carried",
@@ -483,7 +574,14 @@ impl Prediction {
     }
 
     /// Registers a predicted component. Registering one twice does nothing.
+    /// A type registered with [`Self::interpolate_only`] before moves to the predicted ones,
+    /// which the prediction sink takes, and is no longer interpolated unless
+    /// [`Self::interpolate`] registers it.
     pub fn register<T: PredictedComponent>(&mut self) -> &mut Self {
+        if self.only.iter().any(|o| o.name == T::NAME) {
+            self.only.retain(|o| o.name != T::NAME);
+            self.samplers.retain(|s| s.0 != T::NAME);
+        }
         if !self.names.contains(&T::NAME) {
             self.names.push(T::NAME);
             self.components.push(Box::new(Typed::<T> {
@@ -502,23 +600,62 @@ impl Prediction {
     /// predicted too, if it is not yet. Registering one twice does nothing.
     pub fn interpolate<T: PredictedComponent + Interpolated>(&mut self) -> &mut Self {
         self.register::<T>();
-        if self.samplers.iter().any(|s| s.0 == T::NAME) {
-            return self;
-        }
         let at = self.names.iter().position(|n| *n == T::NAME);
         if let Some(typed) =
             at.and_then(|k| self.components[k].as_any_mut().downcast_mut::<Typed<T>>())
         {
             typed.push = Some(push_state::<T>);
-            self.samplers
-                .push((T::NAME, Box::new(TypedSampler::<T>::new())));
+            self.add_sampler::<T>();
         }
         self
     }
 
-    /// Whether `T` is interpolated.
-    pub fn interpolates<T: PredictedComponent>(&self) -> bool {
+    /// Registers a replicated component that remote entities are drawn with between received
+    /// states but that nothing predicts (NETC-17): a door's hinge, an NPC's pose, animation
+    /// state. Netcode's interpolation sink takes its values from replication, writes them into
+    /// the world as replication would, and pushes each into the entity's
+    /// [`InterpolationBuffer`]; the same sampler draws it as [`Self::interpolate`]'s types are
+    /// drawn, through `VisualOffset` when it carries the pose and as [`Drawn<T>`] when not. A
+    /// type that is predicted stays with the prediction sink: this does nothing for it, and
+    /// registering it as predicted later moves it there. Registering one twice does nothing.
+    pub fn interpolate_only<T: Interpolated>(&mut self) -> &mut Self {
+        self.interpolate_only_with::<T>(PoseApply::Netcode)
+    }
+
+    /// [`Self::interpolate_only`], saying who puts a type with a pose's newest server state on
+    /// the entity's `WorldTransform` and body: netcode's sink, on each state it receives
+    /// ([`PoseApply::Netcode`], the default), or the game's own system ([`PoseApply::Game`]).
+    pub fn interpolate_only_with<T: Interpolated>(&mut self, apply: PoseApply) -> &mut Self {
+        if self.names.contains(&T::NAME) || self.only.iter().any(|o| o.name == T::NAME) {
+            return self;
+        }
+        self.only.push(OnlyEntry {
+            name: T::NAME,
+            insert: match apply {
+                PoseApply::Netcode => insert_only::<T, true>,
+                PoseApply::Game => insert_only::<T, false>,
+            },
+            remove: remove_only::<T>,
+        });
+        self.add_sampler::<T>();
+        self
+    }
+
+    fn add_sampler<T: Interpolated>(&mut self) {
+        if !self.samplers.iter().any(|s| s.0 == T::NAME) {
+            self.samplers
+                .push((T::NAME, Box::new(TypedSampler::<T>::new())));
+        }
+    }
+
+    /// Whether `T` is interpolated, predicted or not.
+    pub fn interpolates<T: Interpolated>(&self) -> bool {
         self.samplers.iter().any(|s| s.0 == T::NAME)
+    }
+
+    /// Whether `T` is interpolated and not predicted: the interpolation sink takes it.
+    pub fn interpolates_only<T: Interpolated>(&self) -> bool {
+        self.only.iter().any(|o| o.name == T::NAME)
     }
 
     /// Registers a local component of predicted spawns that is neither predicted nor replicated

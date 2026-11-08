@@ -207,3 +207,196 @@ fn a_bad_net_attribute_is_left_to_net_codec() {
         struct S { #[net(range = 1.0..=0.0, precision = 0.1)] #[predict(tolerance = 0.5)] x: f32 }
     });
 }
+
+// ---------- #[derive(Interpolated)] (NETC-17) ----------
+
+fn ierr(input: DeriveInput) -> String {
+    match crate::interp::expand(&input) {
+        Ok(out) => panic!("expanded: {out}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn iout(input: DeriveInput) -> String {
+    crate::interp::expand(&input).unwrap().to_string()
+}
+
+#[test]
+fn each_field_takes_the_rule_of_its_type_or_its_attribute() {
+    let got = iout(parse_quote! {
+        #[interpolated(pose)]
+        struct S {
+            #[interpolate(hermite = vx)]
+            x: f32,
+            vx: f32,
+            at: euc_math::WorldPos,
+            turn: Quat,
+            #[interpolate(angle)]
+            yaw: f32,
+            #[interpolate(phase = 65536)]
+            phase: u16,
+            on: bool,
+            #[interpolate(step)]
+            mode: Mode,
+            #[reflect(skip)]
+            scratch: Scratch,
+        }
+    });
+    let n = quote!(::euc_netcode);
+    let want = quote! {
+        impl #n::Interpolated for S {
+            #[allow(
+                unused_variables,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_lossless,
+                clippy::clone_on_copy
+            )]
+            fn interpolate(a: &Self, b: &Self, t: f32, dt_s: f32) -> Self {
+                Self {
+                    x: #n::hermite(a.x, a.vx, b.x, b.vx, t, dt_s),
+                    vx: <_ as #n::Blend>::blend(&a.vx, &b.vx, t),
+                    at: <_ as #n::Blend>::blend(&a.at, &b.at, t),
+                    turn: <_ as #n::Blend>::blend(&a.turn, &b.turn, t),
+                    yaw: #n::lerp_angle(a.yaw, b.yaw, t),
+                    phase: #n::lerp_phase(a.phase as u64, b.phase as u64, 65536u64, t) as _,
+                    on: ::core::clone::Clone::clone(&a.on),
+                    mode: ::core::clone::Clone::clone(&a.mode),
+                    scratch: ::core::clone::Clone::clone(&a.scratch),
+                }
+            }
+            #[allow(unused_variables, clippy::clone_on_copy)]
+            fn extrapolate(last: &Self, dt_s: f32) -> Self {
+                Self {
+                    x: last.x + last.vx * dt_s,
+                    vx: ::core::clone::Clone::clone(&last.vx),
+                    at: ::core::clone::Clone::clone(&last.at),
+                    turn: ::core::clone::Clone::clone(&last.turn),
+                    yaw: ::core::clone::Clone::clone(&last.yaw),
+                    phase: ::core::clone::Clone::clone(&last.phase),
+                    on: ::core::clone::Clone::clone(&last.on),
+                    mode: ::core::clone::Clone::clone(&last.mode),
+                    scratch: ::core::clone::Clone::clone(&last.scratch),
+                }
+            }
+            fn pose(
+                &self,
+            ) -> ::core::option::Option<(#n::__private::WorldPos, #n::__private::Quat)> {
+                ::core::option::Option::Some(
+                    <Self as #n::InterpolatedPose>::interpolated_pose(self),
+                )
+            }
+        }
+    };
+    assert_eq!(got, want.to_string());
+}
+
+#[test]
+fn an_unknown_field_type_needs_a_rule() {
+    let e = ierr(parse_quote! {
+        struct S {
+            height: Metres,
+        }
+    });
+    assert!(e.contains("field `height` is a `Metres`"), "{e}");
+    // An enum steps whole; a field rule inside one is refused.
+    let e = ierr(parse_quote! {
+        enum S {
+            A,
+            B(#[interpolate(linear)] f32),
+        }
+    });
+    assert!(e.contains("an enum steps as a whole"), "{e}");
+    // A generic or tuple type is not recognised either.
+    let e = ierr(parse_quote! {
+        struct S(Vec<f32>);
+    });
+    assert!(e.contains("field `0`"), "{e}");
+}
+
+#[test]
+fn hermite_names_an_f32_velocity_of_the_type() {
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(hermite = vx)]
+            x: f32,
+        }
+    });
+    assert!(e.contains("no velocity field `vx`"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(hermite = moving)]
+            x: f32,
+            moving: bool,
+        }
+    });
+    assert!(e.contains("`moving` is not an `f32`"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(hermite = vx)]
+            x: f64,
+            vx: f32,
+        }
+    });
+    assert!(e.contains("`hermite` blends an `f32`"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(hermite = 3)]
+            x: f32,
+        }
+    });
+    assert!(e.contains("hermite = <velocity field>"), "{e}");
+}
+
+#[test]
+fn rules_are_checked_against_the_field() {
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(angle)]
+            yaw: f64,
+        }
+    });
+    assert!(e.contains("`angle` blends an `f32`"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(phase = 360)]
+            phase: f32,
+        }
+    });
+    assert!(e.contains("`phase` blends an integer"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(phase = 1)]
+            phase: u16,
+        }
+    });
+    assert!(e.contains("at least 2"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(linear, step)]
+            x: f32,
+        }
+    });
+    assert!(e.contains("more than one interpolation rule"), "{e}");
+    let e = ierr(parse_quote! {
+        struct S {
+            #[interpolate(smooth)]
+            x: f32,
+        }
+    });
+    assert!(e.contains("no rule `smooth`"), "{e}");
+    let e = ierr(parse_quote! {
+        #[interpolated(pose = drawn)]
+        struct S {
+            x: f32,
+        }
+    });
+    assert!(e.contains("`pose` takes no value"), "{e}");
+    let e = ierr(parse_quote! {
+        #[interpolate(step)]
+        struct S {
+            x: f32,
+        }
+    });
+    assert!(e.contains("goes on a field"), "{e}");
+}

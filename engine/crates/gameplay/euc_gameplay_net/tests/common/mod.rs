@@ -194,6 +194,7 @@ impl Setup {
 pub fn prediction(side: NetSide, records: &Records) -> Prediction {
     let mut p = Prediction::new();
     plugin(side).register(&mut p);
+    p.interpolate_only::<TestNpc>();
     let weapon_record = Arc::clone(&records.weapons);
     let record = Arc::clone(&records.pawns);
     let projectiles = Arc::clone(&records.projectiles);
@@ -292,9 +293,54 @@ pub fn game_world(step: Option<StepMode>) -> (World, Course) {
     (world, course)
 }
 
+/// An NPC that nothing predicts (NETC-17): the server walks it, and clients draw it between
+/// received states through netcode's interpolation sink. Its pose is its centre.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    Replicated,
+    euc_netcode::Interpolated,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = snapshot, condition = All)]
+#[interpolated(pose)]
+pub struct TestNpc {
+    #[net(range = -1024.0..=1023.9990234375, bits = 21)]
+    #[interpolate(hermite = vx)]
+    pub x: f32,
+    #[net(range = -1024.0..=1023.9990234375, bits = 21)]
+    pub y: f32,
+    #[net(range = -1024.0..=1023.9990234375, bits = 21)]
+    #[interpolate(hermite = vz)]
+    pub z: f32,
+    #[net(range = -64.0..=63.998046875, bits = 16)]
+    pub vx: f32,
+    #[net(range = -64.0..=63.998046875, bits = 16)]
+    pub vz: f32,
+}
+
+impl euc_ecs::Component for TestNpc {}
+
+impl euc_netcode::InterpolatedPose for TestNpc {
+    fn interpolated_pose(&self) -> (euc_math::WorldPos, euc_math::Quat) {
+        (
+            euc_math::WorldPos(euc_math::DVec3::new(
+                f64::from(self.x),
+                f64::from(self.y),
+                f64::from(self.z),
+            )),
+            euc_math::Quat::IDENTITY,
+        )
+    }
+}
+
 pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     let mut b = ReplicationRegistry::builder();
     GameplayNetPlugin::register_replication(&mut b).unwrap();
+    b.register::<TestNpc>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     b.register_class(NetClassDesc::new("weapon", 150.0))
         .unwrap();

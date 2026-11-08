@@ -230,7 +230,9 @@ fn own_hit(world: &World, owner: Entity, h: &RayHit) -> bool {
 /// The bodies a client draws away from where they are simulated, as one shooter sees them
 /// (NETC-06): each entity with a `VisualOffset` (a remote entity drawn at render time, or a
 /// corrected one being eased) other than the shooter, with its body and its simulated and drawn
-/// poses. Taken once per tick and passed to [`trace_hitscan_drawn_in`] and [`pellet_line_in`].
+/// poses. Only bodies with a hit-relevant collider, which the server rewinds, are kept; any other
+/// is traced at its simulated pose, as the server traces it live (NETC-17). Taken once per tick
+/// and passed to [`trace_hitscan_drawn_in`] and [`pellet_line_in`].
 #[derive(Clone, Debug, Default)]
 pub struct DrawnBodies {
     pub(crate) moved: Vec<(BodyHandle, WorldTransform, WorldTransform)>,
@@ -287,7 +289,14 @@ impl DrawnBodies {
             ) else {
                 continue;
             };
-            if sim != at {
+            // Only what the server rewinds is traced where it is drawn: a body with no
+            // hit-relevant collider (a door, a prop) is traced live on the server, so the client
+            // traces it at its simulated pose, the newest it has (NETC-17).
+            let rewound = physics
+                .colliders_of(body)
+                .into_iter()
+                .any(|c| physics.is_hit_relevant(c));
+            if rewound && sim != at {
                 moved.push((body, sim, at));
             }
         }

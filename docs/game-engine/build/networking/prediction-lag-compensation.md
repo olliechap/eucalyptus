@@ -868,7 +868,7 @@ the dilated tick clock (NETC-01 review).
     release (budget 0.15 ms).
 - **Still open.**
   - Only predicted component types can be interpolated: props, doors, NPCs and `AnimNetState`
-    have no path yet. NETC-17 plans it.
+    have no path yet. NETC-17 plans it. (Built by NETC-17: `Prediction::interpolate_only`.)
   - Remote projectiles vanish about one interpolation delay early: the despawn is applied at once,
     not at render time.
   - The spec's per-class delay multiplier for entities updated at lower rates.
@@ -1041,7 +1041,7 @@ the aim solve where the shooter saw the world, and the hit-registration suite.
   it is drawn: the live world once with those bodies left out, then each alone with the ray moved
   into its simulated frame, the nearest hit winning. Bodies with no `VisualOffset` on themselves or
   an ancestor trace at their live pose (props, doors and NPCs that are not interpolated wait for
-  NETC-17). Each per-body cast is still a cast of the whole world, kept to that body's hits
+  NETC-17; since NETC-17, only bodies with a hit-relevant collider are traced where drawn). Each per-body cast is still a cast of the whole world, kept to that body's hits
   (review N3: a body-only cast needs a physics filter, not done).
 - **Hit zones are rewound.** `euc_gameplay::hit_zone_collider` builds a hit zone's collider
   hit-relevant, and `gameplay.hit_zones` (before `physics.sync_in`) marks any `HitZoneCollider`'s
@@ -1125,7 +1125,8 @@ its amendment on sub-tick fire).
   hit-relevant mover is in exactly one of the two. Views are built once per distinct rewind a
   tick. The client sweeps its predicted projectiles at the drawn poses
   (`ProjectileSight::Drawn`), which are the same distance behind. Movers that are not
-  hit-relevant are swept live: a known limit until NETC-17. Projectile hits carry no claim; each
+  hit-relevant are swept live; NETC-17 settles the client side: such a body is traced at its
+  newest pose on the client and live on the server, never at its drawn pose. Projectile hits carry no claim; each
   hit on a replicated target is counted (`VerdictCounts::projectile_hits` and
   `projectile_in_cover`, apart from the claims). Catch-up stays with NETC-10.
 - **Physics** gains two filter fields, used through struct update everywhere:
@@ -1661,7 +1662,7 @@ unless it is the same entity.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-05 | todo |
+| P3b | M | NETC-05 | review |
 
 **Goal.** Remote props, doors, NPCs and animation state (`AnimNetState`) are drawn between their
 received states like remote pawns. NETC-05 interpolates only component types that are also
@@ -1678,6 +1679,82 @@ still goes through the prediction sink only.
 **Done when.** `cargo test -p euc_netcode -p euc_netcode_macros`; `cargo run -p xtask -- ci`.
 
 **Review.** One sink per component: no type is accepted by both sinks.
+
+**Built.** Provisional on: NETC-05 (`review`). One PR, on the plan the Decision Maker ruled
+(`reviews/netc17-plan-review.md`, with its six required changes).
+
+- **Registration.** `Prediction::interpolate_only::<T: Interpolated>()` registers a type that
+  remote entities are drawn with and nothing predicts; `interpolate_only_with::<T>(PoseApply)`
+  says who puts its newest pose on the entity (`PoseApply::Netcode`, the default, or
+  `PoseApply::Game` for a game that drives the transform itself). The interpolated-only list and
+  the predicted list never share a name: `register` or `interpolate` of an interpolated-only type
+  moves it to the predicted ones, and `interpolate_only` of a predicted type does nothing.
+  `interpolates_only::<T>()` says which route.
+- **The interpolation sink.** `PredictionClient::install` adds it after the prediction sink, built
+  from the final lists whatever order the game registered in, so replication's first-accepting
+  rule gives no component to both. On each value it writes the component as replication would (a
+  changed value, or the first), pushes every state into the entity's `InterpolationBuffer<T>`
+  changed or not (review N1), and, for a type with a pose and an entity the client does not
+  predict, puts the buffer's newest pose on the `WorldTransform` and teleports the body if there
+  is one, so the drawn pose (`VisualOffset`) is measured from the newest state (required change
+  1). A server removal or a despawn drops the buffer and `Drawn<T>`; a reroute keeps both.
+  `PredictionClient::interpolated_only_values()` counts what it took.
+- **Drawing.** The same `TypedSampler` and the one `InterpolationClock`: one delay and one render
+  tick for every interpolated type, which keeps the input frame's single view lag true for every
+  drawn body. A per-class delay must never apply to a hit-relevant class, or the view lag would
+  have to be per class (a wire change and a person check). A type with a pose is drawn through
+  `VisualOffset` only; a type without one gets `Drawn<T>`, its value at render time, and
+  `drawn_or::<T>(world, e)` gives `Drawn<T>` or else `T`. The non-pose fields of a type with a
+  pose (an NPC's stance) are drawn at their newest value: a game that needs them on time puts
+  them in a component of their own. An entity with no `WorldTransform` is still sampled into
+  `Drawn<T>`.
+- **`#[derive(Interpolated)]`** in `euc_netcode_macros` (`src/interp.rs`), re-exported from
+  `euc_netcode`. Each field's rule comes from its written type (the last path segment): `f32`,
+  `f64`, `Vec3`, `DVec3` and `WorldPos` linear and `Quat` slerped through the new `Blend` trait;
+  `bool`, the integers and `char` step. Any other type is a compile error unless the field
+  carries `#[interpolate(..)]`: `linear`, `step`, `angle` (`lerp_angle`), `hermite = <f32
+  velocity field>` (run on by that velocity past the newest state; every other field holds) or
+  `phase = <steps>` (`lerp_phase`, the short way round a ring, held when extrapolating, review
+  N3). `#[interpolated(pose)]` takes `pose()` from `InterpolatedPose`. Deviation from the spec's
+  "chosen per field by reflection": the derive reads the written type from the tokens; no
+  `interpolate.*` reflect namespace until a tool needs it. The fixture's `Remote` uses the derive;
+  `NetPawn` and `NetProjectile` keep their hand-written impls (follow-up: move them onto the
+  derive). Compile-fail cases are doctests in `euc_netcode`.
+- **Drawn bodies (required change 2).** `euc_gameplay_weapons::DrawnBodies::of` keeps only bodies
+  with a hit-relevant collider, which the server rewinds. Any other interpolated body (a door, a
+  prop) is drawn interpolated but traced at its simulated pose, the newest the client has, while
+  the server traces it live. Remote pawns are hit-relevant, so NETC-06/07 behave as before.
+- **Hit relevance for games.** Anything a player can shoot and that moves is hit-relevant
+  (`euc_gameplay::hit_zone_collider`). Doors and props are hit-relevant only if they must stop
+  shots exactly as drawn. A hit-relevant NPC is rewound on the server with no server change (the
+  rewind buffer records every hit-relevant collider on a body that moves) and counts against
+  `physics.rewind_max_colliders` (44 B a collider a tick).
+- **Tests.**
+  - `euc_netcode` `tests/plugins.rs`: `doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path`
+    (on `cross_continent` for 30 s: a door, an NPC and an animated entity; each frame the NPC and
+    door simulate at the buffer's newest pose and are drawn at the sample at render time, the NPC
+    on the circle the server walks within 2 cm and about 4× smoother than its simulated path, its
+    stance at the newest value; `Drawn<Gait>` equals the sample and its phase wraps 30 or more
+    times, never back the long way) and
+    `a_type_registered_both_ways_goes_only_through_the_prediction_sink` (both orders: predicted,
+    interpolated, and the interpolation sink took nothing). With the sink not applying the pose,
+    the first test fails (no `WorldTransform`).
+  - `euc_netcode_macros` unit tests: the derive's output for every rule, and its errors (an
+    unknown type, `hermite` naming a missing or non-`f32` field, rules on the wrong type, two
+    rules, a rule on an enum).
+  - `euc_gameplay_net` `tests/npc.rs`: a networked hitscan at a moving NPC registered with
+    `interpolate_only`, aimed at its drawn chest and drawn up to 0.33 m from its simulated pose,
+    is confirmed in the body zone 45 of 45 times, with no rewind collider dropped. The mutation,
+    with the client's NPC box not hit-relevant so `DrawnBodies` leaves out its `VisualOffset`:
+    23 of 45 confirmed, the rest the server's alone.
+  - `euc_gameplay_weapons` `tests/weapons.rs`: a door that is not hit-relevant is traced at its
+    simulated pose, a hit-relevant target at its drawn one.
+  - `bench_interp_only_450`: the 450 entities registered interpolated-only, reported apart from
+    `bench_interp_450` (review N4).
+- **Still open.** Easing the drawn pose when an interpolated-only entity moves to prediction is
+  NETC-05's path (the sampler drops the buffer and eases from the drawn pose) and is untested here
+  (review N2). Moving `NetPawn` and `NetProjectile` onto the derive. Registering `AnimNetState`
+  waits on ANIM-08; the test uses a stand-in with its state and wrapping phase.
 
 ### NETC-18 View time at the trigger press
 
