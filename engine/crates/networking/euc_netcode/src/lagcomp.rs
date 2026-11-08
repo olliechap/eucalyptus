@@ -270,7 +270,7 @@ impl HitVerdict {
             .zip(server_origin_cm)
             .map(|(&c, s)| (f32::from(c) - f32::from(s)).powi(2))
             .sum();
-        if !(d2.sqrt() <= tolerance_cm.max(0.0)) {
+        if d2.sqrt() > tolerance_cm.max(0.0) {
             return HitVerdict::Rejected(HitRejectReason::OriginMismatch);
         }
         match (claim.target, server) {

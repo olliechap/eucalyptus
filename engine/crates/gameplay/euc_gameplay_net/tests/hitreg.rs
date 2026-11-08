@@ -66,7 +66,11 @@ fn arm_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
     let class = reg.class("weapon").unwrap();
     let library = world.resource::<WeaponLibrary>().unwrap().clone();
     let id = euc_gameplay_weapons::WeaponId(0);
-    for (p, &pawn) in pawns.iter().enumerate().filter(|(p, _)| p % 2 == 0) {
+    for (p, &pawn) in pawns
+        .iter()
+        .enumerate()
+        .filter(|(p, _)| p.is_multiple_of(2))
+    {
         let weapon = world.spawn();
         world
             .insert(
@@ -83,7 +87,7 @@ fn arm_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
 /// facing +Z, its target `RANGE` further on facing back.
 fn place(i: usize) -> (WorldPos, f32) {
     let x = -18.0 + 3.5 * (i / 2) as f64;
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         (euc_gameplay::harness::wp(x, 0.0, 1.0), std::f32::consts::PI)
     } else {
         (
@@ -95,7 +99,7 @@ fn place(i: usize) -> (WorldPos, f32) {
 
 /// Shooters hold the trigger; targets strafe across their shooter's line, a leg each way.
 fn script_for(i: usize, t: u64) -> &'static [&'static str] {
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         if (FIRE_START..FIRE_END).contains(&t) {
             &["fire"]
         } else {
@@ -103,7 +107,7 @@ fn script_for(i: usize, t: u64) -> &'static [&'static str] {
         }
     } else if t < FIRE_END + 20 {
         // Starting from the middle of the swing.
-        if ((t + LEG / 2) / LEG) % 2 == 0 {
+        if ((t + LEG / 2) / LEG).is_multiple_of(2) {
             &["move_left"]
         } else {
             &["move_right"]
@@ -276,7 +280,8 @@ fn a_claim_sent_three_times_under_loss_is_judged_once() {
 #[test]
 #[ignore = "16 players: run with --ignored"]
 fn sixteen_players_hit_registration() {
-    let runs: [(f32, Option<fn() -> NetcodeConfig>, bool); 4] = [
+    type Window = Option<fn() -> NetcodeConfig>;
+    let runs: [(f32, Window, bool); 4] = [
         (30.0, None, true),
         (50.0, None, false),
         (75.0, None, false),

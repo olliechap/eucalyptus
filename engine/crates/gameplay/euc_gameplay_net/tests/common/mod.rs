@@ -152,6 +152,9 @@ pub struct Records {
     pub projectiles: ProjectileRecord,
 }
 
+/// A client's look (yaw, pitch) from its world, by client index.
+pub type AimFn = fn(&mut World, usize) -> Option<(f32, f32)>;
+
 /// What a scene's worlds get beyond the pawns: the script each client holds, and the server's
 /// and clients' extra setup.
 #[derive(Clone, Copy)]
@@ -166,7 +169,7 @@ pub struct Setup {
     pub script_for: Option<fn(usize, u64) -> &'static [&'static str]>,
     /// Each client's look by index, from its world after the frame's remote entities are drawn
     /// (`Extract`), held into the next frame's input; `None` keeps the pawn's start yaw.
-    pub aim: Option<fn(&mut World, usize) -> Option<(f32, f32)>>,
+    pub aim: Option<AimFn>,
     /// The server's netcode configuration; `None` is the default.
     pub server_netcode: Option<fn() -> NetcodeConfig>,
 }
