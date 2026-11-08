@@ -319,6 +319,9 @@ pub(crate) struct QueryTree {
     bvh: Option<Arc<Bvh>>,
     /// A rewound view's hitboxes and removed cover, posed when a query reaches them (PHYS-19).
     rewound: Option<crate::rewind::RewoundEntries>,
+    /// A rewound view's statics: the live static tree less the colliders changed after the view
+    /// time, sorted (PHYS-20).
+    masked: Option<(Arc<QueryTree>, Vec<ColliderHandle>)>,
 }
 
 /// Entries per leaf, for a coarse tree whose leaf bounds several entries (a rewind interval's
@@ -376,7 +379,41 @@ impl QueryTree {
             entries,
             bvh,
             rewound: None,
+            masked: None,
         }
+    }
+
+    /// `base`, a plain tree, without the colliders in `hidden` (sorted).
+    pub(crate) fn masked(base: Arc<QueryTree>, hidden: Vec<ColliderHandle>) -> Self {
+        Self {
+            entries: Vec::new(),
+            bvh: None,
+            rewound: None,
+            masked: Some((base, hidden)),
+        }
+    }
+
+    /// Whether this tree hides `collider` from the tree it masks.
+    fn hides(hidden: &[ColliderHandle], collider: ColliderHandle) -> bool {
+        hidden.binary_search(&collider).is_ok()
+    }
+
+    fn plain_by_aabb<'a>(&'a self, aabb: &'a Aabb) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        self.bvh
+            .iter()
+            .flat_map(move |bvh| bvh.intersect_aabb(aabb))
+            .filter_map(move |i| self.entries.get(i as usize))
+    }
+
+    fn plain_by_ray<'a>(
+        &'a self,
+        ray: &'a PRay,
+        max: f32,
+    ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
+        self.bvh
+            .iter()
+            .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
+            .filter_map(move |i| self.entries.get(i as usize))
     }
 
     /// A rewound view's tree: its entries are posed only when a query reaches them.
@@ -385,6 +422,7 @@ impl QueryTree {
             entries: Vec::new(),
             bvh: None,
             rewound: Some(entries),
+            masked: None,
         }
     }
 
@@ -392,14 +430,13 @@ impl QueryTree {
         &'a self,
         aabb: &'a Aabb,
     ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
-        match &self.rewound {
-            Some(r) => Either::A(r.by_aabb(aabb)),
-            None => Either::B(
-                self.bvh
-                    .iter()
-                    .flat_map(move |bvh| bvh.intersect_aabb(aabb))
-                    .filter_map(move |i| self.entries.get(i as usize)),
-            ),
+        match (&self.rewound, &self.masked) {
+            (Some(r), _) => Either::A(r.by_aabb(aabb)),
+            (None, Some((base, hidden))) => Either::B(Either::A(
+                base.plain_by_aabb(aabb)
+                    .filter(move |e| !Self::hides(hidden, e.collider)),
+            )),
+            (None, None) => Either::B(Either::B(self.plain_by_aabb(aabb))),
         }
     }
 
@@ -408,19 +445,23 @@ impl QueryTree {
         ray: &'a PRay,
         max: f32,
     ) -> impl Iterator<Item = &'a QueryEntry> + 'a {
-        match &self.rewound {
-            Some(r) => Either::A(r.by_ray(ray, max)),
-            None => Either::B(
-                self.bvh
-                    .iter()
-                    .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
-                    .filter_map(move |i| self.entries.get(i as usize)),
-            ),
+        match (&self.rewound, &self.masked) {
+            (Some(r), _) => Either::A(r.by_ray(ray, max)),
+            (None, Some((base, hidden))) => Either::B(Either::A(
+                base.plain_by_ray(ray, max)
+                    .filter(move |e| !Self::hides(hidden, e.collider)),
+            )),
+            (None, None) => Either::B(Either::B(self.plain_by_ray(ray, max))),
         }
     }
 
     /// The entry of `collider`, if the tree holds it.
     pub(crate) fn find(&self, collider: ColliderHandle) -> Option<&QueryEntry> {
+        if let Some((base, hidden)) = &self.masked {
+            return base
+                .find(collider)
+                .filter(|_| !Self::hides(hidden, collider));
+        }
         match &self.rewound {
             Some(r) => r.find(collider),
             None => self
@@ -432,6 +473,10 @@ impl QueryTree {
     }
 
     pub(crate) fn len(&self) -> usize {
+        if let Some((base, hidden)) = &self.masked {
+            let gone = hidden.iter().filter(|c| base.find(**c).is_some()).count();
+            return base.len() - gone;
+        }
         match &self.rewound {
             Some(r) => r.len(),
             None => self.entries.len(),
