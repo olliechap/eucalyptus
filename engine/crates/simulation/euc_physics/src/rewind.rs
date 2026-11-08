@@ -815,6 +815,7 @@ fn query_entry(collider: ColliderHandle, r: &ColliderRecord, pose: Pose) -> Quer
         user_tag: r.user_tag,
         material: r.material,
         triangle_materials: r.triangle_materials.clone(),
+        hit_relevant: true,
     }
 }
 

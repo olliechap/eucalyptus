@@ -22,6 +22,7 @@ serde = { workspace = true }
 [dev-dependencies]
 euc_behavior = { workspace = true }
 euc_input = { workspace = true }
+euc_kernel = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

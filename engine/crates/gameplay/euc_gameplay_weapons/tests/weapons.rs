@@ -378,6 +378,7 @@ fn a_hitscan_view_replaces_the_live_world_for_its_shooter() {
     r.h.world.insert_resource(HitscanView {
         owner: r.h.pawn,
         query: Some(before),
+        cover: None,
     });
     assert_ne!(fire_once(&mut r), Some(body), "traced in the view");
     assert_eq!(health(&r.h.world, body), 1000.0);
@@ -386,15 +387,36 @@ fn a_hitscan_view_replaces_the_live_world_for_its_shooter() {
     r.h.world.insert_resource(HitscanView {
         owner: other,
         query: None,
+        cover: None,
     });
     assert_eq!(fire_once(&mut r), Some(body));
     // No view: the shot is rejected and hits nothing.
     r.h.world.insert_resource(HitscanView {
         owner: r.h.pawn,
         query: None,
+        cover: None,
     });
     assert_eq!(fire_once(&mut r), None);
     assert_eq!(health(&r.h.world, body), 980.0);
+    // A cover rule that refuses the hit (NETC-07): traced, but no damage, and asked once.
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = std::sync::Arc::clone(&asked);
+    let live =
+        r.h.world
+            .resource::<euc_physics::PhysicsWorld>()
+            .unwrap()
+            .query();
+    r.h.world.insert_resource(HitscanView {
+        owner: r.h.pawn,
+        query: Some(euc_physics::SceneQuery::clone(&live)),
+        cover: Some(std::sync::Arc::new(move |_: &World, target, _, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            target == body
+        })),
+    });
+    assert_eq!(fire_once(&mut r), Some(body));
+    assert_eq!(health(&r.h.world, body), 980.0, "no damage through cover");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 #[test]

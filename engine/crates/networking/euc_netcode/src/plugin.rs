@@ -184,6 +184,13 @@ fn check_rewind_window(world: &World, lag: &LagCompensator) -> Result<(), Netcod
     let have = world
         .resource::<PhysicsWorld>()
         .map_or(0, |p| u32::from(p.desc().rewind_ticks));
+    let config = lag.config();
+    if config.cover_grace_ms > config.server_rewind_ms {
+        return Err(NetcodeError::Plugin(format!(
+            "netcode.cover_grace_ms is {} ms; it must be at most netcode.server_rewind_ms ({} ms)",
+            config.cover_grace_ms, config.server_rewind_ms
+        )));
+    }
     let need = lag.max_rewind_ticks() + 1;
     if have < need {
         return Err(NetcodeError::Plugin(format!(

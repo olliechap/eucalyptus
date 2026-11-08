@@ -17,14 +17,22 @@
 //!   prediction. Either side despawns a projectile that hits or expires through
 //!   `PredictionContext::despawn`.
 //! - Positions and velocities are stored on their codec grid, as the pawn's are.
+//! - Lag compensation (NETC-07): a client's projectile aims in the shooter's view, as hitscan
+//!   does, and flies there. On the server it carries [`ProjectileRewind`], its shot's rewind, and
+//!   each step sweeps the live world without the hit-relevant movers plus those movers rewound
+//!   that far (`ProjectileSight::Rewound`); the client sweeps its drawn poses
+//!   (`ProjectileSight::Drawn`), which are as far behind. A hit on a target is checked against
+//!   the cover rule first, from the projectile's position at the start of its impact step:
+//!   refused, it does no damage. Movers that are not hit-relevant are swept live.
 
 use std::ops::RangeInclusive;
 
 use euc_ecs::{Component, Entity, World};
 use euc_gameplay::ExternalStep;
 use euc_gameplay_weapons::{
-    fly_projectiles, pellet_line, projectile_impact, projectile_life, projectile_shot,
-    ProjectileExpired, ProjectileFate, ProjectileShot, Weapon, WeaponLibrary, WeaponStep,
+    fly_projectiles_seen, pellet_line_in, projectile_impact, projectile_life, projectile_shot,
+    DrawnBodies, ProjectileExpired, ProjectileFate, ProjectileShot, ProjectileSight, Weapon,
+    WeaponLibrary, WeaponStep,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
@@ -38,6 +46,16 @@ use euc_transport::NetCodec;
 
 use crate::mirror::on_grid;
 use crate::weapon::{PredictionKey, MAX_PELLET};
+
+/// How far behind the newest recorded tick a client's projectile sweeps the hit-relevant
+/// movers, in ticks, for its whole flight (NETC-07): its shot's view lag, within the server's
+/// rewind window. Server only, not replicated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileRewind {
+    pub back: f64,
+}
+
+impl Component for ProjectileRewind {}
 
 /// The position fields' codec range: ±1024 m at 21 bits, a power-of-two grid (2^-10 m).
 pub const PROJECTILE_POSITION_RANGE: RangeInclusive<f32> = -1024.0..=1024.0 - 1.0 / 1024.0;
@@ -208,7 +226,11 @@ pub(crate) fn launch_projectiles(
     (weapon, w): (Entity, &Weapon),
     (step, slot): (&WeaponStep, u8),
     library: &WeaponLibrary,
-    class: Option<euc_replication::NetClass>,
+    (class, rewind, drawn): (
+        Option<euc_replication::NetClass>,
+        Option<f64>,
+        Option<&DrawnBodies>,
+    ),
 ) {
     let Some(def) = library.get(w.def) else {
         return;
@@ -227,7 +249,7 @@ pub(crate) fn launch_projectiles(
             if index > MAX_PELLET {
                 continue;
             }
-            let Some(line) = pellet_line(world, w, shot, pellet) else {
+            let Some(line) = pellet_line_in(world, w, shot, pellet, drawn) else {
                 continue;
             };
             let Some(mut s) = projectile_shot(
@@ -257,6 +279,9 @@ pub(crate) fn launch_projectiles(
                 },
             );
             let _ = world.insert(e, ExternalStep);
+            if let Some(back) = rewind {
+                let _ = world.insert(e, ProjectileRewind { back });
+            }
             if let Some(class) = class {
                 let _ = world.insert(
                     e,
@@ -316,10 +341,48 @@ fn step_projectiles_with(
         s.ticks_left = life.saturating_sub(age).max(1);
         ages.push(age);
     }
+    // Where each shooter saw the world: rewound on the server, drawn on a client.
+    let rewinds: Vec<Option<f64>> = shots
+        .iter()
+        .map(|(e, _)| world.get::<ProjectileRewind>(*e).map(|r| r.back))
+        .collect();
+    let views = if server {
+        rewound_views(world, &rewinds)
+    } else {
+        Vec::new()
+    };
+    let drawn: Vec<(Entity, DrawnBodies)> = if server {
+        Vec::new()
+    } else {
+        let mut owners: Vec<Entity> = shots.iter().map(|(_, s)| s.owner).collect();
+        owners.sort_unstable_by_key(|e| e.to_bits());
+        owners.dedup();
+        owners
+            .into_iter()
+            .map(|o| (o, DrawnBodies::of(world, o)))
+            .collect()
+    };
+    let sights: Vec<ProjectileSight<'_>> = shots
+        .iter()
+        .zip(&rewinds)
+        .map(|((_, s), back)| {
+            if server {
+                back.and_then(|b| views.iter().find(|(v, _)| *v == b.to_bits()))
+                    .and_then(|(_, q)| q.as_ref())
+                    .map_or(ProjectileSight::Live, ProjectileSight::Rewound)
+            } else {
+                drawn
+                    .iter()
+                    .find(|(o, _)| *o == s.owner)
+                    .map_or(ProjectileSight::Live, |(_, d)| ProjectileSight::Drawn(d))
+            }
+        })
+        .collect();
     let mut fates = Vec::with_capacity(shots.len());
-    fly_projectiles(world, dt, &shots, &mut fates);
+    fly_projectiles_seen(world, dt, &shots, &sights, &mut fates);
+    drop(sights);
     let cosmetic = server || cx.first_time_predicted;
-    for (((e, s), fate), age) in shots.into_iter().zip(fates).zip(ages) {
+    for ((((e, s), fate), age), back) in shots.into_iter().zip(fates).zip(ages).zip(rewinds) {
         match fate {
             ProjectileFate::Flying(mut next) => {
                 let net = NetProjectile::capture(&next, age.saturating_add(1));
@@ -328,8 +391,10 @@ fn step_projectiles_with(
                 let _ = world.insert(e, next);
             }
             ProjectileFate::Hit { hit, dir, distance } => {
+                // The cover rule, before damage (NETC-07).
+                let authority = server && !server_refuses(world, &s, &hit, back);
                 if cosmetic {
-                    projectile_impact(world, library, &s, (&hit, dir, distance), server);
+                    projectile_impact(world, library, &s, (&hit, dir, distance), authority);
                 }
                 cx.despawn(world, e);
             }
@@ -346,6 +411,77 @@ fn step_projectiles_with(
             }
         }
     }
+}
+
+/// The server's rewound view for each distinct rewind among `rewinds`, keyed by its bits.
+/// A rewind with no view (outside the window, no rewind history) is swept live, counted as a
+/// live fallback.
+fn rewound_views(
+    world: &mut World,
+    rewinds: &[Option<f64>],
+) -> Vec<(u64, Option<euc_physics::SceneQuery>)> {
+    let mut backs: Vec<u64> = rewinds.iter().flatten().map(|b| b.to_bits()).collect();
+    if backs.is_empty() {
+        return Vec::new();
+    }
+    backs.sort_unstable();
+    backs.dedup();
+    let Some(mut lag) = world.remove_resource::<euc_netcode::LagCompensator>() else {
+        return Vec::new();
+    };
+    let views = backs
+        .into_iter()
+        .map(|bits| {
+            let view = world
+                .resource::<euc_physics::PhysicsWorld>()
+                .and_then(|physics| lag.view_back(physics, f64::from_bits(bits)).ok())
+                .map(|v| euc_physics::SceneQuery::clone(&v));
+            if view.is_none() {
+                lag.note_live_fallback();
+            }
+            (bits, view)
+        })
+        .collect();
+    world.insert_resource(lag);
+    views
+}
+
+/// Whether the server refuses a client's projectile hit under the cover rule: the target had
+/// been in full cover, from where the projectile started its impact step, through the grace.
+/// Counts the hit either way.
+fn server_refuses(
+    world: &mut World,
+    s: &ProjectileShot,
+    hit: &euc_physics::SweepHit,
+    back: Option<f64>,
+) -> bool {
+    let Some(back) = back else {
+        return false;
+    };
+    let Some(target) = hit
+        .entity
+        .map(|e| euc_gameplay_weapons::hit_owner(world, e))
+        .filter(|t| world.get::<euc_replication::NetId>(*t).is_some())
+    else {
+        return false;
+    };
+    let Some(conn) = world
+        .get::<euc_replication::Owner>(s.owner)
+        .or_else(|| world.get::<euc_replication::Owner>(s.weapon))
+        .map(|o| o.0)
+    else {
+        return false;
+    };
+    let applies = world
+        .resource::<euc_netcode::LagCompensator>()
+        .is_some_and(|lag| lag.cover_applies(back));
+    let covered = applies
+        && crate::cover::cover_now(world)
+            .is_some_and(|now| crate::cover::in_cover(world, &now, target, s.position));
+    if let Some(lag) = world.resource_mut::<euc_netcode::LagCompensator>() {
+        lag.note_projectile_hit(conn, covered);
+    }
+    covered
 }
 
 #[cfg(test)]

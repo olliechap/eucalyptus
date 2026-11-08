@@ -146,9 +146,9 @@ pub use interp::{
     InterpolationConfig, InterpolationStats, Sampled, INTERPOLATION_STATES,
 };
 pub use lagcomp::{
-    ConnectionViewStats, HitRejectReason, HitResolved, HitVerdict, LagCompensationConfig,
-    LagCompensationStats, LagCompensator, ShotView, VerdictCounts, ViewCheck, ViewMeasure,
-    VIEW_WARMUP_SAMPLES,
+    ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitVerdict,
+    LagCompensationConfig, LagCompensationStats, LagCompensator, ShotView, VerdictCounts,
+    ViewCheck, ViewMeasure, VIEW_WARMUP_SAMPLES,
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,

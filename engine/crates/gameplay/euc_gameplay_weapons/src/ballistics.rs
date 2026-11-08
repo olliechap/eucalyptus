@@ -6,9 +6,9 @@ use euc_animation::{AnimNotifies, AnimNotify};
 use euc_ecs::{Component, Entity, Event, World};
 use euc_gameplay::{resolve_hit, send_damage, DamageRequest, DamageSource, GameplayClock};
 use euc_math::{Vec3, WorldPos};
-use euc_physics::{PhysicsWorld, Projectile, QueryFilter, SweepHit};
+use euc_physics::{PhysicsWorld, Projectile, QueryFilter, SceneQuery, SweepHit};
 
-use crate::{look_from_eye, Delivery, ShotHit, WeaponId, WeaponLibrary};
+use crate::{look_from_eye, Delivery, DrawnBodies, ShotHit, WeaponId, WeaponLibrary};
 
 /// A projectile in flight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,20 +187,42 @@ fn sweep_skipping(
     skip: &[Option<Entity>],
 ) -> Option<SweepHit> {
     let physics = world.resource::<PhysicsWorld>()?;
-    let mut filter = QueryFilter::default();
-    if let Some(body) = physics.body_of(owner) {
+    sweep_skipping_in(
+        world,
+        &physics.query(),
+        QueryFilter::default(),
+        owner,
+        p,
+        |hit| {
+            let target = hit
+                .entity
+                .and_then(|e| resolve_hit(world, e))
+                .map(|(t, _)| t);
+            target.is_some_and(|t| skip.contains(&Some(t)))
+        },
+    )
+}
+
+/// The first hit of `p` in `query` under `filter` that is neither the shooter's nor `skip`ped,
+/// re-sweeping with each skipped body excluded while the filter has room (four bodies; a sweep
+/// through more reports nothing).
+fn sweep_skipping_in(
+    world: &World,
+    query: &SceneQuery,
+    mut filter: QueryFilter,
+    owner: Entity,
+    p: &Projectile,
+    skip: impl Fn(&SweepHit) -> bool,
+) -> Option<SweepHit> {
+    if let Some(body) = world
+        .resource::<PhysicsWorld>()
+        .and_then(|physics| physics.body_of(owner))
+    {
         filter = filter.exclude_body(body);
     }
-    let query = physics.query();
     for _ in 0..4 {
         let hit = query.sweep_projectile(p, &filter)?;
-        let target = hit
-            .entity
-            .and_then(|e| resolve_hit(world, e))
-            .map(|(t, _)| t);
-        let skipped =
-            is_owner(world, owner, hit.entity) || target.is_some_and(|t| skip.contains(&Some(t)));
-        if !skipped {
+        if !(is_owner(world, owner, hit.entity) || skip(&hit)) {
             return Some(hit);
         }
         if filter.exclude.iter().all(Option::is_some) {
@@ -209,6 +231,80 @@ fn sweep_skipping(
         filter = filter.exclude_body(hit.body);
     }
     None
+}
+
+/// Where a projectile's shooter saw the world while it flies (NETC-07).
+#[derive(Clone, Copy)]
+pub enum ProjectileSight<'a> {
+    /// The live world.
+    Live,
+    /// A server sweeping a client's projectile: the live world without the colliders a rewound
+    /// view replaces (`QueryFilter::skip_rewound`), and this view, rewound to what the shooter
+    /// saw, for them. The nearer hit wins: each hit-relevant mover is in one of the two.
+    Rewound(&'a SceneQuery),
+    /// A client predicting its own projectile: bodies it draws away from their simulated pose
+    /// are hit where they are drawn, as [`crate::trace_hitscan_drawn_in`] does for hitscan.
+    Drawn(&'a DrawnBodies),
+}
+
+/// The first hit of `p`, fired by `owner`, as `sight` sees the world.
+fn sweep_seen(
+    world: &World,
+    owner: Entity,
+    p: &Projectile,
+    sight: ProjectileSight<'_>,
+) -> Option<SweepHit> {
+    let physics = world.resource::<PhysicsWorld>()?;
+    let nearer = |a: Option<SweepHit>, b: Option<SweepHit>| match (a, b) {
+        (Some(a), Some(b)) => Some(if b.distance < a.distance { b } else { a }),
+        (a, b) => a.or(b),
+    };
+    match sight {
+        ProjectileSight::Live => sweep_skipping(world, owner, p, &[]),
+        ProjectileSight::Rewound(view) => {
+            let live = sweep_skipping_in(
+                world,
+                &physics.query(),
+                QueryFilter::default().skip_rewound(),
+                owner,
+                p,
+                |_| false,
+            );
+            let past = sweep_skipping_in(world, view, QueryFilter::default(), owner, p, |_| false);
+            nearer(live, past)
+        }
+        ProjectileSight::Drawn(drawn) => {
+            let moved = &drawn.moved;
+            let query = physics.query();
+            let mut best =
+                sweep_skipping_in(world, &query, QueryFilter::default(), owner, p, |h| {
+                    moved.iter().any(|(b, _, _)| *b == h.body)
+                });
+            for (body, sim, at) in moved {
+                // The sweep in the body's simulated frame, as `trace_in` moves a ray.
+                let back = |v: Vec3| sim.rotation.rotate(at.rotation.inverse().rotate(v));
+                let alone = Projectile {
+                    from: sim.position.offset(back(p.from.relative_to(at.position))),
+                    velocity: back(p.velocity),
+                    ..*p
+                };
+                let filter = QueryFilter::default().only_body(*body);
+                if let Some(h) = query.sweep_projectile(&alone, &filter)
+                    && best.as_ref().is_none_or(|b| h.distance < b.distance)
+                {
+                    let ahead = |v: Vec3| at.rotation.rotate(sim.rotation.inverse().rotate(v));
+                    best = Some(SweepHit {
+                        position: at
+                            .position
+                            .offset(ahead(h.position.relative_to(sim.position))),
+                        normal: ahead(h.normal),
+                        ..h
+                    });
+                }
+            }
+            best
+        }
+    }
 }
 
 fn shot_hit(hit: &SweepHit) -> ShotHit {
@@ -290,6 +386,19 @@ pub fn fly_projectiles(
     shots: &[(Entity, ProjectileShot)],
     fates: &mut Vec<ProjectileFate>,
 ) {
+    fly_projectiles_seen(world, dt, shots, &[], fates);
+}
+
+/// [`fly_projectiles`] with each shot swept as its shooter saw the world (NETC-07): `sights[i]`
+/// for `shots[i]`, live where `sights` is shorter. Live shots share the batched sweep; the
+/// others are swept one by one.
+pub fn fly_projectiles_seen(
+    world: &World,
+    dt: f32,
+    shots: &[(Entity, ProjectileShot)],
+    sights: &[ProjectileSight<'_>],
+    fates: &mut Vec<ProjectileFate>,
+) {
     fates.clear();
     if shots.is_empty() {
         return;
@@ -320,11 +429,14 @@ pub fn fly_projectiles(
         let (v, d) = next[i];
         // The shared filter cannot exclude each shooter, so a hit on the shooter is swept again
         // on its own without it.
-        let hit = match hits[i] {
-            Some(h) if is_owner(world, s.owner, h.entity) => {
+        let hit = match (sights.get(i).copied(), hits[i]) {
+            (Some(sight @ (ProjectileSight::Rewound(_) | ProjectileSight::Drawn(_))), _) => {
+                sweep_seen(world, s.owner, &batch[i], sight)
+            }
+            (_, Some(h)) if is_owner(world, s.owner, h.entity) => {
                 sweep_skipping(world, s.owner, &batch[i], &[])
             }
-            h => h,
+            (_, h) => h,
         };
         if let Some(hit) = hit {
             fates.push(ProjectileFate::Hit {

@@ -35,9 +35,9 @@ use euc_gameplay_weapons::{
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
-    ClaimOutbox, HitResolved, HitVerdict, LagCompensator, Predicted, PredictedComponent,
-    PredictionContext, ServerStateOutcome, ServerStateTick, ShotClaim, ShotView, SpawnKey,
-    ViewCheck, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM,
+    ClaimOutbox, HitRejectReason, HitResolved, HitVerdict, LagCompensator, Predicted,
+    PredictedComponent, PredictionContext, ServerStateOutcome, ServerStateTick, ShotClaim,
+    ShotView, SpawnKey, ViewCheck, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM,
 };
 use euc_physics::{PhysicsWorld, SceneQuery, WorldTransform};
 use euc_reflect::Reflect;
@@ -688,6 +688,8 @@ fn step_weapons_with(
         };
         let reserve = reserve_for(world, pawn, def);
         step_weapon(&mut w, def, actions, reserve, &clock, &mut step);
+        let mut server_shot: Option<ShotView> = None;
+        let mut rewound_view = false;
         let fire = !step.shots.is_empty() || step.swing_started.is_some();
         let fired = ((net.fired as u64) << 1 | u64::from(fire)) as i64;
         let projectiles = matches!(def.delivery, Delivery::Projectile { .. });
@@ -698,11 +700,13 @@ fn step_weapons_with(
                 Launch::Spawn
             };
             let hitscan = matches!(def.delivery, Delivery::Hitscan { .. });
-            let (view, shot) = if hitscan && !step.shots.is_empty() {
-                server_hitscan_view(world, pawn, cx)
+            // Projectiles aim in the shooter's view too (NETC-07).
+            let (view, shot) = if (hitscan || projectiles) && !step.shots.is_empty() {
+                server_hitscan_view(world, pawn, cx, hitscan)
             } else {
                 (None, None)
             };
+            server_shot = shot;
             let rewound = view.is_some();
             if let Some(view) = view {
                 world.insert_resource(view);
@@ -715,9 +719,7 @@ fn step_weapons_with(
                 world.insert_resource(HitscanTraces::default());
             }
             apply_weapon_step_with(world, e, &mut w, library, &step, launch);
-            if rewound {
-                world.remove_resource::<HitscanView>();
-            }
+            rewound_view = rewound;
             if judge {
                 let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
                 let used = matched.entry(pawn.to_bits()).or_default();
@@ -735,14 +737,24 @@ fn step_weapons_with(
                 .get::<euc_replication::NetReplicate>(e)
                 .map(|r| r.class)
                 .filter(|_| server);
+            // How far a client's projectile is rewound for its whole flight (NETC-07): from the
+            // newest recorded tick when it steps (after this tick's physics) back to the view.
+            let rewind = server_shot
+                .filter(ShotView::rewinds)
+                .filter(|_| world.get::<euc_replication::Owner>(pawn).is_some())
+                .map(|s| (cx.tick as f64 - s.view.as_ticks_f64()).max(0.0));
+            let drawn = (!server).then(|| DrawnBodies::of(world, pawn));
             crate::projectile::launch_projectiles(
                 world,
                 cx,
                 (e, &w),
                 (&step, binding.slot),
                 library,
-                class,
+                (class, rewind, drawn.as_ref()),
             );
+        }
+        if rewound_view {
+            world.remove_resource::<HitscanView>();
         }
         let stored = NetWeapon::capture(&w, fired);
         let _ = world.insert(e, stored);
@@ -798,6 +810,7 @@ fn server_hitscan_view(
     world: &mut World,
     pawn: Entity,
     cx: &PredictionContext<'_>,
+    hitscan: bool,
 ) -> (Option<HitscanView>, Option<ShotView>) {
     let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
         return (None, None);
@@ -818,11 +831,23 @@ fn server_hitscan_view(
         .map(|v| HitscanView {
             owner: pawn,
             query: Some(SceneQuery::clone(&v)),
+            cover: None,
         });
     if view.is_none() {
         lag.note_live_fallback();
     }
+    // The cover rule, for a shot rewound further than the grace (NETC-07).
+    let back = shot
+        .filter(ShotView::rewinds)
+        .map(|s| cx.tick as f64 - 1.0 - s.view.as_ticks_f64());
+    let covers = hitscan && back.is_some_and(|b| lag.cover_applies(b));
     world.insert_resource(lag);
+    let view = view.map(|mut v| {
+        if covers {
+            v.cover = crate::cover::cover_now(world).map(crate::cover::cover_test);
+        }
+        v
+    });
     (view, shot)
 }
 
@@ -889,7 +914,11 @@ fn judge_claims(
         let server = claim_target(world, t.hit.and_then(|h| h.entity));
         // A shooter with no position cannot be checked: its claim's origin is refused.
         let origin_cm = claim_origin(world, pawn, t.origin).unwrap_or([MAX_ORIGIN_CM; 3]);
-        let verdict = HitVerdict::judge(claim, server, origin_cm, check, tolerance);
+        let verdict = if t.covered {
+            HitVerdict::Rejected(HitRejectReason::TargetInCover)
+        } else {
+            HitVerdict::judge(claim, server, origin_cm, check, tolerance)
+        };
         lag.note_verdict(conn, &verdict, check);
         world.send_event(HitResolved {
             shooter: conn,

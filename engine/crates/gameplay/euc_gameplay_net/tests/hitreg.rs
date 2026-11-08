@@ -370,6 +370,42 @@ fn a_strafing_head_is_hit_in_the_head_zone() {
     );
 }
 
+/// NETC-07's sub-tick case: each shot's view time is the render tick the client drew, to a
+/// sixteenth of a tick, so it falls between two recorded ticks and the server's view is
+/// interpolated between them. Against a target drawn 80 ms back, strafing at walking speed and
+/// turning, those shots are confirmed in the zone the client aimed at.
+#[test]
+fn a_shot_between_ticks_is_confirmed_in_its_zone() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            client_netcode: Some(late_drawing),
+            ..setup()
+        },
+    );
+    let resolved = run(&mut scene);
+    check(&scene, &resolved, 0.99, true);
+    let between: Vec<&HitResolved> = resolved
+        .iter()
+        .filter(|r| {
+            let ticks = f64::from(r.rewind_ms) * 60.0 / 1000.0;
+            (ticks - ticks.round()).abs() > 0.03
+        })
+        .collect();
+    assert!(
+        between.len() * 10 >= resolved.len() * 9,
+        "{} of {} between ticks",
+        between.len(),
+        resolved.len()
+    );
+    let body = HitZone::Body as u8;
+    assert!(between
+        .iter()
+        .all(|r| matches!(r.verdict, HitVerdict::Confirmed { zone, .. } if zone == body)));
+}
+
 /// 10% loss each way: a frame's claims ride in the next two input messages too, and each shot is
 /// still judged once, against the copy that arrived.
 #[test]

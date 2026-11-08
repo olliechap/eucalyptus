@@ -39,6 +39,7 @@
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
+mod cover;
 mod mirror;
 mod plugin;
 mod projectile;

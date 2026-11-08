@@ -161,7 +161,15 @@ pub fn aim_of(world: &World, owner: Entity) -> Option<(WorldPos, Vec3)> {
 pub struct HitscanView {
     pub owner: Entity,
     pub query: Option<SceneQuery>,
+    /// NETC-07's cover rule, when it applies to these shots: a hit on a target it refuses does
+    /// no damage, and its [`HitscanTrace`] is marked `covered`.
+    pub cover: Option<CoverTest>,
 }
+
+/// Whether a hit on `target` by shot `shot_seq`, traced from `origin`, is refused because the
+/// target had been in cover (NETC-07). The server asks it once per shot and target.
+pub type CoverTest =
+    std::sync::Arc<dyn Fn(&World, Entity, WorldPos, u32) -> bool + Send + Sync + 'static>;
 
 impl euc_ecs::Resource for HitscanView {}
 
@@ -173,6 +181,8 @@ pub struct HitscanTrace {
     pub pellet: u8,
     pub origin: WorldPos,
     pub hit: Option<ShotHit>,
+    /// The cover rule refused the hit: no damage was applied.
+    pub covered: bool,
 }
 
 /// When present, [`apply_weapon_step_with`] records each hitscan pellet it traces here: a
@@ -205,6 +215,13 @@ fn shot_hit(h: RayHit) -> ShotHit {
     }
 }
 
+/// What a hit on `entity` is a hit on: a hit zone's owner, else the entity.
+pub fn hit_owner(world: &World, entity: Entity) -> Entity {
+    world
+        .get::<euc_gameplay::HitZoneCollider>(entity)
+        .map_or(entity, |z| z.owner)
+}
+
 /// Whether a hit is one of the shooter's own colliders (hit-zone colliders on its bones too).
 fn own_hit(world: &World, owner: Entity, h: &RayHit) -> bool {
     matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
@@ -216,7 +233,7 @@ fn own_hit(world: &World, owner: Entity, h: &RayHit) -> bool {
 /// poses. Taken once per tick and passed to [`trace_hitscan_drawn_in`] and [`pellet_line_in`].
 #[derive(Clone, Debug, Default)]
 pub struct DrawnBodies {
-    moved: Vec<(BodyHandle, WorldTransform, WorldTransform)>,
+    pub(crate) moved: Vec<(BodyHandle, WorldTransform, WorldTransform)>,
 }
 
 /// Whether `e` has a `ChildOf` ancestor carrying a `VisualOffset`, and none that is `owner`.
@@ -319,13 +336,12 @@ fn trace_in(
         let local = sim
             .position
             .offset(back(ray.origin.relative_to(at.position)));
-        let mut alone = Vec::new();
-        query.raycast_all(
+        // Cast against this body alone (NETC-06's N3).
+        let alone = query.raycast(
             &Ray::new(local, back(ray.dir), ray.max_dist),
-            &filter,
-            &mut alone,
+            &filter.only_body(*body),
         );
-        if let Some(h) = alone.into_iter().find(|h| h.body == *body)
+        if let Some(h) = alone
             && best.as_ref().is_none_or(|b| h.distance < b.distance)
         {
             let ahead = |v: Vec3| at.rotation.rotate(sim.rotation.inverse().rotate(v));
@@ -726,6 +742,22 @@ fn fire_one(
         }
         Delivery::Melee { .. } => None,
     };
+    let resolved = hit
+        .and_then(|h| h.entity)
+        .and_then(|e| resolve_hit(world, e));
+    // The cover rule runs before damage (NETC-07), on whatever the shot hit: a hit zone's owner
+    // or the entity, damageable or not, so its verdict does not hang on damage.
+    let covered = matches!(def.delivery, Delivery::Hitscan { .. })
+        && hit
+            .and_then(|h| h.entity)
+            .map(|e| hit_owner(world, e))
+            .is_some_and(|target| {
+                world
+                    .resource::<HitscanView>()
+                    .filter(|v| v.owner == w.owner)
+                    .and_then(|v| v.cover.clone())
+                    .is_some_and(|cover| cover(world, target, origin, shot_seq))
+            });
     if matches!(def.delivery, Delivery::Hitscan { .. })
         && let Some(traces) = world.resource_mut::<HitscanTraces>()
     {
@@ -735,10 +767,11 @@ fn fire_one(
             pellet,
             origin,
             hit,
+            covered,
         });
     }
-    if let (Some(hit), Some(damage_type)) = (hit, library.damage_type(w.def))
-        && let Some((target, zone)) = hit.entity.and_then(|e| resolve_hit(world, e))
+    if let (Some(hit), Some(damage_type), false) = (hit, library.damage_type(w.def), covered)
+        && let Some((target, zone)) = resolved
     {
         send_damage(
             world,
