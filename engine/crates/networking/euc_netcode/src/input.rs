@@ -1,11 +1,12 @@
 //! The client's input history and sender, and the input message codec (NETC-02, NETC-06).
 //!
-//! The message (`euc.netcode.input` v2) is newest first: a 4-bit count, the newest frame with
+//! The message (`euc.netcode.input` v3) is newest first: a 4-bit count, the newest frame with
 //! its tick sent whole (`InputFrame::write` against no frame), then each older frame delta-coded
 //! against the newer one before it (a negative zig-zag tick delta); then zero padding to a byte.
 //! Each frame is followed by its view lag (v2): a presence bit, then a varuint of how far the
 //! frame's tick is ahead of the server tick the client was drawing, in 1/16 ticks, at most
-//! [`MAX_VIEW_LAG`]. The server rewinds a shot's targets to that view time (NETC-06).
+//! [`MAX_VIEW_LAG`]. The server rewinds a shot's targets to that view time (NETC-06). Then the
+//! frame's hit claims (v3, [`crate::claim`]).
 //! Newest first lets the server stop decoding at the first frame it no longer needs, since the
 //! older copies are usually ones it already holds. There is no baseline from earlier packets: on
 //! an unreliable channel each message decodes on its own, so a lost packet costs only itself. A
@@ -16,6 +17,7 @@
 use euc_input::{InputFrame, InputSchema, MAX_REDUNDANT_FRAMES};
 use euc_transport::{BitReader, BitWriter, TransportStats};
 
+use crate::claim::FrameClaims;
 use crate::{NetcodeError, MAX_WIRE_TICK};
 
 /// The most frames one message carries from this sender (`netcode.input_redundancy`'s top).
@@ -23,6 +25,9 @@ pub const MAX_SENT_FRAMES: usize = 12;
 /// Room for the most a message can hold: 15 frames of the largest legal schema with every field
 /// at its widest is about 860 bytes.
 pub const MAX_INPUT_MESSAGE_BYTES: usize = 1200;
+/// How many of a message's newest frames carry their hit claims: a claim is sent in this many
+/// messages in a row (the input's own redundancy, capped).
+pub const CLAIM_REDUNDANCY: usize = 3;
 /// View lags are in 1/16 ticks.
 pub const VIEW_LAG_STEPS_PER_TICK: u32 = 16;
 /// The largest view lag a message carries: 256 ticks, past any rewind window. A reader refuses
@@ -46,8 +51,9 @@ pub fn view_lag(tick: u64, view: f64) -> Option<u16> {
 #[derive(Clone, Debug)]
 pub struct InputHistory {
     slots: Vec<Option<InputFrame>>,
-    /// Each slot's view lag (in 1/16 ticks), beside its frame.
+    /// Each slot's view lag (in 1/16 ticks) and hit claims, beside its frame.
     views: Vec<Option<u16>>,
+    claims: Vec<FrameClaims>,
     newest: Option<u64>,
     acked: Option<u64>,
 }
@@ -58,6 +64,7 @@ impl InputHistory {
         Self {
             slots: vec![None; capacity.max(MAX_SENT_FRAMES)],
             views: vec![None; capacity.max(MAX_SENT_FRAMES)],
+            claims: vec![FrameClaims::default(); capacity.max(MAX_SENT_FRAMES)],
             newest: None,
             acked: None,
         }
@@ -96,6 +103,7 @@ impl InputHistory {
         let slot = self.slot(frame.tick);
         self.slots[slot] = Some(frame);
         self.views[slot] = view_lag.map(|v| v.min(MAX_VIEW_LAG));
+        self.claims[slot] = FrameClaims::default();
         Ok(())
     }
 
@@ -110,6 +118,25 @@ impl InputHistory {
     pub fn view_lag(&self, tick: u64) -> Option<u16> {
         self.get(tick)?;
         self.views[self.slot(tick)]
+    }
+
+    /// Sets the hit claims sent with the frame for `tick`; false when the ring no longer holds
+    /// it.
+    pub fn set_claims(&mut self, tick: u64, claims: FrameClaims) -> bool {
+        if self.get(tick).is_none() {
+            return false;
+        }
+        let slot = self.slot(tick);
+        self.claims[slot] = claims;
+        true
+    }
+
+    /// The hit claims stored with the frame for `tick`.
+    pub fn claims(&self, tick: u64) -> FrameClaims {
+        match self.get(tick) {
+            Some(_) => self.claims[self.slot(tick)],
+            None => FrameClaims::default(),
+        }
     }
 
     /// The frames held for `from..=to_inclusive`, oldest first, skipping ticks with none.
@@ -191,19 +218,40 @@ impl InputSender {
         if frames.len() > count {
             frames.drain(..frames.len() - count);
         }
-        let views: Vec<Option<u16>> = frames.iter().map(|f| history.view_lag(f.tick)).collect();
-        write_message(&frames, &views, schema, out)?;
+        // Claims ride only on the newest few frames, so a message of every frame's claims still
+        // fits the MTU floor.
+        let with_claims = frames.len().saturating_sub(CLAIM_REDUNDANCY);
+        let extras: Vec<FrameExtra> = frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| FrameExtra {
+                view_lag: history.view_lag(f.tick),
+                claims: if i >= with_claims {
+                    history.claims(f.tick)
+                } else {
+                    FrameClaims::default()
+                },
+            })
+            .collect();
+        write_message(&frames, &extras, schema, out)?;
         Ok(frames.len())
     }
 }
 
-/// Writes one `euc.netcode.input` v2 message from 1 to 15 frames given oldest first with
+/// What a frame carries beside itself: its view lag and hit claims.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameExtra {
+    pub view_lag: Option<u16>,
+    pub claims: FrameClaims,
+}
+
+/// Writes one `euc.netcode.input` v3 message from 1 to 15 frames given oldest first with
 /// increasing ticks: the count, then the newest frame whole, then each older frame delta-coded
-/// against the newer one before it, each with its view lag from `views` (beside `frames`; a
-/// missing entry sends none).
+/// against the newer one before it, each with its view lag and claims from `extras` (beside
+/// `frames`; a missing entry sends none).
 pub(crate) fn write_message(
     frames: &[InputFrame],
-    views: &[Option<u16>],
+    extras: &[FrameExtra],
     schema: &InputSchema,
     out: &mut Vec<u8>,
 ) -> Result<(), NetcodeError> {
@@ -227,7 +275,8 @@ pub(crate) fn write_message(
     let mut newer: Option<&InputFrame> = None;
     for (i, frame) in frames.iter().enumerate().rev() {
         frame.write(newer, &mut w, schema).map_err(encode)?;
-        match views.get(i).copied().flatten() {
+        let extra = extras.get(i).copied().unwrap_or_default();
+        match extra.view_lag {
             Some(lag) => {
                 w.write_bool(true).map_err(long)?;
                 w.write_varuint(u64::from(lag.min(MAX_VIEW_LAG)))
@@ -235,6 +284,7 @@ pub(crate) fn write_message(
             }
             None => w.write_bool(false).map_err(long)?,
         }
+        extra.claims.write(&mut w).map_err(long)?;
         newer = Some(frame);
     }
     let used = w.finish();
@@ -257,7 +307,7 @@ pub(crate) enum Visit {
 pub(crate) fn read_message(
     bytes: &[u8],
     schema: &InputSchema,
-    mut visit: impl FnMut(&InputFrame, Option<u16>) -> Visit,
+    mut visit: impl FnMut(&InputFrame, &FrameExtra) -> Visit,
 ) -> Result<(), NetcodeError> {
     let mut r = BitReader::new(bytes);
     let count = r
@@ -284,7 +334,12 @@ pub(crate) fn read_message(
         } else {
             None
         };
-        if visit(&frame, view) == Visit::Stop {
+        let claims = FrameClaims::read(&mut r).map_err(NetcodeError::MalformedInput)?;
+        let extra = FrameExtra {
+            view_lag: view,
+            claims,
+        };
+        if visit(&frame, &extra) == Visit::Stop {
             return Ok(());
         }
         newer = Some(frame);
@@ -303,7 +358,7 @@ pub(crate) fn read_message(
     Ok(())
 }
 
-/// Decodes one whole `euc.netcode.input` v2 message, returning its frames oldest first.
+/// Decodes one whole `euc.netcode.input` v3 message, returning its frames oldest first.
 /// Refuses a zero count, any frame `InputFrame::read` refuses, ticks that do not decrease from
 /// the newest, a view lag past [`MAX_VIEW_LAG`], more than 7 trailing bits and a set padding
 /// bit. Never panics.
@@ -317,14 +372,14 @@ pub fn decode_input_message(
         .collect())
 }
 
-/// [`decode_input_message`], with each frame's view lag.
+/// [`decode_input_message`], with each frame's view lag and claims.
 pub fn decode_input_message_with_views(
     bytes: &[u8],
     schema: &InputSchema,
-) -> Result<Vec<(InputFrame, Option<u16>)>, NetcodeError> {
+) -> Result<Vec<(InputFrame, FrameExtra)>, NetcodeError> {
     let mut frames = Vec::with_capacity(MAX_REDUNDANT_FRAMES);
-    read_message(bytes, schema, |frame, view| {
-        frames.push((frame.clone(), view));
+    read_message(bytes, schema, |frame, extra| {
+        frames.push((frame.clone(), *extra));
         Visit::Continue
     })?;
     frames.reverse();
@@ -392,7 +447,8 @@ mod tests {
             .encode(&h, &TransportStats::default(), &schema(), &mut out)
             .unwrap();
         let back = decode_input_message_with_views(&out, &schema()).unwrap();
-        let views: Vec<(u64, Option<u16>)> = back.iter().map(|(f, v)| (f.tick, *v)).collect();
+        let views: Vec<(u64, Option<u16>)> =
+            back.iter().map(|(f, v)| (f.tick, v.view_lag)).collect();
         assert_eq!(views, vec![(20, Some(120)), (21, None), (22, Some(0))]);
         // A lag past the bound on the wire is refused.
         let mut buf = [0u8; 64];
@@ -401,6 +457,7 @@ mod tests {
         frame(9).write(None, &mut w, &schema()).unwrap();
         w.write_bool(true).unwrap();
         w.write_varuint(u64::from(MAX_VIEW_LAG) + 1).unwrap();
+        w.write_bool(false).unwrap();
         let used = w.finish();
         assert_eq!(
             decode_input_message(&buf[..used], &schema()),

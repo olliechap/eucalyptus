@@ -114,6 +114,7 @@
 
 mod buffer;
 mod channels;
+mod claim;
 mod clock;
 mod input;
 mod interp;
@@ -133,11 +134,12 @@ pub use channels::{
     describe_layout, netcode_channels, NetcodeChannels, INPUT_CHANNEL, INPUT_MESSAGE_SCHEMA_NAME,
     INPUT_MESSAGE_SCHEMA_VERSION,
 };
+pub use claim::{ClaimOutbox, FrameClaims, ShotClaim, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM};
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
 pub use euc_netcode_macros::PredictedComponent;
 pub use input::{
-    decode_input_message, decode_input_message_with_views, view_lag, InputHistory, InputSender,
-    MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
+    decode_input_message, decode_input_message_with_views, view_lag, FrameExtra, InputHistory,
+    InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
     hermite, lerp_angle, Interpolated, InterpolationBuffer, InterpolationClock,
