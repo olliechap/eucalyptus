@@ -70,8 +70,8 @@ mod tags;
 #[cfg(feature = "tools")]
 pub use agent_surface::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use aim::{
-    eye_of, look_angles_to, look_dir, look_of, look_rotation, shoulder_pose, solve_aim, AimPose,
-    AimRig, AimSolve, AimStance, PawnEye, Shoulder, ShoulderPose,
+    eye_of, look_angles_to, look_dir, look_of, look_rotation, shoulder_pose, solve_aim,
+    solve_aim_with, AimPose, AimRig, AimSolve, AimStance, PawnEye, Shoulder, ShoulderPose,
 };
 pub use attributes::{
     aggregate, Attribute, AttributeDef, AttributeId, AttributeModifier, AttributeSet,

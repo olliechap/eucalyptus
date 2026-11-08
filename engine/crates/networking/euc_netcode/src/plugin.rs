@@ -177,7 +177,6 @@ fn lock<'a, T>(m: &'a Mutex<T>, what: &str) -> Option<MutexGuard<'a, T>> {
     }
 }
 
-/// Checks the physics world: installed, in `mode` if given, at `hz`.
 /// Refuses a server whose physics keeps fewer ticks of rewind history than the lag
 /// compensator's window needs (`physics.rewind_ticks` ≥ the window's ticks + 1), so no shot
 /// falls back to the live world for want of history.
@@ -195,6 +194,7 @@ fn check_rewind_window(world: &World, lag: &LagCompensator) -> Result<(), Netcod
     Ok(())
 }
 
+/// Checks the physics world: installed, in `mode` if given, at `hz`.
 fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), NetcodeError> {
     let physics = world.resource::<PhysicsWorld>().ok_or_else(|| {
         NetcodeError::Plugin("install euc_physics' PhysicsPlugin on the world first".to_string())

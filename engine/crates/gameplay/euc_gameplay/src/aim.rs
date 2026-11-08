@@ -354,6 +354,24 @@ fn pawn_query(world: &World, pawn: Entity) -> Option<(std::sync::Arc<SceneQuery>
 /// The authoritative aim for `pawn` looking along `look`, firing from `eye`: `None` when the
 /// pawn has no [`AimRig`] (it then shoots from the eye along the look) or no transform.
 pub fn solve_aim(world: &World, pawn: Entity, look: Vec3, eye: WorldPos) -> Option<AimSolve> {
+    let (query, filter) = pawn_query(world, pawn)?;
+    solve_aim_with(world, pawn, look, eye, |ray| {
+        first_hit(world, &query, &filter, pawn, ray)
+    })
+}
+
+/// [`solve_aim`] with the aim line traced by `target`, which returns the first point along the
+/// line that is not part of `pawn`. The shoulder still probes the live world (the shooter's own
+/// surroundings). Lag compensation (NETC-06) traces the line where the shooter saw the world: at
+/// the drawn poses on a client, in the rewound view on the server, so both converge on the same
+/// point.
+pub fn solve_aim_with(
+    world: &World,
+    pawn: Entity,
+    look: Vec3,
+    eye: WorldPos,
+    target: impl FnOnce(&Ray) -> Option<WorldPos>,
+) -> Option<AimSolve> {
     let rig = world.get::<AimRig>(pawn).copied()?;
     let stance = world.get::<AimStance>(pawn).copied().unwrap_or_default();
     let feet = world.get::<WorldTransform>(pawn)?.position;
@@ -372,13 +390,7 @@ pub fn solve_aim(world: &World, pawn: Entity, look: Vec3, eye: WorldPos) -> Opti
     let skip = eye.relative_to(pose.shoulder).dot(look).max(0.0);
     let range = rig.target_range_m.max(skip + 0.01);
     let start = pose.shoulder.offset(look * skip);
-    let hit = first_hit(
-        world,
-        &query,
-        &filter,
-        pawn,
-        &Ray::new(start, look, range - skip),
-    );
+    let hit = target(&Ray::new(start, look, range - skip));
     let target = hit.unwrap_or_else(|| pose.shoulder.offset(look * range));
     let to = target.relative_to(eye);
     let dir = if to.length() > 1e-3 {

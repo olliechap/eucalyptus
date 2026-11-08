@@ -131,6 +131,7 @@ fn armed(script: fn(u64) -> &'static [&'static str]) -> Scene {
             script,
             server: arm_server,
             client: arm_client,
+            ..Setup::pawn()
         },
     )
 }
@@ -350,6 +351,11 @@ fn the_server_traces_client_shots_where_the_client_saw_them() {
         c.ceiling_ticks
     );
     assert!(c.shots >= 25 && c.synthesized_shots == 0, "{c:?}");
+    // Every shot carried its claim, and the server's own trace agreed with each.
+    let v = c.verdicts;
+    assert_eq!(v.unclaimed, 0, "{v:?}");
+    assert!(v.claims() >= 25, "{v:?}");
+    assert_eq!(v.agreement(), Some(1.0), "{v:?}");
     // The pawn's capsule is recorded every tick (one hit-relevant collider here).
     let rewind = w
         .resource::<euc_physics::PhysicsWorld>()

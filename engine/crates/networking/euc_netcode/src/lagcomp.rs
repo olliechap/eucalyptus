@@ -28,9 +28,13 @@
 
 use std::collections::BTreeMap;
 
+use euc_ecs::Entity;
 use euc_kernel::TickTime;
 use euc_physics::{PhysicsWorld, RewoundView};
+use euc_replication::NetEntity;
 use euc_transport::ConnectionId;
+
+use crate::claim::ShotClaim;
 
 use crate::NetcodeError;
 
@@ -57,6 +61,9 @@ pub struct LagCompensationConfig {
     /// `netcode.interp_delay_max_ms`: the most interpolation delay a client draws with. The
     /// server plugin sets it from `NetcodeConfig::interpolation`.
     pub interp_delay_max_ms: f32,
+    /// `netcode.claim_origin_tolerance_cm`: how far a hit claim's origin may be from the
+    /// server's before the claim is rejected as `OriginMismatch`.
+    pub claim_origin_tolerance_cm: f32,
 }
 
 impl Default for LagCompensationConfig {
@@ -67,6 +74,7 @@ impl Default for LagCompensationConfig {
             view_slack_ticks: 1.0,
             view_deviation_k: 2.0,
             interp_delay_max_ms: 100.0,
+            claim_origin_tolerance_cm: 50.0,
         }
     }
 }
@@ -137,6 +145,8 @@ pub struct LagCompensationStats {
     /// Firing steps from a client traced in the live world because no rewound view was
     /// available or the connection had not warmed up.
     pub live_fallbacks: u64,
+    /// Verdicts on every connection's hit claims.
+    pub verdicts: VerdictCounts,
 }
 
 /// One connection's counts, for anti-cheat (ACHT-01) to read: signals, never a punishment here.
@@ -154,7 +164,148 @@ pub struct ConnectionViewStats {
     pub recent_clamp_rate: f32,
     /// The newest measured ceiling, in ticks.
     pub ceiling_ticks: f64,
+    /// Verdicts on this connection's hit claims.
+    pub verdicts: VerdictCounts,
 }
+
+/// Verdicts by kind, and the client's shots the server traced with no claim.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VerdictCounts {
+    pub confirmed: u64,
+    pub adjusted: u64,
+    pub misses: u64,
+    pub server_only: u64,
+    pub no_hit: u64,
+    pub origin_mismatch: u64,
+    pub too_old: u64,
+    pub unclaimed: u64,
+}
+
+impl VerdictCounts {
+    /// Claims resolved.
+    pub fn claims(&self) -> u64 {
+        self.confirmed
+            + self.adjusted
+            + self.misses
+            + self.server_only
+            + self.no_hit
+            + self.origin_mismatch
+            + self.too_old
+    }
+
+    /// Claims on which the client's trace and the server's agreed on what was hit (the same
+    /// target, in any zone, or both nothing), of those inside the rewind window.
+    pub fn agreement(&self) -> Option<f64> {
+        let judged = self.claims() - self.too_old;
+        (judged > 0).then(|| (self.confirmed + self.adjusted + self.misses) as f64 / judged as f64)
+    }
+
+    fn add(&mut self, verdict: &HitVerdict) {
+        match verdict {
+            HitVerdict::Confirmed { .. } => self.confirmed += 1,
+            HitVerdict::Adjusted { .. } => self.adjusted += 1,
+            HitVerdict::Miss => self.misses += 1,
+            HitVerdict::ServerOnly { .. } => self.server_only += 1,
+            HitVerdict::Rejected(HitRejectReason::NoHit) => self.no_hit += 1,
+            HitVerdict::Rejected(HitRejectReason::OriginMismatch) => self.origin_mismatch += 1,
+            HitVerdict::Rejected(HitRejectReason::TooOld) => self.too_old += 1,
+        }
+    }
+}
+
+/// Why a hit claim was rejected. Damage is always the server's own trace; a rejection says only
+/// that the claim was wrong (or untrusted), for statistics and anti-cheat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitRejectReason {
+    /// The shot's view time was past the rewind window.
+    TooOld,
+    /// The claim hit a target the server's trace did not.
+    NoHit,
+    /// The claim's origin was further than `netcode.claim_origin_tolerance_cm` from the
+    /// server's.
+    OriginMismatch,
+}
+
+/// The server's verdict on one hit claim, against its own trace of the shot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitVerdict {
+    /// The same target and zone.
+    Confirmed {
+        target: NetEntity,
+        zone: u8,
+    },
+    /// The same target, another zone (the server's stands).
+    Adjusted {
+        target: NetEntity,
+        zone: u8,
+        claimed_zone: u8,
+    },
+    /// Both traces hit no target.
+    Miss,
+    /// The server's trace hit a target the claim did not.
+    ServerOnly {
+        target: NetEntity,
+        zone: u8,
+    },
+    Rejected(HitRejectReason),
+}
+
+impl HitVerdict {
+    /// The verdict on `claim` against the server's own result for the shot: its target and zone
+    /// (`None` for no target), and its origin offset from the shooter in centimetres, under
+    /// `check` (the shooter's view time check).
+    pub fn judge(
+        claim: &ShotClaim,
+        server: Option<(NetEntity, u8)>,
+        server_origin_cm: [i16; 3],
+        check: ViewCheck,
+        tolerance_cm: f32,
+    ) -> Self {
+        if check == ViewCheck::TooOld {
+            return HitVerdict::Rejected(HitRejectReason::TooOld);
+        }
+        let d2: f32 = claim
+            .origin_cm
+            .iter()
+            .zip(server_origin_cm)
+            .map(|(&c, s)| (f32::from(c) - f32::from(s)).powi(2))
+            .sum();
+        if !(d2.sqrt() <= tolerance_cm.max(0.0)) {
+            return HitVerdict::Rejected(HitRejectReason::OriginMismatch);
+        }
+        match (claim.target, server) {
+            (None, None) => HitVerdict::Miss,
+            (None, Some((target, zone))) => HitVerdict::ServerOnly { target, zone },
+            (Some(c), Some((target, zone))) if c == target => {
+                if claim.zone == zone {
+                    HitVerdict::Confirmed { target, zone }
+                } else {
+                    HitVerdict::Adjusted {
+                        target,
+                        zone,
+                        claimed_zone: claim.zone,
+                    }
+                }
+            }
+            (Some(_), _) => HitVerdict::Rejected(HitRejectReason::NoHit),
+        }
+    }
+}
+
+/// Sent on the server for each client shot resolved against its claim: for gameplay's hit
+/// markers and anti-cheat. Damage was already applied from the server's own trace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitResolved {
+    pub shooter: ConnectionId,
+    pub weapon: Entity,
+    pub shot_seq: u32,
+    pub claim: ShotClaim,
+    pub verdict: HitVerdict,
+    /// How far the shot was rewound.
+    pub rewind_ms: f32,
+}
+
+impl euc_ecs::Event for HitResolved {}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct LagEstimate {
@@ -377,6 +528,22 @@ impl LagCompensator {
         }
     }
 
+    /// Counts a verdict on one of `conn`'s claims.
+    pub fn note_verdict(&mut self, conn: ConnectionId, verdict: &HitVerdict) {
+        self.stats.verdicts.add(verdict);
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            e.stats.verdicts.add(verdict);
+        }
+    }
+
+    /// Counts a shot of `conn`'s the server traced with no claim.
+    pub fn note_unclaimed(&mut self, conn: ConnectionId) {
+        self.stats.verdicts.unclaimed += 1;
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            e.stats.verdicts.unclaimed += 1;
+        }
+    }
+
     /// Counts a client's firing step traced in the live world.
     pub fn note_live_fallback(&mut self) {
         self.stats.live_fallbacks += 1;
@@ -573,5 +740,78 @@ mod tests {
         }
         let i = first_accept.expect("the band never reached the new lag");
         assert!(i > 0 && i < 180, "accepted after {i} frames");
+    }
+
+    #[test]
+    fn a_claim_is_judged_against_the_servers_own_trace() {
+        let a = NetEntity::new(4, 1).unwrap();
+        let b = NetEntity::new(5, 1).unwrap();
+        let claim = |target, zone| ShotClaim {
+            slot: 0,
+            shot: 9,
+            target,
+            zone,
+            origin_cm: [10, 160, 0],
+        };
+        let near = [12, 158, 30];
+        let judge = |c: &ShotClaim, server, origin, check| {
+            HitVerdict::judge(c, server, origin, check, 50.0)
+        };
+        let ok = ViewCheck::Accepted;
+        assert_eq!(
+            judge(&claim(Some(a), 1), Some((a, 1)), near, ok),
+            HitVerdict::Confirmed { target: a, zone: 1 }
+        );
+        assert_eq!(
+            judge(&claim(Some(a), 0), Some((a, 1)), near, ok),
+            HitVerdict::Adjusted {
+                target: a,
+                zone: 1,
+                claimed_zone: 0
+            }
+        );
+        assert_eq!(judge(&claim(None, 0), None, near, ok), HitVerdict::Miss);
+        assert_eq!(
+            judge(&claim(None, 0), Some((b, 2)), near, ok),
+            HitVerdict::ServerOnly { target: b, zone: 2 }
+        );
+        let no_hit = HitVerdict::Rejected(HitRejectReason::NoHit);
+        assert_eq!(judge(&claim(Some(a), 1), Some((b, 1)), near, ok), no_hit);
+        assert_eq!(judge(&claim(Some(a), 1), None, near, ok), no_hit);
+        // The origin is checked first: a claim from 60 cm away is refused even when it agrees.
+        assert_eq!(
+            judge(&claim(Some(a), 1), Some((a, 1)), [70, 160, 0], ok),
+            HitVerdict::Rejected(HitRejectReason::OriginMismatch)
+        );
+        // A view past the window is refused before anything else.
+        assert_eq!(
+            judge(
+                &claim(Some(a), 1),
+                Some((a, 1)),
+                [999, 0, 0],
+                ViewCheck::TooOld
+            ),
+            HitVerdict::Rejected(HitRejectReason::TooOld)
+        );
+        // Counted per connection and in total; agreement leaves out the too-old.
+        let mut lc = LagCompensator::new(LagCompensationConfig::default());
+        lc.observe(conn(), 100, at(94.0), &far(), false);
+        for v in [
+            HitVerdict::Confirmed { target: a, zone: 1 },
+            HitVerdict::Miss,
+            no_hit,
+            HitVerdict::Rejected(HitRejectReason::TooOld),
+        ] {
+            lc.note_verdict(conn(), &v);
+        }
+        lc.note_unclaimed(conn());
+        let v = lc.connection_stats(conn()).unwrap().verdicts;
+        assert_eq!(
+            (v.confirmed, v.misses, v.no_hit, v.too_old, v.unclaimed),
+            (1, 1, 1, 1, 1)
+        );
+        assert_eq!(v.claims(), 4);
+        assert!((v.agreement().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(lc.stats().verdicts, v);
     }
 }

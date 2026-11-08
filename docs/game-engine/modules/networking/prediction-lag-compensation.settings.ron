@@ -206,6 +206,18 @@
             spec: "Lag compensation on the server",
         ),
         (
+            key: "netcode.claim_origin_tolerance_cm",
+            name: "Hit claim origin tolerance",
+            help: "How far a client's claimed shot origin may be from the server's before the claim is rejected as an origin mismatch. Damage always comes from the server's own trace; this only judges the claim.",
+            section: "Lag compensation",
+            kind: Int(min: 0, max: 500),
+            default: 50,
+            unit: "cm",
+            scope: Game,
+            phase: 3,
+            spec: "Lag compensation on the server",
+        ),
+        (
             key: "netcode.cover_grace_ms",
             name: "Victim in cover",
             help: "Rejects a hit when the target had been in full cover this long when the server processed the shot. 0 turns it off. Competitive modes use 100 ms.",

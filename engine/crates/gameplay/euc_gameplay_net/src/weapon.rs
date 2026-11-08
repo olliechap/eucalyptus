@@ -28,16 +28,18 @@ use std::ops::RangeInclusive;
 use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
-    apply_weapon_step_with, look_from_eye, reserve_for, run_swing, shot_line, step_weapon,
-    trace_hitscan_drawn, ActiveWeapon, Delivery, HitscanView, Launch, RecoilState, Swing, Weapon,
-    WeaponEvent, WeaponFired, WeaponId, WeaponLibrary, WeaponState, WeaponStep,
+    apply_weapon_step_with, look_from_eye, pellet_line_in, reserve_for, run_swing, step_weapon,
+    trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies, HitscanTrace, HitscanTraces,
+    HitscanView, Launch, RecoilState, Swing, Weapon, WeaponEvent, WeaponFired, WeaponId,
+    WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
-    LagCompensator, Predicted, PredictedComponent, PredictionContext, ServerStateOutcome,
-    ServerStateTick, ShotView, SpawnKey,
+    ClaimOutbox, HitResolved, HitVerdict, LagCompensator, Predicted, PredictedComponent,
+    PredictionContext, ServerStateOutcome, ServerStateTick, ShotClaim, ShotView, SpawnKey,
+    ViewCheck, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM,
 };
-use euc_physics::{PhysicsWorld, SceneQuery};
+use euc_physics::{PhysicsWorld, SceneQuery, WorldTransform};
 use euc_reflect::Reflect;
 use euc_replication::{NetEntity, NetId, Replicated};
 use euc_transport::NetCodec;
@@ -693,18 +695,29 @@ fn step_weapons_with(
                 Launch::Spawn
             };
             let hitscan = matches!(def.delivery, Delivery::Hitscan { .. });
-            let rewound = hitscan && !step.shots.is_empty() && {
-                match server_hitscan_view(world, pawn, cx) {
-                    Some(view) => {
-                        world.insert_resource(view);
-                        true
-                    }
-                    None => false,
-                }
+            let (view, shot) = if hitscan && !step.shots.is_empty() {
+                server_hitscan_view(world, pawn, cx)
+            } else {
+                (None, None)
             };
+            let rewound = view.is_some();
+            if let Some(view) = view {
+                world.insert_resource(view);
+            }
+            // A client's shots are traced on the record, to judge its hit claims.
+            let judge = hitscan
+                && !step.shots.is_empty()
+                && world.get::<euc_replication::Owner>(pawn).is_some();
+            if judge {
+                world.insert_resource(HitscanTraces::default());
+            }
             apply_weapon_step_with(world, e, &mut w, library, &step, launch);
             if rewound {
                 world.remove_resource::<HitscanView>();
+            }
+            if judge {
+                let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
+                judge_claims(world, cx, (e, pawn, binding.slot), &traces.0, shot);
             }
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
@@ -743,16 +756,20 @@ fn step_weapons_with(
 
 /// The server's view for a client's hitscan shots on `tick` (NETC-06): the world rewound to the
 /// view time its input carried, as the lag compensator checked it (clamped, estimated, or held
-/// at the window's oldest tick). `None` (the live world) for a pawn no client owns (the host's,
-/// a bot's), and, counted as a live fallback, before the connection's view times have warmed up
-/// or when no rewound view could be built.
+/// at the window's oldest tick), with that check. `None` (the live world) for a pawn no client
+/// owns (the host's, a bot's), and, counted as a live fallback, before the connection's view
+/// times have warmed up or when no rewound view could be built.
 fn server_hitscan_view(
     world: &mut World,
     pawn: Entity,
     cx: &PredictionContext<'_>,
-) -> Option<HitscanView> {
-    let conn = world.get::<euc_replication::Owner>(pawn)?.0;
-    let mut lag = world.remove_resource::<LagCompensator>()?;
+) -> (Option<HitscanView>, Option<ShotView>) {
+    let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+        return (None, None);
+    };
+    let Some(mut lag) = world.remove_resource::<LagCompensator>() else {
+        return (None, None);
+    };
     let shot = cx.shot_view(world, pawn);
     if let Some(shot) = &shot {
         lag.note_shot(conn, shot);
@@ -771,7 +788,84 @@ fn server_hitscan_view(
         lag.note_live_fallback();
     }
     world.insert_resource(lag);
-    view
+    (view, shot)
+}
+
+/// What a hitscan hit on `hit` counts as for a hit claim: the replicated entity it hit (a
+/// hit-zone collider's owner) and the zone. `None` for the world, or anything not replicated.
+/// Whether the entity takes damage is the server's business: a client's copy has no
+/// `DamageTaker`.
+fn claim_target(world: &World, hit: Option<Entity>) -> Option<(NetEntity, u8)> {
+    let hit = hit?;
+    let (owner, zone) = match world.get::<euc_gameplay::HitZoneCollider>(hit) {
+        Some(z) => (z.owner, z.zone),
+        None => (hit, euc_gameplay::HitZone::Body),
+    };
+    Some((world.get::<NetId>(owner)?.0, zone as u8))
+}
+
+/// A shot's origin less its shooter's position, as a claim carries it.
+fn claim_origin(world: &World, pawn: Entity, origin: WorldPos) -> Option<[i16; 3]> {
+    let feet = world.get::<WorldTransform>(pawn)?.position;
+    let d = origin.relative_to(feet);
+    Some(ShotClaim::origin_from_m([d.x, d.y, d.z]))
+}
+
+/// The server's verdicts on a client's hit claims for one weapon's firing step (NETC-06): each
+/// shot's first pellet as the server traced it, against the claim with its slot and shot number
+/// in the tick's input, judged once (a frame resent for loss arrives in the buffer once, and a
+/// claim matches one shot). A shot with no claim is counted, with no event. Damage was already
+/// applied from the server's own trace.
+fn judge_claims(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    (weapon, pawn, slot): (Entity, Entity, u8),
+    traces: &[HitscanTrace],
+    shot: Option<ShotView>,
+) {
+    let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+        return;
+    };
+    let claims = cx.hit_claims(world, pawn);
+    let Some(mut lag) = world.remove_resource::<LagCompensator>() else {
+        return;
+    };
+    let tolerance = lag.config().claim_origin_tolerance_cm;
+    let hz = f64::from(lag.config().tick_hz.max(1));
+    let check = shot.map_or(ViewCheck::Missing, |s| s.check);
+    // From the newest recorded tick (the one before this) back to the view.
+    let rewind_ms = shot.filter(ShotView::rewinds).map_or(0.0, |s| {
+        ((cx.tick as f64 - 1.0 - s.view.as_ticks_f64()).max(0.0) * 1000.0 / hz) as f32
+    });
+    let mut used = [false; MAX_CLAIMS_PER_FRAME];
+    for t in traces
+        .iter()
+        .filter(|t| t.weapon == weapon && t.pellet == 0)
+    {
+        let found = claims
+            .iter()
+            .enumerate()
+            .find(|(i, c)| !used[*i] && c.slot == slot && c.shot == t.shot_seq as u8);
+        let Some((i, claim)) = found else {
+            lag.note_unclaimed(conn);
+            continue;
+        };
+        used[i] = true;
+        let server = claim_target(world, t.hit.and_then(|h| h.entity));
+        // A shooter with no position cannot be checked: its claim's origin is refused.
+        let origin_cm = claim_origin(world, pawn, t.origin).unwrap_or([MAX_ORIGIN_CM; 3]);
+        let verdict = HitVerdict::judge(claim, server, origin_cm, check, tolerance);
+        lag.note_verdict(conn, &verdict);
+        world.send_event(HitResolved {
+            shooter: conn,
+            weapon,
+            shot_seq: t.shot_seq,
+            claim: *claim,
+            verdict,
+            rewind_ms,
+        });
+    }
+    world.insert_resource(lag);
 }
 
 /// A client's side of one weapon tick: on the tick's first prediction, the shots' cosmetic
@@ -824,17 +918,38 @@ fn predict_fire(
     };
     let mut effects = 0;
     if first {
+        // What the player sees: remote targets at their drawn poses, for the aim's target point
+        // and the trace (NETC-06).
+        let hitscan = matches!(def.delivery, Delivery::Hitscan { .. });
+        let drawn = if hitscan {
+            DrawnBodies::of(world, w.owner)
+        } else {
+            DrawnBodies::default()
+        };
         for shot in &step.shots {
-            let Some((origin, dir)) = shot_line(world, w, shot) else {
+            let Some((origin, dir)) = pellet_line_in(world, w, shot, 0, hitscan.then_some(&drawn))
+            else {
                 continue;
             };
             let hit = match def.delivery {
-                // What the player sees: remote targets at their drawn poses (NETC-06).
                 Delivery::Hitscan { range_m } => {
-                    trace_hitscan_drawn(world, w.owner, origin, dir, range_m)
+                    trace_hitscan_drawn_in(world, w.owner, &drawn, origin, dir, range_m)
                 }
                 _ => None,
             };
+            if hitscan && let Some(origin_cm) = claim_origin(world, w.owner, origin) {
+                let target = claim_target(world, hit.and_then(|h| h.entity));
+                let claim = ShotClaim {
+                    slot,
+                    shot: shot.shot_seq as u8,
+                    target: target.map(|(t, _)| t),
+                    zone: target.map_or(0, |(_, z)| z),
+                    origin_cm,
+                };
+                if let Some(out) = world.resource_mut::<ClaimOutbox>() {
+                    out.push(claim);
+                }
+            }
             world.send_event(WeaponFired {
                 weapon: e,
                 owner: w.owner,
