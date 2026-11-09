@@ -4604,6 +4604,171 @@
       ]
     },
     {
+      "name": "repl",
+      "summary": "Replication: the registry's schema, each client's relevancy, priorities and bandwidth, and why an entity is or is not relevant to a client.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "Every client"
+            },
+            {
+              "args": {
+                "connection": 16384
+              },
+              "title": "One client"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "repl_bandwidth",
+          "permission": "world.read",
+          "summary": "Snapshot bytes a second by class and by component, largest first, for one connection or summed over every client.",
+          "title": "Replication bandwidth",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "connection": 16384,
+                "limit": 20
+              },
+              "title": "The first client's nearest 20"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "connection"
+            ],
+            "type": "object"
+          },
+          "name": "repl_client_view",
+          "permission": "world.read",
+          "summary": "One client's view point, team and relevant entities as of the last send, nearest first: per entity its class, distance, priority weight, forced and grace state, and the tick of the newest state the client has or has in flight. `limit` caps the list (64 by default).",
+          "title": "Client relevancy",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "repl_clients",
+          "permission": "world.read",
+          "summary": "Each connection's relevant entity count, bytes and entities sent a second, budget saturation (the fraction of sends that hit the byte budget) and mean staleness of what it waits for.",
+          "title": "Replication clients",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "connection": 16384,
+                "net_entity": 3
+              },
+              "title": "Entity 3 for the first client"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "net_entity": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "connection",
+              "net_entity"
+            ],
+            "type": "object"
+          },
+          "name": "repl_explain_relevancy",
+          "permission": "world.read",
+          "summary": "Why one entity is or is not relevant to one client as of the last send: the mode, its class and radii, the distance from the client's view, ownership, forcing, grace, its priority weight, the policies that judge it, and the reasons in words. `net_entity` is the entity's bits (generation << 22 | index).",
+          "title": "Explain relevancy",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "repl_registry",
+          "permission": "world.read",
+          "summary": "The server's ReplicationRegistry::export_schema(): the schema and class table hashes, every replicated component (net id, name, stream, condition, priority, rate, profile) and every class.",
+          "title": "Replication registry",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "resource",
       "summary": "Results too large to return inline, such as captures and dumps: list them and read them in pages by their euc:// URIs.",
       "tools": [

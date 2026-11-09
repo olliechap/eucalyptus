@@ -1727,7 +1727,7 @@ with that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-07 | todo |
+| P3b | S | REPL-07 | review |
 
 **Goal.** `repl.*` tools (per-entity bandwidth, relevancy for a client, priorities) and per-component
 bandwidth goldens that flag outliers.
@@ -1740,6 +1740,28 @@ the Agent surface table's output to its shape.
 **Done when.** `cargo test -p euc_replication -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Outlier flags name the component.
+
+**Built.**
+- **Bandwidth accounting.** The snapshot writers record each component's bits, and each body
+  transport accepts adds them to its client's totals by class and component, so
+  `client_stats` fills `bytes_by_class` and `bytes_by_component` (bytes a second over the
+  client's sends, largest first). Only snapshot bodies count.
+- **`ReplSurface`** (namespace `repl`, `tools` feature, registered in `euc_engine_mcp`, with
+  `catalogue.json` regenerated): `repl_registry` (`export_schema()`, the shape now in the Agent
+  surface table), `repl_clients`, `repl_client_view` (relevant entities nearest first with
+  class, distance, priority weight and baseline tick), `repl_bandwidth` (one client or all) and
+  `repl_explain_relevancy`, on the new `ReplicationServer::explain_relevancy` and its
+  `RelevancyExplanation`. The tool names follow the registry's `<namespace>_<verb>` rule, so
+  `net.repl.*` became `repl_*`.
+- **Outliers.** `bandwidth_outliers` and `GOLDEN_RISE` (10%), and the per-component golden
+  `tests/golden/bandwidth_components.txt` over `bandwidth_golden`'s scene: a component or class
+  more than 10% over it, or new, fails the test with its name and rise.
+- **Tests.** `tests/surface.rs` (contracts, no server attached, the registry equal to
+  `export_schema`, client views nearest first with a limit, bandwidth by class and component,
+  explanations inside and outside the radius, unknown connections and entities);
+  `per_component_bandwidth_golden_names_outliers`; the unit test of `bandwidth_outliers`.
+- **Left out.** `force_relevant`, `desync_report`, `encode_preview` and the replay commands
+  (REPL-09), and `by_entity_top20`, which needs a per-entity count on the send path.
 
 ### REPL-14 Visibility policy hook
 

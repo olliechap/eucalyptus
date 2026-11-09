@@ -329,6 +329,11 @@ impl ClientView<'_> {
         self.team
     }
 
+    /// The entities relevant to the client as of the last send (in grace included), sorted.
+    pub fn relevant(&self) -> &[NetEntity] {
+        self.relevant
+    }
+
     /// Relevant to the client as of the last send (in grace included).
     pub fn is_relevant(&self, e: NetEntity) -> bool {
         self.relevant.binary_search(&e).is_ok()
@@ -691,7 +696,92 @@ fn remove_sorted<T: Ord>(v: &mut Vec<T>, x: &T) {
     }
 }
 
+/// Why an entity is or is not relevant to a client, as of the last send, for tools (REPL-11).
+/// A policy's verdict is not kept per entity: an entity in range that is not relevant was
+/// dropped by one of `policies`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RelevancyExplanation {
+    pub relevant: bool,
+    pub mode: RelevancyMode,
+    /// Its class's name.
+    pub class: String,
+    /// Its class is global: relevant to every client in spatial mode.
+    pub global: bool,
+    pub owner: Option<ConnectionId>,
+    /// Owned by this client, of a class always relevant to its owner.
+    pub owned_by_client: bool,
+    /// Forced relevant to this client.
+    pub forced: bool,
+    pub origin: Option<WorldPos>,
+    /// The client's view point, if it has one.
+    pub view: Option<WorldPos>,
+    /// From the view to the origin, when both are known.
+    pub distance_m: Option<f64>,
+    /// The class radius it enters at, and the hysteresis radius it stays to.
+    pub enter_radius_m: f64,
+    pub stay_radius_m: f64,
+    /// In grace: still sent until this tick, though out of range.
+    pub grace_until_tick: Option<u64>,
+    /// Its quantised weight for this client when relevant (REPL-07).
+    pub weight: Option<u8>,
+    /// The policies that judge it, in order.
+    pub policies: Vec<&'static str>,
+}
+
 impl Relevancy {
+    /// Why `net` is or is not relevant to `client` (whose state is `rel`); `None` for an entity
+    /// relevancy does not know.
+    pub(crate) fn explain(
+        &self,
+        client: ConnectionId,
+        rel: &ClientRelevancy,
+        net: NetEntity,
+    ) -> Option<RelevancyExplanation> {
+        let place = (*self.places.get(net.index() as usize)?)?;
+        if place.net != net {
+            return None;
+        }
+        let class = self
+            .classes
+            .get(usize::from(place.class))
+            .copied()
+            .unwrap_or_default();
+        let view = rel.view.map(|v| v.position);
+        let distance_m = match (view, place.origin) {
+            (Some(v), Some(o)) => Some(dist2(v.0, o).sqrt()),
+            _ => None,
+        };
+        Some(RelevancyExplanation {
+            relevant: rel.is_relevant(net),
+            mode: self.mode,
+            class: self
+                .class_names
+                .get(usize::from(place.class))
+                .cloned()
+                .unwrap_or_default(),
+            global: class.global,
+            owner: place.owner,
+            owned_by_client: class.owner_always && place.owner == Some(client),
+            forced: self
+                .forced
+                .iter()
+                .any(|(c, e, _)| *c == client && *e == net),
+            origin: place.origin.map(WorldPos),
+            view,
+            distance_m,
+            enter_radius_m: class.radius,
+            stay_radius_m: class.stay2.sqrt(),
+            grace_until_tick: rel
+                .grace
+                .binary_search_by_key(&net, |(e, _)| *e)
+                .ok()
+                .map(|i| rel.grace[i].1),
+            weight: rel.weight(net),
+            policies: self.policies.iter().map(|p| p.policy.name()).collect(),
+        })
+    }
+
     pub fn new(
         registry: &ReplicationRegistry,
         mode: RelevancyMode,
