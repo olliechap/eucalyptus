@@ -942,6 +942,7 @@ dependencies = [
  "ron",
  "serde",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -1307,6 +1308,7 @@ dependencies = [
 name = "euc_gameplay_net"
 version = "0.1.0"
 dependencies = [
+ "euc_anticheat",
  "euc_ecs",
  "euc_gameplay",
  "euc_gameplay_net",

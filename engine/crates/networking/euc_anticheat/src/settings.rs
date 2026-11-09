@@ -44,6 +44,10 @@ pub struct AntiCheatSettings {
     pub warmup_s: f32,
     /// `anticheat.rpc_rate_strikes`, 1 to 1000.
     pub rpc_rate_strikes: u32,
+    /// `anticheat.unmatched_window_s`, 1 to 60.
+    pub unmatched_window_s: f32,
+    /// `anticheat.unmatched_share`, 0.01 to 1.
+    pub unmatched_share: f32,
 }
 
 impl Default for AntiCheatSettings {
@@ -67,6 +71,8 @@ impl Default for AntiCheatSettings {
             synth_window_s: 10.0,
             warmup_s: 5.0,
             rpc_rate_strikes: 5,
+            unmatched_window_s: 10.0,
+            unmatched_share: 0.3,
         }
     }
 }
@@ -139,6 +145,12 @@ impl AntiCheatSettings {
         if let Some(v) = num("anticheat.rpc_rate_strikes", 1.0, 1000.0) {
             out.rpc_rate_strikes = v as u32;
         }
+        if let Some(v) = num("anticheat.unmatched_window_s", 1.0, 60.0) {
+            out.unmatched_window_s = v as f32;
+        }
+        if let Some(v) = num("anticheat.unmatched_share", 0.01, 1.0) {
+            out.unmatched_share = v as f32;
+        }
         out
     }
 
@@ -162,6 +174,14 @@ impl AntiCheatSettings {
         crate::RpcThresholds {
             strike_window_s: self.strike_window_s,
             rate_strikes: self.rpc_rate_strikes,
+        }
+    }
+
+    /// What the unmatched-claim check reads (ACHT-02).
+    pub fn unmatched_thresholds(&self) -> crate::UnmatchedThresholds {
+        crate::UnmatchedThresholds {
+            window_s: self.unmatched_window_s,
+            share: self.unmatched_share,
         }
     }
 

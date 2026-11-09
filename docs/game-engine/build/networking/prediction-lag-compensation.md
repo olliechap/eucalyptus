@@ -1329,6 +1329,12 @@ catch-up; owned vehicle prediction.
 > `Vec`s, `holding()`, and moving `PhysicsWorld` out of and back into the world each `predict`.
 > No KERN-10 no-allocation test covers the server path. Make both paths allocation-free here.
 
+> **From ACHT-02's review (PR #390).** When netcode accepts 128 Hz, run `euc_gameplay_net`'s
+> `a_two_minute_soak_of_eight_bots_is_clean` (`tests/anticheat.rs`) at 128 Hz with the same pass
+> conditions: 0 movement and fire-rate findings at `Review` or above, 0 `Restrict`, and every
+> discontinuity stamp explained by the script's respawns and warps. ACHT-02 could not run it
+> networked, because netcode refuses any rate but 60 Hz until P6.
+
 > **From NETC-14's review (PR #362).** Once any spawn has happened, three more `QueryState`
 > builds allocate every tick: two in `PredictionClient::predict` (`expire_spawns`, and
 > `update_predicted`'s local keys) and one in `reconcile` (`matched_spawns`). Cache the

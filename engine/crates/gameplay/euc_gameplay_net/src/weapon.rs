@@ -35,9 +35,10 @@ use euc_gameplay_weapons::{
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
-    ClaimOutbox, HitRejectReason, HitResolved, HitVerdict, LagCompensator, Predicted,
-    PredictedComponent, PredictionContext, ServerStateOutcome, ServerStateTick, ShotClaim,
-    ShotView, SpawnKey, ViewCheck, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM,
+    ClaimOutbox, FireBucket, HitRejectReason, HitResolved, HitVerdict, LagCompensator, Predicted,
+    PredictedComponent, PredictionContext, ServerRecord, ServerStateOutcome, ServerStateTick,
+    ShotClaim, ShotView, SpawnKey, ValidationLimits, ViewCheck, MAX_CLAIMS_PER_FRAME,
+    MAX_ORIGIN_CM,
 };
 use euc_physics::{PhysicsWorld, SceneQuery, WorldTransform};
 use euc_reflect::Reflect;
@@ -707,6 +708,12 @@ fn step_weapons_with(
                 (None, None)
             };
             server_shot = shot;
+            // The weapon's fire bucket (ACHT-02): a shot that overdraws it is the server's own
+            // fault, refused here so it does no damage, and its claim is rejected below.
+            let overdrawn = spend_fire(world, e, binding.def, &step, cx.tick);
+            if !overdrawn.is_empty() {
+                step.shots.retain(|s| !overdrawn.contains(&s.shot_seq));
+            }
             let rewound = view.is_some();
             if let Some(view) = view {
                 world.insert_resource(view);
@@ -724,6 +731,10 @@ fn step_weapons_with(
                 let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
                 let used = matched.entry(pawn.to_bits()).or_default();
                 judge_claims(world, cx, (e, pawn, binding.slot), &traces.0, shot, used);
+            }
+            if !overdrawn.is_empty() {
+                let used = matched.entry(pawn.to_bits()).or_default();
+                reject_overdrawn(world, cx, (e, pawn, binding.slot), &overdrawn, used);
             }
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
@@ -771,6 +782,84 @@ fn step_weapons_with(
     if server {
         count_unmatched(world, cx, &pawns, &matched);
     }
+}
+
+/// Spends `weapon`'s [`FireBucket`] once per shot of `step` at server tick `tick`, against the
+/// fire limits of weapon def `def`, and returns the shot numbers that overdrew it. A weapon with
+/// no limits is not judged (the match start reports the gap).
+fn spend_fire(
+    world: &mut World,
+    weapon: Entity,
+    def: u32,
+    step: &WeaponStep,
+    tick: u64,
+) -> Vec<u32> {
+    if step.shots.is_empty() {
+        return Vec::new();
+    }
+    let Some((limits, hz)) = world
+        .resource::<ValidationLimits>()
+        .and_then(|l| Some((*l.fire(def)?, l.tick_hz())))
+    else {
+        return Vec::new();
+    };
+    let mut bucket = world.get::<FireBucket>(weapon).copied().unwrap_or_default();
+    let mut over = Vec::new();
+    for s in &step.shots {
+        if !bucket.spend(&limits, tick, hz) {
+            over.push(s.shot_seq);
+        }
+    }
+    let _ = world.insert(weapon, bucket);
+    match world.resource_mut::<ServerRecord>() {
+        Some(index) => index.add_weapon(weapon),
+        None => {
+            let mut index = ServerRecord::default();
+            index.add_weapon(weapon);
+            world.insert_resource(index);
+        }
+    }
+    over
+}
+
+/// Rejects a client's claims on shots that overdrew their weapon's bucket
+/// (`HitRejectReason::FireRate`): the shot was refused, so the claim is judged and counted, not
+/// left unmatched.
+fn reject_overdrawn(
+    world: &mut World,
+    cx: &PredictionContext<'_>,
+    (weapon, pawn, slot): (Entity, Entity, u8),
+    overdrawn: &[u32],
+    used: &mut [bool; MAX_CLAIMS_PER_FRAME],
+) {
+    let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+        return;
+    };
+    let claims = cx.hit_claims(world, pawn);
+    let Some(mut lag) = world.remove_resource::<LagCompensator>() else {
+        return;
+    };
+    for &seq in overdrawn {
+        let found = claims
+            .iter()
+            .enumerate()
+            .find(|(i, c)| !used[*i] && c.slot == slot && c.shot == seq as u8);
+        let Some((i, claim)) = found else {
+            continue;
+        };
+        used[i] = true;
+        let verdict = HitVerdict::Rejected(HitRejectReason::FireRate);
+        lag.note_verdict(conn, &verdict, ViewCheck::Accepted);
+        world.send_event(HitResolved {
+            shooter: conn,
+            weapon,
+            shot_seq: seq,
+            claim: *claim,
+            verdict,
+            rewind_ms: 0.0,
+        });
+    }
+    world.insert_resource(lag);
 }
 
 /// The server's count of each client's claims this tick that matched no shot it fired.

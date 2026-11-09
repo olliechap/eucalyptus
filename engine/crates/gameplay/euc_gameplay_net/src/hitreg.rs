@@ -592,6 +592,7 @@ impl HitregRunner for HitregScenarios {
             total.origin_mismatch += v.origin_mismatch;
             total.too_old += v.too_old;
             total.in_cover += v.in_cover;
+            total.fire_rate += v.fire_rate;
             total.warmup += v.warmup;
             total.unclaimed += v.unclaimed;
             total.unmatched += v.unmatched;

@@ -193,6 +193,9 @@ pub struct VerdictCounts {
     pub too_old: u64,
     /// Claims on a hit the cover rule refused: left out of agreement, as `too_old` is.
     pub in_cover: u64,
+    /// Claims on a shot that overdrew its weapon's fire bucket (ACHT-02): a fault in the
+    /// server's own fire path, refused and left out of agreement.
+    pub fire_rate: u64,
     /// Claims judged before the connection's view times warmed up, traced in the live world:
     /// counted here only, apart from the kinds above and from agreement.
     pub warmup: u64,
@@ -218,6 +221,7 @@ impl VerdictCounts {
             + self.origin_mismatch
             + self.too_old
             + self.in_cover
+            + self.fire_rate
             + self.warmup
     }
 
@@ -225,7 +229,8 @@ impl VerdictCounts {
     /// target, in any zone, or both nothing), of those judged inside the rewind window after the
     /// warm-up, and the unmatched claims, which count as disagreements.
     pub fn agreement(&self) -> Option<f64> {
-        let judged = self.claims() - self.too_old - self.in_cover - self.warmup + self.unmatched;
+        let judged = self.claims() - self.too_old - self.in_cover - self.fire_rate - self.warmup
+            + self.unmatched;
         (judged > 0).then(|| (self.confirmed + self.adjusted + self.misses) as f64 / judged as f64)
     }
 
@@ -245,6 +250,7 @@ impl VerdictCounts {
             HitVerdict::Rejected(HitRejectReason::OriginMismatch) => self.origin_mismatch += 1,
             HitVerdict::Rejected(HitRejectReason::TooOld) => self.too_old += 1,
             HitVerdict::Rejected(HitRejectReason::TargetInCover) => self.in_cover += 1,
+            HitVerdict::Rejected(HitRejectReason::FireRate) => self.fire_rate += 1,
         }
     }
 }
@@ -263,6 +269,9 @@ pub enum HitRejectReason {
     /// The server's trace hit a target that had been in full cover for longer than
     /// `netcode.cover_grace_ms` when the shot was processed (NETC-07): no damage.
     TargetInCover,
+    /// The shot overdrew its weapon's [`crate::FireBucket`] (ACHT-02): the server's own fire
+    /// path fired faster than the weapon's rate. No damage.
+    FireRate,
 }
 
 /// The server's verdict on one hit claim, against its own trace of the shot.

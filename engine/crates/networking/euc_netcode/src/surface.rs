@@ -216,6 +216,7 @@ fn verdicts_json(v: &VerdictCounts) -> Value {
         "origin_mismatch": v.origin_mismatch,
         "too_old": v.too_old,
         "in_cover": v.in_cover,
+        "fire_rate": v.fire_rate,
         "warmup": v.warmup,
         "unclaimed": v.unclaimed,
         "unmatched": v.unmatched,

@@ -45,7 +45,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-14 | todo |
+| P3b | M | ACHT-01, GAME-14 | review |
 
 **Goal.** Validators check movement speed per mode and fire rate against gameplay's published limits.
 
@@ -61,6 +61,87 @@ xtask -- ci` (corrected by the GAME-14 plan ruling).
 `euc_anticheat/tests/limits.rs` is the fixture to build on. Still yours: the shared fire bucket's
 state in netcode beside `HitRejectReason::FireRate` (N1), a flag on `NetValidation` for ticks
 with an outside impulse (N2), the slack and the sweep.
+
+**Built.** Planned in `reviews/acht02-plan.md` and ruled in `reviews/acht02-plan-review.md`
+(approved with changes R1 to R11, and the Decision Maker addendum).
+- **Server record.** `euc_netcode::record`, a fence of its own: `ServerMotion { tick, feet, mode,
+  discontinuity_tick }` per networked pawn, `FireBucket` per weapon, `ServerRecord` listing both.
+  `euc_gameplay_net` writes `ServerMotion` after the step and gameplay's respawns on
+  `ServerInputs::tick`, and stamps a discontinuity for a respawn (the feet moved across
+  `gameplay.respawn`: `Respawned` is only readable a tick later), `MovementMode::External` and
+  the tick after it, a damage impulse, a moving ground body, and `mark_discontinuity`. It spends
+  the bucket once per server shot, refuses overdrawn shots, and rejects their claims with
+  `HitRejectReason::FireRate`. `MovementEnvelope` gains `step_up_m` and `snap_down_m`. The
+  record systems are pinned with `add_system_between`: `gameplay_net.record_before_respawn`
+  between `physics.sync_out` and `gameplay.respawn`, then `gameplay_net.respawn_mirrors` and
+  `gameplay_net.record_motion` before `gameplay.camera` (review finding 1). This moves gameplay's
+  respawn on a networked server: unpinned, the sort put `gameplay.respawn`, `gameplay.camera`,
+  `gameplay.saves` and the record ahead of `physics.step` (after `physics.sync_in`), so the record
+  read the previous tick's step. Now the respawn, the camera and the saves run after
+  `physics.sync_out`, so a respawn lands in the tick it is requested, after that tick's step, and
+  the camera follows it in the same tick. `gameplay_net.publish_interest` still runs before the
+  respawn, so a respawned pawn's relevancy view moves on the next tick.
+- **C1.** `LimitsTick` is gone: `NetValidation` ticks are `ServerInputs::tick`, and the docs say
+  so. `tests/limits.rs` checks the host passes `ServerInputs::tick` and that a hold counts server
+  ticks after a late install and a skipped run.
+- **Validators.** `MovementValidator` (the gain rule per axis, both modes' envelopes, the step
+  allowances, two skipped samples after a discontinuity, unowned pawns counted only),
+  `FireRateValidator`, `UnmatchedClaimValidator`; `Review` at most, `CheckCounters` as
+  `anticheat.*` gauges. Settings: `anticheat.movement_slack`, `anticheat.unmatched_window_s` and
+  `anticheat.unmatched_share`, read by `AntiCheatSettings` and live with `AntiCheatServer` in the
+  server loop (not marked live: nothing running reads them yet); no `movement_restrict_ticks`.
+  A sample with no envelope is `Info` and re-bases the next sample with one, so nothing is
+  judged on the state from before the gap (review finding 5). The fire validator logs a
+  weapon's first overdraw and counts the rest (N1).
+- **Fire bucket property test.** `euc_gameplay_net/tests/fire_bucket.rs`: the real weapon step in
+  `Auto`, `Single` and `Burst(3)` at 60, 600, 900 and 3,600 rpm, at 60 and 128 Hz, magazines of
+  4,000 and 30, held for 60 s and tapped with three seeds (192 cases): 0 overdraws. With the
+  cooldown cleared every tick, a 600 rpm automatic overdraws.
+- **Soak.** `euc_gameplay_net/tests/anticheat.rs`, 8 networked bots on `cross_continent` with
+  prediction and rollback over the standard course (sprint, jump, crouch, slide, ladder, mantle,
+  fall), one bot a strip of the floor (lanes A, B, C and E and the strips between them) behind a
+  wall across the floor's far end, every 600 ticks a respawn, a marked warp every 700 and a 30%
+  sprint buff 400 ticks in every 1,000; even bots carry the 600 rpm automatic, odd ones a
+  3,600 rpm one, and all a 300 rpm single and a 900 rpm burst. It counts each pawn's
+  discontinuity stamps and asserts they equal the script's respawns and warps (review finding
+  2). Two minutes at 60 Hz run in CI. Netcode refuses any rate but 60 Hz until P6
+  (`UnsupportedTickRate`), so there is no networked 128 Hz run: 128 Hz is covered by the
+  property test and the movement unit test at 128 Hz, and the networked run is a note on NETC-10
+  (review finding 6).
+- **What the stamp count found.** The first soak put bots 2 to 7 on the harness's default line,
+  past the floor's edge: they fell below the kill height and respawned on about half of all
+  ticks, so most of the soak was skipped samples. Moving them onto the floor then showed that an
+  owned pawn's respawn never stuck: prediction steps it from its mirrors, `gameplay.respawn` moved
+  only its gameplay state, and the next step put it back (a pawn below the kill height respawned
+  every other tick). `gameplay_net.respawn_mirrors` now writes a respawned pawn's mirrors, and
+  `an_owned_pawn_that_respawns_stays_respawned` pins it (78 stamps in 4 s without the fix, at
+  most 2 with it). The earlier person check ran on the broken soak and is replaced below.
+- **Person check (delegated, Decision Maker), rerun on the fixed soak.** `cargo test --release
+  -p euc_gameplay_net --test anticheat -- --ignored --nocapture`: 36,000 ticks at 60 Hz, 8 bots
+  on `cross_continent`: 0 movement and 0 fire-rate findings at `Review` or above, 0 `Restrict`;
+  movement excess 0 (unowned 0), fire overdraws 0, unmatched reviews 0, no events; stamps per
+  pawn 67, 67, 67, 66, 66, 66, 66, 66, each exactly its 60 respawns and 6 or 7 warps, so every
+  other tick of every pawn was judged. For the Decision Maker to sign again.
+- **Budget.** `bench_ac_16` and `bench_ac_150x60` in `euc_anticheat/tests/bench.rs` (release, this
+  container): the three validators take a median 0.0017 ms (p99 0.0033 ms) a tick for 16 players
+  against 0.15 ms, and 0.0179 ms (p99 0.0344 ms) for 150 players with 40 shots a tick against
+  0.50 ms. GAME-14's N1 refill is not needed.
+- **Outside moves.** A respawn (asserted stamped), a marked warp and a damage impulse are
+  clean; `MovementMode::External`, moved 12 m unmarked, is stamped entering and leaving and
+  clean; a pawn riding a kinematic platform at 9 m/s is stamped on the ride's ticks and clean;
+  an honest pawn sprinting, jumping, crouching and on the ladder for 600 ticks is never stamped
+  (the positive control); an unmarked raw move is `Review`, never `Restrict`. A schedule test
+  asserts `sync_out < record_before_respawn < respawn < respawn_mirrors < record_motion <
+  camera` with nothing else between the record systems.
+- **Unit tests from the review.** `motion.rs`: a gap with no envelope re-bases; a view reset
+  and an owner change drop the ceiling to the floor and check that sample not. `fire.rs`: the
+  unmatched share at the threshold is clean, just above it is `Info` at 29 claims and `Review`
+  at 30, each window is judged on its own claims, `FireRate` claims count in the denominator and
+  are never unmatched, a connection that left is forgotten, and no lag compensator is no event.
+  The honest `cross_continent` client runs 1,900 frames, three 10 s windows (finding 3). Gameplay has no launch pad, pawn impulse or placing
+  possession yet, and nothing applies a damage impulse to a pawn, so those stamps are ahead of
+  them: a game's launch, placement or warp calls `mark_discontinuity`, and a moving platform is
+  caught by the moving-ground check.
 
 ### ACHT-03 Visibility policy
 
