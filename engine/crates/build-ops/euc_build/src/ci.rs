@@ -170,6 +170,67 @@ impl CiReport {
     pub fn failed_step(&self) -> Option<&CiStepResult> {
         self.steps.iter().find(|s| s.status == StepStatus::Failed)
     }
+
+    /// The run's last line when nothing failed: `ci ok`, naming every skipped step and why, as
+    /// in `ci ok (skipped: cargo deny, not installed)` (BUILD-19).
+    pub fn ok_line(&self) -> String {
+        let skipped: Vec<String> = self
+            .steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Skipped)
+            .map(|s| match &s.message {
+                Some(why) => format!("{}, {why}", s.name),
+                None => s.name.clone(),
+            })
+            .collect();
+        if skipped.is_empty() {
+            "ci ok".to_string()
+        } else {
+            format!("ci ok (skipped: {})", skipped.join("; "))
+        }
+    }
+}
+
+/// The oldest version of a step's `requires` tool that counts as installed: cargo-deny 0.20, the
+/// schema `deny.toml` is written against (BUILD-19). Other tools have no floor.
+pub fn tool_floor(tool: &str) -> Option<(u32, u32, u32)> {
+    match tool {
+        "deny" => Some((0, 20, 0)),
+        _ => None,
+    }
+}
+
+/// Whether `cargo <tool> --version` printed a version the step can use: `None` when it is, else
+/// why not (`not installed`, or `0.18.9, older than 0.20.0`). `output` is `None` when the
+/// command did not run or failed.
+pub fn tool_missing(tool: &str, output: Option<&str>) -> Option<String> {
+    let Some(output) = output else {
+        return Some("not installed".to_string());
+    };
+    let floor = tool_floor(tool)?;
+    let version = output
+        .split_whitespace()
+        .find_map(|word| parse_version(word.trim_start_matches('v')));
+    match version {
+        Some(v) if v >= floor => None,
+        Some((a, b, c)) => Some(format!(
+            "{a}.{b}.{c}, older than {}.{}.{}",
+            floor.0, floor.1, floor.2
+        )),
+        None => Some(format!("its version is unreadable: {}", output.trim())),
+    }
+}
+
+fn parse_version(word: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = word.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts
+        .next()
+        .map(|p| p.split(|c: char| !c.is_ascii_digit()).next().unwrap_or(""))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
+    Some((major, minor, patch))
 }
 
 /// Runs the steps in order with `run`, stopping at the first that fails; the steps after it are
@@ -298,6 +359,40 @@ pub fn affected_crates(members: &[Member], changed: &[String]) -> Option<BTreeSe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cargo_deny_below_0_20_counts_as_missing() {
+        assert_eq!(tool_missing("deny", Some("cargo-deny 0.20.2\n")), None);
+        assert_eq!(tool_missing("deny", Some("cargo-deny 1.0.0")), None);
+        assert_eq!(
+            tool_missing("deny", Some("cargo-deny 0.18.9")).as_deref(),
+            Some("0.18.9, older than 0.20.0")
+        );
+        assert_eq!(tool_missing("deny", None).as_deref(), Some("not installed"));
+        assert!(tool_missing("deny", Some("cargo-deny")).is_some());
+        // A tool with no floor only has to run.
+        assert_eq!(tool_missing("vet", Some("cargo-vet 0.1.0")), None);
+    }
+
+    #[test]
+    fn the_ok_line_names_every_skipped_step() {
+        let pipeline = CiPipeline {
+            id: "fixture".into(),
+            steps: vec![step("fmt"), step("cargo deny"), step("miri")],
+        };
+        let report = run_pipeline(&pipeline, &mut |s| match s.name.as_str() {
+            "cargo deny" => StepOutcome::skipped("not installed"),
+            "miri" => StepOutcome::skipped("Miri is not installed"),
+            _ => StepOutcome::passed(1),
+        });
+        assert!(report.ok);
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (skipped: cargo deny, not installed; miri, Miri is not installed)"
+        );
+        let report = run_pipeline(&pipeline, &mut |_| StepOutcome::passed(1));
+        assert_eq!(report.ok_line(), "ci ok");
+    }
 
     fn step(name: &str) -> PipelineStep {
         PipelineStep {

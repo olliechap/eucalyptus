@@ -531,7 +531,7 @@ narrows and that target is checked like any other.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | BUILD-08 | todo |
+| P3b | S | BUILD-08 | review |
 
 **Scope.** `xtask ci` fails when a step's `requires` tool is missing, unless the run passes
 `--allow-missing deny` (or a like opt-out, which also covers a machine that cannot reach the
@@ -545,6 +545,16 @@ required step. Optional: fail on a passed `review by` date in a `deny.toml` igno
 **Spec.** `reviews/denyadv-pr322-review.md` (process gap) on the project mount; module spec
 Implementation status (CI graph as data) and the tool table's `cargo-deny` row;
 `engine/ci/pre-merge.ron`.
+
+**Built.** `xtask ci --allow-missing <tool>` (repeatable or comma-separated); without it a step
+whose `requires` tool is missing fails the run with the install command and the opt-out. cargo-deny
+below 0.20 counts as missing (`euc_build::tool_floor`, `tool_missing`). An opted-out step is
+`skipped` in `target/ci/report.json` with its reason, and the last line is
+`CiReport::ok_line`, for example `ci ok (skipped: cargo deny, not installed)`. `CONTRIBUTING.md`
+"Setting up" lists `cargo install cargo-deny --locked --version 0.20.2`, and its checks section
+names the opt-out. The optional `review by` check is not done. `engine/ci/pre-merge.ron` and
+`.github/workflows/engine.yml` are unchanged (protected).
+
 
 ## Module rules for implementers
 
