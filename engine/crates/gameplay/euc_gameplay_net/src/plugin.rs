@@ -179,7 +179,8 @@ impl GameplayNetPlugin {
 
     /// Adds this side's resources and world systems: on the server, handing pawns between
     /// prediction and `gameplay.movement` by ownership, publishing their rigs and unowned
-    /// pawns' mirrors, and feeding replication's interest management (`NetOrigin`, and each
+    /// pawns' mirrors, filling netcode's validation limits from the weapon library and each pawn's
+    /// params (GAME-14), and feeding replication's interest management (`NetOrigin`, and each
     /// owner's view and team in `NetViews`, GAME-41); on a client, giving replicated pawns their gameplay components and
     /// following the ones it does not predict. Install it after `euc_physics::PhysicsPlugin` and
     /// `euc_gameplay::GameplayPlugin`.
@@ -198,6 +199,13 @@ impl GameplayNetPlugin {
         match self.side {
             NetSide::Server => {
                 world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
+                // Before movement, and so before netcode's prediction systems and anti-cheat's
+                // validators (GAME-14).
+                world.add_system_before(
+                    MOVEMENT,
+                    desc(crate::validation::PUBLISH_LIMITS),
+                    crate::validation::publish_limits,
+                );
                 world.add_system_between(MOVEMENT, SYNC_IN, desc(PUBLISH_RIGS), publish_rigs);
                 if world.resource::<euc_replication::NetViews>().is_none() {
                     world.insert_resource(euc_replication::NetViews::default());

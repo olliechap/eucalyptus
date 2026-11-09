@@ -1067,6 +1067,16 @@ configuration; the memory per thread is reported.
 **Review.** Until it lands, the transport help and Risks state a thread's honest capacity at the
 defaults.
 
+**From the TRAN-18 bench (PR #387 review).** One release run after TRAN-18 lost 16 of 4,000
+honest inputs in port-rotating ticks and 8 in distributed ones; four earlier runs lost none.
+Before any external playtest relies on the batched backend or ACHT-04's rotating line:
+- run at least 5 release runs of each line (rotating and distributed) on quiet hardware and
+  record them on the dashboard;
+- add per-stage drop counters to the report (inbox full, per-source burst, per-IP bucket, AEAD
+  reject) to tell the bench's 50 ms settle from an IO-thread shortfall.
+
+**Resolution.** Open. If the loss reproduces on quiet hardware, it blocks TRAN-19.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

@@ -26,6 +26,8 @@
 //!   [`Prediction::interpolate`] keeps an [`InterpolationBuffer`] per remote entity, and the
 //!   client plugin draws it at the [`InterpolationClock`]'s render time, whose delay adapts to
 //!   the send rate and jitter and counts starvation.
+//! - GAME-14: [`ValidationLimits`] and [`NetValidation`], the server's bounds on predicted
+//!   movement and fire, which the game's net layer fills and anti-cheat reads (module `limits`).
 //!
 //! # Deriving `PredictedComponent`
 //!
@@ -225,6 +227,7 @@ mod clock;
 mod input;
 mod interp;
 mod lagcomp;
+mod limits;
 mod plugin;
 mod predict;
 mod press;
@@ -252,6 +255,7 @@ pub use channels::{
 pub use claim::{ClaimOutbox, FrameClaims, ShotClaim, MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM};
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
 pub use euc_netcode_macros::{Interpolated, PredictedComponent};
+pub use limits::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};
 
 /// Paths `#[derive(Interpolated)]` generates, so a game crate needs no edge of its own.
 #[doc(hidden)]

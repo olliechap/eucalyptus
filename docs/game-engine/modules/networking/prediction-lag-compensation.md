@@ -15,7 +15,7 @@
 |---|---|
 | Group | networking |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_netcode`, `euc_netcode_macros` (`#[predicted]`, `#[interpolated]` attributes) |
+| Crate(s) | `euc_netcode`, `euc_netcode_macros` (`#[predicted]`, `#[interpolated]` attributes). `euc_netcode::limits` holds the server's bounds on predicted actions (GAME-14): movement envelopes and fire limits, later vehicle limits, and nothing else, so no gameplay types, settings, detection logic or RPC limits; anything outside that fence moves the module to an L3 contracts crate, a `layers.ron` change for a person (`reviews/game14-plan-review.md`) |
 | Depends on | [replication](replication.md), [transport](transport.md), [physics](../simulation/physics.md) (`RewindBuffer::view_at`, `SceneQuery`, `step_subset`), [input](../gameplay/input.md) (`InputFrame`), [ecs](../core/ecs.md), [runtime-kernel](../core/runtime-kernel.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [gameplay-framework](../gameplay/gameplay-framework.md), [vehicles](../simulation/vehicles.md) (via gameplay registration), [animation](../simulation/animation.md) (via data, registered by gameplay), [anti-cheat](anti-cheat.md), [verification](../ai-tooling/verification.md) (bots), editor-shell (studio) (PIE net debugging), [telemetry-liveops](../build-ops/telemetry-liveops.md) (via metrics) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
@@ -63,6 +63,8 @@ an entry goes when its client leaves. `InputBufferStats::resync_reports` counts 
 whose margin was at least `RESYNC_ERROR_MS` off the target, the server's view of a client resync;
 anti-cheat restarts its warm-up when it grows.
 
+**Done (validation limits, GAME-14, review).** `euc_netcode::limits` holds the server's bounds on predicted actions, inside the fence in Crate(s): `MovementEnvelope` (horizontal, up and down speed, horizontal acceleration) per movement-mode code, and `FireLimits` (rounds a second, `min_interval_ticks` rounded down, burst, pellets, spread range, reload ticks) per wire weapon id, in the `ValidationLimits` resource with a `generation` that bumps on any change and `check_coverage`, which names missing modes and weapons for a match start to fail closed on. `NetValidation` on a pawn holds its own envelopes; a decrease keeps the previous ones in force for a hold the filler gives (the movement's stop time). Both are server-only, never replicated, in ordered containers. `euc_gameplay_net` fills them; a game with its own movement fills them itself (the module docs show how). The shared fire-rate bucket's state and `HitRejectReason::FireRate` are still to do.
+
 **Still to do.** Everything else below: the rest of hit registration, and rollback mode. Clock sync and the input buffer read no settings yet (callers and `NetcodeConfig` pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time is TRAN-15's on the batched backend (listen servers on `UdpIo` keep whole-tick margins), and 128 Hz waits for the tick-rate handshake.
 
 ## Purpose and scope
@@ -74,7 +76,10 @@ the server has not processed yet), and shows everyone else smoothly a few tens o
 the past (**interpolation**). On the server, it takes inputs on time, keeps the client's clock
 aligned, and when a client shoots, rewinds the targets to what that client saw before deciding
 the hit (**lag compensation**). It owns the hit-registration pipeline and a separate rollback mode
-for small deterministic games.
+for small deterministic games. On the server it also holds the bounds that predicted actions are
+judged against (`ValidationLimits`, `NetValidation`): how fast a pawn may move and how often a
+weapon may fire, filled by the game's net layer and read by its own verdicts and anti-cheat's
+validators, and only those (the scope fence in Crate(s)).
 
 Target outcome (README §2.3–2.4): input-to-photon ≤ 25 ms in competitive mode with no added
 input delay for movement and firing, server hit verdicts for 99% of shots within one RTT + 1

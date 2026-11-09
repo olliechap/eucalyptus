@@ -1811,6 +1811,9 @@ allocates twice per component per entity in the state history; size an entity's 
 
 **Spec.** Task slicing step 10.
 
+**From GAME-41.** The critical-path measurement includes `gameplay_net.publish_interest`, which
+writes `NetOrigin` and the views on the server tick before the send.
+
 ### REPL-13 Fair accumulators, quantisation profiles and JIP at 150
 
 | Milestone | Size | Depends on | Status |

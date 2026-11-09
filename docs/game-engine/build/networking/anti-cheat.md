@@ -51,9 +51,16 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 **Tests.** Injected-fault integration tests (speed hack, rapid fire) are caught; clean bots are not.
 
-**Done when.** `cargo test -p euc_anticheat -p euc_gameplay`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_anticheat`; `cargo run -p
+xtask -- ci` (corrected by the GAME-14 plan ruling).
 
 **Review.** No false positives in a 10-minute bot soak.
+
+**From GAME-14.** Read `ValidationLimits` and each pawn's `NetValidation` (netcode), filled by
+`euc_gameplay_net`; a missing limit is an `Info` "no data" finding, never a violation.
+`euc_anticheat/tests/limits.rs` is the fixture to build on. Still yours: the shared fire bucket's
+state in netcode beside `HitRejectReason::FireRate` (N1), a flag on `NetValidation` for ticks
+with an outside impulse (N2), the slack and the sweep.
 
 ### ACHT-03 Visibility policy
 

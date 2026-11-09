@@ -842,21 +842,79 @@ tests pass in spatial mode.
     `TeamOnly` badge, all in range. Every client holds both other pawns, team 1's clients see
     only each other's badge, and team 2's client sees none.
   - Every existing `euc_gameplay_net` test passes in spatial mode.
+- **Follow-ups (PR #387 review, non-blocking, filed here):**
+  - Document that a client keeps its last view and team after its pawn is gone, and confirm
+    `NetViews` drops a client's entry on disconnect, with one assertion if no test covers it.
+  - Document that the last pawn wins when several pawns share an owner.
+  - REPL-12's critical-path measurement includes `gameplay_net.publish_interest`.
 
 ### GAME-14 Anti-cheat validation data
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-08 | todo |
+| P3b | M | ACHT-01, GAME-08 | review |
 
 **Goal.** Weapons and movement publish the limits validators check (fire rate, spread bounds, max
 speeds per mode) as data.
 
 **Tests.** Validators read the limits from the asset; an injected fault is caught.
 
-**Done when.** `cargo test -p euc_gameplay -p euc_anticheat`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_anticheat`; `cargo run -p
+xtask -- ci` (corrected by the plan ruling).
 
 **Review.** Limits come from the same asset the game uses.
+
+**Plan ruling.** `reviews/game14-plan-review.md`: option B, the limit types in a fenced
+`euc_netcode::limits` filled by `euc_gameplay_net`, with no `layers.ron` change; R1 to R7.
+
+**Built (2026-11-09).**
+- `euc_netcode::limits` (R1, the fence in its module doc and the netcode spec's Crate(s) row):
+  - `MovementEnvelope` (horizontal, up and down speed, horizontal acceleration);
+  - `FireLimits::derive` (rounds a second, `min_interval_ticks` rounded down, burst, pellets,
+    spread range, reload ticks rounded down);
+  - `ValidationLimits` (a resource: envelopes by mode code, fire limits by weapon id, sorted
+    `Vec`s, a `generation`, `check_coverage` returning `MissingLimits`);
+  - `NetValidation` (a pawn's own envelopes, with a decrease held for the ticks the filler gives).
+  - The module doc shows how a game without `euc_gameplay_net` fills the resource (N4).
+- `euc_gameplay_net::validation` (R2 to R5):
+  - `gameplay_net.publish_limits`, a server world system before `gameplay.movement`, so before
+    netcode's prediction systems and anti-cheat's validators. It fills every weapon in the
+    library (keyed by the id `NetWeaponBinding.def` carries) and the default envelopes from
+    `NetPawnParams`, and each networked pawn's `NetValidation` from its own `MovementParams`. It
+    compares before it writes, so it allocates only on a change, and every change bumps the
+    generation in the same tick.
+  - A decrease holds the previous envelope for the pawn's `stop_time` in ticks, rounded up, plus
+    one, counted by the system's own tick so it does not depend on what else the game installs.
+  - The tick rate is the physics world's; a change recomputes every tick count.
+  - `envelope` per mode is lenient. Acceleration is the fastest of speeding up, braking and
+    turning round (`2 × speed / turn_time`, which movement uses). Falling keeps a slide's speed,
+    mantling is the vault path over its duration, and `External` is `UNBOUNDED`.
+  - `mode_code` is the wire `NetMode`, and `MODES` lists every variant; a test fails to compile
+    when one is added.
+  - `validation_coverage(world)` reports missing modes or weapons, for a match start to fail
+    closed on.
+  - `WeaponLibrary` gained `len`, `is_empty` and `iter`.
+- **Not built here.** The shared fire bucket and `HitRejectReason::FireRate` (N1), and flagging
+  outside impulses (N2), are ACHT-02's. Vehicle limits (N3) come with vehicles. Weapon
+  instances cannot change their own rate or spread yet, so limits are per def.
+- **Tests:**
+  - `euc_netcode` (unit): 600 rpm at 60 and 128 Hz gives 6 and 12 ticks; bad numbers derive
+    nothing; the generation bumps only on a change; coverage names what is missing; a decrease
+    is held.
+  - `euc_gameplay_net` (`tests/validation.rs`):
+    - the limits equal the library's defs, a weapon added mid-match has limits after one tick,
+      and an edited def (600 to 300 rpm) moves them;
+    - a client world holds neither type;
+    - a buff raises the sprint envelope in the tick it lands, and its end holds it 5 to 7 ticks.
+  - `euc_anticheat` (`tests/limits.rs`; dev-dependencies on the gameplay crates, test only,
+    turning on no feature, R3): the real `AntiCheatServer` over a server world built as a game
+    builds it, with two test validators.
+    - 95% of sprint is clean, and 1.5 times is caught.
+    - A buffed pawn at 95% of its buffed sprint is clean, and slowing after the buff ends is
+      clean (it fails with no hold).
+    - 1.5 times the base envelope after the hold is caught.
+    - Shots 6 ticks apart at 600 rpm are clean, and 2 apart are caught.
+    - A weapon with no limits gives three `Info` "no data" findings and no violation.
 
 ### GAME-15 Vehicle seats, mounts and races
 
