@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use euc_ecs::World;
+use euc_ecs::{EntityGuid, World};
 use euc_gameplay::camera::{CameraMode, CameraParams, CameraRig, CameraView};
 use euc_gameplay::harness::{Script, TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::*;
@@ -15,7 +15,7 @@ fn fwd() -> MoveIntent {
 
 fn harness_with_saves() -> TraversalHarness {
     let (mut h, _) = TraversalHarness::on_course(0, MovementParams::default(), |c| c.gap).unwrap();
-    h.world.insert(h.pawn, Persistent { save_id: 7 }).unwrap();
+    persist(&mut h.world, h.pawn).unwrap();
     let mut saves = Saves::new(MemorySaveStorage::new());
     saves.game_version = "test".into();
     saves.autosave_interval_secs = 0.0;
@@ -105,11 +105,12 @@ fn sample_game() -> SaveGame {
         },
         global: GlobalSave {
             pawns: vec![PawnSave {
-                save_id: 3,
+                guid: EntityGuid(3),
                 transform: WorldTransform::at(harness::wp(1.0, 2.0, 3.0)),
                 movement: None,
                 respawn: None,
             }],
+            minter: None,
         },
         subsystems: vec![SubsystemBlob {
             key: "narrative".into(),
@@ -169,7 +170,7 @@ fn damaged_and_newer_files_are_refused() {
     assert!(matches!(codec.decode(&junk), Err(SaveError::Corrupt(_))));
 }
 
-/// Pretend schema 1 called the game version `build`; schema 2 renamed it.
+/// Pretend this build's schema called the game version `build`, and the next one renamed it.
 fn rename_build(value: &mut serde_json::Value) -> Result<(), String> {
     let header = value
         .get_mut("header")
@@ -182,25 +183,27 @@ fn rename_build(value: &mut serde_json::Value) -> Result<(), String> {
 
 #[test]
 fn older_schemas_are_migrated() {
-    let v1 = SaveCodec::new(1, Vec::new());
+    let v1 = SaveCodec::new(SAVE_SCHEMA, Vec::new());
     let mut old = serde_json::to_value(sample_game()).unwrap();
     let header = old["header"].as_object_mut().unwrap();
     let version = header.remove("game_version").unwrap();
     header.insert("build".into(), version);
     let file = v1
-        .encode_payload(1, &serde_json::to_vec(&old).unwrap())
+        .encode_payload(SAVE_SCHEMA, &serde_json::to_vec(&old).unwrap())
         .unwrap();
 
-    let v2 = SaveCodec::new(
-        2,
-        vec![Migration {
-            from: 1,
-            apply: rename_build,
-        }],
-    );
+    let mut migrations = engine_migrations();
+    migrations.push(Migration {
+        from: SAVE_SCHEMA,
+        apply: rename_build,
+    });
+    let v2 = SaveCodec::new(SAVE_SCHEMA + 1, migrations);
     assert_eq!(v2.decode(&file).unwrap(), sample_game());
-    let no_path = SaveCodec::new(2, Vec::new());
-    assert_eq!(no_path.decode(&file), Err(SaveError::MissingMigration(1)));
+    let no_path = SaveCodec::new(SAVE_SCHEMA + 1, engine_migrations());
+    assert_eq!(
+        no_path.decode(&file),
+        Err(SaveError::MissingMigration(SAVE_SCHEMA))
+    );
     let current = v2.encode(&sample_game()).unwrap();
     assert_eq!(v2.decode(&current).unwrap(), sample_game());
 }

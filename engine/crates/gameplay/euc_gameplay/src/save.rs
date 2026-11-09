@@ -14,6 +14,12 @@
 //! Files from a newer format or schema are refused. Older schemas are brought forward by the
 //! codec's [`Migration`]s, one version at a time, before the payload is parsed. The spec's zstd
 //! sections and reflect-binary payload wait for those dependencies.
+//!
+//! A saved entity's identity is its [`EntityGuid`] (GAME-31): a [`Persistent`] entity is saved
+//! under its guid and a load finds it with [`World::guid_entity`]. Persistent entities spawned in
+//! play take runtime guids from the world's [`GuidMinter`] ([`persist`]); the save owns minter id
+//! 0 and writes the minter's state in the same save as the entities, so a loaded game never mints
+//! a guid it has already given out.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -21,7 +27,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use euc_ecs::{Component, Resource, World};
+use euc_ecs::{Component, Entity, EntityGuid, GuidMinter, GuidMinterState, Resource, World};
 use euc_physics::WorldTransform;
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +36,12 @@ use crate::{CharacterMovement, RespawnPoint};
 pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
 /// Container format this build reads and writes.
 pub const SAVE_FORMAT: u16 = 1;
-/// Payload schema this build writes. Raise it, and add a [`Migration`], when `SaveGame` changes.
-pub const SAVE_SCHEMA: u32 = 1;
+/// Payload schema this build writes. Raise it, and add a [`Migration`] to [`engine_migrations`],
+/// when `SaveGame` changes. Schema 2 (GAME-31) keys entities by guid instead of `save_id`.
+pub const SAVE_SCHEMA: u32 = 2;
+/// The [`GuidMinter`] id the save owns: persistent entities spawned in play get their runtime
+/// guids from it.
+pub const SAVE_MINTER_ID: u32 = 0;
 const HEADER_LEN: usize = 18;
 const HASH_LEN: usize = 32;
 
@@ -61,6 +71,12 @@ pub enum SaveError {
     Io(String),
     #[error("save participant {key}: {message}")]
     Participant { key: String, message: String },
+    /// A [`Persistent`] entity with no [`EntityGuid`] at capture: give it one with [`persist`].
+    #[error("persistent entity {0:?} has no EntityGuid")]
+    NoGuid(Entity),
+    /// The save's guid minter could not mint or resume.
+    #[error("save guid minter: {0}")]
+    Minter(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,18 +95,20 @@ pub struct SaveHeader {
     pub kind: SaveKind,
 }
 
-/// Stable id for an entity whose state goes into saves.
+/// Marks an entity whose state goes into saves. Its identity in a save is its [`EntityGuid`]:
+/// an authored or derived guid for level and prefab content, a minted one ([`persist`]) for an
+/// entity spawned in play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Persistent {
-    pub save_id: u64,
-}
+pub struct Persistent;
 
 impl Component for Persistent {}
 
 /// One persistent entity's saved state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PawnSave {
-    pub save_id: u64,
+    /// The entity's identity, written as its `u64` bits.
+    #[serde(with = "guid_bits")]
+    pub guid: EntityGuid,
     pub transform: WorldTransform,
     pub movement: Option<CharacterMovement>,
     pub respawn: Option<RespawnPoint>,
@@ -98,7 +116,68 @@ pub struct PawnSave {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GlobalSave {
+    /// Sorted by guid.
     pub pawns: Vec<PawnSave>,
+    /// The world's [`GuidMinter`] when the save was taken; `None` when the world had none.
+    #[serde(default)]
+    pub minter: Option<GuidMinterState>,
+}
+
+/// `EntityGuid` as its bits in a save payload; 0 is refused.
+mod guid_bits {
+    use euc_ecs::EntityGuid;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(guid: &EntityGuid, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(guid.0)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<EntityGuid, D::Error> {
+        match u64::deserialize(d)? {
+            0 => Err(serde::de::Error::custom("entity guid 0 is reserved")),
+            bits => Ok(EntityGuid(bits)),
+        }
+    }
+}
+
+/// Schema 1 to 2 (GAME-31): each `global.pawns[i].save_id` becomes `guid` with the same bits,
+/// `EntityGuid(save_id)`. A `save_id` of 0, or one with bit 63 set (only minted runtime guids
+/// carry it), is refused as damaged.
+pub const MIGRATE_SAVE_IDS_TO_GUIDS: Migration = Migration {
+    from: 1,
+    apply: migrate_save_ids_to_guids,
+};
+
+fn migrate_save_ids_to_guids(value: &mut serde_json::Value) -> Result<(), String> {
+    let Some(pawns) = value
+        .pointer_mut("/global/pawns")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    for pawn in pawns {
+        let Some(fields) = pawn.as_object_mut() else {
+            return Err("damaged: a saved pawn is not an object".into());
+        };
+        let id = fields
+            .remove("save_id")
+            .ok_or("damaged: a saved pawn has no save_id")?;
+        let id = id.as_u64().ok_or("damaged: a save_id is not a u64")?;
+        if id == 0 {
+            return Err("damaged: save_id 0".into());
+        }
+        if id & EntityGuid::RUNTIME_BIT != 0 {
+            return Err(format!("damaged: save_id {id:#x} has bit 63 set"));
+        }
+        fields.insert("guid".into(), id.into());
+    }
+    Ok(())
+}
+
+/// The engine's save migrations, oldest first. A game that builds its own [`SaveCodec`] passes
+/// these ahead of its own.
+pub fn engine_migrations() -> Vec<Migration> {
+    vec![MIGRATE_SAVE_IDS_TO_GUIDS]
 }
 
 /// An opaque, versioned blob from a [`SaveParticipant`].
@@ -147,8 +226,9 @@ pub struct SaveCodec {
 }
 
 impl Default for SaveCodec {
+    /// [`SAVE_SCHEMA`] with [`engine_migrations`].
     fn default() -> Self {
-        Self::new(SAVE_SCHEMA, Vec::new())
+        Self::new(SAVE_SCHEMA, engine_migrations())
     }
 }
 
@@ -347,7 +427,56 @@ impl SaveStorage for MemorySaveStorage {
     }
 }
 
-/// Builds a [`SaveGame`] from every [`Persistent`] entity and every participant.
+/// Gives `entity` a place in saves: marks it [`Persistent`] and, when it has no [`EntityGuid`],
+/// gives it a runtime guid from the world's [`GuidMinter`] (minter [`SAVE_MINTER_ID`], added
+/// when the world has none). Returns its guid. Call it for an entity spawned in play; level and
+/// prefab content already carries an authored or derived guid.
+pub fn persist(world: &mut World, entity: Entity) -> Result<EntityGuid, SaveError> {
+    let guid = match world.get::<EntityGuid>(entity) {
+        Some(&guid) => guid,
+        None => {
+            if world.resource::<GuidMinter>().is_none() {
+                let minter = GuidMinter::new(SAVE_MINTER_ID)
+                    .map_err(|e| SaveError::Minter(e.to_string()))?;
+                world.insert_resource(minter);
+            }
+            let guid = world
+                .resource_mut::<GuidMinter>()
+                .ok_or_else(|| SaveError::Minter("no GuidMinter".into()))?
+                .mint()
+                .map_err(|e| SaveError::Minter(e.to_string()))?;
+            world
+                .assign_guid(entity, guid)
+                .map_err(|e| SaveError::Minter(e.to_string()))?;
+            guid
+        }
+    };
+    world
+        .insert(entity, Persistent)
+        .map_err(|e| SaveError::Minter(e.to_string()))?;
+    Ok(guid)
+}
+
+/// [`persist`] for every [`Persistent`] entity with no guid yet, in entity order. The saves
+/// system runs it before each save, so a marker added without [`persist`] still saves.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
+pub fn persist_unidentified(world: &mut World) -> Result<(), SaveError> {
+    let mut bare: Vec<Entity> = world
+        .entities_with::<Persistent>()
+        .into_iter()
+        .filter(|&e| world.get::<EntityGuid>(e).is_none())
+        .collect();
+    bare.sort_unstable_by_key(|e| e.to_bits());
+    for e in bare {
+        persist(world, e)?;
+    }
+    Ok(())
+}
+
+/// Builds a [`SaveGame`] from every [`Persistent`] entity, the world's [`GuidMinter`] state and
+/// every participant. A persistent entity with no [`EntityGuid`] is refused with
+/// [`SaveError::NoGuid`]; one with no `WorldTransform` is not saved.
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
 pub fn capture_save(
@@ -355,24 +484,26 @@ pub fn capture_save(
     participants: &[Arc<dyn SaveParticipant>],
     header: SaveHeader,
 ) -> Result<SaveGame, SaveError> {
-    let mut pawns: Vec<PawnSave> = world
-        .entities_with::<Persistent>()
-        .into_iter()
-        .filter_map(|e| {
-            Some(PawnSave {
-                save_id: world.get::<Persistent>(e)?.save_id,
-                transform: *world.get::<WorldTransform>(e)?,
-                movement: world
-                    .get::<CharacterMovement>(e)
-                    .map(|m| CharacterMovement {
-                        ground_body: None,
-                        ..m.clone()
-                    }),
-                respawn: world.get::<RespawnPoint>(e).copied(),
-            })
-        })
-        .collect();
-    pawns.sort_by_key(|p| p.save_id);
+    let mut pawns = Vec::new();
+    for e in world.entities_with::<Persistent>() {
+        let guid = *world.get::<EntityGuid>(e).ok_or(SaveError::NoGuid(e))?;
+        let Some(&transform) = world.get::<WorldTransform>(e) else {
+            continue;
+        };
+        pawns.push(PawnSave {
+            guid,
+            transform,
+            movement: world
+                .get::<CharacterMovement>(e)
+                .map(|m| CharacterMovement {
+                    ground_body: None,
+                    ..m.clone()
+                }),
+            respawn: world.get::<RespawnPoint>(e).copied(),
+        });
+    }
+    pawns.sort_by_key(|p| p.guid);
+    let minter = world.resource::<GuidMinter>().map(GuidMinter::state);
     let mut subsystems = Vec::new();
     for participant in participants {
         subsystems.push(SubsystemBlob {
@@ -383,33 +514,56 @@ pub fn capture_save(
     }
     Ok(SaveGame {
         header,
-        global: GlobalSave { pawns },
+        global: GlobalSave { pawns, minter },
         subsystems,
         cells: Vec::new(),
     })
 }
 
-/// Applies a save to the live world. Entities are matched by [`Persistent::save_id`]; saved
-/// ids with no live entity are skipped and counted in the result.
-// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
-#[allow(deprecated)]
+/// What [`restore_save`] did to the live world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// Live entities found by guid and patched.
+    pub patched: usize,
+    /// Saved entities with no live entity, spawned with their saved guid.
+    pub spawned: usize,
+}
+
+/// Applies a save to the live world. Each saved entity is found with [`World::guid_entity`] and
+/// patched; one with no live entity is spawned with its saved guid and [`Persistent`]. The
+/// world's [`GuidMinter`] resumes from the saved state, or from the live one when that is
+/// further on, so it never mints a guid either has given out.
 pub fn restore_save(
     world: &mut World,
     game: &SaveGame,
     participants: &[Arc<dyn SaveParticipant>],
-) -> Result<usize, SaveError> {
-    let mut live = BTreeMap::new();
-    for e in world.entities_with::<Persistent>() {
-        if let Some(p) = world.get::<Persistent>(e) {
-            live.insert(p.save_id, e);
-        }
-    }
-    let mut missing = 0;
-    for saved in &game.global.pawns {
-        let Some(&e) = live.get(&saved.save_id) else {
-            missing += 1;
-            continue;
+) -> Result<Restored, SaveError> {
+    if let Some(saved) = game.global.minter {
+        let state = match world.resource::<GuidMinter>().map(GuidMinter::state) {
+            Some(live) if live.minter_id == saved.minter_id && live.next > saved.next => live,
+            _ => saved,
         };
+        let minter =
+            GuidMinter::from_state(state).map_err(|e| SaveError::Corrupt(e.to_string()))?;
+        world.insert_resource(minter);
+    }
+    let mut restored = Restored::default();
+    for saved in &game.global.pawns {
+        let e = match world.guid_entity(saved.guid) {
+            Some(e) => {
+                restored.patched += 1;
+                e
+            }
+            None => {
+                let e = world.spawn();
+                world
+                    .assign_guid(e, saved.guid)
+                    .map_err(|err| SaveError::Corrupt(err.to_string()))?;
+                restored.spawned += 1;
+                e
+            }
+        };
+        let _ = world.insert(e, Persistent);
         let _ = world.insert(e, saved.transform);
         if let Some(m) = &saved.movement {
             // A body handle from another physics world means nothing here.
@@ -428,7 +582,7 @@ pub fn restore_save(
             p.load(world, blob.version, &blob.data)?;
         }
     }
-    Ok(missing)
+    Ok(restored)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -587,7 +741,10 @@ impl Saves {
         };
         for (ticket, slot, op) in pending {
             let (kind, result) = match op {
-                SaveOp::Save(kind) => (Some(kind), Self::save_now(world, &slot, kind)),
+                SaveOp::Save(kind) => (
+                    Some(kind),
+                    persist_unidentified(world).and_then(|()| Self::save_now(world, &slot, kind)),
+                ),
                 SaveOp::Load => (None, Self::load_now(world, &slot)),
             };
             if let Some(saves) = world.resource_mut::<Saves>() {

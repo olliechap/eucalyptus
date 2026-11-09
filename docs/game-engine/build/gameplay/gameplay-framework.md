@@ -1343,7 +1343,7 @@ in the engine pushes a settings change into it yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09, ECS-18 | todo |
+| P3b | S | ECS-09, ECS-18 | review |
 
 **Scope.** `Persistent` becomes a marker and its `save_id: u64` is retired. `build_save` writes
 each persistent entity's `EntityGuid`, and `restore_save` matches with `World::guid_entity`
@@ -1359,6 +1359,8 @@ section stores the minter state. Bump the save version, with a migration that ma
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
 and 10.6.
+
+**Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid and returns `Restored { patched, spawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 and ECS-18 (review).
 
 ### GAME-32 Sight-blocking volumes
 
