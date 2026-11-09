@@ -14,7 +14,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use euc_reflect::settings::SettingValue;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{AccountId, BuildId};
+use crate::event::{BuildId, TelemetryAccount};
 use crate::policy::valid_region;
 use crate::upload::{Request, Transport, CONFIG_PATH};
 use crate::TelemetryError;
@@ -141,7 +141,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 
 /// Which bucket (0 to 99) an account falls in for an id: a cvar for rollouts, an experiment id
 /// for experiments. Stable for the life of the account and the id.
-pub fn rollout_bucket(account: AccountId, id: &str) -> u8 {
+pub fn rollout_bucket(account: TelemetryAccount, id: &str) -> u8 {
     // FNV-1a, 64-bit: fixed, portable and fast.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in account.0.to_le_bytes().iter().chain(id.as_bytes()) {
@@ -307,7 +307,7 @@ impl ConfigCache {
     /// same cvar wins when applied in order).
     pub fn values(
         &self,
-        account: Option<AccountId>,
+        account: Option<TelemetryAccount>,
         region: &str,
         build: BuildId,
     ) -> Vec<(String, SettingValue)> {
@@ -441,7 +441,7 @@ mod tests {
         cache.accept(&signed.to_bytes().unwrap(), ok).unwrap();
         let mut inside = 0;
         for id in 0..10_000u64 {
-            let a = AccountId(id);
+            let a = TelemetryAccount(id);
             assert_eq!(
                 rollout_bucket(a, "r.rollout"),
                 rollout_bucket(a, "r.rollout")
@@ -452,7 +452,7 @@ mod tests {
             }
         }
         assert!((900..=1100).contains(&inside), "{inside} of 10,000 at 10%");
-        let elsewhere = cache.values(Some(AccountId(1)), "eu", BuildId(9));
+        let elsewhere = cache.values(Some(TelemetryAccount(1)), "eu", BuildId(9));
         assert_eq!(elsewhere.len(), 1, "region filter");
         let old = cache.values(None, "oce", BuildId(1));
         assert_eq!(old.len(), 1, "build filter and no account");

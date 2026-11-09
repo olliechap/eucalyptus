@@ -419,7 +419,9 @@ fn the_login_region_reaches_telemetry_uploads() {
 
     // The documented call on `OnlineClient::residency_region`.
     let mut telemetry = telemetry_client();
-    let account = online.telemetry_id().map(|t| euc_telemetry::AccountId(t.0));
+    let account = online
+        .telemetry_id()
+        .map(|t| euc_telemetry::TelemetryAccount(t.0));
     let region = online.residency_region().unwrap_or("");
     telemetry.set_account(account, region).unwrap();
     start(&telemetry);

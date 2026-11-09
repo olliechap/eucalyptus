@@ -156,9 +156,19 @@ pub struct EventId(pub u16);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SessionId(pub u64);
 
-/// An online-services account id.
+/// Telemetry's pseudonym for an account (TELE-13): the random per-account id the account service
+/// issues at login (`LoginResponse::telemetry_id`, `euc_online::OnlineClient::telemetry_id`) and
+/// destroys with the account, so a deleted account's events cannot be joined to its ledger or its
+/// anti-cheat cases. Set it only from that id, never from an online-services account id. It lives
+/// as long as the account, so rollout and experiment buckets stay stable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct AccountId(pub u64);
+pub struct TelemetryAccount(pub u64);
+
+/// The old name of [`TelemetryAccount`].
+#[deprecated(
+    note = "renamed TelemetryAccount (TELE-13); set it only from the account service's telemetry id"
+)]
+pub type AccountId = TelemetryAccount;
 
 /// The build that produced an event or a crash: the 64-bit id packaging stamps, shown as 16 hex
 /// digits.
@@ -189,7 +199,7 @@ pub struct TelemetryEvent {
     pub name: EventId,
     pub time_s: f64,
     pub session: SessionId,
-    pub account: Option<AccountId>,
+    pub account: Option<TelemetryAccount>,
     pub build_id: BuildId,
     pub props: Vec<Prop>,
 }
@@ -292,7 +302,7 @@ impl EventRegistry {
         name: &str,
         time_s: f64,
         session: SessionId,
-        account: Option<AccountId>,
+        account: Option<TelemetryAccount>,
         build_id: BuildId,
         props: &[(&str, Prop)],
     ) -> Result<TelemetryEvent, TelemetryError> {
@@ -391,7 +401,7 @@ impl EventRegistry {
             account: value
                 .get("account")
                 .and_then(|v| v.as_u64())
-                .map(AccountId)
+                .map(TelemetryAccount)
                 .filter(|_| schema.account),
             build_id: value
                 .get("build")
@@ -607,7 +617,7 @@ mod tests {
                 "session.end",
                 12.5,
                 SessionId(7),
-                Some(AccountId(99)),
+                Some(TelemetryAccount(99)),
                 BuildId(0xabc),
                 &[
                     ("crashed", Prop::Bool(false)),
@@ -628,7 +638,7 @@ mod tests {
                 "perf.hitch",
                 1.0,
                 SessionId(7),
-                Some(AccountId(99)),
+                Some(TelemetryAccount(99)),
                 BuildId(1),
                 &[
                     ("frame_ms", Prop::Float(40.0)),
