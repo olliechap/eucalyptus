@@ -43,3 +43,5 @@ disallowed_types = "deny"
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_platform = { workspace = true }
+# A client's wiring of smoke to its `Occluding` emitter, in tests/sight.rs.
+euc_vfx = { workspace = true }

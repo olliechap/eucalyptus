@@ -121,6 +121,18 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "gameplay.sight_block_opacity",
+            name: "Smoke blocking opacity",
+            help: "How opaque a sight line through smoke must be to block it, for server line of sight and bots' perception. It matches the opacity competitive smoke draws at a floor of 1, so a line that looks this opaque is blocked.",
+            section: "Sight",
+            kind: Float(min: 0.05, max: 0.999),
+            default: 0.9,
+            scope: Game,
+            phase: 3,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "gameplay.weapons.default_shot_noise_m",
             name: "Default gunshot noise",
             help: "How far a shot is heard, in metres, for a weapon whose noise is a gunshot with no radius of its own. NPC hearing and anti-cheat's visibility policy read the noise. A weapon is silent only when its data says so.",

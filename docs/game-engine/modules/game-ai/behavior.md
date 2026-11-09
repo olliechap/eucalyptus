@@ -44,6 +44,8 @@
 
 **Done (bounded path cost, BEH-18).** The `PathCost` test runs navigation's bounded cost query (`PathCostQuery`, NAV-12) instead of a full path search. Its value is the search's cost (metres through polygon edges, weighted by area cost), it stops at `EQS_PATH_MAX_NODES` (64) polygons, and a filter's `max` is its cost limit, so a candidate that is too far, or behind a shut door, comes back as infinite without an unbounded search. Each polygon it expands spends one evaluation of `ai.eqs_evals_per_tick` on top of the test's own; a test may end a tick over the budget by at most 64, and `EqsScheduler` takes that out of the next tick, so the spend never runs ahead of the budget. Each query keeps one reused search. The cover, flank and retreat golden scenarios are unchanged, and `unreachable_targets_stay_within_the_budget` (a room behind a shut door) shows the node limit and the budget holding. `bench_eqs_flank` now measures about 16 µs in release.
 
+**Done (smoke in sight checks, GAME-32).** `SightBlockers` is a resource of plain `euc_math::SightVolume`s and a blocking depth that gameplay writes each tick, since this crate sits below gameplay. Perception does not see a sight point when the volumes' summed optical depth from the eye reaches the blocking depth, and the EQS `LineOfSight` test fails there too (`EqsEnv::sight_blockers`). Tests are in gameplay's `tests/sight.rs`.
+
 **Still to do.** Taking cover and flanking from squad orders, threat maps, the studio debugger panel, utility sets, GOAP and the intent layer. Brains do not request paths yet.
 
 ## Purpose and scope

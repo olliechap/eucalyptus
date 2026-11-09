@@ -234,6 +234,8 @@ pub struct EqsEnv<'a> {
     /// Which colliders block a line of sight.
     pub sight_filter: &'a QueryFilter,
     pub cover: Option<&'a CoverIndex>,
+    /// Smoke the line-of-sight test sees through only below its blocking depth (GAME-32).
+    pub sight_blockers: Option<&'a crate::SightBlockers>,
 }
 
 /// A candidate that passed every filter.
@@ -435,7 +437,8 @@ impl EqsRun {
                 let blocked = env
                     .physics
                     .raycast(&ray, env.sight_filter)
-                    .is_some_and(|h| h.distance < len - 0.05);
+                    .is_some_and(|h| h.distance < len - 0.05)
+                    || env.sight_blockers.is_some_and(|s| s.blocks(a, b));
                 if blocked {
                     0.0
                 } else {

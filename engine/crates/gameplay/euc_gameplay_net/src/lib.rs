@@ -61,6 +61,7 @@ mod mirror;
 mod plugin;
 mod projectile;
 mod record;
+mod sight;
 mod validation;
 mod weapon;
 
@@ -80,6 +81,7 @@ pub use projectile::{
 pub use record::{
     mark_discontinuity, MotionDiscontinuity, RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,
 };
+pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
 pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };

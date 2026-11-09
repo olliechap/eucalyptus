@@ -21,6 +21,7 @@ pub mod hsm;
 mod perception;
 mod runtime;
 mod scheduler;
+mod sight;
 mod tasks;
 mod tree;
 
@@ -59,6 +60,7 @@ pub use scheduler::{
     AiLod, Brain, BrainAssetId, BrainFlags, BrainScheduler, BrainSlot, FactionId, SchedulerStats,
     ThinkReason, WakeReason, SETTING_KEYS,
 };
+pub use sight::SightBlockers;
 pub use tree::{
     AbortMode, BehaviorTree, BrainCtx, BtNode, BtNodeDef, BtRunner, BtState, BtStatus, BtTask,
     BtTaskRegistry, BtTrace, CmpOp, NodeState, Param, ParamDef, TaskParams, TREE_FORMAT_VERSION,
