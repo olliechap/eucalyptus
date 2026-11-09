@@ -66,6 +66,11 @@ fn main() {
 fn batched_io_hot_path_does_not_allocate() {
     let config = TransportConfig {
         io_threads: 1,
+        // Rounds of 64 back to back from one peer: the per-source budget refills between them
+        // at twice this rate (its burst stays capped at an eighth of the inbox). The shed path's
+        // allocations are covered by `hot_path_alloc`.
+        recv_datagrams_per_s: 100_000,
+        recv_burst: 25_000,
         ..TransportConfig::default()
     };
     let mut io = ServerUdpIo::bind(local(), &config).unwrap();

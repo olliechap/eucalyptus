@@ -145,6 +145,11 @@ pub struct EndpointCounters {
     /// before any parsing. They are not malformed, and never count toward rate limits or bans.
     pub foreign_datagrams: u64,
     pub rate_limited_drops: u64,
+    /// Datagrams of connected peers dropped unopened over their receive budget
+    /// (`net.recv_datagrams_per_s`, TRAN-17). Each also counts in that connection's
+    /// `TransportStats::rate_limited_drops`. Unauthenticated evidence, since the datagrams are
+    /// never opened: never toward a ban, and `Info`-only in anti-cheat.
+    pub flood_drops: u64,
     pub banned_drops: u64,
     /// Tokens refused: expired, unopenable, for another server, or replayed.
     pub tokens_refused: u64,
@@ -1192,7 +1197,7 @@ impl Endpoint {
         if conn.state != ConnectionState::Challenged {
             return true;
         }
-        let Some((_, tag_at)) = conn.open(now, header, data) else {
+        let Some((_, tag_at)) = conn.screen_open(now, header, data) else {
             return false;
         };
         let body = &data[HEADER_BYTES..tag_at];
@@ -1288,7 +1293,27 @@ impl Endpoint {
         ) {
             return true;
         }
-        let Some((seq, tag_at)) = conn.open(now, header, data) else {
+        // TRAN-17's order: id, address and state (above), the replay window and the ahead bound,
+        // then the receive budget, then the AEAD. A datagram that fails a check never spends
+        // the budget, so neither a spoofer from another address nor a replay from the peer's
+        // own address can drain it. The budget refills by arrival time, so datagrams that
+        // waited out a long tick are not shed for it.
+        let Some(seq) = conn.screen(header, data) else {
+            conn.stats.malformed_packets += 1;
+            return false;
+        };
+        if self.role == EndpointRole::Server
+            && !conn.spend_recv(
+                at,
+                now,
+                self.config.recv_datagrams_per_s,
+                self.config.recv_burst,
+            )
+        {
+            self.counters.flood_drops += 1;
+            return true;
+        }
+        let Some((seq, tag_at)) = conn.open(now, seq, header, data) else {
             conn.stats.malformed_packets += 1;
             return false;
         };
@@ -1758,12 +1783,36 @@ mod tests {
             .unwrap()
     }
 
-    /// A connected pair on `mixed_layout`, with send budgets lifted, and the time.
+    /// A connected pair on `mixed_layout`, with send budgets and the server's receive budget
+    /// lifted (the TRAN-12 floods must reach the connection), and the time.
     fn connected_pair() -> (Endpoint, Endpoint, ConnectionId, ConnectionId, NetInstant) {
+        connected_pair_with(1_000_000, 1_000_000)
+    }
+
+    /// [`connected_pair`] with the server's receive budget at `per_s` and `burst`.
+    fn connected_pair_with(
+        per_s: u32,
+        burst: u32,
+    ) -> (Endpoint, Endpoint, ConnectionId, ConnectionId, NetInstant) {
+        connected_pair_on(&LoopbackNet::new(), per_s, burst)
+    }
+
+    /// [`connected_pair_with`] on `net`, the server at 127.0.0.1:40000.
+    fn connected_pair_on(
+        net: &LoopbackNet,
+        per_s: u32,
+        burst: u32,
+    ) -> (Endpoint, Endpoint, ConnectionId, ConnectionId, NetInstant) {
         let key = Key::derive("tran-12", b"server");
-        let (mut client, mut server) = loopback_pair(
+        let mut desc = EndpointDesc::server(PROTOCOL, mixed_layout(), key);
+        desc.config.recv_datagrams_per_s = per_s;
+        desc.config.recv_burst = burst;
+        let mut server =
+            Endpoint::loopback(desc, net, SocketAddr::from(([127, 0, 0, 1], 40000))).unwrap();
+        let mut client = Endpoint::loopback(
             EndpointDesc::client(PROTOCOL, mixed_layout()),
-            EndpointDesc::server(PROTOCOL, mixed_layout(), key),
+            net,
+            SocketAddr::from(([127, 0, 0, 1], 40001)),
         )
         .unwrap();
         let minter = TokenMinter::new(PROTOCOL, key);
@@ -1789,6 +1838,283 @@ mod tests {
             .unwrap()
             .set_send_budget(u32::MAX);
         (client, server, cid, sid, now)
+    }
+
+    /// Sends `n` one-byte input messages from the client, one datagram each, all at `now`.
+    fn flood(client: &mut Endpoint, cid: ConnectionId, now: NetInstant, n: usize) {
+        for _ in 0..n {
+            client
+                .connection_mut(cid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            client.flush(now).unwrap();
+        }
+    }
+
+    /// TRAN-17: past its receive budget a connection's datagrams are dropped unopened and
+    /// counted; the budget refills at its rate, and holds at most its burst.
+    #[test]
+    fn a_connection_past_its_receive_budget_is_shed_unopened() {
+        let (mut client, mut server, cid, sid, mut now) = connected_pair_with(2000, 500);
+        let mut ev = TransportEvents::default();
+        // A second idle: the bucket is full, at its burst.
+        now = now.add_millis(1000);
+        server.poll(now, &mut ev).unwrap();
+        let before = server.counters();
+        flood(&mut client, cid, now, 2000);
+        server.poll(now, &mut ev).unwrap();
+        let after = server.counters();
+        assert_eq!(after.datagrams_received - before.datagrams_received, 2000);
+        assert_eq!(ev.messages.len(), 500, "the burst opens");
+        assert_eq!(after.flood_drops - before.flood_drops, 1500);
+        assert_eq!(
+            after.malformed_packets, before.malformed_packets,
+            "not malformed"
+        );
+        let stats = server.connection(sid).unwrap().stats();
+        assert_eq!(stats.rate_limited_drops, 1500);
+        // 100 ms later: 200 more open.
+        now = now.add_millis(100);
+        flood(&mut client, cid, now, 1000);
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(ev.messages.len(), 200);
+        assert!(
+            server.connection(sid).unwrap().is_connected(),
+            "shed, not disconnected"
+        );
+        // The client never applies a budget to the server.
+        let mut client_ev = TransportEvents::default();
+        for _ in 0..2000 {
+            server
+                .connection_mut(sid)
+                .unwrap()
+                .send(ChannelId(0), &[2])
+                .unwrap();
+            server.flush(now).unwrap();
+        }
+        client.poll(now, &mut client_ev).unwrap();
+        assert_eq!(client_ev.messages.len(), 2000);
+        assert_eq!(client.counters().flood_drops, 0);
+    }
+
+    /// TRAN-17: an honest client never loses a datagram to the receive budget at the defaults:
+    /// 240 frames a second, an input message and a flush each frame, over `cross_continent`
+    /// with a 300 ms outage every 5 s, and the server stalling for 250 ms every 3 s.
+    #[test]
+    fn an_honest_client_is_never_shed_at_the_defaults() {
+        honest_client(240, 0);
+    }
+
+    /// The same at 1,000 frames a second with a 256 KB reliable transfer running.
+    #[test]
+    fn an_honest_1000_fps_client_with_a_transfer_is_never_shed() {
+        honest_client(1000, 256 * 1024);
+    }
+
+    /// 30 s of an honest client at `fps`, sending `transfer` bytes reliably in 8 KB messages
+    /// alongside its inputs; asserts no datagram was shed.
+    fn honest_client(fps: u64, transfer: usize) {
+        let key = Key::derive("tran-17", b"server");
+        let net = LoopbackNet::new();
+        let server_desc = EndpointDesc::server(PROTOCOL, mixed_layout(), key);
+        let defaults = (
+            server_desc.config.recv_datagrams_per_s,
+            server_desc.config.recv_burst,
+        );
+        assert_eq!(defaults, (2000, 500));
+        let mut server =
+            Endpoint::loopback(server_desc, &net, SocketAddr::from(([127, 0, 0, 1], 40000)))
+                .unwrap();
+        let mut desc = EndpointDesc::client(PROTOCOL, mixed_layout());
+        let mut link = crate::NetConditioner::profile("cross_continent").unwrap();
+        for l in [&mut link.upstream, &mut link.downstream] {
+            l.outages = (1..6)
+                .map(|k| crate::sim::Outage {
+                    start_s: 5.0 * k as f32,
+                    duration_s: 0.3,
+                })
+                .collect();
+        }
+        desc.conditioner = Some(link);
+        let mut client =
+            Endpoint::loopback(desc, &net, SocketAddr::from(([127, 0, 0, 1], 40001))).unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let cid = client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let (mut ev, mut cev) = (TransportEvents::default(), TransportEvents::default());
+        let mut next_tick = now;
+        let (mut inputs, mut chunks_in) = (0, 0);
+        let chunk = vec![5u8; 8 * 1024];
+        let mut chunks_left = transfer / chunk.len();
+        let frames = 30 * fps;
+        let frame_us = 1_000_000 / fps;
+        for frame in 0..frames {
+            now = now.add_micros(frame_us);
+            if client.connection(cid).is_some_and(|c| c.is_connected()) {
+                let conn = client.connection_mut(cid).unwrap();
+                let _ = conn.send(ChannelId(0), &frame.to_le_bytes());
+                if chunks_left > 0 && conn.send(ChannelId(1), &chunk).is_ok() {
+                    chunks_left -= 1;
+                }
+            }
+            client.flush(now).unwrap();
+            client.poll(now, &mut cev).unwrap();
+            if now >= next_tick {
+                server.poll(now, &mut ev).unwrap();
+                inputs += ev
+                    .messages
+                    .iter()
+                    .filter(|m| m.channel == ChannelId(0))
+                    .count();
+                chunks_in += ev
+                    .messages
+                    .iter()
+                    .filter(|m| m.channel == ChannelId(1))
+                    .count();
+                server.flush(now).unwrap();
+                // A 60 Hz tick, with a 250 ms stall every 3 s.
+                let second = frame / fps;
+                let stall = second % 3 == 2 && frame % fps == 0;
+                next_tick = now.add_micros(if stall { 250_000 } else { 16_667 });
+            }
+        }
+        let sid = server.connections().next().unwrap().id;
+        assert!(server.connection(sid).unwrap().is_connected());
+        assert!(
+            inputs as u64 > frames * 8 / 10,
+            "{inputs} of {frames} inputs arrived"
+        );
+        assert_eq!(chunks_in, transfer / chunk.len(), "the transfer arrived");
+        assert_eq!(
+            server.connection(sid).unwrap().stats().rate_limited_drops,
+            0
+        );
+        assert_eq!(server.counters().flood_drops, 0);
+    }
+
+    /// Captures the client's next one-message datagram before the server reads it.
+    fn capture(
+        client: &mut Endpoint,
+        server: &mut Endpoint,
+        cid: ConnectionId,
+        now: NetInstant,
+    ) -> Vec<u8> {
+        flood(client, cid, now, 1);
+        let mut datagram = vec![0u8; 1500];
+        let (n, _) = server.io.recv(now, &mut datagram).unwrap().unwrap();
+        datagram.truncate(n);
+        datagram
+    }
+
+    /// TRAN-17: from the client's own address, replays of a datagram already opened and
+    /// datagrams with random sequences fail the cleartext checks and spend nothing (the off-path
+    /// model: an attacker who knows the address and the id but not the sequence).
+    #[test]
+    fn replays_and_random_sequences_from_the_peers_address_spend_nothing() {
+        let (mut client, mut server, cid, sid, mut now) = connected_pair_with(2000, 500);
+        let mut ev = TransportEvents::default();
+        now = now.add_millis(1000);
+        server.poll(now, &mut ev).unwrap();
+        let datagram = capture(&mut client, &mut server, cid, now);
+        let to = server.local_addr();
+        // Delivered once: it opens.
+        client.io.send(now, to, &datagram).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(ev.messages.len(), 1);
+        // 8,000 replays from the client's own socket.
+        for _ in 0..8000 {
+            client.io.send(now, to, &datagram).unwrap();
+        }
+        server.poll(now, &mut ev).unwrap();
+        assert!(ev.messages.is_empty());
+        // 8,000 with the id and the address but random sequences (seeded).
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut forged = datagram.clone();
+        for _ in 0..8000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            forged[4..8].copy_from_slice(&(x as u32).to_le_bytes());
+            client.io.send(now, to, &forged).unwrap();
+        }
+        server.poll(now, &mut ev).unwrap();
+        assert!(ev.messages.is_empty());
+        let stats = server.connection(sid).unwrap().stats();
+        assert_eq!(stats.rate_limited_drops, 0);
+        assert!(stats.replays_rejected >= 8000);
+        // The budget is whole: the client's next 499 all open (one token went to the first).
+        flood(&mut client, cid, now, 499);
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(ev.messages.len(), 499);
+        assert_eq!(
+            server.connection(sid).unwrap().stats().rate_limited_drops,
+            0
+        );
+    }
+
+    /// TRAN-17's refill clamps: a stamp earlier than the last refills nothing, and a stamp from
+    /// the future refills only up to the poll's `now`, so it never starves what comes after.
+    #[test]
+    fn the_receive_budget_never_refills_backwards_or_past_now() {
+        let (_client, mut server, _cid, sid, now) = connected_pair_with(2000, 500);
+        let conn = server.connection_mut(sid).unwrap();
+        // A second after the handshake the bucket is full; drain it.
+        let now = now.add_millis(1000);
+        let spent = (0..600)
+            .filter(|_| conn.spend_recv(now, now, 2000, 500))
+            .count();
+        assert_eq!(spent, 500);
+        // A stamp 100 ms earlier, polled 1 ms later: nothing refills.
+        let later = now.add_millis(1);
+        let early = NetInstant(now.0 - 100_000);
+        assert!(!conn.spend_recv(early, later, 2000, 500));
+        // A stamp an hour ahead counts as the poll's `now` (1 ms: 2 tokens)...
+        let future = now.add_millis(3_600_000);
+        let opened = (0..10)
+            .filter(|_| conn.spend_recv(future, later, 2000, 500))
+            .count();
+        assert_eq!(opened, 2);
+        // ...so a second later the honest datagrams find a full bucket.
+        let next = later.add_millis(1000);
+        let opened = (0..600)
+            .filter(|_| conn.spend_recv(next, next, 2000, 500))
+            .count();
+        assert_eq!(opened, 500);
+    }
+
+    /// TRAN-17: datagrams that name a connection's id from another address are refused before
+    /// its receive budget, so a spoofer cannot spend it.
+    #[test]
+    fn a_spoofed_id_never_spends_a_connections_budget() {
+        let net = LoopbackNet::new();
+        let (mut client, mut server, cid, sid, mut now) = connected_pair_on(&net, 2000, 500);
+        let mut ev = TransportEvents::default();
+        now = now.add_millis(1000);
+        server.poll(now, &mut ev).unwrap();
+        // Capture one of the client's real datagrams, then replay it from another socket.
+        flood(&mut client, cid, now, 1);
+        let mut datagram = vec![0u8; 1500];
+        let (n, _) = server.io.recv(now, &mut datagram).unwrap().unwrap();
+        datagram.truncate(n);
+        let mut spoofer = net
+            .socket(SocketAddr::from(([127, 0, 0, 1], 49_999)))
+            .unwrap();
+        for _ in 0..8000 {
+            spoofer.send(now, server.local_addr(), &datagram).unwrap();
+        }
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(
+            server.connection(sid).unwrap().stats().rate_limited_drops,
+            0
+        );
+        assert_eq!(server.counters().flood_drops, 0);
+        // The real client's next 500 all open.
+        flood(&mut client, cid, now, 500);
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(ev.messages.len(), 500);
     }
 
     /// TRAN-12 (reviews/tran12-expansion-review.md, R1 to R3): after a flood of 8,192 datagrams
@@ -1932,7 +2258,7 @@ mod tests {
             let (_, tag_at) = client
                 .connection_mut(cid)
                 .unwrap()
-                .open(now, &header, d)
+                .screen_open(now, &header, d)
                 .unwrap();
             let padding = &d[HEADER_BYTES + ACK_HEADER_BYTES..tag_at];
             assert!(!padding.is_empty());

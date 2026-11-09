@@ -92,6 +92,10 @@ fn loopback(seed: u64) -> Endpoints {
 fn udp(seed: u64) -> Endpoints {
     let mut sdesc = EndpointDesc::server(PROTOCOL, demo_layout(), server_key());
     sdesc.server_info = 60;
+    // The simulated clock outruns the wall clock, and the IO threads' per-source budget refills
+    // by the wall clock (TRAN-17): lift its rate so the demo's clients are never shed.
+    sdesc.config.recv_datagrams_per_s = 100_000;
+    sdesc.config.recv_burst = 25_000;
     let server = Endpoint::bind_udp(sdesc, addr(0)).unwrap();
     let clients = (0..2)
         .map(|i| {

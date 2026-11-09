@@ -265,6 +265,7 @@ fn bench_server_tick_150() {
         let flood = i % 2 == 1;
         let bytes = f.messages[(f.tick as usize + 1) % f.messages.len()][0].clone();
         live.send(&bytes, if flood { FLOOD } else { 1 });
+        let datagrams = live.s.server.endpoint.counters().datagrams_received;
         // Wall time measures the tick; it never steers anything.
         #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
@@ -281,7 +282,8 @@ fn bench_server_tick_150() {
             flooded.push(whole);
             poll_flooded.push(polled);
             ours.push(ac);
-            arrived = arrived.max(live.arrivals.len());
+            let got = live.s.server.endpoint.counters().datagrams_received - datagrams;
+            arrived = arrived.max(got as usize);
         } else {
             clean.push(whole);
             poll_clean.push(polled);
@@ -289,18 +291,333 @@ fn bench_server_tick_150() {
     }
     assert!(
         arrived > FLOOD / 2,
-        "the flood reached the server: {arrived}"
+        "the flood reached the server: {arrived} datagrams"
     );
+    let shed = live.s.server.endpoint.counters().flood_drops;
     let (c, fl, a) = (median(&mut clean), median(&mut flooded), median(&mut ours));
     let poll = median(&mut poll_flooded) - median(&mut poll_clean);
     let budget = 12.0;
     println!(
         "anticheat bench, 150 clients, one live flooder at the transport cap ({arrived} \
-         messages a tick): clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
+         datagrams a tick, {shed} shed unopened in all): clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
          = {:.2}% of the 12 ms P6 server tick (gate 2%: 0.240 ms), of which transport's poll \
          {poll:.4} ms; anti-cheat {a:.4} ms of the flooded tick ({:.1}%)",
         fl - c,
         100.0 * (fl - c) / budget,
         100.0 * a / fl
+    );
+}
+
+/// The production path for the 2% gate (reviews/tran17-plan-review.md): a server endpoint on
+/// the batched UDP backend with one network IO thread (so the flooder shares a thread and an
+/// inbox with every honest peer), real localhost sockets, a flooding client sending
+/// transport's per-poll cap a tick, and `HONEST` real clients sending an input a tick, whose
+/// every input must arrive. The 150 clients' netcode and anti-cheat work is the synthetic
+/// fixture's, as in `bench_server_tick_150`.
+mod udp {
+    use std::net::SocketAddr;
+    #[allow(clippy::disallowed_types)]
+    use std::time::{Duration, Instant};
+
+    use euc_platform::{open_udp, PlatformUdp, UdpOptions};
+    use euc_transport::{
+        ClientId, ConnectionId, Endpoint, EndpointDesc, IoBackend, Key, NetInstant, TokenMinter,
+        TokenParams, TransportEvents, USER_DATA_BYTES,
+    };
+
+    pub const HONEST: usize = 8;
+
+    fn token(server: SocketAddr, client: u64, created: u64) -> euc_transport::ConnectToken {
+        let mut nonce = [0u8; 24];
+        nonce[..8].copy_from_slice(&client.to_le_bytes());
+        TokenMinter::new(super::common::PROTOCOL, super::common::server_key())
+            .mint(TokenParams {
+                client_id: ClientId(client),
+                server_addrs: vec![server],
+                created,
+                expires: created + 30,
+                timeout_s: 60,
+                user_data: [0; USER_DATA_BYTES],
+                client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
+                server_to_client_key: Key::derive("s2c", &client.to_le_bytes()),
+                nonce,
+            })
+            .unwrap()
+    }
+
+    pub struct Net {
+        pub server: Endpoint,
+        pub sev: TransportEvents,
+        /// Client 0 floods; the rest are honest.
+        pub clients: Vec<(Endpoint, ConnectionId, TransportEvents)>,
+        /// Each client's connection on the server, in client order.
+        pub peers: Vec<ConnectionId>,
+        pub now: NetInstant,
+        pub input: euc_transport::ChannelId,
+        /// Raw sockets for the port-rotating flooder.
+        pub rotating: Vec<PlatformUdp>,
+        /// Datagrams sent to the server since the last poll.
+        pub sent: u64,
+    }
+
+    impl Net {
+        pub fn new() -> Self {
+            let local = SocketAddr::from(([127, 0, 0, 1], 0));
+            let mut desc = EndpointDesc::server(
+                super::common::PROTOCOL,
+                super::common::layout(),
+                super::common::server_key(),
+            );
+            desc.config.io_backend = IoBackend::Batched;
+            desc.config.io_threads = 1;
+            desc.config.max_connections = 150;
+            let mut server = Endpoint::bind_udp(desc, local).unwrap();
+            let to = server.local_addr();
+            let mut now = super::common::START;
+            let mut clients = Vec::new();
+            for i in 0..=HONEST {
+                let desc = EndpointDesc::client(super::common::PROTOCOL, super::common::layout());
+                let mut c = Endpoint::bind_udp(desc, local).unwrap();
+                let id = c
+                    .connect(now, token(to, i as u64 + 1, now.as_secs()))
+                    .unwrap();
+                clients.push((c, id, TransportEvents::default()));
+            }
+            let mut sev = TransportEvents::default();
+            for _ in 0..2000 {
+                now = now.add_micros(super::common::TICK_US);
+                for (c, _, ev) in &mut clients {
+                    c.flush(now).unwrap();
+                    c.poll(now, ev).unwrap();
+                }
+                std::thread::sleep(Duration::from_micros(200));
+                server.poll(now, &mut sev).unwrap();
+                server.flush(now).unwrap();
+                if server.connections().filter(|c| c.is_connected()).count() == HONEST + 1
+                    && clients
+                        .iter()
+                        .all(|(c, id, _)| c.connection(*id).is_some_and(|c| c.is_connected()))
+                {
+                    break;
+                }
+            }
+            let peers: Vec<ConnectionId> = clients
+                .iter()
+                .map(|(c, _, _)| {
+                    let a = c.local_addr();
+                    server
+                        .connections()
+                        .find(|s| s.remote_addr().port() == a.port())
+                        .expect("every client connected")
+                        .id()
+                })
+                .collect();
+            let (flooder, fid, _) = &mut clients[0];
+            flooder
+                .connection_mut(*fid)
+                .unwrap()
+                .set_send_budget(u32::MAX);
+            let rotating = (0..256)
+                .map(|_| open_udp(local, UdpOptions::default()).unwrap())
+                .collect();
+            let input = server.layout().id("input").unwrap();
+            Self {
+                server,
+                sev,
+                clients,
+                peers,
+                now,
+                input,
+                rotating,
+                sent: 0,
+            }
+        }
+
+        /// The clients' part of a tick (not timed): the flooder sends `flood` input messages,
+        /// one datagram each; every honest client sends one input.
+        pub fn send(&mut self, flood: usize, bytes: &[u8]) {
+            self.now = self.now.add_micros(super::common::TICK_US);
+            let now = self.now;
+            let input = self.input;
+            for (i, (c, id, ev)) in self.clients.iter_mut().enumerate() {
+                let n = if i == 0 { flood } else { 1 };
+                for _ in 0..n {
+                    let _ = c.connection_mut(*id).unwrap().send(input, bytes);
+                    c.flush(now).unwrap();
+                }
+                self.sent += n as u64;
+                c.poll(now, ev).unwrap();
+            }
+        }
+
+        /// The port-rotating flooder (not timed): `n` datagrams with the flooder's connection id
+        /// from 256 source ports in turn.
+        pub fn send_rotating(&mut self, n: usize) {
+            self.now = self.now.add_micros(super::common::TICK_US);
+            let to = self.server.local_addr();
+            let id = self.peers[0].0;
+            let mut d = [0u8; 48];
+            d[0] = 0x80 | (5 << 2);
+            d[1..4].copy_from_slice(&id.to_le_bytes()[..3]);
+            for k in 0..n {
+                d[4..8].copy_from_slice(&(k as u32).to_le_bytes());
+                let _ = self.rotating[k % 256].send_to(&d, to);
+            }
+            self.sent += n as u64;
+            for (c, id, ev) in self.clients.iter_mut().skip(1) {
+                let _ = c.connection_mut(*id).unwrap().send(self.input, &[1]);
+                c.flush(self.now).unwrap();
+                c.poll(self.now, ev).unwrap();
+                self.sent += 1;
+            }
+        }
+
+        /// Waits (wall time, at most 50 ms) until the server's IO thread has taken what was
+        /// sent: queued, or dropped by its source budget or a full inbox. The OS may drop more.
+        pub fn settle(&mut self, base: u64) {
+            #[allow(clippy::disallowed_methods)]
+            let start = Instant::now();
+            loop {
+                let info = self.server.socket_info().unwrap();
+                let seen =
+                    self.server.queued_datagrams() as u64 + info.io_source_drops + info.io_dropped
+                        - base;
+                if seen >= self.sent || start.elapsed() > Duration::from_millis(50) {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            self.sent = 0;
+        }
+
+        /// IO drops so far, for `settle`'s baseline.
+        pub fn io_drops(&self) -> u64 {
+            let info = self.server.socket_info().unwrap();
+            info.io_source_drops + info.io_dropped
+        }
+
+        /// The server's poll (timed by the caller): returns client 0's input arrivals, and
+        /// counts each honest client's inputs into `honest`.
+        pub fn poll(&mut self, flooder: &mut Vec<Vec<u8>>, honest: &mut [u64]) {
+            self.server.poll(self.now, &mut self.sev).unwrap();
+            flooder.clear();
+            for m in &self.sev.messages {
+                if m.channel != self.input {
+                    continue;
+                }
+                if m.connection == self.peers[0] {
+                    flooder.push(m.payload.to_vec());
+                } else if let Some(k) = self.peers.iter().position(|p| *p == m.connection) {
+                    honest[k - 1] += 1;
+                }
+            }
+        }
+
+        /// The server's flush (not timed).
+        pub fn finish(&mut self) {
+            self.server.flush(self.now).unwrap();
+        }
+    }
+
+    /// The network IO thread's CPU time so far (Linux), from `/proc`.
+    pub fn io_thread_cpu() -> Option<Duration> {
+        for task in std::fs::read_dir("/proc/self/task").ok()? {
+            let path = task.ok()?.path();
+            let comm = std::fs::read_to_string(path.join("comm")).ok()?;
+            if comm.trim() != "euc-net-io-0" {
+                continue;
+            }
+            let stat = std::fs::read_to_string(path.join("stat")).ok()?;
+            let fields: Vec<&str> = stat.rsplit(')').next()?.split_whitespace().collect();
+            // utime and stime: fields 14 and 15, the 12th and 13th after the name.
+            let ticks: u64 =
+                fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
+            return Some(Duration::from_millis(ticks * 10));
+        }
+        None
+    }
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_server_tick_150_udp() {
+    let mut f = Fixture::new(4096);
+    let mut net = udp::Net::new();
+    for _ in 0..400 {
+        f.receive(None, true);
+        f.anticheat();
+    }
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let mut arrivals = Vec::new();
+    let mut honest = vec![0u64; udp::HONEST];
+    let (mut clean, mut flooded, mut rotated) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut honest_sent, mut flood_ticks) = (0u64, 0u64);
+    // Honest inputs that arrived the tick they were sent, per tick kind (clean, flood, rotating).
+    let mut on_time = [0u64; 3];
+    let cpu_before = udp::io_thread_cpu();
+    let received_before = net.server.counters().datagrams_received + net.io_drops();
+    for i in 0..1500 {
+        // Clean, flooded and port-rotating ticks interleaved.
+        let kind = i % 3;
+        let bytes = f.messages[(f.tick as usize + 1) % f.messages.len()][0].clone();
+        let base = net.io_drops();
+        match kind {
+            0 => net.send(1, &bytes),
+            1 => net.send(FLOOD, &bytes),
+            _ => net.send_rotating(FLOOD),
+        }
+        honest_sent += 1;
+        flood_ticks += u64::from(kind == 1);
+        net.settle(base);
+        #[allow(clippy::disallowed_methods)]
+        let start = std::time::Instant::now();
+        let before: u64 = honest.iter().sum();
+        net.poll(&mut arrivals, &mut honest);
+        on_time[kind] += honest.iter().sum::<u64>() - before;
+        f.receive(Some(&arrivals), kind == 1);
+        f.anticheat();
+        let whole = start.elapsed().as_secs_f64() * 1000.0;
+        net.finish();
+        match kind {
+            0 => clean.push(whole),
+            1 => flooded.push(whole),
+            _ => rotated.push(whole),
+        }
+    }
+    let cpu = udp::io_thread_cpu()
+        .zip(cpu_before)
+        .map(|(a, b)| a.saturating_sub(b).as_secs_f64());
+    let handled = net.server.counters().datagrams_received + net.io_drops() - received_before;
+    let info = net.server.socket_info().unwrap();
+    let (c, fl, rot) = (
+        median(&mut clean),
+        median(&mut flooded),
+        median(&mut rotated),
+    );
+    let lost: Vec<u64> = honest.iter().map(|h| honest_sent - h).collect();
+    let per_kind = (honest_sent / 3) * udp::HONEST as u64;
+    println!(
+        "anticheat bench, batched UDP, one IO thread, 150 clients, a live flooder at the \
+         transport cap: clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
+         = {:.2}% of the 12 ms P6 server tick (gate 2%: 0.240 ms); a port-rotating flooder \
+         adds {:.4} ms ({:.2}%). Honest inputs sent {honest_sent} each over {} clients, lost \
+         {lost:?}; arrived on time in clean, flooded and port-rotating ticks: {on_time:?} of \
+         {per_kind} each. IO thread: {handled} datagrams, {} source drops, {} inbox drops, CPU {} \
+         ({flood_ticks} flood ticks); endpoint shed {} unopened",
+        fl - c,
+        100.0 * (fl - c) / 12.0,
+        rot - c,
+        100.0 * (rot - c) / 12.0,
+        udp::HONEST,
+        info.io_source_drops,
+        info.io_dropped,
+        cpu.map_or("n/a".to_string(), |s| format!(
+            "{s:.3} s, {:.1} ns a datagram",
+            s * 1e9 / handled.max(1) as f64
+        )),
+        net.server.counters().flood_drops,
     );
 }

@@ -26,7 +26,10 @@
   `SO_REUSEPORT` group on Linux and Android, and sends batched on the tick thread; server sockets
   get `net.socket_buffer_kb` and `net.dscp`; `net.io_backend` gains `batched`, the server default
   (TRAN-02, review).
-- **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 19 keys, 15 live.
+- A connected flooder is shed before decryption: a per-connection receive budget
+  (`net.recv_datagrams_per_s`) after the id, address, replay and ahead checks, and a per-source
+  budget on each IO thread at twice the rate (TRAN-17, review).
+- **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 20 keys, 16 live.
 - Packets are sealed and opened with ring's ChaCha20-Poly1305 through `euc_tls`'s `aead`
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
   proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
@@ -206,6 +209,15 @@ Still open:
   the same machine. TRAN-11 owns the row, which does not change here.
 - Person check: run cargo test -p euc_platform -p euc_transport on Windows (one IO thread, WSAPoll, the ICMP reset path) and on macOS (one IO thread, poll(2)).
 - Person check: run bench_load_16x60 on the dedicated-server reference VM and record it against the budget row.
+
+**Amended by TRAN-17** (`reviews/tran17-plan-review.md`, required change 2). Each IO thread
+also drops a datagram whose exact source address (IP and port, no prefix) has sent past its
+budget: a token bucket at twice `net.recv_datagrams_per_s`, holding twice its burst but never
+more than an eighth of the inbox (120 datagrams at the defaults), so no single source can fill
+most of the inbox it shares with every other peer on its thread
+(`reviews/tran17-pr384-review.md`, R1). The thread still parses no MNP. The drops count in `SocketInfo::io_source_drops`, which, like `io_dropped`,
+never reaches a connection, a ban or anti-cheat. The table holds 4,096 sources, probes 8 slots,
+expires a source idle for 2 s, and admits a source it has no room for (it fails open).
 
 ### TRAN-03 Path MTU discovery
 
@@ -821,7 +833,7 @@ the test naming the cause found.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-04 | todo |
+| P3b | M | ACHT-04 | review |
 
 **Goal.** A connected client flooding the server costs the tick little. ACHT-04's release bench
 `bench_server_tick_150` measured one flooder at the per-poll cap (8192 datagrams a tick) adding
@@ -835,11 +847,106 @@ address other than that connection's never spends that connection's budget.
 150 players, with every honest client's inputs unaffected. A spoofed id from another address
 does not spend the victim's budget.
 
-**Done when.** `cargo test -p euc_transport -p euc_anticheat`; the release bench reported in the
-Built note; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_transport`; ACHT-04's flood bench on the batched UDP path in
+release, reported in the Built note; `cargo run -p xtask -- ci`. (Changed from
+`-p euc_transport -p euc_anticheat` by the plan ruling: wiring the counters into anti-cheat's
+validators is ACHT-10's.)
 
 **Review.** Ruled in `reviews/acht04-pr382-review.md` (Resolution, delegated review,
-2026-11-09).
+2026-11-09). Planned in `expansions/tran17-plan.md` and ruled in `reviews/tran17-plan-review.md`.
+
+**Built (review).**
+- **The tick thread's order** for a datagram on a connected peer's id: the id, the address,
+  the state, the replay window, the ahead bound (at most 2^15 past the newest sequence), then
+  the budget, then AEAD. A datagram that fails a check before the budget is malformed and
+  spends nothing, so a spoofed id from another address, a replay from the peer's own address and
+  a random sequence never spend the victim's budget.
+- **The budget** is a token bucket per connection on the server, `net.recv_datagrams_per_s`
+  (default 2,000, range 1,000 to 100,000, `restart`) with a burst of a quarter of it. It
+  refills by each datagram's arrival stamp (TRAN-15), capped at the poll's `now`, from the
+  later of the last refill and the stamp, so it never refills backwards or past now. Clients do
+  not budget. Over budget, the datagram is dropped unopened and counted in the connection's
+  `TransportStats::rate_limited_drops` and the endpoint's `EndpointCounters::flood_drops`.
+  Both are unauthenticated evidence: never toward a ban, and `Info`-only in anti-cheat (ACHT-10
+  reads them).
+- **The IO threads** got the per-source budget recorded under TRAN-02 above, so a flooder cannot
+  fill the inbox it shares with honest peers on its thread before the tick thread sees it. Its
+  burst is capped at an eighth of the inbox: at twice the connection burst (1,000) one source's
+  first burst filled the 960-slot inbox and 8 honest inputs of 4,000 were lost (PR review R1).
+  Tests and benches whose simulated clock outruns the wall clock lift the receive budget in
+  their config, because the IO thread's budget refills by the wall clock. Measured with the
+  budget on:
+  - the real-UDP demo sends 6,100 to 7,400 datagrams a second per client in wall time (60 Hz
+    simulated, run about 100 times faster than real time). That is above the 4,000 a second
+    per-source rate, and above the most an honest client can send at the help's bound (4 a
+    frame at 1,000 fps, 4,000 a second). It lost 1 datagram to the IO-thread budget in each
+    of 3 runs. At its simulated rate (about 60 a second) it is far inside the bound.
+  - `bench_load_16x60` runs ticks back to back: 6,250 datagrams a second per client. With the
+    budget on, the source budget sheds and the tick waits forever for its datagrams.
+  - `batched_io_alloc` sends three rounds of 64 back to back from one peer.
+  None of them is an honest client's wall-clock rate, so the lift does not loosen what they
+  test: none of them tests the budget.
+- **Tests** (`endpoint.rs`, `server_io.rs`, `config.rs`, `hot_path_alloc.rs`): a connection past
+  its budget is shed unopened and refills by time; a spoofed id spends nothing; replays and
+  random sequences from the peer's own address spend nothing; out-of-order and future stamps
+  never refill backwards or past now; an honest client at 240 fps, and at 1,000 fps with a
+  256 KB transfer, over `cross_continent` with outages and 250 ms stalls, is never shed at the
+  defaults; a source past its IO-thread budget is dropped while other sources still deliver;
+  an honest source at the help's bound (1,000 fps, 4 datagrams a frame, in IO batches of up to
+  64 stamped together) is never dropped by the IO thread;
+  the setting reads into the config; and a flood tick with the budget in force allocates
+  nothing (over 100 datagrams shed a tick).
+- **The gate**, `bench_server_tick_150_udp` in `euc_anticheat/tests/bench.rs` (release,
+  ignored, reported, not asserted): 150 clients, 8 of them real over batched UDP on one IO
+  thread with the rest synthetic, plus a live flooder at transport's per-poll cap, with clean,
+  flooded and port-rotating ticks interleaved. On this machine:
+  - clean tick 0.109 ms, flooded 0.246 ms: **the flood adds 0.138 ms, 1.15% of the 12 ms P6
+    tick, within the 0.240 ms gate**;
+  - honest inputs on time: 4,000 of 4,000 in flooded ticks, and 4,000 of 4,000 clean;
+  - the IO thread: 1,415 ns of CPU a datagram (8.2 million datagrams, 3.98 million source
+    drops);
+  - loopback, the second line (`bench_server_tick_150`): the flood adds 0.554 ms (was 3.04 ms
+    before TRAN-17), 0.528 ms of it transport's poll. `LoopbackIo` has no IO thread, so all
+    8,192 flood datagrams a tick reach the endpoint's screen; on UDP the IO thread sheds most;
+  - a port-rotating flooder (256 source ports), the third line: it adds 0.117 ms to the tick,
+    but every source gets a fresh bucket, the inbox fills (3.62 million inbox drops) and **the
+    honest peers on that thread are starved: 0 of 4,000 inputs on time** in those ticks. The
+    weakness exists on main without TRAN-17; TRAN-18 owns it.
+- **Not done here.** Wiring the counters into anti-cheat's validators is ACHT-10's.
+
+### TRAN-18 Bound a port-rotating flooder on the IO threads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-17 | todo |
+
+**Goal.** One host rotating its source port gets a fresh per-source bucket on every port, so it
+fills an IO thread's inbox and starves the honest peers on that thread. TRAN-17's port-rotating
+line measured it: 0 of 4,000 honest inputs on time in those ticks. The weakness exists without
+TRAN-17. **It must be done before any public or external playtest server runs on the batched
+backend** (`reviews/tran17-pr384-review.md`). In this order:
+1. A reserve, or priority, for confirmed sources when an inbox is full: the tick thread publishes
+   its set of confirmed addresses to the IO threads, which still parse no MNP.
+2. An aggregate budget per IP for unconfirmed sources (IPv6 by /64, like TRAN-14), sized so that
+   many honest players behind one carrier-grade NAT address are never shed. It also bounds the
+   case where more than 4,096 sources arrive within 2 s and TRAN-17's source table fails open.
+3. Consider a budget for a connection in `Challenged`, which goes through the screen and AEAD
+   with no budget until its first good packet.
+
+**Plan ruling.** Items 1 and 2 cross the TRAN-02 boundary (the IO threads consult endpoint
+state), so the plan gets its own ruling on that boundary before any code.
+
+**Tests.** `bench_server_tick_150_udp`'s port-rotating line: 4,000 of 4,000 honest inputs on
+time, and the tick delta within 240 us. Honest peers behind one IP (CGNAT) are never shed at
+the defaults.
+
+**Settings.** Any new budget is a row in `transport.settings.ron`.
+
+**Done when.** `cargo test -p euc_transport`; the release bench reported in the Built note;
+`cargo run -p xtask -- ci`.
+
+**Review.** The IO threads still parse no MNP unless a person rules otherwise; the drops never
+reach a ban or anti-cheat.
 
 ## Module rules for implementers
 

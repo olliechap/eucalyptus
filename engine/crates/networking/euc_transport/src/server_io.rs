@@ -24,6 +24,89 @@ pub const IO_SLOTS: usize = 1024;
 const IO_WAIT: Duration = Duration::from_millis(50);
 /// An IO thread logs a socket error at most this often.
 const WARN_EVERY: Duration = Duration::from_secs(1);
+/// Sources each IO thread's budget table tracks (TRAN-17): fixed at thread start, so it never
+/// allocates. A source idle for [`SOURCE_IDLE`] gives up its entry.
+const SOURCE_SLOTS: usize = 4096;
+/// Entries a source may land in from its hash, in a row.
+const SOURCE_PROBES: usize = 8;
+/// How long a source's entry is kept without a datagram (NAT rebinding leaves old ones idle).
+const SOURCE_IDLE: Duration = Duration::from_secs(2);
+
+/// One source's token bucket on an IO thread.
+#[derive(Clone, Copy)]
+struct SourceEntry {
+    from: SocketAddr,
+    tokens: f64,
+    last: Instant,
+}
+
+/// TRAN-17's amendment to TRAN-02 (reviews/tran17-plan-review.md): a token bucket per exact
+/// source address (IP and port) on an IO thread, at twice `net.recv_datagrams_per_s`, with no
+/// MNP parsing. It only catches gross floods: an honest client sends at most half of it. Its
+/// drops count in `io_source_drops`, which never reaches a connection, a ban or anti-cheat. A
+/// table full of active sources admits the datagram (fail open).
+struct SourceBudget {
+    entries: Box<[Option<SourceEntry>]>,
+    per_s: f64,
+    burst: f64,
+}
+
+impl SourceBudget {
+    fn new(per_s: u32, burst: u32) -> Self {
+        Self {
+            entries: vec![None; SOURCE_SLOTS].into_boxed_slice(),
+            per_s: f64::from(per_s),
+            burst: f64::from(burst.max(1)),
+        }
+    }
+
+    fn hash(from: SocketAddr) -> usize {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |b: u8| h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        match from.ip() {
+            std::net::IpAddr::V4(ip) => ip.octets().into_iter().for_each(&mut eat),
+            std::net::IpAddr::V6(ip) => ip.octets().into_iter().for_each(&mut eat),
+        }
+        from.port().to_le_bytes().into_iter().for_each(&mut eat);
+        h as usize
+    }
+
+    /// Whether a datagram from `from`, received at `at`, may go to the inbox.
+    fn admit(&mut self, from: SocketAddr, at: Instant) -> bool {
+        let start = Self::hash(from);
+        let mut free = None;
+        for i in 0..SOURCE_PROBES {
+            let slot = (start + i) % SOURCE_SLOTS;
+            match &mut self.entries[slot] {
+                Some(e) if e.from == from => {
+                    let elapsed = at.saturating_duration_since(e.last).as_secs_f64();
+                    e.tokens = (e.tokens + elapsed * self.per_s).min(self.burst);
+                    e.last = e.last.max(at);
+                    if e.tokens >= 1.0 {
+                        e.tokens -= 1.0;
+                        return true;
+                    }
+                    return false;
+                }
+                Some(e) if at.saturating_duration_since(e.last) >= SOURCE_IDLE => {
+                    free.get_or_insert(slot);
+                }
+                Some(_) => {}
+                None => {
+                    free.get_or_insert(slot);
+                }
+            }
+        }
+        if let Some(slot) = free {
+            self.entries[slot] = Some(SourceEntry {
+                from,
+                tokens: self.burst - 1.0,
+                last: at,
+            });
+        }
+        true
+    }
+}
 
 /// The slots an inbox moves between its IO thread and the endpoint.
 struct Queues {
@@ -42,6 +125,8 @@ struct Inbox {
     queues: Mutex<Queues>,
     queued: AtomicUsize,
     dropped: AtomicU64,
+    /// Dropped by the per-source budget (TRAN-17).
+    source_drops: AtomicU64,
     truncated: AtomicU64,
     errors: AtomicU64,
     /// A test's way to end the thread, as a panic would.
@@ -58,6 +143,7 @@ impl Inbox {
             }),
             queued: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
+            source_drops: AtomicU64::new(0),
             truncated: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             end: AtomicBool::new(false),
@@ -72,13 +158,18 @@ impl Inbox {
     /// thread receives into next: no copy. A truncated datagram is dropped and counted; with no
     /// free slot, the newest datagram is dropped and counted. Each slot that reaches `filled` is
     /// stamped `read_at`.
-    fn deliver(&self, work: &mut [DatagramBuf], read_at: Instant) {
-        let (mut dropped, mut truncated) = (0, 0);
+    /// A datagram `budget` refuses is dropped and counted in `source_drops` (TRAN-17).
+    fn deliver(&self, work: &mut [DatagramBuf], read_at: Instant, budget: &mut SourceBudget) {
+        let (mut dropped, mut truncated, mut shed) = (0, 0, 0);
         {
             let mut q = self.lock();
             for slot in work {
                 if slot.truncated() {
                     truncated += 1;
+                    continue;
+                }
+                if !budget.admit(slot.from(), read_at) {
+                    shed += 1;
                     continue;
                 }
                 match q.free.pop() {
@@ -98,6 +189,9 @@ impl Inbox {
         }
         if truncated > 0 {
             self.truncated.fetch_add(truncated, Ordering::Relaxed);
+        }
+        if shed > 0 {
+            self.source_drops.fetch_add(shed, Ordering::Relaxed);
         }
     }
 
@@ -120,6 +214,18 @@ impl Inbox {
     fn give_back(&self, taken: &mut Vec<DatagramBuf>) {
         self.lock().free.append(taken);
     }
+}
+
+/// The per-source budget for `config` on an inbox of `inbox_slots`: twice
+/// `net.recv_datagrams_per_s`, holding twice its burst but never more than an eighth of the
+/// inbox, so one source cannot fill the inbox it shares with every other peer on its thread
+/// (`reviews/tran17-pr384-review.md`). An honest client's peak in one tick stays far below it.
+fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
+    let cap = u32::try_from(inbox_slots / 8).unwrap_or(u32::MAX).max(1);
+    (
+        config.recv_datagrams_per_s.saturating_mul(2),
+        config.recv_burst.saturating_mul(2).min(cap),
+    )
 }
 
 /// Counts an IO thread out of its loop however it ends.
@@ -209,16 +315,19 @@ impl ServerUdpIo {
             Some(config.socket_buffer),
             config.dscp,
             IO_SLOTS - IO_BATCH,
+            source_rate(config, IO_SLOTS - IO_BATCH),
         )
     }
 
-    /// `threads` sockets and IO threads, each inbox holding `inbox_slots` datagrams.
+    /// `threads` sockets and IO threads, each inbox holding `inbox_slots` datagrams, each
+    /// thread's per-source budget at `source` (datagrams a second, burst).
     fn open(
         addr: SocketAddr,
         threads: usize,
         buffer: Option<usize>,
         dscp: bool,
         inbox_slots: usize,
+        source: (u32, u32),
     ) -> Result<Self, TransportError> {
         let threads = threads.max(1);
         let group = threads > 1;
@@ -298,7 +407,8 @@ impl ServerUdpIo {
                 .name(format!("euc-net-io-{i}"))
                 .spawn(move || {
                     let _running = running;
-                    io_thread(i, &thread_socket, &thread_inbox, &stop, work);
+                    let budget = SourceBudget::new(source.0, source.1);
+                    io_thread(i, &thread_socket, &thread_inbox, &stop, work, budget);
                 });
             // On an error, dropping `io` stops and joins the threads already started.
             let handle = spawned.map_err(TransportError::Io)?;
@@ -451,6 +561,7 @@ fn io_thread(
     inbox: &Inbox,
     stop: &AtomicBool,
     mut work: Vec<DatagramBuf>,
+    mut budget: SourceBudget,
 ) {
     let mut last_warn: Option<Instant> = None;
     let mut error = |e: io::Error| {
@@ -477,7 +588,7 @@ fn io_thread(
             match socket.poll_datagrams(&mut work) {
                 Ok(0) => break,
                 Ok(n) => {
-                    inbox.deliver(&mut work[..n], Instant::now());
+                    inbox.deliver(&mut work[..n], Instant::now(), &mut budget);
                     if n < IO_BATCH {
                         break;
                     }
@@ -568,6 +679,7 @@ impl DatagramIo for ServerUdpIo {
             recv_buffer,
             dscp: self.dscp,
             io_dropped: sum(|i| &i.dropped),
+            io_source_drops: sum(|i| &i.source_drops),
             io_truncated: sum(|i| &i.truncated),
             io_errors: sum(|i| &i.errors),
             send_dropped: self.send_dropped,
@@ -607,6 +719,81 @@ mod tests {
 
     fn local() -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], 0))
+    }
+
+    /// A per-source budget no test traffic reaches.
+    const UNLIMITED: (u32, u32) = (u32::MAX, u32::MAX);
+
+    /// TRAN-17: a source past its budget is dropped, the budget refills by time, sources are
+    /// apart, and an idle source's entry is taken by a new one.
+    #[test]
+    fn a_source_past_its_budget_is_dropped_and_sources_are_apart() {
+        let mut b = SourceBudget::new(4000, 1000);
+        let t0 = Instant::now();
+        let a = SocketAddr::from(([10, 0, 0, 1], 5000));
+        let other = SocketAddr::from(([10, 0, 0, 1], 5001));
+        let admitted = (0..3000).filter(|_| b.admit(a, t0)).count();
+        assert_eq!(admitted, 1000, "the burst");
+        assert!(b.admit(other, t0), "another port is another source");
+        // 100 ms later: 400 more.
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!((0..3000).filter(|_| b.admit(a, t1)).count(), 400);
+        // An earlier stamp refills nothing.
+        assert!(!b.admit(a, t0));
+        // Fill every probe slot of a fresh source's hash with active sources, then let them
+        // idle: the fresh source takes one over.
+        let mut tiny = SourceBudget::new(4000, 1000);
+        let mut used = 0;
+        for port in 0..u16::MAX {
+            let s = SocketAddr::from(([10, 0, 0, 2], port));
+            tiny.admit(s, t0);
+            used += 1;
+            if tiny.entries.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        // Past the table's slots, sources whose probes are all taken are admitted (fail open)
+        // without an entry: the table never grows.
+        assert!(used >= SOURCE_SLOTS);
+        assert_eq!(tiny.entries.len(), SOURCE_SLOTS);
+        let late = t0 + SOURCE_IDLE;
+        let fresh = SocketAddr::from(([10, 0, 0, 3], 1));
+        assert!(tiny.admit(fresh, late));
+        assert!(tiny.entries.iter().flatten().any(|e| e.from == fresh));
+    }
+
+    #[test]
+    fn an_honest_source_at_the_bound_is_never_dropped() {
+        // The help's bound at 1,000 fps: 4 datagrams a frame, 4,000 a second, read by the IO
+        // thread in batches of up to 64 stamped together.
+        let config = TransportConfig::default();
+        let (per_s, burst) = source_rate(&config, IO_SLOTS - IO_BATCH);
+        assert_eq!(
+            (per_s, burst),
+            (4000, 120),
+            "twice the rate, capped at an eighth"
+        );
+        let mut b = SourceBudget::new(per_s, burst);
+        let t0 = Instant::now();
+        let a = SocketAddr::from(([10, 0, 0, 1], 5000));
+        // Full batches every 16 ms, then batches of 1 to 64 at the times they fill.
+        for k in 0..600u64 {
+            let at = t0 + Duration::from_millis(16 * k);
+            assert_eq!((0..64).filter(|_| b.admit(a, at)).count(), 64, "batch {k}");
+        }
+        let t1 = t0 + Duration::from_millis(16 * 600);
+        let mut sent = 0u64;
+        for k in 0..4000u64 {
+            let size = 1 + (k * 37 % 64);
+            sent += size;
+            // Stamped when the batch's last datagram arrived, at 4 a millisecond.
+            let at = t1 + Duration::from_micros(sent * 250);
+            assert_eq!(
+                (0..size).filter(|_| b.admit(a, at)).count() as u64,
+                size,
+                "batch {k}"
+            );
+        }
     }
 
     fn peer() -> PlatformUdp {
@@ -652,7 +839,11 @@ mod tests {
             .collect();
         // Slot 2 held a datagram longer than the slot.
         work[2].fill(from, &[9u8; 20]);
-        inbox.deliver(&mut work, Instant::now());
+        inbox.deliver(
+            &mut work,
+            Instant::now(),
+            &mut SourceBudget::new(UNLIMITED.0, UNLIMITED.1),
+        );
         assert_eq!(inbox.queued.load(Ordering::Relaxed), 4);
         assert_eq!(inbox.dropped.load(Ordering::Relaxed), 1);
         assert_eq!(inbox.truncated.load(Ordering::Relaxed), 1);
@@ -670,7 +861,7 @@ mod tests {
 
     #[test]
     fn full_inbox_drops_and_counts() {
-        let mut io = ServerUdpIo::open(local(), 1, None, false, 16).unwrap();
+        let mut io = ServerUdpIo::open(local(), 1, None, false, 16, UNLIMITED).unwrap();
         let to = io.local_addr();
         let p = peer();
         // The endpoint stalls: nothing takes from the inbox while 64 datagrams arrive, well
@@ -697,7 +888,7 @@ mod tests {
 
     #[test]
     fn io_threads_stop_on_drop() {
-        let io = ServerUdpIo::open(local(), 1, None, false, 16).unwrap();
+        let io = ServerUdpIo::open(local(), 1, None, false, 16, UNLIMITED).unwrap();
         let running = io.running.clone();
         assert_eq!(running.load(Ordering::Acquire), 1);
         drop(io);
@@ -711,7 +902,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn reuse_port_group_keeps_each_peer_on_one_thread() {
-        let mut io = ServerUdpIo::open(local(), 2, None, false, 960).unwrap();
+        let mut io = ServerUdpIo::open(local(), 2, None, false, 960, UNLIMITED).unwrap();
         assert_eq!(io.threads(), 2);
         let to = io.local_addr();
         let peers: Vec<PlatformUdp> = (0..32).map(|_| peer()).collect();
@@ -744,7 +935,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_stopped_io_thread_degrades_not_blackholes() {
-        let mut io = ServerUdpIo::open(local(), 2, None, false, 960).unwrap();
+        let mut io = ServerUdpIo::open(local(), 2, None, false, 960, UNLIMITED).unwrap();
         let to = io.local_addr();
         let peers: Vec<PlatformUdp> = (0..32).map(|_| peer()).collect();
         for p in &peers {

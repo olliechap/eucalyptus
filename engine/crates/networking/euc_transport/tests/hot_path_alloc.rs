@@ -35,11 +35,21 @@ fn tick(
     server_ev: &mut TransportEvents,
     client_ev: &mut [TransportEvents],
 ) -> (usize, usize) {
+    tick_from(0, w, server_ev, client_ev)
+}
+
+/// [`tick`], with the clients before `first` sending no load of their own.
+fn tick_from(
+    first: usize,
+    w: &mut MemWorld,
+    server_ev: &mut TransportEvents,
+    client_ev: &mut [TransportEvents],
+) -> (usize, usize) {
     let up = [7u8; 800];
     let down = [9u8; 1000];
     w.now = w.now.add_micros(16_667);
     let now = w.now;
-    for (c, id) in w.clients.iter_mut().zip(&w.ids) {
+    for (c, id) in w.clients.iter_mut().zip(&w.ids).skip(first) {
         let conn = c.connection_mut(*id).unwrap();
         conn.send(UNRELIABLE, &up).unwrap();
         conn.send(UNRELIABLE, &up).unwrap();
@@ -107,6 +117,44 @@ fn steady_tick_allocates_nothing() {
         let stats = c.stats();
         assert_eq!((stats.malformed_packets, stats.replays_rejected), (0, 0));
     }
+
+    // TRAN-17: the shed path allocates nothing either. Client 0 stops its steady load and floods
+    // past its receive budget (2,000 a second, about 33 a tick) with 200 one-datagram messages a
+    // tick; the server drops the excess unopened while the other clients keep their load. (A
+    // flooder's own reliable sends would be shed too and retransmitted, which is the reliable
+    // path's allocation, not the shed path's.)
+    let flooder = w.ids[0];
+    w.clients[0]
+        .connection_mut(flooder)
+        .unwrap()
+        .set_send_budget(u32::MAX);
+    let flood = |w: &mut MemWorld| {
+        let now = w.now.add_micros(1);
+        for _ in 0..200 {
+            w.clients[0]
+                .connection_mut(flooder)
+                .unwrap()
+                .send(UNRELIABLE, &[1])
+                .unwrap();
+            w.clients[0].flush(now).unwrap();
+        }
+    };
+    for _ in 0..240 {
+        flood(&mut w);
+        tick_from(1, &mut w, &mut server_ev, &mut client_ev);
+    }
+    common::alone::wait_for_threads(1, "before counting the flood");
+    let shed_before = w.server.counters().flood_drops;
+    let before = GLOBAL.report().allocations;
+    for _ in 0..COUNTED {
+        flood(&mut w);
+        tick_from(1, &mut w, &mut server_ev, &mut client_ev);
+    }
+    let allocations = GLOBAL.report().allocations - before;
+    common::alone::assert_threads(1, "after counting the flood");
+    assert_eq!(allocations, 0, "allocations in {COUNTED} flooded ticks");
+    let shed = w.server.counters().flood_drops - shed_before;
+    assert!(shed > 100 * COUNTED as u64, "{shed} shed");
 
     // Buffers are returned: dropping both sides frees every pooled buffer.
     drop((w, server_ev, client_ev));

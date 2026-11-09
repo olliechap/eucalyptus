@@ -89,6 +89,10 @@ fn bench_load_16x60() {
         EndpointDesc {
             config: TransportConfig {
                 max_connections: CLIENTS as u32,
+                // Ticks run back to back, faster than 60 Hz: lift the receive budgets too
+                // (TRAN-17), so no datagram is shed.
+                recv_datagrams_per_s: 100_000,
+                recv_burst: 25_000,
                 ..TransportConfig::default()
             },
             ..EndpointDesc::server(PROTOCOL, layout(), server_key())

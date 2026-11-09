@@ -20,6 +20,8 @@ pub const ARENA_KEY: &str = "net.reliable_arena_kb";
 pub const CC_ENABLED_KEY: &str = "net.cc.enabled";
 pub const CC_QUEUE_DELAY_KEY: &str = "net.cc.queue_delay_ms";
 pub const MAX_CONNECTIONS_KEY: &str = "net.max_connections";
+/// `net.recv_datagrams_per_s` (TRAN-17).
+pub const RECV_DATAGRAMS_KEY: &str = "net.recv_datagrams_per_s";
 pub const IO_BACKEND_KEY: &str = "net.io_backend";
 pub const IO_THREADS_KEY: &str = "net.io_threads";
 pub const SOCKET_BUFFER_KEY: &str = "net.socket_buffer_kb";
@@ -141,6 +143,12 @@ pub struct TransportConfig {
     pub min_rto_ms: u32,
     /// How often handshake packets repeat until answered, in ms.
     pub handshake_resend_ms: u32,
+    /// `net.recv_datagrams_per_s`: the datagrams a second a server opens from one connection;
+    /// the rest are dropped before decryption (TRAN-17).
+    pub recv_datagrams_per_s: u32,
+    /// The most a connection's receive budget holds: a quarter second of
+    /// `recv_datagrams_per_s`, so a burst after a stall still opens.
+    pub recv_burst: u32,
 }
 
 impl Default for TransportConfig {
@@ -165,6 +173,8 @@ impl Default for TransportConfig {
             default_send_budget: 128 * 1024,
             min_rto_ms: 33,
             handshake_resend_ms: 100,
+            recv_datagrams_per_s: 2000,
+            recv_burst: 500,
         }
     }
 }
@@ -209,6 +219,10 @@ impl TransportConfig {
         }
         if let Some(v) = int(MAX_CONNECTIONS_KEY, 1.0, 10_000.0) {
             c.max_connections = v as u32;
+        }
+        if let Some(v) = int(RECV_DATAGRAMS_KEY, 1000.0, 100_000.0) {
+            c.recv_datagrams_per_s = v as u32;
+            c.recv_burst = (v as u32 / 4).max(1);
         }
         match get(IO_BACKEND_KEY).as_ref().and_then(|v| v.as_str()) {
             Some("auto") => c.io_backend = IoBackend::Auto,
@@ -271,8 +285,10 @@ mod tests {
             "net.io_threads" => Some(SettingValue::Int(9)),
             "net.socket_buffer_kb" => Some(SettingValue::Int(512)),
             "net.dscp" => Some(SettingValue::Bool(false)),
+            "net.recv_datagrams_per_s" => Some(SettingValue::Int(4000)),
             _ => None,
         });
+        assert_eq!((c.recv_datagrams_per_s, c.recv_burst), (4000, 1000));
         assert_eq!(c.mtu, 1300);
         assert_eq!(c.mtu_max, 1452, "out of range keeps the default");
         assert_eq!(c.timeout_s, 10);
