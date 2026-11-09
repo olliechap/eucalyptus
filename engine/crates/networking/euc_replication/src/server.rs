@@ -17,7 +17,7 @@ use crate::records::{
     key, Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM,
     SWEEP_TICKS,
 };
-use crate::relevancy::{ClientRelevancy, Relevancy, RelevancyRequests};
+use crate::relevancy::{ClientRelevancy, Erased, Relevancy, RelevancyRequests};
 use crate::rpc::{
     clear_rejected, count_rejected, prune_rejection_totals, push_rejected, Buckets,
     MAX_RECORDED_REJECTIONS,
@@ -569,10 +569,15 @@ impl ReplicationServer {
     }
 
     /// Adds a policy after the ones already added; every client's candidates go through each in
-    /// order. Add policies before the first send: a policy added later judges entities already
-    /// relevant only on its cadence, up to `cadence − 1` ticks later; new candidates at once.
+    /// order. Whenever it is added, it judges every candidate at its first send, so an entity it
+    /// drops leaves at that send; after that, new candidates at once and the rest on its cadence.
     pub fn add_policy(&mut self, policy: impl RelevancyPolicy) {
-        self.relevancy.add_policy(Box::new(policy));
+        self.relevancy.add_policy(Box::new(Erased(policy)));
+    }
+
+    /// The policies' names, in the order they judge.
+    pub fn policies(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.relevancy.policy_names()
     }
 
     /// `connection`'s relevancy as of the last send, for tools and policies.
@@ -1083,6 +1088,11 @@ impl ReplicationServer {
         }
         // `force_relevant` and `wake` requests.
         if let Some(req) = world.resource_mut::<RelevancyRequests>() {
+            // Policies a plugin queued: after the server's, in queued order, judging every
+            // candidate at this send.
+            for policy in req.policies.drain(..) {
+                self.relevancy.add_policy(policy);
+            }
             for (e, c, until) in req.force.drain(..) {
                 match self
                     .forced

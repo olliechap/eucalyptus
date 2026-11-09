@@ -20,8 +20,10 @@
 //! entity act at the next send.
 //!
 //! **Policies.** Each policy judges every new candidate (not relevant last tick) in the tick it
-//! enters, and re-judges the rest every `cadence_ticks`, offset per client. `Drop` acts at once.
-//! Global, owned and forced entities bypass policies.
+//! enters, and re-judges the rest every `cadence_ticks`, offset per client; at its first send a
+//! newly registered policy judges every candidate. `Drop` acts at once. Global, owned and forced
+//! entities bypass policies. Each policy keeps its own state per client
+//! ([`RelevancyPolicy::ClientState`]).
 //!
 //! **The grid.** Placed entities sit in 128 m columns over x and z, in a sorted list with no hash.
 //! Each send makes one batched [`CellIndex::cell_membership`] call for every client's view
@@ -29,6 +31,7 @@
 //! candidate's exact 3D distance, squared, with `≤` at both boundaries. Candidates are visited in
 //! NetEntity order, so the pass is deterministic.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 
 use euc_ecs::{Component, Entity, Resource, World};
@@ -62,11 +65,27 @@ impl Component for NetTeam {
 
 /// What [`crate::ReplicationCommandsExt::force_relevant`] and
 /// [`crate::ReplicationCommandsExt::wake`] ask for; the server takes them each send.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct RelevancyRequests {
     /// `(entity, client, until_tick)`.
     pub force: Vec<(Entity, ConnectionId, u64)>,
     pub wake: Vec<Entity>,
+    /// Policies to add after the server's, in this order
+    /// ([`crate::ReplicationCommandsExt::add_relevancy_policy`]).
+    pub policies: Vec<Box<dyn ErasedPolicy>>,
+}
+
+impl std::fmt::Debug for RelevancyRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelevancyRequests")
+            .field("force", &self.force)
+            .field("wake", &self.wake)
+            .field(
+                "policies",
+                &self.policies.iter().map(|p| p.name()).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl Resource for RelevancyRequests {}
@@ -190,9 +209,22 @@ impl RelevancyVerdicts {
 }
 
 /// Vetoes or scales candidates for a client, after the spatial pass and before priority.
-/// Registered in order with [`crate::ReplicationServer::add_policy`]; anti-cheat's visibility
-/// rule is one (REPL-14, ACHT-03).
+/// Registered in order with [`crate::ReplicationServer::add_policy`] or, from a plugin without
+/// the server's handle, [`crate::ReplicationCommandsExt::add_relevancy_policy`]; anti-cheat's
+/// visibility rule is one (REPL-14, ACHT-03).
+///
+/// A policy reads the world only. What it keeps between sends for a client (a hysteresis timer per
+/// target, say) lives in its [`Self::ClientState`]: replication holds one per client and policy,
+/// made with `Default` on the client's first pass, handed only to that client's `filter`, started
+/// over when a new connection takes the id and dropped when the client goes. The policy itself
+/// stays `&self`, so clients can be judged in parallel later (REPL-12).
+///
+/// Order: the spatial pass, then each policy in registration order, then priority (REPL-07). A
+/// candidate a policy drops never reaches priority or any send path.
 pub trait RelevancyPolicy: Send + Sync + 'static {
+    /// The policy's state for one client.
+    type ClientState: Default + Send + 'static;
+
     fn name(&self) -> &'static str;
     /// Judges `candidates` for `client`, reading `world` only. Each candidate's verdict goes at
     /// its index in `out`; the slice may be reordered, since verdicts are matched by entity.
@@ -202,12 +234,71 @@ pub trait RelevancyPolicy: Send + Sync + 'static {
         world: &World,
         candidates: &mut [RelevancyCandidate],
         out: &mut RelevancyVerdicts,
+        state: &mut Self::ClientState,
     );
     /// How often, in ticks, entities already relevant are judged again. New candidates are
-    /// judged in the tick they enter whatever this says.
+    /// judged in the tick they enter whatever this says, and a newly registered policy judges
+    /// every candidate at its first send.
     fn cadence_ticks(&self) -> u32 {
         4
     }
+}
+
+/// A client's state for one policy, with its type erased.
+pub(crate) type PolicySlot = Box<dyn Any + Send>;
+
+/// [`RelevancyPolicy`] with its state type erased, so the chain is one list.
+pub(crate) trait ErasedPolicy: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn cadence_ticks(&self) -> u32;
+    fn new_state(&self) -> PolicySlot;
+    fn filter(
+        &self,
+        client: &ClientView<'_>,
+        world: &World,
+        candidates: &mut [RelevancyCandidate],
+        out: &mut RelevancyVerdicts,
+        state: &mut PolicySlot,
+    );
+}
+
+pub(crate) struct Erased<P>(pub P);
+
+impl<P: RelevancyPolicy> ErasedPolicy for Erased<P> {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn cadence_ticks(&self) -> u32 {
+        self.0.cadence_ticks()
+    }
+
+    fn new_state(&self) -> PolicySlot {
+        Box::new(P::ClientState::default())
+    }
+
+    fn filter(
+        &self,
+        client: &ClientView<'_>,
+        world: &World,
+        candidates: &mut [RelevancyCandidate],
+        out: &mut RelevancyVerdicts,
+        state: &mut PolicySlot,
+    ) {
+        if !state.is::<P::ClientState>() {
+            *state = self.new_state();
+        }
+        if let Some(state) = state.downcast_mut::<P::ClientState>() {
+            self.0.filter(client, world, candidates, out, state);
+        }
+    }
+}
+
+/// A registered policy and the send at which it judges every candidate.
+struct PolicyEntry {
+    policy: Box<dyn ErasedPolicy>,
+    /// `None` until its first send, then that send's tick.
+    first_send: Option<u64>,
 }
 
 /// A read-only view of one client's relevancy, for policies and tools.
@@ -452,6 +543,8 @@ pub(crate) struct ClientRelevancy {
     everyone_seen: u64,
     /// Scratch: the next set.
     next: Vec<NetEntity>,
+    /// Each policy's state for this client, by registration index, made on first use.
+    policy_states: Vec<Option<PolicySlot>>,
 }
 
 impl ClientRelevancy {
@@ -508,7 +601,7 @@ pub(crate) struct Relevancy {
     /// Classes an unplaced entity was warned about.
     warned_unplaced: Vec<u16>,
     placed: usize,
-    policies: Vec<Box<dyn RelevancyPolicy>>,
+    policies: Vec<PolicyEntry>,
     // Scratch.
     queries: Vec<CellQuery>,
     query_of: Vec<Option<u32>>,
@@ -631,8 +724,17 @@ impl Relevancy {
         }
     }
 
-    pub fn add_policy(&mut self, policy: Box<dyn RelevancyPolicy>) {
-        self.policies.push(policy);
+    /// Adds a policy after the others; it judges every candidate at its first send.
+    pub fn add_policy(&mut self, policy: Box<dyn ErasedPolicy>) {
+        self.policies.push(PolicyEntry {
+            policy,
+            first_send: None,
+        });
+    }
+
+    /// The policies' names, in order.
+    pub fn policy_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.policies.iter().map(|p| p.policy.name())
     }
 
     fn class(&self, class: u16) -> ClassRel {
@@ -807,6 +909,9 @@ impl Relevancy {
         rel: impl Fn(&mut S) -> &mut ClientRelevancy,
     ) -> PassReport {
         let mut report = PassReport::default();
+        for p in &mut self.policies {
+            p.first_send.get_or_insert(tick);
+        }
         if self.mode == RelevancyMode::Everyone {
             for st in clients.values_mut() {
                 let st = rel(st);
@@ -978,15 +1083,20 @@ impl Relevancy {
 
         // Policies: new candidates every tick, the rest on the policy's cadence.
         if !self.policies.is_empty() && !self.cands.is_empty() {
+            if st.policy_states.len() < self.policies.len() {
+                st.policy_states.resize_with(self.policies.len(), || None);
+            }
             let client = ClientView {
                 connection: conn,
                 view: st.view,
                 team: st.team,
                 relevant: &st.relevant,
             };
-            for policy in &self.policies {
+            for (p, entry) in self.policies.iter().enumerate() {
+                let policy = &entry.policy;
                 let cadence = u64::from(policy.cadence_ticks().max(1));
-                let due = (tick + u64::from(conn.0)).is_multiple_of(cadence);
+                let due = (tick + u64::from(conn.0)).is_multiple_of(cadence)
+                    || entry.first_send == Some(tick);
                 self.policy_in.clear();
                 self.policy_idx.clear();
                 for (i, c) in self.cands.iter().enumerate() {
@@ -1007,7 +1117,14 @@ impl Relevancy {
                     continue;
                 }
                 self.verdicts.reset(self.policy_in.len());
-                policy.filter(&client, world, &mut self.policy_in, &mut self.verdicts);
+                let state = st.policy_states[p].get_or_insert_with(|| policy.new_state());
+                policy.filter(
+                    &client,
+                    world,
+                    &mut self.policy_in,
+                    &mut self.verdicts,
+                    state,
+                );
                 for (j, cand) in self.policy_in.iter().enumerate() {
                     if self.verdicts.get(j) == Some(RelevancyVerdict::Drop)
                         && let Ok(i) = self.cands.binary_search_by_key(&cand.entity, |c| c.net)

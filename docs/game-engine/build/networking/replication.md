@@ -1634,7 +1634,7 @@ the Agent surface table's output to its shape.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-06 | todo |
+| P3b | S | REPL-06 | review |
 
 **Goal.** A `RelevancyPolicy` hook anti-cheat implements, so a client never receives an entity the
 policy drops.
@@ -1650,6 +1650,23 @@ tick they enter, `Drop` acting at once with no grace, and `force_relevant` skipp
 `tests/relevancy.rs` already has a cadence-4 policy dropping an entity that enters between its
 runs and is never spawned. What is left is the hook anti-cheat registers through and ACHT-03's
 policy, which keeps its own 150 ms hysteresis.
+
+**Built.** On the plan ruled in `reviews/repl14-plan-review.md`:
+- `RelevancyPolicy::ClientState` (`Default + Send`), passed to `filter` as `&mut`. The server keeps
+  it erased (`Box<dyn Any + Send>`, downcast inside a typed wrapper), one slot per (client,
+  policy): made on the client's first pass, fresh for a new connection on a reused id, freed with
+  the client; never made for an id that is not connected.
+- `ReplicationCommandsExt::add_relevancy_policy` on `World` and `Commands` queues a policy in
+  `RelevancyRequests`; the server takes it at its next send, after its own, in queued order. On a
+  client it does nothing and warns once. `ReplicationServer::policies()` lists names in order.
+- A policy added through the queue or `add_policy` judges every candidate at its first send.
+- Policies run in the relevancy pass, before the send is built, so before REPL-07's priorities.
+- Tests (`tests/relevancy.rs`): `a_policy_drop_reaches_no_send_path` (seeded; two random-drop
+  policies at cadence 1 and 4, two clients over 30 ms, 8 ms jitter and 10% loss, delta and full
+  state, with and without held `Despawn`s; no snapshot value, event state, ownership change or
+  multicast about a dropped entity), `a_policy_added_mid_session_drops_at_the_next_send` (queue
+  and handle, cadence 64), `queued_policies_follow_the_servers_in_order_and_do_nothing_on_a_client`
+  and `policy_state_is_per_client_and_per_policy_and_goes_with_the_client`.
 
 ### REPL-12 Serialise-once cache and parallel packet build
 

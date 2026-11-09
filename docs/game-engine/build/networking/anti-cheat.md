@@ -64,6 +64,11 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 **Goal.** A `RelevancyPolicy` that withholds entities a client cannot see or hear (with margins), to
 blunt wallhacks.
 
+**The hook (REPL-14).** Register with `world.add_relevancy_policy(VisibilityPolicy { .. })` from
+the plugin, without the server's handle. Keep the 150 ms hysteresis per target in the policy's
+`ClientState`, which replication makes per client and frees when the client leaves. A policy
+judges every candidate at its first send, so a wall is in force from the tick it is added.
+
 **Tests.** A client never receives an entity the policy drops.
 
 **Done when.** `cargo test -p euc_anticheat -p euc_replication`; `cargo run -p xtask -- ci`.
