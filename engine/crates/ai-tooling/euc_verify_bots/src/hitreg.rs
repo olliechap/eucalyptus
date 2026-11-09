@@ -173,6 +173,7 @@ fn weapon_def(case: &HitCase) -> WeaponDef {
         recoil: RecoilPattern::default(),
         spread: SpreadModel::default(),
         pellets: 1,
+        noise: euc_gameplay_weapons::ShotNoise::default(),
     }
 }
 

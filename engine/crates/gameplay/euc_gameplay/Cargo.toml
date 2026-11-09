@@ -23,6 +23,7 @@ euc_reflect = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }
 euc_behavior = { workspace = true }
+euc_audio_types = { workspace = true }
 euc_input = { workspace = true }
 euc_gameplay_camera = { workspace = true }
 serde = { workspace = true }

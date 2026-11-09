@@ -89,6 +89,22 @@ pub struct MovementParams {
     // Surface tags on `euc_physics` colliders.
     pub climbable_tag: u32,
     pub ladder_tag: u32,
+    // Loudness (GAME-42): how far each noise carries, for NPC hearing, audio and anti-cheat's
+    // visibility policy.
+    /// A walking footstep's radius.
+    pub footstep_walk_m: f32,
+    /// A sprinting footstep's radius.
+    pub footstep_sprint_m: f32,
+    /// A crouched footstep's radius.
+    pub footstep_crouch_m: f32,
+    /// A sliding pawn's radius, once a stride.
+    pub footstep_slide_m: f32,
+    /// Ground distance per footstep.
+    pub stride_m: f32,
+    /// A landing's radius.
+    pub landing_m: f32,
+    /// The downward speed below which a landing makes no noise: a step down or a hop is silent.
+    pub landing_min_speed: f32,
 }
 
 impl Default for MovementParams {
@@ -140,6 +156,13 @@ impl Default for MovementParams {
             ladder_drain_idle: 0.0,
             climbable_tag: 1,
             ladder_tag: 2,
+            footstep_walk_m: 12.0,
+            footstep_sprint_m: 25.0,
+            footstep_crouch_m: 4.0,
+            footstep_slide_m: 15.0,
+            stride_m: 1.6,
+            landing_m: 20.0,
+            landing_min_speed: 4.0,
         }
     }
 }
@@ -187,6 +210,7 @@ impl MovementParams {
             ("vault_duration", self.vault_duration),
             ("mantle_duration", self.mantle_duration),
             ("stamina_max", self.stamina_max),
+            ("stride_m", self.stride_m),
         ];
         for (name, v) in positive {
             if v <= 0.0 {

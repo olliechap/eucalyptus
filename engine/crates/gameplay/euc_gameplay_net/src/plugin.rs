@@ -232,9 +232,10 @@ impl GameplayNetPlugin {
                     desc(crate::record::RESPAWN_MIRRORS),
                     crate::record::respawn_mirrors,
                 );
+                // Before gameplay's footsteps and landings (GAME-42), which follow the record.
                 world.add_system_between(
                     crate::record::RESPAWN_MIRRORS,
-                    euc_gameplay::CAMERA,
+                    euc_gameplay::LOUDNESS,
                     desc(crate::record::RECORD_MOTION),
                     crate::record::record_motion,
                 );

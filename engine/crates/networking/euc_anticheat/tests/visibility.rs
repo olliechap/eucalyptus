@@ -329,16 +329,20 @@ fn a_target_that_steps_out_of_sight_is_held_then_dropped() {
 
 #[test]
 fn a_target_within_the_hearing_floor_is_kept() {
+    // The floor is close presence, 4 m (GAME-42): 3.5 m behind a wall is kept, 6 m is not.
+    assert_eq!(VisibilityTuning::default().hearing_m, 4.0);
     let mut r = Rig::new();
-    r.block(wp(10.0, 0.0, -20.0), wp(11.0, 3.0, 20.0), 0, false);
-    let near = r.pawn(wp(15.0, 0.0, 0.0));
-    let far = r.pawn(wp(25.0, 0.0, 0.0));
+    r.block(wp(2.0, 0.0, -20.0), wp(2.5, 3.0, 20.0), 0, false);
+    let near = r.pawn(wp(3.5, 0.0, 0.0));
+    let far = r.pawn(wp(6.0, 0.0, 0.0));
     let _ = (near, far);
     assert_eq!(r.settle(), vec![Keep, Drop]);
 }
 
 #[test]
-fn a_shot_keeps_the_shooter_beyond_the_hearing_floor() {
+fn a_shot_with_no_noise_does_not_keep_the_shooter() {
+    // GAME-42: a shot is heard through its `GameplayLoudness`, with the weapon's radius; the fire
+    // record alone (a silent weapon's shot) gives nothing away.
     let mut r = Rig::new();
     wall(&mut r);
     let t = r.pawn(wp(40.0, 0.0, 0.0));
@@ -360,9 +364,8 @@ fn a_shot_keeps_the_shooter_beyond_the_hearing_floor() {
     let mut record = r.world.remove_resource::<ServerRecord>().unwrap();
     record.add_weapon(weapon);
     r.world.insert_resource(record);
-    assert_eq!(r.tick()[t], Keep);
-    // Held for the window after the shot, then hidden again.
-    assert_eq!(r.settle()[t], Drop);
+    assert_eq!(r.tick()[t], Drop);
+    assert_eq!(r.tick()[t], Drop);
 }
 
 #[test]
@@ -382,6 +385,14 @@ fn a_loudness_that_reaches_the_view_keeps_its_source() {
     });
     r.tick();
     assert_eq!(r.tick()[t], Keep);
+    // Heard for `anticheat.visibility_noise_memory_ms` (0.5 s), then held, then hidden.
+    let mut kept = 1;
+    while r.tick()[t] == Keep {
+        kept += 1;
+        assert!(kept < 120, "never hidden again");
+    }
+    let memory = (500 * HZ / 1000) as usize;
+    assert!((memory..=memory + 12).contains(&kept), "kept {kept} ticks");
     // One that does not reach it changes nothing.
     assert_eq!(r.settle()[t], Drop);
     r.world.send_event(GameplayLoudness {

@@ -2,7 +2,7 @@
 //!
 //! Order each tick: `gameplay.root_motion` → `gameplay.controllers` → `gameplay.movement` →
 //! physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
-//! `gameplay.camera_shake` → `gameplay.camera` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
+//! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.saves` → `gameplay.anim_params` → `anim.evaluate` (when the
 //! animation plugin is installed).
 
 use std::sync::Arc;
@@ -30,6 +30,9 @@ pub const MOVEMENT: &str = "gameplay.movement";
 pub const CHECKPOINTS: &str = "gameplay.checkpoints";
 pub const RESPAWN: &str = "gameplay.respawn";
 pub const CAMERA: &str = "gameplay.camera";
+/// Footsteps and landings as `GameplayLoudness`, after `gameplay.respawn` and before
+/// `gameplay.camera` (GAME-42).
+pub const LOUDNESS: &str = "gameplay.loudness";
 /// Starts the shakes the game's [`ShakeTriggers`](crate::ShakeTriggers) map last tick's events to.
 pub const CAMERA_SHAKE: &str = "gameplay.camera_shake";
 pub const SAVES: &str = "gameplay.saves";
@@ -92,6 +95,7 @@ impl GameplayPlugin {
         world.add_system_before(SYNC_IN, desc(MOVEMENT), movement);
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
+        world.add_system_between(RESPAWN, CAMERA, desc(LOUDNESS), crate::loudness::loudness);
         world.add_system_before(SAVES, desc(CAMERA), camera);
         world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
         world.add_system_with(desc(SAVES), saves);

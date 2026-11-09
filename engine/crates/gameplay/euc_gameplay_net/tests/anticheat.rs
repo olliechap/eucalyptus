@@ -28,7 +28,7 @@ use euc_anticheat::{
     Severity, UnmatchedClaimValidator, UnmatchedThresholds, ViolationEvent, ViolationKind,
 };
 use euc_ecs::{Entity, World};
-use euc_gameplay::{CharacterMovement, MovementMode, CAMERA, RESPAWN};
+use euc_gameplay::{CharacterMovement, MovementMode, CAMERA, LOUDNESS, RESPAWN};
 use euc_gameplay::{CombatPlugin, MovementParams, RespawnRequest, TagRegistry, TagTable};
 use euc_gameplay_net::{
     make_networked_weapon, mark_discontinuity, mode_code, NetMode, NetPawn, NetWeapon,
@@ -576,6 +576,7 @@ fn the_motion_record_is_pinned_around_the_step_and_the_respawns() {
         RESPAWN,
         RESPAWN_MIRRORS,
         RECORD_MOTION,
+        LOUDNESS,
         CAMERA,
     ]
     .map(at);
