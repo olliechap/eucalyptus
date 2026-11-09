@@ -414,7 +414,7 @@ Server CPU for *this crate*, inside the phase tick budget. Model scoring is excl
 | P7: validators per 128 Hz tick, 150 players, densest pockets | ≤ 0.35 ms | 0.50 ms | `bench_ac_150x128` (tick budget ≤ 6 ms). Not a P6 gate |
 | Feature extract, per player, off tick | ≤ 0.05 ms | 0.10 ms | job timer, ≤ 1 Hz |
 | Model score, one row, off tick | ≤ 0.20 ms | 0.50 ms | `bench_ac_model` |
-| Visibility policy, per client, per tick | ≤ 0.02 ms | 0.05 ms | the visibility bench, ignored in `tests/bench.rs`; no enforced baseline yet |
+| Visibility policy, per client, per tick | ≤ 0.02 ms | 0.05 ms | `bench_visibility_16` |
 | False positives on the clean bot set (rule checks) | ≤ 0.1% of player-hours | 0.5% | nightly clean soak |
 | False positives on the clean bot set (model, watch-only) | ≤ 1% | 2% | labelled replay set |
 | Case open to durable log | ≤ 1 s | 5 s | integration test |
