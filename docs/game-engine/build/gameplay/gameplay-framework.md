@@ -1847,11 +1847,19 @@ Tests in `tests/save_tombstones.rs`:
   runtime guid.
 - `old_saves_load_with_no_tombstones`.
 
+After review (`reviews/game43-pr402-review.md`):
+- `restore_save` documents the canonical load: reload the level, then the save.
+- `Restored::dropped_tombstones` counts the live tombstones the save does not hold, and a load
+  that drops any warns once (`euc.gameplay`). Loading in place brings such an entity back only as
+  the save holds it, not as the level authored it. This is tested by
+  `an_in_place_load_reports_entities_destroyed_after_the_save`.
+- WPART-13 now depends on GAME-43, because its cell deltas take the tombstones over.
+
 ### GAME-44 Client smoke follows its gameplay volume
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-32 | todo |
+| P3b | S | GAME-32 | review |
 
 **Scope.** A `gameplay-vfx` feature on `euc_client` turns on `euc_vfx` and an optional
 `euc_gameplay` dependency (downward, so no `layers.ron` change). With it, a client system sets
@@ -1876,6 +1884,9 @@ client every 10 frames from before it starts to after it ends, and the occluder 
 `smoke_volume` at the client's tick bit for bit while it lives, and empty otherwise. No
 workspace crate turns `gameplay-vfx` on, so only two `ci/pre-merge.ron` steps cover the feature:
 `clippy client gameplay-vfx` and `test client gameplay-vfx` (`reviews/game44-ci-ruling.md`).
+After review (`reviews/game44-pr401-review.md`): `draw_smoke` writes the occluder through
+`get_mut` instead of cloning the emitter. #401 left this WP's status at todo, and that is fixed
+here too.
 
 ## Module rules for implementers
 

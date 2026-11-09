@@ -664,6 +664,11 @@ pub struct Restored {
     pub despawned: usize,
     /// Live entities with a guid the save's tombstones name, despawned by the load.
     pub tombstoned: usize,
+    /// Tombstones the live world held that the save does not: authored entities destroyed after
+    /// the save. Loading in place brings one back only as the save holds it (its guid,
+    /// [`Persistent`] and saved state), not as the level authored it; reloading the level first
+    /// brings back the whole entity. A load that drops any warns once with this count.
+    pub dropped_tombstones: usize,
 }
 
 /// Whether `guid` is a runtime guid minted by the save's minter, [`SAVE_MINTER_ID`].
@@ -672,7 +677,9 @@ fn minted_by_save(guid: EntityGuid) -> bool {
         && (guid.0 >> 40) & u64::from(GuidMinter::MAX_MINTER_ID) == u64::from(SAVE_MINTER_ID)
 }
 
-/// Applies a save to the live world. Each saved entity is found with [`World::guid_entity`] and
+/// Applies a save to the live world. The canonical load is to reload the level, then call this:
+/// loading in place cannot restore the authored content of an entity destroyed after the save
+/// ([`Restored::dropped_tombstones`]). Each saved entity is found with [`World::guid_entity`] and
 /// patched; one with no live entity is spawned with its saved guid and [`Persistent`]. A live
 /// persistent entity with a guid the save's minter gave out that the save does not hold was
 /// spawned after the save, and is despawned; authored and derived guids are left alone. The
@@ -698,6 +705,16 @@ pub fn restore_save(
     let mut tombstones = Tombstones::default();
     for &guid in &game.global.tombstones {
         tombstones.insert(guid);
+    }
+    restored.dropped_tombstones = world.resource::<Tombstones>().map_or(0, |live| {
+        live.iter().filter(|&g| !tombstones.contains(g)).count()
+    });
+    if restored.dropped_tombstones > 0 {
+        tracing::warn!(
+            target: "euc.gameplay",
+            dropped = restored.dropped_tombstones,
+            "loading in place: entities destroyed after the save come back without their authored content; reload the level, then the save"
+        );
     }
     world.insert_resource(tombstones);
     restored.tombstoned = apply_tombstones(world);

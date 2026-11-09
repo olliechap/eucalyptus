@@ -126,3 +126,22 @@ fn old_saves_load_with_no_tombstones() {
     assert_eq!(restored.tombstoned, 0);
     assert_eq!(live_guids(&fresh), [1, 2, 3]);
 }
+
+#[test]
+fn an_in_place_load_reports_entities_destroyed_after_the_save() {
+    let (mut w, crates) = level();
+    destroy(&mut w, crates[0]).unwrap();
+    let game = save(&w);
+    destroy(&mut w, crates[2]).unwrap();
+    // Loading in place: crate 3 was destroyed after the save, so it comes back only as the save
+    // holds it (guid, `Persistent` and saved state), not as the level authored it.
+    let restored = restore_save(&mut w, &game, &[]).unwrap();
+    assert_eq!(restored.dropped_tombstones, 1);
+    assert_eq!(restored.spawned, 1);
+    assert_eq!(live_guids(&w), [2, 3]);
+    // The canonical load, a fresh level then the save, brings back the authored crate.
+    let (mut fresh, _) = level();
+    let restored = restore_save(&mut fresh, &game, &[]).unwrap();
+    assert_eq!(restored.dropped_tombstones, 0);
+    assert_eq!(live_guids(&fresh), [2, 3]);
+}

@@ -164,10 +164,12 @@ cooked payload, nesting to depth 4.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06, REFL-05 | todo |
+| P4 | M | WPART-06, REFL-05, GAME-43 | todo |
 
 **Scope.** Per-cell dirty state (destroyed props, moved vehicles, opened doors) saved as reflection
-patches so a reloaded cell shows the player's changes.
+patches so a reloaded cell shows the player's changes. Destroyed authored entities move from the
+save's global tombstone list (GAME-43) into each cell's delta, with a save schema bump and a
+migration, and the cell loader despawns them before the cell activates.
 
 **Spec.** What to build item 17.
 
