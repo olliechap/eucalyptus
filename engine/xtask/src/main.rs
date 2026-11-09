@@ -43,7 +43,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
-                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>]"
+                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
@@ -336,7 +336,8 @@ fn miri(args: Vec<String>) {
 
 /// Runs the pre-merge pipeline, `ci/pre-merge.ron`, in its order and stops at the first step
 /// that fails, so a change can be checked on this machine when CI cannot run. A step that needs
-/// a cargo tool that is not installed (cargo-deny) is skipped and says so. With `--affected` and
+/// a cargo tool that is missing (cargo-deny, or one older than 0.20) fails the run, unless
+/// `--allow-missing <tool>` skips it; the last line names every skipped step (BUILD-19). With `--affected` and
 /// `build.affected_tests` on, tests run only for the crates the change since `--base` (default
 /// `origin/main`) reaches. The report is written to `target/ci/report.json`.
 fn ci(args: Vec<String>) {
@@ -346,10 +347,19 @@ fn ci(args: Vec<String>) {
     let mut affected_flag = false;
     let mut base = "origin/main".to_string();
     let mut file = PRE_MERGE.to_string();
+    // Tools a step `requires` that this run may go without (BUILD-19): `--allow-missing deny`.
+    let mut allow_missing: Vec<String> = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--affected" => affected_flag = true,
+            "--allow-missing" => match args.next() {
+                Some(tools) => allow_missing.extend(tools.split(',').map(str::to_string)),
+                None => {
+                    eprintln!("ci: --allow-missing needs a tool, such as deny");
+                    std::process::exit(2);
+                }
+            },
             "--base" => base = args.next().unwrap_or(base),
             "--pipeline" => file = args.next().unwrap_or(file),
             other => {
@@ -390,15 +400,24 @@ fn ci(args: Vec<String>) {
     let exe = std::env::current_exe().unwrap_or_else(|_| "xtask".into());
     let report = run_pipeline(&pipeline, &mut |step| {
         println!("== {}", step.name);
+        // A missing tool fails the run unless this run allows it (BUILD-19); an old cargo-deny
+        // counts as missing.
         if let Some(tool) = &step.requires
-            && !cargo_quiet(&[tool, "--version"])
+            && let Some(why) =
+                euc_build::tool_missing(tool, cargo_output(&[tool, "--version"]).as_deref())
         {
-            println!(
-                "cargo-{tool} is not installed, so {} was not run",
-                step.name
-            );
-            println!("(cargo install cargo-{tool} --locked)");
-            return StepOutcome::skipped(format!("cargo-{tool} is not installed"));
+            let hint = euc_build::install_hint(tool);
+            if allow_missing.iter().any(|t| t == tool) {
+                println!(
+                    "cargo-{tool}: {why}, so {} was not run (--allow-missing {tool})",
+                    step.name
+                );
+                println!("({hint})");
+                return StepOutcome::skipped(why);
+            }
+            println!("cargo-{tool}: {why}, and {} must run", step.name);
+            println!("({hint}; or pass --allow-missing {tool} to skip it and say so)");
+            return StepOutcome::failed(format!("cargo-{tool}: {why}"), 0);
         }
         // The Miri step needs a pinned nightly: skipped, and recorded so, when it is missing
         // and the change cannot reach what Miri checks; failed when it can (R4).
@@ -480,7 +499,7 @@ fn ci(args: Vec<String>) {
         eprintln!("ci: {} failed", failed.name);
         std::process::exit(1);
     }
-    println!("ci ok");
+    println!("{}", report.ok_line());
 }
 
 /// Runs `command` to the end, or stops it at `limit`. True when it succeeded.
@@ -511,15 +530,18 @@ fn run_with_limit(
     }
 }
 
-fn cargo_quiet(args: &[&str]) -> bool {
+/// What `cargo <args>` printed, when it ran and succeeded.
+fn cargo_output(args: &[&str]) -> Option<String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    std::process::Command::new(cargo)
+    let out = std::process::Command::new(cargo)
         .args(args)
         .current_dir(workspace_root())
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Checks every module's settings file, the rules between them, any saved values and the
