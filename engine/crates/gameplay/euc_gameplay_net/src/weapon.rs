@@ -1257,6 +1257,13 @@ fn follow_weapons_with(world: &mut World, library: &WeaponLibrary) {
     weapons.sort_unstable_by_key(|(e, _)| e.to_bits());
     for (e, binding) in weapons {
         if world.get::<Weapon>(e).is_some() {
+            // A replicated weapon is never stepped by `gameplay.weapons` on a client. A rollback
+            // to a tick from before the weapon arrived restores its carried `ExternalStep` as
+            // absent, which would let the offline step fire it (GAME-41: in spatial relevancy a
+            // weapon can arrive inside the rewind window).
+            if world.get::<euc_gameplay::ExternalStep>(e).is_none() {
+                let _ = world.insert(e, euc_gameplay::ExternalStep);
+            }
             continue;
         }
         let Some(pawn) = pawn_of(world, binding.pawn) else {

@@ -29,8 +29,8 @@ use euc_netcode::{
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_replication::{
     replication_channels, ComponentNetId, NetClassDesc, NetRole, Owner, RegisteredComponent,
-    RelevancyMode, Replicated, ReplicationConfig, ReplicationHost, ReplicationPlugin,
-    ReplicationRegistry, ReplicationSink, SinkRemoval, SinkValue,
+    Replicated, ReplicationHost, ReplicationPlugin, ReplicationRegistry, ReplicationSink,
+    SinkRemoval, SinkValue,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
@@ -349,11 +349,25 @@ impl euc_netcode::InterpolatedPose for TestNpc {
     }
 }
 
+/// A value only the owning pawn's team may read (GAME-41's `TeamOnly` test): the server puts it
+/// on a pawn with a `NetTeam`.
+#[derive(
+    euc_reflect::Reflect, euc_transport::NetCodec, Replicated, Clone, Copy, Debug, PartialEq,
+)]
+#[replicated(stream = snapshot, condition = TeamOnly)]
+pub struct TeamBadge {
+    pub value: u32,
+}
+
+impl euc_ecs::Component for TeamBadge {}
+
 pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     let mut b = ReplicationRegistry::builder();
     GameplayNetPlugin::register_replication(&mut b).unwrap();
     b.register::<TestNpc>().unwrap();
+    b.register::<TeamBadge>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
+    b.register_class(NetClassDesc::new("prop", 150.0)).unwrap();
     b.register_class(NetClassDesc::new("weapon", 150.0))
         .unwrap();
     Arc::new(b.finish(world).unwrap())
@@ -541,10 +555,8 @@ impl Scene {
             reg,
         )
         .unwrap();
-        // Every entity to every client until gameplay_net writes `NetOrigin` and views (REPL-06).
-        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host)
-            .unwrap()
-            .with_config(ReplicationConfig::default().with_relevancy(RelevancyMode::Everyone));
+        // Spatial relevancy, fed by `gameplay_net.publish_interest` (GAME-41).
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
         server.add_plugin(&replication).unwrap();
         let server_records = Records::default();
         let netcode = NetcodeServerPlugin::new(
