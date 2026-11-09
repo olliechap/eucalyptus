@@ -111,6 +111,7 @@ fn sample_game() -> SaveGame {
                 respawn: None,
             }],
             minter: None,
+            tombstones: vec![EntityGuid(9)],
         },
         subsystems: vec![SubsystemBlob {
             key: "narrative".into(),

@@ -122,11 +122,11 @@ pub use plugin::{
 };
 pub use present::{present_cameras, CameraPresentation};
 pub use save::{
-    capture_save, engine_migrations, persist, persist_unidentified, restore_save, CellDelta,
-    DirSaveStorage, GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored,
-    SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant,
-    SaveStorage, SaveTicket, Saves, SubsystemBlob, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT,
-    SAVE_MINTER_ID, SAVE_SCHEMA,
+    apply_tombstones, capture_save, destroy, engine_migrations, persist, persist_unidentified,
+    restore_save, CellDelta, DirSaveStorage, GlobalSave, MemorySaveStorage, Migration, PawnSave,
+    Persistent, Restored, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome,
+    SaveParticipant, SaveStorage, SaveTicket, Saves, SubsystemBlob, Tombstones,
+    MIGRATE_ADD_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
 };
 pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
