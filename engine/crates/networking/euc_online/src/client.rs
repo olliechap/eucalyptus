@@ -377,7 +377,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
     /// telemetry:
     ///
     /// ```ignore
-    /// let account = online.telemetry_id().map(|t| euc_telemetry::AccountId(t.0));
+    /// let account = online.telemetry_id().map(|t| euc_telemetry::TelemetryAccount(t.0));
     /// let region = online.residency_region().unwrap_or("");
     /// // Err(BadRegion) pauses uploads until a valid or empty region is set. That is the intended
     /// // effect: never retry it with "" or any other region.

@@ -63,9 +63,11 @@ pub use crash::{find_reports, CrashFree, CrashUpload, SymbolIndex, SymbolicatedC
 pub use euc_diagnostics::CrashReport;
 #[cfg(feature = "https")]
 pub use euc_tls::TlsRoots;
+#[allow(deprecated)]
+pub use event::AccountId;
 pub use event::{
-    looks_personal_name, looks_personal_value, AccountId, BuildId, EventClass, EventId,
-    EventRegistry, EventSchema, Prop, PropKind, SessionId, TelemetryEvent, ENGINE_EVENTS,
+    looks_personal_name, looks_personal_value, BuildId, EventClass, EventId, EventRegistry,
+    EventSchema, Prop, PropKind, SessionId, TelemetryAccount, TelemetryEvent, ENGINE_EVENTS,
     EVENTS_ASSET, MAX_PROPS, MAX_STR,
 };
 pub use ingest::{
@@ -178,7 +180,7 @@ pub struct TelemetryClient {
     settings: TelemetrySettings,
     build: BuildId,
     session: SessionId,
-    account: Option<AccountId>,
+    account: Option<TelemetryAccount>,
     /// The account's residency region, empty for none. Never a match's fleet region.
     region: String,
     /// An invalid region was set: nothing is sent until a valid or empty one is.
@@ -277,7 +279,7 @@ impl TelemetryClient {
     /// for them.
     pub fn set_account(
         &mut self,
-        account: Option<AccountId>,
+        account: Option<TelemetryAccount>,
         region: &str,
     ) -> Result<(), TelemetryError> {
         self.account = account;

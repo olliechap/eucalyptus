@@ -303,7 +303,7 @@ residency region; moves the local ingest out of shipping builds. When ingest kno
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-02 | todo |
+| P3b | S | ONLN-02 | review |
 
 **Scope.** Telemetry stops keying on an account id. The account service issues a random
 per-account telemetry id at login (a new `LoginResponse` field in ONLN-02's protos) and destroys
@@ -316,6 +316,14 @@ id is the join key to online services" to match.
 
 **Spec.** `reviews/onln01-pr282-review.md` (ruling 2, follow-up F1) on the project mount; the
 online services spec's Resolution note on `AccountId`.
+
+**Built.** The `LoginResponse::telemetry_id` field and the services' issue and destroy were
+already in (ONLN-02, ONLN-13); `OnlineClient::telemetry_id` exposes it. `euc_telemetry::AccountId`
+is renamed `TelemetryAccount(u64)`, documented as set only from that id; `AccountId` stays as a
+deprecated alias so a game's code keeps building. Events, `rollout_bucket` and experiment variants
+key on it. The spec's "Ingest and privacy" sentence now says events carry the telemetry id, not
+the online account id. Ingest's consent lookup by it is TELE-11's.
+
 
 ### TELE-14 Crash reports without consent where a region allows it
 

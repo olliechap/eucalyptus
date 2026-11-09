@@ -36,7 +36,9 @@
 
 **Done (crash reports before the player chooses, TELE-14, review).** `Consent::Unasked`, ordered below `None`, is the level before the player chooses. `telemetry.consent` keeps `none` as its default and gains the option `unasked` (`offered: false`) with `first_launch: "unasked"`. `euc_settings` writes it into the profile only on a true first launch, never after a file was set aside, and without a roaming stamp. A reset, a lost or set-aside profile, a roaming copy and a backup all read as `none`. The menu shows the option only while it is in force. `SettingsStore::set`, `settings_set` and the settings check refuse it from a player, a tool or a game file. `TelemetryClient::consent_prompt_needed` is true while it lasts. Every gate goes through methods: `allows_unasked_crash` is true only at `Unasked`, and `keeps_unasked_crashes` is true at `Unasked`, `Crashes` and `Full`. At `Unasked` no event class and no ordinary crash report is allowed. The wire carries only two things: a config fetch while a crash report waits and the account has a residency region, and a minimal crash (`CrashUpload::minimal`: build id, GPU, frames and recent span names, with no message, no session and no personal-looking string). That crash goes only while `unasked_crash_allowed` holds: the region is in the signed config's `crashes_without_consent` (`RemoteConfig`, each entry a region id or the whole document is refused, `ConfigCache::crashes_without_consent`), upload is on, the kill switch is off and uploads are not paused. One that cannot be sent is spooled as `{seq}-{region}-unasked.json` (`SpoolKind::UnaskedCrash`, always with a region, ignored by older builds) only if consent read again still keeps it. TELE-15's spool rule removes it at `none` (choosing Nothing, upload off or the kill switch), keeps it at `unasked`, and sends it under the chosen level's header at `crashes` or `full`. Ingest stores a crash declared `unasked` only from a named, served region whose signed `RegionPolicy` has `crashes_without_consent` on, and only in the minimal form (`CrashUpload::is_minimal`, otherwise 400). It marks the crash `StoredCrash::unasked` and counts it in `RegionStore::unasked_crashes`. Otherwise it answers 403. `none` is always 403, and a batch declared `unasked` keeps nothing. Tests: `tests/unasked_crash.rs` (15) and `euc_settings` `tests/consent_first_launch.rs` (3), plus the `settings_set` refusal.
 
-**Still to do.** platform minidumps in `CrashUpload` (diagnostics' text report is read instead), the debuginfod-style symbol server and the publish step in packaging, each game's region policy document (written and signed off by a person; see Region policy), the account's consent and residency region checked by the service (TELE-11, TELE-13) and the residency region from online services (ONLN-13, review; the game passes it to `set_account`), the network and session events from transport and online services, `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
+**Done (telemetry account id, TELE-13, review).** `euc_telemetry::AccountId` is renamed `TelemetryAccount(u64)` (the old name stays as a deprecated alias): telemetry's pseudonym for an account, set only from the account service's telemetry id (`LoginResponse::telemetry_id`, which ONLN-02's protos and the services already issue at login and destroy with the account; `OnlineClient::telemetry_id`), never from `euc_online::AccountId`. Events, rollout buckets and experiment variants key on it, so buckets stay stable for the account's life. The "Ingest and privacy" text says so.
+
+**Still to do.** platform minidumps in `CrashUpload` (diagnostics' text report is read instead), the debuginfod-style symbol server and the publish step in packaging, each game's region policy document (written and signed off by a person; see Region policy), the account's consent and residency region checked by the service (TELE-11; the telemetry id it maps from is TELE-13) and the residency region from online services (ONLN-13, review; the game passes it to `set_account`), the network and session events from transport and online services, `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
 
 ## Purpose and scope
 
@@ -124,9 +126,12 @@ tick is not expected in P6 telemetry; if it appears, the alert fires as a miscon
 
 The service checks the registry, the consent bit on the account, and the region of the session.
 Events for an account with consent withdrawn are dropped, not stored. IP addresses on the HTTP
-connection are used for abuse control and then discarded; they are not a column. Account id is
-the join key to online services, and it is omitted from events that do not need it (crash rate
-by build can be anonymous).
+connection are used for abuse control and then discarded; they are not a column. Events carry
+no online-services account id: they carry the account's telemetry id (`TelemetryAccount`), a
+random per-account pseudonym the account service issues at login and destroys when the account is
+deleted, so deletion cuts telemetry off from the ledger and anti-cheat cases. Ingest maps it to
+the account's consent on the service side. It is omitted from events that do not need it (crash
+rate by build can be anonymous).
 
 **Resolution (delegated review, 2026-11-02).** A request's `Euc-Telemetry-Consent` is a ceiling, never a grant: ingest stores nothing above it, judging each event's class from its own registry. When ingest also knows an account's consent (TELE-11, TELE-13), it applies the lower of the two, so a withdrawal through any channel stops storage at once. When it knows an account's residency region and the request names another, the answer is 421. A reply can only lower what a client sends, never raise it (reviews/tele10-expansion-review.md).
 
@@ -212,7 +217,7 @@ pub struct TelemetryEvent {
     pub name: EventName,             // registry id, e.g. "perf.frame"
     pub time_s: f64,
     pub session: SessionId,
-    pub account: Option<AccountId>,
+    pub account: Option<TelemetryAccount>,
     pub build_id: BuildId,
     pub props: PropList,             // small, typed, capped at 32 props
 }
@@ -260,7 +265,7 @@ impl TelemetryClient {
     pub fn upload_crash(&self, crash: CrashUpload) -> Result<(), TelemetryError>;
     pub fn config(&self) -> &RemoteConfig;
     /// Stable for the lifetime of the account and the experiment.
-    pub fn variant(&self, exp: &Experiment, account: AccountId) -> VariantId;
+    pub fn variant(&self, exp: &Experiment, account: TelemetryAccount) -> VariantId;
 }
 ```
 

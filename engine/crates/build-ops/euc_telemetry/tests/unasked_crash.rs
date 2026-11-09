@@ -178,7 +178,7 @@ fn rig(
     };
     client.set_uploader(Uploader::new(Box::new(transport), spool));
     client.set_config_cache(ConfigCache::new(public_key(&SEED), None));
-    let account = (!region.is_empty()).then_some(AccountId(7));
+    let account = (!region.is_empty()).then_some(TelemetryAccount(7));
     client.set_account(account, region).unwrap();
     Rig {
         client,
@@ -481,7 +481,9 @@ fn before_login_an_unasked_client_sends_nothing() {
     );
 
     // Once the account's region is known, the next tick learns the list and the crash goes.
-    r.client.set_account(Some(AccountId(7)), "test-a").unwrap();
+    r.client
+        .set_account(Some(TelemetryAccount(7)), "test-a")
+        .unwrap();
     assert!(r
         .client
         .upload_crash_reports(&dir, "Test GPU", &[])
