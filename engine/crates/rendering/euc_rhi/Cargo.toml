@@ -25,6 +25,8 @@ pollster = { workspace = true }
 thiserror = { workspace = true }
 # The device-lost report's `rhi.gpu_crash` attachment (RHI-08).
 serde_json = { workspace = true }
+# The compile thread's shutdown note (MAT-15).
+tracing = { workspace = true }
 
 [features]
 # The fuzz targets' entry points (`euc_rhi::fuzzing`); only `engine/fuzz` turns it on.
