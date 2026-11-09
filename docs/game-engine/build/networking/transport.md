@@ -817,6 +817,30 @@ the test naming the cause found.
 - Checked: 200 runs of both demo tests in a row under the load above, and 292 runs in a row
   while `cargo test --workspace` ran beside them (exit 0). No run failed.
 
+### TRAN-17 Shed a connected flooder before decrypt
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ACHT-04 | todo |
+
+**Goal.** A connected client flooding the server costs the tick little. ACHT-04's release bench
+`bench_server_tick_150` measured one flooder at the per-poll cap (8192 datagrams a tick) adding
+3.04 ms to a 150-player tick, 25% of the 12 ms P6 budget, almost all of it in the server
+endpoint's poll (decryption and dispatch). Apply a per-connection datagram budget per tick from
+the cleartext header and the source address, before any AEAD work: excess datagrams are dropped
+and counted in a counter anti-cheat can read. A datagram that names a connection id from an
+address other than that connection's never spends that connection's budget.
+
+**Tests.** ACHT-04's flood bench in release: flooded minus clean within 240 us (2% of 12 ms) at
+150 players, with every honest client's inputs unaffected. A spoofed id from another address
+does not spend the victim's budget.
+
+**Done when.** `cargo test -p euc_transport -p euc_anticheat`; the release bench reported in the
+Built note; `cargo run -p xtask -- ci`.
+
+**Review.** Ruled in `reviews/acht04-pr382-review.md` (Resolution, delegated review,
+2026-11-09).
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

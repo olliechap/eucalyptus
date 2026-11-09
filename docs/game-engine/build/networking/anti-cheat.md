@@ -78,7 +78,9 @@ blunt wallhacks.
 
 **Goal.** Rate and shape checks on input frames and RPCs.
 
-**Tests.** A flood does not move the server tick by more than 2%.
+**Tests.** A flood does not move the server tick by more than 2%. Not met by ACHT-04: almost all of a
+flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (ruling in
+`reviews/acht04-pr382-review.md`, Resolution).
 
 **Done when.** `cargo test -p euc_anticheat`; `cargo run -p xtask -- ci`.
 
