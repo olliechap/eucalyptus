@@ -58,6 +58,9 @@ struct Run {
     props: Vec<u64>,
     pawns: Vec<u64>,
     near_pawns: Vec<u64>,
+    /// Snapshot bytes a second summed over the clients, by component and by class (REPL-11).
+    components: Vec<euc_replication::ByteCount>,
+    classes: Vec<euc_replication::ByteCount>,
 }
 
 fn run() -> Run {
@@ -102,6 +105,8 @@ fn run() -> Run {
         props: Vec::new(),
         pawns: Vec::new(),
         near_pawns: Vec::new(),
+        components: Vec::new(),
+        classes: Vec::new(),
     };
     for t in 0..WARM + TICKS {
         for (c, v) in conns.iter().zip(views.iter_mut()) {
@@ -205,7 +210,91 @@ fn run() -> Run {
     for line in lines {
         out.text.push_str(&line);
     }
+    for c in &conns {
+        let stats = s.server.core.client_stats(*c).unwrap();
+        sum_into(&mut out.components, &stats.bytes_by_component);
+        sum_into(&mut out.classes, &stats.bytes_by_class);
+    }
     out
+}
+
+fn sum_into(into: &mut Vec<euc_replication::ByteCount>, from: &[euc_replication::ByteCount]) {
+    for c in from {
+        match into.iter_mut().find(|i| i.name == c.name) {
+            Some(i) => i.bytes += c.bytes,
+            None => into.push(c.clone()),
+        }
+    }
+    into.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+/// `kind name bytes` lines.
+fn counts_text(run: &Run) -> String {
+    let mut text = String::new();
+    for (kind, list) in [("component", &run.components), ("class", &run.classes)] {
+        for c in list {
+            let _ = writeln!(text, "{kind} {} {}", c.name, c.bytes);
+        }
+    }
+    text
+}
+
+fn parse_counts(text: &str, kind: &str) -> Vec<euc_replication::ByteCount> {
+    text.lines()
+        .filter_map(|l| {
+            let mut parts = l.split(' ');
+            (parts.next()? == kind).then_some(())?;
+            Some(euc_replication::ByteCount {
+                name: parts.next()?.to_string(),
+                bytes: parts.next()?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// REPL-11's per-component bandwidth golden: the scene's snapshot bytes a second by component
+/// and by class, summed over its clients, against `tests/golden/bandwidth_components.txt`. A
+/// rise of more than 10% ([`euc_replication::GOLDEN_RISE`]), or a component or class the golden
+/// lacks, fails and names it; `EUC_BLESS=1` approves it by rewriting the golden.
+#[test]
+fn per_component_bandwidth_golden_names_outliers() {
+    let run = run();
+    assert!(
+        run.components
+            .iter()
+            .any(|c| c.name.ends_with("::Position") && c.bytes > 0),
+        "no Position bytes counted: {:?}",
+        run.components
+    );
+    assert_eq!(
+        run.classes
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["golden_pawn", "golden_prop"]
+    );
+    let text = counts_text(&run);
+    print!("{text}");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/bandwidth_components.txt");
+    if std::env::var_os("EUC_BLESS").is_some_and(|v| v == "1") {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let golden = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut outliers = Vec::new();
+    for kind in ["component", "class"] {
+        outliers.extend(euc_replication::bandwidth_outliers(
+            &parse_counts(&golden, kind),
+            &parse_counts(&text, kind),
+            euc_replication::GOLDEN_RISE,
+        ));
+    }
+    let named: Vec<String> = outliers.iter().map(ToString::to_string).collect();
+    assert!(
+        named.is_empty(),
+        "bandwidth outliers (run with EUC_BLESS=1 to approve): {}",
+        named.join("; ")
+    );
 }
 
 /// The golden: two runs give the same text, which matches `tests/golden/bandwidth.txt`

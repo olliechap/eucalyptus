@@ -121,6 +121,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bandwidth;
 mod client;
 mod commands;
 mod config;
@@ -146,6 +147,8 @@ mod rpc;
 mod server;
 mod sink;
 mod state;
+#[cfg(feature = "tools")]
+mod surface;
 mod wire;
 
 // `derive(Replicated)` writes `::euc_replication::` paths; this lets the crate's own tests use it.
@@ -155,6 +158,7 @@ extern crate self as euc_replication;
 #[cfg(doctest)]
 pub mod compile_checks;
 
+pub use bandwidth::{bandwidth_outliers, BandwidthOutlier, GOLDEN_RISE};
 pub use client::{OwnershipState, ReplicationClient};
 pub use commands::ReplicationCommandsExt;
 pub use config::ReplicationConfig;
@@ -171,8 +175,8 @@ pub use registry::{
     ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,
 };
 pub use relevancy::{
-    ClientView, NetOrigin, NetTeam, NetViews, RelevancyCandidate, RelevancyMode, RelevancyPolicy,
-    RelevancyVerdict, RelevancyVerdicts, ViewPoint, CELL_SIZE_M,
+    ClientView, NetOrigin, NetTeam, NetViews, RelevancyCandidate, RelevancyExplanation,
+    RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts, ViewPoint, CELL_SIZE_M,
 };
 pub use rpc::{
     Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
@@ -184,6 +188,8 @@ pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{
     ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState, SendReport,
 };
+#[cfg(feature = "tools")]
+pub use surface::ReplSurface;
 pub use wire::WIRE_VERSION;
 
 use euc_ecs::Component;

@@ -79,6 +79,7 @@ pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
 pub use euc_post::PostSurface;
 pub use euc_renderer::RenderSurface;
+pub use euc_replication::ReplSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
 pub use euc_transport::NetSurface;
@@ -222,6 +223,7 @@ fn with_surfaces(
         NetcodeSurface::new()
             .with_hitreg(Box::new(euc_gameplay_net::hitreg::HitregScenarios::new())),
     )?;
+    registry.register(ReplSurface::new())?;
     registry.register(TaskSurface::new(root))?;
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;

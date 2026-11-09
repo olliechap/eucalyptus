@@ -17,7 +17,9 @@ use crate::priority::{self, Budget, Candidate};
 use crate::records::{
     Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM, SWEEP_TICKS,
 };
-use crate::relevancy::{ClientRelevancy, Erased, Relevancy, RelevancyRequests};
+use crate::relevancy::{
+    ClientRelevancy, Erased, Relevancy, RelevancyExplanation, RelevancyRequests,
+};
 use crate::rpc::{
     clear_rejected, count_rejected, prune_rejection_totals, push_rejected, Buckets,
     MAX_RECORDED_REJECTIONS,
@@ -29,8 +31,8 @@ use crate::wire::{
     MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
-    ClientReplicationStats, ClientView, ComponentNetId, NetClass, NetEntity, NetId, NetOrigin,
-    NetReplicate, NetTeam, NetViews, Owner, OwnerChange, RelevancyMode, RelevancyPolicy,
+    ByteCount, ClientReplicationStats, ClientView, ComponentNetId, NetClass, NetEntity, NetId,
+    NetOrigin, NetReplicate, NetTeam, NetViews, Owner, OwnerChange, RelevancyMode, RelevancyPolicy,
     ReplicationChannels, ReplicationCondition, ReplicationConfig, ReplicationError,
     ReplicationRegistry, Rpc, RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind,
     ViewPoint, MAX_QUEUED_RPCS, MAX_RPC_BYTES,
@@ -71,9 +73,40 @@ struct Record {
     team: Option<NetTeam>,
 }
 
+/// Snapshot bits a client was sent, by class and by component (REPL-11). The bits of a body
+/// that belong to no one component (its count, masks and flags) count to its class only. Grown
+/// once to the registry's size, then only added to.
+#[derive(Debug, Default)]
+struct Bandwidth {
+    by_class: Vec<u64>,
+    by_component: Vec<u64>,
+}
+
+impl Bandwidth {
+    fn add(&mut self, class: Option<NetClass>, body: Body, parts: &[(u16, u32)]) {
+        if let Some(c) = class {
+            let i = usize::from(c.index());
+            if self.by_class.len() <= i {
+                self.by_class.resize(i + 1, 0);
+            }
+            self.by_class[i] += u64::from(body.bits);
+        }
+        let (start, len) = (body.parts.0 as usize, body.parts.1 as usize);
+        for &(id, bits) in parts.get(start..start + len).unwrap_or(&[]) {
+            let i = usize::from(id);
+            if self.by_component.len() <= i {
+                self.by_component.resize(i + 1, 0);
+            }
+            self.by_component[i] += u64::from(bits);
+        }
+    }
+}
+
 /// One connection's view: what transport has accepted for it.
 #[derive(Debug, Default)]
 struct ClientState {
+    /// Snapshot bits sent by class and component, for tools (REPL-11).
+    bandwidth: Bandwidth,
     hello_sent: bool,
     /// The server `Hello`'s message, until transport acks it.
     hello_id: Option<MessageId>,
@@ -195,6 +228,8 @@ struct Body {
     start: usize,
     bits: u32,
     empty: bool,
+    /// Its bits per component in the scratch `parts` (REPL-11): `(start, len)`.
+    parts: (u32, u32),
 }
 
 /// A serialise-once cache entry: (NetEntity, baseline tick or full, facts) to a body.
@@ -242,6 +277,9 @@ struct Scratch {
     offsets: Vec<u64>,
     msg: Vec<u8>,
     arena: Vec<u8>,
+    /// Each body's bits per component, `(component index, bits)`, cleared with `arena`
+    /// (REPL-11's bandwidth by component).
+    parts: Vec<(u16, u32)>,
     base: StateBuf,
     target: StateBuf,
     cache: Vec<Cached>,
@@ -655,7 +693,8 @@ impl ReplicationServer {
     }
 
     /// One client's replication numbers, for tools (REPL-07 fills the staleness and the budget
-    /// saturation).
+    /// saturation). Bytes by class and component are snapshot bodies' bytes a second, averaged
+    /// over the client's sends, largest first (REPL-11).
     pub fn client_stats(&self, connection: ConnectionId) -> Option<ClientReplicationStats> {
         let view = self.clients.get(&connection)?;
         let tick = self.last_sent.unwrap_or(0);
@@ -697,7 +736,26 @@ impl ReplicationServer {
             },
             bytes_per_s: per_send(view.bytes as f64) as u32,
             sent_entities_per_s: per_send(view.sent_entities as f64) as f32,
-            ..ClientReplicationStats::default()
+            bytes_by_class: named(
+                &view.bandwidth.by_class,
+                |i| {
+                    u16::try_from(i)
+                        .ok()
+                        .and_then(|i| self.registry.class_desc(NetClass::new(i)))
+                        .map(|c| c.name.clone())
+                },
+                per_send,
+            ),
+            bytes_by_component: named(
+                &view.bandwidth.by_component,
+                |i| {
+                    u16::try_from(i)
+                        .ok()
+                        .and_then(|i| self.registry.component(ComponentNetId::new(i)))
+                        .map(|c| c.name.to_string())
+                },
+                per_send,
+            ),
         })
     }
 
@@ -802,6 +860,35 @@ impl ReplicationServer {
     pub fn client_view(&self, connection: ConnectionId) -> Option<ClientView<'_>> {
         let state = self.clients.get(&connection)?;
         Some(Relevancy::client_view(connection, &state.rel))
+    }
+
+    /// Why `net` is or is not relevant to `connection` as of the last send (REPL-11's
+    /// `repl_explain_relevancy`); `None` for an unknown connection or entity.
+    pub fn explain_relevancy(
+        &self,
+        connection: ConnectionId,
+        net: NetEntity,
+    ) -> Option<RelevancyExplanation> {
+        let state = self.clients.get(&connection)?;
+        self.relevancy.explain(connection, &state.rel, net)
+    }
+
+    /// The tick of the newest state `connection` has acknowledged or has in flight for `net`
+    /// (its priority baseline), `None` before the first; for tools.
+    pub fn covered_tick(&self, connection: ConnectionId, net: NetEntity) -> Option<u64> {
+        let view = self.clients.get(&connection)?;
+        let tick = self.last_sent.unwrap_or(0);
+        view.spawned.get(net)?.covered(tick).map(|c| c.tick)
+    }
+
+    /// The tick of the last send, `None` before the first.
+    pub fn last_send_tick(&self) -> Option<u64> {
+        self.last_sent
+    }
+
+    /// The registry this server replicates.
+    pub fn registry(&self) -> &ReplicationRegistry {
+        &self.registry
     }
 
     /// Whether `net` is relevant to `connection` as of the last send, in grace included.
@@ -1288,6 +1375,7 @@ impl ReplicationServer {
         }
         cx.scratch.cache.clear();
         cx.scratch.arena.clear();
+        cx.scratch.parts.clear();
         cx.scratch.spawn_msgs.clear();
         cx.scratch.facts_used = 0;
         for (&id, view) in self.clients.iter_mut() {
@@ -2921,6 +3009,7 @@ fn send_full_states(
     let tick = cx.tick;
     let mut plan: Vec<Planned> = Vec::new();
     cx.scratch.arena.clear();
+    cx.scratch.parts.clear();
     for sp in view.spawned.iter() {
         if sp.oversize() || !view.rel.is_relevant(sp.net()) {
             continue;
@@ -2938,7 +3027,11 @@ fn send_full_states(
         }) {
             continue;
         }
-        let Some(body) = write_full_body(&mut cx.scratch.arena, &cx.scratch.target) else {
+        let Some(body) = write_full_body(
+            &mut cx.scratch.arena,
+            &mut cx.scratch.parts,
+            &cx.scratch.target,
+        ) else {
             report.encode_errors += 1;
             continue;
         };
@@ -3017,14 +3110,22 @@ fn accepted_in_snapshot(
 }
 
 /// A full body into `arena`: count, then each component's id gap and encoding.
-fn write_full_body(arena: &mut Vec<u8>, state: &StateBuf) -> Option<Body> {
+fn write_full_body(
+    arena: &mut Vec<u8>,
+    parts: &mut Vec<(u16, u32)>,
+    state: &StateBuf,
+) -> Option<Body> {
     let mut bits = varuint_bits(state.len() as u64);
     let mut prev: Option<u16> = None;
+    let parts_start = parts.len();
     for (id, b, _) in state.iter() {
         let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
-        bits += varuint_bits(u64::from(gap)) + u64::from(b);
+        let own = varuint_bits(u64::from(gap)) + u64::from(b);
+        bits += own;
+        parts.push((id.index(), u32::try_from(own).unwrap_or(u32::MAX)));
         prev = Some(id.index());
     }
+    let parts_span = span(parts_start, parts.len());
     let start = arena.len();
     let len = usize::try_from(bits.div_ceil(8)).ok()?;
     arena.resize(start + len, 0);
@@ -3044,23 +3145,35 @@ fn write_full_body(arena: &mut Vec<u8>, state: &StateBuf) -> Option<Body> {
     w.finish();
     if written.is_err() {
         arena.truncate(start);
+        parts.truncate(parts_start);
         return None;
     }
     Some(Body {
         start,
         bits: u32::try_from(used).ok()?,
         empty: false,
+        parts: parts_span,
     })
+}
+
+/// A `(start, len)` span of `parts`.
+fn span(start: usize, end: usize) -> (u32, u32) {
+    (
+        u32::try_from(start).unwrap_or(u32::MAX),
+        u32::try_from(end - start).unwrap_or(0),
+    )
 }
 
 /// A delta body into `arena`: the changed mask over `base`'s components, each change, then the
 /// additions. `empty` when nothing differs.
 fn write_delta_body(
     arena: &mut Vec<u8>,
+    parts: &mut Vec<(u16, u32)>,
     registry: &ReplicationRegistry,
     base: &StateBuf,
     target: &StateBuf,
 ) -> Option<Body> {
+    let parts_start = parts.len();
     // An upper bound: the mask, each changed component's delta, the additions.
     let mut bound = base.len() as u64 + 1 + 64;
     for (id, _, _) in base.iter() {
@@ -3089,6 +3202,7 @@ fn write_delta_body(
             if target.get(id) == Some((b, bytes)) {
                 continue;
             }
+            let before = w.bits_written();
             match target.get(id) {
                 Some((_, now)) => {
                     w.write_bool(true)?;
@@ -3100,6 +3214,8 @@ fn write_delta_body(
                 }
                 None => w.write_bool(false)?,
             }
+            let own = w.bits_written() - before;
+            parts.push((id.index(), u32::try_from(own).unwrap_or(u32::MAX)));
         }
         w.write_bool(additions > 0)?;
         if additions > 0 {
@@ -3110,8 +3226,11 @@ fn write_delta_body(
                     continue;
                 }
                 let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
+                let before = w.bits_written();
                 w.write_varuint(u64::from(gap))?;
                 wire::write_raw(&mut w, bytes, b)?;
+                let own = w.bits_written() - before;
+                parts.push((id.index(), u32::try_from(own).unwrap_or(u32::MAX)));
                 prev = Some(id.index());
             }
         }
@@ -3121,6 +3240,7 @@ fn write_delta_body(
     let bytes = w.finish();
     if written.is_err() {
         arena.truncate(start);
+        parts.truncate(parts_start);
         return None;
     }
     arena.truncate(start + bytes);
@@ -3128,6 +3248,7 @@ fn write_delta_body(
         start,
         bits: u32::try_from(used).ok()?,
         empty,
+        parts: span(parts_start, parts.len()),
     })
 }
 
@@ -3732,6 +3853,8 @@ fn flush_plan(
                 } else {
                     report.deltas += 1;
                 }
+                let class = cx.table.get(&p.net).map(|r| r.class);
+                view.bandwidth.add(class, p.body, &cx.scratch.parts);
                 view.members.push_back(Member {
                     net: p.net,
                     full: p.full,
@@ -3820,11 +3943,16 @@ fn encode_entity(
     let meta = cx.meta;
     filtered(cx.history, net, tick, facts, meta, &mut cx.scratch.target);
     let body = match base {
-        None => write_full_body(&mut cx.scratch.arena, &cx.scratch.target)?,
+        None => write_full_body(
+            &mut cx.scratch.arena,
+            &mut cx.scratch.parts,
+            &cx.scratch.target,
+        )?,
         Some(b) => {
             filtered(cx.history, net, b, facts, meta, &mut cx.scratch.base);
             write_delta_body(
                 &mut cx.scratch.arena,
+                &mut cx.scratch.parts,
                 cx.registry,
                 &cx.scratch.base,
                 &cx.scratch.target,
@@ -3908,6 +4036,28 @@ pub struct EncodedComponent<'a> {
     pub id: ComponentNetId,
     pub bits: u32,
     pub bytes: &'a [u8],
+}
+
+/// `bits` by index as named byte counts a second, by `per_send` (bits over the sends), largest
+/// first, then by name; zero entries and unnamed indices left out (REPL-11).
+fn named(
+    bits: &[u64],
+    name: impl Fn(usize) -> Option<String>,
+    per_send: impl Fn(f64) -> f64,
+) -> Vec<ByteCount> {
+    let mut out: Vec<ByteCount> = bits
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b > 0)
+        .filter_map(|(i, b)| {
+            Some(ByteCount {
+                name: name(i)?,
+                bytes: per_send(*b as f64 / 8.0).round() as u32,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    out
 }
 
 #[cfg(test)]

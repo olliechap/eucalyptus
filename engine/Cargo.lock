@@ -1224,6 +1224,7 @@ dependencies = [
  "euc_post",
  "euc_reflect",
  "euc_renderer",
+ "euc_replication",
  "euc_rhi",
  "euc_script",
  "euc_settings",
@@ -1725,6 +1726,7 @@ dependencies = [
 name = "euc_replication"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_ecs",
  "euc_kernel",
