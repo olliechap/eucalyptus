@@ -258,6 +258,9 @@ pub struct Endpoint {
     closed: Vec<(ConnectionId, DisconnectReason)>,
     published: [u64; 12],
     closed_logs: VecDeque<PacketLogDump>,
+    /// The confirmed set last given to the IO (TRAN-18), as a count and a sum of mixed
+    /// connection ids: a connection's address never changes, so its id stands for it.
+    confirmed_print: (usize, u64),
 }
 
 impl std::fmt::Debug for Endpoint {
@@ -346,6 +349,7 @@ impl Endpoint {
             closed: Vec::new(),
             published: [0; 12],
             closed_logs: VecDeque::new(),
+            confirmed_print: (0, 0),
         })
     }
 
@@ -665,6 +669,7 @@ impl Endpoint {
         }
         self.recv_buf = buf;
         self.run_timeouts(now);
+        self.publish_confirmed();
         out.connected.append(&mut self.pending_connected);
         out.disconnected.append(&mut self.pending_disconnected);
         for c in self.slots.iter_mut().flatten() {
@@ -1404,8 +1409,44 @@ impl Endpoint {
             self.release(id, reason);
         }
         self.closed = closed;
+        self.publish_confirmed();
         self.io.pump(now)?;
         Ok(())
+    }
+
+    /// On a server, gives the IO the remote addresses of its `Connected` and `Disconnecting`
+    /// connections whenever that set changed: a connect, a timeout, a kick, a ban or a close.
+    /// Called at the end of every poll and flush, so a change is published in the tick it
+    /// happens (TRAN-18). O(connections) to notice; the IO never makes it wait.
+    fn publish_confirmed(&mut self) {
+        if self.role != EndpointRole::Server {
+            return;
+        }
+        let confirmed = |c: &&Connection| {
+            matches!(
+                c.state,
+                ConnectionState::Connected | ConnectionState::Disconnecting(_)
+            )
+        };
+        let mut print = (0usize, 0u64);
+        for c in self.slots.iter().flatten().filter(confirmed) {
+            // splitmix64 of the id: a sum over a set, so order does not matter.
+            let mut z = u64::from(c.id.0).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            print = (print.0 + 1, print.1.wrapping_add(z ^ (z >> 31)));
+        }
+        if print == self.confirmed_print {
+            return;
+        }
+        self.confirmed_print = print;
+        let mut addrs = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(confirmed)
+            .map(|c| c.remote);
+        self.io.set_confirmed(&mut addrs);
     }
 
     fn flush_handshake(&mut self, now: NetInstant) {

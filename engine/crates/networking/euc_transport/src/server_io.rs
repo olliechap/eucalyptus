@@ -1,9 +1,10 @@
 //! [`ServerUdpIo`]: a server's UDP sockets on network IO threads (TRAN-02).
 
+use std::hash::{BuildHasher, RandomState};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -108,6 +109,143 @@ impl SourceBudget {
     }
 }
 
+/// A source's key for the confirmed set: its address under the IO's keyed hash (TRAN-18). A
+/// collision only grants priority, and the key, random at bind, keeps it from being aimed.
+fn source_key(hasher: &RandomState, from: SocketAddr) -> u64 {
+    hasher.hash_one((from.ip(), from.port()))
+}
+
+/// An IP's key for the unconfirmed budget: IPv4 exact, IPv6 by its /64 (TRAN-14's rule), under
+/// the IO's keyed hash.
+fn ip_key(hasher: &RandomState, ip: IpAddr) -> u64 {
+    match ip {
+        IpAddr::V4(v4) => hasher.hash_one((4u8, v4.octets())),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => hasher.hash_one((4u8, v4.octets())),
+            None => {
+                let o = v6.octets();
+                hasher.hash_one((6u8, [o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]]))
+            }
+        },
+    }
+}
+
+/// One IP's token bucket on an IO thread.
+#[derive(Clone, Copy)]
+struct IpEntry {
+    key: u64,
+    tokens: f64,
+    last: Instant,
+}
+
+/// TRAN-18's aggregate budget for sources with no confirmed connection, per IP (IPv6 by /64):
+/// `net.io_unconfirmed_ip_per_s` with a burst of `net.io_unconfirmed_ip_burst`, clamped to a
+/// quarter of the inbox's unconfirmed share. Keyed like [`source_key`], so an attacker cannot
+/// aim collisions at the fail-open path. A table full of active IPs admits the datagram (fail
+/// open), as [`SourceBudget`] does; the unconfirmed share still bounds what it queues.
+struct IpBudget {
+    entries: Box<[Option<IpEntry>]>,
+    per_s: f64,
+    burst: f64,
+}
+
+impl IpBudget {
+    fn new(per_s: u32, burst: u32) -> Self {
+        Self {
+            entries: vec![None; SOURCE_SLOTS].into_boxed_slice(),
+            per_s: f64::from(per_s),
+            burst: f64::from(burst.max(1)),
+        }
+    }
+
+    /// Whether a datagram from the IP keyed `key`, received at `at`, may go on.
+    fn admit(&mut self, key: u64, at: Instant) -> bool {
+        let start = key as usize;
+        let mut free = None;
+        for i in 0..SOURCE_PROBES {
+            let slot = start.wrapping_add(i) % SOURCE_SLOTS;
+            match &mut self.entries[slot] {
+                Some(e) if e.key == key => {
+                    let elapsed = at.saturating_duration_since(e.last).as_secs_f64();
+                    e.tokens = (e.tokens + elapsed * self.per_s).min(self.burst);
+                    e.last = e.last.max(at);
+                    if e.tokens >= 1.0 {
+                        e.tokens -= 1.0;
+                        return true;
+                    }
+                    return false;
+                }
+                Some(e) if at.saturating_duration_since(e.last) >= SOURCE_IDLE => {
+                    free.get_or_insert(slot);
+                }
+                Some(_) => {}
+                None => {
+                    free.get_or_insert(slot);
+                }
+            }
+        }
+        if let Some(slot) = free {
+            self.entries[slot] = Some(IpEntry {
+                key,
+                tokens: self.burst - 1.0,
+                last: at,
+            });
+        }
+        true
+    }
+}
+
+/// The confirmed set as the endpoint publishes it (TRAN-18): the sorted [`source_key`]s of its
+/// `Connected` and `Disconnecting` connections. Addresses only, flowing one way. The endpoint
+/// swaps a new table in with `try_lock` and never waits; an IO thread copies it under the lock
+/// when `generation` moved, before it admits a batch.
+struct Confirmed {
+    table: Mutex<Vec<u64>>,
+    generation: AtomicU64,
+}
+
+/// An IO thread's copy of the confirmed set.
+struct ConfirmedView {
+    shared: Arc<Confirmed>,
+    keys: Vec<u64>,
+    generation: u64,
+}
+
+impl ConfirmedView {
+    fn new(shared: Arc<Confirmed>, capacity: usize) -> Self {
+        Self {
+            shared,
+            keys: Vec::with_capacity(capacity),
+            generation: 0,
+        }
+    }
+
+    /// Copies the published set if it changed since the last copy. A sorted array, so a lookup
+    /// never misses an inserted key.
+    fn refresh(&mut self) {
+        if self.shared.generation.load(Ordering::Acquire) == self.generation {
+            return;
+        }
+        let table = self.shared.table.lock().unwrap_or_else(|p| p.into_inner());
+        self.keys.clear();
+        self.keys.extend_from_slice(&table);
+        // Read under the lock: the endpoint bumps it while it holds the lock.
+        self.generation = self.shared.generation.load(Ordering::Acquire);
+    }
+
+    fn contains(&self, key: u64) -> bool {
+        self.keys.binary_search(&key).is_ok()
+    }
+}
+
+/// What an IO thread decides each datagram by (TRAN-17 and TRAN-18).
+struct Admission {
+    source: SourceBudget,
+    ip: IpBudget,
+    confirmed: ConfirmedView,
+    hasher: RandomState,
+}
+
 /// The slots an inbox moves between its IO thread and the endpoint.
 struct Queues {
     /// Received datagrams, oldest first, waiting for the endpoint.
@@ -117,6 +255,8 @@ struct Queues {
     /// When each slot in `filled` was received, in step with it (TRAN-15): the IO thread's
     /// monotonic clock, read once per `poll_datagrams` batch.
     stamps: Vec<Instant>,
+    /// Datagrams from unconfirmed sources queued since the endpoint's last take (TRAN-18).
+    unconfirmed: usize,
 }
 
 /// What an IO thread shares with the endpoint's thread. Every slot is allocated at bind; slots
@@ -127,6 +267,13 @@ struct Inbox {
     dropped: AtomicU64,
     /// Dropped by the per-source budget (TRAN-17).
     source_drops: AtomicU64,
+    /// Unconfirmed sources dropped by their IP's budget (TRAN-18).
+    unconfirmed_drops: AtomicU64,
+    /// Unconfirmed sources dropped because their share of the inbox was full (TRAN-18).
+    unconfirmed_cap_drops: AtomicU64,
+    /// The most datagrams unconfirmed sources may queue between two takes: a quarter of the
+    /// slots, so confirmed peers always have the rest (TRAN-18).
+    unconfirmed_cap: usize,
     truncated: AtomicU64,
     errors: AtomicU64,
     /// A test's way to end the thread, as a panic would.
@@ -134,16 +281,20 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn new(slots: usize) -> Self {
+    fn new(slots: usize, unconfirmed_cap: usize) -> Self {
         Self {
             queues: Mutex::new(Queues {
                 filled: Vec::with_capacity(slots),
                 free: (0..slots).map(|_| DatagramBuf::new(MAX_DATAGRAM)).collect(),
                 stamps: Vec::with_capacity(slots),
+                unconfirmed: 0,
             }),
             queued: AtomicUsize::new(0),
             dropped: AtomicU64::new(0),
             source_drops: AtomicU64::new(0),
+            unconfirmed_drops: AtomicU64::new(0),
+            unconfirmed_cap_drops: AtomicU64::new(0),
+            unconfirmed_cap,
             truncated: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             end: AtomicBool::new(false),
@@ -158,9 +309,15 @@ impl Inbox {
     /// thread receives into next: no copy. A truncated datagram is dropped and counted; with no
     /// free slot, the newest datagram is dropped and counted. Each slot that reaches `filled` is
     /// stamped `read_at`.
-    /// A datagram `budget` refuses is dropped and counted in `source_drops` (TRAN-17).
-    fn deliver(&self, work: &mut [DatagramBuf], read_at: Instant, budget: &mut SourceBudget) {
+    ///
+    /// Every source goes through its per-source budget (TRAN-17, `source_drops`). A source the
+    /// confirmed set does not hold then goes through the unconfirmed share of the inbox
+    /// (`unconfirmed_cap_drops`) and its IP's budget (`unconfirmed_drops`) (TRAN-18). The
+    /// confirmed set is refreshed before the batch is admitted.
+    fn deliver(&self, work: &mut [DatagramBuf], read_at: Instant, admit: &mut Admission) {
+        admit.confirmed.refresh();
         let (mut dropped, mut truncated, mut shed) = (0, 0, 0);
+        let (mut ip_shed, mut cap_shed) = (0, 0);
         {
             let mut q = self.lock();
             for slot in work {
@@ -168,15 +325,30 @@ impl Inbox {
                     truncated += 1;
                     continue;
                 }
-                if !budget.admit(slot.from(), read_at) {
+                let from = slot.from();
+                if !admit.source.admit(from, read_at) {
                     shed += 1;
                     continue;
+                }
+                let confirmed = admit.confirmed.contains(source_key(&admit.hasher, from));
+                if !confirmed {
+                    if q.unconfirmed >= self.unconfirmed_cap {
+                        cap_shed += 1;
+                        continue;
+                    }
+                    if !admit.ip.admit(ip_key(&admit.hasher, from.ip()), read_at) {
+                        ip_shed += 1;
+                        continue;
+                    }
                 }
                 match q.free.pop() {
                     Some(mut empty) => {
                         std::mem::swap(slot, &mut empty);
                         q.filled.push(empty);
                         q.stamps.push(read_at);
+                        if !confirmed {
+                            q.unconfirmed += 1;
+                        }
                     }
                     None => dropped += 1,
                 }
@@ -184,14 +356,16 @@ impl Inbox {
             debug_assert_eq!(q.filled.len(), q.stamps.len());
             self.queued.store(q.filled.len(), Ordering::Relaxed);
         }
-        if dropped > 0 {
-            self.dropped.fetch_add(dropped, Ordering::Relaxed);
-        }
-        if truncated > 0 {
-            self.truncated.fetch_add(truncated, Ordering::Relaxed);
-        }
-        if shed > 0 {
-            self.source_drops.fetch_add(shed, Ordering::Relaxed);
+        for (count, n) in [
+            (&self.dropped, dropped),
+            (&self.truncated, truncated),
+            (&self.source_drops, shed),
+            (&self.unconfirmed_drops, ip_shed),
+            (&self.unconfirmed_cap_drops, cap_shed),
+        ] {
+            if n > 0 {
+                count.fetch_add(n, Ordering::Relaxed);
+            }
         }
     }
 
@@ -204,6 +378,7 @@ impl Inbox {
         stamps.clear();
         std::mem::swap(&mut q.filled, taken);
         std::mem::swap(&mut q.stamps, stamps);
+        q.unconfirmed = 0;
         debug_assert_eq!(taken.len(), stamps.len());
         debug_assert!(q.filled.is_empty() && q.stamps.is_empty());
         self.queued.store(0, Ordering::Relaxed);
@@ -226,6 +401,38 @@ fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
         config.recv_datagrams_per_s.saturating_mul(2),
         config.recv_burst.saturating_mul(2).min(cap),
     )
+}
+
+/// The IO threads' budgets (TRAN-17 and TRAN-18), fixed at bind.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Per source: datagrams a second, burst.
+    source: (u32, u32),
+    /// Per unconfirmed IP: datagrams a second, burst.
+    ip: (u32, u32),
+    /// The most unconfirmed datagrams an inbox queues between two takes.
+    unconfirmed_cap: usize,
+    /// The confirmed addresses a table holds without growing.
+    confirmed: usize,
+}
+
+/// The budgets for `config` on inboxes of `inbox_slots`: TRAN-17's per-source rate, and
+/// TRAN-18's unconfirmed share, a quarter of the slots, with each IP's burst clamped to a
+/// quarter of that share (`reviews/tran18-plan-review.md`).
+fn limits(config: &TransportConfig, inbox_slots: usize) -> Limits {
+    let unconfirmed_cap = (inbox_slots / 4).max(1);
+    let ip_burst_cap = u32::try_from(unconfirmed_cap / 4)
+        .unwrap_or(u32::MAX)
+        .max(1);
+    Limits {
+        source: source_rate(config, inbox_slots),
+        ip: (
+            config.io_unconfirmed_ip_per_s,
+            config.io_unconfirmed_ip_burst.min(ip_burst_cap),
+        ),
+        unconfirmed_cap,
+        confirmed: config.max_connections as usize,
+    }
 }
 
 /// Counts an IO thread out of its loop however it ends.
@@ -285,6 +492,12 @@ pub struct ServerUdpIo {
     /// The send and receive buffers the OS kept, read once at bind.
     buffers: (usize, usize),
     send_dropped: u64,
+    /// The confirmed set the IO threads read (TRAN-18), its next table, whether that table is
+    /// still to publish, and the keyed hash both sides use.
+    confirmed: Arc<Confirmed>,
+    spare: Vec<u64>,
+    unpublished: bool,
+    hasher: RandomState,
 }
 
 impl std::fmt::Debug for ServerUdpIo {
@@ -315,19 +528,19 @@ impl ServerUdpIo {
             Some(config.socket_buffer),
             config.dscp,
             IO_SLOTS - IO_BATCH,
-            source_rate(config, IO_SLOTS - IO_BATCH),
+            limits(config, IO_SLOTS - IO_BATCH),
         )
     }
 
     /// `threads` sockets and IO threads, each inbox holding `inbox_slots` datagrams, each
-    /// thread's per-source budget at `source` (datagrams a second, burst).
+    /// thread's budgets at `limits`.
     fn open(
         addr: SocketAddr,
         threads: usize,
         buffer: Option<usize>,
         dscp: bool,
         inbox_slots: usize,
-        source: (u32, u32),
+        limits: Limits,
     ) -> Result<Self, TransportError> {
         let threads = threads.max(1);
         let group = threads > 1;
@@ -391,14 +604,22 @@ impl ServerUdpIo {
             dscp,
             buffers,
             send_dropped: 0,
+            confirmed: Arc::new(Confirmed {
+                table: Mutex::new(Vec::with_capacity(limits.confirmed)),
+                generation: AtomicU64::new(0),
+            }),
+            spare: Vec::with_capacity(limits.confirmed),
+            unpublished: false,
+            hasher: RandomState::new(),
         };
         for (i, socket) in sockets.into_iter().enumerate() {
-            let inbox = Arc::new(Inbox::new(inbox_slots));
+            let inbox = Arc::new(Inbox::new(inbox_slots, limits.unconfirmed_cap));
             let work: Vec<DatagramBuf> = (0..IO_BATCH)
                 .map(|_| DatagramBuf::new(MAX_DATAGRAM))
                 .collect();
             let (thread_socket, thread_inbox, stop) =
                 (socket.clone(), inbox.clone(), io.stop.clone());
+            let (confirmed, hasher) = (io.confirmed.clone(), io.hasher.clone());
             io.running.fetch_add(1, Ordering::AcqRel);
             let running = Running(io.running.clone());
             // README §8.2: the server network IO threads are transport's own. std::thread until
@@ -407,8 +628,13 @@ impl ServerUdpIo {
                 .name(format!("euc-net-io-{i}"))
                 .spawn(move || {
                     let _running = running;
-                    let budget = SourceBudget::new(source.0, source.1);
-                    io_thread(i, &thread_socket, &thread_inbox, &stop, work, budget);
+                    let admit = Admission {
+                        source: SourceBudget::new(limits.source.0, limits.source.1),
+                        ip: IpBudget::new(limits.ip.0, limits.ip.1),
+                        confirmed: ConfirmedView::new(confirmed, limits.confirmed),
+                        hasher,
+                    };
+                    io_thread(i, &thread_socket, &thread_inbox, &stop, work, admit);
                 });
             // On an error, dropping `io` stops and joins the threads already started.
             let handle = spawned.map_err(TransportError::Io)?;
@@ -418,6 +644,23 @@ impl ServerUdpIo {
             io.alive += 1;
         }
         Ok(io)
+    }
+
+    /// Swaps the next confirmed table in if no IO thread is copying the current one; otherwise
+    /// it stays unpublished until the next pump. Never waits (TRAN-18).
+    fn publish(&mut self) {
+        if !self.unpublished {
+            return;
+        }
+        let mut table = match self.confirmed.table.try_lock() {
+            Ok(t) => t,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        std::mem::swap(&mut *table, &mut self.spare);
+        self.confirmed.generation.fetch_add(1, Ordering::AcqRel);
+        drop(table);
+        self.unpublished = false;
     }
 
     /// How many IO threads, and sockets, this server started.
@@ -561,7 +804,7 @@ fn io_thread(
     inbox: &Inbox,
     stop: &AtomicBool,
     mut work: Vec<DatagramBuf>,
-    mut budget: SourceBudget,
+    mut admit: Admission,
 ) {
     let mut last_warn: Option<Instant> = None;
     let mut error = |e: io::Error| {
@@ -588,7 +831,7 @@ fn io_thread(
             match socket.poll_datagrams(&mut work) {
                 Ok(0) => break,
                 Ok(n) => {
-                    inbox.deliver(&mut work[..n], Instant::now(), &mut budget);
+                    inbox.deliver(&mut work[..n], Instant::now(), &mut admit);
                     if n < IO_BATCH {
                         break;
                     }
@@ -657,6 +900,7 @@ impl DatagramIo for ServerUdpIo {
     }
 
     fn pump(&mut self, _now: NetInstant) -> Result<(), TransportError> {
+        self.publish();
         self.reap();
         self.submit();
         self.took = false;
@@ -680,10 +924,24 @@ impl DatagramIo for ServerUdpIo {
             dscp: self.dscp,
             io_dropped: sum(|i| &i.dropped),
             io_source_drops: sum(|i| &i.source_drops),
+            io_unconfirmed_drops: sum(|i| &i.unconfirmed_drops),
+            io_unconfirmed_cap_drops: sum(|i| &i.unconfirmed_cap_drops),
             io_truncated: sum(|i| &i.truncated),
             io_errors: sum(|i| &i.errors),
             send_dropped: self.send_dropped,
         })
+    }
+
+    /// Builds the next confirmed table from `addrs` and publishes it now, or at the next pump
+    /// if an IO thread is copying (TRAN-18).
+    fn set_confirmed(&mut self, addrs: &mut dyn Iterator<Item = SocketAddr>) {
+        self.spare.clear();
+        let hasher = &self.hasher;
+        self.spare.extend(addrs.map(|a| source_key(hasher, a)));
+        self.spare.sort_unstable();
+        self.spare.dedup();
+        self.unpublished = true;
+        self.publish();
     }
 
     fn queued_datagrams(&self) -> usize {
@@ -721,8 +979,28 @@ mod tests {
         SocketAddr::from(([127, 0, 0, 1], 0))
     }
 
-    /// A per-source budget no test traffic reaches.
-    const UNLIMITED: (u32, u32) = (u32::MAX, u32::MAX);
+    /// Budgets no test traffic reaches.
+    const UNLIMITED: Limits = Limits {
+        source: (u32::MAX, u32::MAX),
+        ip: (u32::MAX, u32::MAX),
+        unconfirmed_cap: usize::MAX,
+        confirmed: 16,
+    };
+
+    fn admission(limits: Limits) -> Admission {
+        Admission {
+            source: SourceBudget::new(limits.source.0, limits.source.1),
+            ip: IpBudget::new(limits.ip.0, limits.ip.1),
+            confirmed: ConfirmedView::new(
+                Arc::new(Confirmed {
+                    table: Mutex::new(Vec::new()),
+                    generation: AtomicU64::new(0),
+                }),
+                limits.confirmed,
+            ),
+            hasher: RandomState::new(),
+        }
+    }
 
     /// TRAN-17: a source past its budget is dropped, the budget refills by time, sources are
     /// apart, and an idle source's entry is taken by a new one.
@@ -828,7 +1106,7 @@ mod tests {
 
     #[test]
     fn an_inbox_drops_past_its_slots_and_keeps_the_oldest() {
-        let inbox = Inbox::new(4);
+        let inbox = Inbox::new(4, usize::MAX);
         let from = local();
         let mut work: Vec<DatagramBuf> = (0..6)
             .map(|i| {
@@ -839,11 +1117,7 @@ mod tests {
             .collect();
         // Slot 2 held a datagram longer than the slot.
         work[2].fill(from, &[9u8; 20]);
-        inbox.deliver(
-            &mut work,
-            Instant::now(),
-            &mut SourceBudget::new(UNLIMITED.0, UNLIMITED.1),
-        );
+        inbox.deliver(&mut work, Instant::now(), &mut admission(UNLIMITED));
         assert_eq!(inbox.queued.load(Ordering::Relaxed), 4);
         assert_eq!(inbox.dropped.load(Ordering::Relaxed), 1);
         assert_eq!(inbox.truncated.load(Ordering::Relaxed), 1);
@@ -973,5 +1247,196 @@ mod tests {
             peers[0].recv_from(&mut buf).unwrap().is_some()
         });
         assert_eq!(io.socket_info().unwrap().send_dropped, 0);
+    }
+
+    fn slots(n: usize, from: impl Fn(usize) -> SocketAddr) -> Vec<DatagramBuf> {
+        (0..n)
+            .map(|i| {
+                let mut b = DatagramBuf::new(8);
+                b.fill(from(i), &[1u8; 4]);
+                b
+            })
+            .collect()
+    }
+
+    /// Publishes `addrs` into `admit`'s shared set, as the endpoint would.
+    fn confirm(admit: &mut Admission, addrs: &[SocketAddr]) {
+        let mut keys: Vec<u64> = addrs
+            .iter()
+            .map(|a| source_key(&admit.hasher, *a))
+            .collect();
+        keys.sort_unstable();
+        *admit.confirmed.shared.table.lock().unwrap() = keys;
+        admit
+            .confirmed
+            .shared
+            .generation
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// TRAN-18: IPv4 is keyed exactly, IPv6 by its /64 and an IPv4-mapped address as its IPv4.
+    #[test]
+    fn ip_keys_group_ipv6_by_slash_64() {
+        let h = RandomState::new();
+        let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(
+            ip_key(&h, v6("2001:db8:1:2:aaaa::1")),
+            ip_key(&h, v6("2001:db8:1:2:bbbb::9"))
+        );
+        assert_ne!(
+            ip_key(&h, v6("2001:db8:1:2::1")),
+            ip_key(&h, v6("2001:db8:1:3::1"))
+        );
+        assert_eq!(
+            ip_key(&h, v6("::ffff:10.0.0.1")),
+            ip_key(&h, v6("10.0.0.1"))
+        );
+        assert_ne!(ip_key(&h, v6("10.0.0.1")), ip_key(&h, v6("10.0.0.2")));
+        // Keyed: another bind hashes differently.
+        assert_ne!(
+            ip_key(&h, v6("10.0.0.1")),
+            ip_key(&RandomState::new(), v6("10.0.0.1"))
+        );
+    }
+
+    /// TRAN-18: a confirmed set at a full `net.max_connections` of addresses an attacker could
+    /// choose (one IP, consecutive ports, one /64) finds every one: a sorted array never loses an
+    /// inserted key to probing.
+    #[test]
+    fn the_confirmed_set_finds_every_address_at_full_capacity() {
+        let mut admit = admission(Limits {
+            confirmed: 10_000,
+            ..UNLIMITED
+        });
+        let mut addrs: Vec<SocketAddr> = (0..5_000u16)
+            .map(|p| SocketAddr::from(([10, 0, 0, 1], 1000 + p)))
+            .collect();
+        addrs.extend(
+            (0..5_000u16).map(|i| SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, i], 9000))),
+        );
+        confirm(&mut admit, &addrs);
+        admit.confirmed.refresh();
+        for a in &addrs {
+            assert!(
+                admit.confirmed.contains(source_key(&admit.hasher, *a)),
+                "{a}"
+            );
+        }
+        assert!(!admit.confirmed.contains(source_key(
+            &admit.hasher,
+            SocketAddr::from(([10, 0, 0, 1], 999))
+        )));
+    }
+
+    /// TRAN-18: with the unconfirmed quarter of the inbox full of one IP's rotating ports, a
+    /// confirmed source from the same IP still delivers every datagram; the flood is held to its
+    /// IP's burst and then the share, and each drop is counted.
+    #[test]
+    fn a_confirmed_source_delivers_when_the_unconfirmed_share_is_full() {
+        let config = TransportConfig::default();
+        let inbox_slots = IO_SLOTS - IO_BATCH;
+        let l = limits(&config, inbox_slots);
+        assert_eq!((l.unconfirmed_cap, l.ip), (240, (1000, 60)));
+        let inbox = Inbox::new(inbox_slots, l.unconfirmed_cap);
+        let mut admit = admission(l);
+        let honest = SocketAddr::from(([127, 0, 0, 1], 40_000));
+        confirm(&mut admit, &[honest]);
+        let t0 = Instant::now();
+        // 1,024 ports of one IP, in batches of 64: its burst of 60 goes in, the rest are shed.
+        for b in 0..16 {
+            let mut work = slots(64, |i| {
+                SocketAddr::from(([127, 0, 0, 1], (b * 64 + i) as u16 + 1))
+            });
+            inbox.deliver(&mut work, t0, &mut admit);
+        }
+        assert_eq!(inbox.lock().unconfirmed, 60);
+        assert_eq!(inbox.unconfirmed_drops.load(Ordering::Relaxed), 1024 - 60);
+        // Many other IPs fill the rest of the share; then it is full.
+        for b in 0..8 {
+            let mut work = slots(64, |i| {
+                SocketAddr::from(([127, 0, 1 + b as u8, i as u8], 5000))
+            });
+            inbox.deliver(&mut work, t0, &mut admit);
+        }
+        assert_eq!(inbox.lock().unconfirmed, 240);
+        assert_eq!(
+            inbox.unconfirmed_cap_drops.load(Ordering::Relaxed),
+            8 * 64 - 180
+        );
+        // The confirmed source: 64 a batch, past its IP's burst and the full share.
+        let mut work = slots(64, |_| honest);
+        inbox.deliver(&mut work, t0, &mut admit);
+        assert_eq!(inbox.queued.load(Ordering::Relaxed), 240 + 64);
+        assert_eq!(inbox.source_drops.load(Ordering::Relaxed), 0);
+        // A take resets the share.
+        let (mut taken, mut stamps) = (Vec::with_capacity(inbox_slots), Vec::new());
+        stamps.reserve(inbox_slots);
+        inbox.take(&mut taken, &mut stamps);
+        assert_eq!(inbox.lock().unconfirmed, 0);
+    }
+
+    /// TRAN-18 with TRAN-14: 64 players behind one carrier-grade NAT address joining together
+    /// are held by TRAN-14's handshake limiter (a burst of 40, then 20 a second per address);
+    /// at the defaults the IO layer never sheds what TRAN-14 would admit.
+    #[test]
+    fn handshakes_behind_one_address_are_never_shed_before_tran14() {
+        let config = TransportConfig::default();
+        let inbox_slots = IO_SLOTS - IO_BATCH;
+        let l = limits(&config, inbox_slots);
+        let inbox = Inbox::new(inbox_slots, l.unconfirmed_cap);
+        let mut admit = admission(l);
+        let player = |i: usize| SocketAddr::from(([100, 64, 0, 1], 20_000 + i as u16));
+        let t0 = Instant::now();
+        // TRAN-14's burst, all at once from 40 players.
+        let mut work = slots(40, player);
+        inbox.deliver(&mut work, t0, &mut admit);
+        // Then its rate for 10 s, one datagram every 50 ms, from the 64 players in turn, with
+        // a take every 16 ms tick.
+        let (mut taken, mut stamps) = (Vec::with_capacity(inbox_slots), Vec::new());
+        stamps.reserve(inbox_slots);
+        for k in 0..200usize {
+            let at = t0 + Duration::from_millis(50 * (k as u64 + 1));
+            let mut work = slots(1, |_| player(k % 64));
+            inbox.deliver(&mut work, at, &mut admit);
+            inbox.take(&mut taken, &mut stamps);
+            inbox.give_back(&mut taken);
+        }
+        assert_eq!(inbox.unconfirmed_drops.load(Ordering::Relaxed), 0);
+        assert_eq!(inbox.unconfirmed_cap_drops.load(Ordering::Relaxed), 0);
+        assert_eq!(inbox.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    /// TRAN-18: the endpoint never waits on an IO thread. While the table is locked (an IO
+    /// thread copying), a publish returns at once and leaves the set unpublished; the next pump
+    /// publishes it.
+    #[test]
+    fn a_publish_never_blocks_on_a_copying_io_thread() {
+        let mut io = ServerUdpIo::open(local(), 1, None, false, 16, UNLIMITED).unwrap();
+        let shared = io.confirmed.clone();
+        let a = SocketAddr::from(([10, 0, 0, 1], 5000));
+        {
+            let _copying = shared.table.lock().unwrap();
+            io.set_confirmed(&mut [a].into_iter());
+            assert!(io.unpublished, "deferred, not waited for");
+            assert_eq!(shared.generation.load(Ordering::Acquire), 0);
+        }
+        io.pump(NetInstant::ZERO).unwrap();
+        assert!(!io.unpublished);
+        assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+        assert_eq!(
+            *shared.table.lock().unwrap(),
+            vec![source_key(&io.hasher, a)]
+        );
+    }
+
+    /// TRAN-18 review N4: a conditioned server IO forwards the confirmed set to the IO under it.
+    #[test]
+    fn the_conditioner_forwards_the_confirmed_set() {
+        let io = ServerUdpIo::open(local(), 1, None, false, 16, UNLIMITED).unwrap();
+        let shared = io.confirmed.clone();
+        let mut conditioned =
+            crate::io::ConditionedIo::new(io, &crate::NetConditioner::profile("lan").unwrap());
+        conditioned.set_confirmed(&mut [SocketAddr::from(([10, 0, 0, 1], 5000))].into_iter());
+        assert_eq!(shared.generation.load(Ordering::Acquire), 1);
     }
 }

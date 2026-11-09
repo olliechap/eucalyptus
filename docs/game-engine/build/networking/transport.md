@@ -189,6 +189,16 @@ protocol can share the socket later (TRAN-05). Every reuse-port group is guarded
 probe bind. The IO threads never parse, filter or drop a datagram except when an inbox is full or a
 datagram is truncated. `io_dropped` never reaches a connection, a ban or anti-cheat.
 
+Amendments to that rule. **First (TRAN-17):** each IO thread budgets every exact source address
+(`io_source_drops`), with no MNP parsing. **Second (TRAN-18,
+`reviews/tran18-plan-review.md`):** the endpoint publishes the addresses of its `Connected` and
+`Disconnecting` connections to the IO threads, which admit them ahead of every other source and
+hold the rest to a quarter of the inbox and a budget per IP (`io_unconfirmed_drops`,
+`io_unconfirmed_cap_drops`). Addresses only, flowing one way; the IO threads still parse no MNP,
+decrypt nothing and never call into the endpoint, and the endpoint never waits on an IO thread
+(it publishes with `try_lock` and retries at the next pump). None of these drops reaches a
+connection, a ban or anti-cheat.
+
 Resolution (delegated review, 2026-11-02): reviews/tran02-expansion-review.md. Reuse-port load
 balancing on Linux and Android only, behind an exclusive probe bind; one IO thread elsewhere.
 Sends are submitted on the endpoint thread until a platform waker or GSO moves them (before
@@ -918,7 +928,7 @@ validators is ACHT-10's.)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-17 | todo |
+| P3b | M | TRAN-17 | review |
 
 **Goal.** One host rotating its source port gets a fresh per-source bucket on every port, so it
 fills an IO thread's inbox and starves the honest peers on that thread. TRAN-17's port-rotating
@@ -947,6 +957,98 @@ the defaults.
 
 **Review.** The IO threads still parse no MNP unless a person rules otherwise; the drops never
 reach a ban or anti-cheat.
+
+**Built (review).** On the plan ruled in `reviews/tran18-plan-review.md` (approved with eight
+changes, all made).
+- **The confirmed set.** At the end of every poll and flush, a server endpoint notices a change in
+  its `Connected` and `Disconnecting` connections (a count and an order-free sum over their ids,
+  O(connections)) and passes their addresses to `DatagramIo::set_confirmed`, a defaulted method
+  that the boxed and conditioned IOs forward. So a connect, timeout, kick, ban or close is
+  published in the tick it happens.
+  - `ServerUdpIo` keeps them as a sorted array of 64-bit hashes keyed at bind (`RandomState`), so
+    a lookup never misses an inserted address, and a collision only grants priority and cannot be
+    aimed.
+  - It swaps the array in with `try_lock`. If an IO thread is copying, the set stays unpublished
+    until the next pump, so the endpoint never waits.
+  - An IO thread compares the generation before each batch and copies the array only when it
+    moved. Nothing allocates after bind: the arrays hold `net.max_connections`.
+- **Admission on an IO thread**, per datagram:
+  1. the per-source budget (TRAN-17);
+  2. a confirmed source goes straight to the inbox;
+  3. any other source may hold at most a quarter of the inbox (`U`, 240 of 960 slots) between two
+     takes, counted apart and reset at the take (`io_unconfirmed_cap_drops`);
+  4. it then needs a token from its IP's bucket, IPv4 exact and IPv6 by /64, keyed like the set,
+     at `net.io_unconfirmed_ip_per_s` (1,000) with a burst of `net.io_unconfirmed_ip_burst` (60),
+     clamped to `U / 4` (`io_unconfirmed_drops`).
+  - So confirmed peers always have at least 720 slots a drain.
+  - A table full of active IPs fails open, as TRAN-17's does, and `U` still bounds it. That
+    closes TRAN-17's N3: more than 4,096 ports from one host within 2 s now meet one per-IP
+    bucket.
+  - A `Challenged` connection is unconfirmed, so its datagrams go through its IP's bucket. That
+    bounds the screen and AEAD work from one host to about 1,000 a second plus the burst, under
+    0.4 ms a second, which closes TRAN-17's N2 with no endpoint budget.
+- **Settings.** `net.io_unconfirmed_ip_per_s` (100 to 100,000) and `net.io_unconfirmed_ip_burst`
+  (40 to 120, the floor being TRAN-14's handshake burst) are live, read at start.
+  `net.io_threads`'s help states a thread's honest capacity, until TRAN-19.
+- **Tests.**
+  - Unit (`server_io.rs`):
+    - IPv6 keys group by /64 and are keyed per bind;
+    - the set finds all of 10,000 attacker-chosen addresses;
+    - with `U` full of one IP's 1,024 rotating ports and 512 other IPs, a confirmed source on the
+      same IP delivers 64 of 64 (the IP's burst admits 60, the share 180 more), and a take resets
+      the share;
+    - 64 players behind one address at TRAN-14's burst and rate are never shed;
+    - a publish while the table is locked returns at once and lands at the next pump;
+    - the conditioner forwards the set.
+  - `tests/batched_io.rs`:
+    - eight clients that connect together and send from their first tick, before and after the
+      set holds them, are never shed;
+    - over real sockets, a flood from 256 rotating ports on four connected clients' IP:
+      - all 400 of their reliable messages arrive;
+      - a client from 127.0.0.3 joins in 3 steps;
+      - one from the flooder's IP did not join in 400 steps (reported, as ruled);
+      - about 204,000 datagrams were shed by the IP budget.
+  - `tests/batched_io_alloc.rs`: a publish of 100 addresses and its copy on the IO thread
+    allocate nothing.
+- **The bench**, `bench_server_tick_150_udp` (release, this container), 2,000 ticks with clean,
+  flooded, port-rotating and distributed (255 loopback IPs) ticks interleaved:
+  - honest inputs on time: 3,999, 3,999, 4,001 and 4,001 of 4,000 by kind, and none lost. One
+    input lands a tick late at a kind boundary, so each line is 4,000 of 4,000.
+  - The flood adds 0.129 ms (1.08% of the 12 ms tick; it was 0.138 ms), the rotating flooder
+    0.044 ms (0.37%) and the distributed one 0.044 ms (0.37%), all within the 240 µs gate. The
+    clean tick is 0.103 ms (it was 0.109 ms).
+  - Datagrams the endpoint read per drain, by kind: 9, 262, 77 and 248.
+  - The IO thread spent 1,376 ns of CPU a datagram, with the lookup and hashes included (it was
+    1,415 ns), over 12.3 million datagrams:
+    - 3.97 million source drops;
+    - 4.06 million IP drops;
+    - 3.98 million share drops;
+    - 0 inbox drops.
+- **Not done here.** IO-thread capacity at the help's bound (150 clients at 1,000 fps overflow
+  one thread even unflooded) is TRAN-19's. Migration, when built, publishes the new address with
+  the move.
+
+### TRAN-19 IO-thread capacity scales with connections
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-18 | todo |
+
+**Goal.** One IO thread cannot hold 150 clients sending once a frame at the help's 1,000 fps
+bound: about 2,500 datagrams a 60 Hz drain against 960 inbox slots, even with no flood. Filed by
+the TRAN-18 plan review (N1, person check delegated, 2026-11-09). Choose one of these, so that no
+honest load at the help's bound overflows a drain:
+- inbox slots per thread sized from the expected peak per drain (connections per thread × the
+  per-connection burst cap, bounded);
+- a default IO-thread count derived from `net.max_connections`.
+
+**Tests.** 150 clients at the help's bound with no flood give 0 inbox drops on the default
+configuration; the memory per thread is reported.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** Until it lands, the transport help and Risks state a thread's honest capacity at the
+defaults.
 
 ## Module rules for implementers
 

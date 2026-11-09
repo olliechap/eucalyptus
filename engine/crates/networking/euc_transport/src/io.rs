@@ -33,6 +33,13 @@ pub struct SocketInfo {
     /// (twice `net.recv_datagrams_per_s`, TRAN-17). Unauthenticated: never toward a ban or
     /// anti-cheat.
     pub io_source_drops: u64,
+    /// Datagrams an IO thread dropped from sources with no confirmed connection because their
+    /// IP (IPv6 by /64) sent past `net.io_unconfirmed_ip_per_s` (TRAN-18). Unauthenticated: never
+    /// toward a ban or anti-cheat.
+    pub io_unconfirmed_drops: u64,
+    /// Datagrams an IO thread dropped from sources with no confirmed connection because the
+    /// unconfirmed share of its inbox (a quarter) was full this epoch (TRAN-18).
+    pub io_unconfirmed_cap_drops: u64,
     /// Datagrams received and dropped because they were longer than a slot.
     pub io_truncated: u64,
     /// Socket errors the IO threads met and waited out.
@@ -89,6 +96,12 @@ pub trait DatagramIo: Send {
     fn queued_datagrams(&self) -> usize {
         0
     }
+
+    /// The remote addresses of a server's confirmed connections (`Connected` or
+    /// `Disconnecting`), which an IO thread admits ahead of every other source (TRAN-18). The
+    /// endpoint calls it whenever that set changes. Only the batched server backend uses it;
+    /// it must never block the caller.
+    fn set_confirmed(&mut self, _addrs: &mut dyn Iterator<Item = SocketAddr>) {}
 }
 
 impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
@@ -126,6 +139,9 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
     }
     fn queued_datagrams(&self) -> usize {
         (**self).queued_datagrams()
+    }
+    fn set_confirmed(&mut self, addrs: &mut dyn Iterator<Item = SocketAddr>) {
+        (**self).set_confirmed(addrs);
     }
 }
 
@@ -193,6 +209,8 @@ impl DatagramIo for UdpIo {
             dscp: self.dscp,
             io_dropped: 0,
             io_source_drops: 0,
+            io_unconfirmed_drops: 0,
+            io_unconfirmed_cap_drops: 0,
             io_truncated: 0,
             io_errors: 0,
             send_dropped: 0,
@@ -386,5 +404,9 @@ impl<I: DatagramIo> DatagramIo for ConditionedIo<I> {
 
     fn queued_datagrams(&self) -> usize {
         self.inner.queued_datagrams()
+    }
+
+    fn set_confirmed(&mut self, addrs: &mut dyn Iterator<Item = SocketAddr>) {
+        self.inner.set_confirmed(addrs);
     }
 }
