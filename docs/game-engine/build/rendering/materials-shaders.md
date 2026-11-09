@@ -280,6 +280,40 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### MAT-15 Heap corruption at exit in the `pso_cook` test binary
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Seen.** In full CI on commit `2fa9ce1d` (tree `763f32db`), all 7 tests in
+`euc_materials/tests/pso_cook.rs` passed. The process then aborted with
+`double free or corruption (!prev)` (SIGABRT) after `test result: ok`. The excerpt is in
+`/mnt/project-files/ci-logs/pso-cook-double-free/tele13-ci-excerpt.log`.
+
+Running the same test binary in a loop (logs in that folder) gave these results:
+- 1 abort in 50 default runs (`free(): invalid size`);
+- 0 failures in 100 runs with `--test-threads=1`;
+- 2 failures in 100 parallel runs: one `free(): invalid pointer` abort and one SIGSEGV.
+
+It shows only when several tests create a `Device::headless` (wgpu on lavapipe) at the same time.
+It is memory corruption whether the driver or our code causes it.
+
+**Scope.** Find whether our teardown order is at fault or the driver is. Our teardown order would
+be at fault if a device or instance went before the pipeline caches, PSOs, `MaterialRuntime` or
+`Renderer` built on it, or if a static outlived it. Run the binary under ASan or valgrind on
+lavapipe. Repeat with the tests that open a device cut to one at a time, and with a device shared
+across tests, to find the smallest repro.
+
+If the fault is ours, fix the drop order and add a test that drops in the bad order. If it is the
+driver's, record the Mesa version and the upstream issue. Then make the tests that open a device
+share one, or serialise them, and say why in the test file. Either way, 200 parallel runs pass.
+
+Until this is fixed, a CI run that aborts on it is not evidence: rerun it, and name this flake in
+the PR.
+
+**Spec.** This module's spec; [rhi](../../modules/rendering/rhi.md) for device lifetime.
+
 ## Module rules for implementers
 
 1. A failed compile keeps the last good pipeline; no panic, no black frame.
