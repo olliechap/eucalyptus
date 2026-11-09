@@ -853,7 +853,7 @@ tests pass in spatial mode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-07, GAME-09 | todo |
+| P3b | S | GAME-07, GAME-09 | review |
 
 **Goal.** `euc_gameplay` emits `euc_audio_types::GameplayLoudness` for footsteps by gait, shots
 by weapon, landings and explosions, with `source` set to the pawn or the exploding entity, so
@@ -877,6 +877,51 @@ radius their data gives; a crouch-walk is quieter than a walk.
 - replace "a pawn that fired is kept for every client" with the shot's noise radius;
 - test end to end that a shot with a 120 m radius keeps a shooter 60 m behind a wall.
 ACHT-03 already maps a noise's `source` through `NetRelevancyParent` to its carrier.
+
+**Built.** Ruled in `reviews/game42-plan-review.md` (with
+its amendment: R1 withdrawn, R5 clarified, the floor retuned to 4 m). `euc_gameplay::emit_loudness`
+is the one entry point for a noise: it stamps the physics tick and skips a radius that is not
+positive. `gameplay.loudness` (between `gameplay.respawn` and `gameplay.camera`, after
+`gameplay_net.record_motion` on a server) makes footsteps and landings from each pawn's committed
+state, in entity order, with at most one noise a pawn a tick: a footstep each `stride_m` (1.6 m)
+of grounded travel with its gait's radius (`footstep_walk_m` 12, `footstep_sprint_m` 25,
+`footstep_crouch_m` 4, `footstep_slide_m` 15), and an `Impact` of `landing_m` (20) on a landing
+faster than `landing_min_speed` (4 m/s), so a step down or a hop is silent. A pawn's first tick, a
+respawn, an `External` tick and a warp start the stride over with no noise; a landing resets it.
+Ladders and climbing make no footsteps (N1). The radii are `MovementParams` content, validated as
+finite and not negative, mirrored in `NetMovementParams`. Weapons: `WeaponDef::noise` is
+`Gunshot { radius_m }`, `Suppressed { radius_m }` or `Silent`, `Gunshot` with no radius by
+default, which carries `gameplay.weapons.default_shot_noise_m` (120 m, `WeaponNoiseDefaults`; not
+live, since nothing reads the setting at install yet); a default melee weapon is silent.
+`gameplay.weapon_loudness` (between `gameplay.weapons` and `gameplay.loudness`) sends each
+`WeaponFired` as a noise at the shot's origin, made by the owner. Explosions are API only: nothing
+in the engine explodes yet, so an explosion is the caller's `emit_loudness`.
+
+Anti-cheat, from ACHT-03's review: `anticheat.visibility_hearing_m` defaults to 4 m ("close
+presence, the minimum hearing radius"); the fired-for-everyone rule is gone, so a shot is heard
+within its noise radius; a moving pawn is heard continuously within its gait's radius, which
+`gameplay_net.record_motion` records as `ServerMotion::noise_radius_m` (`movement_noise_radius`:
+grounded and faster than 0.1 m/s), so a walker reaches a client before its first footstep (the
+review's C1, PR #394); a new `anticheat.visibility_noise_memory_ms` (500 ms, not live) keeps a
+discrete noise's source heard (shots, landings, explosions; footsteps are not remembered); and
+`anticheat.visibility_gather` runs after `gameplay.loudness`. A game that raises the sprint,
+slide or landing radii widens what its clients hold (N2).
+
+Tests: `euc_gameplay`'s `tests/loudness.rs` (10: a walk a stride apart with the walk radius, sprint
+louder and crouch quieter, every radius from the params, one landing impact and a silent hop,
+standing still, the explosion entry point, a respawn and a warp make no footsteps, at most one a
+tick, the same walk making the same noises, the movement noise by gait); `euc_anticheat`'s
+`tests/visibility.rs` (the 4 m floor, a shot with no noise keeps nothing, a noise heard for the
+memory then hidden, a moving pawn heard through its movement noise and a footstep not
+remembered); and
+`euc_gameplay_net`'s `tests/visibility.rs` over real replication on `good_wifi`: a still pawn 10 m
+behind a wall is hidden and one 3 m away kept, a walking one 10 m away is kept from its first
+footstep with the same server footsteps on two runs, a 120 m shot keeps its shooter 58 m away
+behind a wall while a silent one does not, a half-speed walker (a step every 0.8 s) 10 m behind a
+wall is never dropped over 10 s and reaches client 0 at server tick 233, before its first
+footstep at 280, and the gather runs after both loudness systems.
+
+
 ### GAME-14 Anti-cheat validation data
 
 | Milestone | Size | Depends on | Status |

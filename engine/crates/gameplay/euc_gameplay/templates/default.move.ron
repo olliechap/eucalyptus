@@ -61,4 +61,14 @@
     // Surface tags on euc_physics colliders.
     climbable_tag: 1,
     ladder_tag: 2,
+    // Loudness: how far each noise carries, in metres, for NPC hearing, audio and the server's
+    // visibility rules. A footstep every stride_m of ground covered, by gait; a landing faster
+    // than landing_min_speed (m/s, downward) makes a landing noise.
+    footstep_walk_m: 12.0,
+    footstep_sprint_m: 25.0,
+    footstep_crouch_m: 4.0,
+    footstep_slide_m: 15.0,
+    stride_m: 1.6,
+    landing_m: 20.0,
+    landing_min_speed: 4.0,
 )

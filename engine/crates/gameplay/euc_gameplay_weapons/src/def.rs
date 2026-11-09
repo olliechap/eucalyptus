@@ -110,10 +110,94 @@ pub struct WeaponDef {
     /// spread draw: a shotgun's pellets. 1 by default.
     #[serde(default = "one_pellet")]
     pub pellets: u8,
+    /// What a shot sounds like to NPC hearing, audio and the server's visibility rules
+    /// (GAME-42). A gunshot at the game's default radius when left out, so a forgotten field
+    /// never makes a gun silent; a melee weapon left out is silent.
+    #[serde(default)]
+    pub noise: ShotNoise,
 }
 
 fn one_pellet() -> u8 {
     1
+}
+
+/// A weapon's shot noise: how far it carries, in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShotNoise {
+    /// A `Gunshot`. With no radius, the game's `gameplay.weapons.default_shot_noise_m`
+    /// ([`WeaponNoiseDefaults`]).
+    Gunshot {
+        #[serde(default)]
+        radius_m: Option<f32>,
+    },
+    /// A `SuppressedShot` that carries `radius_m`.
+    Suppressed { radius_m: f32 },
+    /// No noise: a melee swing or a game's silent tool.
+    Silent,
+}
+
+impl Default for ShotNoise {
+    fn default() -> Self {
+        Self::Gunshot { radius_m: None }
+    }
+}
+
+/// The radius a [`ShotNoise::Gunshot`] with none of its own carries: the
+/// `gameplay.weapons.default_shot_noise_m` setting. A resource; without it, the setting's
+/// declared default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponNoiseDefaults {
+    pub shot_m: f32,
+}
+
+impl Resource for WeaponNoiseDefaults {}
+
+/// `gameplay.weapons.default_shot_noise_m`'s declared default.
+const DEFAULT_SHOT_NOISE_M: f32 = 120.0;
+
+impl Default for WeaponNoiseDefaults {
+    fn default() -> Self {
+        Self {
+            shot_m: DEFAULT_SHOT_NOISE_M,
+        }
+    }
+}
+
+impl WeaponDef {
+    /// The noise one shot makes, or `None` for a silent one: the kind and radius.
+    pub fn shot_noise(
+        &self,
+        defaults: &WeaponNoiseDefaults,
+    ) -> Option<(euc_audio_types::LoudnessKind, f32)> {
+        use euc_audio_types::LoudnessKind;
+        let (kind, radius) = match self.noise {
+            ShotNoise::Gunshot { radius_m: None }
+                if matches!(self.delivery, Delivery::Melee { .. }) =>
+            {
+                return None;
+            }
+            ShotNoise::Gunshot { radius_m } => {
+                (LoudnessKind::Gunshot, radius_m.unwrap_or(defaults.shot_m))
+            }
+            ShotNoise::Suppressed { radius_m } => (LoudnessKind::SuppressedShot, radius_m),
+            ShotNoise::Silent => return None,
+        };
+        (radius > 0.0).then_some((kind, radius))
+    }
+}
+
+impl WeaponNoiseDefaults {
+    pub const SETTING: &'static str = "gameplay.weapons.default_shot_noise_m";
+
+    /// Reads [`Self::SETTING`]; a missing, negative or non-finite value keeps the default.
+    pub fn from_settings(values: &euc_reflect::settings::Resolved) -> Self {
+        let shot_m = values
+            .get(Self::SETTING)
+            .and_then(euc_reflect::settings::SettingValue::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map_or(DEFAULT_SHOT_NOISE_M, |v| v as f32);
+        Self { shot_m }
+    }
 }
 
 impl WeaponDef {
@@ -156,6 +240,14 @@ impl WeaponDef {
                 self.pellets,
                 Self::MAX_PELLETS
             ));
+        }
+        match self.noise {
+            ShotNoise::Gunshot { radius_m: Some(r) } | ShotNoise::Suppressed { radius_m: r }
+                if !(r.is_finite() && r >= 0.0) =>
+            {
+                return bad(format!("noise radius {r} must be 0 or more"));
+            }
+            _ => {}
         }
         if let FireMode::Burst { count: 0 } = self.fire_mode {
             return bad("a burst needs at least 1 shot".into());

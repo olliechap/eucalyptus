@@ -23,8 +23,11 @@ pub use ballistics::{
     run_projectiles, run_swing, step_ballistic, ImpactAuthority, ProjectileExpired, ProjectileFate,
     ProjectileShot, ProjectileSight, ShotImpact, Swing, MELEE_CLOSE, MELEE_OPEN,
 };
-pub use def::{DamageProfile, Delivery, FireMode, WeaponDef, WeaponId, WeaponLibrary};
-pub use plugin::{WeaponsPlugin, WEAPONS};
+pub use def::{
+    DamageProfile, Delivery, FireMode, ShotNoise, WeaponDef, WeaponId, WeaponLibrary,
+    WeaponNoiseDefaults,
+};
+pub use plugin::{WeaponsPlugin, WEAPONS, WEAPON_LOUDNESS};
 pub use recoil::{pellet_seed, shot_direction, shot_rng, RecoilPattern, RecoilState, SpreadModel};
 pub use weapon::{
     aim_of, apply_weapon_step, apply_weapon_step_with, hit_owner, look_from_eye, pellet_line,

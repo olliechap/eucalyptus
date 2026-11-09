@@ -121,6 +121,18 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "gameplay.weapons.default_shot_noise_m",
+            name: "Default gunshot noise",
+            help: "How far a shot is heard, in metres, for a weapon whose noise is a gunshot with no radius of its own. NPC hearing and anti-cheat's visibility policy read the noise. A weapon is silent only when its data says so.",
+            section: "Weapons",
+            kind: Float(min: 0, max: 1000),
+            default: 120.0,
+            unit: "m",
+            scope: Game,
+            phase: 3,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "gameplay.weapons.debug_draw",
             name: "Weapon debug drawing",
             help: "Draws weapon shots and their hits in the viewport.",

@@ -120,6 +120,9 @@ pub(crate) fn record_motion(world: &mut World) {
         let mode = mode_code(m.mode);
         let eye_height_m =
             euc_gameplay::eye_of(world, pawn).map_or(0.0, |e| (e.0.y - feet.0.y) as f32);
+        let noise_radius_m = world
+            .get::<euc_gameplay::MovementParams>(pawn)
+            .map_or(0.0, |p| euc_gameplay::movement_noise_radius(m, p));
         let carried = m
             .ground_body
             .zip(query.as_ref())
@@ -151,6 +154,7 @@ pub(crate) fn record_motion(world: &mut World) {
                 mode,
                 eye_height_m,
                 view_side_m: crate::interest::view_side(world, pawn),
+                noise_radius_m,
                 discontinuity_tick,
             },
         );

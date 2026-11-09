@@ -88,6 +88,10 @@ pub struct ServerMotion {
     /// How far to either side of its view point the client's view may sit: a third-person
     /// camera's shoulder offset, 0 in first person (ACHT-03).
     pub view_side_m: f32,
+    /// How far its own movement is heard this tick: its gait's footstep radius while grounded
+    /// and moving faster than 0.1 m/s, else 0 (GAME-42). The visibility policy keeps a moving
+    /// pawn heard continuously from it, not only on the ticks a footstep lands.
+    pub noise_radius_m: f32,
     /// The last server tick on which something other than the pawn's own movement step moved it
     /// (a respawn, a warp, an impulse, a carrying body, an externally driven mode). A stamp, not
     /// a flag, so a reader that runs less often than every tick cannot miss one.
@@ -250,6 +254,7 @@ mod tests {
             mode: 0,
             eye_height_m: 1.6,
             view_side_m: 0.0,
+            noise_radius_m: 0.0,
             discontinuity_tick: Some(8),
         };
         assert!(s.discontinuity_since(7));
