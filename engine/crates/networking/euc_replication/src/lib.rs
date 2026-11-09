@@ -175,8 +175,9 @@ pub use registry::{
     ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,
 };
 pub use relevancy::{
-    ClientView, NetOrigin, NetTeam, NetViews, RelevancyCandidate, RelevancyExplanation,
-    RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts, ViewPoint, CELL_SIZE_M,
+    ClientView, NetOrigin, NetRelevancyParent, NetTeam, NetViews, RelevancyCandidate,
+    RelevancyExplanation, RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts,
+    ViewPoint, CELL_SIZE_M, MAX_PARENT_DEPTH,
 };
 pub use rpc::{
     Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,

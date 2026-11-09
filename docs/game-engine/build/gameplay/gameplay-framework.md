@@ -848,6 +848,25 @@ tests pass in spatial mode.
   - Document that the last pawn wins when several pawns share an owner.
   - REPL-12's critical-path measurement includes `gameplay_net.publish_interest`.
 
+
+### GAME-42 Emit gameplay loudness
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-07, GAME-09 | todo |
+
+**Goal.** `euc_gameplay` emits `euc_audio_types::GameplayLoudness` for footsteps by gait, shots
+by weapon, landings and explosions, with `source` set to the pawn or the exploding entity, so
+NPC hearing, audio and anti-cheat's visibility policy (hearing, ACHT-03) read one event. Filed by
+the ACHT-03 ruling (`reviews/acht03-plan-review.md`, R5); it does not block ACHT-03, which uses
+`anticheat.visibility_hearing_m` as a fallback floor and keeps a pawn that fired recently.
+
+**Tests.** A walk, a sprint, a shot, a landing and an explosion each emit one event with the
+radius their data gives; a crouch-walk is quieter than a walk.
+
+**Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
+**Review.** Every radius comes from data, not a constant in code.
 ### GAME-14 Anti-cheat validation data
 
 | Milestone | Size | Depends on | Status |

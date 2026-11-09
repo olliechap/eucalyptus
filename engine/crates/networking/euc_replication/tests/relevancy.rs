@@ -1395,3 +1395,240 @@ fn a_held_entity_that_leaves_is_never_written_and_leaves_the_backlog() {
         assert!(!holds(&s, 0, e));
     }
 }
+
+// REPL-26: an entity with a `NetRelevancyParent` is relevant exactly when its root is.
+
+use euc_replication::NetRelevancyParent;
+
+/// A `prop` parent at `parent_at` and a `prop` child carried by it, placed at `child_at`.
+fn carried(s: &mut Session, parent_at: WorldPos, child_at: WorldPos) -> (Entity, Entity) {
+    let parent = thing(s, "prop", Some(parent_at));
+    let child = thing(s, "prop", Some(child_at));
+    s.server
+        .world
+        .insert(child, NetRelevancyParent(parent))
+        .unwrap();
+    (parent, child)
+}
+
+/// Steps once and checks that client `client` holds `child` exactly when it holds `parent`.
+fn step_together(s: &mut Session, client: usize, parent: Entity, child: Entity) -> bool {
+    s.step();
+    let (p, c) = (holds(s, client, parent), holds(s, client, child));
+    assert_eq!(p, c, "tick {}: parent held {p}, child held {c}", s.tick);
+    s.check_all().unwrap();
+    p
+}
+
+#[test]
+fn a_child_is_relevant_exactly_when_its_parent_is_through_grace() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    // The child stands by the view, the parent out of range: neither is held.
+    let (parent, child) = carried(&mut s, at(1_000.0, 0.0), at(1.0, 0.0));
+    for _ in 0..3 {
+        assert!(!step_together(&mut s, 0, parent, child));
+    }
+    // The parent comes in: both, in the same send.
+    place(&mut s, parent, at(10.0, 0.0));
+    assert!(step_together(&mut s, 0, parent, child));
+    // The parent leaves: both stay through its grace and go in the same send.
+    place(&mut s, parent, at(1_000.0, 0.0));
+    let mut left = None;
+    for k in 0..GRACE_TICKS + 5 {
+        if !step_together(&mut s, 0, parent, child) {
+            left = Some(k);
+            break;
+        }
+    }
+    assert!(left.is_some_and(|k| k >= GRACE_TICKS - 2), "{left:?}");
+    // Back within range from a far child: both again.
+    place(&mut s, child, at(5_000.0, 0.0));
+    place(&mut s, parent, at(5.0, 0.0));
+    assert!(step_together(&mut s, 0, parent, child));
+    // The parent despawns: the child falls back to the ordinary rules at its own place, far
+    // away, and leaves after the spatial grace.
+    s.server.world.despawn(parent).unwrap();
+    s.run(GRACE_TICKS + 3);
+    assert!(!holds(&s, 0, child));
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_policy_that_drops_the_parent_drops_the_child_and_never_judges_it() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    let drop = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    s.server.core.add_policy(Wall {
+        drop: Arc::clone(&drop),
+        seen: Arc::clone(&seen),
+    });
+    let (parent, child) = carried(&mut s, at(5.0, 0.0), at(6.0, 0.0));
+    assert!(step_together(&mut s, 0, parent, child));
+    let (pn, cn) = (
+        s.server.core.net_entity(parent).unwrap(),
+        s.server.core.net_entity(child).unwrap(),
+    );
+    drop.lock().unwrap().push(pn);
+    let mut gone = false;
+    for _ in 0..6 {
+        gone |= !step_together(&mut s, 0, parent, child);
+    }
+    assert!(gone, "the drop took both");
+    assert!(
+        seen.lock().unwrap().iter().all(|(e, _)| *e != cn),
+        "the policy was asked about the child"
+    );
+    drop.lock().unwrap().clear();
+    s.run(2);
+    assert!(holds(&s, 0, parent) && holds(&s, 0, child));
+}
+
+#[test]
+fn the_owner_and_forced_clients_hold_a_child_whose_parent_is_hidden() {
+    let mut s = spatial(2, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    look(&mut s, 1, at(0.0, 0.0));
+    let (parent, child) = carried(&mut s, at(1_000.0, 0.0), at(1.0, 0.0));
+    s.own(child, 0);
+    s.run(3);
+    assert!(holds(&s, 0, child), "the owner holds its own carried child");
+    assert!(!holds(&s, 1, child));
+    assert!(!holds(&s, 0, parent) && !holds(&s, 1, parent));
+    let conn = s.server_conn(1).unwrap();
+    let until = s.tick + 10;
+    s.server.world.force_relevant(child, conn, until);
+    s.run(2);
+    assert!(holds(&s, 1, child), "a forced child is held");
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_parent_beats_a_global_class_and_a_chain_follows_its_root() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    let root = thing(&mut s, "prop", Some(at(1_000.0, 0.0)));
+    let middle = thing(&mut s, "prop", Some(at(1.0, 0.0)));
+    let global = thing(&mut s, "mode", None);
+    let w = &mut s.server.world;
+    w.insert(middle, NetRelevancyParent(root)).unwrap();
+    w.insert(global, NetRelevancyParent(middle)).unwrap();
+    s.run(3);
+    assert!(!holds(&s, 0, middle) && !holds(&s, 0, global));
+    let explained = s
+        .server
+        .core
+        .explain_relevancy(
+            s.server_conn(0).unwrap(),
+            s.server.core.net_entity(global).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(explained.root, s.server.core.net_entity(root));
+    assert!(explained.policies.is_empty());
+    place(&mut s, root, at(3.0, 0.0));
+    s.run(2);
+    assert!(holds(&s, 0, root) && holds(&s, 0, middle) && holds(&s, 0, global));
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_missing_parent_or_a_cycle_falls_back_to_the_ordinary_rules() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    // A parent that is not replicated.
+    let loose = s.server.world.spawn();
+    let orphan = thing(&mut s, "prop", Some(at(1.0, 0.0)));
+    s.server
+        .world
+        .insert(orphan, NetRelevancyParent(loose))
+        .unwrap();
+    // Two entities parented on each other.
+    let a = thing(&mut s, "prop", Some(at(2.0, 0.0)));
+    let b = thing(&mut s, "prop", Some(at(3.0, 0.0)));
+    s.server.world.insert(a, NetRelevancyParent(b)).unwrap();
+    s.server.world.insert(b, NetRelevancyParent(a)).unwrap();
+    s.run(3);
+    assert!(holds(&s, 0, orphan), "a missing parent fails open");
+    assert!(holds(&s, 0, a) && holds(&s, 0, b), "a cycle is cut");
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_child_waits_for_a_pending_parent_then_falls_back() {
+    let mut s = spatial(2, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    look(&mut s, 1, at(0.0, 0.0));
+    // A parent whose class this server's registry does not hold: replicated, never assigned.
+    let mut other = registrations();
+    other
+        .register_class(NetClassDesc::new("unknown", 10.0))
+        .unwrap();
+    let unknown = other
+        .finish(&mut World::new(euc_ecs::WorldDesc::default()))
+        .unwrap()
+        .class("unknown")
+        .unwrap();
+    let parent = s.server.world.spawn();
+    s.server
+        .world
+        .insert(
+            parent,
+            NetReplicate {
+                class: unknown,
+                template: None,
+            },
+        )
+        .unwrap();
+    let child = thing(&mut s, "prop", Some(at(1.0, 0.0)));
+    s.server
+        .world
+        .insert(child, NetRelevancyParent(parent))
+        .unwrap();
+    s.own(child, 0);
+    for _ in 0..GRACE_TICKS {
+        s.step();
+        assert!(!holds(&s, 1, child), "tick {}: sent while pending", s.tick);
+    }
+    assert!(holds(&s, 0, child), "the owner holds it while pending");
+    s.run(4);
+    assert!(
+        holds(&s, 1, child),
+        "a parent that never resolves is missing"
+    );
+    s.check_all().unwrap();
+}
+
+#[test]
+fn a_parent_and_child_spawned_together_reach_a_client_together() {
+    let mut s = spatial(1, 0.5);
+    look(&mut s, 0, at(0.0, 0.0));
+    let drop = Arc::new(Mutex::new(Vec::new()));
+    s.server.core.add_policy(Wall {
+        drop: Arc::clone(&drop),
+        seen: Arc::default(),
+    });
+    // Spawned in the same tick, the child first, so its NetEntity is the lower.
+    let child = thing(&mut s, "prop", Some(at(1.0, 0.0)));
+    let parent = thing(&mut s, "prop", Some(at(2.0, 0.0)));
+    s.server
+        .world
+        .insert(child, NetRelevancyParent(parent))
+        .unwrap();
+    assert!(step_together(&mut s, 0, parent, child));
+    // A pair the policy then hides goes together.
+    let child2 = thing(&mut s, "prop", Some(at(1.0, 0.0)));
+    let parent2 = thing(&mut s, "prop", Some(at(2.0, 0.0)));
+    s.server
+        .world
+        .insert(child2, NetRelevancyParent(parent2))
+        .unwrap();
+    // The parent's NetEntity is only known once assigned; the policy drops it from then on.
+    s.step();
+    let pn = s.server.core.net_entity(parent2).unwrap();
+    drop.lock().unwrap().push(pn);
+    for _ in 0..8 {
+        step_together(&mut s, 0, parent2, child2);
+    }
+    assert!(!holds(&s, 0, child2));
+}

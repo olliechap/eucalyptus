@@ -1227,6 +1227,9 @@ pub fn make_networked_weapon(
         },
     ))?;
     ins(world.insert(weapon, NetWeapon::capture(&w, 0)))?;
+    // Hidden with its carrier from the first send (REPL-26); `publish_interest` keeps it on
+    // `Weapon::owner` after.
+    ins(world.insert(weapon, euc_replication::NetRelevancyParent(w.owner)))?;
     if world.get::<ActiveWeapon>(pawn) == Some(&ActiveWeapon(weapon))
         || world.get::<NetLoadout>(pawn).is_none()
     {
