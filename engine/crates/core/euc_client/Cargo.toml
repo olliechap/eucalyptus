@@ -38,6 +38,10 @@ opus = ["euc_audio/opus", "euc_asset_pipeline/opus"]
 # Profile roaming through online services (`ProfileRoaming`, SET-05). The online SDK links euc_tls,
 # so a lean client without default features goes without it (KERN-19).
 online = ["dep:euc_online"]
+# Smoke drawn at its gameplay volume (GAME-44): `install_smoke_occluders` sets each sight
+# blocker's `Occluding` emitter from `euc_gameplay::smoke_volumes_at` every frame. Gameplay is
+# shared and VFX client only, so this client crate joins them.
+gameplay-vfx = ["dep:euc_vfx", "dep:euc_gameplay", "dep:euc_ecs"]
 
 [dependencies]
 euc_asset_pipeline = { workspace = true }
@@ -45,7 +49,9 @@ euc_audio = { workspace = true, features = ["device"] }
 euc_char_render = { workspace = true, optional = true }
 # The crash folder a lost device's report goes to (`crash_dir`, RHI-08).
 euc_diagnostics = { workspace = true }
+euc_ecs = { workspace = true, optional = true }
 euc_env_render = { workspace = true, optional = true }
+euc_gameplay = { workspace = true, optional = true }
 euc_input = { workspace = true, features = ["devices"] }
 # `IoSettings` for `Content::open_with_jobs` (IO-12).
 euc_io = { workspace = true }
@@ -79,6 +85,15 @@ euc_asset_db = { workspace = true }
 euc_audio_codec = { workspace = true }
 # roaming.rs builds an online client on the in-process fake (SET-05).
 euc_transport = { workspace = true }
+# smoke.rs draws a networked smoke on a client of the gameplay-net scene (GAME-44).
+euc_gameplay_net = { workspace = true, features = ["tools"] }
+euc_math = { workspace = true }
+euc_physics = { workspace = true }
+euc_replication = { workspace = true }
+
+[[test]]
+name = "smoke"
+required-features = ["gameplay-vfx"]
 
 [lints.rust]
 unsafe_code = "forbid"

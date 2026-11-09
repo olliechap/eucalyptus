@@ -139,8 +139,9 @@ impl SightBlocking {
     }
 }
 
-/// The tick the volumes are read at: the physics tick, as gameplay stamps its noises.
-fn sight_tick(world: &World) -> u64 {
+/// The tick sight-blocking volumes are read at: the physics tick, as gameplay stamps its noises.
+/// A client draws smoke at it too (`euc_client`'s `gameplay-vfx` feature, GAME-44).
+pub fn sight_tick(world: &World) -> u64 {
     world
         .resource::<PhysicsWorld>()
         .map_or(0, PhysicsWorld::tick)

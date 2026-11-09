@@ -62,6 +62,8 @@
 
 **Done (parallel rows, KERN-22, review).** `JobSystem::parallel_rows(width, rows_per_job, buffers, f)` splits a `&mut [T]` or a tuple of two to four of them into row bands in step, through the `RowBuffers` trait, so a CPU frame kept as several per-pixel arrays is drawn by bands without `unsafe`.
 
+**Done (smoke drawn at its gameplay volume, GAME-44, review).** `euc_client`'s `gameplay-vfx` feature (off by default) adds `draw_smoke(world, tick)` and `install_smoke_occluders`. The frame system `client.smoke_occluders` sets the occluder of the `Occluding` `euc_vfx::Emitter` on each `euc_gameplay::SightBlocker`'s entity to `smoke_volumes_at` at `sight_tick`, keeping its colour, so a client draws smoke where the server's sight stops. Test: `tests/smoke.rs`.
+
 **Still to do.** Work-stealing deques, `spawn_after`, async jobs, pipelined frames, the render phases (`FrameUpdate`, `RenderRecord`, `Submit`), reading `kernel.max_time_scale_nudge` from settings, diagnostics implementing `ProfilerHooks` (DIAG-01: `euc_diagnostics::ProfilerHooks` is still a separate struct that wraps closures in Tracy spans), `#[plugin]`, `job!`, and the rest of this spec. For the game client: the kernel's `FrameLoop` under it (the client's frame is still the window's redraw), games stepping by `Client::play_ticks` (the new-game templates still call `run_with_window`), more than one window or view, and the templates' starter scenes (the empty scene stands in for them).
 
 ## Purpose and scope

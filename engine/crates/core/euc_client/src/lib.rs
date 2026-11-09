@@ -57,6 +57,8 @@ mod play;
 #[cfg(feature = "online")]
 mod roaming;
 mod run;
+#[cfg(feature = "gameplay-vfx")]
+mod smoke;
 mod starter;
 mod telemetry;
 
@@ -76,6 +78,8 @@ pub use overlay::OVERLAY_NODE_ID;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};
+#[cfg(feature = "gameplay-vfx")]
+pub use smoke::{draw_smoke, install_smoke_occluders, SMOKE_OCCLUDERS};
 #[cfg(feature = "world")]
 pub use starter::EmptyScene;
 pub use starter::{EmptyCanvas, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};
