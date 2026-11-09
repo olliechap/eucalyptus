@@ -20,8 +20,14 @@
 //! play take runtime guids from the world's [`GuidMinter`] ([`persist`]); the save owns minter id
 //! 0 and writes the minter's state in the same save as the entities, so a loaded game never mints
 //! a guid it has already given out.
+//!
+//! A save also holds tombstones (GAME-43): the authored or derived guids of persistent entities
+//! destroyed with [`destroy`] before it was taken. A load despawns the live entities those guids
+//! name, and a level or streamed cell loader calls [`apply_tombstones`] after spawning its
+//! authored content and before the content activates, so destroyed content does not come back.
+//! Runtime guids never go on the list: a load despawns those itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -38,7 +44,7 @@ pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
 pub const SAVE_FORMAT: u16 = 1;
 /// Payload schema this build writes. Raise it, and add a [`Migration`] to [`engine_migrations`],
 /// when `SaveGame` changes. Schema 2 (GAME-31) keys entities by guid instead of `save_id`.
-pub const SAVE_SCHEMA: u32 = 2;
+pub const SAVE_SCHEMA: u32 = 3;
 /// The [`GuidMinter`] id the save owns: persistent entities spawned in play get their runtime
 /// guids from it.
 pub const SAVE_MINTER_ID: u32 = 0;
@@ -121,6 +127,38 @@ pub struct GlobalSave {
     /// The world's [`GuidMinter`] when the save was taken; `None` when the world had none.
     #[serde(default)]
     pub minter: Option<GuidMinterState>,
+    /// Authored and derived guids of persistent entities destroyed before the save (GAME-43),
+    /// sorted; never a runtime guid.
+    #[serde(with = "guid_bits_list")]
+    pub tombstones: Vec<EntityGuid>,
+}
+
+/// A list of `EntityGuid`s as their bits; 0 and runtime guids are refused.
+mod guid_bits_list {
+    use euc_ecs::EntityGuid;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(guids: &[EntityGuid], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(guids.iter().map(|g| g.0))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<EntityGuid>, D::Error> {
+        let bits = Vec::<u64>::deserialize(d)?;
+        bits.into_iter()
+            .map(|b| {
+                let guid = EntityGuid(b);
+                if b == 0 {
+                    Err(serde::de::Error::custom("tombstone guid 0 is reserved"))
+                } else if guid.is_runtime() {
+                    Err(serde::de::Error::custom(format!(
+                        "tombstone guid {b:#x} is a runtime guid"
+                    )))
+                } else {
+                    Ok(guid)
+                }
+            })
+            .collect()
+    }
 }
 
 /// `EntityGuid` as its bits in a save payload; 0 is refused.
@@ -174,10 +212,25 @@ fn migrate_save_ids_to_guids(value: &mut serde_json::Value) -> Result<(), String
     Ok(())
 }
 
+/// Schema 2 to 3 (GAME-43): `global` gains an empty `tombstones` list.
+pub const MIGRATE_ADD_TOMBSTONES: Migration = Migration {
+    from: 2,
+    apply: migrate_add_tombstones,
+};
+
+fn migrate_add_tombstones(value: &mut serde_json::Value) -> Result<(), String> {
+    let global = value
+        .pointer_mut("/global")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("damaged: the save has no global object")?;
+    global.insert("tombstones".into(), serde_json::Value::Array(Vec::new()));
+    Ok(())
+}
+
 /// The engine's save migrations, oldest first. A game that builds its own [`SaveCodec`] passes
 /// these ahead of its own.
 pub fn engine_migrations() -> Vec<Migration> {
-    vec![MIGRATE_SAVE_IDS_TO_GUIDS]
+    vec![MIGRATE_SAVE_IDS_TO_GUIDS, MIGRATE_ADD_TOMBSTONES]
 }
 
 /// An opaque, versioned blob from a [`SaveParticipant`].
@@ -457,6 +510,78 @@ pub fn persist(world: &mut World, entity: Entity) -> Result<EntityGuid, SaveErro
     Ok(guid)
 }
 
+/// The authored and derived guids of persistent entities destroyed in play (GAME-43): a resource
+/// [`destroy`] fills, [`capture_save`] writes and [`restore_save`] replaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tombstones {
+    guids: BTreeSet<EntityGuid>,
+}
+
+impl Resource for Tombstones {}
+
+impl Tombstones {
+    /// Records `guid`; a runtime guid is not recorded. Returns whether it was.
+    pub fn insert(&mut self, guid: EntityGuid) -> bool {
+        !guid.is_runtime() && self.guids.insert(guid)
+    }
+
+    pub fn contains(&self, guid: EntityGuid) -> bool {
+        self.guids.contains(&guid)
+    }
+
+    /// Sorted.
+    pub fn iter(&self) -> impl Iterator<Item = EntityGuid> + '_ {
+        self.guids.iter().copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.guids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.guids.is_empty()
+    }
+}
+
+/// Destroys `entity` for good: a [`Persistent`] entity with an authored or derived guid gets a
+/// tombstone, so saves remember it is gone, and then it is despawned. An entity with a runtime
+/// guid, or no guid, or that is not persistent is only despawned. Returns whether a tombstone
+/// was recorded. Unloading a streamed cell is not destroying: despawn those entities directly.
+pub fn destroy(world: &mut World, entity: Entity) -> Result<bool, SaveError> {
+    let guid = world
+        .get::<Persistent>(entity)
+        .and(world.get::<EntityGuid>(entity).copied())
+        .filter(|g| !g.is_runtime());
+    world
+        .despawn(entity)
+        .map_err(|e| SaveError::Corrupt(e.to_string()))?;
+    let Some(guid) = guid else {
+        return Ok(false);
+    };
+    if world.resource::<Tombstones>().is_none() {
+        world.insert_resource(Tombstones::default());
+    }
+    Ok(world
+        .resource_mut::<Tombstones>()
+        .is_some_and(|t| t.insert(guid)))
+}
+
+/// Despawns every live entity whose guid has a tombstone. A level or streamed cell loader calls
+/// it after spawning authored content and before the content activates; [`restore_save`] calls
+/// it for the live world. Returns how many it despawned.
+pub fn apply_tombstones(world: &mut World) -> usize {
+    let Some(tombstones) = world.resource::<Tombstones>() else {
+        return 0;
+    };
+    let live: Vec<Entity> = tombstones
+        .iter()
+        .filter_map(|g| world.guid_entity(g))
+        .collect();
+    live.into_iter()
+        .filter(|&e| world.despawn(e).is_ok())
+        .count()
+}
+
 /// [`persist`] for every [`Persistent`] entity with no guid yet, in entity order. The saves
 /// system runs it before each save, so a marker added without [`persist`] still saves.
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
@@ -514,7 +639,14 @@ pub fn capture_save(
     }
     Ok(SaveGame {
         header,
-        global: GlobalSave { pawns, minter },
+        global: GlobalSave {
+            pawns,
+            minter,
+            tombstones: world
+                .resource::<Tombstones>()
+                .map(|t| t.iter().collect())
+                .unwrap_or_default(),
+        },
         subsystems,
         cells: Vec::new(),
     })
@@ -530,6 +662,8 @@ pub struct Restored {
     /// Live persistent entities the save minted ([`SAVE_MINTER_ID`]) that the save does not
     /// hold: spawned after it was taken, so despawned by the load.
     pub despawned: usize,
+    /// Live entities with a guid the save's tombstones name, despawned by the load.
+    pub tombstoned: usize,
 }
 
 /// Whether `guid` is a runtime guid minted by the save's minter, [`SAVE_MINTER_ID`].
@@ -561,8 +695,13 @@ pub fn restore_save(
         world.insert_resource(minter);
     }
     let mut restored = Restored::default();
-    let saved: std::collections::BTreeSet<EntityGuid> =
-        game.global.pawns.iter().map(|p| p.guid).collect();
+    let mut tombstones = Tombstones::default();
+    for &guid in &game.global.tombstones {
+        tombstones.insert(guid);
+    }
+    world.insert_resource(tombstones);
+    restored.tombstoned = apply_tombstones(world);
+    let saved: BTreeSet<EntityGuid> = game.global.pawns.iter().map(|p| p.guid).collect();
     let mut stale: Vec<(EntityGuid, Entity)> = world
         .entities_with::<Persistent>()
         .into_iter()

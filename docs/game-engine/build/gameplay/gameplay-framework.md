@@ -1814,7 +1814,7 @@ Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-31 | todo |
+| P3b | S | GAME-31 | review |
 
 **Scope.** A save holds a tombstone list: the guids of authored or derived persistent entities
 destroyed before it was taken. When the level, or a streamed cell, loads, the entities on the
@@ -1825,6 +1825,27 @@ schema, with a migration that adds an empty list. Tests: `destroyed_authored_ent
 
 **Spec.** Gameplay-framework "Save/load in a streamed world" (destroyed authored entities in
 `CellDelta`); `reviews/game31-pr397-review.md` F1.
+
+**Built.** In `save.rs`:
+- The `Tombstones` resource (a sorted set that refuses runtime guids).
+- `destroy(world, entity)`, which records a tombstone for a `Persistent` entity with an authored or
+  derived guid, then despawns it.
+- `apply_tombstones(world)`, for the level or cell loader to call before content activates.
+- `GlobalSave.tombstones`, written by `capture_save` as guid bits. A file with 0 or a runtime guid
+  in it is refused as damaged.
+- `restore_save` replaces the world's tombstones with the save's and despawns what they name, counted
+  in `Restored::tombstoned`.
+- `SAVE_SCHEMA` is 3, and `MIGRATE_ADD_TOMBSTONES` adds the empty list to a schema 2 save.
+
+The list is global, not per `CellDelta`, because cells stay empty until world partition records
+them. No level or cell loader exists yet to call `apply_tombstones`.
+
+Tests in `tests/save_tombstones.rs`:
+- `destroyed_authored_entity_stays_gone_after_reload`: reloads into a fresh copy of the level, then
+  clears a late-loaded cell entity and carries the list into the next save.
+- `tombstones_skip_runtime_guids`: covers a minted guid, a non-persistent entity, and a file naming a
+  runtime guid.
+- `old_saves_load_with_no_tombstones`.
 
 ### GAME-44 Client smoke follows its gameplay volume
 
