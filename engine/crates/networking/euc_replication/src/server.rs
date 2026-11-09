@@ -13,9 +13,9 @@ use euc_transport::{
 
 use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
+use crate::priority::{self, Budget, Candidate};
 use crate::records::{
-    key, Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM,
-    SWEEP_TICKS,
+    Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM, SWEEP_TICKS,
 };
 use crate::relevancy::{ClientRelevancy, Erased, Relevancy, RelevancyRequests};
 use crate::rpc::{
@@ -29,11 +29,11 @@ use crate::wire::{
     MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
-    ClientView, ComponentNetId, NetClass, NetEntity, NetId, NetOrigin, NetReplicate, NetTeam,
-    NetViews, Owner, OwnerChange, RelevancyMode, RelevancyPolicy, ReplicationChannels,
-    ReplicationCondition, ReplicationConfig, ReplicationError, ReplicationRegistry, Rpc,
-    RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind, ViewPoint, MAX_QUEUED_RPCS,
-    MAX_RPC_BYTES,
+    ClientReplicationStats, ClientView, ComponentNetId, NetClass, NetEntity, NetId, NetOrigin,
+    NetReplicate, NetTeam, NetViews, Owner, OwnerChange, RelevancyMode, RelevancyPolicy,
+    ReplicationChannels, ReplicationCondition, ReplicationConfig, ReplicationError,
+    ReplicationRegistry, Rpc, RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind,
+    ViewPoint, MAX_QUEUED_RPCS, MAX_RPC_BYTES,
 };
 
 /// The tick rate a server's `Hello` carries until [`ReplicationServer::set_tick_rate`].
@@ -83,8 +83,26 @@ struct ClientState {
     spawned: Views,
     /// Entities whose `pending` flag is set, unordered, possibly repeated.
     queue: Vec<NetEntity>,
-    /// The last entity a `SnapshotMsg` carried, where the next tick's round-robin resumes.
-    cursor: Option<NetEntity>,
+    /// The byte budget (REPL-07), and whether transport has been told the peak.
+    budget: Budget,
+    budget_told: bool,
+    /// The index of the last unchanged owned entity sent past the cap: the next send's turn
+    /// starts after it.
+    owned_turn: Option<u32>,
+    /// Entries the last send wrote, which sizes the next send's ordering.
+    last_written: usize,
+    /// Entities the budget held back, by the tick their age counts from (`covered`, or birth),
+    /// the oldest first. Each has its `pending` flag set, as queued ones do, and
+    /// is held at most once.
+    backlog: Vec<(u64, NetEntity)>,
+    /// The relevancy epoch the slots' cached weights were last checked against.
+    seen_epoch: u32,
+    /// Sends, sends that hit the budget, bytes and snapshot entities sent, for
+    /// [`ReplicationServer::client_stats`].
+    sends: u64,
+    saturated: u64,
+    bytes: u64,
+    sent_entities: u64,
     /// Snapshot messages in flight, oldest first, by `MessageId`.
     flights: VecDeque<Flight>,
     /// The flights' entities, in flight order; `members[0]` is entity number `member_base`.
@@ -198,9 +216,6 @@ struct Planned {
     body: Body,
     full: bool,
     facts: Facts,
-    /// Planned after the round-robin wrapped past the last candidate: every such entity's
-    /// index is below every unwrapped one's.
-    wrapped: bool,
 }
 
 /// Scratch reused across ticks, so a steady send allocates nothing.
@@ -211,6 +226,18 @@ struct Scratch {
     /// A view's dirty entities this send, sorted.
     dirty: Vec<NetEntity>,
     candidates: Vec<NetEntity>,
+    /// The candidates as the selection sees them (REPL-07), and unchanged owned ones.
+    ranked: Vec<Candidate>,
+    idle: Vec<Candidate>,
+    /// The backlog's arrivals this send, a merge buffer, and priorities for the cut.
+    arrivals: Vec<(u64, NetEntity)>,
+    merged: Vec<(u64, NetEntity)>,
+    best: priority::Best,
+    counts: Vec<u32>,
+    /// The slots of `candidates`, in step.
+    slots: Vec<u32>,
+    /// This tick's changed entities the client's backlog holds, with their slots.
+    held_changed: Vec<(NetEntity, u32)>,
     plan: Vec<Planned>,
     offsets: Vec<u64>,
     msg: Vec<u8>,
@@ -225,10 +252,6 @@ struct Scratch {
     owned: Vec<NetEntity>,
     /// The view's resent owned entities, during its send.
     resent: Vec<NetEntity>,
-    /// A plan in wire order, and the counting order's ranks (by offset) and buckets.
-    ordered: Vec<Planned>,
-    rank: Vec<u32>,
-    counts: Vec<u32>,
     /// By NetEntity index: its position in this tick's change list, when `tick` is this one.
     change_pos: Vec<ChangePos>,
     /// This tick's `Spawn`s, encoded once per (NetEntity, facts) and shared by every client
@@ -391,6 +414,47 @@ pub struct ReplicationServer {
     refresh: Vec<NetEntity>,
     /// Entities whose `NetTeam` changed this send, sorted.
     team_changes: Vec<NetEntity>,
+    // Priorities and the budget (REPL-07).
+    /// `repl.budget_kbps_avg` and `repl.budget_kbps_peak`, in bytes a second.
+    budget_avg: u32,
+    budget_peak: u32,
+    /// `repl.change_boost`, in sixteenths.
+    boost: u64,
+    /// Per class: the ticks after which an entity is due (`min_hz`) and under which it is not
+    /// sent again (`max_hz`).
+    class_times: Vec<(u32, u32)>,
+    /// Per component, by net id: its priority, quantised, and its `max_hz` gap in ticks.
+    comp_prio: Vec<(u8, u32)>,
+    /// By NetEntity index, as of each entity's last change: what judging a candidate reads,
+    /// kept server-wide (not per client) so a send reads one entry, not the history.
+    ent_prio: Vec<EntInfo>,
+}
+
+/// One entity's facts for priorities and the reliable step, as of its last change (REPL-07).
+#[derive(Clone, Copy, Debug)]
+struct EntInfo {
+    /// Whose entry this is: another generation at the same index reads the history instead.
+    net: Option<NetEntity>,
+    /// The highest priority of its snapshot components, quantised, and their largest
+    /// `max_hz` gap in ticks.
+    q: u8,
+    gap: u32,
+    /// An upper bound on its snapshot body in bits for any facts (lever 3).
+    bound: u32,
+    /// The history's birth and newest snapshot change ticks.
+    born: u64,
+    changed: u64,
+}
+
+impl EntInfo {
+    const NONE: EntInfo = EntInfo {
+        net: None,
+        q: priority::UNIT,
+        gap: 0,
+        bound: u32::MAX,
+        born: 0,
+        changed: 0,
+    };
 }
 
 impl std::fmt::Debug for ReplicationServer {
@@ -481,7 +545,160 @@ impl ReplicationServer {
             forced: Vec::new(),
             refresh: Vec::new(),
             team_changes: Vec::new(),
+            budget_avg: u32::from(config.budget_kbps_avg) * 1024,
+            budget_peak: u32::from(config.budget_kbps_peak.max(config.budget_kbps_avg)) * 1024,
+            boost: priority::boost_num(config.change_boost),
+            class_times: Vec::new(),
+            comp_prio: Vec::new(),
+            ent_prio: Vec::new(),
         }
+        .with_times()
+    }
+
+    /// Recomputes the class and component times for the tick rate.
+    fn with_times(mut self) -> Self {
+        self.set_times();
+        self
+    }
+
+    fn set_times(&mut self) {
+        let hz = f64::from(self.tick_rate.max(1));
+        let ticks = |per_s: f64| -> u32 {
+            if per_s.is_finite() && per_s > 0.0 {
+                (hz / per_s).clamp(0.0, f64::from(u32::MAX)) as u32
+            } else {
+                u32::MAX
+            }
+        };
+        self.class_times = self
+            .registry
+            .classes()
+            .map(|(_, d)| {
+                let due = ticks(f64::from(d.min_hz)).max(1);
+                let gap = ticks(f64::from(d.max_hz));
+                (due, if gap == u32::MAX { 0 } else { gap })
+            })
+            .collect();
+        self.comp_prio = self
+            .registry
+            .components()
+            .map(|c| {
+                let gap = c.desc.max_hz.map_or(0, |m| ticks(f64::from(m)));
+                (priority::quantise(f64::from(c.desc.priority)), gap)
+            })
+            .collect();
+    }
+
+    /// The per-client byte budget (`repl.budget_kbps_avg` and `repl.budget_kbps_peak`, in KB a
+    /// second): for benchmarks and tests that lift it.
+    #[doc(hidden)]
+    pub fn set_budget_kbps(&mut self, avg: u32, peak: u32) {
+        self.budget_avg = avg.saturating_mul(1024);
+        self.budget_peak = peak.max(avg).saturating_mul(1024);
+    }
+
+    /// For tests and goldens: calls `f` with each entity `connection` holds and is relevant
+    /// to that needs a send, and its age in ticks (REPL-07's priority age: since the state it
+    /// was last sent, or since birth).
+    #[doc(hidden)]
+    pub fn held_ages(&self, connection: ConnectionId, mut f: impl FnMut(NetEntity, u64)) {
+        let Some(view) = self.clients.get(&connection) else {
+            return;
+        };
+        let tick = self.last_sent.unwrap_or(0);
+        for h in view.spawned.iter() {
+            let net = h.net();
+            if !view.rel.is_relevant(net) {
+                continue;
+            }
+            let latest = self.history.changed_tick(net).unwrap_or(0);
+            match h.covered(tick) {
+                Some(c) if latest > c.tick => f(net, tick - c.tick),
+                Some(_) => {}
+                None => f(
+                    net,
+                    tick.saturating_sub(self.history.born(net).unwrap_or(tick)),
+                ),
+            }
+        }
+    }
+
+    /// For tests: the entities the snapshots sent to `connection` at `tick` carried, while
+    /// those snapshots are in flight; and the entities its queue and backlog hold (stale copies
+    /// in the backlog not counted), sorted.
+    #[doc(hidden)]
+    pub fn sent_at(&self, connection: ConnectionId, tick: u64) -> (Vec<NetEntity>, Vec<NetEntity>) {
+        let Some(view) = self.clients.get(&connection) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut nets = Vec::new();
+        for f in view.flights.iter().filter(|f| f.tick == tick) {
+            let first = (f.start - view.member_base) as usize;
+            nets.extend(
+                view.members
+                    .iter()
+                    .skip(first)
+                    .take(f.len as usize)
+                    .map(|m| m.net),
+            );
+        }
+        let mut waiting: Vec<NetEntity> = view
+            .queue
+            .iter()
+            .copied()
+            .chain(view.backlog.iter().map(|b| b.1))
+            .filter(|&n| view.spawned.get(n).is_some_and(|h| h.pending()))
+            .collect();
+        waiting.sort_unstable();
+        waiting.dedup();
+        (nets, waiting)
+    }
+
+    /// One client's replication numbers, for tools (REPL-07 fills the staleness and the budget
+    /// saturation).
+    pub fn client_stats(&self, connection: ConnectionId) -> Option<ClientReplicationStats> {
+        let view = self.clients.get(&connection)?;
+        let tick = self.last_sent.unwrap_or(0);
+        let hz = f32::from(self.tick_rate.max(1));
+        let mut stale = 0u64;
+        let mut held = 0u64;
+        for h in view.spawned.iter() {
+            if !view.rel.is_relevant(h.net()) {
+                continue;
+            }
+            held += 1;
+            let latest = self.history.changed_tick(h.net()).unwrap_or(0);
+            if let Some(c) = h.covered(tick)
+                && latest > c.tick
+            {
+                stale += tick - c.tick;
+            } else if h.covered(tick).is_none() {
+                stale += tick.saturating_sub(self.history.born(h.net()).unwrap_or(tick));
+            }
+        }
+        let per_send = |n: f64| {
+            if view.sends == 0 {
+                0.0
+            } else {
+                n / view.sends as f64 * f64::from(hz)
+            }
+        };
+        Some(ClientReplicationStats {
+            relevant_entities: view.rel.relevant.len() as u32,
+            mean_staleness_ms: if held == 0 {
+                0.0
+            } else {
+                stale as f32 / held as f32 * 1000.0 / hz
+            },
+            budget_saturation: if view.sends == 0 {
+                0.0
+            } else {
+                view.saturated as f32 / view.sends as f32
+            },
+            bytes_per_s: per_send(view.bytes as f64) as u32,
+            sent_entities_per_s: per_send(view.sent_entities as f64) as f32,
+            ..ClientReplicationStats::default()
+        })
     }
 
     /// Leaves the RPC inboxes and rejections to [`Self::clear_rpc_inboxes`] instead of each
@@ -523,6 +740,7 @@ impl ReplicationServer {
     pub fn set_tick_rate(&mut self, hz: u16) {
         self.tick_rate = hz;
         self.relevancy.set_tick_rate(hz);
+        self.set_times();
     }
 
     /// How the server picks each client's entities (REPL-06); `Spatial` unless the config said
@@ -968,6 +1186,45 @@ impl ReplicationServer {
             }
         }
         self.owner_notes_net.sort_unstable_by_key(|(n, _)| *n);
+        // Each changed entity's component priority and rate cap (REPL-07).
+        for &net in &self.changes {
+            let i = net.index() as usize;
+            if self.ent_prio.len() <= i {
+                self.ent_prio.resize(i + 1, EntInfo::NONE);
+            }
+            let mut q: Option<u8> = None;
+            let mut gap = 0u32;
+            // Each listed component costs its value and at most a 24-bit id gap, however
+            // facts filter the list; the count's varuint is no longer than all of them.
+            let mut body = 0u64;
+            let mut count = 0u64;
+            for (id, bits, _) in self.history.components_at(net, tick) {
+                if let Some(&(cq, cg)) = self.comp_prio.get(usize::from(id.index())) {
+                    q = Some(q.map_or(cq, |q| q.max(cq)));
+                    gap = gap.max(cg);
+                }
+                if self
+                    .meta
+                    .get(usize::from(id.index()))
+                    .is_some_and(|m| m.0 == StreamKind::Snapshot)
+                {
+                    body += 24 + u64::from(bits);
+                    count += 1;
+                }
+            }
+            let bound = body + wire::varuint_bits(count);
+            self.ent_prio[i] = match self.history.born(net) {
+                Some(born) => EntInfo {
+                    net: Some(net),
+                    q: q.unwrap_or(priority::UNIT),
+                    gap,
+                    bound: u32::try_from(bound).unwrap_or(u32::MAX),
+                    born,
+                    changed: self.history.changed_tick(net).unwrap_or(0),
+                },
+                None => EntInfo::NONE,
+            };
+        }
         let source = match &full {
             Some(current) => Source::Full(current),
             None => Source::History(&self.history),
@@ -992,11 +1249,29 @@ impl ReplicationServer {
             tick,
             id: ConnectionId(0),
             team: None,
+            tick_rate: self.tick_rate,
+            boost: self.boost,
+            budget_avg: self.budget_avg,
+            budget_peak: self.budget_peak,
+            class_times: &self.class_times,
+            ent_prio: &self.ent_prio,
+            comp_max: self
+                .comp_prio
+                .iter()
+                .map(|c| c.0)
+                .max()
+                .unwrap_or(priority::UNIT),
+            min_due: self
+                .class_times
+                .iter()
+                .map(|c| c.0)
+                .min()
+                .unwrap_or(u32::MAX),
         };
-        if cx.scratch.heads.len() < cx.changes.len() {
-            cx.scratch.heads.resize(cx.changes.len(), NO_ENTRY);
-        }
-        cx.scratch.heads[..cx.changes.len()].fill(NO_ENTRY);
+        // One head per changed entity, and more as other entities are encoded (REPL-07: a
+        // waiting entity is encoded once per base and facts for every client too).
+        cx.scratch.heads.clear();
+        cx.scratch.heads.resize(cx.changes.len(), NO_ENTRY);
         if cx.scratch.change_pos.len() < self.generations.len() {
             cx.scratch
                 .change_pos
@@ -1265,6 +1540,7 @@ impl ReplicationServer {
             if !conn.is_connected() || !view.hello_ok || !view.hello_sent {
                 continue;
             }
+            let bytes_at_start = report.bytes;
             let mut kept = 0;
             let mut blocked = false;
             for i in 0..view.rpc_out.len() {
@@ -1316,6 +1592,12 @@ impl ReplicationServer {
                     _ => report.rpcs_dropped += 1,
                 }
             }
+            // RPCs are reliable writes too: charged to the budget, never deferred (REPL-07).
+            let rpc_bytes = report.bytes - bytes_at_start;
+            report.budget_bytes += rpc_bytes;
+            view.budget
+                .charge(rpc_bytes * 8, self.tick_rate, self.budget_peak);
+            view.bytes += rpc_bytes;
         }
         self.rpc_multicast.clear();
     }
@@ -1743,6 +2025,14 @@ fn enqueue(view_queue: &mut Vec<NetEntity>, sp: &mut Hot, net: NetEntity) {
     }
 }
 
+/// Queues `net` for the next send even if the budget holds it (REPL-07): its `covered` moved,
+/// so its place in the backlog is wrong, and judging it from the queue makes that copy stale.
+/// The send's marks drop a second copy in the queue.
+fn requeue(view_queue: &mut Vec<NetEntity>, sp: &mut Hot, net: NetEntity) {
+    sp.set_pending(true);
+    view_queue.push(net);
+}
+
 /// A `SnapshotNack` for `net`: its baselines go, its delta flights no longer make one, and it is
 /// queued for full state.
 fn on_nack(view: &mut ClientState, net: NetEntity) {
@@ -1757,7 +2047,7 @@ fn forget_baselines(view: &mut ClientState, net: NetEntity, all: bool) {
     };
     sp.set_acked(None);
     sp.set_covered(None);
-    enqueue(&mut view.queue, sp, net);
+    requeue(&mut view.queue, sp, net);
     for m in view.members.iter_mut() {
         if m.net == net && (all || !m.full) {
             m.dropped = true;
@@ -1808,7 +2098,7 @@ fn resolve(view: &mut ClientState, flight: Flight, acked: bool, now: u64) {
             }
         } else if sp.covered(now).is_some_and(|c| c.tick == flight.tick) {
             sp.cover_acked();
-            enqueue(&mut view.queue, sp, m.net);
+            requeue(&mut view.queue, sp, m.net);
         }
     }
 }
@@ -1913,6 +2203,16 @@ struct SendCtx<'a> {
     id: ConnectionId,
     /// The client's team.
     team: Option<NetTeam>,
+    // REPL-07.
+    tick_rate: u16,
+    boost: u64,
+    budget_avg: u32,
+    budget_peak: u32,
+    class_times: &'a [(u32, u32)],
+    ent_prio: &'a [EntInfo],
+    /// The highest component priority, quantised, and the shortest due time of any class.
+    comp_max: u8,
+    min_due: u32,
 }
 
 impl SendCtx<'_> {
@@ -1964,6 +2264,11 @@ fn multicast_relevant(view: &ClientState, about: NetEntity) -> bool {
 /// Whether anything about `net` may go to the client: spawned there **and** relevant to it
 /// (grace included). An entity whose `Despawn` is held back is spawned but not relevant, and
 /// gets nothing, so a client that withholds acks to hold its `Despawn`s learns nothing more.
+/// Whether an entity whose snapshot body takes `body` bits fits a message of `limit_bits`.
+fn fits(body: u64, limit_bits: u64) -> bool {
+    SNAPSHOT_FIXED_BITS + wire::group_bits(0) + wire::snapshot_entity_bits(body) <= limit_bits
+}
+
 fn sendable(view: &ClientState, net: NetEntity) -> bool {
     view.spawned.contains(net) && view.rel.is_relevant(net)
 }
@@ -2096,6 +2401,17 @@ fn send_client(
     let events = cx.channels.events;
     let mut reliable = true;
     let full_mode = matches!(cx.source, Source::Full(_));
+
+    // The byte budget (REPL-07): refilled at the lower of `repl.budget_kbps_avg` and what
+    // congestion control allows; transport is told the peak once.
+    if !view.budget_told {
+        conn.set_send_budget(cx.budget_peak);
+        view.budget_told = true;
+    }
+    let rate = cx.budget_avg.min(conn.available_bandwidth());
+    view.budget.refill(tick, cx.tick_rate, rate, cx.budget_peak);
+    view.sends += 1;
+    let bytes_at_start = report.bytes;
 
     // In-flight snapshots older than the ring count as lost.
     if !full_mode {
@@ -2376,11 +2692,45 @@ fn send_client(
         cx.scratch.dirty.append(&mut view.dirty);
         cx.scratch.dirty.sort_unstable();
         cx.scratch.dirty.dedup();
-        nets.extend(cx.changes.iter().chain(cx.event_changes).copied());
-        nets.extend_from_slice(&cx.scratch.dirty);
-        nets.sort_unstable();
-        nets.dedup();
-        nets.retain(|n| sendable(view, *n));
+        // The three lists are sorted: merged, not re-sorted (REPL-07). A snapshot-only change
+        // is skipped when its oversize verdict cannot change: the client holds it as fitting,
+        // and its bound fits this client's limit.
+        let (a, b, d) = (cx.changes, cx.event_changes, &cx.scratch.dirty);
+        let (mut i, mut j, mut l) = (0, 0, 0);
+        loop {
+            let next = [a.get(i), b.get(j), d.get(l)]
+                .into_iter()
+                .flatten()
+                .min()
+                .copied();
+            let Some(net) = next else {
+                break;
+            };
+            let in_a = a.get(i) == Some(&net);
+            let in_b = b.get(j) == Some(&net);
+            let in_d = d.get(l) == Some(&net);
+            i += usize::from(in_a);
+            j += usize::from(in_b);
+            l += usize::from(in_d);
+            let Some(sp) = view.spawned.get(net) else {
+                continue;
+            };
+            if !in_b
+                && !in_d
+                && !sp.oversize()
+                && cx
+                    .ent_prio
+                    .get(net.index() as usize)
+                    .is_some_and(|e| e.net == Some(net) && fits(u64::from(e.bound), limit_bits))
+                && cx.owner_changes.binary_search(&net).is_err()
+            {
+                report.reliable_skipped += 1;
+                continue;
+            }
+            if view.rel.is_relevant(net) {
+                nets.push(net);
+            }
+        }
     }
     report.reliable_visits += nets.len() as u32;
     let mut bufs = std::mem::take(&mut cx.scratch.facts_bufs);
@@ -2424,10 +2774,7 @@ fn send_client(
         if !bufs[idx].present {
             continue;
         }
-        let oversize = SNAPSHOT_FIXED_BITS
-            + wire::group_bits(0)
-            + wire::snapshot_entity_bits(bufs[idx].body_bits)
-            > limit_bits;
+        let oversize = !fits(bufs[idx].body_bits, limit_bits);
         if oversize && !full_mode && view.spawned.get(net).is_some_and(|sp| !sp.oversize()) {
             // `EventState`s move the client's state past every baseline, in flight or acked:
             // the entity starts over with full state once it fits again.
@@ -2504,9 +2851,15 @@ fn send_client(
     // 4. Snapshot state, once the client has the server's `Hello`. The owner slot goes in the
     // first `SnapshotMsg`: the full-state mode sends it alone first; the delta mode in its
     // first message, or alone when nothing else goes.
+    // Reliable writes are charged to the budget, into debt if need be, and never deferred.
+    let reliable_bytes = report.bytes - bytes_at_start;
+    view.budget
+        .charge(reliable_bytes * 8, cx.tick_rate, cx.budget_peak);
+    view.bytes += reliable_bytes;
     if !view.hello_acked {
         return;
     }
+    let snapshot_start = report.bytes;
     if full_mode {
         send_slot(cx, conn, view, report);
         send_full_states(cx, conn, view, report, limit_bits);
@@ -2514,6 +2867,11 @@ fn send_client(
         send_deltas(cx, conn, view, report, limit_bits);
         send_slot(cx, conn, view, report);
     }
+    let snapshot_bytes = report.bytes - snapshot_start;
+    report.budget_bytes += reliable_bytes + snapshot_bytes;
+    view.budget
+        .charge(snapshot_bytes * 8, cx.tick_rate, cx.budget_peak);
+    view.bytes += snapshot_bytes;
 }
 
 /// The view's owner slot in an otherwise empty `SnapshotMsg`, when it is still set.
@@ -2590,7 +2948,6 @@ fn send_full_states(
             body,
             full: true,
             facts,
-            wrapped: false,
         });
     }
     // Pack, in index order: a group lists its entities by increasing index.
@@ -2825,9 +3182,12 @@ fn write_snapshot(
     })
 }
 
-/// The delta mode: this tick's changed entities the client holds and its queue, from the
-/// round-robin cursor in index order, until `MAX_PACKETS_PER_FLUSH` messages are queued.
-/// Selection is this one function, which REPL-07 replaces.
+/// The delta mode (REPL-07): the client's queue, resends and owned entities are judged; this
+/// tick's changes join the backlog, held entities sorted by the tick their age counts from, and
+/// its head is judged ([`priority::scan_held`]). [`priority::select`] then writes owned
+/// entities, due ones oldest first, then the rest by priority until the client's byte budget
+/// or `MAX_PACKETS_PER_FLUSH` is reached. What it holds back goes into the backlog with
+/// `covered` unchanged, so its priority keeps growing.
 fn send_deltas(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
@@ -2836,21 +3196,97 @@ fn send_deltas(
     limit_bits: u64,
 ) {
     let tick = cx.tick;
-    let mut candidates = std::mem::take(&mut cx.scratch.candidates);
-    candidates.clear();
-    if cx.resync {
-        candidates.extend(view.spawned.iter().map(Hot::net));
-    } else {
-        candidates.extend(cx.changes.iter().filter(|n| view.spawned.contains(**n)));
-        candidates.append(&mut view.queue);
-        candidates.extend(view.resend.iter().filter(|n| view.spawned.contains(**n)));
-        candidates.extend_from_slice(&view.owned);
+    // Cached weights carry the epoch's low byte: forget them all before it can repeat.
+    let epoch = view.rel.epoch();
+    if epoch >> 8 != view.seen_epoch >> 8 {
+        view.spawned.clear_weights();
     }
-    // Nothing about an entity the client is not relevant to, even while its `Despawn` waits;
-    // one that comes back starts over in full.
-    candidates.retain(|n| view.rel.is_relevant(*n));
-    candidates.sort_unstable_by_key(|n| key(*n));
-    candidates.dedup();
+    view.seen_epoch = epoch;
+    // The candidates, each once: a mark per slot dedups the sources without a sort.
+    let mut nets = std::mem::take(&mut cx.scratch.candidates);
+    nets.clear();
+    let mut slots = std::mem::take(&mut cx.scratch.slots);
+    slots.clear();
+    {
+        let spawned = &mut view.spawned;
+        let mut add = |net: NetEntity| {
+            let Some(slot) = spawned.slot(net) else {
+                return;
+            };
+            if spawned.mark(slot) {
+                // Judged fresh now: a held copy in the backlog goes stale.
+                spawned.hot_mut(slot).set_pending(false);
+                nets.push(net);
+                slots.push(slot as u32);
+            }
+        };
+        if cx.resync {
+            view.backlog.clear();
+            for i in 0..spawned.len() {
+                let sp = spawned.hot_mut(i);
+                sp.set_pending(false);
+                let net = sp.net();
+                if spawned.mark(i) {
+                    nets.push(net);
+                    slots.push(i as u32);
+                }
+            }
+        } else {
+            for &net in &view.queue {
+                add(net);
+            }
+            for &net in &view.resend {
+                add(net);
+            }
+            for &net in &view.owned {
+                add(net);
+            }
+        }
+    }
+    // This tick's changes join the backlog by age, unjudged, unless held already or judged
+    // fresh above. Each is judged only if the scan reaches it or, boosted, it could make the
+    // cut (below).
+    let mut arrivals = std::mem::take(&mut cx.scratch.arrivals);
+    arrivals.clear();
+    cx.scratch.held_changed.clear();
+    if !cx.resync {
+        for &net in cx.changes {
+            let Some(slot) = view.spawned.slot(net) else {
+                continue;
+            };
+            if view.spawned.is_marked(slot) {
+                // Judged fresh above.
+                continue;
+            }
+            let sp = view.spawned.hot_mut(slot);
+            if !sp.pending() {
+                let Some(base) = sp
+                    .covered(tick)
+                    .map(|c| c.tick)
+                    .or_else(|| cx.history.born(net))
+                else {
+                    continue;
+                };
+                sp.set_pending(true);
+                arrivals.push((base, net));
+            }
+            cx.scratch.held_changed.push((net, slot as u32));
+        }
+        if !arrivals.is_empty() {
+            priority::sort_by_base(
+                &mut arrivals,
+                &mut cx.scratch.merged,
+                &mut cx.scratch.counts,
+            );
+            priority::merge_backlog(&mut view.backlog, 0, &arrivals, &mut cx.scratch.merged);
+        }
+    }
+    // The queue is rebuilt from what this send holds back.
+    for &net in &view.queue {
+        if let Some(sp) = view.spawned.get_mut(net) {
+            sp.set_pending(false);
+        }
+    }
     view.queue.clear();
     // Resent owned entities have state in flight although `covered == acked`.
     let mut resent = std::mem::take(&mut cx.scratch.resent);
@@ -2861,62 +3297,203 @@ fn send_deltas(
             sp.set_resent(true);
         }
     }
-    report.candidates += u32::try_from(candidates.len()).unwrap_or(u32::MAX);
-    let n = candidates.len();
+
+    // Judge each fresh one: whether it needs a send, and its age, weight and deadline.
+    let mut cands = std::mem::take(&mut cx.scratch.ranked);
+    cands.clear();
+    let mut idle = std::mem::take(&mut cx.scratch.idle);
+    idle.clear();
+    let mut owned_seen = 0usize;
+    for (&net, &slot) in nets.iter().zip(&slots) {
+        match judge(cx, view, net, slot as usize) {
+            Judged::Candidate(c) => cands.push(c),
+            Judged::Idle(c) => idle.push(c),
+            Judged::Owned(c) => {
+                owned_seen += 1;
+                cands.push(c);
+            }
+            Judged::Wait => enqueue(&mut view.queue, view.spawned.hot_mut(slot as usize), net),
+            Judged::Drop => {}
+        }
+    }
+    // An owned entity goes to its owner every tick, unchanged or not (REPL-24), up to the owned
+    // cap a tick with the changed ones; unchanged ones take turns in index order from where the
+    // last send stopped, and the rest wait for the next tick. When changed ones fill the cap,
+    // the next in turn still goes if it missed the last send, so none waits forever.
+    idle.sort_unstable_by_key(|c| c.net.index());
     let start = view
-        .cursor
-        .map_or(0, |c| candidates.partition_point(|x| key(*x) <= key(c)));
+        .owned_turn
+        .map_or(0, |t| idle.partition_point(|c| c.net.index() <= t));
+    let mut room = OWNED_RESEND_CAP.saturating_sub(owned_seen).min(idle.len());
+    if room == 0
+        && idle
+            .get(start % idle.len().max(1))
+            .is_some_and(|c| c.age > 1)
+    {
+        room = 1;
+    }
+    for k in 0..idle.len() {
+        let c = idle[(start + k) % idle.len()];
+        if k < room {
+            view.owned_turn = Some(c.net.index());
+            cands.push(c);
+        } else {
+            report.owned_resends_deferred += 1;
+        }
+    }
+    idle.clear();
+
+    // The backlog: entities the budget held back, oldest first. Only its head is judged: every
+    // due entry, then entries until no later one can outrank the `k`-th best candidate, since
+    // a later entry is no older and its weight is at most the client's largest.
+    let k = view.last_written + view.last_written / 4 + 16;
+    if !view.rel.left.is_empty() {
+        // Entities that left relevance leave the backlog now (REPL-07 review, R5).
+        let ClientState {
+            backlog,
+            rel,
+            spawned,
+            ..
+        } = &mut *view;
+        backlog.retain(|&(_, net)| {
+            let keep = rel.left.binary_search(&net).is_err();
+            if !keep && let Some(sp) = spawned.get_mut(net) {
+                sp.set_pending(false);
+            }
+            keep
+        });
+    }
+    // The most an unchanged held entry can rank per tick of age: the largest weight. Changed
+    // held entries, boosted, are seen to after the scan.
+    let bound =
+        priority::WEIGHTS[usize::from(priority::combine(view.rel.max_weight(), cx.comp_max))];
+    let min_due = u64::from(cx.min_due);
+    let mut best = std::mem::take(&mut cx.scratch.best);
+    best.reset(k, cx.boost);
+    for c in &cands {
+        best.see(c);
+    }
+    let held = std::mem::take(&mut view.backlog);
+    let scanned = priority::scan_held(&held, tick, min_due, bound, &mut best, &mut cands, |net| {
+        let slot = view.spawned.slot(net)?;
+        let sp = view.spawned.hot_mut(slot);
+        if !sp.pending() {
+            // A stale copy: judged fresh since it was held, or held again further on.
+            return None;
+        }
+        sp.set_pending(false);
+        match judge(cx, view, net, slot) {
+            Judged::Candidate(c) | Judged::Owned(c) | Judged::Idle(c) => Some(c),
+            Judged::Wait => {
+                enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
+                None
+            }
+            Judged::Drop => None,
+        }
+    });
+    view.backlog = held;
+    // Changed held entries the scan did not reach: judged if, boosted, they could beat the
+    // `k`-th best. Their held copies go stale.
+    let boosted = bound
+        .saturating_mul(cx.boost.max(priority::BOOST_DEN))
+        .div_ceil(priority::BOOST_DEN);
+    let cut = best.cut().unwrap_or(0);
+    for &(net, slot) in &cx.scratch.held_changed {
+        let slot = slot as usize;
+        let sp = view.spawned.hot_mut(slot);
+        if !sp.pending() {
+            continue;
+        }
+        let since = sp
+            .covered(tick)
+            .map(|c| c.tick)
+            .or_else(|| cx.history.born(net));
+        let age = tick
+            .saturating_sub(since.unwrap_or(0))
+            .min(priority::MAX_AGE);
+        if age < min_due && boosted.saturating_mul(age) <= cut {
+            continue;
+        }
+        sp.set_pending(false);
+        match judge(cx, view, net, slot) {
+            Judged::Candidate(c) | Judged::Owned(c) | Judged::Idle(c) => cands.push(c),
+            Judged::Wait => enqueue(&mut view.queue, view.spawned.hot_mut(slot), net),
+            Judged::Drop => {}
+        }
+    }
+    cx.scratch.best = best;
+    for &slot in &slots {
+        view.spawned.unmark(slot as usize);
+    }
+    let max_age = cands.iter().map(|c| c.age).max().unwrap_or(0);
+    report.candidates += u32::try_from(cands.len()).unwrap_or(u32::MAX);
+    report.max_age_ticks = report
+        .max_age_ticks
+        .max(u32::try_from(max_age).unwrap_or(u32::MAX));
+
+    // Select and plan. The first message carries the owner slot. About as many as the last
+    // send wrote are ordered up front; more if the budget allows.
+    let budget_bits = view.budget.available_bits(cx.tick_rate);
     let mut plan = std::mem::take(&mut cx.scratch.plan);
     plan.clear();
     let mut sent = 0usize;
     let mut stopped = false;
-    let mut owned_planned = 0usize;
-    // The last entity planned, in round-robin order: the cursor once its message goes.
-    let mut last: Option<NetEntity> = None;
-    // The plan's size as a message, at most, and its group offsets, largest first. The first
-    // message carries the owner slot.
     let mut plan_total = SNAPSHOT_FIXED_BITS + slot_bits(view);
     cx.scratch.offsets.clear();
-    for k in 0..n {
-        let net = candidates[(start + k) % n];
-        let Some(slot) = view.spawned.slot(net) else {
-            continue;
-        };
-        let sp = view.spawned.hot_mut(slot);
-        sp.set_pending(false);
-        let Some(rec) = cx.table.get(&net) else {
-            continue;
-        };
-        if sp.oversize() || cx.history.born(net).is_none() {
-            continue;
-        }
-        let facts = facts_of(rec.owner, rec.team, cx.id, cx.team);
-        let latest = cx.history.changed_tick(net).unwrap_or(0);
-        let needs = match sp.covered(tick) {
-            None => true,
-            Some(c) => latest > c.tick || c.facts != facts,
-        };
-        // An owned entity goes to its owner every tick, unchanged or not (REPL-24), up to the
-        // owned cap a tick; the rest wait for the next tick's round robin.
-        if facts & OWNS != 0 {
-            if owned_planned >= OWNED_RESEND_CAP && !needs {
-                report.owned_resends_deferred += 1;
-                continue;
+    // The body encoded for the candidate being asked about, kept for its `take`.
+    let mut asked: Option<Planned> = None;
+    let selected = priority::select(&mut cands, cx.boost, k, budget_bits, |c, take| {
+        let net = c.net;
+        let slot = c.slot as usize;
+        if let Some(bits) = take {
+            let planned = asked.take().filter(|p| p.net == net)?;
+            let extra = |offsets: &[u64]| {
+                wire::snapshot_entity_bits(u64::from(planned.body.bits))
+                    + if offsets.contains(&planned.offset) {
+                        0
+                    } else {
+                        wire::group_bits(planned.offset)
+                    }
+            };
+            if !plan.is_empty() && plan_total + extra(&cx.scratch.offsets) > limit_bits {
+                match flush_plan(cx, conn, view, report, &mut plan, limit_bits) {
+                    Some(_) => sent += 1,
+                    None => stopped = true,
+                }
+                plan_total = SNAPSHOT_FIXED_BITS;
+                cx.scratch.offsets.clear();
+                if stopped || sent >= MAX_PACKETS_PER_FLUSH {
+                    stopped = true;
+                    enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
+                    return Some(bits);
+                }
             }
-            owned_planned += 1;
-        } else if !needs {
-            continue;
+            plan_total += extra(&cx.scratch.offsets);
+            let offsets = &mut cx.scratch.offsets;
+            if !offsets.contains(&planned.offset) {
+                let at = offsets
+                    .iter()
+                    .position(|&o| o < planned.offset)
+                    .unwrap_or(offsets.len());
+                offsets.insert(at, planned.offset);
+            }
+            plan.push(planned);
+            return Some(bits);
         }
+        // Asked for its size.
         if stopped || sent >= MAX_PACKETS_PER_FLUSH {
-            enqueue(&mut view.queue, sp, net);
-            continue;
+            enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
+            return None;
         }
+        let rec = cx.table.get(&net)?;
+        let facts = facts_of(rec.owner, rec.team, cx.id, cx.team);
+        let sp = *view.spawned.hot_mut(slot);
         let base = sp
             .acked(tick)
             .filter(|a| a.facts == facts && a.tick + cx.ring > tick && a.tick < tick);
         let Some(body) = encode_entity(cx, net, base.map(|b| b.tick), facts, report) else {
             report.encode_errors += 1;
-            continue;
+            return None;
         };
         if body.empty {
             // Nothing the client lacks. With nothing newer in flight it is covered as it is;
@@ -2924,56 +3501,56 @@ fn send_deltas(
             let sp = view.spawned.hot_mut(slot);
             if facts & OWNS == 0 && sp.covered_is_acked() && !sp.resent() {
                 sp.set_covered(Some(Base { tick, facts }));
-                continue;
+                return None;
             }
         }
-        let planned = Planned {
-            offset: base.map_or(0, |b| tick - b.tick),
+        let offset = base.map_or(0, |b| tick - b.tick);
+        let group = if cx.scratch.offsets.contains(&offset) {
+            0
+        } else {
+            wire::group_bits(offset)
+        };
+        asked = Some(Planned {
+            offset,
             net,
             body,
             full: base.is_none(),
             facts,
-            wrapped: start + k >= n,
-        };
-        let extra = |offsets: &[u64]| {
-            wire::snapshot_entity_bits(u64::from(body.bits))
-                + if offsets.contains(&planned.offset) {
-                    0
-                } else {
-                    wire::group_bits(planned.offset)
-                }
-        };
-        if !plan.is_empty() && plan_total + extra(&cx.scratch.offsets) > limit_bits {
-            match flush_plan(cx, conn, view, report, &mut plan, limit_bits) {
-                Some(_) => {
-                    sent += 1;
-                    view.cursor = last;
-                }
-                None => stopped = true,
-            }
-            plan_total = SNAPSHOT_FIXED_BITS;
-            cx.scratch.offsets.clear();
-            if stopped || sent >= MAX_PACKETS_PER_FLUSH {
-                enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
-                continue;
-            }
+        });
+        Some(wire::snapshot_entity_bits(u64::from(body.bits)) + group)
+    });
+    // Held back by the budget: into the backlog by age, `covered` unchanged.
+    arrivals.clear();
+    for c in &cands[selected.held_from..] {
+        let sp = view.spawned.hot_mut(c.slot as usize);
+        if !sp.pending() {
+            sp.set_pending(true);
+            arrivals.push((tick - c.age, c.net));
         }
-        plan_total += extra(&cx.scratch.offsets);
-        let offsets = &mut cx.scratch.offsets;
-        if !offsets.contains(&planned.offset) {
-            let at = offsets
-                .iter()
-                .position(|&o| o < planned.offset)
-                .unwrap_or(offsets.len());
-            offsets.insert(at, planned.offset);
-        }
-        plan.push(planned);
-        last = Some(net);
     }
+    // The scanned head goes; what the budget held joins the rest.
+    priority::sort_by_base(
+        &mut arrivals,
+        &mut cx.scratch.merged,
+        &mut cx.scratch.counts,
+    );
+    priority::merge_backlog(
+        &mut view.backlog,
+        scanned,
+        &arrivals,
+        &mut cx.scratch.merged,
+    );
+    cx.scratch.arrivals = arrivals;
+    report.budget_deferred += u32::try_from(selected.deferred).unwrap_or(u32::MAX);
+    report.deadline_misses += u32::try_from(selected.deadline_misses).unwrap_or(u32::MAX);
+    report.owned_in_debt += u32::try_from(selected.owned_in_debt).unwrap_or(u32::MAX);
+    if selected.deferred > 0 {
+        view.saturated += 1;
+    }
+    view.sent_entities += selected.written as u64;
+    view.last_written = selected.written;
     if !plan.is_empty() && !stopped && sent < MAX_PACKETS_PER_FLUSH {
-        if flush_plan(cx, conn, view, report, &mut plan, limit_bits).is_some() {
-            view.cursor = last;
-        }
+        flush_plan(cx, conn, view, report, &mut plan, limit_bits);
     } else {
         for p in plan.drain(..) {
             if let Some(sp) = view.spawned.get_mut(p.net) {
@@ -3001,44 +3578,116 @@ fn send_deltas(
         }
     }
     cx.scratch.plan = plan;
-    cx.scratch.candidates = candidates;
+    cx.scratch.candidates = nets;
+    cx.scratch.slots = slots;
+    cx.scratch.ranked = cands;
+    cx.scratch.idle = idle;
     cx.scratch.resent = resent;
 }
 
-/// Puts `plan` in wire order: groups by offset, largest first, and by index within a group,
-/// without a comparison sort. `offsets` holds the plan's offsets, largest first; within an
-/// offset, wrapped entities come first, each run already in index order.
-fn order_plan(scratch: &mut Scratch, plan: &mut Vec<Planned>, ring: u64) {
-    let Some(&first) = plan.first() else {
-        return;
+/// What [`judge`] made of one entity.
+enum Judged {
+    /// Not a candidate: not held, not relevant, oversize, or nothing to send.
+    Drop,
+    /// Sent under its `max_hz` ago: it waits in the queue.
+    Wait,
+    /// An owned entity with nothing new: subject to the owned cap.
+    Idle(Candidate),
+    /// An owned entity with something new.
+    Owned(Candidate),
+    Candidate(Candidate),
+}
+
+/// Whether `net` needs a send to the client of `view`, and how it ranks (REPL-07).
+fn judge(cx: &SendCtx<'_>, view: &mut ClientState, net: NetEntity, slot: usize) -> Judged {
+    let tick = cx.tick;
+    // Nothing about an entity the client is not relevant to, even while its `Despawn` waits;
+    // dropped, not skipped (REPL-07 review, R5). The weight is cached in the slot until the
+    // relevancy pass changes something (REPL-07 review, appendix, option A); 0 is not relevant.
+    let stamp = view.rel.epoch() as u8;
+    let rel_weight = match view.spawned.cached_weight(slot, stamp) {
+        Some(w) => w,
+        None => {
+            let w = view.rel.weight(net).map_or(0, |w| w.max(1));
+            view.spawned.cache_weight(slot, stamp, w);
+            w
+        }
     };
-    let ring = usize::try_from(ring).unwrap_or(usize::MAX);
-    if scratch.rank.len() < ring {
-        scratch.rank.resize(ring, 0);
+    if rel_weight == 0 {
+        return Judged::Drop;
     }
-    for (r, &o) in scratch.offsets.iter().enumerate() {
-        scratch.rank[o as usize] = r as u32;
+    let Some(rec) = cx.table.get(&net) else {
+        return Judged::Drop;
+    };
+    let sp = *view.spawned.hot_mut(slot);
+    if sp.oversize() {
+        return Judged::Drop;
     }
-    let bucket =
-        |p: &Planned, rank: &[u32]| 2 * rank[p.offset as usize] as usize + usize::from(!p.wrapped);
-    let counts = &mut scratch.counts;
-    counts.clear();
-    counts.resize(2 * scratch.offsets.len() + 1, 0);
-    for p in plan.iter() {
-        counts[bucket(p, &scratch.rank) + 1] += 1;
+    let info = cx
+        .ent_prio
+        .get(net.index() as usize)
+        .copied()
+        .filter(|e| e.net == Some(net));
+    let (born, latest) = match info {
+        Some(e) => (e.born, e.changed),
+        None => {
+            let Some(born) = cx.history.born(net) else {
+                return Judged::Drop;
+            };
+            (born, cx.history.changed_tick(net).unwrap_or(0))
+        }
+    };
+    debug_assert_eq!(cx.history.born(net), Some(born), "{net:?}'s birth");
+    debug_assert_eq!(
+        cx.history.changed_tick(net).unwrap_or(0),
+        latest,
+        "{net:?}'s change"
+    );
+    let facts = facts_of(rec.owner, rec.team, cx.id, cx.team);
+    let covered = sp.covered(tick);
+    let needs = match covered {
+        None => true,
+        Some(c) => latest > c.tick || c.facts != facts,
+    };
+    let owned = facts & OWNS != 0;
+    if !owned && !needs {
+        return Judged::Drop;
     }
-    for b in 1..counts.len() {
-        counts[b] += counts[b - 1];
+    let age = tick.saturating_sub(covered.map_or(born, |c| c.tick));
+    let (due, class_gap) = cx
+        .class_times
+        .get(usize::from(rec.class.index()))
+        .copied()
+        .unwrap_or((u32::MAX, 0));
+    let EntInfo {
+        q: comp_q,
+        gap: comp_gap,
+        ..
+    } = info.unwrap_or(EntInfo::NONE);
+    // Sent under its `max_hz` ago: not this send.
+    if !owned && covered.is_some() && age < u64::from(class_gap.max(comp_gap)) {
+        return Judged::Wait;
     }
-    let ordered = &mut scratch.ordered;
-    ordered.clear();
-    ordered.resize(plan.len(), first);
-    for p in plan.iter() {
-        let b = bucket(p, &scratch.rank);
-        ordered[counts[b] as usize] = *p;
-        counts[b] += 1;
+    let c = Candidate {
+        net,
+        age,
+        weight: priority::combine(rel_weight, comp_q),
+        owned,
+        changed_now: latest == tick,
+        due_after: u64::from(due),
+        rank: 0,
+        slot: slot as u32,
+    };
+    match (owned, needs) {
+        (true, false) => Judged::Idle(c),
+        (true, true) => Judged::Owned(c),
+        _ => Judged::Candidate(c),
     }
-    std::mem::swap(plan, ordered);
+}
+
+/// Puts `plan` in wire order: groups by offset, largest first, and by index within a group.
+fn order_plan(plan: &mut [Planned]) {
+    plan.sort_unstable_by_key(|p| (std::cmp::Reverse(p.offset), p.net.index()));
 }
 
 /// Sends the planned entities as one `SnapshotMsg`; `None` (and every entity queued) when
@@ -3051,7 +3700,7 @@ fn flush_plan(
     plan: &mut Vec<Planned>,
     limit_bits: u64,
 ) -> Option<MessageId> {
-    order_plan(cx.scratch, plan, cx.ring);
+    order_plan(plan);
     debug_assert!(plan.windows(2).all(|w| {
         w[0].offset > w[1].offset
             || (w[0].offset == w[1].offset && w[0].net.index() < w[1].net.index())
@@ -3138,12 +3787,24 @@ fn encode_entity(
     facts: Facts,
     report: &mut SendReport,
 ) -> Option<Body> {
-    let slot = cx
+    let mut slot = cx
         .scratch
         .change_pos
         .get(net.index() as usize)
         .filter(|c| c.tick == cx.tick && c.net == net.to_bits())
         .map(|c| c.pos as usize);
+    if slot.is_none()
+        && let Some(c) = cx.scratch.change_pos.get_mut(net.index() as usize)
+    {
+        let pos = cx.scratch.heads.len();
+        cx.scratch.heads.push(NO_ENTRY);
+        *c = ChangePos {
+            tick: cx.tick,
+            net: net.to_bits(),
+            pos: pos as u32,
+        };
+        slot = Some(pos);
+    }
     if let Some(slot) = slot {
         let mut e = cx.scratch.heads[slot];
         while e != NO_ENTRY {

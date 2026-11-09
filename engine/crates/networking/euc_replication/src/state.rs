@@ -236,12 +236,16 @@ pub struct SendReport {
     pub history_refused: u32,
     /// `Ownership` messages sent.
     pub ownership: u32,
-    /// Owned entities sent past the resend-until-acked cap (8 per client per tick), which
-    /// resend only on loss.
+    /// Owned entities held past the cap of 8 per client per tick: unchanged owned entities that
+    /// wait their turn (REPL-24, REPL-07), and owned writes past the resend-until-acked list's
+    /// cap, which resend only on loss. Both are counted here.
     pub owned_resends_deferred: u32,
     /// Entities the reliable path (`Despawn`, `Spawn`, `EventState`) looked at, over every
     /// client: with nothing changed, none (REPL-20).
     pub reliable_visits: u32,
+    /// Changed entities the reliable path skipped, over every client: a snapshot-only change
+    /// whose oversize verdict could not change (REPL-07).
+    pub reliable_skipped: u32,
     /// RPC messages written, a multicast once per client (REPL-05).
     pub rpcs: u32,
     /// RPC messages transport refused and that were dropped: unreliable ones, and multicast
@@ -264,6 +268,16 @@ pub struct SendReport {
     pub withheld_unplaced: u32,
     /// Entities unchanged for their class's dormancy delay.
     pub dormant: u32,
+    /// Snapshot candidates the byte budget held back (REPL-07); they wait in the queue.
+    pub budget_deferred: u32,
+    /// Of those, due ones: waited `1/min_hz` already (REPL-07 review, R2).
+    pub deadline_misses: u32,
+    /// The oldest candidate's age, in ticks since its state was covered.
+    pub max_age_ticks: u32,
+    /// Owned entities written to their owner with the budget spent (REPL-24 outranks it).
+    pub owned_in_debt: u32,
+    /// Bytes charged to the clients' budgets this send: snapshots, reliable messages and RPCs.
+    pub budget_bytes: u64,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`

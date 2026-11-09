@@ -882,6 +882,13 @@ the dilated tick clock (NETC-01 review).
   - Nothing reads `netcode.interp_delay_*` or `extrapolate_cap_ms` from settings yet;
     `NetcodeConfig` passes them.
 
+**From REPL-07.** Under a saturated budget an entity is sent at least every `tick_rate / min_hz`
+ticks, and lower priorities wait that long. With the default class `min_hz` of 1, a far prop can
+go up to 1 s without a state (58 ticks at p99 in `bandwidth_golden`), longer than the
+extrapolation cap, so it freezes. An interpolated class should set `min_hz` so that `1 / min_hz`
+is within the extrapolation cap. Near pawns are covered: within 100 m they waited at most 2
+ticks.
+
 ### NETC-06 Lag compensation and hit verdicts
 
 | Milestone | Size | Depends on | Status |
@@ -1839,6 +1846,13 @@ still goes through the prediction sink only.
   NETC-05's path (the sampler drops the buffer and eases from the drawn pose) and is untested here
   (review N2). Moving `NetPawn` and `NetProjectile` onto the derive. Registering `AnimNetState`
   waits on ANIM-08; the test uses a stand-in with its state and wrapping phase.
+
+**From REPL-07.** Under a saturated budget an entity is sent at least every `tick_rate / min_hz`
+ticks, and lower priorities wait that long. With the default class `min_hz` of 1, a far prop can
+go up to 1 s without a state (58 ticks at p99 in `bandwidth_golden`), longer than the
+extrapolation cap, so it freezes. An interpolated class should set `min_hz` so that `1 / min_hz`
+is within the extrapolation cap. Near pawns are covered: within 100 m they waited at most 2
+ticks.
 
 ### NETC-18 View time at the trigger press
 

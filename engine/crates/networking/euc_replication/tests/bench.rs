@@ -61,6 +61,11 @@ fn churn(s: &mut Session, entities: &[Entity], rng: &mut Rng, changes: usize) {
     }
 }
 
+thread_local!(
+    /// The server's seconds over the timed steps, for the mean the benches print.
+    static TOOK: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) }
+);
+
 /// `Session::step`, returning the seconds the server's `receive` and `send` took, and the
 /// clients' `receive`s together.
 fn timed_step(s: &mut Session) -> (f64, f64) {
@@ -81,6 +86,7 @@ fn timed_step(s: &mut Session) -> (f64, f64) {
         .send(&mut srv.world, &mut srv.endpoint, s.tick)
         .unwrap();
     let took = started.elapsed().as_secs_f64();
+    TOOK.with(|t| t.set(t.get() + took));
     srv.endpoint.flush(now).unwrap();
     let mut clients = 0.0;
     for c in &mut s.clients {
@@ -110,14 +116,34 @@ fn bench_fixture_smoke() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_repl_16x60() {
+    run_16x60("bench_repl_16x60", None);
+}
+
+/// Reported, not gated (REPL-07 review, Q1): the same with the byte budget lifted, so every
+/// changed entity is written every tick.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_repl_16x60_unbudgeted() {
+    run_16x60("bench_repl_16x60_unbudgeted", Some((1 << 20, 1 << 20)));
+}
+
+fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
     let (mut s, entities) = fixture(16, 2000);
+    if let Some((avg, peak)) = budget {
+        s.server.core.set_budget_kbps(avg, peak);
+    }
     let mut rng = Rng(11);
     for _ in 0..120 {
         churn(&mut s, &entities, &mut rng, 200);
         timed_step(&mut s);
     }
     let mut client = 0.0;
-    let mut ticks = 0;
+    let mut ticks = 0u32;
+    let mut deferred = 0u64;
+    let mut written = 0u64;
+    let mut candidates = 0u64;
+    let mut bytes = 0u64;
+    TOOK.with(|t| t.set(0.0));
     let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
         .map(|_| {
             let mut total = 0.0;
@@ -127,17 +153,87 @@ fn bench_repl_16x60() {
                 total += server;
                 client += clients;
                 ticks += 1;
+                deferred += u64::from(s.last_send.budget_deferred);
+                written += u64::from(s.last_send.deltas + s.last_send.full_states);
+                candidates += u64::from(s.last_send.candidates);
+                bytes += s.last_send.bytes;
             }
             total / 60.0
         })
         .collect();
-    // Reported, not recorded: one client's receive of 200 changed entities of 2,000 held.
+    let mean = TOOK.with(|t| t.get()) * 1e3 / f64::from(ticks);
+    let per_tick = |n: u64| n as f64 / f64::from(ticks);
+    // Reported, not recorded.
     println!(
-        "client receive: {:.3} ms mean",
+        "{name}: server mean {mean:.3} ms; {:.0} candidates, {:.0} written, {:.0} deferred a tick; \
+         {:.1} KB/s a client; client receive {:.3} ms mean",
+        per_tick(candidates),
+        per_tick(written),
+        per_tick(deferred),
+        per_tick(bytes) * 60.0 / 1024.0 / s.clients.len() as f64,
         client * 1e3 / f64::from(ticks * s.clients.len() as u32)
     );
+    if budget.is_none() {
+        // The gate measures the backlog path: the default budget must hold entities back.
+        assert!(
+            deferred > 0,
+            "the fixture does not saturate the default budget"
+        );
+    }
     euc_verify_harness::bench::record(
-        concat!(env!("CARGO_PKG_NAME"), "::bench_repl_16x60"),
+        &format!("{}::{name}", env!("CARGO_PKG_NAME")),
+        "s",
+        &samples,
+    );
+    s.run(30);
+    s.check_complete().unwrap();
+}
+
+/// REPL-20 review N5 and REPL-07 review N2, reported and not gated: the gate's fixture with 10
+/// entities despawned and 10 spawned every tick beside the 200 changes, at the default budget.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_repl_churn_16x60() {
+    let (mut s, mut entities) = fixture(16, 2000);
+    let mut rng = Rng(13);
+    let tick = |s: &mut Session, entities: &mut Vec<Entity>, rng: &mut Rng| {
+        for _ in 0..10 {
+            let k = rng.below(entities.len() as u64) as usize;
+            let gone = entities.swap_remove(k);
+            s.server.world.despawn(gone).unwrap();
+            s.spawned.retain(|e| *e != gone);
+            let e = s.spawn();
+            s.server
+                .world
+                .insert(e, Position { x: 1.0, y: 2.0 })
+                .unwrap();
+            s.server.world.insert(e, Pose { lean: 0.0 }).unwrap();
+            entities.push(e);
+        }
+        churn(s, entities, rng, 200);
+        timed_step(s).0
+    };
+    for _ in 0..120 {
+        tick(&mut s, &mut entities, &mut rng);
+    }
+    TOOK.with(|t| t.set(0.0));
+    let mut ticks = 0u32;
+    let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
+        .map(|_| {
+            let mut total = 0.0;
+            for _ in 0..60 {
+                total += tick(&mut s, &mut entities, &mut rng);
+                ticks += 1;
+            }
+            total / 60.0
+        })
+        .collect();
+    println!(
+        "bench_repl_churn_16x60: server mean {:.3} ms",
+        TOOK.with(|t| t.get()) * 1e3 / f64::from(ticks)
+    );
+    euc_verify_harness::bench::record(
+        concat!(env!("CARGO_PKG_NAME"), "::bench_repl_churn_16x60"),
         "s",
         &samples,
     );

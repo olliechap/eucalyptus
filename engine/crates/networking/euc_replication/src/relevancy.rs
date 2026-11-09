@@ -39,6 +39,7 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::Reflect;
 use euc_transport::ConnectionId;
 
+use crate::priority;
 use crate::{NetClass, NetClassDesc, NetEntity, ReplicationRegistry};
 
 /// The grid's column size, in metres: world-partition's cell size.
@@ -498,6 +499,9 @@ impl CellIndex for Grid {
 #[derive(Clone, Copy, Debug, Default)]
 struct ClassRel {
     r2: f64,
+    radius: f64,
+    /// `base_priority`, quantised (REPL-07).
+    base_q: u8,
     /// `(h × r)²`.
     stay2: f64,
     global: bool,
@@ -543,6 +547,18 @@ pub(crate) struct ClientRelevancy {
     everyone_seen: u64,
     /// Scratch: the next set.
     next: Vec<NetEntity>,
+    /// Each relevant entity's quantised weight (class, distance, view and policy scale) and
+    /// its last policy scale, in step with `relevant` (REPL-07); `next_*` in step with `next`.
+    pub weights: Vec<u8>,
+    scales: Vec<u8>,
+    next_w: Vec<u8>,
+    next_s: Vec<u8>,
+    max_weight: u8,
+    /// Counts passes that changed the relevant set or a weight; never a multiple of 256 once
+    /// one is added ([`Self::epoch`]).
+    epoch: u32,
+    /// Scratch: `(entity, source, weight, scale)` while the next set is built.
+    building: Vec<(NetEntity, u8, u8, u8)>,
     /// Each policy's state for this client, by registration index, made on first use.
     policy_states: Vec<Option<PolicySlot>>,
 }
@@ -550,6 +566,32 @@ pub(crate) struct ClientRelevancy {
 impl ClientRelevancy {
     pub fn is_relevant(&self, net: NetEntity) -> bool {
         self.relevant.binary_search(&net).is_ok()
+    }
+
+    /// The entity's quantised weight when it is relevant (REPL-07).
+    pub fn weight(&self, net: NetEntity) -> Option<u8> {
+        let i = self.relevant.binary_search(&net).ok()?;
+        Some(self.weights.get(i).copied().unwrap_or(priority::UNIT))
+    }
+
+    /// Changes whenever a pass changes the relevant set or a weight, so a cached weight is
+    /// good while it stays the same. Its low byte is never 0.
+    pub fn epoch(&self) -> u32 {
+        self.epoch + 1
+    }
+
+    /// The largest weight of any relevant entity.
+    pub fn max_weight(&self) -> u8 {
+        self.max_weight
+    }
+
+    /// The scale a policy last gave `net`, or 1.
+    fn scale_of(&self, net: NetEntity) -> u8 {
+        self.relevant
+            .binary_search(&net)
+            .ok()
+            .and_then(|i| self.scales.get(i).copied())
+            .unwrap_or(priority::UNIT)
     }
 }
 
@@ -561,6 +603,11 @@ struct Cand {
     d2: f64,
     in_view: bool,
     new: bool,
+    /// The policy scale, quantised: the last one given, or this pass's.
+    scale: u8,
+    /// This pass's scale from the policies that judged it, and whether any did.
+    fresh: u8,
+    judged: bool,
     /// In grace, leaving at this tick.
     grace: Option<u64>,
     dropped: bool,
@@ -705,6 +752,8 @@ impl Relevancy {
         let dormancy_s = f64::from(d.dormancy_after_s);
         ClassRel {
             r2: radius * radius,
+            radius,
+            base_q: priority::quantise(f64::from(d.base_priority)),
             stay2: (hysteresis * radius) * (hysteresis * radius),
             global: d.global,
             owner_always: d.always_relevant_to_owner,
@@ -923,6 +972,13 @@ impl Relevancy {
                     st.everyone_seen = self.all_version;
                     st.next.clear();
                     st.next.extend_from_slice(&self.all);
+                    st.next_w.clear();
+                    st.next_s.clear();
+                    for &net in &self.all {
+                        let class = self.place(net).map_or(0, |p| p.class);
+                        st.next_w.push(self.class(class).base_q);
+                        st.next_s.push(priority::UNIT);
+                    }
                     finish(st, &mut report);
                 }
                 report.relevant += st.relevant.len() as u32;
@@ -989,7 +1045,9 @@ impl Relevancy {
         self.always.sort_unstable();
         self.always.dedup();
 
-        // Spatial candidates: within `r`, or within `h × r` and relevant last tick.
+        // Spatial candidates: within `r`, or within `h × r` and relevant last tick. With no
+        // policy, every scale is 1.
+        let no_policies = self.policies.is_empty();
         self.cands.clear();
         match (st.view, query) {
             (Some(view), Some(q)) => {
@@ -1015,6 +1073,13 @@ impl Relevancy {
                             d2,
                             in_view: in_view(dir, at, origin),
                             new: !was,
+                            scale: if no_policies {
+                                priority::UNIT
+                            } else {
+                                st.scale_of(net)
+                            },
+                            fresh: priority::UNIT,
+                            judged: false,
                             grace: None,
                             dropped: false,
                         });
@@ -1074,6 +1139,13 @@ impl Relevancy {
                     d2: dist2(origin, view.position.0),
                     in_view: in_view(view.direction, view.position.0, origin),
                     new: false,
+                    scale: if no_policies {
+                        priority::UNIT
+                    } else {
+                        st.scale_of(net)
+                    },
+                    fresh: priority::UNIT,
+                    judged: false,
                     grace: Some(leaves),
                     dropped: false,
                 });
@@ -1126,33 +1198,74 @@ impl Relevancy {
                     state,
                 );
                 for (j, cand) in self.policy_in.iter().enumerate() {
-                    if self.verdicts.get(j) == Some(RelevancyVerdict::Drop)
-                        && let Ok(i) = self.cands.binary_search_by_key(&cand.entity, |c| c.net)
-                    {
-                        self.cands[i].dropped = true;
-                        report.dropped += 1;
+                    let Ok(i) = self.cands.binary_search_by_key(&cand.entity, |c| c.net) else {
+                        continue;
+                    };
+                    match self.verdicts.get(j) {
+                        Some(RelevancyVerdict::Drop) => {
+                            if !self.cands[i].dropped {
+                                self.cands[i].dropped = true;
+                                report.dropped += 1;
+                            }
+                        }
+                        verdict => {
+                            let c = &mut self.cands[i];
+                            c.judged = true;
+                            if let Some(RelevancyVerdict::Scale(f)) = verdict {
+                                c.fresh =
+                                    priority::combine(c.fresh, priority::quantise(f64::from(f)));
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // The next set, and the grace list.
-        st.next.clear();
-        st.next.extend_from_slice(&self.always);
+        // The next set with each entity's weight (REPL-07), and the grace list. An always
+        // relevant entity (global, owned or forced) has no distance or view factor; one in
+        // grace gets the distance floor.
+        st.building.clear();
+        for &net in &self.always {
+            let class = self.place(net).map_or(0, |p| p.class);
+            st.building
+                .push((net, 0, self.class(class).base_q, priority::UNIT));
+        }
         st.grace.clear();
         for c in &self.cands {
             if c.dropped {
                 continue;
             }
-            st.next.push(c.net);
+            let class = self.class(c.class);
+            let scale = if c.judged { c.fresh } else { c.scale };
+            let distance = if c.grace.is_some() {
+                priority::distance_factor(class.radius, class.radius)
+            } else {
+                priority::distance_factor(c.d2.sqrt(), class.radius)
+            };
+            let w = priority::combine(
+                priority::combine(
+                    class.base_q,
+                    priority::quantise(distance * priority::view_factor(c.in_view)),
+                ),
+                scale,
+            );
+            st.building.push((c.net, 1, w, scale));
             if let Some(leaves) = c.grace
                 && self.always.binary_search(&c.net).is_err()
             {
                 st.grace.push((c.net, leaves));
             }
         }
-        st.next.sort_unstable();
-        st.next.dedup();
+        st.building.sort_unstable_by_key(|b| (b.0, b.1));
+        st.building.dedup_by_key(|b| b.0);
+        st.next.clear();
+        st.next_w.clear();
+        st.next_s.clear();
+        for &(net, _, w, sc) in &st.building {
+            st.next.push(net);
+            st.next_w.push(w);
+            st.next_s.push(sc);
+        }
         finish(st, report);
         report.relevant += st.relevant.len() as u32;
     }
@@ -1207,7 +1320,16 @@ fn finish(st: &mut ClientRelevancy, report: &mut PassReport) {
     }
     report.enters += st.entered.len() as u32;
     report.leaves += st.left.len() as u32;
+    if !st.entered.is_empty() || !st.left.is_empty() || st.weights != st.next_w {
+        st.epoch += 1;
+        if (st.epoch + 1) as u8 == 0 {
+            st.epoch += 1;
+        }
+    }
     std::mem::swap(&mut st.relevant, &mut st.next);
+    std::mem::swap(&mut st.weights, &mut st.next_w);
+    st.max_weight = st.weights.iter().copied().max().unwrap_or(0);
+    std::mem::swap(&mut st.scales, &mut st.next_s);
 }
 
 #[cfg(test)]

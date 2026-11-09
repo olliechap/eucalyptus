@@ -933,11 +933,16 @@ fn every_payload_sent_is_pinned() {
 /// delta-mode digests on purpose: owned entities now go to their owner every tick. REPL-05
 /// changed all three on purpose and only through the server's `Hello`: wire version 4 and the
 /// encoding-version-2 schema and class table hashes. No RPC is sent in these runs.
+/// REPL-07 changed the two delta-mode digests on purpose: selection by priority, owned then due
+/// then by weight × age, replaces the round robin, so which message carries which entity
+/// changes, and the byte budget held back 47 candidates in the spawn waves of these runs. The
+/// full-state digest is unchanged.
 const PINNED: [u64; 3] = [
-    0x719b_48da_5675_2f0d,
+    0x1559_9b5a_6797_c6bd,
     0x5698_1fa0_6e7b_8098,
-    0x4434_a5ed_e62b_4cba,
+    0x666b_780d_9cc0_3c75,
 ];
+// Before REPL-07: [0x719b_48da_5675_2f0d, 0x5698_1fa0_6e7b_8098, 0x4434_a5ed_e62b_4cba].
 // Before REPL-05: [0xb49b_6ccb_fd01_122f, 0x09bc_197a_4a8a_5cc6, 0x5704_5eb6_827f_4d0c].
 // Before REPL-24: [0x56a1_d313_b2c0_6bc3, 0x09bc_197a_4a8a_5cc6, 0xb901_efcf_82b2_19c3].
 

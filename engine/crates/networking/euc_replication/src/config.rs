@@ -1,6 +1,7 @@
 //! The `repl.*` settings (`replication.settings.ron`). The server reads `repl.ring_ticks`
-//! (REPL-04), `repl.relevancy_hysteresis` and `repl.despawn_grace_s` (REPL-06); those rows are
-//! `live`.
+//! (REPL-04), `repl.relevancy_hysteresis` and `repl.despawn_grace_s` (REPL-06), and
+//! `repl.budget_kbps_avg`, `repl.budget_kbps_peak` and `repl.change_boost` (REPL-07); those rows
+//! are `live`.
 
 use euc_reflect::settings::SettingValue;
 use euc_reflect::CVarRegistry;
@@ -221,13 +222,16 @@ mod tests {
             );
         }
         assert_eq!(text.matches("key: \"repl.").count(), 14);
-        // The server reads `ring_ticks` (REPL-04), and the hysteresis and despawn grace
-        // (REPL-06); nothing else is read yet.
-        assert_eq!(text.matches("live: true").count(), 3);
+        // The server reads `ring_ticks` (REPL-04), the hysteresis and despawn grace (REPL-06),
+        // and the budget and change boost (REPL-07); nothing else is read yet.
+        assert_eq!(text.matches("live: true").count(), 6);
         for key in [
             "repl.ring_ticks",
             "repl.relevancy_hysteresis",
             "repl.despawn_grace_s",
+            "repl.budget_kbps_avg",
+            "repl.budget_kbps_peak",
+            "repl.change_boost",
         ] {
             let at = text.find(&format!("key: \"{key}\"")).unwrap();
             let end = text[at..].find("\n        ),").unwrap();
