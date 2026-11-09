@@ -1383,7 +1383,7 @@ grenades and competitive fairness; [behavior](../../modules/game-ai/behavior.md)
 
 **Built (2026-11-09).** `euc_gameplay/src/sight.rs`: `SmokeSpawn`, `SmokeShape`, `SightBlocker`, `smoke_volume`, `SightBlocking` (`gameplay.sight_block_opacity`, live, 0.9), `sight_blockers_at`, `sight_blocked` and `smoke_volumes_at`, and the `gameplay.sight_blockers` system, which `GameplayPlugin` or `BotsPlugin` adds before `ai.perceive`.
 
-The Scope's client emitter is only half built. `euc_gameplay` is `shared`, and the side check (`xtask/src/sides.rs`) refuses even an optional dependency on the client-only `euc_vfx`. No client crate depends on gameplay either. So gameplay gives `smoke_volumes_at`, and a client sets each `Occluding` emitter's occluder from it every frame; `a_smoke_emitter_follows_its_volume` does this through a dev-dependency. An engine-side system needs a client crate above both, which means a new `layers.ron` entry: a person's call.
+The Scope's client emitter is only half built. `euc_gameplay` is `shared`, and the side check (`xtask/src/sides.rs`) refuses even an optional dependency on the client-only `euc_vfx`. No client crate depends on gameplay either. So gameplay gives `smoke_volumes_at`, and a client sets each `Occluding` emitter's occluder from it every frame; `a_smoke_emitter_follows_its_volume` does this through a dev-dependency. The engine-side system is GAME-44: `euc_client` (L5, client) already assembles the layers below it and has an optional `euc_vfx`, so it can carry the bridge with no new crate and no `layers.ron` change (`reviews/game32-pr399-review.md` F1).
 
 `euc_behavior/src/sight.rs` adds `SightBlockers` (volumes and a blocking depth). It is read in `perceive` per sight point and in the EQS `LineOfSight` test through the new `EqsEnv::sight_blockers`.
 
@@ -1825,6 +1825,36 @@ schema, with a migration that adds an empty list. Tests: `destroyed_authored_ent
 
 **Spec.** Gameplay-framework "Save/load in a streamed world" (destroyed authored entities in
 `CellDelta`); `reviews/game31-pr397-review.md` F1.
+
+### GAME-44 Client smoke follows its gameplay volume
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-32 | todo |
+
+**Scope.** A `gameplay-vfx` feature on `euc_client` turns on `euc_vfx` and an optional
+`euc_gameplay` dependency (downward, so no `layers.ron` change). With it, a client system sets
+the occluder volume of the `Occluding` `euc_vfx::Emitter` on each `SightBlocker`'s entity from
+`smoke_volumes_at(world, drawn_tick)` every frame, keeping its colour; a finished volume draws
+nothing. Test: `client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick`, with a
+networked smoke from `euc_gameplay_net` and the occluder compared bit for bit with the server's
+`smoke_volume` at the tick the client draws.
+
+**Spec.** Gameplay-framework "Done (sight-blocking volumes, GAME-32)"; VFX-11 (VFX-D6);
+`reviews/game32-pr399-review.md` F1.
+
+**Built.** `euc_client`'s `gameplay-vfx` feature (off by default) turns on `euc_vfx`, `euc_gameplay`
+and `euc_ecs`. `src/smoke.rs` has `draw_smoke(world, tick)`, which sets the occluder volume of the
+`Occluding` emitter on each blocker's entity from `smoke_volumes_at`, keeping its colour and
+writing only when the volume changed. `install_smoke_occluders` adds it as the `Frame` system
+`client.smoke_occluders` at `euc_gameplay::sight_tick`, the physics tick gameplay reads sight
+at, which `euc_gameplay` now exports. No `layers.ron` change: every edge is downward from L5.
+Test: `tests/smoke.rs` `client_smoke_occluder_matches_the_server_volume_at_the_drawn_tick`, on
+`euc_gameplay_net`'s harness scene. A networked smoke spawned on the server is drawn on the
+client every 10 frames from before it starts to after it ends, and the occluder is the server's
+`smoke_volume` at the client's tick bit for bit while it lives, and empty otherwise. No
+workspace crate turns `gameplay-vfx` on, so only two `ci/pre-merge.ron` steps cover the feature:
+`clippy client gameplay-vfx` and `test client gameplay-vfx` (`reviews/game44-ci-ruling.md`).
 
 ## Module rules for implementers
 

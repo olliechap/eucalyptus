@@ -553,6 +553,10 @@ Invariants exposed to agents: the seven invariants above.
   > `auto_restrictable` and server-owned results are `Review` only (invariant 2's Resolution);
   > the wording question stays open for a person.
 - **What the visibility policy does not hide.** Known leaks in v1: anything sent outside replication's relevancy (a kill feed or scoreboard carrying positions, a minimap, game RPCs and multicasts with a position), sight through smoke and particles (only colliders block), and sounds a game makes without a `GameplayLoudness` event, which only the hearing floor covers. A game that adds a positioned event or multicast must route it through relevancy or accept the leak.
+- **Wallhacks see through smoke.** Since GAME-32, smoke blocks gameplay sight (bots and server
+  line of sight) once it is dense enough, but the visibility policy (ACHT-03) rightly does not
+  treat it as a blocker. So the server still sends a client the targets behind smoke, and a
+  wallhack sees them (`reviews/game32-pr399-review.md` N1).
 - **Glass blocks sight by default.** `VisibilityConfig::blocking_layers` defaults to every layer,
   so until a game moves glass, fences and foliage to a layer outside the mask, a target behind a
   window is hidden and pops in for an honest player. `install_visibility` warns once when the mask
