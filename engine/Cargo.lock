@@ -924,6 +924,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "euc_asset_db",
+ "euc_audio_types",
  "euc_diagnostics",
  "euc_ecs",
  "euc_gameplay",

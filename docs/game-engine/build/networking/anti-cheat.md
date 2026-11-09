@@ -147,7 +147,7 @@ with an outside impulse (N2), the slack and the sweep.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-14, REPL-26 | todo |
+| P3b | M | ACHT-01, REPL-14, REPL-26 | review |
 
 **Goal.** A `RelevancyPolicy` that withholds entities a client cannot see or hear (with margins), to
 blunt wallhacks.
@@ -162,6 +162,55 @@ judges every candidate at its first send, so a wall is in force from the tick it
 **Done when.** `cargo test -p euc_anticheat -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Margins prevent pop-in at corners.
+
+**Built.** Planned in `reviews/acht03-plan.md` and ruled in `reviews/acht03-plan-review.md`
+(the Resolutions in the spec's "Information hiding"). `euc_anticheat::visibility` holds
+`VisibilityPolicy`, `install_visibility` (which registers the policy through
+`add_relevancy_policy` and adds the `anticheat.visibility_gather` system: each tick's
+`GameplayLoudness` events and the weapons that fired, mapped to their carriers through
+`NetRelevancyParent`), `VisibilityConfig` (judged classes, `pawn` and `projectile` by default,
+and the sight-blocking layers), `VisibilityTuning` and `VisibilityCounters`. The hysteresis is
+per target in the policy's `VisibilityState`, so replication frees it when the client leaves, and
+the policy judges every candidate at its first send. Netcode gains `MovementEnvelope::jump_apex_m`,
+`ServerMotion::eye_height_m` and `view_side_m`, `FireBucket::last_tick` and `note_shot`; replication's `RelevancyCandidate`
+gains its `source` and `origin` behind constructors; `euc_gameplay_net` gains `NetViewKind`, so a
+third-person pawn's view is its camera boom's centre, widened by the shoulder on both sides, and `NetProjectileClass`, so projectiles are judged as `projectile`. Three new settings (`anticheat.visibility_hearing_m`,
+`_rejudge_ticks`, `_max_rays`) join `anticheat.visibility_hysteresis_ms`; `install_visibility`
+reads all four, and none is live, since no server loop installs the policy yet (ACHT-10).
+
+**Margins against pop-in** (`euc_gameplay_net/tests/visibility.rs`, over real replication with
+prediction and interpolation). The client lead is the time between client 0 first holding the
+target with two samples and the first frame its predicted eye has a clear ray to the target as
+drawn; the server lead is the time from the server first making the target relevant to that frame,
+which the test requires to be at least the interpolation delay plus the smoothed round trip:
+
+| Case | Profile | Client lead | Server lead | Interpolation + round trip |
+|---|---|---|---|---|
+| Peek round a wall's edge at a sprint | `good_wifi` | 200 ms | 233 ms | 25 + 44 ms |
+| Target sprints across a gap | `good_wifi` | 217 ms | 250 ms | 25 + 44 ms |
+| Peek round a wall's edge at a sprint | `cross_continent` | 133 ms | 233 ms | 37 + 178 ms |
+| Target sprints across a gap | `cross_continent` | 300 ms | 400 ms | 36 + 179 ms |
+
+In the peek and the sprint-out the client has no copy of the target before the action. The
+jump-peek over a 2.4 m crate is kept throughout by the rise margin (the client holds the target
+667 ms and 600 ms before its first clear ray), so it is not a hidden case: the margin's rise is the jump's whole apex (1.1 m)
+whenever the client's lead exceeds about 0.22 s, because the linear `max_up × T` bound ignores
+gravity. That is conservative; a tighter bound would need gravity on the envelope.
+
+**Cost.** `bench_visibility_16` (release, ignored): one client over 15 opponents behind a field
+of walls with the hearing floor off. Per tick (a quarter of the hidden targets re-judged, as the
+stagger spreads them) the median is 0.011 to 0.014 ms and the p99 0.026 to 0.037 ms over three
+runs, against the spec's 0.02 ms target and 0.05 ms hard limit per client per tick; a whole
+cadence (every target judged once) is 0.043 to 0.059 ms. `tests/alloc.rs` holds a steady pass
+for 16 clients to no allocation; the gather's `read_events` copies are a known per-tick
+allocation outside the policy. The person check of the row (per client, per tick) was signed on 2026-11-09 (delegated, Decision Maker). The row names the bench in words, not as a `bench_*` name, because an enforced baseline needs an entry in `verify/baselines`, a protected path qa-lead approves. The default
+`anticheat.visibility_max_rays` of 64 covers a 16-player match with room; at 150 players the cap
+and the P6 potentially visible set carry the cost.
+
+**Positioned events.** Audited: `euc_gameplay_net` sends no positioned event, RPC or multicast;
+its positions travel only in snapshot components on entities the policy judges (pawn mirrors,
+projectiles) or that hide with their carrier (weapons). The leaks that remain are named in the
+spec's Risks: kill feed and minimap, smoke and particles, and sounds with no loudness event.
 
 ### ACHT-04 Input and RPC validators
 

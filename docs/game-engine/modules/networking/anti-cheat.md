@@ -32,7 +32,9 @@ Build integrity, both sides (ACHT-06, review). `euc_anticheat::integrity` (share
 
 **Done (movement and fire-rate validators, ACHT-02, review).** Both checks judge the server's own simulation, so they are defence in depth: an excess means a gameplay or mod fault, not the client's doing, and they report `Review` at most, never `Restrict` (the Resolutions in "Movement and fire rate"). They read netcode's server record (`euc_netcode::record`): each networked pawn's `ServerMotion` and each weapon's `FireBucket`, which `euc_gameplay_net` writes on `ServerInputs::tick`, the tick the host passes to `AntiCheatServer::tick`. `MovementValidator` (`anticheat.movement_slack`, read by `AntiCheatSettings`; live once `AntiCheatServer` is in the server loop) takes horizontal, up and down speed between a pawn's samples and bounds each by the carried ceiling `K = max(s·E + allowance, min(K′, x′ + (s − 1)·E))`, with `E` the field-wise maximum of both samples' modes' effective envelopes (`NetValidation`, else `ValidationLimits`) and the step-up and snap-down allowances on the ground; it resets on a first sample, a new owner or a view reset, skips the sample of a discontinuity and the next, and takes the ceiling from the speed after; a missing envelope is `Info` "no data" and judges nothing on the state from before the gap: the first sample with an envelope re-bases the same way. A pawn with no owner is counted, never reported. `FireRateValidator` reports each weapon's new overdraws as `Review`, with an error log line for its first; netcode refuses those shots and rejects their claims with `HitRejectReason::FireRate`. `UnmatchedClaimValidator` (`anticheat.unmatched_window_s`, `anticheat.unmatched_share`, read by `AntiCheatSettings`; live with the movement slack) takes each connection's share of claims that matched no server shot over the window from `LagCompensator::connection_stats`: above the share it is `Info`, and `Review` from `UNMATCHED_MIN_CLAIMS` (30) claims. `CheckCounters` counts movement excesses (and the unowned share), overdraws and unmatched reviews and publishes them as `anticheat.*` gauges. The server's record systems are pinned: `gameplay_net.record_before_respawn` between `physics.sync_out` and `gameplay.respawn`, then `gameplay_net.respawn_mirrors` (a respawned pawn's mirrors written from its gameplay state, so prediction steps it from where it respawned instead of putting it back) and `gameplay_net.record_motion` before `gameplay.camera`. Tests: the unit tests in `motion.rs` (momentum carried in the air, a slide, a landing and after a buff is clean; 1.5 times the envelope gained, a slow climb and a gain after a launch are caught; stairs are clean; a gap with no envelope re-bases; a view reset and an owner change drop the ceiling to the floor unchecked) and `fire.rs` (the unmatched share at, just above and below 30 claims, per window, `FireRate` claims in the denominator, a connection that left, no lag compensator); `tests/limits.rs` (C1: the host passes `ServerInputs::tick`, and a hold counts server ticks after a late install and a skipped run); `euc_gameplay_net`'s `tests/anticheat.rs` (an 8-bot soak on `cross_continent` with prediction and rollback, one bot a strip of the course's floor behind an end wall, 2 minutes at 60 Hz in CI and 10 minutes ignored and run in release, with 0 `Review` or `Restrict` and every discontinuity stamp one of the script's respawns and warps; the schedule order; an honest pawn on the course never stamped; an owned pawn that falls below the kill height respawns once and stays; `External` stamped in and out and clean; a ride on a moving platform stamped and clean; every outside move clean and an unmarked raw move `Review` only; an injected cooldown fault refused, its claims rejected and reviewed; a client predicting twice the rate reaching `Review` and an honest one on `cross_continent` staying below over three windows) and `tests/fire_bucket.rs` (the real weapon step never overdraws, in every fire mode at 60 to 3,600 rpm and 60 and 128 Hz); `tests/bench.rs` (`bench_ac_16`, `bench_ac_150x60`; the numbers are in the build spec's Built note).
 
-**Still to do.** The visibility policy, the line-of-sight sampler, integrity on the wire (ACHT-10: the attestation and heartbeats after replication's `Hello`, the monitor in the server loop, and both integrity settings live), packaging writing `integrity.ron` from `PackageManifest` and PKG-03 placing the accepted manifests in the server image, feature rows and the model (with the lag-compensation signals ACHT-04 left to ACHT-07), the agent surface, `AntiCheatServer` in the server loop, and the case log on disk. The Definition of done line "A competitive client with a mismatched manifest is disconnected. PIE is not." stays unchecked until ACHT-10.
+**Done (visibility policy, ACHT-03, review).** `VisibilityPolicy` is a replication `RelevancyPolicy` that withholds the pawns and projectiles a client could neither see nor hear, with margins derived from the connection's latency (the Resolutions in "Information hiding"). `install_visibility(world, registry, settings, VisibilityConfig)` registers it with `add_relevancy_policy` and adds the `anticheat.visibility_gather` system, which takes each tick's `GameplayLoudness` events and the weapons that fired (netcode's `FireBucket`, mapped to their carrier through `NetRelevancyParent`); it refuses a world with no physics or a configured class the registry lacks. The view point is the pawn's eye, or for a `NetViewKind::ThirdPerson` camera the centre of its boom (the eye moved back along the look by the follow distance), with the shoulder offset (`ServerMotion::view_side_m`) widening the sideways peek on both sides, which `euc_gameplay_net`'s `publish_interest` sets as the client's view. A candidate is kept when it is heard (within `anticheat.visibility_hearing_m`, inside a loudness radius, or it fired within the hold), in sight (one of five rays from the eye, its sides and the top of the viewer's reach to the target's chest, head and sides is clear of `VisibilityConfig::blocking_layers`, skipping characters and rewound movers), or held for `anticheat.visibility_hysteresis_ms`; owned entities, teammates, forced entities and other classes are never judged, and a carried entity hides with its carrier (REPL-26), as a loudness its carried entity makes is heard as its carrier's. Projectiles are judged by `VisibilityConfig::point_classes` (`projectile` by default): a point target has no record, so its speed is estimated from its last two origins, while a judged pawn with no `ServerMotion` is kept and counted. `euc_gameplay_net` spawns projectiles with the `NetProjectileClass` resource's class when it is set, so they are judged as projectiles rather than as their weapon. A viewer with no pawn uses the widest envelope of the match; with no envelope at all, every candidate is kept. A target the cap keeps is cleared from its hold, so it is judged again from scratch, and `FireBucket::note_shot` records a shot for weapons with no fire limits. The margins come from `LagCompensator::connection_stats`' ceiling and the pawns' envelopes (`NetValidation`, else `ValidationLimits`, with netcode's new `jump_apex_m` and `ServerMotion::eye_height_m`): the viewer's eye may move `v_view × T` sideways and `min(jump_apex_m, max_up × T)` up, the target `v_target × (k + 1) / hz`, with `T` capped at `netcode.server_rewind_ms`. A hidden target is cast at every `anticheat.visibility_rejudge_ticks` ticks, staggered, and a pass casts at most `anticheat.visibility_max_rays` rays nearest first; past the cap, and with no view, frame or physics, every candidate is kept (it fails open) and counted. `install_visibility` reads the four settings through `AntiCheatSettings`; none is live, since nothing in the server loop installs the policy yet (the game does, until ACHT-10 puts anti-cheat in the server loop). `VisibilityCounters` publishes `anticheat.visibility_rays`, `_drops` and `_fail_open`, and a fail-open with no record or no reach warns once. Replication's `RelevancyCandidate` now carries the source entity and origin, behind constructors. Tests: `tests/visibility.rs` (20: a wall, glass, a fence and a door, a corner and a jump-peek within the margins, the hold, hearing, a shot and a loudness, the own pawn, a teammate and a prop, no view, no frame or physics, the ray cap, the stagger, determinism, install errors, a target the cap keeps judged again, a pawn standing in between, a pawn with no record and a projectile at its origin, a viewer with no pawn, a third-person shoulder and a carried entity's noise; and the ignored `bench_visibility_16`), `tests/alloc.rs` (a steady visibility pass for 16 clients allocates nothing), and `euc_gameplay_net`'s `tests/visibility.rs` (a peek round a wall's edge, a sprint across a gap and a jump-peek over a crate, each on `good_wifi` and `cross_continent` over real replication: the hidden target is absent on the client, and the client holds it with two samples before its predicted eye first has a clear ray to the target as drawn; the leads are in the build spec's Built note; the server relevant to client 0 for at least the interpolation delay plus the round trip before the first clear ray; a third-person pawn's view is its boom's centre; and a projectile fired behind a wall never reaches client 0, while one in the open does).
+
+**Still to do.** The potentially visible set for large maps (P6), the visibility policy's blocking mask from physics' `ai_sight` query preset once `collision_layers.ron` exists, the line-of-sight sampler, integrity on the wire (ACHT-10: the attestation and heartbeats after replication's `Hello`, the monitor in the server loop, and both integrity settings live), packaging writing `integrity.ron` from `PackageManifest` and PKG-03 placing the accepted manifests in the server image, feature rows and the model (with the lag-compensation signals ACHT-04 left to ACHT-07), the agent surface, `AntiCheatServer` in the server loop, and the case log on disk. The Definition of done line "A competitive client with a mismatched manifest is disconnected. PIE is not." stays unchecked until ACHT-10.
 
 ## Purpose and scope
 
@@ -183,6 +185,63 @@ stays relevant for `anticheat.visibility_hysteresis_ms` (default 150) so a targe
 behind a post does not vanish for a single tick. The policy is pure: it only reads
 `ClientView` and the world. For a client with a pawn, the line-of-sight check runs from a view point the server derives from the pawn (its aim rig's shoulder point), never from a client-supplied camera position (delegated review of 2026-10-23). Cost is bounded by the candidate list replication already built,
 not by a scan of every entity.
+
+> **Resolution (ACHT-03 ruling, delegated review, Decision Maker, 2026-11-09): the view point.**
+> "Its aim rig's shoulder point" means the point where the client's camera can be. In first
+> person that is the eye (`euc_gameplay::eye_of`, crouch included). In a third-person mode it is
+> the end of the camera's boom: the full follow distance behind the eye along the server's look,
+> moved sideways by the aim rig's shoulder offset, ignoring the camera's pull-in in front of
+> walls (`euc_gameplay_net::NetViewKind`). The server derives it; the client never supplies it.
+> The peek margins are added around that point.
+
+As built (the ACHT-03 review, F4): the server cannot know which shoulder the client's camera is on
+ahead of a swap, so the view point is the boom's centre line (the follow distance behind the eye)
+and the shoulder offset (`ServerMotion::view_side_m`) widens the sideways margin to both sides.
+`NetViewKind` is the game's to set on each server pawn: a third-person game that leaves it out
+gets first-person margins.
+>
+> **Resolution (same ruling): the margins are derived, not set.** No margin settings rows. The
+> time from the server judging a target visible to the client drawing it is
+> `T = rtt_p + lead + (k + 2) / hz` (the connection's lag-compensation ceiling for the first two,
+> `k` the hidden-target re-judge interval, one send interval and one more for a second
+> interpolation sample), capped at `netcode.server_rewind_ms`. The viewer's eye may move
+> `p = v_view × T` sideways and `min(jump_apex_m, max_up × T)` up in that time, with `v_view` its
+> fastest grounded speed from its validation envelopes (`MovementEnvelope::jump_apex_m` is the
+> jump bound); the target, drawn in the past, only `m = v_target × (k + 1) / hz`. At most five rays
+> are cast, stopping at the first clear one: eye to chest, eye to head, the left eye to the
+> target's right point, the right eye to its left point, and the upper eye to the head. A
+> target's chest and head come from netcode's `ServerMotion` (`feet` and `eye_height_m`); any
+> other class is a point at its `NetOrigin`. The direction of view never hides a target: a flick
+> turns faster than the server's eye.
+>
+> **Resolution (same ruling): what blocks sight.** Solid colliders on the game's sight-blocking
+> layers (`VisibilityConfig::blocking_layers`, all by default), except characters and rewound
+> movers. Level authors put glass, fences and foliage on a layer outside the mask; walls and
+> doors stay on it.
+>
+> **Resolution (same ruling): hearing.** From `euc_audio_types::GameplayLoudness` by `source`: a
+> target whose noise reaches the view is kept for the hold. Until gameplay emits it (GAME-42),
+> `anticheat.visibility_hearing_m` is a fallback floor (every target that close is kept), and a
+> pawn that fired within the hold is kept for every client, since no radius is known for a shot.
+> Once the events exist, the floor shrinks to touching distance.
+>
+> **Resolution (same ruling): hiding with the parent.** A carried weapon, an attachment or
+> anything placed by a carrier hides with it through replication's `NetRelevancyParent`
+> (REPL-26), under every policy; the policy never sees it. Projectiles are judged by their own
+> position. Competitive modes do not enable the policy without REPL-26.
+>
+> **Resolution (same ruling): scheduling and cost.** Replication judges a candidate that was not
+> relevant last tick on every tick, so a hidden target is judged every tick and showing one is
+> at most a tick late; a kept one is re-judged every `cadence_ticks` (4), so hiding it can be up
+> to a cadence late, which errs the safe way. The policy casts a hidden target's rays only every
+> `anticheat.visibility_rejudge_ticks` (`k`, 1 to 4, default 2) ticks, staggered by target and
+> client, and keeps its `Drop` between; `k` is in `T`, so the margins pay for it. A client's pass
+> casts at most `anticheat.visibility_max_rays` rays, nearest candidates first; past the cap the
+> rest are kept and counted (`anticheat.visibility_fail_open`).
+>
+> **Resolution (same ruling): it always fails open.** No view, no physics query or no gathered
+> frame keeps every candidate, with a warning once. `install_visibility` refuses a world with no
+> physics, which is a configuration error.
 
 ### Integrity
 
@@ -355,7 +414,7 @@ Server CPU for *this crate*, inside the phase tick budget. Model scoring is excl
 | P7: validators per 128 Hz tick, 150 players, densest pockets | ≤ 0.35 ms | 0.50 ms | `bench_ac_150x128` (tick budget ≤ 6 ms). Not a P6 gate |
 | Feature extract, per player, off tick | ≤ 0.05 ms | 0.10 ms | job timer, ≤ 1 Hz |
 | Model score, one row, off tick | ≤ 0.20 ms | 0.50 ms | `bench_ac_model` |
-| Visibility policy, per client, per cadence | ≤ 0.02 ms | 0.05 ms | replication relevancy bench |
+| Visibility policy, per client, per tick | ≤ 0.02 ms | 0.05 ms | the visibility bench, ignored in `tests/bench.rs`; no enforced baseline yet |
 | False positives on the clean bot set (rule checks) | ≤ 0.1% of player-hours | 0.5% | nightly clean soak |
 | False positives on the clean bot set (model, watch-only) | ≤ 1% | 2% | labelled replay set |
 | Case open to durable log | ≤ 1 s | 5 s | integration test |
@@ -482,6 +541,17 @@ Invariants exposed to agents: the seven invariants above.
   > Resolution (delegated review, Decision Maker, 2026-11-09): the kinds stay
   > `auto_restrictable` and server-owned results are `Review` only (invariant 2's Resolution);
   > the wording question stays open for a person.
+- **What the visibility policy does not hide.** Known leaks in v1: anything sent outside replication's relevancy (a kill feed or scoreboard carrying positions, a minimap, game RPCs and multicasts with a position), sight through smoke and particles (only colliders block), and sounds a game makes without a `GameplayLoudness` event, which only the hearing floor covers. A game that adds a positioned event or multicast must route it through relevancy or accept the leak.
+- **Glass blocks sight by default.** `VisibilityConfig::blocking_layers` defaults to every layer,
+  so until a game moves glass, fences and foliage to a layer outside the mask, a target behind a
+  window is hidden and pops in for an honest player. `install_visibility` warns once when the mask
+  is every layer.
+- **Ghosting.** A client with no view (dead, spectating, before its pawn) is sent everything, as
+  the fail-open rule requires; a dead player can pass positions to a living teammate over voice.
+- **The cap on T.** `T` is capped at `netcode.server_rewind_ms`, so on a link slower than that a
+  lost spawn can still pop in; wider margins would send more to every client.
+- **NetViewKind is the game's to set.** A third-person game that does not set it on its server
+  pawns gets first-person margins and its players see targets pop in round corners.
 - **Proposed:** no new module. Enforcement stays in online services.
 
 ## Design decisions

@@ -47,10 +47,19 @@ use euc_transport::NetCodec;
 use crate::mirror::on_grid;
 use crate::weapon::{PredictionKey, MAX_PELLET};
 
+/// The replication class a server gives the projectiles it launches (ACHT-03): a resource the
+/// game inserts once its registry is built, so anti-cheat's visibility policy judges projectiles
+/// by their own class (`projectile` by default). Without it a projectile takes its weapon's class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetProjectileClass(pub euc_replication::NetClass);
+
+impl euc_ecs::Resource for NetProjectileClass {}
+
 /// How far behind the newest recorded tick a client's projectile sweeps the hit-relevant
 /// movers, in ticks, for its whole flight (NETC-07): its shot's view lag, within the server's
 /// rewind window. Server only, not replicated.
 #[derive(Clone, Copy, Debug, PartialEq)]
+
 pub struct ProjectileRewind {
     pub back: f64,
 }

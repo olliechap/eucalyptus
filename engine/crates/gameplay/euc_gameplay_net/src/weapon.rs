@@ -744,9 +744,15 @@ fn step_weapons_with(
             }
         }
         if projectiles && !step.shots.is_empty() {
+            // The server's projectile class (ACHT-03), else the weapon's.
             let class = world
-                .get::<euc_replication::NetReplicate>(e)
-                .map(|r| r.class)
+                .resource::<crate::projectile::NetProjectileClass>()
+                .map(|c| c.0)
+                .or_else(|| {
+                    world
+                        .get::<euc_replication::NetReplicate>(e)
+                        .map(|r| r.class)
+                })
                 .filter(|_| server);
             // How far a client's projectile is rewound for its whole flight (NETC-07): from the
             // newest recorded tick when it steps (after this tick's physics) back to the view.
@@ -786,7 +792,7 @@ fn step_weapons_with(
 
 /// Spends `weapon`'s [`FireBucket`] once per shot of `step` at server tick `tick`, against the
 /// fire limits of weapon def `def`, and returns the shot numbers that overdrew it. A weapon with
-/// no limits is not judged (the match start reports the gap).
+/// no limits is not judged (the match start reports the gap), but its shot is noted.
 fn spend_fire(
     world: &mut World,
     weapon: Entity,
@@ -797,18 +803,22 @@ fn spend_fire(
     if step.shots.is_empty() {
         return Vec::new();
     }
-    let Some((limits, hz)) = world
+    let limits = world
         .resource::<ValidationLimits>()
-        .and_then(|l| Some((*l.fire(def)?, l.tick_hz())))
-    else {
-        return Vec::new();
-    };
+        .and_then(|l| Some((*l.fire(def)?, l.tick_hz())));
     let mut bucket = world.get::<FireBucket>(weapon).copied().unwrap_or_default();
     let mut over = Vec::new();
-    for s in &step.shots {
-        if !bucket.spend(&limits, tick, hz) {
-            over.push(s.shot_seq);
+    match limits {
+        Some((limits, hz)) => {
+            for s in &step.shots {
+                if !bucket.spend(&limits, tick, hz) {
+                    over.push(s.shot_seq);
+                }
+            }
         }
+        // No limits to judge against: the shot is still noted, so the shooter is heard
+        // (ACHT-03).
+        None => bucket.note_shot(tick),
     }
     let _ = world.insert(weapon, bucket);
     match world.resource_mut::<ServerRecord>() {

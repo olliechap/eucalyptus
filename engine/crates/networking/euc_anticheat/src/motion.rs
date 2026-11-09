@@ -364,6 +364,7 @@ mod tests {
             max_accel_mps2: 100.0,
             step_up_m: 0.45,
             snap_down_m: 0.3,
+            jump_apex_m: 1.2,
         }
     }
 
@@ -436,6 +437,8 @@ mod tests {
                 tick: self.tick,
                 feet: WorldPos(DVec3::new(self.x, self.y, 0.0)),
                 mode: self.mode,
+                eye_height_m: 1.6,
+                view_side_m: 0.0,
                 discontinuity_tick: self.disc,
             };
             self.world.insert(self.pawn, m).unwrap();

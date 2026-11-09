@@ -2,7 +2,7 @@
 //! every replicated entity's `NetOrigin` and every client's view and team, so REPL-06's spatial
 //! relevancy needs no setup of the game's own.
 
-use euc_ecs::{Entity, With, World};
+use euc_ecs::{Component, Entity, With, World};
 use euc_gameplay::{eye_of, look_of};
 use euc_gameplay_weapons::{ProjectileShot, Weapon};
 use euc_math::{Vec3, WorldPos};
@@ -16,6 +16,54 @@ use crate::mirror::NetPawn;
 /// The server's world system, after `physics.sync_out`, that writes each replicated entity's
 /// `NetOrigin` and each owning client's view point and team in `NetViews`.
 pub const PUBLISH_INTEREST: &str = "gameplay_net.publish_interest";
+
+/// Where a server pawn's client sees from, for its relevancy view point (ACHT-03): the eye in
+/// first person, or the centre of a third-person camera's boom. Set it on the server pawn; with
+/// none, first person (a third-person game that forgets it gets first-person margins). The boom
+/// is the camera's full follow distance behind the eye along the look, ignoring the camera's
+/// pull-in in front of walls; the shoulder offset widens the policy's sideways margin on both
+/// sides, so either shoulder and a swap are covered.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum NetViewKind {
+    #[default]
+    FirstPerson,
+    ThirdPerson {
+        /// The camera's follow distance, metres.
+        follow_distance_m: f32,
+    },
+}
+
+impl Component for NetViewKind {}
+
+/// The view point of `pawn`'s client: its eye, or in third person the centre of its camera's
+/// boom, the follow distance behind the eye along the look. The shoulder's side is not known to
+/// the server ahead of the client's swap, so the policy widens its sideways margin by
+/// [`view_side`] instead.
+fn view_of(world: &World, pawn: Entity) -> Option<ViewPoint> {
+    let eye = eye_of(world, pawn)?;
+    let look = look_of(world, pawn).unwrap_or(Vec3::ZERO);
+    let position = match world.get::<NetViewKind>(pawn).copied().unwrap_or_default() {
+        NetViewKind::FirstPerson => eye,
+        NetViewKind::ThirdPerson { follow_distance_m } => {
+            eye.offset(look * -follow_distance_m.max(0.0))
+        }
+    };
+    Some(ViewPoint {
+        position,
+        direction: look,
+    })
+}
+
+/// How far to either side of [`view_of`] the client's camera may sit: the aim rig's shoulder
+/// offset in third person, 0 in first.
+pub(crate) fn view_side(world: &World, pawn: Entity) -> f32 {
+    match world.get::<NetViewKind>(pawn).copied().unwrap_or_default() {
+        NetViewKind::FirstPerson => 0.0,
+        NetViewKind::ThirdPerson { .. } => world
+            .get::<euc_gameplay::AimRig>(pawn)
+            .map_or(0.0, |r| r.shoulder_offset.abs()),
+    }
+}
 
 /// Where a replicated entity is: its `WorldTransform`; a projectile with none, its shot's
 /// position; a weapon with none, its carrier's. `None` leaves it unplaced.
@@ -35,7 +83,8 @@ fn place_of(world: &World, e: Entity) -> Option<WorldPos> {
 /// - Each replicated entity's `NetOrigin` follows [`place_of`], written only when it moved, so
 ///   an entity that stands still costs the relevancy pass nothing new.
 /// - Each pawn with an `Owner` sets its owner's view point: the pawn's eye (`eye_of`, from
-///   replicated pawn state) looking along its input's look (`look_of`), zero when it has none.
+///   replicated pawn state) looking along its input's look (`look_of`), zero when it has none;
+///   in third person ([`NetViewKind`]) the centre of its camera's boom (ACHT-03).
 ///   Nothing comes from the client but the input the pawn already steps with. A client with no
 ///   pawn keeps its last view.
 /// - Its owner's team is the pawn's `NetTeam`, or none.
@@ -70,10 +119,7 @@ pub(crate) fn publish_interest(world: &mut World) {
     let views: Vec<_> = owned
         .iter()
         .map(|&(pawn, Owner(conn))| {
-            let view = eye_of(world, pawn).map(|position| ViewPoint {
-                position,
-                direction: look_of(world, pawn).unwrap_or(Vec3::ZERO),
-            });
+            let view = view_of(world, pawn);
             (conn, view, world.get::<NetTeam>(pawn).copied())
         })
         .collect();

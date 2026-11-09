@@ -867,6 +867,16 @@ radius their data gives; a crouch-walk is quieter than a walk.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Every radius comes from data, not a constant in code.
+
+**From ACHT-03's review (PR #392).** With loudness emitted, anti-cheat's hearing changes:
+- pin `anticheat.visibility_gather` after the loudness systems, with an order test (it is
+  unanchored in ACHT-03);
+- set the `anticheat.visibility_hearing_m` default to 4 m, with the help text "close presence,
+  the minimum hearing radius", and test that a still pawn 10 m behind a wall is hidden, one at
+  3 m is kept and a walking one at 10 m is kept;
+- replace "a pawn that fired is kept for every client" with the shot's noise radius;
+- test end to end that a shot with a 120 m radius keeps a shooter 60 m behind a wall.
+ACHT-03 already maps a noise's `source` through `NetRelevancyParent` to its carrier.
 ### GAME-14 Anti-cheat validation data
 
 | Milestone | Size | Depends on | Status |
