@@ -1024,6 +1024,12 @@ changes, all made).
     scheduling jitter in the bench's 50 ms settle, not the flood. By clean, flooded, rotating
     and distributed: [1, 2, 2, 1], [0, 1, 0, 0], [2, 2, 2, 2] and [1, 1, 0, 0]. In the first run a
     flood kind had one late input more than the clean line.
+  - **Not always lossless.** One run after the merge, on another session's machine at 11886e24,
+    lost 16 of 4,000 inputs sent in port-rotating ticks and 8 in distributed ones. Clean and
+    flooded ticks lost none, and every tick cost was within the gate. The loss is not yet
+    explained: it may be the bench's 50 ms settle under a loaded machine, or an IO-thread
+    shortfall. Repeated runs on quiet hardware should settle it before ACHT-04's playtest leans on
+    the rotating line.
   - The flood adds 0.136 to 0.145 ms (1.13% to 1.21% of the 12 ms tick; it was 0.138 ms), the
     rotating flooder 0.057 ms (0.47%) and the distributed one 0.056 ms (0.46%), all within the
     240 µs gate. The clean tick is 0.105 to 0.109 ms (it was 0.109 ms). An earlier run measured

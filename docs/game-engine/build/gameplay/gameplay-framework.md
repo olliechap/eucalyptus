@@ -787,7 +787,7 @@ change sends them once.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-13, REPL-06 | todo |
+| P3b | S | GAME-13, REPL-06 | review |
 
 **Goal.** A networked game uses REPL-06's spatial relevancy with no setup of its own. Filed by
 REPL-06 (`reviews/repl06-plan-review.md`, Q5): without it, spatial mode sends a real game's
@@ -812,6 +812,36 @@ tests pass in spatial mode.
 **Done when.** `cargo test -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 
 **Review.** No view or origin is taken from the client.
+
+**Built (2026-11-09).**
+- `euc_gameplay_net::interest` (`PUBLISH_INTEREST`, `gameplay_net.publish_interest`), installed on
+  the server after `physics.sync_out`, so it sees the tick's moved transforms before `NetSend`:
+  - every `NetReplicate` entity's `NetOrigin` from its `WorldTransform`; a projectile without one
+    from its `ProjectileShot` position, a weapon without one from its carrier's transform. It is
+    written only when it changed;
+  - for each pawn with an `Owner`, the owner's view is `eye_of` (feet plus the eye height, less
+    the crouch drop, from replicated pawn state) looking along `look_of` (the pawn's input look),
+    zero direction when it has none. Nothing comes from the client but the input the pawn already
+    steps with. A client with no pawn keeps its last view;
+  - the owner's team is the pawn's `NetTeam`, or none.
+- **Deviations.** Gameplay has no `TeamId` yet, so there is no mapping: a game puts replication's
+  `NetTeam` on its pawns, and the client's team follows. There is no spectator view yet, so a
+  client without a pawn keeps its last view. World-partition `StreamingSource`s wait on world
+  partition.
+- The harness drops its `Everyone` override. In spatial mode, `impacts_play_once_across_resimulation`
+  found a bug: a weapon that arrives inside the rewind window had its `ExternalStep` cleared by a
+  rollback to before it arrived, and the client's offline weapons step fired it, playing extra
+  impacts. `follow_weapons_with` now restores `ExternalStep` on every replicated weapon.
+- **Tests** (`tests/interest.rs`, three clients):
+  - `far_pawns_and_props_are_held_only_in_range`: pawn 0, a runner 165 m east of it, and a pawn
+    2 km east, with a `prop` class (150 m) prop behind pawn 0 and one beside the far pawn. At the
+    start each holds only the prop beside it and no other pawn. Once the runner sprints within
+    100 m, pawn 0 holds it, the runner holds pawn 0 and its prop, and the far pawn still holds
+    only its own prop.
+  - `a_team_only_value_reaches_only_the_pawns_team`: pawns on teams 1, 1 and 2, each with a
+    `TeamOnly` badge, all in range. Every client holds both other pawns, team 1's clients see
+    only each other's badge, and team 2's client sees none.
+  - Every existing `euc_gameplay_net` test passes in spatial mode.
 
 ### GAME-14 Anti-cheat validation data
 

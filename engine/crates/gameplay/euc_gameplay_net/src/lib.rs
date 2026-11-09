@@ -36,6 +36,10 @@
 //!   its render time, through their `VisualOffset`, while `WorldTransform` stays at the newest
 //!   state; `follow_pawns` gives each remote projectile that `WorldTransform`.
 //!
+//! - Interest management (GAME-41): after the physics step the server writes each replicated
+//!   entity's `NetOrigin` and each owning client's view (its pawn's eye and look) and team (its
+//!   pawn's `NetTeam`) into `NetViews`, so replication's spatial relevancy works with no setup.
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
@@ -47,11 +51,13 @@ mod cover;
 pub mod harness;
 #[cfg(feature = "tools")]
 pub mod hitreg;
+mod interest;
 mod mirror;
 mod plugin;
 mod projectile;
 mod weapon;
 
+pub use interest::PUBLISH_INTEREST;
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
     NetPawnRig, NetShoulder,
