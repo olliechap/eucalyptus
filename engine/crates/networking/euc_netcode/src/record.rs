@@ -82,6 +82,9 @@ pub struct ServerMotion {
     pub feet: WorldPos,
     /// Its movement mode's code, as in [`crate::ValidationLimits`].
     pub mode: u8,
+    /// Its eye's height above the feet this tick, crouch included: where the visibility policy
+    /// looks from and aims at (ACHT-03).
+    pub eye_height_m: f32,
     /// The last server tick on which something other than the pawn's own movement step moved it
     /// (a respawn, a warp, an impulse, a carrying body, an externally driven mode). A stamp, not
     /// a flag, so a reader that runs less often than every tick cannot miss one.
@@ -149,6 +152,11 @@ impl FireBucket {
             self.last_overdraw_tick = Some(tick);
             false
         }
+    }
+
+    /// The server tick of the last spend: the weapon's last server shot.
+    pub fn last_tick(&self) -> Option<u64> {
+        self.last_tick
     }
 
     /// Tokens after the last spend.
@@ -228,6 +236,7 @@ mod tests {
             tick: 10,
             feet: WorldPos::default(),
             mode: 0,
+            eye_height_m: 1.6,
             discontinuity_tick: Some(8),
         };
         assert!(s.discontinuity_since(7));

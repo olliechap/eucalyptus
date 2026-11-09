@@ -64,7 +64,7 @@ mod record;
 mod validation;
 mod weapon;
 
-pub use interest::PUBLISH_INTEREST;
+pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
     NetPawnRig, NetShoulder,

@@ -15,6 +15,10 @@
 //! A movement or fire finding on a pawn or a shot the server stepped is `Review`, never
 //! `Restrict`.
 //!
+//! [`install_visibility`] registers the [`VisibilityPolicy`] with replication (ACHT-03): a
+//! client is sent only the pawns and projectiles it could see or hear, with margins derived from
+//! its latency and the pawns' speeds, and the policy fails open.
+//!
 //! The [`integrity`] module holds the build manifest, the attestation and heartbeat bytes, and
 //! the server's [`integrity::IntegrityMonitor`]; the client crate `euc_anticheat_integrity`
 //! produces the attestation.
@@ -28,6 +32,7 @@ mod motion;
 mod rpc;
 mod settings;
 mod validate;
+mod visibility;
 
 pub use case::{
     CaseAction, CaseBook, CaseCounts, CaseDecision, CaseError, CaseFileError, CaseId, CasePolicy,
@@ -46,3 +51,7 @@ pub use motion::{movement_codes, CheckCounters, MovementValidator};
 pub use rpc::{rpc_codes, RpcRejectionCounter, RpcThresholds};
 pub use settings::AntiCheatSettings;
 pub use validate::{AntiCheatServer, InspectCtx, ServerValidator, TickReport};
+pub use visibility::{
+    install_visibility, visibility_gather, VisibilityConfig, VisibilityCounters, VisibilityError,
+    VisibilityFrame, VisibilityPolicy, VisibilityState, VisibilityTuning, VISIBILITY_GATHER,
+};

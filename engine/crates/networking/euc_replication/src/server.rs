@@ -1562,7 +1562,8 @@ impl ReplicationServer {
             self.relevancy.set_origin(net, origin);
             self.relevancy.set_owner(net, rec.owner);
         } else {
-            self.relevancy.add(net, rec.class, origin, rec.owner, tick);
+            self.relevancy
+                .add(net, rec.entity, rec.class, origin, rec.owner, tick);
         }
         match (linked, self.linked.binary_search_by_key(&net, |l| l.0)) {
             (true, Err(i)) => self.linked.insert(i, (net, None)),

@@ -735,6 +735,7 @@ impl Motion {
             max_accel_mps2: 100.0,
             step_up_m: 0.45,
             snap_down_m: 0.3,
+            jump_apex_m: 1.2,
         };
         let fall = MovementEnvelope {
             step_up_m: 0.0,
@@ -799,6 +800,7 @@ impl Motion {
                 tick: self.tick,
                 feet: WorldPos(DVec3::new(r * a.cos(), 0.0, r * a.sin() + 30.0 * i as f64)),
                 mode: 0,
+                eye_height_m: 1.6,
                 discontinuity_tick: None,
             };
             self.world.insert(pawn, m).unwrap();
