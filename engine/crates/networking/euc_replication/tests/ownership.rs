@@ -497,6 +497,58 @@ fn owned_resends_are_capped() {
     s.check_complete().unwrap();
 }
 
+/// REPL-07 review (PR #385, R1): while changed owned entities fill the cap of 8 a send, the
+/// unchanged ones still take turns. Each idle entity is written within 2·I ticks of its last
+/// write (I idle entities), and at most one idle entity is written a send.
+#[test]
+fn idle_owned_entities_take_turns_behind_a_full_cap() {
+    let mut s = Session::with(1, |_| Some(clean(2)), |_| {});
+    s.connect_all();
+    let changing: Vec<Entity> = (0..9).map(|_| with_position(&mut s, 1.0)).collect();
+    let idle: Vec<Entity> = (0..3).map(|_| with_position(&mut s, 1.0)).collect();
+    for e in changing.iter().chain(&idle) {
+        s.own(*e, 0);
+    }
+    s.run(10);
+    let conn = s.server_conn(0).unwrap();
+    let idle_nets: Vec<euc_replication::NetEntity> = idle
+        .iter()
+        .map(|e| s.server.core.net_entity(*e).unwrap())
+        .collect();
+    let mut last: Vec<Option<u64>> = vec![None; idle.len()];
+    let bound = 2 * idle.len() as u64;
+    for k in 0..120u64 {
+        for e in &changing {
+            let x = 2.0 + k as f32;
+            s.server.world.insert(*e, Position { x, y: 0.0 }).unwrap();
+        }
+        s.step();
+        let (sent, _) = s.server.core.sent_at(conn, s.tick);
+        let written: Vec<usize> = (0..idle.len())
+            .filter(|&i| sent.contains(&idle_nets[i]))
+            .collect();
+        assert!(
+            written.len() <= 1,
+            "tick {}: {} idle entities written",
+            s.tick,
+            written.len()
+        );
+        for i in written {
+            last[i] = Some(s.tick);
+        }
+        if k >= 20 {
+            for (i, at) in last.iter().enumerate() {
+                let at = at.expect("an idle entity was never written");
+                assert!(
+                    s.tick - at <= bound,
+                    "idle entity {i} last written at {at}, now {}",
+                    s.tick
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn owner_slot_round_trips() {
     let mut s = Session::new(1);

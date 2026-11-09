@@ -1506,8 +1506,8 @@ miss ruled in its appendix. Profile: `reviews/repl07-gate-profile.md`.
   newest change tick live in the server-wide per-entity entry beside the component priority, so
   judging reads no history. Records at the P6 shape are 23.4 bytes per entity (28.1 MB).
 - **Selection** (`priority::select`): owned entities first, written even in debt and counted
-  (`owned_in_debt`); then due entities, those whose age reached `tick_rate / min_hz`, oldest
-  first; then the top `k` by priority. The first entry that does not fit ends the walk, so a lower
+  (`owned_in_debt`); then due entities, those whose age reached `tick_rate / min_hz`, most
+  ticks past its deadline first (earliest deadline first); then the top `k` by priority. The first entry that does not fit ends the walk, so a lower
   priority never overtakes a higher one. Due entries held back count as `deadline_misses`.
   `max_hz` skips an entity sent under `tick_rate / max_hz` ago; it waits in the queue.
 - **The backlog.** What the budget holds back goes into a per-client backlog sorted by `(base
@@ -1533,6 +1533,15 @@ miss ruled in its appendix. Profile: `reviews/repl07-gate-profile.md`.
   first, so when they alone fill the cap, an unchanged one that missed the last send still goes,
   the next in turn; otherwise an unchanged weapon waited forever behind ten moving projectiles
   (`owned_projectiles_never_starve` in `euc_gameplay_net`, caught by the full CI run).
+  The bound (PR review): with I unchanged owned entities, each is resent within 2·I ticks, and
+  at most one goes past the cap a send. Owned bytes written below the budget's debt floor go
+  uncharged, as owned writes in debt always did, so sustained owned overload can exceed the
+  average rate; `owned_in_debt` shows it. Tested by `idle_owned_entities_take_turns_behind_a_full_cap`
+  (`tests/ownership.rs`), which fails without the rule. `owned_resends_deferred` counts both
+  unchanged owned entities that waited their turn and owned writes past the resend list's cap.
+- **Deviation from the appendix:** `ent_prio` still runs per changed entity each tick, O(changes)
+  and about 6 µs on the gated bench, shared by every client, because each entry carries lever 3's
+  per-change body bound as well as the component priority. Accepted in the PR review.
 - **Stats** (R7): `SendReport` gains `budget_bytes`, `budget_deferred`, `deadline_misses`,
   `max_age_ticks`, `owned_in_debt` and `reliable_skipped`. `ClientReplicationStats` fills
   `mean_staleness_ms`, `budget_saturation`, `bytes_per_s` and `sent_entities_per_s`.
@@ -1820,6 +1829,11 @@ item 7) stays refused by `derive(NetCodec)` until this WP gives it a meaning in 
 table. It changes the codec plan, the schema hash and `repl_schema.json`, which needs qa approval.
 
 **From REPL-07.**
+- **Far-prop staleness (PR #385 review).** Measure far props at class `min_hz` 2 (a 30-tick
+  deadline) on `bench_repl_16x60` and `bandwidth_golden` at the default budget, and adopt it as
+  the default if the near-entity staleness rows still hold. If they do not, bring the trade-off
+  back to review with the numbers. At `min_hz` 1 the "≤ 500 ms p99" row is missed for far props
+  under saturation (58 ticks at p99) and the 1 s hard limit is met.
 - **Bucketed priorities (option B).** If the 150-client gate needs it, the next step is age bands
   × weight classes in place of the backlog's scan, `k`-heap and selection sort. The order becomes
   approximate within a band, which changes the goldens.

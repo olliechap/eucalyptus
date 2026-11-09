@@ -381,7 +381,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
   priority × `clamp(1 − d/r, 0.05, 1)²` × 2 in view × the policy scale, computed in the relevancy
   pass and cached per held record against a relevancy epoch (2 bytes per record).
 - **Selection.** Owned entities first (written in debt, counted); entities whose age reached
-  `tick_rate / min_hz` next, oldest first; then the top `k` by priority. The first entry that
+  `tick_rate / min_hz` next, most ticks past its deadline first (earliest deadline first); then
+  the top `k` by priority. The first entry that
   does not fit ends the walk. `max_hz` holds an entity in the queue.
 - **Backlog.** What the budget holds back stays in a per-client backlog in `(base tick,
   NetEntity)` order. A send judges only its head: every due entry, then entries until the largest
@@ -392,6 +393,11 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
   deferred, into debt floored at a second of the peak.
 - **Reliable steps.** Merged instead of re-sorted, and a snapshot-only change whose bounded body
   fits the client's limit skips the oversize check (`reliable_skipped`).
+- **Owned turns.** Under REPL-24's cap of 8 owned entries a send, an unchanged owned entity that
+  missed the last send still goes when changed ones fill the cap: each of I unchanged ones is
+  resent within 2·I ticks, at most one past the cap a send.
+- **Deviation.** `ent_prio` runs per changed entity each tick (about 6 µs), since it carries the
+  oversize skip's body bound.
 - **Stats.** `SendReport` gains `budget_bytes`, `budget_deferred`, `deadline_misses`,
   `max_age_ticks`, `owned_in_debt` and `reliable_skipped`; `ClientReplicationStats` fills
   `mean_staleness_ms`, `budget_saturation`, `bytes_per_s` and `sent_entities_per_s`.
@@ -1392,6 +1398,9 @@ Server measured on the dedicated-server reference VM; client on console baseline
 | Server meshing: gateway CPU per client | ≤ 30 µs per send | 60 µs | `bench_gateway` |
 
 Not met at P3b (0.59 to 0.64 ms, REPL-07); gate carried to REPL-12.
+
+Any relevant entity ≤ 500 ms p99: not met at P3b for far props (58 ticks at p99 in
+`bandwidth_golden`, class `min_hz` 1, saturated); 1 s hard met.
 
 Allocation rule: zero heap allocation per tick after warm-up (arenas and reused buffers).
 

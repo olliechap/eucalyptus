@@ -236,8 +236,9 @@ pub struct SendReport {
     pub history_refused: u32,
     /// `Ownership` messages sent.
     pub ownership: u32,
-    /// Owned entities sent past the resend-until-acked cap (8 per client per tick), which
-    /// resend only on loss.
+    /// Owned entities held past the cap of 8 per client per tick: unchanged owned entities that
+    /// wait their turn (REPL-24, REPL-07), and owned writes past the resend-until-acked list's
+    /// cap, which resend only on loss. Both are counted here.
     pub owned_resends_deferred: u32,
     /// Entities the reliable path (`Despawn`, `Spawn`, `EventState`) looked at, over every
     /// client: with nothing changed, none (REPL-20).
