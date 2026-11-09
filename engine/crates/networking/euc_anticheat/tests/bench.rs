@@ -16,7 +16,6 @@
 //! own sending is not timed.
 
 #[path = "../../euc_replication/tests/common/mod.rs"]
-#[allow(dead_code)]
 mod common;
 
 use euc_anticheat::{

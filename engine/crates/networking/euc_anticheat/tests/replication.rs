@@ -3,7 +3,6 @@
 //! as a host passes it. Replication's test harness is shared from its `tests/common`.
 
 #[path = "../../euc_replication/tests/common/mod.rs"]
-#[allow(dead_code)]
 mod common;
 
 use common::rpcs::*;
