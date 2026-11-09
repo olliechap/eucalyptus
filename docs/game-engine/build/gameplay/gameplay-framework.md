@@ -1366,7 +1366,7 @@ and 10.6.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | VFX-11 | todo |
+| P3b | M | VFX-11 | review |
 
 **Scope.** The gameplay authority VFX-11 draws (VFX-D6). A `SightBlocker` component holds an
 `euc_math::SightVolume` computed from replicated spawn data and the tick by one function the
@@ -1380,6 +1380,16 @@ the threshold line matches the opacity VFX draws at floor 1.
 
 **Spec.** This module's spec (sight and perception); [vfx](../../modules/rendering/vfx.md), Smoke
 grenades and competitive fairness; [behavior](../../modules/game-ai/behavior.md), perception.
+
+**Built (2026-11-09).** `euc_gameplay/src/sight.rs`: `SmokeSpawn`, `SmokeShape`, `SightBlocker`, `smoke_volume`, `SightBlocking` (`gameplay.sight_block_opacity`, live, 0.9), `sight_blockers_at`, `sight_blocked` and `smoke_volumes_at`, and the `gameplay.sight_blockers` system, which `GameplayPlugin` or `BotsPlugin` adds before `ai.perceive`.
+
+The Scope's client emitter is only half built. `euc_gameplay` is `shared`, and the side check (`xtask/src/sides.rs`) refuses even an optional dependency on the client-only `euc_vfx`. No client crate depends on gameplay either. So gameplay gives `smoke_volumes_at`, and a client sets each `Occluding` emitter's occluder from it every frame; `a_smoke_emitter_follows_its_volume` does this through a dev-dependency. An engine-side system needs a client crate above both, which means a new `layers.ron` entry: a person's call.
+
+`euc_behavior/src/sight.rs` adds `SightBlockers` (volumes and a blocking depth). It is read in `perceive` per sight point and in the EQS `LineOfSight` test through the new `EqsEnv::sight_blockers`.
+
+`euc_gameplay_net/src/sight.rs` adds `NetSightBlocker`, a snapshot component for all clients. Its centre is `f64` bits and its start tick an `i64`, since reflection has no `u64`; everything else is raw `f32` and `u32`. It also adds `make_networked_smoke` and the client's `gameplay_net.follow_sight_blockers`.
+
+In the bot test, the bot first sees its target at tick 78, the 38th tick of the 60-tick fade. That is the first tick at which the core line's depth, 6 × (ticks left) / 60, falls below −ln(0.1) ≈ 2.303. The gameplay tests (`a_bot_behind_smoke_does_not_see_its_target_until_it_thins`, `the_threshold_line_matches_the_opacity_vfx_draws_at_floor_one`, `a_volume_grows_holds_and_thins_by_tick`, `a_smoke_emitter_follows_its_volume`), `server_and_client_volumes_are_bit_equal_at_a_tick` (a sphere and a rotated box, every tick of their lives) and `smoke_spawn_data_round_trips_exactly` pass. The new public API (`SightBlocker`, `SmokeSpawn`, `SightBlocking`, `SightBlockers`, `EqsEnv::sight_blockers`, `NetSightBlocker`) is for a person's review.
 
 ### GAME-33 Top-down movement crate
 

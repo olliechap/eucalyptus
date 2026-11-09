@@ -371,6 +371,10 @@ pub fn perceive(world: &mut World) {
         per_observer[oi].push((ti, dist));
     }
 
+    // Smoke (GAME-32): a sight point behind enough sight-blocking volume is not seen.
+    let smoke = world
+        .resource::<crate::SightBlockers>()
+        .filter(|b| !b.volumes.is_empty());
     // One batch of rays per observer, so each excludes its own body.
     if let Some(physics) = world.resource::<PhysicsWorld>() {
         let jobs = world
@@ -412,11 +416,10 @@ pub fn perceive(world: &mut World) {
                             h.entity == Some(targets[ti].entity) || h.distance >= ray.max_dist - 0.3
                         }
                     };
-                    if clear {
-                        let point =
-                            targets[ti]
-                                .pos
-                                .offset(Vec3::new(0.0, targets[ti].points[p], 0.0));
+                    let point = targets[ti]
+                        .pos
+                        .offset(Vec3::new(0.0, targets[ti].points[p], 0.0));
+                    if clear && !smoke.is_some_and(|b| b.blocks(o.eye, point)) {
                         s.seen = Some((dist, point));
                         break;
                     }

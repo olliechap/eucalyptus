@@ -66,6 +66,7 @@ mod present;
 mod save;
 pub mod scenario;
 mod shake;
+mod sight;
 mod tags;
 
 #[cfg(feature = "tools")]
@@ -132,6 +133,10 @@ pub use scenario::{
     ScenarioStep,
 };
 pub use shake::{CameraClock, ShakeAt, ShakeTriggers};
+pub use sight::{
+    sight_blocked, sight_blockers_at, smoke_volume, smoke_volumes_at, SightBlocker, SightBlocking,
+    SmokeShape, SmokeSpawn, SIGHT_BLOCKERS,
+};
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
 
 // GAME-22: the camera types used to be re-exported here. `#[deprecated]` has no effect on a

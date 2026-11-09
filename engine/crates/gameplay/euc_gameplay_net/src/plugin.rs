@@ -124,6 +124,7 @@ impl GameplayNetPlugin {
         builder.register::<crate::NetProjectile>()?;
         builder.register::<crate::NetProjectileSpec>()?;
         builder.register::<euc_netcode::SpawnKey>()?;
+        builder.register::<crate::NetSightBlocker>()?;
         Ok(())
     }
 
@@ -240,7 +241,14 @@ impl GameplayNetPlugin {
                     crate::record::record_motion,
                 );
             }
-            NetSide::Client => world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns),
+            NetSide::Client => {
+                world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns);
+                world.add_system_before(
+                    SYNC_IN,
+                    desc(crate::sight::FOLLOW_SIGHT_BLOCKERS),
+                    crate::sight::follow_sight_blockers,
+                );
+            }
         }
     }
 }

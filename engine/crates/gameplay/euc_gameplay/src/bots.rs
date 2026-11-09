@@ -103,6 +103,21 @@ impl BotsPlugin {
             },
             sync_bot_eyes,
         );
+        // Smoke for perception (GAME-32), when `GameplayPlugin` has not added it.
+        if !world
+            .system_names()
+            .any(|n| n == crate::sight::SIGHT_BLOCKERS)
+        {
+            world.add_system_before(
+                euc_behavior::PERCEIVE,
+                SystemDesc {
+                    name: crate::sight::SIGHT_BLOCKERS,
+                    reads: &[],
+                    writes: &[GAMEPLAY_ACCESS],
+                },
+                crate::sight::sight_blockers,
+            );
+        }
     }
 }
 

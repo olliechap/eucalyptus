@@ -96,6 +96,19 @@ impl GameplayPlugin {
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
         world.add_system_between(RESPAWN, CAMERA, desc(LOUDNESS), crate::loudness::loudness);
+        // After everything that moves this tick and before behaviour perceives (GAME-32), unless
+        // `BotsPlugin` added it first.
+        if !world
+            .system_names()
+            .any(|n| n == crate::sight::SIGHT_BLOCKERS)
+        {
+            world.add_system_between(
+                LOUDNESS,
+                CAMERA,
+                desc(crate::sight::SIGHT_BLOCKERS),
+                crate::sight::sight_blockers,
+            );
+        }
         world.add_system_before(SAVES, desc(CAMERA), camera);
         world.add_system_before(CAMERA, desc(CAMERA_SHAKE), crate::shake::start_shakes);
         world.add_system_with(desc(SAVES), saves);

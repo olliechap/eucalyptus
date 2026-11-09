@@ -164,6 +164,7 @@ impl Scene {
             physics: &self.a.query,
             sight_filter: &self.sight,
             cover: Some(&self.cover),
+            sight_blockers: None,
         }
     }
 }

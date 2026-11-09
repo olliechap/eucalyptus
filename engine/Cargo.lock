@@ -1280,6 +1280,7 @@ dependencies = [
  "euc_physics",
  "euc_platform",
  "euc_reflect",
+ "euc_vfx",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
