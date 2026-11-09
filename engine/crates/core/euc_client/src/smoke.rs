@@ -16,21 +16,17 @@ pub const SMOKE_OCCLUDERS: &str = "client.smoke_occluders";
 pub fn draw_smoke(world: &mut World, tick: u64) -> u32 {
     let mut written = 0;
     for (entity, volume) in euc_gameplay::smoke_volumes_at(world, tick) {
-        let Some(emitter) = world.get::<Emitter>(entity) else {
+        let Some(emitter) = world.get_mut::<Emitter>(entity) else {
             continue;
         };
         if emitter.importance != VfxImportance::Occluding {
             continue;
         }
-        let Some(occluder) = emitter.occluder else {
+        let Some(occluder) = emitter.occluder.as_mut() else {
             continue;
         };
-        if occluder.volume == volume {
-            continue;
-        }
-        let mut emitter = emitter.clone();
-        emitter.occluder = Some(euc_vfx::Occluder { volume, ..occluder });
-        if world.insert(entity, emitter).is_ok() {
+        if occluder.volume != volume {
+            occluder.volume = volume;
             written += 1;
         }
     }

@@ -77,7 +77,8 @@ fn old_save_ids_migrate_to_guids() {
             patched: 1,
             spawned: 1,
             despawned: 0,
-            tombstoned: 0
+            tombstoned: 0,
+            dropped_tombstones: 0,
         }
     );
     assert_eq!(x_of(&world, authored), 1.0);
@@ -125,7 +126,8 @@ fn load_patches_live_entity_by_guid() {
             patched: 1,
             spawned: 0,
             despawned: 0,
-            tombstoned: 0
+            tombstoned: 0,
+            dropped_tombstones: 0,
         }
     );
     assert_eq!(world.alive_count(), count, "no entity spawned");
@@ -165,7 +167,8 @@ fn spawned_persistent_entity_round_trips_with_minted_guid() {
             patched: 0,
             spawned: 1,
             despawned: 0,
-            tombstoned: 0
+            tombstoned: 0,
+            dropped_tombstones: 0,
         }
     );
     let back = fresh
@@ -256,7 +259,8 @@ fn quickload_removes_entities_spawned_after_the_save() {
             patched: 2,
             spawned: 0,
             despawned: 1,
-            tombstoned: 0
+            tombstoned: 0,
+            dropped_tombstones: 0,
         }
     );
     assert!(!world.is_alive(late));
