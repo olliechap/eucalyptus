@@ -216,12 +216,15 @@ impl Inbox {
     }
 }
 
-/// The per-source budget for `config`: twice `net.recv_datagrams_per_s` and twice its burst, so
-/// an honest peer, which the connection budget already bounds, never comes near it.
-fn source_rate(config: &TransportConfig) -> (u32, u32) {
+/// The per-source budget for `config` on an inbox of `inbox_slots`: twice
+/// `net.recv_datagrams_per_s`, holding twice its burst but never more than an eighth of the
+/// inbox, so one source cannot fill the inbox it shares with every other peer on its thread
+/// (`reviews/tran17-pr384-review.md`). An honest client's peak in one tick stays far below it.
+fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
+    let cap = u32::try_from(inbox_slots / 8).unwrap_or(u32::MAX).max(1);
     (
         config.recv_datagrams_per_s.saturating_mul(2),
-        config.recv_burst.saturating_mul(2),
+        config.recv_burst.saturating_mul(2).min(cap),
     )
 }
 
@@ -312,7 +315,7 @@ impl ServerUdpIo {
             Some(config.socket_buffer),
             config.dscp,
             IO_SLOTS - IO_BATCH,
-            source_rate(config),
+            source_rate(config, IO_SLOTS - IO_BATCH),
         )
     }
 
@@ -757,6 +760,40 @@ mod tests {
         let fresh = SocketAddr::from(([10, 0, 0, 3], 1));
         assert!(tiny.admit(fresh, late));
         assert!(tiny.entries.iter().flatten().any(|e| e.from == fresh));
+    }
+
+    #[test]
+    fn an_honest_source_at_the_bound_is_never_dropped() {
+        // The help's bound at 1,000 fps: 4 datagrams a frame, 4,000 a second, read by the IO
+        // thread in batches of up to 64 stamped together.
+        let config = TransportConfig::default();
+        let (per_s, burst) = source_rate(&config, IO_SLOTS - IO_BATCH);
+        assert_eq!(
+            (per_s, burst),
+            (4000, 120),
+            "twice the rate, capped at an eighth"
+        );
+        let mut b = SourceBudget::new(per_s, burst);
+        let t0 = Instant::now();
+        let a = SocketAddr::from(([10, 0, 0, 1], 5000));
+        // Full batches every 16 ms, then batches of 1 to 64 at the times they fill.
+        for k in 0..600u64 {
+            let at = t0 + Duration::from_millis(16 * k);
+            assert_eq!((0..64).filter(|_| b.admit(a, at)).count(), 64, "batch {k}");
+        }
+        let t1 = t0 + Duration::from_millis(16 * 600);
+        let mut sent = 0u64;
+        for k in 0..4000u64 {
+            let size = 1 + (k * 37 % 64);
+            sent += size;
+            // Stamped when the batch's last datagram arrived, at 4 a millisecond.
+            let at = t1 + Duration::from_micros(sent * 250);
+            assert_eq!(
+                (0..size).filter(|_| b.admit(a, at)).count() as u64,
+                size,
+                "batch {k}"
+            );
+        }
     }
 
     fn peer() -> PlatformUdp {

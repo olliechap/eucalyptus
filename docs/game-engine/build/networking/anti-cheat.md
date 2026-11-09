@@ -166,7 +166,7 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   anti-cheat's own share is 0.0136 ms of the flooded tick (0.4%). Meeting the gate needs
   transport to shed a connected flooder's datagrams before it decrypts them; that is
   transport's work, not anti-cheat's. Neither number is in a gate row. TRAN-17 (review) now
-  owns the gate and meets it on the batched UDP path: the flood adds 0.177 ms (1.48%); see its
+  owns the gate and meets it on the batched UDP path: the flood adds 0.138 ms (1.15%); see its
   Built note.
 - **Not done here.** The streak shape in `SYNTH_RATE`'s detail (N1) and the FNV code table (N2)
   wait for the case log. The lag-compensation signals are a follow-up on ACHT-07.
@@ -275,7 +275,9 @@ manifest, missing heartbeat: disconnect in competitive; no disconnect in PIE). A
 transport's flood counters (`TransportStats::rate_limited_drops`,
 `EndpointCounters::flood_drops`, TRAN-17) into the input validator, as `Info`-only evidence:
 the datagrams were never opened, so the counts are unauthenticated and never reach `Review`, a
-restriction or a ban (`reviews/tran17-plan-review.md`).
+restriction or a ban (`reviews/tran17-plan-review.md`). `TransportStats::malformed_packets` is
+`Info`-only for the same reason: anyone with a player's address can raise it with datagrams
+that fail to open (`reviews/tran17-pr384-review.md`, N1).
 
 **Spec.** How it works, Integrity; task slicing step 6.
 

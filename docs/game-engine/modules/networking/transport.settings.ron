@@ -173,7 +173,7 @@
             // never clips a 240 fps client, and a quarter second of it rides out a burst.
             key: "net.recv_datagrams_per_s",
             name: "Datagrams per client per second",
-            help: "The most datagrams a second a server opens from one connected client; the rest are dropped before decryption and counted, so a flooding client costs the server tick little. An honest client sends at most 4 per frame and no more than its send budget allows. A quarter second's worth is held for bursts, and a server's network threads drop a single source's datagrams past twice this rate. The server reads it when it starts.",
+            help: "The most datagrams a second a server opens from one connected client; the rest are dropped before decryption and counted, so a flooding client costs the server tick little. An honest client sends at most 4 per frame and no more than its send budget allows. A quarter second's worth is held for bursts, and a server's network threads drop a single source's datagrams past twice this rate or past a short burst. The server reads it when it starts.",
             section: "Sockets and threads",
             kind: Int(min: 1000, max: 100000),
             default: 2000,
