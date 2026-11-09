@@ -80,6 +80,15 @@ pub fn envelope(p: &MovementParams, mode: MovementMode) -> MovementEnvelope {
     } else {
         (0.0, 0.0)
     };
+    let jump_apex_m = match mode {
+        MovementMode::Walking
+        | MovementMode::Sprinting
+        | MovementMode::Crouching
+        | MovementMode::Sliding
+        | MovementMode::Falling
+        | MovementMode::Climbing => pos(p.jump_height),
+        _ => 0.0,
+    };
     MovementEnvelope {
         max_horizontal_mps: horizontal,
         max_up_mps: up,
@@ -87,6 +96,7 @@ pub fn envelope(p: &MovementParams, mode: MovementMode) -> MovementEnvelope {
         max_accel_mps2: accel,
         step_up_m,
         snap_down_m,
+        jump_apex_m,
     }
 }
 

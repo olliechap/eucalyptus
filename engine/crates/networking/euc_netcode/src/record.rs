@@ -82,6 +82,12 @@ pub struct ServerMotion {
     pub feet: WorldPos,
     /// Its movement mode's code, as in [`crate::ValidationLimits`].
     pub mode: u8,
+    /// Its eye's height above the feet this tick, crouch included: where the visibility policy
+    /// looks from and aims at (ACHT-03).
+    pub eye_height_m: f32,
+    /// How far to either side of its view point the client's view may sit: a third-person
+    /// camera's shoulder offset, 0 in first person (ACHT-03).
+    pub view_side_m: f32,
     /// The last server tick on which something other than the pawn's own movement step moved it
     /// (a respawn, a warp, an impulse, a carrying body, an externally driven mode). A stamp, not
     /// a flag, so a reader that runs less often than every tick cannot miss one.
@@ -107,7 +113,9 @@ impl ServerMotion {
 pub struct FireBucket {
     tokens: f64,
     /// The server tick of the last spend; `None` before the first.
-    last_tick: Option<u64>,
+    refilled_at: Option<u64>,
+    /// The server tick of the last shot, spent or only noted.
+    last_shot: Option<u64>,
     spent: u64,
     overdrawn: u64,
     last_overdraw_tick: Option<u64>,
@@ -127,14 +135,15 @@ impl FireBucket {
     pub fn spend(&mut self, limits: &FireLimits, tick: u64, tick_hz: u32) -> bool {
         let rate = f64::from(limits.rounds_per_s);
         let cap = Self::capacity(limits);
-        self.tokens = match self.last_tick {
+        self.tokens = match self.refilled_at {
             None => cap,
             Some(last) => {
                 let dt = tick.saturating_sub(last) as f64 / f64::from(tick_hz.max(1));
                 (self.tokens + rate * dt).min(cap)
             }
         };
-        self.last_tick = Some(tick);
+        self.refilled_at = Some(tick);
+        self.last_shot = Some(tick);
         self.spent += 1;
         if !(rate.is_finite() && rate > 0.0) {
             return true;
@@ -149,6 +158,17 @@ impl FireBucket {
             self.last_overdraw_tick = Some(tick);
             false
         }
+    }
+
+    /// Notes a server shot at `tick` without judging it: a weapon with no fire limits. The
+    /// bucket's tokens are untouched; [`Self::last_tick`] reports it.
+    pub fn note_shot(&mut self, tick: u64) {
+        self.last_shot = Some(tick);
+    }
+
+    /// The server tick of the weapon's last server shot, spent or noted.
+    pub fn last_tick(&self) -> Option<u64> {
+        self.last_shot
     }
 
     /// Tokens after the last spend.
@@ -228,6 +248,8 @@ mod tests {
             tick: 10,
             feet: WorldPos::default(),
             mode: 0,
+            eye_height_m: 1.6,
+            view_side_m: 0.0,
             discontinuity_tick: Some(8),
         };
         assert!(s.discontinuity_since(7));

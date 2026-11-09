@@ -28,7 +28,7 @@
 //!
 //! let mut limits = ValidationLimits::new(60);
 //! let run = MovementEnvelope { max_horizontal_mps: 5.0, max_up_mps: 0.0, max_down_mps: 0.0,
-//!     max_accel_mps2: 50.0, step_up_m: 0.0, snap_down_m: 0.0 };
+//!     max_accel_mps2: 50.0, step_up_m: 0.0, snap_down_m: 0.0, jump_apex_m: 0.0 };
 //! limits.set_movement(&[(0, run)]);
 //! limits.set_fire(&[(0, FireLimits::derive(600.0, Some(1), 1, (0.0, 2.0), 1.5, 60))]);
 //! assert_eq!(limits.fire(0).unwrap().min_interval_ticks, 6);
@@ -55,6 +55,10 @@ pub struct MovementEnvelope {
     pub step_up_m: f32,
     /// The furthest a grounded pawn snaps down to the ground in one tick, in metres.
     pub snap_down_m: f32,
+    /// The highest a pawn rises in a jump from this mode, in metres; 0 for a mode it cannot jump
+    /// from. A displacement bound: anti-cheat's visibility policy raises the viewer's eye by it
+    /// to cover a jump-peek (ACHT-03).
+    pub jump_apex_m: f32,
 }
 
 impl MovementEnvelope {
@@ -67,6 +71,7 @@ impl MovementEnvelope {
         max_accel_mps2: f32::MAX,
         step_up_m: f32::MAX,
         snap_down_m: f32::MAX,
+        jump_apex_m: f32::MAX,
     };
 
     /// The larger of `self` and `other` in every field.
@@ -78,6 +83,7 @@ impl MovementEnvelope {
             max_accel_mps2: self.max_accel_mps2.max(other.max_accel_mps2),
             step_up_m: self.step_up_m.max(other.step_up_m),
             snap_down_m: self.snap_down_m.max(other.snap_down_m),
+            jump_apex_m: self.jump_apex_m.max(other.jump_apex_m),
         }
     }
 
@@ -89,6 +95,7 @@ impl MovementEnvelope {
             || self.max_accel_mps2 < other.max_accel_mps2
             || self.step_up_m < other.step_up_m
             || self.snap_down_m < other.snap_down_m
+            || self.jump_apex_m < other.jump_apex_m
     }
 }
 
@@ -439,6 +446,7 @@ mod tests {
             max_accel_mps2: speed * 10.0,
             step_up_m: 0.45,
             snap_down_m: 0.3,
+            jump_apex_m: 1.2,
         }
     }
 

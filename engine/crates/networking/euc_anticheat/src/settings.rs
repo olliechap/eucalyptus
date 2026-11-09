@@ -14,6 +14,12 @@ pub struct AntiCheatSettings {
     pub los_sample_n: u32,
     /// `anticheat.visibility_hysteresis_ms`, 0 to 1000.
     pub visibility_hysteresis_ms: u32,
+    /// `anticheat.visibility_hearing_m`, 0 to 200: the fallback hearing floor.
+    pub visibility_hearing_m: f32,
+    /// `anticheat.visibility_rejudge_ticks`, 1 to 4.
+    pub visibility_rejudge_ticks: u32,
+    /// `anticheat.visibility_max_rays`, 8 to 4096.
+    pub visibility_max_rays: u32,
     /// `anticheat.model_threshold`, 0 to 1.
     pub model_threshold: f32,
     /// `anticheat.integrity_required`.
@@ -56,6 +62,9 @@ impl Default for AntiCheatSettings {
             movement_slack: 1.05,
             los_sample_n: 4,
             visibility_hysteresis_ms: 150,
+            visibility_hearing_m: 20.0,
+            visibility_rejudge_ticks: 2,
+            visibility_max_rays: 64,
             model_threshold: 0.97,
             integrity_required: false,
             heartbeat_s: 30,
@@ -99,6 +108,15 @@ impl AntiCheatSettings {
         }
         if let Some(v) = num("anticheat.visibility_hysteresis_ms", 0.0, 1000.0) {
             out.visibility_hysteresis_ms = v as u32;
+        }
+        if let Some(v) = num("anticheat.visibility_hearing_m", 0.0, 200.0) {
+            out.visibility_hearing_m = v as f32;
+        }
+        if let Some(v) = num("anticheat.visibility_rejudge_ticks", 1.0, 4.0) {
+            out.visibility_rejudge_ticks = v as u32;
+        }
+        if let Some(v) = num("anticheat.visibility_max_rays", 8.0, 4096.0) {
+            out.visibility_max_rays = v as u32;
         }
         if let Some(v) = num("anticheat.model_threshold", 0.0, 1.0) {
             out.model_threshold = v as f32;

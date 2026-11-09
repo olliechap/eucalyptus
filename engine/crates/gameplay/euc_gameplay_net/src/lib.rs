@@ -64,7 +64,7 @@ mod record;
 mod validation;
 mod weapon;
 
-pub use interest::PUBLISH_INTEREST;
+pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
     NetPawnRig, NetShoulder,
@@ -74,7 +74,8 @@ pub use plugin::{
     PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
 };
 pub use projectile::{
-    NetProjectile, NetProjectileSpec, PROJECTILE_POSITION_RANGE, PROJECTILE_VELOCITY_RANGE,
+    NetProjectile, NetProjectileClass, NetProjectileSpec, PROJECTILE_POSITION_RANGE,
+    PROJECTILE_VELOCITY_RANGE,
 };
 pub use record::{
     mark_discontinuity, MotionDiscontinuity, RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,

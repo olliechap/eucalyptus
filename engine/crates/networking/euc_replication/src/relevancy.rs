@@ -199,13 +199,41 @@ pub enum RelevancyMode {
 }
 
 /// One candidate a policy judges.
+///
+/// Fields may be added: outside this crate, build one with [`RelevancyCandidate::new`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RelevancyCandidate {
     pub entity: NetEntity,
     pub class: NetClass,
     pub distance_m: f32,
     /// In front of the view: `direction · (entity − view) ≥ 0`, or the view has no direction.
     pub in_view: bool,
+    /// The server entity, so a policy can read the candidate's components (ACHT-03).
+    pub source: Entity,
+    /// Where replication places it: its `NetOrigin` this pass.
+    pub origin: WorldPos,
+}
+
+impl RelevancyCandidate {
+    /// A candidate, for policies' tests and tools; replication builds its own.
+    pub fn new(
+        entity: NetEntity,
+        class: NetClass,
+        source: Entity,
+        origin: WorldPos,
+        view: Option<WorldPos>,
+    ) -> Self {
+        let distance_m = view.map_or(0.0, |v| origin.distance(v) as f32);
+        Self {
+            entity,
+            class,
+            distance_m,
+            in_view: true,
+            source,
+            origin,
+        }
+    }
 }
 
 /// A policy's verdict on one candidate.
@@ -226,6 +254,13 @@ pub struct RelevancyVerdicts {
 }
 
 impl RelevancyVerdicts {
+    /// `len` verdicts, each `Keep`, for policies' tests and tools.
+    pub fn new(len: usize) -> Self {
+        let mut v = Self::default();
+        v.reset(len);
+        v
+    }
+
     fn reset(&mut self, len: usize) {
         self.verdicts.clear();
         self.verdicts.resize(len, RelevancyVerdict::Keep);
@@ -353,7 +388,22 @@ pub struct ClientView<'a> {
     relevant: &'a [NetEntity],
 }
 
-impl ClientView<'_> {
+impl<'a> ClientView<'a> {
+    /// A client's view, for policies' tests and tools; replication builds its own.
+    pub fn new(
+        connection: ConnectionId,
+        view: Option<ViewPoint>,
+        team: Option<NetTeam>,
+        relevant: &'a [NetEntity],
+    ) -> Self {
+        Self {
+            connection,
+            view,
+            team,
+            relevant,
+        }
+    }
+
     pub fn connection(&self) -> ConnectionId {
         self.connection
     }
@@ -561,6 +611,8 @@ struct ClassRel {
 #[derive(Clone, Copy, Debug)]
 struct Placement {
     net: NetEntity,
+    /// The server entity.
+    entity: Entity,
     class: u16,
     origin: Option<DVec3>,
     owner: Option<ConnectionId>,
@@ -648,6 +700,8 @@ impl ClientRelevancy {
 #[derive(Clone, Copy, Debug)]
 struct Cand {
     net: NetEntity,
+    source: Entity,
+    origin: DVec3,
     class: u16,
     d2: f64,
     in_view: bool,
@@ -963,6 +1017,7 @@ impl Relevancy {
     pub fn add(
         &mut self,
         net: NetEntity,
+        entity: Entity,
         class: NetClass,
         origin: Option<DVec3>,
         owner: Option<ConnectionId>,
@@ -977,6 +1032,7 @@ impl Relevancy {
         }
         let p = Placement {
             net,
+            entity,
             class: class.index(),
             origin: None,
             owner: None,
@@ -1249,6 +1305,8 @@ impl Relevancy {
                     if d2 <= c.r2 || (was && d2 <= c.stay2) {
                         self.cands.push(Cand {
                             net,
+                            source: p.entity,
+                            origin,
                             class: p.class,
                             d2,
                             in_view: in_view(dir, at, origin),
@@ -1315,6 +1373,8 @@ impl Relevancy {
                 }
                 self.cands.push(Cand {
                     net,
+                    source: p.entity,
+                    origin,
                     class: p.class,
                     d2: dist2(origin, view.position.0),
                     in_view: in_view(view.direction, view.position.0, origin),
@@ -1361,6 +1421,8 @@ impl Relevancy {
                             class: NetClass::new(c.class),
                             distance_m: c.d2.sqrt() as f32,
                             in_view: c.in_view,
+                            source: c.source,
+                            origin: WorldPos(c.origin),
                         });
                         self.policy_idx.push(i as u32);
                     }

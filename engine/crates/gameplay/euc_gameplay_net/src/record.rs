@@ -118,6 +118,8 @@ pub(crate) fn record_motion(world: &mut World) {
         };
         let feet = t.position;
         let mode = mode_code(m.mode);
+        let eye_height_m =
+            euc_gameplay::eye_of(world, pawn).map_or(0.0, |e| (e.0.y - feet.0.y) as f32);
         let carried = m
             .ground_body
             .zip(query.as_ref())
@@ -147,6 +149,8 @@ pub(crate) fn record_motion(world: &mut World) {
                 tick,
                 feet,
                 mode,
+                eye_height_m,
+                view_side_m: crate::interest::view_side(world, pawn),
                 discontinuity_tick,
             },
         );

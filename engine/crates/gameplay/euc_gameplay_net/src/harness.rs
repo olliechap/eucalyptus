@@ -370,6 +370,8 @@ pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     b.register_class(NetClassDesc::new("prop", 150.0)).unwrap();
     b.register_class(NetClassDesc::new("weapon", 150.0))
         .unwrap();
+    b.register_class(NetClassDesc::new("projectile", 150.0))
+        .unwrap();
     Arc::new(b.finish(world).unwrap())
 }
 
@@ -468,6 +470,8 @@ pub struct Scene {
     pub clients: Vec<Client>,
     pub pawns: Vec<Entity>,
     pub frames_per_tick: u32,
+    /// The server's replication core, for relevancy checks.
+    pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
 }
 
 pub struct Link {
@@ -514,6 +518,7 @@ impl Scene {
         let (mut world, course) = game_world(None);
         plugin(NetSide::Server).install(&mut world);
         let reg = registry(&mut world);
+        world.insert_resource(crate::NetProjectileClass(reg.class("projectile").unwrap()));
         let class = reg.class("pawn").unwrap();
         let mut pawns = Vec::new();
         for i in 0..clients {
@@ -558,6 +563,7 @@ impl Scene {
         // Spatial relevancy, fed by `gameplay_net.publish_interest` (GAME-41).
         let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
         server.add_plugin(&replication).unwrap();
+        let replication_server = replication.server().expect("a server plugin");
         let server_records = Records::default();
         let netcode = NetcodeServerPlugin::new(
             &replication,
@@ -746,6 +752,7 @@ impl Scene {
             clients: out,
             pawns,
             frames_per_tick: setup.frames_per_tick,
+            replication: replication_server,
         }
     }
 
