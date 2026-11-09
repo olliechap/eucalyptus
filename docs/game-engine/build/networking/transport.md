@@ -1004,21 +1004,32 @@ changes, all made).
     - eight clients that connect together and send from their first tick, before and after the
       set holds them, are never shed;
     - over real sockets, a flood from 256 rotating ports on four connected clients' IP:
-      - all 400 of their reliable messages arrive;
-      - a client from 127.0.0.3 joins in 3 steps;
-      - one from the flooder's IP did not join in 400 steps (reported, as ruled);
+      - all 400 of their reliable messages arrive while the flood is still running, and the
+        inbox never overflows;
+      - a client from 127.0.0.3 joins in 3 steps, every run;
+      - one from the flooder's IP shares that IP's bucket, so its join is delayed by chance
+        while the flood lasts. Over 14 runs (7 by the PR review, 7 here) it joined in 3, 3, 3, 51,
+        93, 131, 158, 190, 223, 295, 355 and 373 steps, and twice not within the 400 steps of
+        the flood. That is the ruled risk, reported and not asserted; once the flood stops it
+        must join within 3,000 steps (it took 26), so it is a stall, not a lockout;
       - about 204,000 datagrams were shed by the IP budget.
   - `tests/batched_io_alloc.rs`: a publish of 100 addresses and its copy on the IO thread
     allocate nothing.
 - **The bench**, `bench_server_tick_150_udp` (release, this container), 2,000 ticks with clean,
-  flooded, port-rotating and distributed (255 loopback IPs) ticks interleaved:
-  - honest inputs on time: 3,999, 3,999, 4,001 and 4,001 of 4,000 by kind, and none lost. One
-    input lands a tick late at a kind boundary, so each line is 4,000 of 4,000.
-  - The flood adds 0.129 ms (1.08% of the 12 ms tick; it was 0.138 ms), the rotating flooder
-    0.044 ms (0.37%) and the distributed one 0.044 ms (0.37%), all within the 240 µs gate. The
-    clean tick is 0.103 ms (it was 0.109 ms).
-  - Datagrams the endpoint read per drain, by kind: 9, 262, 77 and 248.
-  - The IO thread spent 1,376 ns of CPU a datagram, with the lookup and hashes included (it was
+  flooded, port-rotating and distributed (255 loopback IPs) ticks interleaved. Each honest input
+  carries the tick it was sent in and is credited to that tick's kind (R1 of the PR review; the
+  first count credited arrivals to the tick they arrived in, which hid lateness).
+  - Over four runs, honest inputs (4,000 a kind) were never lost. A few arrived one tick late,
+    never more: late counts of 0 to 2 a kind in each run, clean ticks included, so it is
+    scheduling jitter in the bench's 50 ms settle, not the flood. By clean, flooded, rotating
+    and distributed: [1, 2, 2, 1], [0, 1, 0, 0], [2, 2, 2, 2] and [1, 1, 0, 0]. In the first run a
+    flood kind had one late input more than the clean line.
+  - The flood adds 0.136 to 0.145 ms (1.13% to 1.21% of the 12 ms tick; it was 0.138 ms), the
+    rotating flooder 0.057 ms (0.47%) and the distributed one 0.056 ms (0.46%), all within the
+    240 µs gate. The clean tick is 0.105 to 0.109 ms (it was 0.109 ms). An earlier run measured
+    0.129, 0.044 and 0.044 ms.
+  - Datagrams the endpoint read per drain, by kind: 9, 267, 79 and 248.
+  - The IO thread spent 1,404 ns of CPU a datagram, with the lookup and hashes included (it was
     1,415 ns), over 12.3 million datagrams:
     - 3.97 million source drops;
     - 4.06 million IP drops;

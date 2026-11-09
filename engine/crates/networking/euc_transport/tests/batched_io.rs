@@ -346,7 +346,8 @@ fn batched_stamps_are_per_batch_and_increase() {
 /// connected clients. The connected clients' reliable messages all arrive (their addresses are
 /// confirmed), a client from another IP joins during the flood, and the flood is shed by its
 /// IP's budget and the unconfirmed share. A client joining from the flooder's own IP shares that
-/// budget: its join time is reported, not asserted.
+/// budget: its join time during the flood is reported, not asserted (a ruled risk), but once the
+/// flood stops it joins within a bounded number of steps, so it is a stall, not a lockout.
 #[cfg(target_os = "linux")]
 #[test]
 fn confirmed_peers_and_other_ips_get_through_a_port_rotating_flood() {
@@ -434,18 +435,38 @@ fn confirmed_peers_and_other_ips_get_through_a_port_rotating_flood() {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    // Let the last reliable messages land, with the flood over.
-    until("every confirmed client's message arrives", || {
-        got += step(&mut server, &mut clients, &mut ev);
-        got == sent as usize
-    });
+    // Every reliable message arrived while the flood was still running: the confirmed peers'
+    // datagrams went ahead of it, not only after it on a resend.
+    let got_in_flood = got;
     let info = server.socket_info().unwrap();
+    // The flood is over: the joiner on the flooder's IP connects within a bounded wait.
+    const AFTER_FLOOD_STEPS: u32 = 3000;
+    let mut joined_after = None;
+    for k in 0..AFTER_FLOOD_STEPS {
+        if joined_at[1].is_some() {
+            break;
+        }
+        step(&mut server, &mut clients, &mut ev);
+        let now = NetInstant::now();
+        let j = &mut joiners[1];
+        j.flush(now).unwrap();
+        j.poll(now, &mut TransportEvents::default()).unwrap();
+        if j.connection(joined_ids[1])
+            .is_some_and(|c| c.is_connected())
+        {
+            joined_after = Some(k);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     println!(
-        "rotating flood: {sent} reliable messages from confirmed clients, all arrived; a join \
-         from another IP took {:?} steps, one from the flooder's IP {:?}; IO drops: {} by IP \
-         budget, {} by the unconfirmed share, {} by source, {} inbox full",
+        "rotating flood: {sent} reliable messages from confirmed clients, {got_in_flood} arrived \
+         during the flood; a join from another IP took {:?} steps, one from the flooder's IP {:?} \
+         during the flood ({:?} steps after it); IO drops: {} by IP budget, {} by the \
+         unconfirmed share, {} by source, {} inbox full",
         joined_at[0],
         joined_at[1],
+        joined_after,
         info.io_unconfirmed_drops,
         info.io_unconfirmed_cap_drops,
         info.io_source_drops,
@@ -456,4 +477,14 @@ fn confirmed_peers_and_other_ips_get_through_a_port_rotating_flood() {
         "a client from another IP did not join"
     );
     assert!(info.io_unconfirmed_drops > 0, "the flood was not shed");
+    assert_eq!(info.io_dropped, 0, "the inbox overflowed");
+    assert_eq!(
+        got_in_flood, sent as usize,
+        "confirmed peers' messages waited for the flood to end"
+    );
+    assert!(
+        joined_at[1].is_some() || joined_after.is_some(),
+        "the joiner on the flooder's IP did not connect within {AFTER_FLOOD_STEPS} steps of the \
+         flood ending"
+    );
 }

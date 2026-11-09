@@ -361,6 +361,9 @@ mod udp {
         pub spread: Vec<PlatformUdp>,
         /// Datagrams sent to the server since the last poll.
         pub sent: u64,
+        /// The number of the next tick the clients send in: each honest input carries it, so
+        /// the bench credits an input to the tick it was sent in.
+        pub stamp: u32,
     }
 
     impl Net {
@@ -439,6 +442,7 @@ mod udp {
                 rotating,
                 spread,
                 sent: 0,
+                stamp: 0,
             }
         }
 
@@ -448,10 +452,15 @@ mod udp {
             self.now = self.now.add_micros(super::common::TICK_US);
             let now = self.now;
             let input = self.input;
+            let stamp = self.next_stamp();
             for (i, (c, id, ev)) in self.clients.iter_mut().enumerate() {
-                let n = if i == 0 { flood } else { 1 };
+                let (n, payload) = if i == 0 {
+                    (flood, bytes)
+                } else {
+                    (1, &stamp[..])
+                };
                 for _ in 0..n {
-                    let _ = c.connection_mut(*id).unwrap().send(input, bytes);
+                    let _ = c.connection_mut(*id).unwrap().send(input, payload);
                     c.flush(now).unwrap();
                 }
                 self.sent += n as u64;
@@ -465,8 +474,9 @@ mod udp {
             self.now = self.now.add_micros(super::common::TICK_US);
             self.flood_from(n, false);
             self.sent += n as u64;
+            let stamp = self.next_stamp();
             for (c, id, ev) in self.clients.iter_mut().skip(1) {
-                let _ = c.connection_mut(*id).unwrap().send(self.input, &[1]);
+                let _ = c.connection_mut(*id).unwrap().send(self.input, &stamp);
                 c.flush(self.now).unwrap();
                 c.poll(self.now, ev).unwrap();
                 self.sent += 1;
@@ -479,12 +489,18 @@ mod udp {
             self.now = self.now.add_micros(super::common::TICK_US);
             self.flood_from(n, true);
             self.sent += n as u64;
+            let stamp = self.next_stamp();
             for (c, id, ev) in self.clients.iter_mut().skip(1) {
-                let _ = c.connection_mut(*id).unwrap().send(self.input, &[1]);
+                let _ = c.connection_mut(*id).unwrap().send(self.input, &stamp);
                 c.flush(self.now).unwrap();
                 c.poll(self.now, ev).unwrap();
                 self.sent += 1;
             }
+        }
+
+        fn next_stamp(&mut self) -> [u8; 4] {
+            self.stamp += 1;
+            (self.stamp - 1).to_le_bytes()
         }
 
         fn flood_from(&self, n: usize, spread: bool) {
@@ -522,8 +538,8 @@ mod udp {
         }
 
         /// The server's poll (timed by the caller): returns client 0's input arrivals, and
-        /// counts each honest client's inputs into `honest`.
-        pub fn poll(&mut self, flooder: &mut Vec<Vec<u8>>, honest: &mut [u64]) {
+        /// pushes the send tick of each honest input that arrived onto `honest`.
+        pub fn poll(&mut self, flooder: &mut Vec<Vec<u8>>, honest: &mut Vec<u32>) {
             self.server.poll(self.now, &mut self.sev).unwrap();
             flooder.clear();
             for m in &self.sev.messages {
@@ -532,8 +548,9 @@ mod udp {
                 }
                 if m.connection == self.peers[0] {
                     flooder.push(m.payload.to_vec());
-                } else if let Some(k) = self.peers.iter().position(|p| *p == m.connection) {
-                    honest[k - 1] += 1;
+                } else if self.peers.contains(&m.connection) {
+                    let stamp = <[u8; 4]>::try_from(&m.payload[..]).expect("an honest input");
+                    honest.push(u32::from_le_bytes(stamp));
                 }
             }
         }
@@ -586,12 +603,15 @@ fn bench_server_tick_150_udp() {
         v[v.len() / 2]
     };
     let mut arrivals = Vec::new();
-    let mut honest = vec![0u64; udp::HONEST];
+    let mut honest = Vec::new();
     // Tick times by kind: clean, flooded, port-rotating, distributed (TRAN-18).
     let mut times: [Vec<f64>; 4] = Default::default();
     let (mut honest_sent, mut flood_ticks) = (0u64, 0u64);
-    // Honest inputs that arrived the tick they were sent, per tick kind.
+    // Honest inputs by the kind of tick they were sent in (R1 of the PR #386 review): arrived
+    // the tick they were sent, arrived later, and the most ticks late.
     let mut on_time = [0u64; 4];
+    let mut late = [0u64; 4];
+    let mut most_late = [0u32; 4];
     // The datagrams the endpoint read per drain, per kind.
     let mut drained = [0u64; 4];
     let cpu_before = udp::io_thread_cpu();
@@ -614,9 +634,17 @@ fn bench_server_tick_150_udp() {
         let read_before = net.server.counters().datagrams_received;
         #[allow(clippy::disallowed_methods)]
         let start = std::time::Instant::now();
-        let before: u64 = honest.iter().sum();
+        honest.clear();
         net.poll(&mut arrivals, &mut honest);
-        on_time[kind] += honest.iter().sum::<u64>() - before;
+        for &sent in &honest {
+            let (k, behind) = (sent as usize % 4, i as u32 - sent);
+            if behind == 0 {
+                on_time[k] += 1;
+            } else {
+                late[k] += 1;
+                most_late[k] = most_late[k].max(behind);
+            }
+        }
         f.receive(Some(&arrivals), kind == 1);
         f.anticheat();
         let whole = start.elapsed().as_secs_f64() * 1000.0;
@@ -630,16 +658,17 @@ fn bench_server_tick_150_udp() {
     let handled = net.server.counters().datagrams_received + net.io_drops() - received_before;
     let info = net.server.socket_info().unwrap();
     let [c, fl, rot, dist] = times.each_mut().map(median);
-    let lost: Vec<u64> = honest.iter().map(|h| honest_sent - h).collect();
     let per_kind = (honest_sent / 4) * udp::HONEST as u64;
+    let lost: [u64; 4] = std::array::from_fn(|k| per_kind - on_time[k] - late[k]);
     let ticks_per_kind = (honest_sent / 4).max(1);
     println!(
         "anticheat bench, batched UDP, one IO thread, 150 clients, a live flooder at the \
          transport cap: clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
          = {:.2}% of the 12 ms P6 server tick (gate 2%: 0.240 ms); a port-rotating flooder \
          adds {:.4} ms ({:.2}%), a distributed one (255 IPs) {:.4} ms ({:.2}%). Honest inputs \
-         sent {honest_sent} each over {} clients, lost {lost:?}; arrived on time in clean, \
-         flooded, port-rotating and distributed ticks: {on_time:?} of {per_kind} each. \
+         sent in {honest_sent} ticks over {} clients, {per_kind} per kind. By the kind of tick \
+         they were sent in (clean, flooded, port-rotating, distributed): on time {on_time:?}, \
+         late {late:?} (at most {most_late:?} ticks), lost {lost:?}. \
          Datagrams the endpoint read per drain, by kind: {:?}. IO thread: {handled} datagrams, \
          {} source drops, {} unconfirmed-IP drops, {} unconfirmed-share drops, {} inbox drops, \
          CPU {} ({flood_ticks} flood ticks); endpoint shed {} unopened",
