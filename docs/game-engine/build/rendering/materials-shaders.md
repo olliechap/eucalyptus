@@ -284,7 +284,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Seen.** In full CI on commit `2fa9ce1d` (tree `763f32db`), all 7 tests in
 `euc_materials/tests/pso_cook.rs` passed. The process then aborted with
@@ -313,6 +313,25 @@ Until this is fixed, a CI run that aborts on it is not evidence: rerun it, and n
 the PR.
 
 **Spec.** This module's spec; [rhi](../../modules/rendering/rhi.md) for device lifetime.
+
+**Built (2026-11-09).** The fault was ours. Under gdb, two crashes in 150 runs caught it:
+- a detached `euc_rhi.pso` thread (`PipelineCache::send`) was still in lavapipe's `create_graphics_pipelines`, or in `llvm::MCJIT::~MCJIT`, after `main` had returned;
+- the main thread was meanwhile running the exit handlers.
+
+Each job upgraded the thread's `Weak`, so a compile outlived the test that dropped its device. The traces are in `/mnt/project-files/ci-logs/pso-cook-double-free/gdb_crash_*.log`.
+
+The fix (euc_rhi, `src/pipeline.rs`; the protected edit was approved in `reviews/mat15-rhi-fix-ruling.md`):
+- The thread's `Sender` and `JoinHandle` live in a `WorkerSlot` that only the cache's handles hold. The thread keeps a `Weak<CacheInner>` and the shared stop, busy and exited flags.
+- The slot's drop, which runs when the last handle drops, sets stop and takes the thread out under its mutex. It releases the mutex, then drops the `Sender` and joins.
+- The thread finishes only the compile in flight; queued jobs stay `Pending`, and later requests compile in the caller.
+- The join never runs on the thread itself, since the thread holds no handle; that branch is a `debug_assert`.
+
+Three new unit tests:
+- `shutdown_joins_the_compile_thread_and_leaves_the_queue_pending`
+- `dropping_the_device_joins_the_compile_thread`
+- `a_handle_on_another_thread_keeps_the_worker_without_deadlock`
+
+They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 parallel runs (`fixed-200-parallel.log`). Before it, 2 of 100 parallel runs and 1 of 50 default runs failed. Mesa 25.2.8 (lavapipe on LLVM 20.1), Ubuntu 24.04.
 
 ## Module rules for implementers
 

@@ -519,7 +519,6 @@ pub(crate) struct CacheInner {
     by_key: Mutex<HashMap<PipelineKey, u32>>,
     modules: Mutex<HashMap<ContentHash, wgpu::ShaderModule>>,
     changed: Condvar,
-    worker: Mutex<Option<mpsc::Sender<Box<Job>>>>,
     /// `wgpu`'s driver-level cache, when the backend has one and a cache path is set.
     driver: Option<wgpu::PipelineCache>,
     disk: Mutex<Disk>,
@@ -548,9 +547,84 @@ struct Disk {
 }
 
 /// Creates and keeps render and compute pipelines, keyed by [`PipelineKey`].
+///
+/// Background compiles run on one `euc_rhi.pso` thread. The cache's handles own it (MAT-15):
+/// when the last handle drops (the device's own goes with the last `Device` clone), the thread
+/// finishes the compile in flight, if any, and is joined before the drop returns. Pipelines still
+/// queued then stay `Pending`. A process must drop its devices before `main` returns: a leaked
+/// device keeps its compile thread running through the process's exit.
 #[derive(Clone)]
 pub struct PipelineCache {
+    worker: Arc<WorkerSlot>,
     inner: Arc<CacheInner>,
+}
+
+/// The background compile thread, held by the cache's handles and never by the thread, which
+/// keeps only a `Weak<CacheInner>` (MAT-15).
+#[derive(Default)]
+struct WorkerSlot {
+    thread: Mutex<Option<WorkerThread>>,
+    /// Set by [`WorkerSlot::shutdown`]: no thread is started again, and new pipelines compile in
+    /// the caller.
+    closed: AtomicBool,
+}
+
+struct WorkerThread {
+    sender: mpsc::Sender<Box<Job>>,
+    handle: std::thread::JoinHandle<()>,
+    flags: Arc<WorkerFlags>,
+}
+
+/// What the compile thread and its owners share.
+#[derive(Default)]
+struct WorkerFlags {
+    /// Asks the thread to stop after the compile in flight.
+    stop: AtomicBool,
+    /// A compile is running.
+    busy: AtomicBool,
+    /// The thread has left its loop.
+    exited: AtomicBool,
+}
+
+impl WorkerSlot {
+    /// Stops and joins the compile thread: it finishes the compile in flight and leaves the
+    /// queued ones `Pending`. No lock is held across the join, since a compile takes the
+    /// cache's locks. Called again, it does nothing.
+    fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let taken = match self.thread.lock() {
+            Ok(mut thread) => thread.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        let Some(WorkerThread {
+            sender,
+            handle,
+            flags,
+        }) = taken
+        else {
+            return;
+        };
+        flags.stop.store(true, Ordering::SeqCst);
+        drop(sender);
+        // The thread holds no handle, so the last one never drops on it.
+        debug_assert_ne!(handle.thread().id(), std::thread::current().id());
+        if handle.thread().id() == std::thread::current().id() {
+            return;
+        }
+        if flags.busy.load(Ordering::SeqCst) {
+            tracing::debug!(
+                target: "euc.rhi",
+                "pipeline cache shutting down: waiting for the compile in flight"
+            );
+        }
+        let _ = handle.join();
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 impl PipelineCache {
@@ -632,6 +706,7 @@ impl PipelineCache {
             }
         });
         Self {
+            worker: Arc::new(WorkerSlot::default()),
             inner: Arc::new(CacheInner {
                 device,
                 features,
@@ -641,7 +716,6 @@ impl PipelineCache {
                 by_key: Mutex::new(HashMap::new()),
                 modules: Mutex::new(HashMap::new()),
                 changed: Condvar::new(),
-                worker: Mutex::new(None),
                 driver,
                 disk: Mutex::new(Disk {
                     fingerprint,
@@ -946,31 +1020,59 @@ impl PipelineCache {
     }
 
     fn send(&self, job: Box<Job>) -> Result<(), Box<Job>> {
-        let Ok(mut worker) = self.inner.worker.lock() else {
+        if self.worker.closed.load(Ordering::SeqCst) {
+            return Err(job);
+        }
+        let Ok(mut thread) = self.worker.thread.lock() else {
             return Err(job);
         };
-        if worker.is_none() {
+        if thread.is_none() {
             let (sender, receiver) = mpsc::channel::<Box<Job>>();
             let weak: Weak<CacheInner> = Arc::downgrade(&self.inner);
+            let flags = Arc::new(WorkerFlags::default());
+            let seen = Arc::clone(&flags);
             let spawned = std::thread::Builder::new()
                 .name("euc_rhi.pso".into())
                 .spawn(move || {
                     while let Ok(job) = receiver.recv() {
-                        match weak.upgrade() {
-                            Some(inner) => inner.compile(*job, false),
-                            None => break,
+                        if seen.stop.load(Ordering::SeqCst) {
+                            break;
                         }
+                        let Some(inner) = weak.upgrade() else {
+                            break;
+                        };
+                        seen.busy.store(true, Ordering::SeqCst);
+                        inner.compile(*job, false);
+                        seen.busy.store(false, Ordering::SeqCst);
                     }
+                    seen.exited.store(true, Ordering::SeqCst);
                 });
-            if spawned.is_err() {
+            let Ok(handle) = spawned else {
                 return Err(job);
-            }
-            *worker = Some(sender);
+            };
+            *thread = Some(WorkerThread {
+                sender,
+                handle,
+                flags,
+            });
         }
-        match worker.as_ref() {
-            Some(sender) => sender.send(job).map_err(|err| err.0),
+        match thread.as_ref() {
+            Some(worker) => worker.sender.send(job).map_err(|err| err.0),
             None => Err(job),
         }
+    }
+
+    /// Stops and joins the compile thread now, as dropping the last handle does.
+    #[cfg(test)]
+    fn shutdown_worker(&self) {
+        self.worker.shutdown();
+    }
+
+    /// The compile thread's flags, while it runs.
+    #[cfg(test)]
+    fn worker_flags(&self) -> Option<Arc<WorkerFlags>> {
+        let thread = self.worker.thread.lock().ok()?;
+        thread.as_ref().map(|t| Arc::clone(&t.flags))
     }
 }
 
@@ -1233,6 +1335,123 @@ impl Drop for CacheInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `n` compute pipelines that differ in their shader, so each is its own compile.
+    fn computes(library: &ShaderLibrary, n: u32) -> Vec<PipelineDesc> {
+        (0..n)
+            .map(|k| {
+                let source = format!(
+                    "var<workgroup> scratch: array<u32, 64>;\n\
+                     @compute @workgroup_size({}) fn main(@builtin(local_invocation_index) i: u32) {{ scratch[i] = i * {k}u + 1u; }}",
+                    1 + k % 64
+                );
+                PipelineDesc::Compute(ComputePipelineDesc {
+                    label: format!("mat15.{k}"),
+                    shader: library.stage(&source, "main"),
+                    layouts: Vec::new(),
+                    push_constant_bytes: 0,
+                })
+            })
+            .collect()
+    }
+
+    fn device() -> Option<crate::Device> {
+        crate::Device::headless().ok()
+    }
+
+    /// MAT-15: shutting down with compiles queued joins the thread; the compile in flight
+    /// finishes and the queued ones stay `Pending`.
+    #[test]
+    fn shutdown_joins_the_compile_thread_and_leaves_the_queue_pending() {
+        let Some(device) = device() else {
+            return;
+        };
+        let cache = device.pipeline_cache().clone();
+        let library = ShaderLibrary::new();
+        let handles: Vec<PipelineHandle> = computes(&library, 128)
+            .iter()
+            .map(|d| cache.get_or_create(d, &library))
+            .collect();
+        let flags = cache.worker_flags().expect("the compile thread started");
+        // Wait for a compile to be in flight, so the shutdown has one to finish.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !flags.busy.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        cache.shutdown_worker();
+        assert!(
+            flags.exited.load(Ordering::SeqCst),
+            "joined before shutdown returned"
+        );
+        assert!(
+            !flags.busy.load(Ordering::SeqCst),
+            "nothing compiling after the join"
+        );
+        let statuses: Vec<PipelineStatus> = handles.iter().map(|h| cache.status(*h)).collect();
+        let pending = statuses
+            .iter()
+            .filter(|s| **s == PipelineStatus::Pending)
+            .count();
+        assert!(
+            statuses.contains(&PipelineStatus::Ready),
+            "the compile in flight finished"
+        );
+        assert!(pending > 0, "queued compiles stay pending: {statuses:?}");
+        // After shutdown a new pipeline compiles in the caller.
+        let late = cache.get_or_create(&computes(&library, 129)[128], &library);
+        assert_eq!(cache.status(late), PipelineStatus::Ready);
+        assert!(cache.worker_flags().is_none(), "no thread started again");
+    }
+
+    /// MAT-15: dropping the last device with compiles queued joins the thread before the drop
+    /// returns.
+    #[test]
+    fn dropping_the_device_joins_the_compile_thread() {
+        let Some(device) = device() else {
+            return;
+        };
+        let library = ShaderLibrary::new();
+        for d in computes(&library, 32) {
+            device.pipeline_cache().get_or_create(&d, &library);
+        }
+        let flags = device.pipeline_cache().worker_flags().unwrap();
+        drop(device);
+        assert!(flags.exited.load(Ordering::SeqCst));
+    }
+
+    /// MAT-15: a cache handle held on another thread keeps the compile thread; the device's drop
+    /// does not wait on it, and the handle's drop joins it there.
+    #[test]
+    fn a_handle_on_another_thread_keeps_the_worker_without_deadlock() {
+        let Some(device) = device() else {
+            return;
+        };
+        let library = ShaderLibrary::new();
+        for d in computes(&library, 16) {
+            device.pipeline_cache().get_or_create(&d, &library);
+        }
+        let flags = device.pipeline_cache().worker_flags().unwrap();
+        let held = device.pipeline_cache().clone();
+        let (release, wait) = mpsc::channel::<()>();
+        let (dropped, done) = mpsc::channel::<bool>();
+        let other = std::thread::spawn(move || {
+            let _ = wait.recv();
+            let exited = Arc::clone(&held.worker_flags().unwrap());
+            drop(held);
+            let _ = dropped.send(exited.exited.load(Ordering::SeqCst));
+        });
+        drop(device);
+        assert!(
+            !flags.stop.load(Ordering::SeqCst),
+            "the device's drop does not stop a worker another handle holds"
+        );
+        release.send(()).unwrap();
+        assert!(
+            done.recv_timeout(Duration::from_secs(60)).unwrap(),
+            "the last handle's drop joined the thread"
+        );
+        other.join().unwrap();
+    }
 
     #[test]
     fn keys_ignore_labels_and_follow_state() {
