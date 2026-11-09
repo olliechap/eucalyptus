@@ -1,0 +1,1193 @@
+//! Interest management (REPL-06): which replicated entities each client holds.
+//!
+//! In [`RelevancyMode::Spatial`], the default, a client's relevant set is the union of:
+//! - entities of a global class ([`NetClassDesc::global`]);
+//! - entities it owns whose class is [`NetClassDesc::always_relevant_to_owner`];
+//! - entities forced relevant to it ([`crate::ReplicationCommandsExt::force_relevant`]);
+//! - placed entities ([`NetOrigin`]) within their class radius of its [`ViewPoint`] that every
+//!   [`RelevancyPolicy`] keeps.
+//!
+//! Nothing else is sent: an entity that is not placed, not global and not owned is withheld,
+//! and a client with no view point sees no placed entity. [`RelevancyMode::Everyone`] sends every
+//! entity to every client and runs no policy.
+//!
+//! **Hysteresis and grace.** A placed entity enters at distance `≤ r`, its class radius, and stays
+//! while it is `≤ h × r` away (`repl.relevancy_hysteresis`, `h ≥ 1`). Once it is further, it is in
+//! grace: still relevant, still sent and still in the oracle's view. It leaves after `grace`
+//! ticks (`ceil(repl.despawn_grace_s × tick rate)`) of continuously being further than `h × r`;
+//! coming back within `h × r` ends the grace. Only spatial leaves take the grace: a policy
+//! `Drop`, a lost view, a removed `NetOrigin`, an expired force or a lost owner of an unplaced
+//! entity act at the next send.
+//!
+//! **Policies.** Each policy judges every new candidate (not relevant last tick) in the tick it
+//! enters, and re-judges the rest every `cadence_ticks`, offset per client. `Drop` acts at once.
+//! Global, owned and forced entities bypass policies.
+//!
+//! **The grid.** Placed entities sit in 128 m columns over x and z, in a sorted list with no hash.
+//! Each send makes one batched [`CellIndex::cell_membership`] call for every client's view
+//! (shaped like world-partition's, which replaces the grid at WPART-17) and checks each
+//! candidate's exact 3D distance, squared, with `≤` at both boundaries. Candidates are visited in
+//! NetEntity order, so the pass is deterministic.
+
+use std::collections::BTreeMap;
+
+use euc_ecs::{Component, Entity, Resource, World};
+use euc_math::{DVec3, Vec3, WorldPos};
+use euc_reflect::Reflect;
+use euc_transport::ConnectionId;
+
+use crate::{NetClass, NetClassDesc, NetEntity, ReplicationRegistry};
+
+/// The grid's column size, in metres: world-partition's cell size.
+pub const CELL_SIZE_M: f64 = 128.0;
+
+/// Where a replicated entity is, on the server; never sent. An entity without one is unplaced:
+/// in [`RelevancyMode::Spatial`] it reaches only its owner, clients it is forced to, and every
+/// client when its class is global. The game writes it before `NetSend` (gameplay_net copies
+/// physics' `WorldTransform`). Registered as `euc_replication::NetOrigin`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NetOrigin(pub WorldPos);
+
+impl Component for NetOrigin {}
+
+/// A team, for `TeamOnly` components: compared for equality and nothing else. Set on entities
+/// as a component and on clients with [`crate::ReplicationServer::set_team`]. A missing team
+/// (`None`) matches nothing, on either side. Immutable; server-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Reflect)]
+pub struct NetTeam(pub u16);
+
+impl Component for NetTeam {
+    const MUTABLE: bool = false;
+}
+
+/// What [`crate::ReplicationCommandsExt::force_relevant`] and
+/// [`crate::ReplicationCommandsExt::wake`] ask for; the server takes them each send.
+#[derive(Debug, Default)]
+pub(crate) struct RelevancyRequests {
+    /// `(entity, client, until_tick)`.
+    pub force: Vec<(Entity, ConnectionId, u64)>,
+    pub wake: Vec<Entity>,
+}
+
+impl Resource for RelevancyRequests {}
+
+/// Where a client looks from, set on the server: the client sends no camera position. For a
+/// client with a pawn, the game derives it from the pawn's aim rig; spectators and drones use
+/// their camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewPoint {
+    pub position: WorldPos,
+    /// Where the view faces; zero when unknown, which makes every candidate `in_view`.
+    pub direction: Vec3,
+}
+
+/// Every client's view point and team, for the server plugin: copied into the server core
+/// before each send, overwriting what [`crate::ReplicationServer::set_view`] and
+/// [`crate::ReplicationServer::set_team`] set, so there is one source. A client missing from it
+/// has no view and no team. Systems write it before `NetSend`.
+#[derive(Debug, Default)]
+pub struct NetViews {
+    views: BTreeMap<ConnectionId, ViewPoint>,
+    teams: BTreeMap<ConnectionId, NetTeam>,
+}
+
+impl Resource for NetViews {}
+
+impl NetViews {
+    pub fn set_view(&mut self, client: ConnectionId, view: Option<ViewPoint>) {
+        match view {
+            Some(v) => {
+                self.views.insert(client, v);
+            }
+            None => {
+                self.views.remove(&client);
+            }
+        }
+    }
+
+    pub fn view(&self, client: ConnectionId) -> Option<ViewPoint> {
+        self.views.get(&client).copied()
+    }
+
+    pub fn set_team(&mut self, client: ConnectionId, team: Option<NetTeam>) {
+        match team {
+            Some(t) => {
+                self.teams.insert(client, t);
+            }
+            None => {
+                self.teams.remove(&client);
+            }
+        }
+    }
+
+    pub fn team(&self, client: ConnectionId) -> Option<NetTeam> {
+        self.teams.get(&client).copied()
+    }
+}
+
+/// How the server picks each client's entities.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RelevancyMode {
+    /// Every entity to every client, no policies: REPL-03's behaviour, for tests and tools.
+    Everyone,
+    /// Interest management (the module doc).
+    #[default]
+    Spatial,
+}
+
+/// One candidate a policy judges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RelevancyCandidate {
+    pub entity: NetEntity,
+    pub class: NetClass,
+    pub distance_m: f32,
+    /// In front of the view: `direction · (entity − view) ≥ 0`, or the view has no direction.
+    pub in_view: bool,
+}
+
+/// A policy's verdict on one candidate.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RelevancyVerdict {
+    #[default]
+    Keep,
+    /// Not sent: a relevant entity is despawned at the next send, with no grace.
+    Drop,
+    /// Kept, with its priority scaled (REPL-07 reads it).
+    Scale(f32),
+}
+
+/// A policy's verdicts, one per candidate in the order it was given; each starts as `Keep`.
+#[derive(Debug, Default)]
+pub struct RelevancyVerdicts {
+    verdicts: Vec<RelevancyVerdict>,
+}
+
+impl RelevancyVerdicts {
+    fn reset(&mut self, len: usize) {
+        self.verdicts.clear();
+        self.verdicts.resize(len, RelevancyVerdict::Keep);
+    }
+
+    pub fn len(&self) -> usize {
+        self.verdicts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.verdicts.is_empty()
+    }
+
+    /// Sets candidate `i`'s verdict; out of range does nothing.
+    pub fn set(&mut self, i: usize, verdict: RelevancyVerdict) {
+        if let Some(v) = self.verdicts.get_mut(i) {
+            *v = verdict;
+        }
+    }
+
+    pub fn get(&self, i: usize) -> Option<RelevancyVerdict> {
+        self.verdicts.get(i).copied()
+    }
+}
+
+/// Vetoes or scales candidates for a client, after the spatial pass and before priority.
+/// Registered in order with [`crate::ReplicationServer::add_policy`]; anti-cheat's visibility
+/// rule is one (REPL-14, ACHT-03).
+pub trait RelevancyPolicy: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    /// Judges `candidates` for `client`, reading `world` only. Each candidate's verdict goes at
+    /// its index in `out`; the slice may be reordered, since verdicts are matched by entity.
+    fn filter(
+        &self,
+        client: &ClientView<'_>,
+        world: &World,
+        candidates: &mut [RelevancyCandidate],
+        out: &mut RelevancyVerdicts,
+    );
+    /// How often, in ticks, entities already relevant are judged again. New candidates are
+    /// judged in the tick they enter whatever this says.
+    fn cadence_ticks(&self) -> u32 {
+        4
+    }
+}
+
+/// A read-only view of one client's relevancy, for policies and tools.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientView<'a> {
+    connection: ConnectionId,
+    view: Option<ViewPoint>,
+    team: Option<NetTeam>,
+    relevant: &'a [NetEntity],
+}
+
+impl ClientView<'_> {
+    pub fn connection(&self) -> ConnectionId {
+        self.connection
+    }
+
+    /// `None` until the game sets a view point for the client.
+    pub fn view_position(&self) -> Option<WorldPos> {
+        self.view.map(|v| v.position)
+    }
+
+    pub fn view_direction(&self) -> Option<Vec3> {
+        self.view.map(|v| v.direction)
+    }
+
+    pub fn team(&self) -> Option<NetTeam> {
+        self.team
+    }
+
+    /// Relevant to the client as of the last send (in grace included).
+    pub fn is_relevant(&self, e: NetEntity) -> bool {
+        self.relevant.binary_search(&e).is_ok()
+    }
+}
+
+/// A grid column, x and z.
+pub(crate) type CellKey = (i32, i32);
+
+/// The column holding `p`.
+pub(crate) fn cell_of(p: DVec3) -> CellKey {
+    (
+        (p.x / CELL_SIZE_M).floor() as i32,
+        (p.z / CELL_SIZE_M).floor() as i32,
+    )
+}
+
+/// One view's query: the cells within `radius` of `origin` (over x and z).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellQuery {
+    pub origin: DVec3,
+    pub radius: f64,
+}
+
+/// What [`CellIndex::cell_membership`] answers: each cell any query reached, listed once with its
+/// members, and per query the cells it reached.
+#[derive(Debug, Default)]
+pub(crate) struct CellMembership {
+    /// `(cell, start, len)` into `members`.
+    pub cells: Vec<(CellKey, u32, u32)>,
+    pub members: Vec<NetEntity>,
+    /// Per query, `(start, len)` into `hits`.
+    pub queries: Vec<(u32, u32)>,
+    /// Indices into `cells`.
+    pub hits: Vec<u32>,
+}
+
+impl CellMembership {
+    /// The members of every cell query `q` reached.
+    pub fn of(&self, q: usize) -> impl Iterator<Item = NetEntity> + '_ {
+        let (start, len) = self.queries[q];
+        self.hits[start as usize..(start + len) as usize]
+            .iter()
+            .flat_map(move |&c| {
+                let (_, s, l) = self.cells[c as usize];
+                self.members[s as usize..(s + l) as usize].iter().copied()
+            })
+    }
+}
+
+/// The seam world-partition's `SpatialQuery::cell_membership` replaces (WPART-17): one call for
+/// every view, answering with cells and their members. Distances still come from [`NetOrigin`].
+pub(crate) trait CellIndex {
+    fn cell_membership(&mut self, queries: &[CellQuery], out: &mut CellMembership);
+}
+
+#[derive(Debug)]
+struct Column {
+    key: CellKey,
+    members: Vec<NetEntity>,
+    /// The call that last listed it.
+    listed: u64,
+    /// Its index in that call's `cells`.
+    at: u32,
+}
+
+/// Placed entities in 128 m columns, sorted by key. Empty columns stay, so a steady world does
+/// not allocate.
+#[derive(Debug, Default)]
+pub(crate) struct Grid {
+    columns: Vec<Column>,
+    calls: u64,
+}
+
+impl Grid {
+    fn find(&self, key: CellKey) -> Result<usize, usize> {
+        self.columns.binary_search_by(|c| c.key.cmp(&key))
+    }
+
+    pub fn insert(&mut self, key: CellKey, net: NetEntity) {
+        let i = match self.find(key) {
+            Ok(i) => i,
+            Err(i) => {
+                self.columns.insert(
+                    i,
+                    Column {
+                        key,
+                        members: Vec::new(),
+                        listed: 0,
+                        at: 0,
+                    },
+                );
+                i
+            }
+        };
+        self.columns[i].members.push(net);
+    }
+
+    pub fn remove(&mut self, key: CellKey, net: NetEntity) {
+        if let Ok(i) = self.find(key) {
+            let members = &mut self.columns[i].members;
+            if let Some(k) = members.iter().position(|&m| m == net) {
+                members.swap_remove(k);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.columns.iter().map(|c| c.members.len()).sum()
+    }
+}
+
+impl CellIndex for Grid {
+    fn cell_membership(&mut self, queries: &[CellQuery], out: &mut CellMembership) {
+        self.calls += 1;
+        let call = self.calls;
+        out.cells.clear();
+        out.members.clear();
+        out.queries.clear();
+        out.hits.clear();
+        for q in queries {
+            let start = out.hits.len() as u32;
+            let r = q.radius.max(0.0);
+            let lo = cell_of(DVec3::new(q.origin.x - r, 0.0, q.origin.z - r));
+            let hi = cell_of(DVec3::new(q.origin.x + r, 0.0, q.origin.z + r));
+            for cx in lo.0..=hi.0 {
+                // The column's nearest x to the origin, then the same for z.
+                let x0 = f64::from(cx) * CELL_SIZE_M;
+                let dx = (x0 - q.origin.x)
+                    .max(q.origin.x - (x0 + CELL_SIZE_M))
+                    .max(0.0);
+                if dx > r {
+                    continue;
+                }
+                let first = self.columns.partition_point(|c| c.key < (cx, lo.1));
+                for i in first..self.columns.len() {
+                    let col = &mut self.columns[i];
+                    if col.key.0 != cx || col.key.1 > hi.1 {
+                        break;
+                    }
+                    if col.members.is_empty() {
+                        continue;
+                    }
+                    let z0 = f64::from(col.key.1) * CELL_SIZE_M;
+                    let dz = (z0 - q.origin.z)
+                        .max(q.origin.z - (z0 + CELL_SIZE_M))
+                        .max(0.0);
+                    if dx * dx + dz * dz > r * r {
+                        continue;
+                    }
+                    if col.listed != call {
+                        col.listed = call;
+                        col.at = out.cells.len() as u32;
+                        let s = out.members.len() as u32;
+                        out.members.extend_from_slice(&col.members);
+                        out.cells.push((col.key, s, col.members.len() as u32));
+                    }
+                    out.hits.push(col.at);
+                }
+            }
+            out.queries.push((start, out.hits.len() as u32 - start));
+        }
+    }
+}
+
+/// A class's relevancy numbers, in squared metres and ticks.
+#[derive(Clone, Copy, Debug, Default)]
+struct ClassRel {
+    r2: f64,
+    /// `(h × r)²`.
+    stay2: f64,
+    global: bool,
+    owner_always: bool,
+    dormancy_s: f64,
+    dormancy_ticks: u64,
+}
+
+/// An entity's relevancy record, by NetEntity index.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    net: NetEntity,
+    class: u16,
+    origin: Option<DVec3>,
+    owner: Option<ConnectionId>,
+    last_change: u64,
+}
+
+impl Placement {
+    fn cell(&self) -> Option<CellKey> {
+        self.origin.map(cell_of)
+    }
+}
+
+/// One client's relevancy, kept in the server's per-client state.
+#[derive(Debug, Default)]
+pub(crate) struct ClientRelevancy {
+    pub view: Option<ViewPoint>,
+    pub team: Option<NetTeam>,
+    /// The team changed since the last send: every spawned entity's facts may have.
+    pub team_changed: bool,
+    /// Relevant as of the last pass, in grace included, sorted.
+    pub relevant: Vec<NetEntity>,
+    /// Entities in grace and the tick they leave at, sorted.
+    grace: Vec<(NetEntity, u64)>,
+    /// The last pass's changes, sorted.
+    pub entered: Vec<NetEntity>,
+    pub left: Vec<NetEntity>,
+    /// Ticks without a view while placed entities exist, and whether that was warned about.
+    no_view_ticks: u64,
+    warned_no_view: bool,
+    /// The `Everyone` set's version this client last took.
+    everyone_seen: u64,
+    /// Scratch: the next set.
+    next: Vec<NetEntity>,
+}
+
+impl ClientRelevancy {
+    pub fn is_relevant(&self, net: NetEntity) -> bool {
+        self.relevant.binary_search(&net).is_ok()
+    }
+}
+
+/// One spatial or in-grace candidate during a pass.
+#[derive(Clone, Copy, Debug)]
+struct Cand {
+    net: NetEntity,
+    class: u16,
+    d2: f64,
+    in_view: bool,
+    new: bool,
+    /// In grace, leaving at this tick.
+    grace: Option<u64>,
+    dropped: bool,
+}
+
+/// What one pass did, for the send report.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PassReport {
+    pub enters: u32,
+    pub leaves: u32,
+    pub relevant: u32,
+    pub visits: u32,
+    pub no_view: u32,
+    pub dropped: u32,
+}
+
+/// The server's relevancy state.
+pub(crate) struct Relevancy {
+    pub mode: RelevancyMode,
+    classes: Vec<ClassRel>,
+    class_names: Vec<String>,
+    grace_s: f64,
+    grace_ticks: u64,
+    tick_rate: u16,
+    places: Vec<Option<Placement>>,
+    grid: Grid,
+    /// Every entity, sorted, and a version bumped when it changes (`Everyone`).
+    all: Vec<NetEntity>,
+    all_version: u64,
+    /// Entities of global classes, sorted.
+    globals: Vec<NetEntity>,
+    /// `(owner, entity)` for owned entities whose class is always relevant to its owner, sorted.
+    owned: Vec<(ConnectionId, NetEntity)>,
+    /// `(client, entity, until)` forced this tick, sorted.
+    pub forced: Vec<(ConnectionId, NetEntity, u64)>,
+    /// Unplaced entities of classes that are not global, sorted.
+    unplaced: Vec<NetEntity>,
+    /// Classes an unplaced entity was warned about.
+    warned_unplaced: Vec<u16>,
+    placed: usize,
+    policies: Vec<Box<dyn RelevancyPolicy>>,
+    // Scratch.
+    queries: Vec<CellQuery>,
+    query_of: Vec<Option<u32>>,
+    membership: CellMembership,
+    cands: Vec<Cand>,
+    always: Vec<NetEntity>,
+    policy_in: Vec<RelevancyCandidate>,
+    policy_idx: Vec<u32>,
+    verdicts: RelevancyVerdicts,
+}
+
+impl std::fmt::Debug for Relevancy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relevancy")
+            .field("mode", &self.mode)
+            .field("placed", &self.placed)
+            .field("policies", &self.policies.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn dist2(a: DVec3, b: DVec3) -> f64 {
+    let (dx, dy, dz) = (a.x - b.x, a.y - b.y, a.z - b.z);
+    dx * dx + dy * dy + dz * dz
+}
+
+fn seconds_to_ticks(s: f64, hz: u16) -> u64 {
+    (s * f64::from(hz)).ceil().max(0.0) as u64
+}
+
+fn insert_sorted<T: Ord + Copy>(v: &mut Vec<T>, x: T) {
+    if let Err(i) = v.binary_search(&x) {
+        v.insert(i, x);
+    }
+}
+
+fn remove_sorted<T: Ord>(v: &mut Vec<T>, x: &T) {
+    if let Ok(i) = v.binary_search(x) {
+        v.remove(i);
+    }
+}
+
+impl Relevancy {
+    pub fn new(
+        registry: &ReplicationRegistry,
+        mode: RelevancyMode,
+        hysteresis: f32,
+        grace_s: f32,
+        tick_rate: u16,
+    ) -> Self {
+        let hysteresis = if hysteresis.is_finite() {
+            f64::from(hysteresis).max(1.0)
+        } else {
+            1.0
+        };
+        let grace_s = if grace_s.is_finite() {
+            f64::from(grace_s).max(0.0)
+        } else {
+            0.0
+        };
+        let mut classes = Vec::new();
+        let mut class_names = Vec::new();
+        for i in 0..=u16::MAX {
+            let Some(d) = registry.class_desc(NetClass::new(i)) else {
+                break;
+            };
+            classes.push(Self::class_rel(d, hysteresis, tick_rate));
+            class_names.push(d.name.clone());
+        }
+        Self {
+            mode,
+            classes,
+            class_names,
+            grace_s,
+            grace_ticks: seconds_to_ticks(grace_s, tick_rate),
+            tick_rate,
+            places: Vec::new(),
+            grid: Grid::default(),
+            all: Vec::new(),
+            all_version: 1,
+            globals: Vec::new(),
+            owned: Vec::new(),
+            forced: Vec::new(),
+            unplaced: Vec::new(),
+            warned_unplaced: Vec::new(),
+            placed: 0,
+            policies: Vec::new(),
+            queries: Vec::new(),
+            query_of: Vec::new(),
+            membership: CellMembership::default(),
+            cands: Vec::new(),
+            always: Vec::new(),
+            policy_in: Vec::new(),
+            policy_idx: Vec::new(),
+            verdicts: RelevancyVerdicts::default(),
+        }
+    }
+
+    fn class_rel(d: &NetClassDesc, hysteresis: f64, tick_rate: u16) -> ClassRel {
+        let radius = f64::from(d.relevancy_radius_m);
+        let dormancy_s = f64::from(d.dormancy_after_s);
+        ClassRel {
+            r2: radius * radius,
+            stay2: (hysteresis * radius) * (hysteresis * radius),
+            global: d.global,
+            owner_always: d.always_relevant_to_owner,
+            dormancy_s,
+            dormancy_ticks: seconds_to_ticks(dormancy_s, tick_rate),
+        }
+    }
+
+    pub fn set_tick_rate(&mut self, hz: u16) {
+        if hz == self.tick_rate || hz == 0 {
+            return;
+        }
+        self.tick_rate = hz;
+        self.grace_ticks = seconds_to_ticks(self.grace_s, hz);
+        for c in &mut self.classes {
+            c.dormancy_ticks = seconds_to_ticks(c.dormancy_s, hz);
+        }
+    }
+
+    pub fn add_policy(&mut self, policy: Box<dyn RelevancyPolicy>) {
+        self.policies.push(policy);
+    }
+
+    fn class(&self, class: u16) -> ClassRel {
+        self.classes
+            .get(usize::from(class))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn has(&self, net: NetEntity) -> bool {
+        self.place(net).is_some()
+    }
+
+    fn place(&self, net: NetEntity) -> Option<&Placement> {
+        self.places
+            .get(net.index() as usize)
+            .and_then(Option::as_ref)
+            .filter(|p| p.net == net)
+    }
+
+    /// A new entity, with its class, origin and owner.
+    pub fn add(
+        &mut self,
+        net: NetEntity,
+        class: NetClass,
+        origin: Option<DVec3>,
+        owner: Option<ConnectionId>,
+        tick: u64,
+    ) {
+        let i = net.index() as usize;
+        if self.places.len() <= i {
+            self.places.resize(i + 1, None);
+        }
+        if let Some(old) = self.places[i] {
+            self.remove(old.net);
+        }
+        let p = Placement {
+            net,
+            class: class.index(),
+            origin: None,
+            owner: None,
+            last_change: tick,
+        };
+        self.places[i] = Some(p);
+        insert_sorted(&mut self.all, net);
+        self.all_version += 1;
+        let c = self.class(p.class);
+        if c.global {
+            insert_sorted(&mut self.globals, net);
+        }
+        self.set_origin(net, origin);
+        self.set_owner(net, owner);
+    }
+
+    /// A retired entity.
+    pub fn remove(&mut self, net: NetEntity) {
+        let Some(p) = self.place(net).copied() else {
+            return;
+        };
+        self.set_origin(net, None);
+        self.set_owner(net, None);
+        remove_sorted(&mut self.globals, &net);
+        remove_sorted(&mut self.unplaced, &net);
+        remove_sorted(&mut self.all, &net);
+        self.all_version += 1;
+        self.places[p.net.index() as usize] = None;
+    }
+
+    pub fn set_origin(&mut self, net: NetEntity, origin: Option<DVec3>) {
+        let Some(p) = self.place(net).copied() else {
+            return;
+        };
+        let (old, new) = (p.cell(), origin.map(cell_of));
+        if old != new {
+            if let Some(k) = old {
+                self.grid.remove(k, net);
+            }
+            if let Some(k) = new {
+                self.grid.insert(k, net);
+            }
+        }
+        match (p.origin.is_some(), origin.is_some()) {
+            (false, true) => self.placed += 1,
+            (true, false) => self.placed -= 1,
+            _ => {}
+        }
+        let global = self.class(p.class).global;
+        if origin.is_none() && !global {
+            if self.unplaced.binary_search(&net).is_err() {
+                insert_sorted(&mut self.unplaced, net);
+                if self.warned_unplaced.binary_search(&p.class).is_err() {
+                    insert_sorted(&mut self.warned_unplaced, p.class);
+                    if self.mode == RelevancyMode::Spatial {
+                        tracing::warn!(
+                            class = self.class_names.get(usize::from(p.class)).map(String::as_str),
+                            "a replicated entity of a class that is not global has no `NetOrigin`: \
+                             it reaches only its owner and clients it is forced to"
+                        );
+                    }
+                }
+            }
+        } else {
+            remove_sorted(&mut self.unplaced, &net);
+        }
+        if let Some(slot) = self.places[net.index() as usize].as_mut() {
+            slot.origin = origin;
+        }
+    }
+
+    pub fn set_owner(&mut self, net: NetEntity, owner: Option<ConnectionId>) {
+        let Some(p) = self.place(net).copied() else {
+            return;
+        };
+        if p.owner == owner {
+            return;
+        }
+        if self.class(p.class).owner_always {
+            if let Some(o) = p.owner {
+                remove_sorted(&mut self.owned, &(o, net));
+            }
+            if let Some(o) = owner {
+                insert_sorted(&mut self.owned, (o, net));
+            }
+        }
+        if let Some(slot) = self.places[net.index() as usize].as_mut() {
+            slot.owner = owner;
+        }
+    }
+
+    /// The entity changed this tick (state, facts, or a wake).
+    pub fn touch(&mut self, net: NetEntity, tick: u64) {
+        if let Some(Some(p)) = self.places.get_mut(net.index() as usize)
+            && p.net == net
+        {
+            p.last_change = tick;
+        }
+    }
+
+    /// Unchanged for its class's dormancy delay.
+    pub fn quiet(&self, net: NetEntity, tick: u64) -> bool {
+        self.place(net).is_some_and(|p| {
+            tick.saturating_sub(p.last_change) >= self.class(p.class).dormancy_ticks
+        })
+    }
+
+    /// How many entities are quiet.
+    pub fn quiet_count(&self, tick: u64) -> u32 {
+        let mut n = 0u32;
+        for p in self.places.iter().flatten() {
+            if tick.saturating_sub(p.last_change) >= self.class(p.class).dormancy_ticks {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    pub fn withheld_unplaced(&self) -> u32 {
+        if self.mode == RelevancyMode::Spatial {
+            u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX)
+        } else {
+            0
+        }
+    }
+
+    /// Recomputes every client's relevant set for `tick`, filling each one's `entered` and
+    /// `left`.
+    pub fn pass<S>(
+        &mut self,
+        tick: u64,
+        world: &World,
+        clients: &mut std::collections::BTreeMap<ConnectionId, S>,
+        rel: impl Fn(&mut S) -> &mut ClientRelevancy,
+    ) -> PassReport {
+        let mut report = PassReport::default();
+        if self.mode == RelevancyMode::Everyone {
+            for st in clients.values_mut() {
+                let st = rel(st);
+                st.grace.clear();
+                if st.everyone_seen == self.all_version {
+                    st.entered.clear();
+                    st.left.clear();
+                } else {
+                    st.everyone_seen = self.all_version;
+                    st.next.clear();
+                    st.next.extend_from_slice(&self.all);
+                    finish(st, &mut report);
+                }
+                report.relevant += st.relevant.len() as u32;
+            }
+            return report;
+        }
+        // One batched query for every view, at the largest stay radius.
+        let max_stay = self
+            .classes
+            .iter()
+            .filter(|c| !c.global)
+            .map(|c| c.stay2.sqrt())
+            .fold(0.0, f64::max);
+        self.queries.clear();
+        self.query_of.clear();
+        for st in clients.values_mut() {
+            match rel(st).view {
+                Some(v) if self.placed > 0 => {
+                    self.query_of.push(Some(self.queries.len() as u32));
+                    self.queries.push(CellQuery {
+                        origin: v.position.0,
+                        radius: max_stay,
+                    });
+                }
+                _ => self.query_of.push(None),
+            }
+        }
+        self.grid
+            .cell_membership(&self.queries, &mut self.membership);
+        for (k, (conn, st)) in clients.iter_mut().enumerate() {
+            let q = self.query_of[k];
+            self.pass_client(tick, world, *conn, rel(st), q, &mut report);
+        }
+        report
+    }
+
+    fn pass_client(
+        &mut self,
+        tick: u64,
+        world: &World,
+        conn: ConnectionId,
+        st: &mut ClientRelevancy,
+        query: Option<u32>,
+        report: &mut PassReport,
+    ) {
+        // Global, owned and forced entities.
+        self.always.clear();
+        self.always.extend_from_slice(&self.globals);
+        let from = self.owned.partition_point(|(o, _)| *o < conn);
+        self.always.extend(
+            self.owned[from..]
+                .iter()
+                .take_while(|(o, _)| *o == conn)
+                .map(|(_, n)| *n),
+        );
+        let from = self.forced.partition_point(|(c, _, _)| *c < conn);
+        self.always.extend(
+            self.forced[from..]
+                .iter()
+                .take_while(|(c, _, _)| *c == conn)
+                .filter(|(_, _, until)| *until >= tick)
+                .map(|(_, n, _)| *n),
+        );
+        self.always.sort_unstable();
+        self.always.dedup();
+
+        // Spatial candidates: within `r`, or within `h × r` and relevant last tick.
+        self.cands.clear();
+        match (st.view, query) {
+            (Some(view), Some(q)) => {
+                let at = view.position.0;
+                let dir = view.direction;
+                for net in self.membership.of(q as usize) {
+                    report.visits += 1;
+                    let Some(p) = self.place(net) else {
+                        continue;
+                    };
+                    let (Some(origin), c) = (p.origin, self.class(p.class)) else {
+                        continue;
+                    };
+                    if c.global {
+                        continue;
+                    }
+                    let d2 = dist2(origin, at);
+                    let was = st.relevant.binary_search(&net).is_ok();
+                    if d2 <= c.r2 || (was && d2 <= c.stay2) {
+                        self.cands.push(Cand {
+                            net,
+                            class: p.class,
+                            d2,
+                            in_view: in_view(dir, at, origin),
+                            new: !was,
+                            grace: None,
+                            dropped: false,
+                        });
+                    }
+                }
+            }
+            (None, _) if self.placed > 0 => {
+                report.no_view += 1;
+                st.no_view_ticks += 1;
+                if st.no_view_ticks >= u64::from(self.tick_rate.max(1)) && !st.warned_no_view {
+                    st.warned_no_view = true;
+                    tracing::warn!(
+                        client = conn.0,
+                        "a client has had no view point for a second while placed entities \
+                             exist: it sees none of them until `set_view`"
+                    );
+                }
+            }
+            _ => {}
+        }
+        if st.view.is_some() {
+            st.no_view_ticks = 0;
+        }
+        self.cands.sort_unstable_by_key(|c| c.net);
+        self.cands.dedup_by_key(|c| c.net);
+
+        // Grace: relevant last tick, placed, now beyond `h × r`, with a view.
+        let spatial = self.cands.len();
+        if let Some(view) = st.view {
+            for &net in &st.relevant {
+                if self.always.binary_search(&net).is_ok()
+                    || self.cands[..spatial]
+                        .binary_search_by_key(&net, |c| c.net)
+                        .is_ok()
+                {
+                    continue;
+                }
+                let Some(p) = self.place(net) else {
+                    continue;
+                };
+                let Some(origin) = p.origin else {
+                    continue;
+                };
+                if self.class(p.class).global {
+                    continue;
+                }
+                let leaves = match st.grace.binary_search_by_key(&net, |g| g.0) {
+                    Ok(i) => st.grace[i].1,
+                    Err(_) => tick + self.grace_ticks,
+                };
+                if tick >= leaves {
+                    continue;
+                }
+                self.cands.push(Cand {
+                    net,
+                    class: p.class,
+                    d2: dist2(origin, view.position.0),
+                    in_view: in_view(view.direction, view.position.0, origin),
+                    new: false,
+                    grace: Some(leaves),
+                    dropped: false,
+                });
+            }
+        }
+        self.cands.sort_unstable_by_key(|c| c.net);
+
+        // Policies: new candidates every tick, the rest on the policy's cadence.
+        if !self.policies.is_empty() && !self.cands.is_empty() {
+            let client = ClientView {
+                connection: conn,
+                view: st.view,
+                team: st.team,
+                relevant: &st.relevant,
+            };
+            for policy in &self.policies {
+                let cadence = u64::from(policy.cadence_ticks().max(1));
+                let due = (tick + u64::from(conn.0)).is_multiple_of(cadence);
+                self.policy_in.clear();
+                self.policy_idx.clear();
+                for (i, c) in self.cands.iter().enumerate() {
+                    if c.dropped || self.always.binary_search(&c.net).is_ok() {
+                        continue;
+                    }
+                    if c.new || due {
+                        self.policy_in.push(RelevancyCandidate {
+                            entity: c.net,
+                            class: NetClass::new(c.class),
+                            distance_m: c.d2.sqrt() as f32,
+                            in_view: c.in_view,
+                        });
+                        self.policy_idx.push(i as u32);
+                    }
+                }
+                if self.policy_in.is_empty() {
+                    continue;
+                }
+                self.verdicts.reset(self.policy_in.len());
+                policy.filter(&client, world, &mut self.policy_in, &mut self.verdicts);
+                for (j, cand) in self.policy_in.iter().enumerate() {
+                    if self.verdicts.get(j) == Some(RelevancyVerdict::Drop)
+                        && let Ok(i) = self.cands.binary_search_by_key(&cand.entity, |c| c.net)
+                    {
+                        self.cands[i].dropped = true;
+                        report.dropped += 1;
+                    }
+                }
+            }
+        }
+
+        // The next set, and the grace list.
+        st.next.clear();
+        st.next.extend_from_slice(&self.always);
+        st.grace.clear();
+        for c in &self.cands {
+            if c.dropped {
+                continue;
+            }
+            st.next.push(c.net);
+            if let Some(leaves) = c.grace
+                && self.always.binary_search(&c.net).is_err()
+            {
+                st.grace.push((c.net, leaves));
+            }
+        }
+        st.next.sort_unstable();
+        st.next.dedup();
+        finish(st, report);
+        report.relevant += st.relevant.len() as u32;
+    }
+
+    /// A read-only view of `st` for tools.
+    pub fn client_view<'a>(conn: ConnectionId, st: &'a ClientRelevancy) -> ClientView<'a> {
+        ClientView {
+            connection: conn,
+            view: st.view,
+            team: st.team,
+            relevant: &st.relevant,
+        }
+    }
+}
+
+fn in_view(dir: Vec3, at: DVec3, origin: DVec3) -> bool {
+    let (x, y, z) = (origin.x - at.x, origin.y - at.y, origin.z - at.z);
+    let dot = f64::from(dir.x) * x + f64::from(dir.y) * y + f64::from(dir.z) * z;
+    (dir.x == 0.0 && dir.y == 0.0 && dir.z == 0.0) || dot >= 0.0
+}
+
+/// Diffs `st.next` against `st.relevant` into `entered` and `left`, then swaps them in.
+fn finish(st: &mut ClientRelevancy, report: &mut PassReport) {
+    st.entered.clear();
+    st.left.clear();
+    let (old, new) = (&st.relevant, &st.next);
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        match (old.get(i), new.get(j)) {
+            (Some(a), Some(b)) if a == b => {
+                i += 1;
+                j += 1;
+            }
+            (Some(a), Some(b)) if a < b => {
+                st.left.push(*a);
+                i += 1;
+            }
+            (Some(_), Some(b)) => {
+                st.entered.push(*b);
+                j += 1;
+            }
+            (Some(a), None) => {
+                st.left.push(*a);
+                i += 1;
+            }
+            (None, Some(b)) => {
+                st.entered.push(*b);
+                j += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    report.enters += st.entered.len() as u32;
+    report.leaves += st.left.len() as u32;
+    std::mem::swap(&mut st.relevant, &mut st.next);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(i: u32) -> NetEntity {
+        NetEntity::new(i, 0).unwrap()
+    }
+
+    /// xorshift64*.
+    struct Lcg(u64);
+    impl Lcg {
+        fn unit(&mut self) -> f64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn cells_floor_negative_coordinates() {
+        assert_eq!(cell_of(DVec3::new(0.0, 5.0, 0.0)), (0, 0));
+        assert_eq!(cell_of(DVec3::new(127.9, 0.0, 128.0)), (0, 1));
+        assert_eq!(cell_of(DVec3::new(-0.1, 0.0, -128.0)), (-1, -1));
+        assert_eq!(cell_of(DVec3::new(-128.1, -900.0, 255.0)), (-2, 1));
+    }
+
+    /// Every entity within a query's radius (over x and z) is in a cell the query reached, each
+    /// cell is listed once, and moves and removals keep the grid exact.
+    #[test]
+    fn membership_covers_every_entity_in_range() {
+        let mut rng = Lcg(0x9e37_79b9_7f4a_7c15);
+        let mut grid = Grid::default();
+        let mut pos: Vec<Option<DVec3>> = vec![None; 400];
+        let mut out = CellMembership::default();
+        for round in 0..200 {
+            // Insert, move or remove a few.
+            for _ in 0..20 {
+                let i = (rng.unit() * 400.0) as usize % 400;
+                let next = (rng.unit() > 0.2).then(|| {
+                    DVec3::new(
+                        rng.unit() * 2000.0 - 1000.0,
+                        rng.unit() * 50.0,
+                        rng.unit() * 2000.0 - 1000.0,
+                    )
+                });
+                if let Some(old) = pos[i] {
+                    grid.remove(cell_of(old), net(i as u32));
+                }
+                if let Some(new) = next {
+                    grid.insert(cell_of(new), net(i as u32));
+                }
+                pos[i] = next;
+            }
+            assert_eq!(grid.len(), pos.iter().flatten().count(), "round {round}");
+            let queries: Vec<CellQuery> = (0..4)
+                .map(|_| CellQuery {
+                    origin: DVec3::new(
+                        rng.unit() * 2400.0 - 1200.0,
+                        0.0,
+                        rng.unit() * 2400.0 - 1200.0,
+                    ),
+                    radius: rng.unit() * 400.0,
+                })
+                .collect();
+            grid.cell_membership(&queries, &mut out);
+            let mut keys: Vec<CellKey> = out.cells.iter().map(|c| c.0).collect();
+            let listed = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), listed, "each cell once");
+            for (q, query) in queries.iter().enumerate() {
+                let got: Vec<NetEntity> = out.of(q).collect();
+                for (i, p) in pos.iter().enumerate() {
+                    let Some(p) = p else { continue };
+                    let (dx, dz) = (p.x - query.origin.x, p.z - query.origin.z);
+                    if dx * dx + dz * dz <= query.radius * query.radius {
+                        assert!(got.contains(&net(i as u32)), "round {round}, query {q}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_query_reaches_the_cell_at_its_exact_radius() {
+        let mut grid = Grid::default();
+        grid.insert(cell_of(DVec3::new(256.0, 0.0, 0.0)), net(1));
+        let mut out = CellMembership::default();
+        let q = |r| CellQuery {
+            origin: DVec3::new(100.0, 0.0, 10.0),
+            radius: r,
+        };
+        grid.cell_membership(&[q(156.0), q(155.9)], &mut out);
+        assert_eq!(out.of(0).collect::<Vec<_>>(), [net(1)]);
+        assert!(out.of(1).next().is_none());
+    }
+}

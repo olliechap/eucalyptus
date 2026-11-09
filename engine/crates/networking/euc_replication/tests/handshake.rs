@@ -634,13 +634,33 @@ fn plugins_run_in_apps() {
         )
         .unwrap();
         w.insert(e, Position { x: 4.0, y: -4.0 }).unwrap();
+        // Placed, so the server's default spatial relevancy sends it only to a client whose
+        // view, set through `NetViews`, is near (REPL-06).
+        w.insert(
+            e,
+            euc_replication::NetOrigin(euc_math::WorldPos(euc_math::DVec3::new(4.0, 0.0, -4.0))),
+        )
+        .unwrap();
         e
     };
+    let server = server_plugin.server().unwrap();
+    let mut viewed = false;
     for _ in 0..120 {
         client_app.step_frames(1, 1.0 / 60.0);
         server_app.step_frames(1, 1.0 / 60.0);
+        if !viewed && let Some(conn) = server.lock().unwrap().clients().next() {
+            let mut views = euc_replication::NetViews::default();
+            views.set_view(
+                conn,
+                Some(euc_replication::ViewPoint {
+                    position: euc_math::WorldPos::ORIGIN,
+                    direction: euc_math::Vec3::new(0.0, 0.0, 1.0),
+                }),
+            );
+            server_world.lock().unwrap().insert_resource(views);
+            viewed = true;
+        }
     }
-    let server = server_plugin.server().unwrap();
     let net_id = server.lock().unwrap().net_entity(entity).unwrap();
     let client = client_plugin.client().unwrap();
     let client = client.lock().unwrap();

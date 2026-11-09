@@ -225,7 +225,7 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
   in the new `ReplicationClient::send`, which the plugin runs in `NetSend`. A reliable RPC that
   transport refuses for backpressure stays queued in order, a reliable multicast copy included (in
   that client's queue, dropped and counted only past 64). A multicast goes to each client whose
-  view holds `about` then, decided in one function (`multicast_relevant`) that REPL-06 replaces.
+  view holds `about` then, decided in one function (`multicast_relevant`), which REPL-06 keeps.
   `SendReport` counts `rpcs` and `rpcs_dropped`.
 - **The client's limiter.** `send_rpc` takes a token from its own bucket (`MAX_PER_SECOND` a
   second, a burst of the same, refilled by the client's simulation tick, which the plugin sets
@@ -276,7 +276,75 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
   the client's RPC decoders (`euc_replication::fuzz`, the fuzzers' entry points) with no panic
   and no allocation over 64 KB. Compile checks for the function form.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), interest management (REPL-06), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (interest management, REPL-06, review).** No wire change, on the plan the Decision Maker
+ruled on in `reviews/repl06-plan-review.md`:
+- **Modes.** `ReplicationConfig::relevancy` (`with_relevancy`, not a setting) or
+  `ReplicationServer::set_relevancy_mode` picks `RelevancyMode::Spatial`, the default, or
+  `Everyone`, which keeps the pre-REPL-06 behaviour of every entity to every client and is what
+  tests and tools that want it now set. Spatial fails closed: an entity is relevant to a client
+  only for a reason below.
+- **Always relevant.** An entity whose class is global (`NetClassDesc::with_global`, not hashed,
+  for game-mode state and the like), one the client owns when its class is
+  `always_relevant_to_owner`, and one forced with `force_relevant(entity, client, until_tick)`
+  (on `ReplicationCommandsExt`, for World and Commands) until that tick. These skip policies and
+  never leave on distance.
+- **Spatial.** An entity is placed by `NetOrigin(WorldPos)`, a mutable component the game keeps
+  where the entity is. A client's view is `set_view(connection, Option<ViewPoint>)` (position and
+  direction), or, under `ReplicationPlugin`, the world resource `NetViews`, which overwrites it
+  each send (`apply_views`). A 2D grid of 128 m columns (`CELL_SIZE_M`, on X and Z, sorted
+  columns and no hashing, behind a crate-private seam shaped like world-partition's
+  `cell_membership`) answers one batched query per send at the largest stay radius. An entity
+  enters at its class radius and stays to `repl.relevancy_hysteresis` times it, compared as
+  squared distances. Beyond that it stays relevant, and is still sent, for `repl.despawn_grace_s`
+  in ticks, then leaves. Both settings are now live. An unplaced entity whose class is not global
+  is withheld and counted (`withheld_unplaced`). A client with no view gets no placed entities,
+  counts `no_view`, and warns once after a second.
+- **Policies.** `add_policy(impl RelevancyPolicy)` registers policies in order. Each sees the
+  client's `ClientView` (connection, `view_position() -> Option<WorldPos>`,
+  `view_direction() -> Option<Vec3>`, `team() -> Option<NetTeam>`, `is_relevant`), the world and
+  the spatial candidates, and returns `Keep`, `Drop` or `Scale(f32)` per candidate (`Scale` is
+  kept for REPL-07). A new candidate is judged by every policy on the tick it enters; the rest on
+  the policy's cadence, offset by connection. A `Drop` takes the entity out at once, with no grace.
+- **Leaving and re-entry.** A client's relevant set is diffed each send into entered and left
+  lists. Entered entities are spawned and left ones despawned on the reliable path, both checking
+  relevance, so a pending `Spawn` for an entity that has left is not sent and a pending `Despawn`
+  for one that came back is not either. `NetDespawned` now means the entity left this client's
+  view. Re-entry is a fresh spawn with full state. An owned entity whose class is owner-always
+  never leaves its owner. Every send path, snapshot full states and deltas, `EventState`s,
+  `Ownership` and multicast, sends only about an entity that is spawned **and** relevant to the
+  client (grace included): while a `Despawn` is held back (a client can hold it by withholding
+  acks) nothing more about the entity goes, and one that comes back before it goes is sent in
+  full again. A multicast RPC (REPL-05) still goes to the clients holding the
+  entity after that send's `Spawn`s and `Despawn`s, which now follows relevance: a policy's drop
+  is excluded and an entity in grace included.
+- **Teams.** `NetTeam(u16)` (immutable component) is an entity's team; `set_team(connection,
+  Option<NetTeam>)` or `NetViews` sets a client's. `TeamOnly` now passes when both match; `None`
+  matches nothing. Facts per record are now owner and same-team (`FACTS_VALUES` 4), so a team
+  change on either side re-sends what it changes. The host no longer warns about `TeamOnly`.
+- **Dormancy.** An entity unchanged for its class's dormancy delay is dormant (`is_dormant`,
+  counted in `dormant`) until it changes or `wake(entity)` is called. State and stats only: no
+  relevancy recheck is skipped. `repl.dormancy_s` stays not live; the class value is used.
+- **The oracle.** `view()` lists only entities relevant to the client, with the client's facts.
+- **Retries fixed on the way.** An `EventState` or `Ownership` message transport fails on is
+  retried; before, it was lost until the entity changed again.
+- **Testing hook.** The `test-faults` feature (dev only) injects transport refusals per
+  connection and message kind, so held-back spawns and despawns are tested.
+- **Counts.** `SendReport` gains `relevancy_enters`, `relevancy_leaves`, `relevant`,
+  `relevancy_visits`, `relevancy_dropped`, `no_view`, `withheld_unplaced` and `dormant`.
+- **Tests.** `tests/relevancy.rs`, 15 tests: the radius, hysteresis and grace walk; churn at the
+  edge; global, owned, forced and unplaced entities; no view; teams; a policy's verdict on entry
+  and its drop; forcing past policies; dormancy; re-entry; held-back spawns and despawns; the
+  oracle seeing a lost spawn; retried sends; convergence under loss; and a pinned hash of every
+  client's relevant set on a seeded walk. Three of them were checked against a mutant that each
+  catches. `tests/alloc.rs`: a spatial send with moving views allocates nothing.
+- **Measurements.** `bench_repl_relevancy_16x60` (16 clients moving over 1 km², 1,800 props at
+  150 m and 200 moving pawns at 1,000 m): 1.0 ms a tick median, 357 relevant per client;
+  reported, not gated. `measure_relevancy_64x10k` (the pass alone, 64 clients, 10,000 entities on
+  11 km × 11 km): 7.1 µs per client per tick, 0.46 ms a tick. `bench_repl_16x60` is unchanged at 0.6 ms.
+- **Not done here.** No game writes `NetOrigin`, `NetTeam` or `NetViews` yet (GNET-14). Scale
+  verdicts reach priorities with REPL-07; the visibility policy is REPL-14.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -520,6 +588,9 @@ flowchart TB
 - **Dormancy**: an entity whose replicated components have not changed for 2 s is dormant: it is
   excluded from priority accumulation until it changes. Most props are dormant; this is
   what keeps 60k entities affordable.
+- **Relevant, not merely spawned, on every path**: whatever a client gets about an entity
+  (state, events, ownership, multicast RPCs) requires the entity to be relevant to it, not only
+  spawned there, so a held-back `Despawn` leaks nothing (REPL-06 review).
 - **`RelevancyPolicy` chain**: policies are trait objects registered at startup in order. Each
   sees candidate entities and can veto or scale priority. Anti-cheat registers a visibility policy
   (potentially visible set + line-of-sight checks against coarse occluders) so wall-hack clients
@@ -806,13 +877,15 @@ pub trait RelevancyPolicy: Send + Sync + 'static {
 pub struct RelevancyVerdicts { /* per candidate: Keep, Drop, Scale(f32) */ }
 
 /// Read-only view of one client's replication state (for policies, tools and agents).
+/// REPL-06: the view is `None` until the server sets one, and the team is replication's own
+/// `NetTeam(u16)`, since gameplay's `TeamId` is at L4; the game maps one to the other.
 pub struct ClientView<'a> { /* connection, view position, view dir, team, relevant set */ }
 
 impl ClientView<'_> {
     pub fn connection(&self) -> ConnectionId;
-    pub fn view_position(&self) -> WorldPos;
-    pub fn view_direction(&self) -> Vec3;
-    pub fn team(&self) -> Option<TeamId>;
+    pub fn view_position(&self) -> Option<WorldPos>;
+    pub fn view_direction(&self) -> Option<Vec3>;
+    pub fn team(&self) -> Option<NetTeam>;
     pub fn is_relevant(&self, e: NetEntity) -> bool;
 }
 
@@ -909,7 +982,7 @@ pub struct ReplicationHost { /* private: world, endpoint, events, registry, chan
 impl ReplicationHost {
     /// `WrongWorld` if `registry` was finished in another world; `Layout` if the endpoint's
     /// layout fails `ReplicationChannels::from_layout`. `events` is the Arc `TransportPlugin`
-    /// polls into. Logs a warning naming each `TeamOnly` component (withheld until REPL-06).
+    /// polls into.
     pub fn new(world: Arc<Mutex<World>>, endpoint: Arc<Mutex<Endpoint>>,
                events: Arc<Mutex<TransportEvents>>, registry: Arc<ReplicationRegistry>)
         -> Result<Self, ReplicationError>;

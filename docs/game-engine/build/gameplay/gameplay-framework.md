@@ -783,6 +783,36 @@ change sends them once.
   - Mutation-checked: a client stepping with its own `MovementParams` instead of the mirror fails
     the first; a server writing the mirror every tick fails the second.
 
+### GAME-41 Feed replication's interest management from the networked pawn
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-13, REPL-06 | todo |
+
+**Goal.** A networked game uses REPL-06's spatial relevancy with no setup of its own. Filed by
+REPL-06 (`reviews/repl06-plan-review.md`, Q5): without it, spatial mode sends a real game's
+clients nothing placed, which is why `euc_gameplay_net`'s harness sets `RelevancyMode::Everyone`
+today.
+
+**Approach.** In `euc_gameplay_net`, on the server:
+- a system before `NetSend` writes `NetOrigin` from `WorldTransform` for every replicated entity
+  that has one, only when it moved;
+- each client's view in the `NetViews` resource comes from its pawn's aim rig (the eye and aim
+  direction GAME-26 defines), since the client sends no camera position; a client with no pawn
+  keeps the last view, or a spectator's view when it has one;
+- gameplay's `TeamId` maps to replication's `NetTeam`, on the pawn entity and on the client
+  (`NetViews::set_team`).
+Then the harness drops its `Everyone` override. Once world-partition streams, the same views
+become server `StreamingSource`s (its interface table).
+
+**Tests.** Two pawns 2 km apart on a map with 150 m props do not hold each other or the far props,
+and do when one walks over; a `TeamOnly` component reaches only the pawn's team; the existing pawn
+tests pass in spatial mode.
+
+**Done when.** `cargo test -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** No view or origin is taken from the client.
+
 ### GAME-14 Anti-cheat validation data
 
 | Milestone | Size | Depends on | Status |

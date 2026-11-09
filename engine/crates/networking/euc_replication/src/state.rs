@@ -247,6 +247,23 @@ pub struct SendReport {
     /// RPC messages transport refused and that were dropped: unreliable ones, and multicast
     /// copies. A refused reliable `ToClient` RPC stays queued and is not counted.
     pub rpcs_dropped: u32,
+    /// Entities that became relevant to a client, over every client (REPL-06).
+    pub relevancy_enters: u32,
+    /// Entities that stopped being relevant to a client, over every client.
+    pub relevancy_leaves: u32,
+    /// Relevant entities, in grace included, summed over clients.
+    pub relevant: u32,
+    /// Grid members the spatial pass looked at, over every client.
+    pub relevancy_visits: u32,
+    /// Candidates a [`crate::RelevancyPolicy`] dropped, over every client.
+    pub relevancy_dropped: u32,
+    /// Clients with no view point while placed entities exist: they see none of them.
+    pub no_view: u32,
+    /// Entities with no `NetOrigin` whose class is not global, which in
+    /// [`crate::RelevancyMode::Spatial`] reach only their owner and forced clients.
+    pub withheld_unplaced: u32,
+    /// Entities unchanged for their class's dormancy delay.
+    pub dormant: u32,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`
@@ -275,7 +292,10 @@ pub struct NetOwnership {
     pub at_tick: u64,
 }
 
-/// Sent on the client when a proxy goes away.
+/// Sent on the client when a proxy goes away: it left this client's view. That is not a
+/// destruction signal: the entity may have moved out of relevancy (REPL-06), been dropped by a
+/// policy, or been destroyed, and the wire does not say which. Gameplay that needs "destroyed"
+/// sends it as an event or RPC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NetDespawned {
     pub net: NetEntity,

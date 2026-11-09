@@ -53,6 +53,10 @@ pub struct NetClassDesc {
     pub max_hz: f32,
     pub dormancy_after_s: f32,
     pub always_relevant_to_owner: bool,
+    /// Relevant to every client in [`crate::RelevancyMode::Spatial`], placed or not: game mode
+    /// state and team managers, never pawns (REPL-06). Server-only: not in `class_table_hash`
+    /// or `export_schema`.
+    pub global: bool,
 }
 
 impl NetClassDesc {
@@ -67,6 +71,7 @@ impl NetClassDesc {
             max_hz: 60.0,
             dormancy_after_s: 2.0,
             always_relevant_to_owner: true,
+            global: false,
         }
     }
 
@@ -89,6 +94,12 @@ impl NetClassDesc {
 
     pub fn with_always_relevant_to_owner(mut self, v: bool) -> Self {
         self.always_relevant_to_owner = v;
+        self
+    }
+
+    /// See [`Self::global`].
+    pub fn with_global(mut self, v: bool) -> Self {
+        self.global = v;
         self
     }
 }

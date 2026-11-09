@@ -131,9 +131,15 @@ impl ByEntity {
     }
 }
 
-/// A client's condition inputs for an entity, recorded with a baseline: in REPL-04, whether it
-/// owns the entity.
-pub(crate) type Facts = bool;
+/// A client's condition inputs for an entity, recorded with a baseline: whether it owns the
+/// entity (REPL-04) and whether both have the same [`crate::NetTeam`] (REPL-06), as bits.
+pub(crate) type Facts = u8;
+/// [`Facts`]: the client owns the entity.
+pub(crate) const OWNS: Facts = 1;
+/// [`Facts`]: the client and the entity have the same team (`None` never matches).
+pub(crate) const SAME_TEAM: Facts = 1 << 1;
+/// Every value [`Facts`] can take, for per-facts caches.
+pub(crate) const FACTS_VALUES: usize = 4;
 
 /// A tick a client holds, or will hold, an entity's state at, with the facts it was filtered by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,15 +149,19 @@ pub(crate) struct Base {
 }
 
 const ACKED: u32 = 1;
-const ACKED_FACTS: u32 = 1 << 1;
-const COVERED: u32 = 1 << 2;
-const COVERED_FACTS: u32 = 1 << 3;
-const PENDING: u32 = 1 << 4;
-const OVERSIZE: u32 = 1 << 5;
-const SNAPSHOT_KNOWN: u32 = 1 << 6;
-const RESENT: u32 = 1 << 7;
+/// The acked base's facts, two bits.
+const ACKED_FACTS: u32 = 0b11 << 1;
+const COVERED: u32 = 1 << 3;
+/// The covered base's facts, two bits.
+const COVERED_FACTS: u32 = 0b11 << 4;
+/// How far the covered bits sit above the acked ones.
+const COVERED_SHIFT: u32 = 3;
+const PENDING: u32 = 1 << 6;
+const OVERSIZE: u32 = 1 << 7;
+const SNAPSHOT_KNOWN: u32 = 1 << 8;
+const RESENT: u32 = 1 << 9;
 /// The cold slot, plus 1, sits above the flags; 0 is none.
-const COLD_SHIFT: u32 = 8;
+const COLD_SHIFT: u32 = 10;
 const FLAGS: u32 = (1 << COLD_SHIFT) - 1;
 
 /// One spawned entity's hot fields in a client's view. A tick is held as its low 32 bits and
@@ -181,7 +191,7 @@ impl Hot {
     fn base(&self, now: u64, lo: u32, present: u32, facts: u32) -> Option<Base> {
         (self.flags & present != 0).then(|| Base {
             tick: widen(now, lo),
-            facts: self.flags & facts != 0,
+            facts: ((self.flags & facts) >> facts.trailing_zeros()) as Facts,
         })
     }
 
@@ -189,7 +199,7 @@ impl Hot {
         self.flags &= !(present | facts);
         match base {
             Some(b) => {
-                self.flags |= present | if b.facts { facts } else { 0 };
+                self.flags |= present | ((u32::from(b.facts) << facts.trailing_zeros()) & facts);
                 b.tick as u32
             }
             None => 0,
@@ -217,14 +227,14 @@ impl Hot {
     /// `covered == acked`.
     pub fn covered_is_acked(&self) -> bool {
         let a = self.flags & (ACKED | ACKED_FACTS);
-        let c = (self.flags & (COVERED | COVERED_FACTS)) >> 2;
+        let c = (self.flags & (COVERED | COVERED_FACTS)) >> COVERED_SHIFT;
         a == c && (a & ACKED == 0 || self.acked == self.covered)
     }
 
     /// `covered = acked`.
     pub fn cover_acked(&mut self) {
-        self.flags =
-            (self.flags & !(COVERED | COVERED_FACTS)) | ((self.flags & (ACKED | ACKED_FACTS)) << 2);
+        self.flags = (self.flags & !(COVERED | COVERED_FACTS))
+            | ((self.flags & (ACKED | ACKED_FACTS)) << COVERED_SHIFT);
         self.covered = self.acked;
     }
 
@@ -294,7 +304,7 @@ const EMPTY: u32 = 0;
 /// are common once interest management walks the server table (REPL-06).
 pub(crate) const LOAD_NUM: usize = 3;
 pub(crate) const LOAD_DEN: usize = 4;
-/// Cold slots fit the 24 bits above the flags.
+/// Cold slots fit the 22 bits above the flags.
 const MAX_COLD: usize = (1 << (32 - COLD_SHIFT)) - 2;
 
 /// One client's spawned entities: hot records in a compact list, an open-addressed index from
@@ -577,7 +587,7 @@ mod tests {
             (u64::from(u32::MAX), u64::from(u32::MAX) + 3),
             (1 << 40, (1 << 40) + 128),
         ] {
-            for facts in [false, true] {
+            for facts in 0..FACTS_VALUES as Facts {
                 let b = Some(Base { tick, facts });
                 h.set_acked(b);
                 h.set_covered(None);
@@ -608,7 +618,7 @@ mod tests {
         h.set_oversize(true);
         h.set_acked(Some(Base {
             tick: 7,
-            facts: true,
+            facts: OWNS | SAME_TEAM,
         }));
         v.reliable_mut(s).insert(ComponentNetId::new(2), None);
         let h = v.get(net(3, 1)).unwrap();
@@ -617,7 +627,7 @@ mod tests {
             h.acked(10),
             Some(Base {
                 tick: 7,
-                facts: true
+                facts: OWNS | SAME_TEAM
             })
         );
         assert_eq!(v.reliable(s).unwrap().len(), 1);
@@ -646,7 +656,7 @@ mod tests {
                     let s = v.insert(n, r, step % 2 == 0);
                     v.hot_mut(s).set_acked(Some(Base {
                         tick: step,
-                        facts: false,
+                        facts: 0,
                     }));
                     model.insert(index, n);
                 }
@@ -678,10 +688,7 @@ mod tests {
     fn a_reused_index_replaces_the_old_record() {
         let mut v = Views::default();
         let s = v.insert(net(9, 0), Reliable::new(), false);
-        v.hot_mut(s).set_acked(Some(Base {
-            tick: 4,
-            facts: false,
-        }));
+        v.hot_mut(s).set_acked(Some(Base { tick: 4, facts: 0 }));
         v.insert(net(9, 1), Reliable::new(), false);
         assert!(!v.contains(net(9, 0)));
         assert_eq!(v.get(net(9, 1)).unwrap().acked(10), None);

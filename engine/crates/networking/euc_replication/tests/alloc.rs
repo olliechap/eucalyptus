@@ -1,6 +1,7 @@
 //! A steady send allocates nothing, and what a steady client receive allocates is reported
 //! (REPL-04; REPL-22 gates the client). The RPC decoders take 20,000 seeded random messages
-//! each without a panic or an allocation over 64 KB (REPL-05). Its own test binary without libtest's harness, so nothing
+//! each without a panic or an allocation over 64 KB (REPL-05). A spatial send with moving views
+//! allocates nothing either (REPL-06). Its own test binary without libtest's harness, so nothing
 //! else allocates on another thread while the counting allocator counts.
 
 mod common;
@@ -60,6 +61,99 @@ fn main() {
     println!("a_routed_component_allocates_no_more ... ok");
     rpc_decoders_take_random_messages();
     println!("rpc_decoders_take_random_messages ... ok");
+    a_spatial_send_with_moving_views_allocates_nothing();
+    println!("a_spatial_send_with_moving_views_allocates_nothing ... ok");
+}
+
+/// REPL-06: the relevancy pass allocates nothing once warm. Views and entities move every tick,
+/// which runs the grid, the candidate checks, the grace list and a policy; membership churn
+/// (spawns and despawns, which encode messages) is counted and reported, not gated.
+fn a_spatial_send_with_moving_views_allocates_nothing() {
+    use euc_math::{DVec3, Vec3, WorldPos};
+    use euc_replication::{
+        ClientView, NetOrigin, RelevancyCandidate, RelevancyMode, RelevancyPolicy,
+        RelevancyVerdicts, ViewPoint,
+    };
+
+    struct KeepAll;
+    impl RelevancyPolicy for KeepAll {
+        fn name(&self) -> &'static str {
+            "keep_all"
+        }
+        fn filter(
+            &self,
+            _: &ClientView<'_>,
+            _: &World,
+            _: &mut [RelevancyCandidate],
+            _: &mut RelevancyVerdicts,
+        ) {
+        }
+    }
+
+    let mut s = Session::new(4);
+    s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+    s.server.core.add_policy(KeepAll);
+    s.connect_all();
+    let conns: Vec<_> = (0..4).map(|i| s.server_conn(i).unwrap()).collect();
+    // 200 pawns (150 m) on a 1 km line, in four clusters the views stay inside.
+    let entities: Vec<_> = (0..200)
+        .map(|k| {
+            let e = s.spawn();
+            let x = f64::from(k % 4) * 250.0 + f64::from(k / 4);
+            s.server
+                .world
+                .insert(e, NetOrigin(WorldPos(DVec3::new(x, 0.0, 0.0))))
+                .unwrap();
+            s.server
+                .world
+                .insert(e, Position { x: 0.0, y: 0.0 })
+                .unwrap();
+            e
+        })
+        .collect();
+    let view = |s: &mut Session, t: u64| {
+        for (i, c) in conns.iter().enumerate() {
+            let wobble = ((t % 40) as f64) - 20.0;
+            s.server.core.set_view(
+                *c,
+                Some(ViewPoint {
+                    position: WorldPos(DVec3::new(i as f64 * 250.0 + 25.0 + wobble, 0.0, 0.0)),
+                    direction: Vec3::new(1.0, 0.0, 0.0),
+                }),
+            );
+        }
+    };
+    let mut rng = Rng(23);
+    let mut tick = |s: &mut Session| {
+        let t = s.tick;
+        view(s, t);
+        for _ in 0..20 {
+            let k = rng.below(entities.len() as u64) as usize;
+            let x =
+                f64::from((k % 4) as u32) * 250.0 + f64::from((k / 4) as u32) + rng.unit() as f64;
+            s.server
+                .world
+                .insert(entities[k], NetOrigin(WorldPos(DVec3::new(x, 0.0, 0.0))))
+                .unwrap();
+        }
+        step_counting(s)
+    };
+    for _ in 0..400 {
+        tick(&mut s);
+    }
+    let mut total = 0;
+    let mut visits = 0;
+    let mut churn = 0;
+    for _ in 0..200 {
+        let (server, _) = tick(&mut s);
+        total += server;
+        visits += s.last_send.relevancy_visits;
+        churn += s.last_send.relevancy_enters + s.last_send.relevancy_leaves;
+    }
+    assert!(visits > 10_000, "{visits}");
+    assert_eq!(churn, 0, "the views stay inside their clusters");
+    assert_eq!(total, 0, "allocations in 200 spatial sends");
+    s.check_all().unwrap();
 }
 
 /// The most one untrusted input may make a decoder allocate (the replication spec's fuzz row).

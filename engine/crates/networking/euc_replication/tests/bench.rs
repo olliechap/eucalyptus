@@ -144,3 +144,182 @@ fn bench_repl_16x60() {
     s.run(30);
     s.check_complete().unwrap();
 }
+
+/// A uniform draw in [0, 1].
+fn u01(rng: &mut Rng) -> f64 {
+    f64::from(rng.unit()) * 0.5 + 0.5
+}
+
+/// Classes with the spec's radii: props at 150 m, pawns at 1,000 m.
+fn spatial_builder() -> euc_replication::ReplicationRegistryBuilder {
+    let mut b = builder();
+    b.register_class(euc_replication::NetClassDesc::new("bench_prop", 150.0))
+        .unwrap();
+    b.register_class(euc_replication::NetClassDesc::new("bench_pawn", 1_000.0))
+        .unwrap();
+    b
+}
+
+fn origin(x: f64, z: f64) -> euc_replication::NetOrigin {
+    euc_replication::NetOrigin(euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z)))
+}
+
+fn view_at(x: f64, z: f64) -> euc_replication::ViewPoint {
+    euc_replication::ViewPoint {
+        position: euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z)),
+        direction: euc_math::Vec3::new(1.0, 0.0, 0.0),
+    }
+}
+
+/// REPL-06, reported and not gated: 16 clients moving over 1 km², 1,800 props and 200 pawns,
+/// pawns moving and 10% of entities changing a tick. Each sample is the mean of 60 ticks of the
+/// server's receive and send.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_repl_relevancy_16x60() {
+    let mut s = Session::with_builder(16, |_| None, &spatial_builder());
+    s.server
+        .core
+        .set_relevancy_mode(euc_replication::RelevancyMode::Spatial);
+    s.connect_all();
+    let mut rng = Rng(29);
+    let (prop, pawn) = (s.class("bench_prop"), s.class("bench_pawn"));
+    let mut pawns = Vec::new();
+    let mut all = Vec::new();
+    for k in 0..2000 {
+        let w = &mut s.server.world;
+        let e = w.spawn();
+        let class = if k < 200 { pawn } else { prop };
+        w.insert(
+            e,
+            euc_replication::NetReplicate {
+                class,
+                template: None,
+            },
+        )
+        .unwrap();
+        w.insert(e, Position { x: 0.0, y: 0.0 }).unwrap();
+        w.insert(e, Pose { lean: 0.0 }).unwrap();
+        let (x, z) = (u01(&mut rng) * 1000.0, u01(&mut rng) * 1000.0);
+        w.insert(e, origin(x, z)).unwrap();
+        if k < 200 {
+            pawns.push((e, x, z));
+        }
+        all.push(e);
+    }
+    let conns: Vec<_> = (0..16).map(|i| s.server_conn(i).unwrap()).collect();
+    let mut views: Vec<(f64, f64)> = (0..16)
+        .map(|_| (u01(&mut rng) * 1000.0, u01(&mut rng) * 1000.0))
+        .collect();
+    let mut tick = |s: &mut Session, rng: &mut Rng| {
+        for (c, v) in conns.iter().zip(views.iter_mut()) {
+            v.0 = (v.0 + (u01(rng) - 0.5) * 10.0).clamp(0.0, 1000.0);
+            v.1 = (v.1 + (u01(rng) - 0.5) * 10.0).clamp(0.0, 1000.0);
+            s.server.core.set_view(*c, Some(view_at(v.0, v.1)));
+        }
+        for p in &mut pawns {
+            p.1 = (p.1 + (u01(rng) - 0.5) * 2.0).clamp(0.0, 1000.0);
+            p.2 = (p.2 + (u01(rng) - 0.5) * 2.0).clamp(0.0, 1000.0);
+            s.server.world.insert(p.0, origin(p.1, p.2)).unwrap();
+        }
+        churn(s, &all, rng, 200);
+        timed_step(s).0
+    };
+    for _ in 0..300 {
+        tick(&mut s, &mut rng);
+    }
+    let mut relevant = 0u64;
+    let mut visits = 0u64;
+    let mut ticks = 0u64;
+    let samples: Vec<f64> = (0..euc_verify_harness::bench::sample_count())
+        .map(|_| {
+            let mut total = 0.0;
+            for _ in 0..60 {
+                total += tick(&mut s, &mut rng);
+                relevant += u64::from(s.last_send.relevant);
+                visits += u64::from(s.last_send.relevancy_visits);
+                ticks += 1;
+            }
+            total / 60.0
+        })
+        .collect();
+    println!(
+        "relevant per client {:.0}, grid visits per client per tick {:.0}",
+        relevant as f64 / (ticks * 16) as f64,
+        visits as f64 / (ticks * 16) as f64
+    );
+    euc_verify_harness::bench::record(
+        concat!(env!("CARGO_PKG_NAME"), "::bench_repl_relevancy_16x60"),
+        "s",
+        &samples,
+    );
+}
+
+/// REPL-06's one-off scale measurement for REPL-13 (not recorded): the relevancy pass alone for
+/// 64 clients over 10,000 entities on 11 km × 11 km, views moving, mixed radii.
+#[test]
+#[ignore = "a measurement"]
+fn measure_relevancy_64x10k() {
+    let mut s = Session::with_builder(0, |_| None, &spatial_builder());
+    s.server
+        .core
+        .set_relevancy_mode(euc_replication::RelevancyMode::Spatial);
+    let mut rng = Rng(31);
+    let (prop, pawn) = (s.class("bench_prop"), s.class("bench_pawn"));
+    for k in 0..10_000 {
+        let w = &mut s.server.world;
+        let e = w.spawn();
+        let class = if k < 500 { pawn } else { prop };
+        w.insert(
+            e,
+            euc_replication::NetReplicate {
+                class,
+                template: None,
+            },
+        )
+        .unwrap();
+        w.insert(e, Position { x: 0.0, y: 0.0 }).unwrap();
+        w.insert(
+            e,
+            origin(u01(&mut rng) * 11_000.0, u01(&mut rng) * 11_000.0),
+        )
+        .unwrap();
+    }
+    s.step();
+    let mut views: Vec<(f64, f64)> = (0..64)
+        .map(|_| (u01(&mut rng) * 11_000.0, u01(&mut rng) * 11_000.0))
+        .collect();
+    let mut total = 0.0;
+    let mut visits = 0u64;
+    let mut relevant = 0u64;
+    let ticks = 600u64;
+    for t in 0..ticks + 60 {
+        for (i, v) in views.iter_mut().enumerate() {
+            v.0 = (v.0 + (u01(&mut rng) - 0.5) * 10.0).clamp(0.0, 11_000.0);
+            v.1 = (v.1 + (u01(&mut rng) - 0.5) * 10.0).clamp(0.0, 11_000.0);
+            s.server.core.set_view(
+                euc_transport::ConnectionId(1_000 + i as u32),
+                Some(view_at(v.0, v.1)),
+            );
+        }
+        let started = Instant::now();
+        let (v, r) = s
+            .server
+            .core
+            .bench_relevancy_pass(&s.server.world, s.tick + t);
+        let took = started.elapsed().as_secs_f64();
+        if t >= 60 {
+            total += took;
+            visits += u64::from(v);
+            relevant += u64::from(r);
+        }
+    }
+    println!(
+        "64 clients x 10,000 entities: {:.2} us per client per tick ({:.3} ms a tick), \
+         {:.0} grid visits and {:.0} relevant per client",
+        total * 1e6 / (ticks * 64) as f64,
+        total * 1e3 / ticks as f64,
+        visits as f64 / (ticks * 64) as f64,
+        relevant as f64 / (ticks * 64) as f64,
+    );
+}

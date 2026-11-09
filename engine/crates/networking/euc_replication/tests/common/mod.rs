@@ -13,8 +13,8 @@ use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, Resource, World, WorldDesc};
 use euc_reflect::Reflect;
 use euc_replication::{
-    replication_channels, ApplyReport, NetClass, NetClassDesc, NetReplicate, Owner, Replicated,
-    ReplicationChannels, ReplicationClient, ReplicationConfig, ReplicationError,
+    replication_channels, ApplyReport, NetClass, NetClassDesc, NetReplicate, Owner, RelevancyMode,
+    Replicated, ReplicationChannels, ReplicationClient, ReplicationConfig, ReplicationError,
     ReplicationRegistry, ReplicationRegistryBuilder, ReplicationServer, SendMode, SendReport,
 };
 use euc_transport::{
@@ -285,6 +285,23 @@ impl Session {
         Self::build(clients, conditioner, |_| {}, world, config, &builder())
     }
 
+    /// A session with both the registrations and the replication config given.
+    pub fn configured_with(
+        clients: usize,
+        conditioner: impl Fn(usize) -> Option<NetConditioner>,
+        config: &ReplicationConfig,
+        builder: &ReplicationRegistryBuilder,
+    ) -> Self {
+        Self::build(
+            clients,
+            conditioner,
+            |_| {},
+            WorldDesc::default(),
+            config,
+            builder,
+        )
+    }
+
     fn build(
         clients: usize,
         conditioner: impl Fn(usize) -> Option<NetConditioner>,
@@ -302,7 +319,9 @@ impl Session {
         let mut world = World::new(world_desc);
         let registry = Arc::new(registrations.clone().finish(&mut world).unwrap());
         let channels = ReplicationChannels::from_layout(endpoint.layout()).unwrap();
-        let core = ReplicationServer::with_config(Arc::clone(&registry), channels, config);
+        let mut core = ReplicationServer::with_config(Arc::clone(&registry), channels, config);
+        // Every test but `tests/relevancy.rs` sends every entity to every client (REPL-06).
+        core.set_relevancy_mode(RelevancyMode::Everyone);
         let mut session = Self {
             net,
             server: Server {
