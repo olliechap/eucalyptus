@@ -280,7 +280,9 @@ impl InputValidator {
             } else {
                 0
             },
-            synth: (ctx.ticks(t.synth_window_s).min(u64::from(MAX_SYNTH_WINDOW_TICKS)) as u32)
+            synth: (ctx
+                .ticks(t.synth_window_s)
+                .min(u64::from(MAX_SYNTH_WINDOW_TICKS)) as u32)
                 .max(1),
         }
     }
@@ -477,7 +479,11 @@ impl InputValidator {
 fn wrap(a: f32) -> f32 {
     let tau = std::f32::consts::TAU;
     let a = a.rem_euclid(tau);
-    if a > std::f32::consts::PI { a - tau } else { a }
+    if a > std::f32::consts::PI {
+        a - tau
+    } else {
+        a
+    }
 }
 
 impl ServerValidator for InputValidator {

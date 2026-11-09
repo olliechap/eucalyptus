@@ -108,10 +108,7 @@ impl Rig {
 }
 
 fn codes(events: &[ViolationEvent]) -> Vec<(u16, Severity)> {
-    events
-        .iter()
-        .map(|e| (e.detail.code, e.severity))
-        .collect()
+    events.iter().map(|e| (e.detail.code, e.severity)).collect()
 }
 
 fn reviews(events: &[ViolationEvent]) -> usize {
@@ -353,9 +350,8 @@ fn a_respawn_a_teleport_a_gap_and_a_synthesised_tick_start_the_view_over() {
     let mut events = Vec::new();
     let slow = STICK_CAP / HZ as f32 / 2.0;
     let mut yaw = 0.0;
-    let turn = |rig: &mut Rig, yaw: f32| {
-        rig.step(&[(A, frame(0, DeviceKind::Gamepad, (0.0, 0.0), yaw))])
-    };
+    let turn =
+        |rig: &mut Rig, yaw: f32| rig.step(&[(A, frame(0, DeviceKind::Gamepad, (0.0, 0.0), yaw))]);
     for round in 0..5 {
         for _ in 0..30 {
             yaw += slow;
@@ -506,7 +502,12 @@ fn rpc_rates_come_from_the_totals_not_the_list() {
     let events = idle(&mut rig, 1);
     assert_eq!(codes(&events), [(RPC_RATE, Severity::Info)]);
     assert_eq!(events[0].detail.observed, 43.0);
-    reject(&mut rig, 1, RpcRejectReason::Invalid("slot 3 is empty"), false);
+    reject(
+        &mut rig,
+        1,
+        RpcRejectReason::Invalid("slot 3 is empty"),
+        false,
+    );
     assert_eq!(codes(&idle(&mut rig, 1)), [(RPC_INVALID, Severity::Info)]);
     // A protocol error: the client is gone, and a bad build makes the same; `Info`.
     reject(&mut rig, 1, RpcRejectReason::Malformed, true);

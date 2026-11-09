@@ -465,7 +465,9 @@ fn rejections(world: &mut World) -> &mut RpcRejections {
     if world.resource::<RpcRejections>().is_none() {
         world.insert_resource(RpcRejections::default());
     }
-    world.resource_mut::<RpcRejections>().expect("inserted above")
+    world
+        .resource_mut::<RpcRejections>()
+        .expect("inserted above")
 }
 
 /// Counts a rejection in `from`'s totals in the world's [`RpcRejections`]; every rejection
@@ -487,10 +489,7 @@ pub(crate) fn push_rejected(world: &mut World, rejected: RpcRejected) {
 }
 
 /// Drops the totals of clients no longer connected.
-pub(crate) fn prune_rejection_totals(
-    world: &mut World,
-    connected: impl Fn(ConnectionId) -> bool,
-) {
+pub(crate) fn prune_rejection_totals(world: &mut World, connected: impl Fn(ConnectionId) -> bool) {
     if let Some(r) = world.resource_mut::<RpcRejections>()
         && r.totals.keys().any(|&id| !connected(id))
     {

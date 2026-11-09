@@ -1,6 +1,6 @@
-//! Every 2D action goes on the wire inside the unit disc (ACHT-04): a keyboard diagonal and a
-//! square-gate pad's corner both read (1, 1), and the server's anti-cheat reports a stick pair
-//! longer than 1.
+//! Every 2D action goes on the wire inside the unit disc (ACHT-04), so the server's anti-cheat can
+//! report a stick pair longer than 1: a keyboard diagonal (the composite reads it at unit length)
+//! and a raw square-gate pad's corner, which reads (1, 1) until the frame assembler clamps it.
 
 use euc_input::*;
 use euc_platform::{DeviceId, KeyCode, PadAxis, RawInputEvent, RawInputKind, Side};
@@ -51,11 +51,15 @@ fn a_keyboard_diagonal_is_inside_the_unit_disc() {
         },
     };
     map.process(P0, &[key(KeyCode::W), key(KeyCode::D)], 2 * MS);
+    // The composite already reads a diagonal at unit length; the wire keeps it there.
     let v = map.axis2d(P0, MOVE.id);
-    assert!(v.length() > 1.4, "the action itself reads the diagonal: {v:?}");
+    assert!((v.length() - 1.0).abs() < 1e-4, "{v:?}");
     let (len, x, y) = length_on_the_wire(&map);
     assert!(len <= 1.0 + 1e-4, "length on the wire {len}");
-    assert!(x > 0.7 && y.abs() > 0.7, "the direction is kept: ({x}, {y})");
+    assert!(
+        x > 0.7 && y.abs() > 0.7,
+        "the direction is kept: ({x}, {y})"
+    );
 }
 
 #[test]
@@ -73,5 +77,8 @@ fn a_square_gate_corner_is_inside_the_unit_disc() {
     );
     let (len, x, y) = length_on_the_wire(&map);
     assert!(len <= 1.0 + 1e-4, "length on the wire {len}");
-    assert!((x.abs() - y.abs()).abs() < 0.02, "the direction is kept: ({x}, {y})");
+    assert!(
+        (x.abs() - y.abs()).abs() < 0.02,
+        "the direction is kept: ({x}, {y})"
+    );
 }

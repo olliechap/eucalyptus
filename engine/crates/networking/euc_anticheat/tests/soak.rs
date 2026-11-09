@@ -62,7 +62,12 @@ impl Burst {
         if rng.f64() < flip {
             self.bad = !self.bad;
         }
-        rng.f64() < if self.bad { self.loss_bad } else { self.loss_good }
+        rng.f64()
+            < if self.bad {
+                self.loss_bad
+            } else {
+                self.loss_good
+            }
     }
 }
 

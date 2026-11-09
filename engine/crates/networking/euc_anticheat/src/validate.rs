@@ -163,8 +163,7 @@ impl AntiCheatServer {
         Self {
             match_id,
             tick_rate,
-            interval: ((f64::from(event_interval_s.max(0.0)) * f64::from(tick_rate)).ceil()
-                as u64)
+            interval: ((f64::from(event_interval_s.max(0.0)) * f64::from(tick_rate)).ceil() as u64)
                 .max(1),
             validators: Vec::new(),
             cases,

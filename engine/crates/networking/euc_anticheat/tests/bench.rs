@@ -114,8 +114,10 @@ impl Fixture {
             }
             let taken = buffer.take(tick).unwrap();
             let conn = self.conns[i];
-            *inputs.by_connection.entry(conn).or_insert_with(|| InputFrame::new(0, 2)) =
-                taken.frame().clone();
+            *inputs
+                .by_connection
+                .entry(conn)
+                .or_insert_with(|| InputFrame::new(0, 2)) = taken.frame().clone();
             std::hint::black_box(buffer.timing_report(tick));
             *inputs.stats.entry(conn).or_default() = *buffer.stats();
         }
@@ -147,12 +149,18 @@ fn a_flood_at_the_transport_cap_costs_the_validators_one_connection() {
         f.anticheat();
     }
     let flooder = f.buffers[0].stats();
-    assert!(flooder.flooded >= 240 * (FLOOD as u64 - 4), "{}", flooder.flooded);
+    assert!(
+        flooder.flooded >= 240 * (FLOOD as u64 - 4),
+        "{}",
+        flooder.flooded
+    );
     let events = f.ac.take_events();
     // Four seconds: one flood event and one RPC-rate event a second at most, for one client.
     assert!(!events.is_empty());
     assert!(events.len() <= 2 * 5, "{}", events.len());
-    assert!(events.iter().all(|e| e.subject == euc_anticheat::SubjectId::Connection(1)));
+    assert!(events
+        .iter()
+        .all(|e| e.subject == euc_anticheat::SubjectId::Connection(1)));
     let held: u32 = events.iter().map(|e| e.detail.suppressed).sum();
     assert!(held > 0, "the rate limit counted what it held back");
 }

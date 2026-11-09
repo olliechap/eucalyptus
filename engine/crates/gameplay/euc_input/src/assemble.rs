@@ -168,9 +168,9 @@ impl InputFrameAssembler {
                 frames.push(now_ns, i as u8, held);
             }
         }
-        // A 2D action goes on the wire inside the unit disc: a keyboard diagonal reads (1, 1)
-        // and a square-gate pad's corner near it, and the server's anti-cheat reports a stick
-        // pair longer than 1 (ACHT-04).
+        // A 2D action goes on the wire inside the unit disc: a raw square-gate pad's corner
+        // reads (1, 1), and the server's anti-cheat reports a stick pair longer than 1
+        // (ACHT-04).
         for (value, source) in frames.axes.iter_mut().zip(&self.axes) {
             *value = match *source {
                 AxisSource::One(id) => map.state(player, id).value.as_f32(),
@@ -235,7 +235,11 @@ fn unit_disc(v: euc_math::Vec2) -> euc_math::Vec2 {
         return euc_math::Vec2::ZERO;
     }
     let len = v.length();
-    if len > 1.0 { v * (1.0 / len) } else { v }
+    if len > 1.0 {
+        v * (1.0 / len)
+    } else {
+        v
+    }
 }
 
 fn set_bit(bits: &mut u64, button: u8, on: bool) {
