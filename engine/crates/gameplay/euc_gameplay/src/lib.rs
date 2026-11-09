@@ -57,6 +57,7 @@ mod error;
 pub mod harness;
 mod intent;
 mod interaction;
+mod loudness;
 mod movement;
 mod params;
 mod player;
@@ -104,6 +105,7 @@ pub use interaction::{
     find_focus, request_use, run_interaction, Carried, InteractAction, InteractOutcome,
     Interactable, Interacted, Interactor, UseRequest, UseRequests,
 };
+pub use loudness::{emit_loudness, movement_noise_radius, FootstepState, MOVING_MPS};
 pub use movement::{
     pawn_capsule, step_movement, CharacterMovement, ExternalStep, LadderGrip, Mantle, MovementMode,
     PawnStep, RootMotion, WallGrip,
@@ -114,8 +116,8 @@ pub use player::{
     GameMode, MatchState, Pawn, PawnInput, PawnKind, PlayerController, PlayerId,
 };
 pub use plugin::{
-    GameplayPlugin, CAMERA, CAMERA_SHAKE, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, MOVEMENT,
-    RESPAWN, SAVES,
+    GameplayPlugin, CAMERA, CAMERA_SHAKE, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, LOUDNESS,
+    MOVEMENT, RESPAWN, SAVES,
 };
 pub use present::{present_cameras, CameraPresentation};
 pub use save::{

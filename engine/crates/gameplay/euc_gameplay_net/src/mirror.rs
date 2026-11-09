@@ -635,6 +635,13 @@ movement_params_mirror!(
         ladder_exit_margin,
         ladder_drain_moving,
         ladder_drain_idle,
+        footstep_walk_m,
+        footstep_sprint_m,
+        footstep_crouch_m,
+        footstep_slide_m,
+        stride_m,
+        landing_m,
+        landing_min_speed,
     ],
     u32: [climbable_tag, ladder_tag]
 );

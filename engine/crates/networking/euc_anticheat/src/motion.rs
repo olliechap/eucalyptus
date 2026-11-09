@@ -439,6 +439,7 @@ mod tests {
                 mode: self.mode,
                 eye_height_m: 1.6,
                 view_side_m: 0.0,
+                noise_radius_m: 0.0,
                 discontinuity_tick: self.disc,
             };
             self.world.insert(self.pawn, m).unwrap();

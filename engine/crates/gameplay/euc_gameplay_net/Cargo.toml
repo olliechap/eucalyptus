@@ -35,6 +35,8 @@ euc_transport = { workspace = true }
 # of a normal dependency (reviews/acht02-plan-review.md, Q4).
 euc_anticheat = { workspace = true }
 euc_kernel = { workspace = true }
+# tests/visibility.rs reads the server's noises (GAME-42).
+euc_audio_types = { workspace = true }
 # The tests run on the harness the `tools` feature builds.
 euc_gameplay_net = { path = ".", features = ["tools"] }
 

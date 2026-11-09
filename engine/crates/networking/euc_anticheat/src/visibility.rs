@@ -8,9 +8,11 @@
 //! pawn with `NetRelevancyParent` hides with it (REPL-26), so the policy never sees it.
 //!
 //! A candidate is **kept** when any of these holds:
-//! - **Heard**: within `anticheat.visibility_hearing_m` of the view (the fallback floor until
-//!   gameplay emits `GameplayLoudness`), inside the radius of a loudness its entity made, or it
-//!   fired within the hold window (kept for every client: no radius is known for a shot yet).
+//! - **Heard**: within max(`anticheat.visibility_hearing_m`, the minimum for every source, and
+//!   its own movement's noise this tick, `ServerMotion::noise_radius_m`) of the view, or inside
+//!   the radius of a discrete `GameplayLoudness` it made (a shot, a landing, an explosion; not a
+//!   footstep) within `anticheat.visibility_noise_memory_ms`. A silent weapon's shot is not
+//!   heard. The gather runs after gameplay's loudness systems ([`GATHER_AFTER`]).
 //! - **In sight**: one of at most five rays is clear of sight-blocking geometry. The rays are, in
 //!   order, eye to chest, eye to head, the left eye to the target's right point, the right eye to
 //!   its left point, and the upper eye to the head; the first clear one ends the test.
@@ -50,13 +52,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use euc_audio_types::GameplayLoudness;
+use euc_audio_types::{GameplayLoudness, LoudnessKind};
 use euc_diagnostics::Metrics;
 use euc_ecs::{Entity, Resource, SystemDesc, World};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_netcode::{
-    FireBucket, LagCompensationConfig, LagCompensator, MovementEnvelope, NetValidation,
-    ServerInputs, ServerMotion, ServerRecord, ValidationLimits,
+    LagCompensationConfig, LagCompensator, MovementEnvelope, NetValidation, ServerInputs,
+    ServerMotion, ServerRecord, ValidationLimits,
 };
 use euc_physics::{LayerMask, PhysicsWorld, QueryFilter, Ray, SceneQuery};
 use euc_replication::{
@@ -69,6 +71,11 @@ use crate::AntiCheatSettings;
 
 /// The per-tick gather system [`install_visibility`] adds.
 pub const VISIBILITY_GATHER: &str = "anticheat.visibility_gather";
+
+/// The system the gather runs after: gameplay's `gameplay.loudness` (GAME-42), which runs after
+/// its weapons' noises, so the gather reads every noise of the tick in one fixed order. A world
+/// without gameplay ignores the anchor.
+pub const GATHER_AFTER: &str = "gameplay.loudness";
 
 /// The highest movement-mode code the policy reads envelopes for.
 const MAX_MODE: u8 = 15;
@@ -131,6 +138,8 @@ pub struct VisibilityTuning {
     pub hold_ms: u32,
     /// `anticheat.visibility_hearing_m`.
     pub hearing_m: f32,
+    /// `anticheat.visibility_noise_memory_ms`.
+    pub noise_memory_ms: u32,
     /// `anticheat.visibility_rejudge_ticks`, 1 to 4.
     pub rejudge_ticks: u32,
     /// `anticheat.visibility_max_rays`, per client per pass.
@@ -142,6 +151,7 @@ impl VisibilityTuning {
         Self {
             hold_ms: s.visibility_hysteresis_ms,
             hearing_m: s.visibility_hearing_m,
+            noise_memory_ms: s.visibility_noise_memory_ms,
             rejudge_ticks: s.visibility_rejudge_ticks.clamp(1, 4),
             max_rays: s.visibility_max_rays.max(1),
         }
@@ -201,19 +211,11 @@ pub struct VisibilityFrame {
     tick_hz: u32,
     /// Noises by source entity, sorted: where, how far they carry, and the last tick heard.
     noises: Vec<(Entity, WorldPos, f32, u64)>,
-    /// Entities that fired, by carrier, sorted, with the last shot's tick.
-    fired: Vec<(Entity, u64)>,
 }
 
 impl Resource for VisibilityFrame {}
 
 impl VisibilityFrame {
-    fn fired_since(&self, e: Entity, since: u64) -> bool {
-        self.fired
-            .binary_search_by_key(&e.to_bits(), |f| f.0.to_bits())
-            .is_ok_and(|i| self.fired[i].1 >= since)
-    }
-
     fn heard_since(&self, e: Entity, at: WorldPos, since: u64) -> bool {
         let from = self.noises.partition_point(|n| n.0.to_bits() < e.to_bits());
         self.noises[from..]
@@ -223,7 +225,7 @@ impl VisibilityFrame {
     }
 }
 
-/// The [`VISIBILITY_GATHER`] system: gathers the tick's noises and shots into
+/// The [`VISIBILITY_GATHER`] system: gathers the tick's noises into
 /// [`VisibilityFrame`]. The tick is netcode's `ServerInputs::tick`; a world with no netcode
 /// server counts its own runs.
 pub fn visibility_gather(world: &mut World) {
@@ -249,6 +251,11 @@ pub fn visibility_gather(world: &mut World) {
     // A known allocation each tick with events: `read_events` returns a `Vec` (an `euc_ecs`
     // follow-up for an iterator that does not allocate).
     for n in world.read_events::<GameplayLoudness>() {
+        // A footstep is heard through its maker's `ServerMotion::noise_radius_m`, continuously,
+        // not as a memory of the last step.
+        if n.kind == LoudnessKind::Footstep {
+            continue;
+        }
         if let Some(source) = n.source {
             // A noise gives its carrier away, as a shot does.
             let source = world
@@ -261,29 +268,6 @@ pub fn visibility_gather(world: &mut World) {
     frame
         .noises
         .sort_unstable_by_key(|n| (n.0.to_bits(), std::cmp::Reverse(n.3)));
-    frame.fired.clear();
-    if let Some(record) = world.resource::<ServerRecord>() {
-        for &weapon in record.weapons() {
-            let Some(last) = world
-                .get::<FireBucket>(weapon)
-                .and_then(FireBucket::last_tick)
-            else {
-                continue;
-            };
-            if last < keep_from {
-                continue;
-            }
-            // The shot gives its carrier away: the weapon's relevancy parent, else itself.
-            let carrier = world
-                .get::<NetRelevancyParent>(weapon)
-                .map_or(weapon, |p| p.0);
-            frame.fired.push((carrier, last));
-        }
-    }
-    frame
-        .fired
-        .sort_unstable_by_key(|f| (f.0.to_bits(), std::cmp::Reverse(f.1)));
-    frame.fired.dedup_by_key(|f| f.0);
     world.insert_resource(frame);
 }
 
@@ -331,7 +315,8 @@ pub fn install_visibility(
         );
     }
     let counters = Arc::new(VisibilityCounters::default());
-    world.add_system_with(
+    world.add_system_after(
+        GATHER_AFTER,
         SystemDesc {
             name: VISIBILITY_GATHER,
             reads: &[],
@@ -499,6 +484,8 @@ impl RelevancyPolicy for VisibilityPolicy {
         let k = u64::from(self.tuning.rejudge_ticks.clamp(1, 4));
         let hold = (f64::from(self.tuning.hold_ms) * hz / 1000.0).ceil() as u64;
         let since = tick.saturating_sub(hold);
+        let memory = (f64::from(self.tuning.noise_memory_ms) * hz / 1000.0).ceil() as u64;
+        let heard_from = tick.saturating_sub(memory);
         state.pass += 1;
         let pass = state.pass;
 
@@ -577,10 +564,15 @@ impl RelevancyPolicy for VisibilityPolicy {
                 continue;
             }
             let at = c.origin;
-            // Heard: the fallback floor, a noise that reaches the view, a recent shot.
-            if sub(at.0, eye.0).length().powi(2) <= hearing2
-                || frame.heard_since(c.source, eye, since)
-                || frame.fired_since(c.source, since)
+            // Heard: within max(the floor, its own movement's noise this tick), or a recent
+            // discrete noise of its (a shot, a landing, an explosion) reaches the view.
+            let moving = world
+                .get::<ServerMotion>(c.source)
+                .map_or(0.0, |m| f64::from(m.noise_radius_m.max(0.0)));
+            let d2 = sub(at.0, eye.0).length().powi(2);
+            if d2 <= hearing2
+                || d2 <= moving * moving
+                || frame.heard_since(c.source, eye, heard_from)
             {
                 entry.last = Some(tick);
                 entry.dropped_at = None;

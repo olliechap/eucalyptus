@@ -802,6 +802,7 @@ impl Motion {
                 mode: 0,
                 eye_height_m: 1.6,
                 view_side_m: 0.0,
+                noise_radius_m: 0.0,
                 discontinuity_tick: None,
             };
             self.world.insert(pawn, m).unwrap();

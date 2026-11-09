@@ -53,5 +53,6 @@ pub use settings::AntiCheatSettings;
 pub use validate::{AntiCheatServer, InspectCtx, ServerValidator, TickReport};
 pub use visibility::{
     install_visibility, visibility_gather, VisibilityConfig, VisibilityCounters, VisibilityError,
-    VisibilityFrame, VisibilityPolicy, VisibilityState, VisibilityTuning, VISIBILITY_GATHER,
+    VisibilityFrame, VisibilityPolicy, VisibilityState, VisibilityTuning, GATHER_AFTER,
+    VISIBILITY_GATHER,
 };
