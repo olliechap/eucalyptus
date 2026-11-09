@@ -55,6 +55,7 @@ mod interest;
 mod mirror;
 mod plugin;
 mod projectile;
+mod validation;
 mod weapon;
 
 pub use interest::PUBLISH_INTEREST;
@@ -68,6 +69,9 @@ pub use plugin::{
 };
 pub use projectile::{
     NetProjectile, NetProjectileSpec, PROJECTILE_POSITION_RANGE, PROJECTILE_VELOCITY_RANGE,
+};
+pub use validation::{
+    envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };
 pub use weapon::{
     make_networked_weapon, HitClaim, HitClaims, KeyState, NetLoadout, NetWeapon, NetWeaponBinding,

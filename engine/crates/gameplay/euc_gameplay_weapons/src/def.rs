@@ -296,4 +296,21 @@ impl WeaponLibrary {
     pub fn damage_type(&self, id: WeaponId) -> Option<TagId> {
         self.weapons.get(id.0 as usize).map(|r| r.damage_type)
     }
+
+    /// How many weapons the library holds.
+    pub fn len(&self) -> usize {
+        self.weapons.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.weapons.is_empty()
+    }
+
+    /// Every weapon, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (WeaponId, &WeaponDef)> + '_ {
+        self.weapons
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (WeaponId(i as u32), &r.def))
+    }
 }
