@@ -873,8 +873,19 @@ validators is ACHT-10's.)
   fill the inbox it shares with honest peers on its thread before the tick thread sees it. Its
   burst is capped at an eighth of the inbox: at twice the connection burst (1,000) one source's
   first burst filled the 960-slot inbox and 8 honest inputs of 4,000 were lost (PR review R1).
-  Tests and benches whose simulated clock outruns the wall clock (the real-UDP demo,
-  `batched_io_alloc`, `bench_load_16x60`) lift the receive budget in their config.
+  Tests and benches whose simulated clock outruns the wall clock lift the receive budget in
+  their config, because the IO thread's budget refills by the wall clock. Measured with the
+  budget on:
+  - the real-UDP demo sends 6,100 to 7,400 datagrams a second per client in wall time (60 Hz
+    simulated, run about 100 times faster than real time). That is above the 4,000 a second
+    per-source rate, and above the most an honest client can send at the help's bound (4 a
+    frame at 1,000 fps, 4,000 a second). It lost 1 datagram to the IO-thread budget in each
+    of 3 runs. At its simulated rate (about 60 a second) it is far inside the bound.
+  - `bench_load_16x60` runs ticks back to back: 6,250 datagrams a second per client. With the
+    budget on, the source budget sheds and the tick waits forever for its datagrams.
+  - `batched_io_alloc` sends three rounds of 64 back to back from one peer.
+  None of them is an honest client's wall-clock rate, so the lift does not loosen what they
+  test: none of them tests the budget.
 - **Tests** (`endpoint.rs`, `server_io.rs`, `config.rs`, `hot_path_alloc.rs`): a connection past
   its budget is shed unopened and refills by time; a spoofed id spends nothing; replays and
   random sequences from the peer's own address spend nothing; out-of-order and future stamps
