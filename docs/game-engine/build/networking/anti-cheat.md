@@ -45,7 +45,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-14 | todo |
+| P3b | M | ACHT-01, GAME-14 | review |
 
 **Goal.** Validators check movement speed per mode and fire rate against gameplay's published limits.
 
@@ -61,6 +61,49 @@ xtask -- ci` (corrected by the GAME-14 plan ruling).
 `euc_anticheat/tests/limits.rs` is the fixture to build on. Still yours: the shared fire bucket's
 state in netcode beside `HitRejectReason::FireRate` (N1), a flag on `NetValidation` for ticks
 with an outside impulse (N2), the slack and the sweep.
+
+**Built.** Planned in `reviews/acht02-plan.md` and ruled in `reviews/acht02-plan-review.md`
+(approved with changes R1 to R11, and the Decision Maker addendum).
+- **Server record.** `euc_netcode::record`, a fence of its own: `ServerMotion { tick, feet, mode,
+  discontinuity_tick }` per networked pawn, `FireBucket` per weapon, `ServerRecord` listing both.
+  `euc_gameplay_net` writes `ServerMotion` after the step and gameplay's respawns on
+  `ServerInputs::tick`, and stamps a discontinuity for a respawn (the feet moved across
+  `gameplay.respawn`: `Respawned` is only readable a tick later), `MovementMode::External` and
+  the tick after it, a damage impulse, a moving ground body, and `mark_discontinuity`. It spends
+  the bucket once per server shot, refuses overdrawn shots, and rejects their claims with
+  `HitRejectReason::FireRate`. `MovementEnvelope` gains `step_up_m` and `snap_down_m`.
+- **C1.** `LimitsTick` is gone: `NetValidation` ticks are `ServerInputs::tick`, and the docs say
+  so. `tests/limits.rs` checks the host passes `ServerInputs::tick` and that a hold counts server
+  ticks after a late install and a skipped run.
+- **Validators.** `MovementValidator` (the gain rule per axis, both modes' envelopes, the step
+  allowances, two skipped samples after a discontinuity, unowned pawns counted only),
+  `FireRateValidator`, `UnmatchedClaimValidator`; `Review` at most, `CheckCounters` as
+  `anticheat.*` gauges. Settings: `anticheat.movement_slack`, `anticheat.unmatched_window_s` and
+  `anticheat.unmatched_share`, all live; no `movement_restrict_ticks`.
+- **Fire bucket property test.** `euc_gameplay_net/tests/fire_bucket.rs`: the real weapon step in
+  `Auto`, `Single` and `Burst(3)` at 60, 600, 900 and 3,600 rpm, at 60 and 128 Hz, magazines of
+  4,000 and 30, held for 60 s and tapped with three seeds (192 cases): 0 overdraws. With the
+  cooldown cleared every tick, a 600 rpm automatic overdraws.
+- **Soak.** `euc_gameplay_net/tests/anticheat.rs`, 8 networked bots on `cross_continent` with
+  prediction and rollback over the standard course (sprint, jump, crouch, slide, ladder, mantle,
+  fall), every 600 ticks a respawn, a marked warp every 700 and a 30% sprint buff 400 ticks in
+  every 1,000; even bots carry the 600 rpm automatic, odd ones a 3,600 rpm one, and all a 300 rpm
+  single and a 900 rpm burst. Two minutes at 60 Hz run in CI. Netcode refuses any rate but 60 Hz
+  until P6 (`UnsupportedTickRate`), so there is no networked 128 Hz run: 128 Hz is covered by the
+  property test and the movement unit test at 128 Hz.
+- **Person check (delegated, Decision Maker, 2026-11-09).** `cargo test --release -p
+  euc_gameplay_net --test anticheat -- --ignored --nocapture`: 36,000 ticks at 60 Hz, 8 bots on
+  `cross_continent`: 0 movement and 0 fire-rate findings at `Review` or above, 0 `Restrict`;
+  movement excess 0 (unowned 0), fire overdraws 0, unmatched reviews 0, no events.
+- **Budget.** `bench_ac_16` and `bench_ac_150x60` in `euc_anticheat/tests/bench.rs` (release, this
+  container): the three validators take a median 0.0017 ms (p99 0.0033 ms) a tick for 16 players
+  against 0.15 ms, and 0.0179 ms (p99 0.0344 ms) for 150 players with 40 shots a tick against
+  0.50 ms. GAME-14's N1 refill is not needed.
+- **Outside moves.** A respawn, a marked warp and a damage impulse are clean; an unmarked raw
+  move is `Review`, never `Restrict`. Gameplay has no launch pad, pawn impulse or placing
+  possession yet, and nothing applies a damage impulse to a pawn, so those stamps are ahead of
+  them: a game's launch, placement or warp calls `mark_discontinuity`, and a moving platform is
+  caught by the moving-ground check.
 
 ### ACHT-03 Visibility policy
 

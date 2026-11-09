@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Grok 4.7 Extra High |
-| Last updated | 2026-11-02 |
+| Last updated | 2026-11-09 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -30,7 +30,9 @@ Build integrity, both sides (ACHT-06, review). `euc_anticheat::integrity` (share
 
 **Done (validation data, GAME-14, review).** Validators read movement envelopes and fire limits from netcode's `ValidationLimits` and each pawn's `NetValidation`, which `euc_gameplay_net` fills on the server from the same weapon library and movement params the game steps with. `tests/limits.rs` runs the real `AntiCheatServer` over a server world built as a game builds it, with two test validators: a speed hack at 1.5 times the envelope and shots 2 ticks apart at 600 rpm are caught, a buffed pawn and one slowing after its buff ends are clean, and a weapon with no limits gives `Info` "no data", never a violation. The real validators are ACHT-02's.
 
-**Still to do.** The movement and fire-rate validators, the visibility policy, the line-of-sight sampler, integrity on the wire (ACHT-10: the attestation and heartbeats after replication's `Hello`, the monitor in the server loop, and both integrity settings live), packaging writing `integrity.ron` from `PackageManifest` and PKG-03 placing the accepted manifests in the server image, feature rows and the model (with the lag-compensation signals ACHT-04 left to ACHT-07), the agent surface, `AntiCheatServer` in the server loop, and the case log on disk. The Definition of done line "A competitive client with a mismatched manifest is disconnected. PIE is not." stays unchecked until ACHT-10.
+**Done (movement and fire-rate validators, ACHT-02, review).** Both checks judge the server's own simulation, so they are defence in depth: an excess means a gameplay or mod fault, not the client's doing, and they report `Review` at most, never `Restrict` (the Resolutions in "Movement and fire rate"). They read netcode's server record (`euc_netcode::record`): each networked pawn's `ServerMotion` and each weapon's `FireBucket`, which `euc_gameplay_net` writes on `ServerInputs::tick`, the tick the host passes to `AntiCheatServer::tick`. `MovementValidator` (`anticheat.movement_slack`, live) takes horizontal, up and down speed between a pawn's samples and bounds each by the carried ceiling `K = max(s·E + allowance, min(K′, x′ + (s − 1)·E))`, with `E` the field-wise maximum of both samples' modes' effective envelopes (`NetValidation`, else `ValidationLimits`) and the step-up and snap-down allowances on the ground; it resets on a first sample, a new owner or a view reset, skips the sample of a discontinuity and the next, and takes the ceiling from the speed after; a missing envelope is `Info` "no data". A pawn with no owner is counted, never reported. `FireRateValidator` reports each weapon's new overdraws as `Review` with an error log line; netcode refuses those shots and rejects their claims with `HitRejectReason::FireRate`. `UnmatchedClaimValidator` (`anticheat.unmatched_window_s`, `anticheat.unmatched_share`, both live) takes each connection's share of claims that matched no server shot over the window from `LagCompensator::connection_stats`: above the share it is `Info`, and `Review` from `UNMATCHED_MIN_CLAIMS` (30) claims. `CheckCounters` counts movement excesses (and the unowned share), overdraws and unmatched reviews and publishes them as `anticheat.*` gauges. Tests: the unit tests in `motion.rs` (momentum carried in the air, a slide, a landing and after a buff is clean; 1.5 times the envelope gained, a slow climb and a gain after a launch are caught; stairs are clean) and `fire.rs`; `tests/limits.rs` (C1: the host passes `ServerInputs::tick`, and a hold counts server ticks after a late install and a skipped run); `euc_gameplay_net`'s `tests/anticheat.rs` (an 8-bot soak on `cross_continent` with prediction and rollback, 2 minutes at 60 Hz in CI, 10 minutes and 2 minutes at 128 Hz ignored and run in release, with 0 `Review` or `Restrict`; every outside move clean and an unmarked raw move `Review` only; an injected cooldown fault refused, its claims rejected and reviewed; a client predicting twice the rate reaching `Review` and an honest one on `cross_continent` staying below) and `tests/fire_bucket.rs` (the real weapon step never overdraws, in every fire mode at 60 to 3,600 rpm and 60 and 128 Hz); `tests/bench.rs` (`bench_ac_16`, `bench_ac_150x60`; the numbers are in the build spec's Built note).
+
+**Still to do.** The visibility policy, the line-of-sight sampler, integrity on the wire (ACHT-10: the attestation and heartbeats after replication's `Hello`, the monitor in the server loop, and both integrity settings live), packaging writing `integrity.ron` from `PackageManifest` and PKG-03 placing the accepted manifests in the server image, feature rows and the model (with the lag-compensation signals ACHT-04 left to ACHT-07), the agent surface, `AntiCheatServer` in the server loop, and the case log on disk. The Definition of done line "A competitive client with a mismatched manifest is disconnected. PIE is not." stays unchecked until ACHT-10.
 
 ## Purpose and scope
 
@@ -126,6 +128,31 @@ check is `displacement ≤ envelope * dt * slack` with slack 1.05 to absorb a si
 collision resolution. Over the slack, a `SceneQuery` sweep must show a legal path (launch pad,
 vehicle exit, authored teleport). Vehicle occupants use `VehicleNetState` limits, not the
 on-foot envelope.
+
+> Resolution (delegated review, 2026-11-09; `reviews/acht02-plan-review.md`): the check bounds
+> speed *gained*, not displacement. Per axis (horizontal, up, down), with `s` the slack and `E`
+> the field-wise maximum of both samples' modes' effective envelopes, the ceiling is
+> `K = max(s·E + allowance, min(K′, x′ + (s − 1)·E))` and a violation is `x > K`. Below the
+> envelope any gain is allowed; above it the ceiling can only fall, so momentum carried in the
+> air, a slide, a landing or after a buff is clean while it does not grow. Grounded modes add
+> `step_up_m` and `snap_down_m` a tick. Acceleration is not checked.
+
+> Resolution (delegated review, 2026-11-09): no `SceneQuery` sweep. The server steps movement
+> itself, so it stamps every move that is not the pawn's own step (respawn, external mode, damage
+> impulse, moving ground, a game's `mark_discontinuity`) on netcode's `ServerMotion`, and the
+> check skips that sample and the next, then takes the ceiling from the speed after. An
+> unstamped outside move gives at most a `Review` case.
+
+> Resolution (delegated review, 2026-11-09): while the pawn is server-stepped and the shot
+> server-fired, movement and fire-bucket findings are `Review` with a counter for the game team,
+> never `Restrict`; `anticheat.movement_restrict_ticks` is not added. `Restrict` for these kinds
+> comes with the first client-authoritative mode, judged on the client's claim.
+
+> Resolution (delegated review, 2026-11-09): a rapid-fire client is caught by its hit claims
+> that match no server shot, netcode's unmatched-claim count per connection: over
+> `anticheat.unmatched_window_s`, a share above `anticheat.unmatched_share` is `Info`, and
+> `Review` from 30 claims. Never `Restrict`: loss, misprediction and refused fire make honest
+> unmatched claims.
 
 Fire rate is a token bucket filled from `FireLimits::rounds_per_s` (netcode's, filled from the weapon's stats by `euc_gameplay_net`). The bucket lives on
 the server weapon, not on the client claim. Netcode's `HitRejectReason::FireRate` and this
@@ -405,6 +432,8 @@ Rule checks, the visibility policy and the case file are in-house. There is no p
 
 Resolution (delegated review, 2026-11-01): invariant 2 described the setting as a list; it is a toggle over a list held in code, so that widening automatic sanctions always goes through a reviewed change.
 
+Resolution (delegated review, Decision Maker, 2026-11-09): `Movement` and `FireRate` stay `auto_restrictable`, so invariant 2 is unchanged. A validator judging a server-stepped pawn or a server-fired shot emits `Review` only; `Restrict` for these kinds comes with the first client-authoritative mode, judged on the client's claim. Whether invariant 2's wording fits a server-authoritative engine is in Risks and open questions.
+
 ### Known traps
 
 - "Fixing" a cheat by deleting the offending pawn inside a validator. That races the sim and hides bugs.
@@ -449,6 +478,10 @@ Invariants exposed to agents: the seven invariants above.
 - **Handshake hashes.** Depends on the replication handshake field the scripting doc already asked for. Until it exists, integrity covers the executable only.
   > Resolution (delegated review, 2026-11-02): the manifest covers native modules in the package;
   > scripting's loaded-mod `module_hashes` are a separate handshake field, still to come.
+- **Invariant 2 on a server-authoritative engine.** Open. Invariant 2 says movement speed and fire rate restrict automatically, but every pawn is stepped and every shot fired by the server, so an excess is a server or mod fault. Does the wording still fit, or does it apply only once a client-authoritative mode exists?
+  > Resolution (delegated review, Decision Maker, 2026-11-09): the kinds stay
+  > `auto_restrictable` and server-owned results are `Review` only (invariant 2's Resolution);
+  > the wording question stays open for a person.
 - **Proposed:** no new module. Enforcement stays in online services.
 
 ## Design decisions

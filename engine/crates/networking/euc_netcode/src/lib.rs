@@ -28,6 +28,9 @@
 //!   the send rate and jitter and counts starvation.
 //! - GAME-14: [`ValidationLimits`] and [`NetValidation`], the server's bounds on predicted
 //!   movement and fire, which the game's net layer fills and anti-cheat reads (module `limits`).
+//! - ACHT-02: [`ServerMotion`] and [`FireBucket`], the server's record of its own step for a
+//!   predicted action, which the game's net layer writes and netcode's verdicts and anti-cheat
+//!   read (module `record`), and `HitRejectReason::FireRate`.
 //!
 //! # Deriving `PredictedComponent`
 //!
@@ -232,6 +235,7 @@ mod plugin;
 mod predict;
 mod press;
 mod reconcile;
+mod record;
 mod report;
 mod smooth;
 mod spawn;
@@ -256,6 +260,7 @@ pub use claim::{ClaimOutbox, FrameClaims, ShotClaim, MAX_CLAIMS_PER_FRAME, MAX_O
 pub use clock::{ClockSync, ClockSyncConfig, PredictedStep, ReportOutcome, RESYNC_ERROR_MS};
 pub use euc_netcode_macros::{Interpolated, PredictedComponent};
 pub use limits::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};
+pub use record::{FireBucket, ServerMotion, ServerRecord, FIRE_SLACK_S};
 
 /// Paths `#[derive(Interpolated)]` generates, so a game crate needs no edge of its own.
 #[doc(hidden)]

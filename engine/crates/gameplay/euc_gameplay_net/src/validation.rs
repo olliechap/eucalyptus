@@ -6,7 +6,9 @@
 use euc_ecs::{Entity, With, World};
 use euc_gameplay::{GameplayClock, MovementMode, MovementParams};
 use euc_gameplay_weapons::{FireMode, WeaponDef, WeaponLibrary};
-use euc_netcode::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};
+use euc_netcode::{
+    FireLimits, MissingLimits, MovementEnvelope, NetValidation, ServerInputs, ValidationLimits,
+};
 use euc_physics::PhysicsWorld;
 
 use crate::mirror::{NetMode, NetPawn};
@@ -36,8 +38,10 @@ pub fn mode_code(mode: MovementMode) -> u8 {
 }
 
 /// The fastest a pawn with `p` may move in `mode`. Every bound is lenient: it is the most the
-/// movement step can produce, so an honest pawn is never over it; ACHT-02 adds its slack and
-/// its sweep for launches. `External` is unbounded: another system moves the pawn.
+/// movement step can produce, so an honest pawn is never over it; ACHT-02 adds its slack, and
+/// its discontinuity stamp for launches and warps. A grounded mode also allows a stair
+/// (`step_height_m`) up and a ground snap (`snap_down`) down in a tick. `External` is
+/// unbounded: another system moves the pawn.
 pub fn envelope(p: &MovementParams, mode: MovementMode) -> MovementEnvelope {
     let pos = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
     let per = |d: f32, t: f32| {
@@ -71,11 +75,18 @@ pub fn envelope(p: &MovementParams, mode: MovementMode) -> MovementEnvelope {
     // The faster of speeding up, braking and turning round (2 × speed in `turn_time`).
     let accel =
         per(horizontal, p.accel_time.min(p.stop_time)).max(per(2.0 * horizontal, p.turn_time));
+    let (step_up_m, snap_down_m) = if mode.is_grounded() {
+        (pos(p.step_height_m), pos(p.snap_down))
+    } else {
+        (0.0, 0.0)
+    };
     MovementEnvelope {
         max_horizontal_mps: horizontal,
         max_up_mps: up,
         max_down_mps: pos(p.max_fall_speed),
         max_accel_mps2: accel,
+        step_up_m,
+        snap_down_m,
     }
 }
 
@@ -127,30 +138,29 @@ fn tick_hz(world: &World) -> u32 {
     }
 }
 
-/// Ticks `gameplay_net.publish_limits` has run: the clock a held envelope counts down by, since
-/// it runs once a server tick whatever else the game installs.
-#[derive(Clone, Copy, Debug, Default)]
-struct LimitsTick(u64);
-
-impl euc_ecs::Resource for LimitsTick {}
+/// The server tick being simulated: netcode's `ServerInputs::tick`, the tick the host passes to
+/// the anti-cheat server and its events carry (ACHT-02, C1). A world with no netcode server (a
+/// test driving the schedule itself) falls back to the gameplay clock's tick.
+pub(crate) fn server_tick(world: &World) -> u64 {
+    match world.resource::<ServerInputs>() {
+        Some(inputs) => inputs.tick,
+        None => world
+            .resource::<GameplayClock>()
+            .map_or(0, |clock| clock.tick),
+    }
+}
 
 /// The server's `gameplay_net.publish_limits`: refills [`ValidationLimits`] when the tick rate,
 /// the library or the default params changed, and each networked pawn's [`NetValidation`] when
-/// its own `MovementParams` changed. A decrease holds the previous envelope for the movement's
-/// stop time. It allocates only on a change.
+/// its own `MovementParams` changed, at the server tick ([`server_tick`]). A decrease holds the
+/// previous envelope for the movement's stop time. It allocates only on a change.
 pub(crate) fn publish_limits(world: &mut World) {
-    refresh(world, true);
+    refresh(world);
 }
 
-fn refresh(world: &mut World, advance: bool) {
+fn refresh(world: &mut World) {
     let hz = tick_hz(world);
-    let last = world.resource::<LimitsTick>().map(|t| t.0);
-    let tick = match last {
-        Some(t) if advance => t + 1,
-        Some(t) => t,
-        None => 0,
-    };
-    world.insert_resource(LimitsTick(tick));
+    let tick = server_tick(world);
     let defaults = world.resource::<NetPawnParams>().map(|p| envelopes(&p.0));
     let mut limits = world
         .remove_resource::<ValidationLimits>()
@@ -200,7 +210,7 @@ fn refresh(world: &mut World, advance: bool) {
 /// Whether every movement mode and every weapon in the server's library has limits. A match
 /// start fails closed on an error; it refills first, so it holds at the moment it is asked.
 pub fn validation_coverage(world: &mut World) -> Result<(), MissingLimits> {
-    refresh(world, false);
+    refresh(world);
     let weapons: Vec<u32> = world
         .resource::<WeaponLibrary>()
         .map(|l| l.iter().map(|(id, _)| id.0).collect())

@@ -691,3 +691,180 @@ fn bench_server_tick_150_udp() {
         net.server.counters().flood_drops,
     );
 }
+
+// ACHT-02's validators: the movement check, the fire bucket and the unmatched claims, over a
+// server record of `players` pawns, each with its own envelopes (`NetValidation`) and owner, and
+// one weapon each, `SHOTS` of them firing a tick. The anti-cheat spec's P3 row: at most 0.15 ms a
+// 60 Hz tick for 16 players and up to 40 shots (`bench_ac_16`); the 150-player figure is
+// reported against 0.50 ms.
+
+use std::sync::Arc;
+
+use euc_anticheat::{
+    CheckCounters, FireRateValidator, MovementValidator, UnmatchedClaimValidator,
+    UnmatchedThresholds,
+};
+use euc_ecs::Entity;
+use euc_math::{DVec3, WorldPos};
+use euc_netcode::{
+    FireBucket, FireLimits, LagCompensationConfig, LagCompensator, MovementEnvelope, NetValidation,
+    ServerMotion, ServerRecord, ViewMeasure,
+};
+use euc_replication::Owner;
+
+/// The most shots a tick, the P3 row's.
+const SHOTS: usize = 40;
+
+struct Motion {
+    world: World,
+    ac: AntiCheatServer,
+    counters: Arc<CheckCounters>,
+    pawns: Vec<Entity>,
+    weapons: Vec<Entity>,
+    conns: Vec<ConnectionId>,
+    limits: FireLimits,
+    tick: u64,
+}
+
+impl Motion {
+    fn new(players: usize) -> Self {
+        let walk = MovementEnvelope {
+            max_horizontal_mps: 6.5,
+            max_up_mps: 5.0,
+            max_down_mps: 50.0,
+            max_accel_mps2: 100.0,
+            step_up_m: 0.45,
+            snap_down_m: 0.3,
+        };
+        let fall = MovementEnvelope {
+            step_up_m: 0.0,
+            snap_down_m: 0.0,
+            ..walk
+        };
+        let mut world = World::new(WorldDesc::default());
+        let mut record = ServerRecord::default();
+        let mut lag = LagCompensator::new(LagCompensationConfig::default());
+        let (mut pawns, mut weapons, mut conns) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..players {
+            let conn = ConnectionId(i as u32 + 1);
+            let pawn = world.spawn();
+            world.insert(pawn, Owner(conn)).unwrap();
+            world
+                .insert(pawn, NetValidation::new(&[(0, walk), (4, fall)], 0))
+                .unwrap();
+            let weapon = world.spawn();
+            world.insert(weapon, Owner(conn)).unwrap();
+            world.insert(weapon, FireBucket::default()).unwrap();
+            record.add_pawn(pawn);
+            record.add_weapon(weapon);
+            lag.observe(conn, 0, None, &ViewMeasure::default(), false);
+            pawns.push(pawn);
+            weapons.push(weapon);
+            conns.push(conn);
+        }
+        world.insert_resource(record);
+        world.insert_resource(lag);
+        let counters = Arc::new(CheckCounters::default());
+        let mut ac = AntiCheatServer::new(MatchId(3), 60, 1.0, CaseBook::default());
+        ac.register_validator(Box::new(MovementValidator::new(
+            1.05,
+            Arc::clone(&counters),
+        )));
+        ac.register_validator(Box::new(FireRateValidator::new(Arc::clone(&counters))));
+        ac.register_validator(Box::new(UnmatchedClaimValidator::new(
+            UnmatchedThresholds::default(),
+            Arc::clone(&counters),
+        )));
+        Self {
+            world,
+            ac,
+            counters,
+            pawns,
+            weapons,
+            conns,
+            limits: FireLimits::derive(3600.0, None, 1, (0.0, 0.0), 1.0, 60),
+            tick: 0,
+        }
+    }
+
+    /// Gameplay's part of the tick, not timed: each pawn runs a circle at 6 m/s, and `SHOTS`
+    /// weapons (or every one, if fewer) fire a shot and spend their buckets.
+    fn simulate(&mut self) {
+        self.tick += 1;
+        let t = self.tick as f64 / 60.0;
+        for (i, &pawn) in self.pawns.iter().enumerate() {
+            let a = t * 0.5 + i as f64;
+            let r = 12.0;
+            let m = ServerMotion {
+                tick: self.tick,
+                feet: WorldPos(DVec3::new(r * a.cos(), 0.0, r * a.sin() + 30.0 * i as f64)),
+                mode: 0,
+                discontinuity_tick: None,
+            };
+            self.world.insert(pawn, m).unwrap();
+        }
+        let n = self.weapons.len();
+        for k in 0..SHOTS.min(n) {
+            let weapon = self.weapons[(self.tick as usize * SHOTS + k) % n];
+            let mut b = self.world.get::<FireBucket>(weapon).copied().unwrap();
+            b.spend(&self.limits, self.tick, 60);
+            self.world.insert(weapon, b).unwrap();
+        }
+    }
+
+    fn anticheat(&mut self) {
+        std::hint::black_box(self.ac.tick(&self.world, self.tick, &self.conns));
+    }
+}
+
+/// The fixture is honest: 10 s of it raise nothing.
+#[test]
+fn the_acht02_bench_fixture_is_clean() {
+    let mut m = Motion::new(16);
+    for _ in 0..600 {
+        m.simulate();
+        m.anticheat();
+    }
+    assert!(m.ac.take_events().is_empty());
+    assert_eq!(m.counters.movement_excess(), 0);
+    assert_eq!(m.counters.fire_overdraw(), 0);
+}
+
+fn bench_motion(players: usize, budget_ms: f64, row: &str) {
+    let mut m = Motion::new(players);
+    for _ in 0..600 {
+        m.simulate();
+        m.anticheat();
+    }
+    let mut times = Vec::new();
+    for _ in 0..6000 {
+        m.simulate();
+        // Wall time measures the validators; it never steers anything.
+        #[allow(clippy::disallowed_methods)]
+        let start = std::time::Instant::now();
+        m.anticheat();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    let (median, p99) = (times[times.len() / 2], times[times.len() * 99 / 100]);
+    println!(
+        "{row}: ACHT-02's movement, fire-bucket and unmatched-claim validators, {players} \
+         players, {} shots a tick: median {median:.4} ms, p99 {p99:.4} ms, against {budget_ms} ms \
+         ({:.1}% at the median)",
+        SHOTS.min(players),
+        100.0 * median / budget_ms
+    );
+    assert!(m.ac.take_events().is_empty());
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_ac_16() {
+    bench_motion(16, 0.15, "bench_ac_16");
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_ac_150x60() {
+    bench_motion(150, 0.50, "bench_ac_150x60");
+}

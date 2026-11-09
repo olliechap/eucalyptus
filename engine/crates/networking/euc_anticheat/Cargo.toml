@@ -30,6 +30,7 @@ euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 # tests/soak.rs runs netcode's clock controller in simulated seconds.

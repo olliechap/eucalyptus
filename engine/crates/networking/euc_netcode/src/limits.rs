@@ -28,7 +28,7 @@
 //!
 //! let mut limits = ValidationLimits::new(60);
 //! let run = MovementEnvelope { max_horizontal_mps: 5.0, max_up_mps: 0.0, max_down_mps: 0.0,
-//!     max_accel_mps2: 50.0 };
+//!     max_accel_mps2: 50.0, step_up_m: 0.0, snap_down_m: 0.0 };
 //! limits.set_movement(&[(0, run)]);
 //! limits.set_fire(&[(0, FireLimits::derive(600.0, Some(1), 1, (0.0, 2.0), 1.5, 60))]);
 //! assert_eq!(limits.fire(0).unwrap().min_interval_ticks, 6);
@@ -42,13 +42,19 @@
 use euc_ecs::{Component, Resource};
 
 /// How fast a pawn may move in one movement mode, from the movement parameters it steps with.
-/// Speeds are in metres a second; acceleration is horizontal, in metres a second squared.
+/// Speeds are in metres a second; acceleration is horizontal, in metres a second squared. The
+/// step allowances are displacements a grounded pawn may make in one tick on top of its speed:
+/// up a stair, and down onto the ground it snaps to (ACHT-02); 0 for a mode off the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MovementEnvelope {
     pub max_horizontal_mps: f32,
     pub max_up_mps: f32,
     pub max_down_mps: f32,
     pub max_accel_mps2: f32,
+    /// The highest step a grounded pawn climbs in one tick, in metres.
+    pub step_up_m: f32,
+    /// The furthest a grounded pawn snaps down to the ground in one tick, in metres.
+    pub snap_down_m: f32,
 }
 
 impl MovementEnvelope {
@@ -59,6 +65,8 @@ impl MovementEnvelope {
         max_up_mps: f32::MAX,
         max_down_mps: f32::MAX,
         max_accel_mps2: f32::MAX,
+        step_up_m: f32::MAX,
+        snap_down_m: f32::MAX,
     };
 
     /// The larger of `self` and `other` in every field.
@@ -68,6 +76,8 @@ impl MovementEnvelope {
             max_up_mps: self.max_up_mps.max(other.max_up_mps),
             max_down_mps: self.max_down_mps.max(other.max_down_mps),
             max_accel_mps2: self.max_accel_mps2.max(other.max_accel_mps2),
+            step_up_m: self.step_up_m.max(other.step_up_m),
+            snap_down_m: self.snap_down_m.max(other.snap_down_m),
         }
     }
 
@@ -77,6 +87,8 @@ impl MovementEnvelope {
             || self.max_up_mps < other.max_up_mps
             || self.max_down_mps < other.max_down_mps
             || self.max_accel_mps2 < other.max_accel_mps2
+            || self.step_up_m < other.step_up_m
+            || self.snap_down_m < other.snap_down_m
     }
 }
 
@@ -299,6 +311,10 @@ impl ValidationLimits {
 /// server's pawn entity. A decrease takes effect only once the movement's stop time has passed,
 /// so a pawn slowing down after a buff ends is never over its envelope. Server-only; see the
 /// module docs.
+///
+/// Every tick here is the server's simulation tick, `ServerInputs::tick`: the tick the host
+/// passes to the anti-cheat server's `tick`, which its validators see and its events carry in
+/// `at_tick` (ACHT-02, C1).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NetValidation {
     /// The envelopes in force, sorted by mode: the new ones, raised to the previous ones while a
@@ -315,7 +331,7 @@ pub struct NetValidation {
 impl Component for NetValidation {}
 
 impl NetValidation {
-    /// Envelopes from `envelopes` (mode, envelope), in force from `tick`.
+    /// Envelopes from `envelopes` (mode, envelope), in force from server tick `tick`.
     pub fn new(envelopes: &[(u8, MovementEnvelope)], tick: u64) -> Self {
         let current = sorted(envelopes);
         Self {
@@ -335,18 +351,19 @@ impl NetValidation {
             .map(|i| &self.effective[i].1)
     }
 
-    /// The tick the envelopes last changed.
+    /// The server tick the envelopes last changed.
     pub fn changed_tick(&self) -> u64 {
         self.changed_tick
     }
 
-    /// Whether a decrease is still held at `tick`.
+    /// Whether a decrease is still held at server tick `tick`.
     pub fn holding(&self, tick: u64) -> bool {
         !self.held.is_empty() && tick < self.hold_until_tick
     }
 
-    /// Updates to `envelopes` at `tick`. Any decrease keeps the previous envelopes in force for
-    /// `hold_ticks` more ticks (the movement's stop time). Returns whether anything changed.
+    /// Updates to `envelopes` at server tick `tick`. Any decrease keeps the previous envelopes in
+    /// force for `hold_ticks` more server ticks (the movement's stop time). Returns whether
+    /// anything changed.
     pub fn update(
         &mut self,
         envelopes: &[(u8, MovementEnvelope)],
@@ -420,6 +437,8 @@ mod tests {
             max_up_mps: 1.0,
             max_down_mps: 50.0,
             max_accel_mps2: speed * 10.0,
+            step_up_m: 0.45,
+            snap_down_m: 0.3,
         }
     }
 

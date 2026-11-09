@@ -9,7 +9,11 @@
 //!
 //! [`AntiCheatServer`] runs [`ServerValidator`]s on the server tick and files what they find
 //! (ACHT-04): the [`InputValidator`] over netcode's frames and input-buffer counters, and the
-//! [`RpcRejectionCounter`] over replication's RPC refusals.
+//! [`RpcRejectionCounter`] over replication's RPC refusals; and (ACHT-02) the
+//! [`MovementValidator`] over the server's motion record, the [`FireRateValidator`] over its
+//! weapons' fire buckets and the [`UnmatchedClaimValidator`] over netcode's unmatched hit claims.
+//! A movement or fire finding on a pawn or a shot the server stepped is `Review`, never
+//! `Restrict`.
 //!
 //! The [`integrity`] module holds the build manifest, the attestation and heartbeat bytes, and
 //! the server's [`integrity::IntegrityMonitor`]; the client crate `euc_anticheat_integrity`
@@ -17,8 +21,10 @@
 
 mod case;
 mod event;
+mod fire;
 mod input;
 pub mod integrity;
+mod motion;
 mod rpc;
 mod settings;
 mod validate;
@@ -29,9 +35,14 @@ pub use case::{
     ReviewCase, CASE_FILE_VERSION, MAX_CASE_DECISIONS, MAX_CASE_EVENTS,
 };
 pub use event::{ModelScore, Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind};
+pub use fire::{
+    fire_codes, FireRateValidator, UnmatchedClaimValidator, UnmatchedThresholds,
+    UNMATCHED_MIN_CLAIMS,
+};
 pub use input::{
     input_codes, InputLimits, InputThresholds, InputValidator, UnknownAxis, MAX_SYNTH_WINDOW_TICKS,
 };
+pub use motion::{movement_codes, CheckCounters, MovementValidator};
 pub use rpc::{rpc_codes, RpcRejectionCounter, RpcThresholds};
 pub use settings::AntiCheatSettings;
 pub use validate::{AntiCheatServer, InspectCtx, ServerValidator, TickReport};

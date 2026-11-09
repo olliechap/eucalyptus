@@ -22,7 +22,7 @@ use euc_gameplay_net::{
 use euc_gameplay_weapons::{WeaponDef, WeaponLibrary, WeaponsPlugin};
 use euc_input::{ActionMap, InputAction, InputFrameAssembler};
 use euc_math::{DVec3, WorldPos};
-use euc_netcode::{NetValidation, ValidationLimits};
+use euc_netcode::{NetValidation, ServerInputs, ValidationLimits};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, WorldTransform};
 use euc_replication::{NetClassDesc, ReplicationRegistry};
 use euc_transport::ConnectionId;
@@ -202,6 +202,25 @@ impl ServerValidator for FireCheck {
     }
 }
 
+/// Checks that the tick the host passed is netcode's `ServerInputs::tick`, which is what every
+/// `NetValidation` tick counts in (ACHT-02, C1).
+struct TickProbe;
+
+impl ServerValidator for TickProbe {
+    fn name(&self) -> &'static str {
+        "test.tick_probe"
+    }
+
+    fn cadence_ticks(&self) -> u32 {
+        1
+    }
+
+    fn inspect(&mut self, ctx: &InspectCtx<'_>, _: &mut Vec<ViolationEvent>) {
+        let inputs = ctx.world.resource::<ServerInputs>().map(|i| i.tick);
+        assert_eq!(inputs, Some(ctx.tick), "the host passed another tick");
+    }
+}
+
 fn intent() -> NetIntent {
     let map = ActionMap::new(&[
         InputAction::button("move_forward"),
@@ -235,7 +254,15 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::new_at(0)
+    }
+
+    /// A server whose first simulated tick is `start`, as when the limits filler is installed
+    /// into a match already running (ACHT-02, C1).
+    fn new_at(start: u64) -> Self {
         let mut world = World::new(WorldDesc::default());
+        // Netcode's tick for the tick being simulated; the host passes the same to anti-cheat.
+        world.insert_resource(ServerInputs::default());
         PhysicsPlugin::new(PhysicsWorldDesc {
             deterministic: true,
             tick_hz: HZ,
@@ -291,18 +318,22 @@ impl Server {
             last: BTreeMap::new(),
             findings: Arc::clone(&findings),
         }));
+        ac.register_validator(Box::new(TickProbe));
         let mut server = Self {
             world,
             ac,
-            tick: 0,
+            tick: start,
             pawn,
             start: WorldPos(DVec3::new(0.0, 0.0, 0.0)),
             findings,
         };
         // Settle on the ground, then remember where.
         for _ in 0..30 {
+            server.tick += 1;
+            server.set_inputs_tick();
             server.world.run_schedule();
         }
+        server.tick -= 30;
         server.start = server.world.get::<WorldTransform>(pawn).unwrap().position;
         server
     }
@@ -311,6 +342,7 @@ impl Server {
     /// (metres a second, cumulative from the start) sprinting, then anti-cheat's tick.
     fn step(&mut self, speed: f32) {
         self.tick += 1;
+        self.set_inputs_tick();
         self.world.run_schedule();
         let x = self.start.0.x + f64::from(speed) * DT * self.tick as f64;
         let mut at = self.start;
@@ -335,6 +367,10 @@ impl Server {
             self.start.0.x -= f64::from(speed) * DT * self.tick as f64;
             self.step(speed);
         }
+    }
+
+    fn set_inputs_tick(&mut self) {
+        self.world.resource_mut::<ServerInputs>().unwrap().tick = self.tick;
     }
 
     fn set_params(&mut self, p: MovementParams) {
@@ -430,4 +466,33 @@ fn fire_rate_is_checked_against_the_weapons_limits() {
     }
     assert_eq!(s.found(m, ViolationKind::FireRate, Severity::Review), 0);
     assert_eq!(s.found(m, ViolationKind::FireRate, Severity::Info), 3);
+}
+
+#[test]
+fn a_hold_counts_server_ticks_after_a_late_install_and_a_skipped_run() {
+    // Installed into a match at server tick 5,000.
+    let mut s = Server::new_at(5_000);
+    let v = s.world.get::<NetValidation>(s.pawn).unwrap();
+    assert!(v.changed_tick() > 5_000, "{}", v.changed_tick());
+    let base = MovementParams::default();
+    let hold = (f64::from(base.stop_time) * f64::from(HZ)).ceil() as u64 + 1;
+    let mut buffed = base.clone();
+    buffed.sprint_speed *= 1.5;
+    s.set_params(buffed);
+    s.run(5, 0.0);
+    // The buff ends at server tick `t0`.
+    s.set_params(base);
+    s.run(1, 0.0);
+    let t0 = s.tick;
+    let v = s.world.get::<NetValidation>(s.pawn).unwrap().clone();
+    assert_eq!(v.changed_tick(), t0);
+    assert!(v.holding(t0));
+    // Two server ticks pass with no run of the filler (a skipped run), then it runs again: the
+    // hold still ends `hold` server ticks after `t0`, not `hold` runs.
+    s.tick += 2;
+    for _ in 0..hold + 2 {
+        s.run(1, 0.0);
+        let v = s.world.get::<NetValidation>(s.pawn).unwrap();
+        assert_eq!(v.holding(s.tick), s.tick < t0 + hold, "at tick {}", s.tick);
+    }
 }

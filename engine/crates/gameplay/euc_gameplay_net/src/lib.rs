@@ -40,6 +40,11 @@
 //!   entity's `NetOrigin` and each owning client's view (its pawn's eye and look) and team (its
 //!   pawn's `NetTeam`) into `NetViews`, so replication's spatial relevancy works with no setup.
 //!
+//! - Anti-cheat data (GAME-14, ACHT-02): before movement the server fills netcode's
+//!   `ValidationLimits` and each pawn's `NetValidation`; after the step and respawns it writes
+//!   each pawn's `ServerMotion` ([`RECORD_MOTION`]), and each server shot spends its weapon's
+//!   `FireBucket`, a shot that overdraws it being refused (`HitRejectReason::FireRate`).
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
@@ -55,6 +60,7 @@ mod interest;
 mod mirror;
 mod plugin;
 mod projectile;
+mod record;
 mod validation;
 mod weapon;
 
@@ -70,6 +76,7 @@ pub use plugin::{
 pub use projectile::{
     NetProjectile, NetProjectileSpec, PROJECTILE_POSITION_RANGE, PROJECTILE_VELOCITY_RANGE,
 };
+pub use record::{mark_discontinuity, MotionDiscontinuity, RECORD_MOTION};
 pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };

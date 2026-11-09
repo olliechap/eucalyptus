@@ -215,6 +215,18 @@ impl GameplayNetPlugin {
                     desc(crate::interest::PUBLISH_INTEREST),
                     crate::interest::publish_interest,
                 );
+                // Around gameplay's respawns: where each pawn stood before, then the record
+                // after the step and the respawns, before anti-cheat's tick (ACHT-02).
+                world.add_system_before(
+                    euc_gameplay::RESPAWN,
+                    desc(crate::record::RECORD_BEFORE_RESPAWN),
+                    crate::record::record_before_respawn,
+                );
+                world.add_system_after(
+                    euc_gameplay::RESPAWN,
+                    desc(crate::record::RECORD_MOTION),
+                    crate::record::record_motion,
+                );
             }
             NetSide::Client => world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns),
         }
