@@ -1,0 +1,930 @@
+//! ACHT-02 on a networked session: the server's motion record and fire buckets read by
+//! anti-cheat's movement, fire-bucket and unmatched-claim validators, ticked with netcode's
+//! `ServerInputs::tick` after the world schedule, as a game host runs them.
+//!
+//! - The soak: 8 bots on `cross_continent`, predicting and rolling back, run the course (sprint,
+//!   jump, crouch, slide, ladder, mantle, fall) and fire every weapon, with respawns, warps and
+//!   buffs, and raise no `Review` or `Restrict` from movement or fire. Two minutes run in CI; the
+//!   ten-minute run is ignored and run in release (the Built note records it). Netcode runs at
+//!   60 Hz only until P6, so 128 Hz is covered by `tests/fire_bucket.rs` and the movement
+//!   check's unit tests, not by a networked run.
+//!   Each bot runs its own strip of the floor behind an end wall, and every discontinuity stamp
+//!   must be one of the script's respawns and warps, so the check judged every other tick.
+//! - The record is pinned around the step and the respawns; an honest pawn on the course is never
+//!   stamped; an owned pawn's respawn sticks; `External` and a moving platform are stamped and
+//!   clean.
+//! - Every outside move is clean; a raw move nobody marks is `Review`, never `Restrict`.
+//! - An injected fault that clears the weapon's cooldown is refused, its claims are rejected for
+//!   the fire rate, and it reaches `Review`.
+//! - A client predicting fire at twice the rate reaches `Review` on its unmatched claims.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use euc_anticheat::{
+    AntiCheatServer, CaseBook, CheckCounters, FireRateValidator, MatchId, MovementValidator,
+    Severity, UnmatchedClaimValidator, UnmatchedThresholds, ViolationEvent, ViolationKind,
+};
+use euc_ecs::{Entity, World};
+use euc_gameplay::{CharacterMovement, MovementMode, CAMERA, RESPAWN};
+use euc_gameplay::{CombatPlugin, MovementParams, RespawnRequest, TagRegistry, TagTable};
+use euc_gameplay_net::{
+    make_networked_weapon, mark_discontinuity, mode_code, NetMode, NetPawn, NetWeapon,
+    RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,
+};
+use euc_gameplay_weapons::{
+    ActiveWeapon, Weapon, WeaponDef, WeaponId, WeaponLibrary, WeaponsPlugin,
+};
+use euc_kernel::FramePhase;
+use euc_netcode::{FireBucket, LagCompensator, ServerInputs, ServerMotion, ServerRecord};
+use euc_physics::{PhysicsWorld, WorldTransform, SYNC_OUT};
+use euc_replication::ReplicationRegistry;
+use euc_transport::{ConnectionId, NetConditioner};
+
+const AUTO: &str = r#"(
+    name: "ac_auto",
+    fire_mode: Auto,
+    rpm: 600.0,
+    delivery: Hitscan(range_m: 100.0),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 30,
+    reload_secs: 0.5,
+    spread: (base_deg: 0.3, per_shot_deg: 0.25, max_deg: 3.0, recovery_deg_per_s: 6.0, aim_multiplier: 0.4),
+)"#;
+
+/// The automatic at twice the rate: a client's tampered copy.
+const AUTO_FAST: &str = r#"(
+    name: "ac_auto",
+    fire_mode: Auto,
+    rpm: 1200.0,
+    delivery: Hitscan(range_m: 100.0),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 30,
+    reload_secs: 0.5,
+    spread: (base_deg: 0.3, per_shot_deg: 0.25, max_deg: 3.0, recovery_deg_per_s: 6.0, aim_multiplier: 0.4),
+)"#;
+
+const SINGLE: &str = r#"(
+    name: "ac_single",
+    fire_mode: Single,
+    rpm: 300.0,
+    delivery: Hitscan(range_m: 100.0),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 4,
+    reload_secs: 0.4,
+)"#;
+
+const BURST: &str = r#"(
+    name: "ac_burst",
+    fire_mode: Burst(count: 3),
+    rpm: 900.0,
+    delivery: Hitscan(range_m: 100.0),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 9,
+    reload_secs: 0.5,
+)"#;
+
+/// A high-rate automatic: 3,600 rpm, a shot every tick at 60 Hz.
+const MINIGUN: &str = r#"(
+    name: "ac_minigun",
+    fire_mode: Auto,
+    rpm: 3600.0,
+    delivery: Hitscan(range_m: 100.0),
+    damage: (base: 1.0, damage_type: "Damage.Bullet", falloff: [], impulse: 0.0),
+    mag_size: 200,
+    reload_secs: 1.0,
+)"#;
+
+fn arsenal(world: &mut World, auto: &str) -> Vec<WeaponId> {
+    let table = TagTable {
+        tags: vec!["Damage.Bullet".into()],
+        redirects: Vec::new(),
+    };
+    world.insert_resource(TagRegistry::from_table(&table).unwrap());
+    CombatPlugin.install(world);
+    WeaponsPlugin.install(world);
+    let tags = world.resource::<TagRegistry>().unwrap().clone();
+    [auto, SINGLE, BURST, MINIGUN]
+        .iter()
+        .map(|text| {
+            world
+                .resource_mut::<WeaponLibrary>()
+                .unwrap()
+                .add(WeaponDef::from_ron(text).unwrap(), &tags)
+                .unwrap()
+        })
+        .collect()
+}
+
+fn arm_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    let ids = arsenal(world, AUTO);
+    let class = reg.class("weapon").unwrap();
+    let library = world.resource::<WeaponLibrary>().unwrap().clone();
+    for (p, &pawn) in pawns.iter().enumerate() {
+        // The harness has three slots: odd pawns carry the 3,600 rpm automatic in the first.
+        let carried = if p % 2 == 1 {
+            [ids[3], ids[1], ids[2]]
+        } else {
+            [ids[0], ids[1], ids[2]]
+        };
+        for (slot, id) in carried.iter().enumerate() {
+            let weapon = world.spawn();
+            let seed = 0xAC02_0000 + (p * 8 + slot) as u64;
+            world
+                .insert(weapon, Weapon::new(*id, pawn, &library).with_seed(seed))
+                .unwrap();
+            if slot == 0 {
+                world.insert(pawn, ActiveWeapon(weapon)).unwrap();
+            }
+            make_networked_weapon(world, weapon, pawn, slot as u8, class).unwrap();
+        }
+    }
+}
+
+fn arm_client(world: &mut World) {
+    arsenal(world, AUTO);
+}
+
+fn arm_client_fast(world: &mut World) {
+    arsenal(world, AUTO_FAST);
+}
+
+/// Anti-cheat on the scene's server: the three ACHT-02 validators, ticked after the world
+/// schedule with the tick netcode simulated, and every event they file.
+struct Watch {
+    counters: Arc<CheckCounters>,
+    events: Arc<Mutex<Vec<ViolationEvent>>>,
+}
+
+impl Watch {
+    fn attach(scene: &mut Scene) -> Self {
+        let counters = Arc::new(CheckCounters::default());
+        let mut ac = AntiCheatServer::new(MatchId(2), HZ, 1.0, CaseBook::default());
+        ac.register_validator(Box::new(MovementValidator::new(
+            1.05,
+            Arc::clone(&counters),
+        )));
+        ac.register_validator(Box::new(FireRateValidator::new(Arc::clone(&counters))));
+        ac.register_validator(Box::new(UnmatchedClaimValidator::new(
+            UnmatchedThresholds::default(),
+            Arc::clone(&counters),
+        )));
+        let events: Arc<Mutex<Vec<ViolationEvent>>> = Arc::default();
+        let (world, endpoint, out) = (
+            Arc::clone(&scene.server_world),
+            Arc::clone(&scene.server_endpoint),
+            Arc::clone(&events),
+        );
+        let mut last = None;
+        scene.server.frame_loop_mut().add_phase_callback(
+            FramePhase::Tick,
+            10,
+            "test.anticheat",
+            move |_| {
+                let w = world.lock().unwrap();
+                let Some(tick) = w.resource::<ServerInputs>().map(|i| i.tick) else {
+                    return;
+                };
+                if last == Some(tick) {
+                    return;
+                }
+                last = Some(tick);
+                let conns: Vec<ConnectionId> = endpoint
+                    .lock()
+                    .unwrap()
+                    .connections()
+                    .filter(|c| c.is_connected())
+                    .map(|c| c.id())
+                    .collect();
+                ac.tick(&w, tick, &conns);
+                out.lock().unwrap().extend(ac.take_events());
+            },
+        );
+        Self { counters, events }
+    }
+
+    /// Events of `kind` at `severity` or above.
+    fn count(&self, kind: ViolationKind, at_least: Severity) -> usize {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == kind && e.severity >= at_least)
+            .count()
+    }
+
+    fn restricts(&self) -> usize {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.severity == Severity::Restrict)
+            .count()
+    }
+
+    fn summary(&self) -> String {
+        format!(
+            "movement excess {} (unowned {}), fire overdraws {}, unmatched reviews {}, events {:?}",
+            self.counters.movement_excess(),
+            self.counters.movement_excess_unowned(),
+            self.counters.fire_overdraw(),
+            self.counters.unmatched_reviews(),
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .take(8)
+                .collect::<Vec<_>>()
+        )
+    }
+}
+
+/// Each bot's buttons at script tick `t`, a 600-tick loop staggered by bot: the course
+/// (sprint, jump, crouch, crouch-walk, the ladder and the mantle, a jump on top), a slide, and
+/// each of its three weapons at its full rate (odd bots carry the 3,600 rpm automatic in the
+/// first slot).
+fn soak_script(i: usize, t: u64) -> &'static [&'static str] {
+    match (t + 37 * i as u64) % 600 {
+        0..20 => &["move_forward", "sprint", "fire"],
+        20..26 => &["jump"],
+        26..70 => &["fire"],
+        70..100 => &["crouch"],
+        100..130 => &["move_forward", "crouch", "fire"],
+        130..400 => &["move_forward"],
+        400..406 => &["move_forward", "jump"],
+        406..450 => &["aim", "fire"],
+        450..460 => &["move_back", "slot_1"],
+        460..470 => &["fire"],
+        470..474 => &["slot_2"],
+        474..478 | 490..494 => &["fire"],
+        500..504 => &["slot_0"],
+        504..540 => &["fire"],
+        544..560 => &["move_forward", "sprint"],
+        560..575 => &["move_forward", "sprint", "crouch"],
+        575..580 => &["reload"],
+        _ => &[],
+    }
+}
+
+/// One bot a lane on the course's floor, one lane each: A (the vault), B (the tall wall), C (the
+/// ladder) and E (the short wall), and the four open strips between and beside them, so no bot
+/// stands on another (a pawn carried by another pawn is an outside move). The harness's default
+/// line puts pawns past the second off the floor's edge.
+fn soak_place(i: usize) -> (euc_math::WorldPos, f32) {
+    let z = [0.0, 6.0, 12.0, 18.0, 3.0, 9.0, 15.0, 20.4][i % 8];
+    (
+        euc_math::WorldPos(euc_math::DVec3::new(0.0, 0.0, z)),
+        euc_gameplay::harness::FACE_PLUS_X,
+    )
+}
+
+/// A wall across the floor's far end, so a bot running the course never walks off it.
+fn end_wall(world: &mut World) {
+    let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+    euc_gameplay::harness::GreyboxBuilder::new()
+        .block(wp(36.0, 0.0, -3.0), wp(37.0, 4.0, 21.0), 0)
+        .spawn(world);
+}
+
+fn soak_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    end_wall(world);
+    arm_server(world, reg, pawns);
+}
+
+fn soak_client(world: &mut World) {
+    end_wall(world);
+    arm_client(world);
+}
+
+fn soak_scene(clients: usize) -> Scene {
+    let mut scene = Scene::with_conditioners(
+        clients,
+        |_| NetConditioner::profile("cross_continent").unwrap(),
+        false,
+        Setup {
+            server: soak_server,
+            client: soak_client,
+            script_for: Some(soak_script),
+            place: Some(soak_place),
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene
+}
+
+/// The server's pawn `i`.
+fn pawn(scene: &Scene, i: usize) -> Entity {
+    scene.pawns[i]
+}
+
+/// Moves server pawn `pawn` by `dx` metres along +X outside its movement step: its state, its
+/// mirror and its transform. With `mark`, the way a game's warp does it.
+fn shove(scene: &Scene, pawn: Entity, dx: f32, mark: bool) {
+    let mut w = scene.server_world.lock().unwrap();
+    if let Some(mut p) = w.get::<NetPawn>(pawn).copied() {
+        p.x += dx;
+        w.insert(pawn, p).unwrap();
+    }
+    if let Some(mut t) = w.get::<WorldTransform>(pawn).copied() {
+        t.position.0.x += f64::from(dx);
+        w.insert(pawn, t).unwrap();
+    }
+    if mark {
+        mark_discontinuity(&mut w, pawn);
+    }
+}
+
+/// Runs the soak for `ticks` server ticks: every 600 ticks each bot respawns at its point, one
+/// is warped every 700, and the first four bots' sprint is buffed by 30% for 400 ticks of
+/// every 1,000.
+fn soak(scene: &mut Scene, ticks: u64) -> Stamps {
+    let n = scene.pawns.len();
+    let base = MovementParams::default();
+    let mut stamps = Stamps {
+        seen: vec![None; n],
+        stamped: vec![0; n],
+        respawns: vec![0; n],
+        warps: vec![0; n],
+    };
+    for t in 0..ticks {
+        scene.frame();
+        stamps.read(scene);
+        if t % 600 == 599 {
+            let mut w = scene.server_world.lock().unwrap();
+            for i in 0..n {
+                let _ = w.insert(scene.pawns[i], RespawnRequest);
+                stamps.respawns[i] += 1;
+            }
+        }
+        if t % 700 == 350 {
+            let i = (t / 700) as usize % n;
+            shove(scene, pawn(scene, i), 3.0, true);
+            stamps.warps[i] += 1;
+        }
+        if t % 1000 == 0 || t % 1000 == 400 {
+            let buffed = t % 1000 == 0;
+            let mut w = scene.server_world.lock().unwrap();
+            for i in 0..n.min(4) {
+                let mut p = base.clone();
+                if buffed {
+                    p.sprint_speed *= 1.3;
+                }
+                let _ = w.insert(scene.pawns[i], p);
+            }
+        }
+    }
+    // Let the last tick's respawns land.
+    for _ in 0..3 {
+        scene.frame();
+        stamps.read(scene);
+    }
+    stamps
+}
+
+/// The discontinuity stamps each soak pawn's record carried, against the outside moves the
+/// script caused (no pawn in the soak rides a moving body, takes an impulse or goes External).
+struct Stamps {
+    seen: Vec<Option<u64>>,
+    stamped: Vec<u64>,
+    respawns: Vec<u64>,
+    warps: Vec<u64>,
+}
+
+impl Stamps {
+    fn read(&mut self, scene: &Scene) {
+        let w = scene.server_world.lock().unwrap();
+        for (i, &p) in scene.pawns.iter().enumerate() {
+            let tick = w.get::<ServerMotion>(p).and_then(|m| m.discontinuity_tick);
+            if tick.is_some() && tick != self.seen[i] {
+                self.stamped[i] += 1;
+                self.seen[i] = tick;
+            }
+        }
+    }
+
+    /// Every stamp is a respawn or a warp the script made, and every one of them was stamped:
+    /// the check judged every other tick.
+    fn assert_explained(&self) {
+        println!(
+            "stamps per pawn {:?}, respawns {:?}, warps {:?}",
+            self.stamped, self.respawns, self.warps
+        );
+        for i in 0..self.stamped.len() {
+            let caused = self.respawns[i] + self.warps[i];
+            assert_eq!(self.stamped[i], caused, "pawn {i}: {:?}", self.stamped);
+        }
+    }
+}
+
+fn assert_clean(watch: &Watch, ticks: u64, hz: u32, bots: usize) {
+    let movement = watch.count(ViolationKind::Movement, Severity::Review);
+    let fire = watch.count(ViolationKind::FireRate, Severity::Review);
+    println!(
+        "soak: {ticks} ticks at {hz} Hz, {bots} bots on cross_continent: {movement} movement and \
+         {fire} fire-rate findings at Review or above, {} Restrict; {}",
+        watch.restricts(),
+        watch.summary()
+    );
+    assert_eq!(movement, 0, "{}", watch.summary());
+    assert_eq!(fire, 0, "{}", watch.summary());
+    assert_eq!(watch.restricts(), 0);
+}
+
+#[test]
+fn a_two_minute_soak_of_eight_bots_is_clean() {
+    let mut scene = soak_scene(8);
+    let watch = Watch::attach(&mut scene);
+    let stamps = soak(&mut scene, 2 * 60 * u64::from(HZ));
+    assert_clean(&watch, 2 * 60 * u64::from(HZ), HZ, 8);
+    stamps.assert_explained();
+}
+
+/// The person check (delegated): run in release with
+/// `cargo test --release -p euc_gameplay_net --test anticheat -- --ignored --nocapture`.
+#[test]
+#[ignore = "ten minutes of eight networked bots; run in release for the Built note"]
+fn a_ten_minute_soak_of_eight_bots_is_clean() {
+    let mut scene = soak_scene(8);
+    let watch = Watch::attach(&mut scene);
+    let stamps = soak(&mut scene, 10 * 60 * u64::from(HZ));
+    assert_clean(&watch, 10 * 60 * u64::from(HZ), HZ, 8);
+    stamps.assert_explained();
+}
+
+fn one_bot(client: fn(&mut World), script: fn(u64) -> &'static [&'static str]) -> (Scene, Watch) {
+    let mut scene = Scene::with(
+        1,
+        CLEAN,
+        false,
+        Setup {
+            script,
+            server: arm_server,
+            client,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    (scene, watch)
+}
+
+fn walk(t: u64) -> &'static [&'static str] {
+    match t % 200 {
+        0..120 => &["move_forward"],
+        _ => &["move_back"],
+    }
+}
+
+#[test]
+fn every_outside_move_is_clean_and_an_unmarked_one_is_only_review() {
+    let (mut scene, watch) = one_bot(arm_client, walk);
+    scene.frames(120);
+    let p = pawn(&scene, 0);
+    // A respawn, a marked warp and a hit with a damage impulse.
+    let before = stamp_of(&scene, p);
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .insert(p, RespawnRequest)
+        .unwrap();
+    scene.frames(60);
+    assert!(stamp_of(&scene, p) > before, "the respawn stamped nothing");
+    shove(&scene, p, 4.0, true);
+    scene.frames(60);
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let before = w.get::<ServerMotion>(p).copied().unwrap();
+        w.send_event(euc_gameplay::Damaged {
+            target: p,
+            instigator: None,
+            amount: 1.0,
+            damage_type: euc_gameplay::TagId(0),
+            hit_zone: euc_gameplay::HitZone::Body,
+            impulse: euc_math::Vec3::new(5.0, 0.0, 0.0),
+            source: euc_gameplay::DamageSource::Environment,
+            health_after: 99.0,
+        });
+        drop(w);
+        scene.frames(2);
+        let after = scene
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<ServerMotion>(p)
+            .copied()
+            .unwrap();
+        assert!(
+            after.discontinuity_tick > before.discontinuity_tick,
+            "the impulse stamped nothing: {before:?} then {after:?}"
+        );
+    }
+    scene.frames(60);
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+    // A mod's raw write, unmarked: a case for review, never a restriction.
+    shove(&scene, p, 4.0, false);
+    scene.frames(30);
+    assert!(
+        watch.count(ViolationKind::Movement, Severity::Review) > 0,
+        "{}",
+        watch.summary()
+    );
+    assert_eq!(watch.restricts(), 0);
+}
+
+fn stamp_of(scene: &Scene, p: Entity) -> Option<u64> {
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .get::<ServerMotion>(p)
+        .and_then(|m| m.discontinuity_tick)
+}
+
+fn idle(_: u64) -> &'static [&'static str] {
+    &[]
+}
+
+/// The order the server schedule ran its systems in, last tick.
+fn order(scene: &Scene) -> Vec<&'static str> {
+    let w = scene.server_world.lock().unwrap();
+    w.last_plan().iter().flatten().copied().collect()
+}
+
+#[test]
+fn the_motion_record_is_pinned_around_the_step_and_the_respawns() {
+    let (mut scene, _watch) = one_bot(arm_client, walk);
+    scene.frames(3);
+    let order = order(&scene);
+    let at = |name: &str| {
+        order
+            .iter()
+            .position(|s| *s == name)
+            .unwrap_or_else(|| panic!("{name} is not in {order:?}"))
+    };
+    let pinned = [
+        SYNC_OUT,
+        RECORD_BEFORE_RESPAWN,
+        RESPAWN,
+        RESPAWN_MIRRORS,
+        RECORD_MOTION,
+        CAMERA,
+    ]
+    .map(at);
+    assert!(pinned.is_sorted(), "{pinned:?} in {order:?}");
+    // Nothing runs between the two record systems but the respawns and their mirrors.
+    assert_eq!(
+        pinned[4] - pinned[1],
+        3,
+        "{:?}",
+        &order[pinned[1]..=pinned[4]]
+    );
+}
+
+#[test]
+fn an_owned_pawn_that_respawns_stays_respawned() {
+    // Off the floor's +Z edge: it falls below the kill height and respawns at its spawn.
+    let (mut scene, watch) = one_bot(arm_client, idle);
+    scene.frames(30);
+    let p = pawn(&scene, 0);
+    let spawn = scene
+        .server_world
+        .lock()
+        .unwrap()
+        .get::<WorldTransform>(p)
+        .unwrap()
+        .position;
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let mut n = w.get::<NetPawn>(p).copied().unwrap();
+        n.z += 20.0;
+        w.insert(p, n).unwrap();
+        mark_discontinuity(&mut w, p);
+    }
+    let mut respawns = 0;
+    let mut last = stamp_of(&scene, p);
+    for _ in 0..240 {
+        scene.frame();
+        let now = stamp_of(&scene, p);
+        if now != last {
+            respawns += 1;
+            last = now;
+        }
+    }
+    let feet = scene
+        .server_world
+        .lock()
+        .unwrap()
+        .get::<WorldTransform>(p)
+        .unwrap()
+        .position;
+    assert!(
+        (feet.0.x - spawn.0.x).abs() < 0.05 && (feet.0.z - spawn.0.z).abs() < 0.05,
+        "{feet:?} is not at the spawn {spawn:?}"
+    );
+    // The warp off the edge and the one respawn.
+    assert!(
+        respawns <= 2,
+        "{respawns} stamps: it respawned again and again"
+    );
+    assert_eq!(watch.count(ViolationKind::Movement, Severity::Review), 0);
+}
+
+#[test]
+fn an_honest_pawn_on_the_course_is_never_stamped() {
+    // Sprint, jump, crouch, crouch-walk, the ladder, the climb and the mantle, a jump on top.
+    let (mut scene, watch) = one_bot(arm_client, held);
+    let p = pawn(&scene, 0);
+    let mut modes = std::collections::BTreeSet::new();
+    for _ in 0..600 {
+        scene.frame();
+        let m = scene
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<ServerMotion>(p)
+            .copied()
+            .expect("a record");
+        assert_eq!(m.discontinuity_tick, None, "stamped at {m:?}");
+        modes.insert(m.mode);
+    }
+    for mode in [
+        MovementMode::Walking,
+        MovementMode::Sprinting,
+        MovementMode::Crouching,
+        MovementMode::Falling,
+        MovementMode::Ladder,
+    ] {
+        assert!(
+            modes.contains(&mode_code(mode)),
+            "{mode:?} not in {modes:?}"
+        );
+    }
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Info),
+        0,
+        "{}",
+        watch.summary()
+    );
+}
+
+/// Sets server pawn `p`'s movement mode, in its state and its mirror.
+fn set_mode(scene: &Scene, p: Entity, mode: MovementMode) {
+    let mut w = scene.server_world.lock().unwrap();
+    if let Some(mut m) = w.get::<CharacterMovement>(p).cloned() {
+        m.mode = mode;
+        w.insert(p, m).unwrap();
+    }
+    if let Some(mut n) = w.get::<NetPawn>(p).copied() {
+        n.mode = NetMode::from(mode);
+        w.insert(p, n).unwrap();
+    }
+}
+
+#[test]
+fn an_external_mode_is_stamped_in_and_out_and_clean() {
+    let (mut scene, watch) = one_bot(arm_client, idle);
+    scene.frames(60);
+    let p = pawn(&scene, 0);
+    let entered = server_tick(&scene) + 1;
+    set_mode(&scene, p, MovementMode::External);
+    // Another system drives it: 12 m in a few ticks, none of it marked.
+    for _ in 0..4 {
+        scene.frame();
+        set_mode(&scene, p, MovementMode::External);
+        shove(&scene, p, 3.0, false);
+    }
+    scene.frame();
+    let during = stamp_of(&scene, p).expect("stamped while External");
+    assert!(during >= entered, "{during} before {entered}");
+    // Handed back: the tick it leaves is stamped too, then nothing.
+    set_mode(&scene, p, MovementMode::Falling);
+    scene.frame();
+    let left = stamp_of(&scene, p).unwrap();
+    assert!(left > during, "leaving stamped nothing: {left}");
+    scene.frames(90);
+    assert_eq!(stamp_of(&scene, p), Some(left));
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+}
+
+fn server_tick(scene: &Scene) -> u64 {
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .resource::<ServerInputs>()
+        .map_or(0, |i| i.tick)
+}
+
+#[test]
+fn riding_a_moving_platform_is_stamped_and_clean() {
+    let (mut scene, watch) = one_bot(arm_client, idle);
+    scene.frames(60);
+    let p = pawn(&scene, 0);
+    // A kinematic platform beside the pawn, 1 m up, and the pawn warped (marked) onto it.
+    let (platform, mut at) = {
+        let mut w = scene.server_world.lock().unwrap();
+        let feet = w.get::<WorldTransform>(p).unwrap().position;
+        let at = feet.offset(euc_math::Vec3::new(0.0, 1.0, 0.0));
+        let platform = w.spawn();
+        w.insert(platform, WorldTransform::at(at)).unwrap();
+        w.insert(
+            platform,
+            euc_physics::Collider::new(euc_physics::ShapeRef::cuboid(euc_math::Vec3::new(
+                2.0, 0.25, 2.0,
+            ))),
+        )
+        .unwrap();
+        w.insert(platform, euc_physics::RigidBody::kinematic())
+            .unwrap();
+        (platform, at)
+    };
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        if let Some(mut n) = w.get::<NetPawn>(p).copied() {
+            n.y += 1.28;
+            w.insert(p, n).unwrap();
+        }
+        if let Some(mut t) = w.get::<WorldTransform>(p).copied() {
+            t.position.0.y += 1.28;
+            w.insert(p, t).unwrap();
+        }
+        mark_discontinuity(&mut w, p);
+    }
+    scene.frames(60);
+    let body = scene
+        .server_world
+        .lock()
+        .unwrap()
+        .resource::<PhysicsWorld>()
+        .unwrap()
+        .body_of(platform);
+    let ground = |scene: &Scene| {
+        scene
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<CharacterMovement>(p)
+            .and_then(|m| m.ground_body)
+    };
+    assert!(
+        body.is_some() && ground(&scene) == body,
+        "not on the platform"
+    );
+    let settled = stamp_of(&scene, p);
+    // The platform carries it along +X at 9 m/s, above any walking envelope, for a second.
+    let mut stamped = 0;
+    let mut last = settled;
+    for _ in 0..60 {
+        at = at.offset(euc_math::Vec3::new(0.15, 0.0, 0.0));
+        scene
+            .server_world
+            .lock()
+            .unwrap()
+            .insert(platform, WorldTransform::at(at))
+            .unwrap();
+        scene.frame();
+        let now = stamp_of(&scene, p);
+        if now != last {
+            stamped += 1;
+            last = now;
+        }
+    }
+    assert_eq!(ground(&scene), body, "fell off the platform");
+    assert!(stamped >= 55, "{stamped} of 60 ticks stamped");
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+}
+
+/// Bursts of a second on the automatic, each pressed again so an empty magazine reloads.
+fn spray(t: u64) -> &'static [&'static str] {
+    match t % 100 {
+        0..60 => &["fire"],
+        _ => &[],
+    }
+}
+
+#[test]
+fn a_server_fault_that_skips_the_cooldown_is_refused_and_reviewed() {
+    let (mut scene, watch) = one_bot(arm_client, spray);
+    // The fault, in the shared weapon step (a mod, say): the cooldown cleared before every tick's
+    // step, on the server and on the predicting client alike.
+    let worlds = std::iter::once((&mut scene.server, Arc::clone(&scene.server_world))).chain(
+        scene
+            .clients
+            .iter_mut()
+            .map(|c| (&mut c.app, Arc::clone(&c.world))),
+    );
+    for (app, world) in worlds {
+        app.frame_loop_mut()
+            .add_phase_callback(FramePhase::Tick, -5, "test.fault", move |_| {
+                let mut w = world.lock().unwrap();
+                let weapons: Vec<Entity> = w
+                    .query::<(Entity, &NetWeapon)>()
+                    .iter(&w)
+                    .map(|(e, _)| e)
+                    .collect();
+                for e in weapons {
+                    if let Some(mut n) = w.get::<NetWeapon>(e).copied() {
+                        n.cooldown_bits = 0f32.to_bits();
+                        w.insert(e, n).unwrap();
+                    }
+                }
+            });
+    }
+    scene.frames(300);
+    assert!(watch.counters.fire_overdraw() > 0, "{}", watch.summary());
+    assert!(
+        watch.count(ViolationKind::FireRate, Severity::Review) > 0,
+        "{}",
+        watch.summary()
+    );
+    assert_eq!(watch.restricts(), 0);
+    // The overdrawn shots were refused: the shots the server let through stay within the
+    // automatic's rate (10 a second for the 5 s run, plus the bucket's 2).
+    let w = scene.server_world.lock().unwrap();
+    let record = w.resource::<ServerRecord>().unwrap();
+    for &weapon in record.weapons() {
+        let b = w.get::<FireBucket>(weapon).unwrap();
+        let fired = b.spent() - b.overdrawn();
+        assert!(
+            fired <= 2 + 50 + 1,
+            "{fired} shots of {} went through",
+            b.spent()
+        );
+    }
+    assert!(
+        record
+            .weapons()
+            .iter()
+            .any(|&e| w.get::<FireBucket>(e).is_some_and(|b| b.overdrawn() > 0)),
+        "no shot was refused"
+    );
+    // The client claimed hits on refused shots: netcode rejected them for the fire rate.
+    let rejected = w
+        .resource::<LagCompensator>()
+        .unwrap()
+        .stats()
+        .verdicts
+        .fire_rate;
+    assert!(rejected > 0, "no claim was refused for the fire rate");
+}
+
+#[test]
+fn a_client_predicting_twice_the_rate_reaches_review() {
+    let (mut scene, watch) = one_bot(arm_client_fast, spray);
+    scene.frames(900);
+    assert!(
+        watch.count(ViolationKind::FireRate, Severity::Review) > 0,
+        "{}",
+        watch.summary()
+    );
+    assert_eq!(watch.restricts(), 0);
+    assert_eq!(
+        watch.counters.fire_overdraw(),
+        0,
+        "the server's own fire stayed in rate"
+    );
+}
+
+#[test]
+fn an_honest_client_on_cross_continent_stays_below_review() {
+    let mut scene = Scene::with_conditioners(
+        1,
+        |_| NetConditioner::profile("cross_continent").unwrap(),
+        false,
+        Setup {
+            script: spray,
+            server: arm_server,
+            client: arm_client,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    // Three of `anticheat.unmatched_window_s`'s 10 s windows.
+    scene.frames(1_900);
+    assert_eq!(
+        watch.count(ViolationKind::FireRate, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+}

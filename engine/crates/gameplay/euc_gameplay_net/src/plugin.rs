@@ -215,6 +215,29 @@ impl GameplayNetPlugin {
                     desc(crate::interest::PUBLISH_INTEREST),
                     crate::interest::publish_interest,
                 );
+                // Pinned around the physics step and gameplay's respawns (ACHT-02): where each
+                // pawn stood after the step, a respawned pawn's mirrors (so prediction steps it
+                // from where it respawned), then the record after the respawns. Only the respawns
+                // move a pawn between the two, so a move read across them is a respawn's; a
+                // later move is read in the next sample. Anti-cheat ticks after the schedule.
+                world.add_system_between(
+                    SYNC_OUT,
+                    euc_gameplay::RESPAWN,
+                    desc(crate::record::RECORD_BEFORE_RESPAWN),
+                    crate::record::record_before_respawn,
+                );
+                world.add_system_between(
+                    euc_gameplay::RESPAWN,
+                    euc_gameplay::CAMERA,
+                    desc(crate::record::RESPAWN_MIRRORS),
+                    crate::record::respawn_mirrors,
+                );
+                world.add_system_between(
+                    crate::record::RESPAWN_MIRRORS,
+                    euc_gameplay::CAMERA,
+                    desc(crate::record::RECORD_MOTION),
+                    crate::record::record_motion,
+                );
             }
             NetSide::Client => world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns),
         }
@@ -445,7 +468,7 @@ fn hand_over(world: &mut World) {
 }
 
 /// Writes `pawn`'s mirrors from its gameplay components, each only when it changed.
-fn publish_mirrors(world: &mut World, pawn: Entity) {
+pub(crate) fn publish_mirrors(world: &mut World, pawn: Entity) {
     let (Some(m), Some(t)) = (
         world.get::<CharacterMovement>(pawn).cloned(),
         world.get::<WorldTransform>(pawn).copied(),

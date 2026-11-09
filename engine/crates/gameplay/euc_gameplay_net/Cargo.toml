@@ -30,6 +30,10 @@ euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 
 [dev-dependencies]
+# tests/anticheat.rs runs anti-cheat's ACHT-02 validators on a networked server (the soak). Test
+# only: euc_anticheat never depends on this crate, so no cycle forms, and it turns on no feature
+# of a normal dependency (reviews/acht02-plan-review.md, Q4).
+euc_anticheat = { workspace = true }
 euc_kernel = { workspace = true }
 # The tests run on the harness the `tools` feature builds.
 euc_gameplay_net = { path = ".", features = ["tools"] }
