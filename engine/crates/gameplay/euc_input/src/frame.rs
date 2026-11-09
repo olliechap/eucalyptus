@@ -19,6 +19,9 @@
 //! | view | 16 yaw (wrapping) + 15 pitch, absolute |
 //! | aim assist | 1 flag; if set 2 x 10 + 1 target flag + 8 target |
 //! | device kind and flags | 2 + 4 |
+//!
+//! Device kind 3 is a gamepad whose view came from its gyro ([`InputFrameFlags::GYRO_LOOK`]):
+//! the four wire flags stay as they were, and frames without gyro look keep their bytes.
 
 use euc_math::bits::{unzigzag, zigzag};
 use euc_math::quant::{dequantize_f32, quantize_f32};
@@ -38,7 +41,7 @@ pub const MAX_REDUNDANT_FRAMES: usize = 15;
 /// Aim assist per tick is clamped to this many radians on each angle.
 pub const AIM_ASSIST_MAX_RAD: f32 = 0.05;
 /// Bumped on any change to the wire layout; part of every schema hash.
-pub const INPUT_FRAME_VERSION: u16 = 1;
+pub const INPUT_FRAME_VERSION: u16 = 2;
 /// The name the input schema takes in a transport channel layout (INPUT-09): netcode adds
 /// `ChannelLayoutBuilder::schema(INPUT_SCHEMA_NAME, schema.hash())` to both ends, so a client
 /// whose actions differ from the server's is refused at connect with `LayoutMismatch`.
@@ -202,7 +205,7 @@ impl AimAssistDelta {
     }
 }
 
-/// Frame flags (4 bits on the wire).
+/// Frame flags: four on the wire, and [`Self::GYRO_LOOK`] in the device kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct InputFrameFlags(pub u8);
 
@@ -215,6 +218,10 @@ impl InputFrameFlags {
     pub const ACCESSIBILITY_TOGGLE: u8 = 4;
     /// Made up by the server for a tick whose input never arrived.
     pub const SYNTHESIZED: u8 = 8;
+    /// The view came from a gamepad's gyro ([`crate::LookSource::Gyro`]), not its stick: the
+    /// server holds it to no stick turn rate. Only on a `Gamepad` frame; it travels as device
+    /// kind 3.
+    pub const GYRO_LOOK: u8 = 16;
 
     pub fn contains(self, flag: u8) -> bool {
         self.0 & flag == flag
@@ -308,8 +315,14 @@ impl InputFrame {
                 self.edges.len()
             )));
         }
-        if self.flags.0 > 0xf {
-            return Err(InputError::Encode("flags use more than 4 bits".into()));
+        if self.flags.0 > 0x1f {
+            return Err(InputError::Encode("flags use more than 5 bits".into()));
+        }
+        let gyro = self.flags.contains(InputFrameFlags::GYRO_LOOK);
+        if gyro && self.device_kind != DeviceKind::Gamepad {
+            return Err(InputError::Encode(
+                "gyro look on a frame that is not a gamepad's".into(),
+            ));
         }
         // Tick.
         match prev {
@@ -382,10 +395,11 @@ impl InputFrame {
         let kind = match self.device_kind {
             DeviceKind::Keyboard => 0,
             DeviceKind::Mouse => 1,
+            DeviceKind::Gamepad if gyro => 3,
             DeviceKind::Gamepad => 2,
         };
         w.write_bits(kind, 2)?;
-        w.write_bits(u64::from(self.flags.0), 4)?;
+        w.write_bits(u64::from(self.flags.0 & 0xf), 4)?;
         Ok(())
     }
 
@@ -467,13 +481,13 @@ impl InputFrame {
         } else {
             AimAssistDelta::default()
         };
-        let device_kind = match r.read_bits(2)? {
-            0 => DeviceKind::Keyboard,
-            1 => DeviceKind::Mouse,
-            2 => DeviceKind::Gamepad,
-            _ => return Err(malformed("device kind")),
+        let (device_kind, gyro) = match r.read_bits(2)? {
+            0 => (DeviceKind::Keyboard, 0),
+            1 => (DeviceKind::Mouse, 0),
+            2 => (DeviceKind::Gamepad, 0),
+            _ => (DeviceKind::Gamepad, InputFrameFlags::GYRO_LOOK),
         };
-        let flags = InputFrameFlags(r.read_bits(4)? as u8);
+        let flags = InputFrameFlags(r.read_bits(4)? as u8 | gyro);
         Ok(InputFrame {
             tick,
             buttons,
@@ -658,7 +672,37 @@ mod tests {
         let schema =
             super::InputSchema::new(&["fire", "jump", "use"], &[("move_x", 8), ("move_y", 8)])
                 .unwrap();
-        assert_eq!(schema.hash(), 0x8363_f601_ab5d_c31f);
+        // Version 2 (gyro look as device kind 3) moved it from 0x8363_f601_ab5d_c31f.
+        assert_eq!(schema.hash(), 0xc198_2d6b_8530_f85c);
+    }
+
+    #[test]
+    fn gyro_look_travels_as_device_kind_3_and_only_on_a_gamepad() {
+        let schema = schema();
+        let bytes = |f: &InputFrame| {
+            let mut buf = [0u8; 64];
+            let mut w = BitWriter::new(&mut buf);
+            f.write(None, &mut w, &schema)?;
+            let used = w.finish();
+            Ok::<_, InputError>(buf[..used].to_vec())
+        };
+        let mut f = InputFrame::new(9, schema.axes().len());
+        f.device_kind = DeviceKind::Gamepad;
+        let plain = bytes(&f).unwrap();
+        f.flags.0 |= InputFrameFlags::BOT;
+        crate::LookSource::Gyro.mark(&mut f);
+        let gyro = bytes(&f).unwrap();
+        // The same length: only the device kind's code differs.
+        assert_eq!(gyro.len(), plain.len());
+        assert_ne!(gyro, plain);
+        let (back, _) = round_trip(&f, None, &schema);
+        assert_eq!(back, f.quantized(&schema));
+        assert_eq!(crate::LookSource::of_frame(&back), crate::LookSource::Gyro);
+        f.device_kind = DeviceKind::Mouse;
+        assert!(bytes(&f).is_err(), "gyro look on a mouse frame");
+        crate::LookSource::Gyro.mark(&mut f);
+        assert!(!f.flags.contains(InputFrameFlags::GYRO_LOOK));
+        assert!(f.flags.contains(InputFrameFlags::BOT));
     }
 
     use super::*;
@@ -703,6 +747,9 @@ mod tests {
         f.device_kind = [DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Gamepad]
             [rng.range_u32(0..3) as usize];
         f.flags = InputFrameFlags(rng.range_u32(0..16) as u8);
+        if f.device_kind == DeviceKind::Gamepad && rng.chance(0.5) {
+            f.flags.0 |= InputFrameFlags::GYRO_LOOK;
+        }
         f
     }
 

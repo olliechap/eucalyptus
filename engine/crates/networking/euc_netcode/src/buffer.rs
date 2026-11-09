@@ -130,6 +130,11 @@ pub struct InputBufferStats {
     pub forged_flags: u64,
     /// Messages past [`MAX_MESSAGES_PER_TICK`] in a tick.
     pub flooded: u64,
+    /// Timing reports whose margin was at least [`crate::RESYNC_ERROR_MS`] off the target: a
+    /// client's `ClockSync` resyncs after three in a row (on its filtered margin, so this is the
+    /// server's view of the risk, not a count of resyncs), and anti-cheat restarts its warm-up
+    /// when this grows (ACHT-04).
+    pub resync_reports: u64,
 }
 
 /// One client's input jitter buffer on the server.
@@ -425,6 +430,13 @@ impl ServerInputBuffer {
     /// the target, the newest tick applied with a real frame (0 before any), and the late and
     /// out-of-window counts as wrapping `u16`.
     pub fn timing_report(&mut self, server_tick: u64) -> ServerTimingReport {
+        if let Some(margin) = self.report_margin {
+            // `new` accepts only 60 Hz.
+            let tick_ms = 1000.0 / 60.0;
+            if (self.target - margin).abs() * tick_ms >= crate::RESYNC_ERROR_MS {
+                self.stats.resync_reports += 1;
+            }
+        }
         ServerTimingReport {
             server_tick,
             last_input_tick_applied: self.last_real_tick.min(server_tick),
