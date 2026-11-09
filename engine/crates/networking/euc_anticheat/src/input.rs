@@ -9,15 +9,21 @@
 //! not produce. It never refuses a frame and never changes the match.
 //!
 //! - **Stick magnitude** (`STICK_MAGNITUDE`). A pair of axes the game names as one stick whose
-//!   length is over 1 plus `anticheat.stick_slack`. Each axis is in range, so only the pair can
-//!   be wrong, and the client keeps every 2D action inside the unit disc (`euc_input`'s frame
-//!   assembler). `Info` per frame, `Review` at `anticheat.stick_count` in the strike window.
+//!   length is over its allowance: 1 plus the larger of `anticheat.stick_slack` and the pair's
+//!   own rounding (half a quantisation step on each axis, from the schema's axis bits, so a
+//!   coarse 4-bit stick's honest diagonal never reports). Each axis is in range, so only the
+//!   pair can be wrong, and the client keeps every 2D action inside the unit disc (`euc_input`'s
+//!   frame assembler). `Info` per frame, `Review` at `anticheat.stick_count` in the strike
+//!   window.
 //! - **View speed** (`VIEW_SPEED`). The view's angular speed between two consecutive real
 //!   frames. Only a stick-driven view has an exact cap: for a `Gamepad` frame, not a flick
-//!   stick, over [`InputLimits::max_stick_view_rad_per_s`], `anticheat.view_strikes` strikes in
-//!   the strike window go to `Review`. A mouse, a keyboard, a flick stick or a mode with no stick
+//!   stick and not gyro look ([`InputFrameFlags::GYRO_LOOK`]), over
+//!   [`InputLimits::max_stick_view_rad_per_s`], `anticheat.view_strikes` strikes in the strike
+//!   window go to `Review`. A mouse, a keyboard, gyro look, a flick stick or a mode with no stick
 //!   cap is only counted (`Info`) above [`InputLimits::info_view_rad_per_s`]: a high-sensitivity
-//!   mouse turns half a circle in a tick. The baseline starts over after a gap, a synthesised
+//!   mouse turns half a circle in a tick, and a gyro flick is a wrist turn. The device kind and
+//!   the gyro flag are the client's word, so a cheater who sets them only moves the check to
+//!   the `Info` a mouse already gets. The baseline starts over after a gap, a synthesised
 //!   frame or a view reset (a respawn, a possession, an authored warp; the host calls
 //!   [`crate::AntiCheatServer::view_reset`]), so a server-forced jump is never divided by the
 //!   ticks between.
@@ -194,12 +200,26 @@ impl Conn {
     }
 }
 
+/// A stick's axes and its rounding: the most quantisation adds to an honest pair's length.
+#[derive(Clone, Copy, Debug)]
+struct Stick {
+    x: usize,
+    y: usize,
+    rounding: f32,
+}
+
+/// Half a quantisation step of a signed axis of `bits` bits (`euc_input`'s axis code).
+fn half_step(bits: u8) -> f32 {
+    let m = (1u32 << (bits.clamp(2, 16) - 1)) - 1;
+    0.5 / m as f32
+}
+
 /// See the module docs.
 #[derive(Debug)]
 pub struct InputValidator {
     limits: InputLimits,
     thresholds: InputThresholds,
-    sticks: Vec<(usize, usize)>,
+    sticks: Vec<Stick>,
     conns: BTreeMap<ConnectionId, Conn>,
 }
 
@@ -248,7 +268,17 @@ impl InputValidator {
         let sticks = limits
             .sticks
             .iter()
-            .map(|(x, y)| Ok((index(x)?, index(y)?)))
+            .map(|(x, y)| {
+                let (x, y) = (index(x)?, index(y)?);
+                let (hx, hy) = (
+                    half_step(schema.axes()[x].bits),
+                    half_step(schema.axes()[y].bits),
+                );
+                // |v + e| <= |v| + |e|: an on-disc pair rounds out by at most |e|; a little
+                // more covers f32 rounding.
+                let rounding = (hx * hx + hy * hy).sqrt() + 1e-5;
+                Ok(Stick { x, y, rounding })
+            })
             .collect::<Result<Vec<_>, UnknownAxis>>()?;
         Ok(Self {
             limits,
@@ -305,16 +335,20 @@ impl InputValidator {
 
         // Stick magnitude.
         if !synthesized && !self.sticks.is_empty() {
-            let max = 1.0 + t.stick_slack.max(0.0);
-            let mut longest = 0.0f32;
-            for &(x, y) in &self.sticks {
+            let slack = t.stick_slack.max(0.0);
+            // The stick furthest over its allowance.
+            let (mut longest, mut max, mut over) = (0.0f32, 1.0f32, f32::NEG_INFINITY);
+            for s in &self.sticks {
                 let (x, y) = (
-                    frame.axes.get(x).copied().unwrap_or(0.0),
-                    frame.axes.get(y).copied().unwrap_or(0.0),
+                    frame.axes.get(s.x).copied().unwrap_or(0.0),
+                    frame.axes.get(s.y).copied().unwrap_or(0.0),
                 );
-                longest = longest.max((x * x + y * y).sqrt());
+                let (len, allowed) = ((x * x + y * y).sqrt(), 1.0 + slack.max(s.rounding));
+                if len - allowed > over {
+                    (longest, max, over) = (len, allowed, len - allowed);
+                }
             }
-            if longest > max {
+            if over > 0.0 {
                 let n = c.stick.add(tick, spans.strike, 1);
                 let severity = if n >= u64::from(t.stick_count.max(1)) {
                     Severity::Review
@@ -337,7 +371,10 @@ impl InputValidator {
                 let dpitch = frame.view.pitch - pitch;
                 let rate = (dyaw * dyaw + dpitch * dpitch).sqrt() * ctx.tick_rate as f32;
                 let stick_cap = match frame.device_kind {
-                    DeviceKind::Gamepad if !self.limits.flick_stick => {
+                    DeviceKind::Gamepad
+                        if !self.limits.flick_stick
+                            && !frame.flags.contains(InputFrameFlags::GYRO_LOOK) =>
+                    {
                         self.limits.max_stick_view_rad_per_s
                     }
                     _ => None,

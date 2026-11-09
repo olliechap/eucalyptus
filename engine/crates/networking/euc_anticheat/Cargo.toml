@@ -38,6 +38,9 @@ euc_math = { workspace = true }
 # tests/alloc.rs counts allocations.
 euc_memory = { workspace = true }
 ron = { workspace = true }
+# tests/replication.rs runs a real ReplicationServer through replication's own test harness.
+euc_asset_db = { workspace = true }
+euc_replication = { workspace = true, features = ["test-faults"] }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]

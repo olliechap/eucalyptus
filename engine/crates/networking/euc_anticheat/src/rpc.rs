@@ -10,7 +10,9 @@
 //! connection:
 //!
 //! - a protocol error: `RPC_PROTOCOL`, `Info` (the client is already gone, and a mismatched or
-//!   buggy build makes the same errors; build mismatch is integrity's job);
+//!   buggy build makes the same errors; build mismatch is integrity's job). Replication drops
+//!   the client in the same receive, so this reads the totals of the connections in
+//!   [`InspectCtx::left`] as well before it forgets them;
 //! - rate-limit refusals, once at least `anticheat.rpc_rate_strikes` land in the strike window:
 //!   `RPC_RATE`, `Info` (an honest client's own limiter keeps it under the server's);
 //! - a validator's refusal: `RPC_INVALID`, `Info`.
@@ -108,38 +110,43 @@ impl ServerValidator for RpcRejectionCounter {
     }
 
     fn inspect(&mut self, ctx: &InspectCtx<'_>, out: &mut Vec<ViolationEvent>) {
+        if let Some(rejections) = ctx.world.resource::<RpcRejections>() {
+            let tick = ctx.tick;
+            let window = ctx.ticks(self.thresholds.strike_window_s);
+            let strikes = u64::from(self.thresholds.rate_strikes.max(1));
+            // Connections in id order, so the events come out in a fixed order. A client that
+            // left this tick is still in the totals (replication prunes them at its next
+            // receive): its last refusals count too, above all the protocol error replication
+            // disconnected it for in the same receive.
+            for (&conn, &now) in rejections.totals() {
+                if ctx.connected.binary_search(&conn).is_err()
+                    && ctx.left.binary_search(&conn).is_err()
+                {
+                    continue;
+                }
+                let c = self.conns.entry(conn).or_default();
+                let before = std::mem::replace(&mut c.seen, now);
+                let protocol = now.protocol.saturating_sub(before.protocol);
+                let rate = now.rate_limited.saturating_sub(before.rate_limited);
+                let invalid = now.invalid.saturating_sub(before.invalid);
+                if protocol > 0 {
+                    out.push(event(conn, tick, RPC_PROTOCOL, protocol as f32, 0.0));
+                }
+                if rate > 0 {
+                    let n = c.rate.add(tick, window, rate);
+                    if n >= strikes {
+                        out.push(event(conn, tick, RPC_RATE, n as f32, strikes as f32));
+                    }
+                }
+                if invalid > 0 {
+                    out.push(event(conn, tick, RPC_INVALID, invalid as f32, 0.0));
+                }
+            }
+        }
+        // Then forget the ones that left.
         if !ctx.left.is_empty() || self.conns.len() > ctx.connected.len() {
             self.conns
                 .retain(|c, _| ctx.connected.binary_search(c).is_ok());
-        }
-        let Some(rejections) = ctx.world.resource::<RpcRejections>() else {
-            return;
-        };
-        let tick = ctx.tick;
-        let window = ctx.ticks(self.thresholds.strike_window_s);
-        let strikes = u64::from(self.thresholds.rate_strikes.max(1));
-        // Connections in id order, so the events come out in a fixed order.
-        for (&conn, &now) in rejections.totals() {
-            if ctx.connected.binary_search(&conn).is_err() {
-                continue;
-            }
-            let c = self.conns.entry(conn).or_default();
-            let before = std::mem::replace(&mut c.seen, now);
-            let protocol = now.protocol.saturating_sub(before.protocol);
-            let rate = now.rate_limited.saturating_sub(before.rate_limited);
-            let invalid = now.invalid.saturating_sub(before.invalid);
-            if protocol > 0 {
-                out.push(event(conn, tick, RPC_PROTOCOL, protocol as f32, 0.0));
-            }
-            if rate > 0 {
-                let n = c.rate.add(tick, window, rate);
-                if n >= strikes {
-                    out.push(event(conn, tick, RPC_RATE, n as f32, strikes as f32));
-                }
-            }
-            if invalid > 0 {
-                out.push(event(conn, tick, RPC_INVALID, invalid as f32, 0.0));
-            }
         }
     }
 }

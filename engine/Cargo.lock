@@ -923,6 +923,7 @@ name = "euc_anticheat"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "euc_asset_db",
  "euc_diagnostics",
  "euc_ecs",
  "euc_input",

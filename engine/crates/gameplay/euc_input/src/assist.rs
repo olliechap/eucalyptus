@@ -200,6 +200,26 @@ impl LookSource {
             DeviceKind::Gamepad => Self::Stick,
         }
     }
+
+    /// The source a frame says its view came from: its device kind and
+    /// [`InputFrameFlags::GYRO_LOOK`](crate::InputFrameFlags::GYRO_LOOK).
+    pub fn of_frame(frame: &crate::InputFrame) -> Self {
+        Self::of_device(
+            frame.device_kind,
+            frame.flags.contains(crate::InputFrameFlags::GYRO_LOOK),
+        )
+    }
+
+    /// Writes this source on `frame`: sets [`InputFrameFlags::GYRO_LOOK`](crate::InputFrameFlags::GYRO_LOOK)
+    /// for gyro look on a gamepad frame and clears it otherwise. The game calls it when it fills
+    /// in the frame's view, so the server holds a gyro turn to no stick turn rate.
+    pub fn mark(self, frame: &mut crate::InputFrame) {
+        let gyro = crate::InputFrameFlags::GYRO_LOOK;
+        frame.flags.0 &= !gyro;
+        if self == Self::Gyro && frame.device_kind == DeviceKind::Gamepad {
+            frame.flags.0 |= gyro;
+        }
+    }
 }
 
 /// One tick's inputs to the pipeline.

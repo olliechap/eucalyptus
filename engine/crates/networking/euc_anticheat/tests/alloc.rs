@@ -1,6 +1,7 @@
 //! ACHT-04: a steady server tick allocates nothing in the anti-cheat. Sixty-four connections
 //! send honest frames and their counters stay still; once every connection's state exists, the
-//! scheduler, the input validator and the RPC counter allocate nothing. Its own test binary
+//! scheduler, the input validator and the RPC counter allocate nothing. Nor does a flood tick
+//! whose events the rate limit holds back. Its own test binary
 //! without libtest's harness, so nothing else allocates on another thread while the counting
 //! allocator counts.
 
@@ -81,5 +82,24 @@ fn main() {
     }
     let allocated = allocations() - before;
     assert_eq!(allocated, 0, "a steady tick allocated {allocated} times");
-    println!("anticheat alloc: a steady tick for 64 connections allocates nothing");
+    // A flood: connection 1 floods netcode's input buffer at transport's cap every tick. The
+    // first tick's event passes the rate limit and makes its entry; the ones it holds back for
+    // the rest of the interval allocate nothing.
+    let flood = |world: &mut World, n: u64| {
+        let inputs = world.resource_mut::<ServerInputs>().unwrap();
+        inputs.stats.get_mut(&ConnectionId(1)).unwrap().flooded = n * 8188;
+    };
+    flood(&mut world, 1);
+    let first = step(&mut world, &mut ac);
+    assert_eq!(first.events, 1, "the flood is filed");
+    ac.take_events();
+    let before = allocations();
+    for n in 2..50 {
+        flood(&mut world, n);
+        let report = step(&mut world, &mut ac);
+        assert_eq!((report.events, report.suppressed), (0, 1), "held back");
+    }
+    let allocated = allocations() - before;
+    assert_eq!(allocated, 0, "a flood tick allocated {allocated} times");
+    println!("anticheat alloc: a steady tick for 64 connections allocates nothing, nor a flood tick the rate limit holds");
 }

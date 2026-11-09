@@ -9,7 +9,10 @@
 //! A validator reads the world and keeps its own per-connection state between ticks (a strike
 //! window, a ring of recent ticks, counter baselines); it never writes the world, so nothing here
 //! changes the match. The host passes the connected set each tick, and every validator drops the
-//! state of the connections in [`InspectCtx::left`].
+//! state of the connections in [`InspectCtx::left`]. A `ConnectionId` is not reused between two
+//! ticks: transport gives each new connection in a slot the slot's next generation (1 to 1023),
+//! so a client that leaves and one that joins in the same tick have different ids, and the new
+//! one never inherits the old one's state.
 //!
 //! **Order.** Validators run in registration order and each reports its connections in id order,
 //! so the same inputs give the same events in the same order, and a case book rebuilds from a
@@ -280,7 +283,9 @@ impl AntiCheatServer {
         report
     }
 
-    /// The events filed since the last call, in order.
+    /// The events filed since the last call, in order. The host takes them every tick: they
+    /// are kept until it does (at most about one per rate-limit key and severity a second, so a
+    /// host that never takes them grows the list all match).
     pub fn take_events(&mut self) -> Vec<ViolationEvent> {
         std::mem::take(&mut self.events)
     }

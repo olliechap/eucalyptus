@@ -119,26 +119,46 @@ blunt wallhacks.
   - `euc_netcode`: `ServerInputs::stats`, updated in place and pruned on leave, and
     `InputBufferStats::resync_reports`.
   - `euc_replication`: `RpcRejections::totals` and `record`.
-  - `euc_input`: the frame assembler clamps every 2D action to the unit disc.
+  - `euc_input`: the frame assembler clamps every 2D action to the unit disc, and
+    `InputFrameFlags::GYRO_LOOK` marks a gamepad frame whose view came from the gyro
+    (`LookSource::mark` and `of_frame`). It travels as device kind 3, so the four wire flags and
+    every frame without gyro look keep their bytes; `INPUT_FRAME_VERSION` is 2, which moves the
+    schema hash (the netcode duel capture's header was re-blessed).
 - **Settings.** Eleven new `anticheat.*` rows, none live; `AntiCheatSettings` defaults equal them.
   The view caps and stick pairs stay game data on `InputLimits`.
 - **Tests.**
-  - `tests/validators.rs` (15): the scheduler, the rate limit, determinism, sticks, a
+  - `tests/validators.rs` (17): the scheduler, the rate limit, determinism, sticks (6- and 4-bit
+    sticks round past the slack and are never reported: each pair's allowance is 1 plus the
+    larger of the slack and its own rounding from the axis bits), a gyro flick (180 degrees in a
+    quarter second, once a second, zero `Review`; the same turns on the stick go to `Review`), a
     high-sensitivity mouse and flick stick with zero `Review`, a respawn, teleport, gap and
     synthesised tick not flagged, the synthesised share, the connect burst, the counters, the RPC
     totals, the no-payload privacy check, the `left` cleanup, and the settings rows.
   - `tests/soak.rs`: ten simulated minutes of netcode's clock controller, sender and jitter
     buffer over `cross_continent`'s shape with a 300 ms outage both ways every 20 s, two seeds,
     zero `Review`.
-  - `tests/alloc.rs`: no allocation in a steady tick for 64 connections.
+  - `tests/replication.rs`: end to end on a real `ReplicationServer` over loopback, with
+    replication's own connected set: a `Reload` flood is filed as `RPC_RATE`, and a garbage RPC id
+    as exactly one `RPC_PROTOCOL`, though replication drops that client in the same receive (the
+    counter reads the totals of connections in `left` before it forgets them).
+  - `tests/alloc.rs`: no allocation in a steady tick for 64 connections, nor in a flood tick
+    whose events the rate limit holds back.
   - `tests/bench.rs`: the deterministic bound, where a flooder at transport's per-poll cap costs
     the validators one connection and at most one event per reason a second.
   - `euc_input/tests/stick_disc.rs`: a keyboard diagonal and a square-gate corner.
   - Replication's RPC tests now check the totals and their pruning.
-- **The 2% gate.** The ignored release bench `bench_server_tick_150` times netcode's receive,
-  take and report for 150 clients, one of them flooding at the transport cap, replication's RPC
-  records and the anti-cheat tick. On this machine the tick is 0.056 ms and the anti-cheat 0.0068 ms of it (12%): 0.04% of a 16.7 ms tick, and under `bench_ac_16`'s 0.15 ms target. Transport's poll and decryption are not in the
-  timed loop, so the share is an upper bound. Neither number is in a gate row.
+- **The 2% gate** (`reviews/acht04-pr382-review.md`): the flood's added time, flooded tick minus
+  clean tick, against 2% of the 12 ms P6 server tick (0.240 ms). The ignored release bench
+  `bench_server_tick_150` times, for 150 clients, the server endpoint's poll of one live
+  loopback flooder, netcode's receive, take and report, replication's RPC records and the
+  anti-cheat tick, with clean and flooded ticks interleaved. The flooder sends transport's
+  per-poll cap, 8192 input messages a tick, one per datagram, its own send budget lifted. On this
+  machine the clean tick is 0.262 ms and the flooded one 3.303 ms: **the flood adds 3.04 ms,
+  25.3% of the budget, so the gate is not met.** Transport's poll is 2.998 ms of it (about
+  0.37 us per datagram, decryption and dispatch); netcode and anti-cheat add 0.04 ms (0.36%), and
+  anti-cheat's own share is 0.0136 ms of the flooded tick (0.4%). Meeting the gate needs
+  transport to shed a connected flooder's datagrams before it decrypts them; that is
+  transport's work, not anti-cheat's. Neither number is in a gate row.
 - **Not done here.** The streak shape in `SYNTH_RATE`'s detail (N1) and the FNV code table (N2)
   wait for the case log. The lag-compensation signals are a follow-up on ACHT-07.
 
@@ -200,7 +220,10 @@ feature rows here, tuned alongside `HitResolved` disagreement: the clamp rate, c
 - ceiling clamps at connect are noise while srtt is 0;
 - a synthesised frame repeats the last lag.
 
-ACHT-04's `VIEW_SPEED` `Info` events from mouse views are features here too.
+ACHT-04's `VIEW_SPEED` `Info` events from mouse views are features here too. The device kind and
+the gyro flag on a frame are the client's word (`reviews/acht04-pr382-review.md`, N4), so
+`VIEW_SPEED` `Review` only catches clients that declare a stick; a device kind or gyro flag that
+flips often is a feature here. Aim-assist eligibility by device kind is gameplay's exposure.
 
 **Spec.** Task slicing step 7.
 

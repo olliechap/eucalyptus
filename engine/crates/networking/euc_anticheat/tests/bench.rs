@@ -1,16 +1,23 @@
-//! ACHT-04's tick cost, for the spec's 2% gate (anti-cheat spec, Performance budgets). The
-//! deterministic bound and `tests/alloc.rs` are the CI gate; `bench_server_tick_150` is ignored
-//! and run by hand in release, and asserts no time: it prints the server tick it times and the
-//! anti-cheat's share of it.
+//! ACHT-04's tick cost, for the spec's 2% gate (anti-cheat spec, Performance budgets): "a flood
+//! does not move the server tick by more than 2%". The deterministic bound and
+//! `tests/alloc.rs` are the CI gate; `bench_server_tick_150` is ignored and run by hand in
+//! release, and asserts no time: it prints a clean and a flooded tick, their difference against
+//! 2% of the server-tick budget (12 ms at 150 players and 60 Hz, the P6 row: 240 us), and
+//! anti-cheat's own share.
 //!
-//! The timed tick is the server's input work for 150 clients that netcode and replication do
-//! before anti-cheat reads their results: each client's input message received and decoded, the
-//! tick taken and the timing report built, replication's RPC refusals recorded, then the input
-//! validator and the RPC counter. One client floods at transport's per-poll cap
-//! (`MAX_DATAGRAMS_PER_POLL`, 8192 input messages in a tick, of which netcode decodes four) and
-//! is rate-limited on an RPC every tick. Transport's own poll and decryption are not in it:
-//! they need a live endpoint per client, and they only add to the tick, so the share printed is
-//! an upper bound.
+//! The timed tick is the server's input work for 150 clients up to and through anti-cheat:
+//! each client's input message received and decoded, the tick taken and the timing report
+//! built, replication's RPC refusals recorded, then the input validator and the RPC counter.
+//! In the bench, client 0 is a real transport endpoint on loopback, so its datagrams go through
+//! the server endpoint's poll, decryption and per-message dispatch; the 149 honest clients are
+//! synthetic. In the flooded tick it sends transport's per-poll cap
+//! (`MAX_DATAGRAMS_PER_POLL`, 8192 input messages, one per datagram, of which netcode decodes
+//! four) and is rate-limited on an RPC; in the clean tick it sends one message. The flooder's
+//! own sending is not timed.
+
+#[path = "../../euc_replication/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod common;
 
 use euc_anticheat::{
     AntiCheatServer, CaseBook, InputLimits, InputThresholds, InputValidator, MatchId,
@@ -21,7 +28,7 @@ use euc_input::{InputFrame, InputSchema};
 use euc_netcode::{InputBufferConfig, InputHistory, InputSender, ServerInputBuffer, ServerInputs};
 use euc_platform::DeviceKind;
 use euc_replication::{RpcRejectReason, RpcRejected, RpcRejections};
-use euc_transport::{ConnectionId, TransportStats};
+use euc_transport::{ChannelId, ConnectionId, TransportStats};
 
 const CLIENTS: usize = 150;
 /// Transport's per-poll datagram cap.
@@ -101,16 +108,26 @@ impl Fixture {
         }
     }
 
-    /// Netcode's and replication's part of the tick.
-    fn receive(&mut self) {
+    /// Netcode's and replication's part of the tick. Client 0's messages are `flooder` when
+    /// given (a live endpoint's arrivals), else its own message `FLOOD` times.
+    fn receive(&mut self, flooder: Option<&[Vec<u8>]>, rate_limited: bool) {
         let tick = self.tick;
         let row = &self.messages[(tick as usize + 1) % self.messages.len()];
         let inputs = self.world.resource_mut::<ServerInputs>().unwrap();
         inputs.tick = tick;
         for (i, (buffer, bytes)) in self.buffers.iter_mut().zip(row).enumerate() {
-            let floods = if i == 0 { FLOOD } else { 1 };
-            for _ in 0..floods {
-                buffer.receive(bytes, tick as f64 + 0.5, tick);
+            match flooder {
+                Some(live) if i == 0 => {
+                    for m in live {
+                        buffer.receive(m, tick as f64 + 0.5, tick);
+                    }
+                }
+                _ => {
+                    let floods = if i == 0 { FLOOD } else { 1 };
+                    for _ in 0..floods {
+                        buffer.receive(bytes, tick as f64 + 0.5, tick);
+                    }
+                }
             }
             let taken = buffer.take(tick).unwrap();
             let conn = self.conns[i];
@@ -121,15 +138,17 @@ impl Fixture {
             std::hint::black_box(buffer.timing_report(tick));
             *inputs.stats.entry(conn).or_default() = *buffer.stats();
         }
-        self.world
-            .resource_mut::<RpcRejections>()
-            .unwrap()
-            .record(RpcRejected {
-                from: self.conns[0],
-                rpc: "game::Chat",
-                reason: RpcRejectReason::RateLimited,
-                disconnected: false,
-            });
+        if rate_limited {
+            self.world
+                .resource_mut::<RpcRejections>()
+                .unwrap()
+                .record(RpcRejected {
+                    from: self.conns[0],
+                    rpc: "game::Chat",
+                    reason: RpcRejectReason::RateLimited,
+                    disconnected: false,
+                });
+        }
     }
 
     fn anticheat(&mut self) {
@@ -145,7 +164,7 @@ impl Fixture {
 fn a_flood_at_the_transport_cap_costs_the_validators_one_connection() {
     let mut f = Fixture::new(64);
     for _ in 0..240 {
-        f.receive();
+        f.receive(None, true);
         f.anticheat();
     }
     let flooder = f.buffers[0].stats();
@@ -165,35 +184,124 @@ fn a_flood_at_the_transport_cap_costs_the_validators_one_connection() {
     assert!(held > 0, "the rate limit counted what it held back");
 }
 
+/// Client 0 as a live loopback endpoint: the server endpoint it floods and the input channel.
+struct Live {
+    s: common::Session,
+    input: ChannelId,
+    /// Client 0's input message for each tick, as the fixture encodes them.
+    arrivals: Vec<Vec<u8>>,
+}
+
+impl Live {
+    fn new() -> Self {
+        let mut s = common::Session::with_builder(1, |_| None, &common::builder());
+        s.connect_all();
+        let input = s.server.endpoint.layout().id("input").unwrap();
+        // A flooder ignores its own send budget.
+        let c = &mut s.clients[0];
+        c.endpoint
+            .connections_mut()
+            .next()
+            .unwrap()
+            .set_send_budget(u32::MAX);
+        Self {
+            s,
+            input,
+            arrivals: Vec::new(),
+        }
+    }
+
+    /// The flooder sends `n` copies of `bytes`, one datagram each (not timed).
+    fn send(&mut self, bytes: &[u8], n: usize) {
+        let s = &mut self.s;
+        s.now = s.now.add_micros(common::TICK_US);
+        let now = s.now;
+        let c = &mut s.clients[0];
+        for _ in 0..n {
+            let conn = c.endpoint.connections_mut().next().unwrap();
+            conn.send(self.input, bytes).unwrap();
+            c.endpoint.flush(now).unwrap();
+        }
+    }
+
+    /// The server endpoint's poll and its input-channel arrivals (timed).
+    fn poll(&mut self) {
+        let s = &mut self.s;
+        s.server.endpoint.poll(s.now, &mut s.server.events).unwrap();
+        self.arrivals.clear();
+        for m in &s.server.events.messages {
+            if m.channel == self.input {
+                self.arrivals.push(m.payload.to_vec());
+            }
+        }
+    }
+
+    /// The server's and the client's flush and the client's poll (not timed).
+    fn finish(&mut self) {
+        let s = &mut self.s;
+        let now = s.now;
+        s.server.endpoint.flush(now).unwrap();
+        let c = &mut s.clients[0];
+        c.endpoint.poll(now, &mut c.events).unwrap();
+    }
+}
+
 #[test]
 #[ignore = "a benchmark"]
 fn bench_server_tick_150() {
     let mut f = Fixture::new(4096);
+    let mut live = Live::new();
     for _ in 0..400 {
-        f.receive();
+        f.receive(None, true);
         f.anticheat();
-    }
-    let (mut whole, mut ours) = (Vec::new(), Vec::new());
-    for _ in 0..2000 {
-        // Wall time measures the tick; it never steers anything.
-        #[allow(clippy::disallowed_methods)]
-        let start = std::time::Instant::now();
-        f.receive();
-        #[allow(clippy::disallowed_methods)]
-        let mid = std::time::Instant::now();
-        f.anticheat();
-        let end = mid.elapsed().as_secs_f64() * 1000.0;
-        whole.push(start.elapsed().as_secs_f64() * 1000.0);
-        ours.push(end);
     }
     let median = |v: &mut Vec<f64>| {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
     };
-    let (w, a) = (median(&mut whole), median(&mut ours));
+    // Clean and flooded ticks interleaved, so drift and cache state hit both alike.
+    let (mut clean, mut flooded, mut ours, mut arrived) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    let (mut poll_clean, mut poll_flooded) = (Vec::new(), Vec::new());
+    for i in 0..1200 {
+        let flood = i % 2 == 1;
+        let bytes = f.messages[(f.tick as usize + 1) % f.messages.len()][0].clone();
+        live.send(&bytes, if flood { FLOOD } else { 1 });
+        // Wall time measures the tick; it never steers anything.
+        #[allow(clippy::disallowed_methods)]
+        let start = std::time::Instant::now();
+        live.poll();
+        let polled = start.elapsed().as_secs_f64() * 1000.0;
+        f.receive(Some(&live.arrivals), flood);
+        #[allow(clippy::disallowed_methods)]
+        let mid = std::time::Instant::now();
+        f.anticheat();
+        let ac = mid.elapsed().as_secs_f64() * 1000.0;
+        let whole = start.elapsed().as_secs_f64() * 1000.0;
+        live.finish();
+        if flood {
+            flooded.push(whole);
+            poll_flooded.push(polled);
+            ours.push(ac);
+            arrived = arrived.max(live.arrivals.len());
+        } else {
+            clean.push(whole);
+            poll_clean.push(polled);
+        }
+    }
+    assert!(
+        arrived > FLOOD / 2,
+        "the flood reached the server: {arrived}"
+    );
+    let (c, fl, a) = (median(&mut clean), median(&mut flooded), median(&mut ours));
+    let poll = median(&mut poll_flooded) - median(&mut poll_clean);
+    let budget = 12.0;
     println!(
-        "anticheat bench: server input tick, 150 clients and a flooder at the transport cap: \
-         {w:.4} ms; anti-cheat {a:.4} ms ({:.1}%)",
-        100.0 * a / w
+        "anticheat bench, 150 clients, one live flooder at the transport cap ({arrived} \
+         messages a tick): clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
+         = {:.2}% of the 12 ms P6 server tick (gate 2%: 0.240 ms), of which transport's poll \
+         {poll:.4} ms; anti-cheat {a:.4} ms of the flooded tick ({:.1}%)",
+        fl - c,
+        100.0 * (fl - c) / budget,
+        100.0 * a / fl
     );
 }

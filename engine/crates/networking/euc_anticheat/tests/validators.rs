@@ -272,6 +272,42 @@ fn a_long_stick_is_counted_and_goes_to_review_only_when_sustained() {
     assert!(codes(&events).contains(&(STICK_MAGNITUDE, Severity::Review)));
 }
 
+/// Coarse stick axes round an honest pair further out than the slack: the allowance comes from
+/// the axis bits, so a 6- or 4-bit stick's rim is never reported, and a square-gate corner is.
+#[test]
+fn a_coarse_stick_on_the_disc_is_never_reported() {
+    for bits in [6u8, 4] {
+        let schema = InputSchema::new(&["fire"], &[("move.x", bits), ("move.y", bits)]).unwrap();
+        let mut ac = AntiCheatServer::new(MatchId(7), HZ, 1.0, CaseBook::default());
+        ac.register_validator(Box::new(
+            InputValidator::new(limits(), InputThresholds::default(), &schema).unwrap(),
+        ));
+        let mut rig = Rig::new();
+        rig.ac = ac;
+        let mut events = Vec::new();
+        let mut longest = 0.0f32;
+        for t in 0..3600u64 {
+            // Round the rim in fine steps, and just inside it.
+            let a = t as f32 * (std::f32::consts::TAU / 3600.0);
+            let r = if t % 2 == 0 { 1.0 } else { 0.995 };
+            let f = frame(0, DeviceKind::Gamepad, (r * a.cos(), r * a.sin()), 0.0);
+            let q = f.quantized(&schema);
+            longest = longest.max((q.axes[0] * q.axes[0] + q.axes[1] * q.axes[1]).sqrt());
+            events.extend(rig.step(&[(A, q)]));
+        }
+        assert!(
+            longest > 1.02,
+            "{bits} bits round past the default slack: {longest}"
+        );
+        assert!(events.is_empty(), "{bits} bits: {events:?}");
+        let corner = frame(0, DeviceKind::Gamepad, (1.0, 1.0), 0.0).quantized(&schema);
+        assert_eq!(
+            codes(&rig.step(&[(A, corner)])),
+            [(STICK_MAGNITUDE, Severity::Info)]
+        );
+    }
+}
+
 // ---------- the view ----------
 
 #[test]
@@ -296,6 +332,38 @@ fn a_stick_view_over_the_cap_goes_to_review() {
     );
     assert!((events[1].detail.observed - 2.0 * STICK_CAP).abs() < 0.1);
     assert_eq!(events[1].detail.limit, STICK_CAP);
+}
+
+/// Gyro aim on a gamepad turns as fast as a wrist: a 180-degree flick in a quarter second, once a
+/// second, is only counted, like a mouse. The same turns on the stick go to `Review`.
+#[test]
+fn a_gyro_flick_on_a_gamepad_never_goes_to_review() {
+    for gyro in [true, false] {
+        let mut rig = Rig::new();
+        let mut events = Vec::new();
+        let mut yaw = 0.0f32;
+        for t in 0..600u64 {
+            if t % 60 < 15 {
+                yaw += PI / 15.0;
+            }
+            let mut f = frame(0, DeviceKind::Gamepad, (0.0, 0.0), yaw);
+            let source = if gyro {
+                euc_input::LookSource::Gyro
+            } else {
+                euc_input::LookSource::Stick
+            };
+            source.mark(&mut f);
+            events.extend(rig.step(&[(A, f)]));
+        }
+        if gyro {
+            assert_eq!(reviews(&events), 0, "{events:?}");
+        } else {
+            assert!(
+                reviews(&events) >= 5,
+                "the stick is held to its cap: {events:?}"
+            );
+        }
+    }
 }
 
 #[test]

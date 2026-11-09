@@ -124,7 +124,7 @@
         (
             key: "anticheat.stick_slack",
             name: "Stick slack",
-            help: "How far past length 1 a stick pair may read before it counts: the axes' quantisation error. The client keeps every pair inside the unit disc.",
+            help: "How far past length 1 a stick pair may read before it counts. A pair whose axes round by more (coarse axis bits) is allowed its own rounding instead. The client keeps every pair inside the unit disc.",
             section: "Input and RPC checks",
             kind: Float(min: 0, max: 0.2),
             default: 0.02,
