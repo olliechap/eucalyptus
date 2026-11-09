@@ -184,6 +184,38 @@
             spec: "Public API sketch",
         ),
         (
+            // TRAN-18 (reviews/tran18-plan-review.md): 50 times TRAN-14's handshake rate per /64,
+            // so the IO threads never shed an honest host before the endpoint's limiter would.
+            key: "net.io_unconfirmed_ip_per_s",
+            name: "Unconfirmed datagrams per IP per second",
+            help: "The most datagrams a second a server's network thread queues from one IP address (IPv6 by /64) for sources with no connected client, such as handshakes; the rest are dropped before decryption and counted. Connected clients never count against it, so players behind one shared address keep playing during a flood from it, though new joins from that address can stall. Keep it above the handshake rate limit (20 a second per address). The server reads it when it starts.",
+            section: "Sockets and threads",
+            kind: Int(min: 100, max: 100000),
+            default: 1000,
+            unit: "datagrams/s",
+            scope: Game,
+            restart: true,
+            phase: 3,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
+            // TRAN-18: the floor of 40 is TRAN-14's handshake burst, so this bucket never binds
+            // first; the code clamps it to a quarter of the inbox's unconfirmed share (60).
+            key: "net.io_unconfirmed_ip_burst",
+            name: "Unconfirmed burst per IP",
+            help: "How many datagrams one IP address (IPv6 by /64) with no connected client may send at once before its rate applies. A network thread clamps it to a quarter of the quarter of its inbox that unconnected sources may fill each tick, 60 at the defaults, so one address cannot shut out others' joins. The server reads it when it starts.",
+            section: "Sockets and threads",
+            kind: Int(min: 40, max: 120),
+            default: 60,
+            unit: "datagrams",
+            scope: Game,
+            restart: true,
+            phase: 3,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
             key: "net.io_backend",
             name: "Server IO backend",
             help: "How a server sends and receives datagrams. Automatic uses batched IO on network IO threads; portable uses one socket on the tick thread. Clients always use portable sockets.",
@@ -205,7 +237,7 @@
         (
             key: "net.io_threads",
             name: "Server IO threads",
-            help: "Network IO threads on a server. 0 starts one per 64 connections (net.max_connections), at most 4 and fewer than the CPU count. Only Linux and Android run more than one.",
+            help: "Network IO threads on a server. 0 starts one per 64 connections (net.max_connections), at most 4 and fewer than the CPU count. Only Linux and Android run more than one. Each thread queues at most 960 datagrams a tick, three quarters of them kept for connected clients: about 720 a tick, so 150 clients sending once a frame at 240 fps fit one thread and clients at 1,000 fps need more threads.",
             section: "Sockets and threads",
             kind: Int(min: 0, max: 4),
             default: 0,

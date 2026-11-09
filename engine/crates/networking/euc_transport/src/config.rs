@@ -22,6 +22,10 @@ pub const CC_QUEUE_DELAY_KEY: &str = "net.cc.queue_delay_ms";
 pub const MAX_CONNECTIONS_KEY: &str = "net.max_connections";
 /// `net.recv_datagrams_per_s` (TRAN-17).
 pub const RECV_DATAGRAMS_KEY: &str = "net.recv_datagrams_per_s";
+/// `net.io_unconfirmed_ip_per_s` (TRAN-18).
+pub const UNCONFIRMED_IP_RATE_KEY: &str = "net.io_unconfirmed_ip_per_s";
+/// `net.io_unconfirmed_ip_burst` (TRAN-18).
+pub const UNCONFIRMED_IP_BURST_KEY: &str = "net.io_unconfirmed_ip_burst";
 pub const IO_BACKEND_KEY: &str = "net.io_backend";
 pub const IO_THREADS_KEY: &str = "net.io_threads";
 pub const SOCKET_BUFFER_KEY: &str = "net.socket_buffer_kb";
@@ -149,6 +153,12 @@ pub struct TransportConfig {
     /// The most a connection's receive budget holds: a quarter second of
     /// `recv_datagrams_per_s`, so a burst after a stall still opens.
     pub recv_burst: u32,
+    /// `net.io_unconfirmed_ip_per_s`: the datagrams a second a server's IO thread queues from
+    /// one IP (IPv6 by /64) for sources with no confirmed connection (TRAN-18).
+    pub io_unconfirmed_ip_per_s: u32,
+    /// `net.io_unconfirmed_ip_burst`: that bucket's depth, clamped by the IO thread to a
+    /// quarter of its inbox's unconfirmed share.
+    pub io_unconfirmed_ip_burst: u32,
 }
 
 impl Default for TransportConfig {
@@ -175,6 +185,8 @@ impl Default for TransportConfig {
             handshake_resend_ms: 100,
             recv_datagrams_per_s: 2000,
             recv_burst: 500,
+            io_unconfirmed_ip_per_s: 1000,
+            io_unconfirmed_ip_burst: 60,
         }
     }
 }
@@ -223,6 +235,12 @@ impl TransportConfig {
         if let Some(v) = int(RECV_DATAGRAMS_KEY, 1000.0, 100_000.0) {
             c.recv_datagrams_per_s = v as u32;
             c.recv_burst = (v as u32 / 4).max(1);
+        }
+        if let Some(v) = int(UNCONFIRMED_IP_RATE_KEY, 100.0, 100_000.0) {
+            c.io_unconfirmed_ip_per_s = v as u32;
+        }
+        if let Some(v) = int(UNCONFIRMED_IP_BURST_KEY, 40.0, 120.0) {
+            c.io_unconfirmed_ip_burst = v as u32;
         }
         match get(IO_BACKEND_KEY).as_ref().and_then(|v| v.as_str()) {
             Some("auto") => c.io_backend = IoBackend::Auto,
@@ -286,9 +304,16 @@ mod tests {
             "net.socket_buffer_kb" => Some(SettingValue::Int(512)),
             "net.dscp" => Some(SettingValue::Bool(false)),
             "net.recv_datagrams_per_s" => Some(SettingValue::Int(4000)),
+            "net.io_unconfirmed_ip_per_s" => Some(SettingValue::Int(2500)),
+            "net.io_unconfirmed_ip_burst" => Some(SettingValue::Int(500)),
             _ => None,
         });
         assert_eq!((c.recv_datagrams_per_s, c.recv_burst), (4000, 1000));
+        // A burst past its range is ignored.
+        assert_eq!(
+            (c.io_unconfirmed_ip_per_s, c.io_unconfirmed_ip_burst),
+            (2500, 60)
+        );
         assert_eq!(c.mtu, 1300);
         assert_eq!(c.mtu_max, 1452, "out of range keeps the default");
         assert_eq!(c.timeout_s, 10);

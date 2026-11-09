@@ -130,6 +130,12 @@ fn server_batched_round_trip() {
         (info.io_dropped, info.io_truncated, info.send_dropped),
         (0, 0, 0)
     );
+    // TRAN-18: eight clients that connect together and send from their first tick, before and
+    // after the confirmed set holds them, are never shed at the defaults.
+    assert_eq!(
+        (info.io_unconfirmed_drops, info.io_unconfirmed_cap_drops),
+        (0, 0)
+    );
 }
 
 #[test]
@@ -334,4 +340,151 @@ fn batched_stamps_are_per_batch_and_increase() {
             "{at:?} outside [{floor:?}, {now:?}]"
         );
     }
+}
+
+/// TRAN-18 over real sockets: one host floods from 256 rotating ports on the same IP as four
+/// connected clients. The connected clients' reliable messages all arrive (their addresses are
+/// confirmed), a client from another IP joins during the flood, and the flood is shed by its
+/// IP's budget and the unconfirmed share. A client joining from the flooder's own IP shares that
+/// budget: its join time during the flood is reported, not asserted (a ruled risk), but once the
+/// flood stops it joins within a bounded number of steps, so it is a stall, not a lockout.
+#[cfg(target_os = "linux")]
+#[test]
+fn confirmed_peers_and_other_ips_get_through_a_port_rotating_flood() {
+    use std::net::SocketAddr;
+    let mut server = Endpoint::bind_udp(server_desc(config(1)), addr(0)).unwrap();
+    let saddr = server.local_addr();
+    let start = NetInstant::now();
+    let mut clients: Vec<Endpoint> = (0..4)
+        .map(|_| Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), addr(0)).unwrap())
+        .collect();
+    let ids: Vec<ConnectionId> = clients
+        .iter_mut()
+        .enumerate()
+        .map(|(i, c)| {
+            c.connect(start, token_for(i as u64 + 1, saddr, start.as_secs(), 30))
+                .unwrap()
+        })
+        .collect();
+    let mut ev = TransportEvents::default();
+    let step = |server: &mut Endpoint, clients: &mut [Endpoint], ev: &mut TransportEvents| {
+        let now = NetInstant::now();
+        for c in clients.iter_mut() {
+            c.flush(now).unwrap();
+        }
+        server.poll(now, ev).unwrap();
+        let got = ev.messages.iter().filter(|m| m.channel == EVENTS).count();
+        server.flush(now).unwrap();
+        for c in clients.iter_mut() {
+            c.poll(now, &mut TransportEvents::default()).unwrap();
+        }
+        got
+    };
+    until("four clients connect", || {
+        step(&mut server, &mut clients, &mut ev);
+        clients
+            .iter()
+            .zip(&ids)
+            .all(|(c, id)| c.connection(*id).is_some_and(|c| c.is_connected()))
+            && server.connections().filter(|c| c.is_connected()).count() == 4
+    });
+    let flood: Vec<_> = (0..256)
+        .map(|_| open_udp(addr(0), UdpOptions::default()).unwrap())
+        .collect();
+    let junk = [0x5au8; 48];
+    let other_ip = SocketAddr::from(([127, 0, 0, 3], 0));
+    let mut joiners = [
+        Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), other_ip).unwrap(),
+        Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), addr(0)).unwrap(),
+    ];
+    let now = NetInstant::now();
+    let joined_ids: Vec<ConnectionId> = joiners
+        .iter_mut()
+        .enumerate()
+        .map(|(i, j)| {
+            j.connect(now, token_for(10 + i as u64, saddr, now.as_secs(), 30))
+                .unwrap()
+        })
+        .collect();
+    let mut joined_at: [Option<u32>; 2] = [None, None];
+    let (mut sent, mut got) = (0u32, 0usize);
+    for k in 0..400u32 {
+        for n in 0..512usize {
+            let _ = flood[n % 256].send_to(&junk, saddr);
+        }
+        if k < 100 {
+            for (c, id) in clients.iter_mut().zip(&ids) {
+                c.connection_mut(*id)
+                    .unwrap()
+                    .send(EVENTS, &k.to_le_bytes())
+                    .unwrap();
+                sent += 1;
+            }
+        }
+        got += step(&mut server, &mut clients, &mut ev);
+        let now = NetInstant::now();
+        for (i, j) in joiners.iter_mut().enumerate() {
+            j.flush(now).unwrap();
+            j.poll(now, &mut TransportEvents::default()).unwrap();
+            if joined_at[i].is_none()
+                && j.connection(joined_ids[i])
+                    .is_some_and(|c| c.is_connected())
+            {
+                joined_at[i] = Some(k);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Every reliable message arrived while the flood was still running: the confirmed peers'
+    // datagrams went ahead of it, not only after it on a resend.
+    let got_in_flood = got;
+    let info = server.socket_info().unwrap();
+    // The flood is over: the joiner on the flooder's IP connects within a bounded wait.
+    const AFTER_FLOOD_STEPS: u32 = 3000;
+    let mut joined_after = None;
+    for k in 0..AFTER_FLOOD_STEPS {
+        if joined_at[1].is_some() {
+            break;
+        }
+        step(&mut server, &mut clients, &mut ev);
+        let now = NetInstant::now();
+        let j = &mut joiners[1];
+        j.flush(now).unwrap();
+        j.poll(now, &mut TransportEvents::default()).unwrap();
+        if j.connection(joined_ids[1])
+            .is_some_and(|c| c.is_connected())
+        {
+            joined_after = Some(k);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "rotating flood: {sent} reliable messages from confirmed clients, {got_in_flood} arrived \
+         during the flood; a join from another IP took {:?} steps, one from the flooder's IP {:?} \
+         during the flood ({:?} steps after it); IO drops: {} by IP budget, {} by the \
+         unconfirmed share, {} by source, {} inbox full",
+        joined_at[0],
+        joined_at[1],
+        joined_after,
+        info.io_unconfirmed_drops,
+        info.io_unconfirmed_cap_drops,
+        info.io_source_drops,
+        info.io_dropped,
+    );
+    assert!(
+        joined_at[0].is_some(),
+        "a client from another IP did not join"
+    );
+    assert!(info.io_unconfirmed_drops > 0, "the flood was not shed");
+    assert_eq!(info.io_dropped, 0, "the inbox overflowed");
+    assert_eq!(
+        got_in_flood, sent as usize,
+        "confirmed peers' messages waited for the flood to end"
+    );
+    assert!(
+        joined_at[1].is_some() || joined_after.is_some(),
+        "the joiner on the flooder's IP did not connect within {AFTER_FLOOD_STEPS} steps of the \
+         flood ending"
+    );
 }

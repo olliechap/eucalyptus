@@ -1,5 +1,6 @@
 //! The batched server IO's hot path allocates nothing after bind (TRAN-02): sends, the pump and
-//! receives, under a counting allocator, which counts the IO thread too. One test in its own
+//! receives, and publishing the confirmed set and its copy on the IO thread (TRAN-18), under a
+//! counting allocator, which counts the IO thread too. One test in its own
 //! binary with `harness = false`, so nothing else allocates while it counts (`common::alone`).
 
 mod common;
@@ -77,14 +78,29 @@ fn batched_io_hot_path_does_not_allocate() {
     let peer = open_udp(local(), UdpOptions::default()).unwrap();
     let payload = [7u8; 1000];
     let mut buf = vec![0u8; 1500];
+    // The peer is a confirmed connection's address, so the unconfirmed budgets do not apply.
+    let others: Vec<SocketAddr> = (1..100u16)
+        .map(|p| SocketAddr::from(([10, 0, 0, 1], p)))
+        .collect();
+    let mut confirmed: Vec<SocketAddr> = vec![peer.local_addr().unwrap()];
+    io.set_confirmed(&mut confirmed.iter().copied());
     // Warm up: the first round settles anything lazy in std and the OS.
     round(&mut io, &peer, &payload, &mut buf);
+    confirmed.extend_from_slice(&others);
     // The test's thread and the one IO thread.
     common::alone::wait_for_threads(2, "before counting");
     let before = GLOBAL.report().allocations;
+    // A publish of 100 addresses, which the IO thread copies before the round's first batch.
+    io.set_confirmed(&mut confirmed.iter().copied());
     round(&mut io, &peer, &payload, &mut buf);
     let after = GLOBAL.report().allocations;
     common::alone::assert_threads(2, "after counting");
     assert_eq!(after - before, 0, "allocations on the batched IO hot path");
-    assert_eq!(io.socket_info().unwrap().send_dropped, 0);
+    let info = io.socket_info().unwrap();
+    assert_eq!(info.send_dropped, 0);
+    assert_eq!(
+        (info.io_unconfirmed_drops, info.io_unconfirmed_cap_drops),
+        (0, 0),
+        "the peer is confirmed"
+    );
 }
