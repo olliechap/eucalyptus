@@ -369,7 +369,46 @@ about an entity a policy dropped for it; a policy added mid-session, through the
 handle, drops a relevant entity at the next send; queued order; and state per client and per
 policy, freed on disconnect.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), anti-cheat's visibility policy on the hook (ACHT-03), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (priorities and the bandwidth budget, REPL-07, review).** No wire change, on the plan
+ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
+- **Budget: not met at P3b; carried to REPL-12.** `bench_repl_16x60` 0.59 to 0.64 ms a tick
+  (after option A, measured) against the 0.4 ms hard limit and 0.2 ms target, at the default
+  64/128 KB/s and saturated (1,618 deferred a tick). Unbudgeted 0.64 ms: the budget's CPU per
+  KB/s is about 0. Profile: `reviews/repl07-gate-profile.md`.
+- **Priority.** REPL-04's accumulator evaluated lazily: age since the client's copy (`covered`,
+  falling back to the acked baseline on loss) times a `u8` log-quantised weight, boosted by
+  `repl.change_boost` when the newest change is this tick. The weight is class × component
+  priority × `clamp(1 − d/r, 0.05, 1)²` × 2 in view × the policy scale, computed in the relevancy
+  pass and cached per held record against a relevancy epoch (2 bytes per record).
+- **Selection.** Owned entities first (written in debt, counted); entities whose age reached
+  `tick_rate / min_hz` next, oldest first; then the top `k` by priority. The first entry that
+  does not fit ends the walk. `max_hz` holds an entity in the queue.
+- **Backlog.** What the budget holds back stays in a per-client backlog in `(base tick,
+  NetEntity)` order. A send judges only its head: every due entry, then entries until the largest
+  weight × age cannot beat the `k`-th best. Held ties go oldest first.
+- **Budget.** A per-client bucket refilled at the lower of `repl.budget_kbps_avg` and transport's
+  `available_bandwidth()`, holding one send's worth of `repl.budget_kbps_peak`. Reliable
+  replication bytes (despawns, spawns, ownership, event states, RPCs) are charged and never
+  deferred, into debt floored at a second of the peak.
+- **Reliable steps.** Merged instead of re-sorted, and a snapshot-only change whose bounded body
+  fits the client's limit skips the oversize check (`reliable_skipped`).
+- **Stats.** `SendReport` gains `budget_bytes`, `budget_deferred`, `deadline_misses`,
+  `max_age_ticks`, `owned_in_debt` and `reliable_skipped`; `ClientReplicationStats` fills
+  `mean_staleness_ms`, `budget_saturation`, `bytes_per_s` and `sent_entities_per_s`.
+- **Settings.** `repl.budget_kbps_avg`, `repl.budget_kbps_peak` and `repl.change_boost` are live.
+- **Dormancy.** An unchanged entity is never a candidate, so it costs no send. `is_dormant` is
+  still only a stat; dormancy at scale is REPL-13.
+- **Memory.** Records are 23.4 bytes per entity at the P6 shape (28.1 MB).
+- **Tests.** `no_entity_starves_over_100k_schedules` (no entity lacks a change past its deadline
+  and one tick over 100,000 seeded schedules); `bandwidth_golden` (8 clients, 1,000 entities,
+  saturated, bytes pinned, run twice; far props p99 58 ticks, which misses the 500 ms p99 target
+  and meets the 1 s hard limit; pawns within 100 m max 2 ticks); a held entity that leaves is
+  never written; a saturated budgeted send allocates nothing. Every payload pin is unchanged.
+- **Benches.** `bench_repl_16x60_unbudgeted` 0.64 ms; `bench_repl_churn_16x60` 1.2 ms;
+  `bench_repl_relevancy_16x60` 1.3 ms (+8% against `main`); `measure_relevancy_64x10k` 8.7 to
+  9.1 µs per client (+10 to 16%, the weight now computed in the pass).
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), anti-cheat's visibility policy on the hook (ACHT-03), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -1351,6 +1390,8 @@ Server measured on the dedicated-server reference VM; client on console baseline
 | Server meshing handoff (P7): added latency seen by the owning client during an authority switch | ≤ 1 tick | 1 tick | Mesh test (roadmap P7) |
 | Server meshing handoff (P7): protocol completion (`Prepare` to `Commit` acked) | ≤ 3 ticks | 8 ticks (else `Abort`) | Mesh test |
 | Server meshing: gateway CPU per client | ≤ 30 µs per send | 60 µs | `bench_gateway` |
+
+Not met at P3b (0.59 to 0.64 ms, REPL-07); gate carried to REPL-12.
 
 Allocation rule: zero heap allocation per tick after warm-up (arenas and reused buffers).
 

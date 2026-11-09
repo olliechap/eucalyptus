@@ -1330,3 +1330,68 @@ fn policy_state_is_per_client_and_per_policy_and_goes_with_the_client() {
         "the leaving client's states went with it"
     );
 }
+
+/// REPL-07 review, R5: with the byte budget saturated, an entity held back that leaves
+/// relevance is never written, and the client's queue and backlog keep only relevant entities.
+#[test]
+fn a_held_entity_that_leaves_is_never_written_and_leaves_the_backlog() {
+    let mut s = spatial(1, 0.0);
+    s.server.core.set_budget_kbps(8, 16);
+    look(&mut s, 0, at(0.0, 0.0));
+    let conn = s.server_conn(0).unwrap();
+    let near: Vec<Entity> = (0..200)
+        .map(|k| {
+            thing(
+                &mut s,
+                "prop",
+                Some(at(f64::from(k % 20), f64::from(k / 20))),
+            )
+        })
+        .collect();
+    let mut rng = Rng(5);
+    let churn = |s: &mut Session, list: &[Entity], rng: &mut Rng| {
+        for &e in list {
+            let p = Position {
+                x: rng.unit() * 100.0,
+                y: rng.unit() * 100.0,
+            };
+            s.server.world.insert(e, p).unwrap();
+        }
+    };
+    // Every entity changes every tick: the budget holds most of them back.
+    let mut deferred = 0;
+    for _ in 0..40 {
+        churn(&mut s, &near, &mut rng);
+        s.step();
+        deferred += s.last_send.budget_deferred;
+    }
+    assert!(deferred > 0, "the budget is saturated");
+    let (_, waiting) = s.server.core.sent_at(conn, s.tick);
+    assert!(waiting.len() > 50, "a backlog: {}", waiting.len());
+    // Half leave; every entity keeps changing.
+    let (gone, stay) = near.split_at(100);
+    for &e in gone {
+        place(&mut s, e, at(5_000.0, 0.0));
+    }
+    let gone_nets: Vec<NetEntity> = gone
+        .iter()
+        .map(|&e| s.server.core.net_entity(e).unwrap())
+        .collect();
+    for _ in 0..60 {
+        churn(&mut s, &near, &mut rng);
+        s.step();
+        let (sent, waiting) = s.server.core.sent_at(conn, s.tick);
+        assert!(
+            sent.iter().all(|n| !gone_nets.contains(n)),
+            "an entity that left was written"
+        );
+        assert!(
+            waiting.iter().all(|n| !gone_nets.contains(n)),
+            "an entity that left is still held"
+        );
+        assert!(waiting.len() <= stay.len());
+    }
+    for &e in gone {
+        assert!(!holds(&s, 0, e));
+    }
+}

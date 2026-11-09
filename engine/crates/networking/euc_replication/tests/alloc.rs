@@ -63,12 +63,24 @@ fn main() {
     println!("rpc_decoders_take_random_messages ... ok");
     a_spatial_send_with_moving_views_allocates_nothing();
     println!("a_spatial_send_with_moving_views_allocates_nothing ... ok");
+    a_saturated_budgeted_send_with_moving_views_allocates_nothing();
+    println!("a_saturated_budgeted_send_with_moving_views_allocates_nothing ... ok");
+}
+
+/// REPL-07 review, R6: the same with state changing and a byte budget that holds most of it
+/// back, so selection, the backlog and the budget run every send.
+fn a_saturated_budgeted_send_with_moving_views_allocates_nothing() {
+    spatial_sends(true);
 }
 
 /// REPL-06: the relevancy pass allocates nothing once warm. Views and entities move every tick,
 /// which runs the grid, the candidate checks, the grace list and a policy; membership churn
 /// (spawns and despawns, which encode messages) is counted and reported, not gated.
 fn a_spatial_send_with_moving_views_allocates_nothing() {
+    spatial_sends(false);
+}
+
+fn spatial_sends(saturate: bool) {
     use euc_math::{DVec3, Vec3, WorldPos};
     use euc_replication::{
         ClientView, NetOrigin, RelevancyCandidate, RelevancyMode, RelevancyPolicy,
@@ -96,6 +108,9 @@ fn a_spatial_send_with_moving_views_allocates_nothing() {
     let mut s = Session::new(4);
     s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
     s.server.core.add_policy(KeepAll);
+    if saturate {
+        s.server.core.set_budget_kbps(8, 16);
+    }
     s.connect_all();
     let conns: Vec<_> = (0..4).map(|i| s.server_conn(i).unwrap()).collect();
     // 200 pawns (150 m) on a 1 km line, in four clusters the views stay inside.
@@ -139,24 +154,41 @@ fn a_spatial_send_with_moving_views_allocates_nothing() {
                 .insert(entities[k], NetOrigin(WorldPos(DVec3::new(x, 0.0, 0.0))))
                 .unwrap();
         }
+        if saturate {
+            for _ in 0..100 {
+                let k = rng.below(entities.len() as u64) as usize;
+                let p = Position {
+                    x: rng.unit() * 100.0,
+                    y: rng.unit() * 100.0,
+                };
+                s.server.world.insert(entities[k], p).unwrap();
+            }
+        }
         step_counting(s)
     };
-    for _ in 0..400 {
+    // Saturated, the backlog's buffers reach their high-water mark late (none grows over a
+    // further 3,000 sends).
+    for _ in 0..if saturate { 2000 } else { 400 } {
         tick(&mut s);
     }
     let mut total = 0;
     let mut visits = 0;
     let mut churn = 0;
+    let mut deferred = 0;
     for _ in 0..200 {
         let (server, _) = tick(&mut s);
         total += server;
         visits += s.last_send.relevancy_visits;
         churn += s.last_send.relevancy_enters + s.last_send.relevancy_leaves;
+        deferred += s.last_send.budget_deferred;
     }
     assert!(visits > 10_000, "{visits}");
+    assert_eq!(saturate, deferred > 0, "{deferred} held back");
     assert_eq!(churn, 0, "the views stay inside their clusters");
     assert_eq!(total, 0, "allocations in 200 spatial sends");
-    s.check_all().unwrap();
+    if !saturate {
+        s.check_all().unwrap();
+    }
 }
 
 /// The most one untrusted input may make a decoder allocate (the replication spec's fuzz row).

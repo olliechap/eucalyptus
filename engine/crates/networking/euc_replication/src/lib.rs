@@ -138,6 +138,7 @@ mod history;
 mod host;
 mod ids;
 mod plugin;
+mod priority;
 mod records;
 mod registry;
 mod relevancy;

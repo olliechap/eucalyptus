@@ -16,11 +16,6 @@ use crate::{ComponentNetId, NetEntity};
 /// An encoding the client was last sent on `events`; `None` when it went as absent.
 pub(crate) type Reliable = BTreeMap<ComponentNetId, Option<crate::wire::Enc>>;
 
-/// NetEntity order on the send path: index first, then generation.
-pub(crate) fn key(net: NetEntity) -> u32 {
-    net.to_bits().rotate_left(NetEntity::GENERATION_BITS)
-}
-
 /// A value per NetEntity, by index. One NetEntity per index at a time.
 #[derive(Debug)]
 pub(crate) struct Table<T> {
@@ -317,6 +312,13 @@ pub(crate) struct Views {
     index: Vec<u32>,
     cold: Vec<Reliable>,
     free_cold: Vec<u32>,
+    /// One bit per slot: a candidate of the send being built (REPL-07), so the candidate list
+    /// dedups without a sort. Every bit set during a send is cleared before it ends.
+    marks: Vec<u64>,
+    /// Per slot, beside `hot`: the relevant weight (0: not relevant) in the low byte, and the
+    /// low byte of the relevancy epoch it was read at in the high one (0: never). REPL-07
+    /// review, R4 and appendix option A.
+    weights: Vec<u16>,
 }
 
 fn bucket(net: NetEntity, buckets: usize) -> usize {
@@ -362,6 +364,31 @@ impl Views {
 
     pub fn get_mut(&mut self, net: NetEntity) -> Option<&mut Hot> {
         self.slot(net).map(|s| &mut self.hot[s])
+    }
+
+    /// Marks `slot`; `false` when it already was.
+    pub fn mark(&mut self, slot: usize) -> bool {
+        let (w, b) = (slot / 64, 1u64 << (slot % 64));
+        if self.marks.len() <= w {
+            self.marks
+                .resize(self.hot.capacity().div_ceil(64).max(w + 1), 0);
+        }
+        let was = self.marks[w] & b != 0;
+        self.marks[w] |= b;
+        !was
+    }
+
+    /// Whether `slot` is marked.
+    pub fn is_marked(&self, slot: usize) -> bool {
+        self.marks
+            .get(slot / 64)
+            .is_some_and(|w| w & (1 << (slot % 64)) != 0)
+    }
+
+    pub fn unmark(&mut self, slot: usize) {
+        if let Some(w) = self.marks.get_mut(slot / 64) {
+            *w &= !(1u64 << (slot % 64));
+        }
     }
 
     pub fn hot_mut(&mut self, slot: usize) -> &mut Hot {
@@ -446,6 +473,7 @@ impl Views {
         };
         hot.set_snapshot_known(snapshot_known);
         self.hot.push(hot);
+        self.weights.push(0);
         let Err(b) = self.find(net) else {
             unreachable!("removed above");
         };
@@ -498,7 +526,23 @@ impl Views {
             self.index[mb] = s as u32 + 1;
         }
         self.hot.swap_remove(s);
+        self.weights.swap_remove(s);
         true
+    }
+
+    /// The weight cached in `slot` at relevancy epoch `stamp` (never 0), if it was.
+    pub fn cached_weight(&self, slot: usize, stamp: u8) -> Option<u8> {
+        let v = self.weights[slot];
+        ((v >> 8) as u8 == stamp).then_some(v as u8)
+    }
+
+    pub fn cache_weight(&mut self, slot: usize, stamp: u8, weight: u8) {
+        self.weights[slot] = u16::from(stamp) << 8 | u16::from(weight);
+    }
+
+    /// Forgets every cached weight: the epoch's low byte is about to repeat.
+    pub fn clear_weights(&mut self) {
+        self.weights.fill(0);
     }
 
     /// The slot's `events` bookkeeping, when it has any.
@@ -545,6 +589,8 @@ impl Views {
             + self.index.capacity() * size_of::<u32>()
             + self.cold.capacity() * size_of::<Reliable>()
             + self.free_cold.capacity() * size_of::<u32>()
+            + self.marks.capacity() * size_of::<u64>()
+            + self.weights.capacity() * size_of::<u16>()
     }
 }
 
@@ -721,8 +767,9 @@ mod tests {
         assert_eq!(m.get(entity(5, 2)), None);
     }
 
-    /// 150 clients each holding 8,000 of 60,000 indices: the hot records are 16 bytes each, and
-    /// the lookup table adds at most 4/3 × 4 bytes per entity after a reserve (3/4 load).
+    /// 150 clients each holding 8,000 of 60,000 indices: the hot records are 16 bytes each,
+    /// the lookup table adds at most 4/3 × 4 bytes per entity after a reserve (3/4 load), and
+    /// REPL-07 adds a 2-byte cached weight and a candidate mark bit.
     #[test]
     fn client_records_memory_at_p6_shape() {
         let mut rng = Lcg(150);
@@ -750,7 +797,7 @@ mod tests {
             total as f64 / 1e6
         );
         assert!(
-            per <= 16.0 + 4.0 * (4.0 / 3.0) + 0.01,
+            per <= 16.0 + 4.0 * (4.0 / 3.0) + 2.0 + 1.0 / 8.0 + 0.01,
             "{per} bytes per entity"
         );
     }

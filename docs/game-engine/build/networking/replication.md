@@ -1438,7 +1438,7 @@ policy's `Drop` acts at once). The module spec's Implementation status has the w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-06 | todo |
+| P3b | M | REPL-06 | review |
 
 **Goal.** Priority accumulation and a per-client budget (≤ 24 KB/s average downstream on the slice).
 
@@ -1475,6 +1475,107 @@ per facts value per tick, so per client only the filter and the record update re
 A bench of spawn and despawn churn (REPL-20 review N5) belongs with this WP's bandwidth goldens:
 REPL-20's bench changes state and not membership, so nothing measures the reliable path under
 churn.
+
+**Built.** One PR, on the plan ruled in `reviews/repl07-plan-review.md` (R1 to R8), with the gate
+miss ruled in its appendix. Profile: `reviews/repl07-gate-profile.md`.
+- **Gate missed:** `bench_repl_16x60` 0.59 to 0.64 ms (mean of the timed ticks, after option A,
+  measured; median 0.0006 s) against the 0.4 ms hard limit and 0.2 ms target, at the default
+  64/128 KB/s, saturated (1,618 deferred a tick, 64.0 KB/s a client). Unbudgeted
+  (`bench_repl_16x60_unbudgeted`) 0.64 ms; CPU per KB/s of budget about 0. Profile in
+  `reviews/repl07-gate-profile.md`, ruled in `reviews/repl07-plan-review.md` (appendix). The gate
+  moves unchanged to REPL-12. A `verify/baselines` ceiling row was not added (the appendix's
+  person check).
+- **The split, per tick, of the gated run** (release, this container, timers since removed):
+  receive and acks 40 µs; gather 62 µs; relevancy 6 µs; `ent_prio` 6 µs; per client, the
+  reliable steps (despawns, spawns, ownership, event states) 55 µs in all, building candidates 55
+  µs, judging 3,500 candidates 106 µs (about 30 ns each after option A; 50 ns before), selection
+  and writing 1,884 entities 252 µs. Per candidate, building and judging cost about 45 ns.
+  Written entities cost about 20 ns more each (3,046 unbudgeted against 1,884, for 0.01 ms).
+- **The priority** is REPL-04's accumulator evaluated lazily: `age = tick − covered` (falling
+  back to `acked` on loss, or birth), times a `u8` log-quantised weight read through a fixed
+  256-entry table, boosted by `repl.change_boost` only when the newest change is this tick. Keys
+  are integers, ties by index (`priority.rs`).
+- **The weight** is class `base_priority` × the highest component `priority` × `clamp(1 − d/r,
+  0.05, 1)²` × 2 in view × the policy `Scale`. The relevancy pass computes it beside each relevant
+  entity. Global, owned and forced entities get the class and component part only; an entity in
+  grace gets the distance floor, as does `Everyone` mode (class part only).
+- **Option A** (the appendix): each held record caches its relevant weight, 0 meaning not
+  relevant, with the low byte of a relevancy epoch that changes only when a pass changes the
+  relevant set or a weight. This is 2 bytes per held record beside the `spawned` dense slots (R4
+  preferred 1; the epoch byte replaces a binary search over the relevant set). Birth and the
+  newest change tick live in the server-wide per-entity entry beside the component priority, so
+  judging reads no history. Records at the P6 shape are 23.4 bytes per entity (28.1 MB).
+- **Selection** (`priority::select`): owned entities first, written even in debt and counted
+  (`owned_in_debt`); then due entities, those whose age reached `tick_rate / min_hz`, oldest
+  first; then the top `k` by priority. The first entry that does not fit ends the walk, so a lower
+  priority never overtakes a higher one. Due entries held back count as `deadline_misses`.
+  `max_hz` skips an entity sent under `tick_rate / max_hz` ago; it waits in the queue.
+- **The backlog.** What the budget holds back goes into a per-client backlog sorted by `(base
+  tick, NetEntity)`, a total order with the oldest first. This tick's changes join it unjudged.
+  A send judges the queue, resends and owned entities, then only the backlog's head
+  (`priority::scan_held`): every due entry, then entries until `largest weight × age` cannot beat
+  the `k`-th best priority. One that can only tie it waits, so held ties go oldest first, the R3
+  amendment the appendix accepted. A changed held entity the scan did not reach is judged if,
+  boosted, it could make the cut. Arrivals are counting-sorted and merged in runs. Before the
+  backlog, re-judging every held entity cost 1.3 to 1.4 ms.
+- **The budget** (R1): a per-client bucket refilled at the lower of `repl.budget_kbps_avg` and
+  transport's `available_bandwidth()`, holding one send's worth of `repl.budget_kbps_peak`.
+  Transport is told the peak once (`set_send_budget`). `Despawn`, `Spawn`, `Ownership`,
+  `EventState` and RPC bytes are charged and never deferred, into debt floored at a second of
+  the peak. The snapshot path spends only what is positive, and the budget limits what is
+  encoded, not only what is sent.
+- **Levers 2 and 3.** The reliable step merges its sorted inputs instead of re-sorting them. It
+  skips a snapshot-only change when the client holds the entity as fitting and a facts-free bound
+  on its body (24 bits of id gap plus the value per snapshot component) fits the client's limit
+  (`reliable_skipped`). It went from about 0.20 ms to 0.05 ms. Lever 4, the shared event-stream
+  diff, cannot help this fixture (no event-stream changes) and was not built.
+- **Owned turns** (REPL-24's cap of 8 owned entries a send). Changed owned entities are judged
+  first, so when they alone fill the cap, an unchanged one that missed the last send still goes,
+  the next in turn; otherwise an unchanged weapon waited forever behind ten moving projectiles
+  (`owned_projectiles_never_starve` in `euc_gameplay_net`, caught by the full CI run).
+- **Stats** (R7): `SendReport` gains `budget_bytes`, `budget_deferred`, `deadline_misses`,
+  `max_age_ticks`, `owned_in_debt` and `reliable_skipped`. `ClientReplicationStats` fills
+  `mean_staleness_ms`, `budget_saturation`, `bytes_per_s` and `sent_entities_per_s`.
+- **Settings** (R8): `repl.budget_kbps_avg`, `repl.budget_kbps_peak` and `repl.change_boost` are
+  live, with their help saying what the boost means and the transport clamp.
+  `repl.budget_upstream_kbps` stays not live.
+- **Dormancy (N4).** An unchanged entity is never a candidate, which is dormancy's bandwidth
+  effect. `is_dormant` stays a stat until REPL-13's dormancy at scale.
+- **Tests.**
+  - `no_entity_starves_over_100k_schedules`: the send's own backlog, scan and selection over
+    100,000 seeded schedules (up to 16 entities, random weights, sizes, deadlines, change rates,
+    boost and `k`, 7.8 million deferrals). With the budget covering the sum of the minimum rates
+    plus one largest entity a tick, nothing lacks a change for more than its deadline and one
+    tick. A failure prints its seed. The extra tick is needed: a change can land just after a
+    send, and 38 schedules in 100,000 are one tick past a bound with no grace.
+  - `bandwidth_golden` (`tests/golden/bandwidth.txt`, `EUC_BLESS=1`): 8 clients over 400 m ×
+    400 m, 900 props and 100 moving pawns, 300 changes a tick, saturated. It pins every
+    client's snapshot and event bytes a send and the entities sent over 120 ticks, and runs the
+    scene twice in-process, which must match. (The determinism double run in `xtask ci` covers
+    `euc_ecs` only.) Staleness, as age where a send is needed: props p99 58, max 59 ticks; pawns
+    p99 2, max 2; pawns within 100 m p99 1, max 2. So the spec's "≤ 1 send interval, 2 hard" row
+    holds without a near-pawn tier, and the 1 s hard row holds. The "≤ 500 ms p99" target is
+    missed for far props in this saturated scene.
+  - `a_held_entity_that_leaves_is_never_written_and_leaves_the_backlog` (R5).
+  - `a_saturated_budgeted_send_with_moving_views_allocates_nothing` (R6), warmed 2,000 sends: the
+    backlog's buffers peak late, and none grows over 3,000 more.
+  - Unit tests on the weight table, order, selection, the budget and its debt.
+  - Every payload pin is unchanged; the delta-mode ones were re-pinned earlier in this WP, when
+    the round robin went (`tests/deltas.rs`).
+- **Benches**, reported beside the gate:
+  - `bench_repl_16x60_unbudgeted` 0.64 ms, with 104.2 KB/s a client and client receive 0.50 ms
+    (0.25 ms budgeted).
+  - `bench_repl_churn_16x60` (N2: 10 spawns and 10 despawns a tick beside the 200 changes) 1.18
+    to 1.22 ms, the reliable steps 0.22 ms of it (18%).
+  - `bench_repl_relevancy_16x60` 1.3 ms against main's 1.2 ms on the same container (+8%).
+  - `measure_relevancy_64x10k` 8.7 to 9.1 µs per client against main's 7.9 µs (+10 to 16%),
+    the weight computed in the pass.
+- **Not done here.** A near-pawn tier was not needed. Bucketed priorities (option B) and
+  parallel sends (D) are REPL-13's and REPL-12's.
+- **Person check** (from the plan review): design approved with R1 to R8. The gate miss was
+  accepted on condition that option A lands and is re-measured, and that the four records are
+  made; this PR makes them. The PR gets its own networking review, and a person marks the WP
+  done.
 
 ### REPL-08 Ownership and the owner slot
 
@@ -1684,6 +1785,20 @@ If delta encodes dominate `bench_repl_150x60`, coalesce baselines: delta against
 other clients share, which means keeping more than the newest acked tick per entry. A spawn wave
 allocates twice per component per entity in the state history; size an entity's buffers once.
 
+**From REPL-07.**
+- `bench_repl_16x60` ≤ 0.4 ms (target 0.2 ms) is part of this WP's gate, unchanged from P3. At
+  P3b it measured 0.59 to 0.64 ms single-threaded, saturated at the default budget
+  (`reviews/repl07-plan-review.md`, appendix).
+- How the row is read was decided there: the critical path of the send phase (its wall time),
+  as the P6 rows are, with the single-threaded total reported next to it in every run, budgeted
+  and unbudgeted (`bench_repl_16x60_unbudgeted`). A jump of more than 15% against the recorded
+  figures is flagged in review.
+- What is left is about 37 µs per client per send, so fewer clients per thread is the lever.
+- **Encode reuse.** Budgeted clients write different subsets at different baselines, so the
+  serialise-once cache hits less than when every client writes the same changes. Coalescing
+  baselines, already in scope here, is the matching lever. Per-client encode reuse across ticks
+  (option C) was not adopted for its memory; revisit it only with numbers.
+
 **Spec.** Task slicing step 10.
 
 ### REPL-13 Fair accumulators, quantisation profiles and JIP at 150
@@ -1703,6 +1818,18 @@ with an epsilon measured from its last check.
 **From REPL-04.** `net.delta` (integer delta coding of slowly changing fields, What to build
 item 7) stays refused by `derive(NetCodec)` until this WP gives it a meaning in transport's key
 table. It changes the codec plan, the schema hash and `repl_schema.json`, which needs qa approval.
+
+**From REPL-07.**
+- **Bucketed priorities (option B).** If the 150-client gate needs it, the next step is age bands
+  × weight classes in place of the backlog's scan, `k`-heap and selection sort. The order becomes
+  approximate within a band, which changes the goldens.
+- At P3b judging costs about 30 ns a candidate (45 ns with building).
+- **Backlog shape.** On the 16×60 fixture a client judges about 219 entities a send to write 118:
+  2,000 held, uniform weights, every entity changing every 10 ticks, entries about 17 ticks old.
+- The backlog is sorted by `(base tick, NetEntity)` and holds stale copies until its scan
+  reaches them, at most about twice the relevant set.
+- `is_dormant` is still only a stat. An unchanged entity is never a candidate, so dormancy at
+  scale is about skipping relevancy rechecks, not sends.
 
 **Spec.** Evolution path v2.
 
@@ -2080,6 +2207,10 @@ reports, without gating, a structural-change fixture and a `notify` fixture.
 bench -- --ignored` with the client receive mean in the Built note; `cargo run -p xtask -- ci`.
 
 **Review.** The client gate counts everything; nothing is exempted by category.
+
+**From REPL-07.** Gather took 62 µs a tick on `bench_repl_16x60` at P3b, for 200 changes: about
+300 ns a change, shared by every client. Its cost sits in the gatherer and change iteration, so it
+is this WP's (arenas and change events), not the budgeter's.
 
 ### REPL-24 Owned entities in every snapshot
 
