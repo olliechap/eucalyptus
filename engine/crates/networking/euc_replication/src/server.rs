@@ -17,6 +17,7 @@ use crate::priority::{self, Budget, Candidate};
 use crate::records::{
     Base, ByEntity, Facts, Hot, Reliable, Table, Views, FACTS_VALUES, OWNS, SAME_TEAM, SWEEP_TICKS,
 };
+use crate::relevancy::Link;
 use crate::relevancy::{
     ClientRelevancy, Erased, Relevancy, RelevancyExplanation, RelevancyRequests,
 };
@@ -32,10 +33,10 @@ use crate::wire::{
 };
 use crate::{
     ByteCount, ClientReplicationStats, ClientView, ComponentNetId, NetClass, NetEntity, NetId,
-    NetOrigin, NetReplicate, NetTeam, NetViews, Owner, OwnerChange, RelevancyMode, RelevancyPolicy,
-    ReplicationChannels, ReplicationCondition, ReplicationConfig, ReplicationError,
-    ReplicationRegistry, Rpc, RpcDirection, RpcRejectReason, RpcRejected, RpcStats, StreamKind,
-    ViewPoint, MAX_QUEUED_RPCS, MAX_RPC_BYTES,
+    NetOrigin, NetRelevancyParent, NetReplicate, NetTeam, NetViews, Owner, OwnerChange,
+    RelevancyMode, RelevancyPolicy, ReplicationChannels, ReplicationCondition, ReplicationConfig,
+    ReplicationError, ReplicationRegistry, Rpc, RpcDirection, RpcRejectReason, RpcRejected,
+    RpcStats, StreamKind, ViewPoint, MAX_PARENT_DEPTH, MAX_QUEUED_RPCS, MAX_RPC_BYTES,
 };
 
 /// The tick rate a server's `Hello` carries until [`ReplicationServer::set_tick_rate`].
@@ -44,6 +45,14 @@ const DEFAULT_TICK_RATE: u16 = 60;
 /// Owned entities per client per tick that resend every tick until acked; the rest resend on
 /// loss. REPL-07's accumulator replaces the cap.
 const OWNED_RESEND_CAP: usize = 8;
+
+/// Where a parented entity's chain leads (REPL-26).
+enum Root {
+    Found(NetEntity),
+    Pending,
+    Missing,
+    Cycle,
+}
 
 /// The clients an ownership note concerns: the current owner, the new one, and one a replaced
 /// or cancelled change had named.
@@ -450,6 +459,12 @@ pub struct ReplicationServer {
     forced: Vec<(Entity, ConnectionId, u64)>,
     /// Scratch for the full refresh.
     refresh: Vec<NetEntity>,
+    /// Entities with a `NetRelevancyParent` (REPL-26), and the tick each became pending, if it
+    /// is; `links_dirty` asks for them to be resolved again at the next send.
+    linked: Vec<(NetEntity, Option<u64>)>,
+    links_dirty: bool,
+    /// Entities whose missing parent was warned about.
+    warned_links: BTreeSet<u64>,
     /// Entities whose `NetTeam` changed this send, sorted.
     team_changes: Vec<NetEntity>,
     // Priorities and the budget (REPL-07).
@@ -582,6 +597,9 @@ impl ReplicationServer {
             relevancy,
             forced: Vec::new(),
             refresh: Vec::new(),
+            linked: Vec::new(),
+            links_dirty: false,
+            warned_links: BTreeSet::new(),
             team_changes: Vec::new(),
             budget_avg: u32::from(config.budget_kbps_avg) * 1024,
             budget_peak: u32::from(config.budget_kbps_peak.max(config.budget_kbps_avg)) * 1024,
@@ -1435,7 +1453,11 @@ impl ReplicationServer {
         for &net in &nets {
             self.refresh_one(world, net, tick);
         }
+        if !nets.is_empty() {
+            self.links_dirty = true;
+        }
         self.refresh = nets;
+        self.resolve_links(world, tick);
         // A team change is a facts change: full state to every client holding the entity.
         if !self.team_changes.is_empty() {
             self.team_changes.sort_unstable();
@@ -1535,11 +1557,97 @@ impl ReplicationServer {
                 self.team_changes.push(net);
             }
         }
+        let linked = world.get::<NetRelevancyParent>(rec.entity).is_some();
         if self.relevancy.has(net) {
             self.relevancy.set_origin(net, origin);
             self.relevancy.set_owner(net, rec.owner);
         } else {
             self.relevancy.add(net, rec.class, origin, rec.owner, tick);
+        }
+        match (linked, self.linked.binary_search_by_key(&net, |l| l.0)) {
+            (true, Err(i)) => self.linked.insert(i, (net, None)),
+            (false, Ok(i)) => {
+                self.linked.remove(i);
+                self.relevancy.set_link(net, None);
+            }
+            _ => {}
+        }
+    }
+
+    /// Resolves every parented entity's root (REPL-26) when entities, origins or parents
+    /// changed, or one is pending: the relevancy pass never walks a chain.
+    fn resolve_links(&mut self, world: &World, tick: u64) {
+        let pending = self.linked.iter().any(|l| l.1.is_some());
+        if self.linked.is_empty() || !(self.links_dirty || pending) {
+            return;
+        }
+        self.links_dirty = false;
+        let grace = self.relevancy.grace_ticks();
+        let mut linked = std::mem::take(&mut self.linked);
+        for (net, since) in &mut linked {
+            let net = *net;
+            let Some(child) = self.table.get(&net).map(|r| r.entity) else {
+                continue;
+            };
+            let link = match self.root_of(world, child) {
+                Root::Found(root) if root != net => Some(Link::Root(root)),
+                Root::Pending => {
+                    let from = *since.get_or_insert(tick);
+                    if tick.saturating_sub(from) <= grace {
+                        Some(Link::Pending)
+                    } else {
+                        self.warn_link(child, "a parent never got a NetEntity");
+                        None
+                    }
+                }
+                Root::Found(_) | Root::Cycle => {
+                    self.warn_link(child, "a parent chain loops back or is deeper than 4");
+                    None
+                }
+                Root::Missing => {
+                    self.warn_link(child, "a parent is not replicated or is gone");
+                    None
+                }
+            };
+            if !matches!(link, Some(Link::Pending)) {
+                *since = None;
+            }
+            self.relevancy.set_link(net, link);
+        }
+        self.linked = linked;
+    }
+
+    /// Follows `child`'s parents to its root.
+    fn root_of(&self, world: &World, child: Entity) -> Root {
+        let mut at = child;
+        let mut root = None;
+        for depth in 0..=MAX_PARENT_DEPTH {
+            let Some(NetRelevancyParent(parent)) = world.get::<NetRelevancyParent>(at).copied()
+            else {
+                return root.map_or(Root::Missing, Root::Found);
+            };
+            if depth == MAX_PARENT_DEPTH || parent == child {
+                return Root::Cycle;
+            }
+            match self.by_entity.get(parent) {
+                Some(net) => root = Some(net),
+                None if world.is_alive(parent) && world.get::<NetReplicate>(parent).is_some() => {
+                    return Root::Pending;
+                }
+                // A later link that leads nowhere ends the chain at the last root found.
+                None => return root.map_or(Root::Missing, Root::Found),
+            }
+            at = parent;
+        }
+        Root::Cycle
+    }
+
+    fn warn_link(&mut self, child: Entity, why: &str) {
+        if self.warned_links.insert(child.to_bits()) {
+            tracing::warn!(
+                entity = child.to_bits(),
+                "{why}: the entity follows the ordinary relevancy rules (REPL-26)"
+            );
         }
     }
 
@@ -1958,6 +2066,11 @@ impl ReplicationServer {
         self.retired.insert(net);
         self.history.despawn(net);
         self.relevancy.remove(net);
+        if let Ok(i) = self.linked.binary_search_by_key(&net, |l| l.0) {
+            self.linked.remove(i);
+        }
+        self.warned_links.remove(&rec.entity.to_bits());
+        self.links_dirty = true;
         world.is_alive(rec.entity).then_some(rec.entity)
     }
 

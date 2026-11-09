@@ -2308,6 +2308,67 @@ everyone else; the wire digests are re-pinned on purpose.
 
 **Review.** No owner-only precision reaches a client that does not own the entity.
 
+### REPL-26 Hide with the parent (`NetRelevancyParent`)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | REPL-06, REPL-14, GAME-41 | review |
+
+**Goal.** A carried entity is relevant to a client exactly when its carrier is, under every
+policy, so a policy that hides a pawn does not leak it through its weapon (GAME-41's `place_of`
+gives a carried weapon its carrier's place). Filed by the ACHT-03 ruling
+(`reviews/acht03-plan-review.md`, R1); planned in `reviews/repl26-plan.md` and ruled in
+`reviews/repl26-plan-review.md` (approved with C1 to C3).
+
+**Tests.** A child is relevant exactly when its parent is, through enter, leave, grace and
+removal; a policy that drops the parent drops the child and is never asked about it; the owner
+and forced clients hold a child whose parent is hidden; a pending parent withholds the child but
+for its owner, then falls back; a hidden pawn's weapon never reaches another client.
+
+**Done when.** `cargo test -p euc_replication -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** No path sends a child to a client its root is hidden from but the owner and forced
+paths.
+
+**Built.**
+- **The component.** `NetRelevancyParent(Entity)`, server-only, gathered with the placement
+  inputs. The server resolves every parented entity's root when entities, origins or parents
+  change, or one is pending (`resolve_links`), and stores it on the entity's placement, so the
+  relevancy pass never walks a chain. It follows up to `MAX_PARENT_DEPTH` (4) levels.
+- **The rule.** A parented entity is never a candidate, spatial or in grace, and no policy judges
+  it. After the next set is built, each root's children join it with the root's weight, so they
+  enter, take grace and leave with it in the same send. The owned and forced paths still add a
+  child directly. A parent beats a global class (Q1: a game that wants a carried objective seen
+  globally does not parent it, or replicates a global marker).
+- **C1, pending.** A parent that is alive with `NetReplicate` but no NetEntity yet is pending:
+  the child reaches only its owner and forced clients, for at most the despawn grace in ticks,
+  then counts as missing.
+- **Missing.** A parent that is gone or not replicated, a cycle, or a chain past depth 4: the
+  child follows the ordinary rules and the server warns once per entity (fails open).
+- **C2, order.** `Spawn`s go in NetEntity order on the reliable channel, so a child can reach a
+  client before its parent when the parent's index is higher or a blocked write holds it. The
+  client tolerates that: `euc_gameplay_net` resolves a weapon's carrier by NetEntity each frame
+  (`pawn_of`) and skips a weapon whose carrier it does not hold. The networked test forces one
+  of pawn 1's weapons relevant to client 0 while pawn 1 stays hidden, and client 0 holds it.
+- **C3, drops.** `euc_gameplay_net` sets the component on each replicated weapon at
+  `make_networked_weapon` and keeps it in `publish_interest` every tick on the carrier, which is
+  `NetWeaponOf`'s pawn, else `Weapon::owner` (networked weapons reload the owner from
+  `NetWeaponOf` each tick, so that is the source of truth). It goes in the tick the carrier is
+  gone, not replicated, or the weapon itself.
+- **Diagnostics.** `RelevancyExplanation` gains `root` and `parent_pending`, and lists no
+  policies for a parented entity.
+- **What else takes a carrier's position.** In `euc_gameplay_net`, `place_of` gives a carrier's
+  place only to a weapon with no transform. Projectiles have their own (`ProjectileShot`), pawns
+  their own; nothing else replicated is placed through another entity today.
+- **Tests.** `euc_replication/tests/relevancy.rs` (7 new: together through grace and removal,
+  the policy drop, owner and forced, global and a 2-level chain with the explanation, missing
+  and cycle, pending then missing, spawned together); `euc_gameplay_net/tests/relevancy_parent.rs`
+  (a hidden pawn's weapons never reach another client over 10 s of firing and swapping; a dropped
+  weapon reaches the client it lies by while its carrier stays hidden; a forced weapon of a
+  hidden pawn arrives first); `euc_replication/tests/alloc.rs`'s spatial send now parents every
+  fifth entity and still allocates nothing in a steady tick (link bookkeeping is a sorted `Vec`
+  reused in place).
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.

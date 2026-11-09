@@ -439,6 +439,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 - **Not built.** `force_relevant`, `desync_report`, `encode_preview` and the replay commands
   (REPL-09), and `by_entity_top20`, which would need a per-entity count on every send.
 
+**Done (hiding with the parent, REPL-26, review).** `NetRelevancyParent(Entity)` on a server entity makes it relevant to a client exactly when its root is (the parent, followed up to `MAX_PARENT_DEPTH`, 4, levels), under every policy. A parented entity is never a candidate, spatial or in grace, so no policy judges it; after the next set is built each root's children join it with the root's weight, so they enter, take grace and leave with it in the same send. The owned and forced paths still add a child, so an owner always holds its own carried weapon. A parent beats a global class: a game that wants a carried objective seen by everyone does not parent it, or replicates a global marker. The server resolves roots when entities, origins or parents change, or a parent is pending, and stores them on the placement, so the pass never walks a chain. A parent that is alive and replicated but has no NetEntity yet is pending: the child reaches only its owner and forced clients, for at most the despawn grace, then counts as missing. A missing parent, a cycle or a chain past depth 4 falls back to the ordinary rules and warns once. `RelevancyExplanation` gains `root` and `parent_pending`. `euc_gameplay_net` sets the component on each replicated weapon at `make_networked_weapon` and keeps it on `Weapon::owner` in `publish_interest`, so it goes in the tick the weapon changes hands. Tests: 7 in `tests/relevancy.rs` and `euc_gameplay_net`'s `tests/relevancy_parent.rs`.
+
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), anti-cheat's visibility policy on the hook (ACHT-03), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
@@ -690,6 +692,10 @@ flowchart TB
   sees candidate entities and can veto or scale priority. Anti-cheat registers a visibility policy
   (potentially visible set + line-of-sight checks against coarse occluders) so wall-hack clients
   never receive enemies they cannot see (with a safety margin for latency and peeking).
+- **Hiding with the parent** (REPL-26): an entity with a `NetRelevancyParent` (a carried
+  weapon, an attachment, a passenger) is never a candidate and no policy judges it; it is
+  relevant exactly when its root is, and its owner and forced clients still hold it. Without
+  it, a policy that hides a pawn leaks the pawn through its weapon.
 
 ### Priority accumulation
 

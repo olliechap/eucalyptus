@@ -34,7 +34,8 @@ use euc_transport::BitWriter;
 
 use crate::history::StateHistory;
 use crate::{
-    ComponentNetId, NetEntity, NetId, NetOrigin, NetReplicate, NetTeam, Owner, ReplicationRegistry,
+    ComponentNetId, NetEntity, NetId, NetOrigin, NetRelevancyParent, NetReplicate, NetTeam, Owner,
+    ReplicationRegistry,
 };
 
 /// What one gather found. Reused between gathers.
@@ -73,6 +74,8 @@ pub(crate) struct Gatherer {
     net_id: Option<ComponentId>,
     owner: Option<ComponentId>,
     origin: Option<ComponentId>,
+    /// `NetRelevancyParent` (REPL-26), read with the placement inputs.
+    parent: Option<ComponentId>,
     team: Option<ComponentId>,
     /// Net ids by world `ComponentId`.
     by_component: Vec<Option<ComponentNetId>>,
@@ -97,6 +100,7 @@ impl Gatherer {
             net_id: None,
             owner: None,
             origin: None,
+            parent: None,
             team: None,
             by_component: Vec::new(),
             scratch: vec![0; (max as usize).div_ceil(8) + 1],
@@ -129,7 +133,10 @@ impl Gatherer {
                         changes.touched.push(r.entity);
                     } else if Some(r.component) == self.owner {
                         changes.owners.push(r.entity);
-                    } else if Some(r.component) == self.origin || Some(r.component) == self.team {
+                    } else if Some(r.component) == self.origin
+                        || Some(r.component) == self.team
+                        || Some(r.component) == self.parent
+                    {
                         changes.placed.push(r.entity);
                     } else if let Some(id) = self
                         .by_component
@@ -160,7 +167,7 @@ impl Gatherer {
         if let Some(id) = self.owner {
             changes.owners.extend(world.changed_since(id, last));
         }
-        for id in [self.origin, self.team].into_iter().flatten() {
+        for id in [self.origin, self.team, self.parent].into_iter().flatten() {
             changes.placed.extend(world.changed_since(id, last));
         }
         self.last = Some(now);
@@ -316,6 +323,10 @@ impl Gatherer {
         self.net_id = Some(bind::<NetId>(world));
         self.owner = Some(bind::<Owner>(world));
         self.origin = Some(bind_named::<NetOrigin>(world, "euc_replication::NetOrigin"));
+        self.parent = Some(bind_named::<NetRelevancyParent>(
+            world,
+            "euc_replication::NetRelevancyParent",
+        ));
         self.team = Some(bind::<NetTeam>(world));
         for id in [
             self.net_replicate,
@@ -323,6 +334,7 @@ impl Gatherer {
             self.owner,
             self.origin,
             self.team,
+            self.parent,
         ]
         .into_iter()
         .flatten()

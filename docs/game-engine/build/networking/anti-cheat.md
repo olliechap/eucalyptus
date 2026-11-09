@@ -147,7 +147,7 @@ with an outside impulse (N2), the slack and the sweep.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-14 | todo |
+| P3b | M | ACHT-01, REPL-14, REPL-26 | todo |
 
 **Goal.** A `RelevancyPolicy` that withholds entities a client cannot see or hear (with margins), to
 blunt wallhacks.

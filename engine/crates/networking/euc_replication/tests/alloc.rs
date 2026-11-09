@@ -129,6 +129,16 @@ fn spatial_sends(saturate: bool) {
             e
         })
         .collect();
+    // Every fifth pawn carries the next one (REPL-26): children follow their roots each pass.
+    for k in (1..entities.len()).step_by(5) {
+        s.server
+            .world
+            .insert(
+                entities[k],
+                euc_replication::NetRelevancyParent(entities[k - 1]),
+            )
+            .unwrap();
+    }
     let view = |s: &mut Session, t: u64| {
         for (i, c) in conns.iter().enumerate() {
             let wobble = ((t % 40) as f64) - 20.0;

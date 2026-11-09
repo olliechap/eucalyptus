@@ -7,6 +7,15 @@
 //! - placed entities ([`NetOrigin`]) within their class radius of its [`ViewPoint`] that every
 //!   [`RelevancyPolicy`] keeps.
 //!
+//! **Parents (REPL-26).** An entity with a [`NetRelevancyParent`] is never a candidate, and no
+//! policy judges it: it is relevant to a client exactly when its root (the parent, followed up
+//! to [`MAX_PARENT_DEPTH`] levels) is, with the root's weight, and leaves with it in the same
+//! send. The owned and forced paths still add it directly, so an owner always holds its own
+//! carried weapon. A parent beats a global class. A parent that is replicated but has no
+//! NetEntity yet is pending: the child reaches only its owner and forced clients, for at most
+//! the despawn grace. A missing parent, a cycle or a chain deeper than [`MAX_PARENT_DEPTH`]
+//! falls back to the ordinary rules and warns once.
+//!
 //! Nothing else is sent: an entity that is not placed, not global and not owned is withheld,
 //! and a client with no view point sees no placed entity. [`RelevancyMode::Everyone`] sends every
 //! entity to every client and runs no policy.
@@ -53,6 +62,39 @@ pub const CELL_SIZE_M: f64 = 128.0;
 pub struct NetOrigin(pub WorldPos);
 
 impl Component for NetOrigin {}
+
+/// Hides an entity with another (REPL-26): a carried weapon, an attachment, a passenger. On the
+/// server only, never sent. The entity is never a relevancy candidate itself, so no policy
+/// judges it: it is relevant to a client exactly when its parent is (followed to the root, up
+/// to [`MAX_PARENT_DEPTH`] levels), and leaves with it. Its owner and the clients it is forced
+/// to still hold it. It wins over a global class: a game that wants a carried objective seen
+/// by everyone does not parent it, or replicates a global marker beside it. Registered as
+/// `euc_replication::NetRelevancyParent`.
+///
+/// ```
+/// # use euc_ecs::{World, WorldDesc};
+/// # use euc_replication::NetRelevancyParent;
+/// # let mut world = World::new(WorldDesc::default());
+/// # let (pawn, weapon) = (world.spawn(), world.spawn());
+/// world.insert(weapon, NetRelevancyParent(pawn)).unwrap();
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetRelevancyParent(pub euc_ecs::Entity);
+
+impl Component for NetRelevancyParent {}
+
+/// The most parents followed from an entity to its root ([`NetRelevancyParent`]).
+pub const MAX_PARENT_DEPTH: usize = 4;
+
+/// How an entity with a [`NetRelevancyParent`] stands, as the server resolved it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// Relevant exactly when `root` is.
+    Root(NetEntity),
+    /// A parent is replicated but has no NetEntity yet: withheld but for its owner and forced
+    /// clients.
+    Pending,
+}
 
 /// A team, for `TeamOnly` components: compared for equality and nothing else. Set on entities
 /// as a component and on clients with [`crate::ReplicationServer::set_team`]. A missing team
@@ -523,6 +565,8 @@ struct Placement {
     origin: Option<DVec3>,
     owner: Option<ConnectionId>,
     last_change: u64,
+    /// Its parent link (REPL-26); `None` follows the ordinary rules.
+    link: Option<Link>,
 }
 
 impl Placement {
@@ -646,6 +690,8 @@ pub(crate) struct Relevancy {
     globals: Vec<NetEntity>,
     /// `(owner, entity)` for owned entities whose class is always relevant to its owner, sorted.
     owned: Vec<(ConnectionId, NetEntity)>,
+    /// `(root, child)` for every entity linked to a root (REPL-26), sorted.
+    children: Vec<(NetEntity, NetEntity)>,
     /// `(client, entity, until)` forced this tick, sorted.
     pub forced: Vec<(ConnectionId, NetEntity, u64)>,
     /// Unplaced entities of classes that are not global, sorted.
@@ -727,6 +773,10 @@ pub struct RelevancyExplanation {
     pub weight: Option<u8>,
     /// The policies that judge it, in order.
     pub policies: Vec<&'static str>,
+    /// Its parent link (REPL-26): the root it follows, relevant exactly when that is.
+    pub root: Option<NetEntity>,
+    /// It has a parent that has no NetEntity yet: withheld but for its owner and forced clients.
+    pub parent_pending: bool,
 }
 
 impl Relevancy {
@@ -778,7 +828,16 @@ impl Relevancy {
                 .ok()
                 .map(|i| rel.grace[i].1),
             weight: rel.weight(net),
-            policies: self.policies.iter().map(|p| p.policy.name()).collect(),
+            policies: if place.link.is_some() {
+                Vec::new()
+            } else {
+                self.policies.iter().map(|p| p.policy.name()).collect()
+            },
+            root: match place.link {
+                Some(Link::Root(r)) => Some(r),
+                _ => None,
+            },
+            parent_pending: place.link == Some(Link::Pending),
         })
     }
 
@@ -821,6 +880,7 @@ impl Relevancy {
             all_version: 1,
             globals: Vec::new(),
             owned: Vec::new(),
+            children: Vec::new(),
             forced: Vec::new(),
             unplaced: Vec::new(),
             warned_unplaced: Vec::new(),
@@ -850,6 +910,11 @@ impl Relevancy {
             dormancy_s,
             dormancy_ticks: seconds_to_ticks(dormancy_s, tick_rate),
         }
+    }
+
+    /// The despawn grace in ticks: also how long a parent may stay pending (REPL-26).
+    pub fn grace_ticks(&self) -> u64 {
+        self.grace_ticks
     }
 
     pub fn set_tick_rate(&mut self, hz: u16) {
@@ -916,6 +981,7 @@ impl Relevancy {
             origin: None,
             owner: None,
             last_change: tick,
+            link: None,
         };
         self.places[i] = Some(p);
         insert_sorted(&mut self.all, net);
@@ -935,6 +1001,7 @@ impl Relevancy {
         };
         self.set_origin(net, None);
         self.set_owner(net, None);
+        self.set_link(net, None);
         remove_sorted(&mut self.globals, &net);
         remove_sorted(&mut self.unplaced, &net);
         remove_sorted(&mut self.all, &net);
@@ -1000,6 +1067,25 @@ impl Relevancy {
         }
         if let Some(slot) = self.places[net.index() as usize].as_mut() {
             slot.owner = owner;
+        }
+    }
+
+    /// `net`'s parent link (REPL-26): `None` follows the ordinary rules.
+    pub fn set_link(&mut self, net: NetEntity, link: Option<Link>) {
+        let Some(p) = self.place(net).copied() else {
+            return;
+        };
+        if p.link == link {
+            return;
+        }
+        if let Some(Link::Root(root)) = p.link {
+            remove_sorted(&mut self.children, &(root, net));
+        }
+        if let Some(Link::Root(root)) = link {
+            insert_sorted(&mut self.children, (root, net));
+        }
+        if let Some(slot) = self.places[net.index() as usize].as_mut() {
+            slot.link = link;
         }
     }
 
@@ -1116,7 +1202,11 @@ impl Relevancy {
     ) {
         // Global, owned and forced entities.
         self.always.clear();
-        self.always.extend_from_slice(&self.globals);
+        for &net in &self.globals {
+            if self.place(net).is_none_or(|p| p.link.is_none()) {
+                self.always.push(net);
+            }
+        }
         let from = self.owned.partition_point(|(o, _)| *o < conn);
         self.always.extend(
             self.owned[from..]
@@ -1151,7 +1241,7 @@ impl Relevancy {
                     let (Some(origin), c) = (p.origin, self.class(p.class)) else {
                         continue;
                     };
-                    if c.global {
+                    if c.global || p.link.is_some() {
                         continue;
                     }
                     let d2 = dist2(origin, at);
@@ -1213,7 +1303,7 @@ impl Relevancy {
                 let Some(origin) = p.origin else {
                     continue;
                 };
-                if self.class(p.class).global {
+                if self.class(p.class).global || p.link.is_some() {
                     continue;
                 }
                 let leaves = match st.grace.binary_search_by_key(&net, |g| g.0) {
@@ -1344,6 +1434,17 @@ impl Relevancy {
                 && self.always.binary_search(&c.net).is_err()
             {
                 st.grace.push((c.net, leaves));
+            }
+        }
+        // Children follow their roots (REPL-26), with the root's weight.
+        if !self.children.is_empty() {
+            let members = st.building.len();
+            for k in 0..members {
+                let (root, _, w, sc) = st.building[k];
+                let from = self.children.partition_point(|(r, _)| *r < root);
+                for &(_, child) in self.children[from..].iter().take_while(|(r, _)| *r == root) {
+                    st.building.push((child, 1, w, sc));
+                }
             }
         }
         st.building.sort_unstable_by_key(|b| (b.0, b.1));

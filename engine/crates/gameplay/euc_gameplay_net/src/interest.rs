@@ -7,7 +7,9 @@ use euc_gameplay::{eye_of, look_of};
 use euc_gameplay_weapons::{ProjectileShot, Weapon};
 use euc_math::{Vec3, WorldPos};
 use euc_physics::WorldTransform;
-use euc_replication::{NetOrigin, NetReplicate, NetTeam, NetViews, Owner, ViewPoint};
+use euc_replication::{
+    NetOrigin, NetRelevancyParent, NetReplicate, NetTeam, NetViews, Owner, ViewPoint,
+};
 
 use crate::mirror::NetPawn;
 
@@ -37,7 +39,12 @@ fn place_of(world: &World, e: Entity) -> Option<WorldPos> {
 ///   Nothing comes from the client but the input the pawn already steps with. A client with no
 ///   pawn keeps its last view.
 /// - Its owner's team is the pawn's `NetTeam`, or none.
+/// - Each replicated weapon is hidden with its carrier (REPL-26): its `NetRelevancyParent` is
+///   its carrier (its `NetWeaponOf` pawn, else `Weapon::owner`) while that is replicated, and
+///   goes in the tick that changes to anything else (a weapon dropped in the world, with its
+///   `NetWeaponOf` taken off, is judged by its own place).
 pub(crate) fn publish_interest(world: &mut World) {
+    carry_relevancy(world);
     let placed: Vec<(Entity, Option<WorldPos>)> = world
         .query_filtered::<Entity, With<NetReplicate>>()
         .iter(world)
@@ -84,6 +91,36 @@ pub(crate) fn publish_interest(world: &mut World) {
         }
         if net_views.team(conn) != team {
             net_views.set_team(conn, team);
+        }
+    }
+}
+
+/// Keeps each replicated weapon's `NetRelevancyParent` on its carrier (REPL-26).
+fn carry_relevancy(world: &mut World) {
+    let mut weapons: Vec<(Entity, Entity)> = world
+        .query_filtered::<(Entity, &Weapon), With<NetReplicate>>()
+        .iter(world)
+        .map(|(e, w)| {
+            // A networked weapon's carrier is its `NetWeaponOf` pawn, which its step loads into
+            // `Weapon::owner` each tick; without one, `Weapon::owner` as the game set it.
+            let of = world.get::<crate::weapon::NetWeaponOf>(e).map(|o| o.pawn);
+            (e, of.unwrap_or(w.owner))
+        })
+        .collect();
+    weapons.sort_unstable_by_key(|(e, _)| e.to_bits());
+    for (weapon, owner) in weapons {
+        let carried =
+            owner != weapon && world.is_alive(owner) && world.get::<NetReplicate>(owner).is_some();
+        let now = world.get::<NetRelevancyParent>(weapon).map(|p| p.0);
+        match (carried, now) {
+            (true, Some(p)) if p == owner => {}
+            (true, _) => {
+                let _ = world.insert(weapon, NetRelevancyParent(owner));
+            }
+            (false, Some(_)) => {
+                let _ = world.remove::<NetRelevancyParent>(weapon);
+            }
+            (false, None) => {}
         }
     }
 }
