@@ -22,6 +22,28 @@ pub struct AntiCheatSettings {
     pub heartbeat_s: u32,
     /// `anticheat.auto_restrict`.
     pub auto_restrict: bool,
+    /// `anticheat.event_interval_s`, 0.1 to 10.
+    pub event_interval_s: f32,
+    /// `anticheat.strike_window_s`, 0.5 to 10.
+    pub strike_window_s: f32,
+    /// `anticheat.view_strikes`, 1 to 60.
+    pub view_strikes: u32,
+    /// `anticheat.stick_slack`, 0 to 0.2.
+    pub stick_slack: f32,
+    /// `anticheat.stick_count`, 1 to 600.
+    pub stick_count: u32,
+    /// `anticheat.ahead_count`, 1 to 600.
+    pub ahead_count: u32,
+    /// `anticheat.flood_allowance`, 0 to 10000.
+    pub flood_allowance: u32,
+    /// `anticheat.max_synth_ratio`, 0.01 to 1.
+    pub max_synth_ratio: f32,
+    /// `anticheat.synth_window_s`, 1 to 17.
+    pub synth_window_s: f32,
+    /// `anticheat.warmup_s`, 0 to 60.
+    pub warmup_s: f32,
+    /// `anticheat.rpc_rate_strikes`, 1 to 1000.
+    pub rpc_rate_strikes: u32,
 }
 
 impl Default for AntiCheatSettings {
@@ -34,6 +56,17 @@ impl Default for AntiCheatSettings {
             integrity_required: false,
             heartbeat_s: 30,
             auto_restrict: true,
+            event_interval_s: 1.0,
+            strike_window_s: 1.0,
+            view_strikes: 3,
+            stick_slack: 0.02,
+            stick_count: 10,
+            ahead_count: 10,
+            flood_allowance: 32,
+            max_synth_ratio: 0.25,
+            synth_window_s: 10.0,
+            warmup_s: 5.0,
+            rpc_rate_strikes: 5,
         }
     }
 }
@@ -73,7 +106,63 @@ impl AntiCheatSettings {
         if let Some(v) = flag("anticheat.auto_restrict") {
             out.auto_restrict = v;
         }
+        if let Some(v) = num("anticheat.event_interval_s", 0.1, 10.0) {
+            out.event_interval_s = v as f32;
+        }
+        if let Some(v) = num("anticheat.strike_window_s", 0.5, 10.0) {
+            out.strike_window_s = v as f32;
+        }
+        if let Some(v) = num("anticheat.view_strikes", 1.0, 60.0) {
+            out.view_strikes = v as u32;
+        }
+        if let Some(v) = num("anticheat.stick_slack", 0.0, 0.2) {
+            out.stick_slack = v as f32;
+        }
+        if let Some(v) = num("anticheat.stick_count", 1.0, 600.0) {
+            out.stick_count = v as u32;
+        }
+        if let Some(v) = num("anticheat.ahead_count", 1.0, 600.0) {
+            out.ahead_count = v as u32;
+        }
+        if let Some(v) = num("anticheat.flood_allowance", 0.0, 10000.0) {
+            out.flood_allowance = v as u32;
+        }
+        if let Some(v) = num("anticheat.max_synth_ratio", 0.01, 1.0) {
+            out.max_synth_ratio = v as f32;
+        }
+        if let Some(v) = num("anticheat.synth_window_s", 1.0, 17.0) {
+            out.synth_window_s = v as f32;
+        }
+        if let Some(v) = num("anticheat.warmup_s", 0.0, 60.0) {
+            out.warmup_s = v as f32;
+        }
+        if let Some(v) = num("anticheat.rpc_rate_strikes", 1.0, 1000.0) {
+            out.rpc_rate_strikes = v as u32;
+        }
         out
+    }
+
+    /// What the input validator reads, with the game's view caps and stick pairs in `limits`.
+    pub fn input_thresholds(&self) -> crate::InputThresholds {
+        crate::InputThresholds {
+            strike_window_s: self.strike_window_s,
+            view_strikes: self.view_strikes,
+            stick_slack: self.stick_slack,
+            stick_count: self.stick_count,
+            ahead_count: self.ahead_count,
+            flood_allowance: self.flood_allowance,
+            max_synth_ratio: self.max_synth_ratio,
+            synth_window_s: self.synth_window_s,
+            warmup_s: self.warmup_s,
+        }
+    }
+
+    /// What the RPC counter reads.
+    pub fn rpc_thresholds(&self) -> crate::RpcThresholds {
+        crate::RpcThresholds {
+            strike_window_s: self.strike_window_s,
+            rate_strikes: self.rpc_rate_strikes,
+        }
     }
 
     /// What the case book reads.

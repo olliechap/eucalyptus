@@ -74,7 +74,7 @@ blunt wallhacks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-05 | todo |
+| P3b | M | ACHT-01, REPL-05 | review |
 
 **Goal.** Rate and shape checks on input frames and RPCs.
 
@@ -83,6 +83,64 @@ blunt wallhacks.
 **Done when.** `cargo test -p euc_anticheat`; `cargo run -p xtask -- ci`.
 
 **Review.** Validators are cheap enough for every packet.
+
+**Built.** Planned in `expansions/acht04-plan.md` and ruled in `reviews/acht04-plan-review.md`
+(Decision Maker, 2026-11-08: proceed with five required changes, all made).
+- **Scheduler.** `ServerValidator`, `InspectCtx` and `AntiCheatServer` land here for ACHT-02, 05
+  and 10. Two deviations from the spec's sketch, as ruled:
+  - `inspect` takes `&mut self`: "pure" means pure over the world, and every validator keeps
+    per-connection state.
+  - `tick` returns a `TickReport` of counts, not microseconds: the crate's lints forbid a wall
+    clock, so the host times the call.
+
+  `InspectCtx` is `#[non_exhaustive]` with a constructor. It carries the connected set, the
+  connections that `left`, which every validator drops, and the `view_resets` gameplay reports.
+  Validators run in registration order and report connections in id order. One central rate
+  limit holds one event per (subject, kind, code) per `anticheat.event_interval_s`; a more severe
+  event always passes, and the next event carries the held count in
+  `ViolationDetail::suppressed` (`#[serde(default)]`, so older case files still read).
+  `AntiCheatServer` is not a plugin yet: ACHT-10 moves it into the server loop, and until then
+  the game calls `tick` from a `Tick` system after netcode has filled `ServerInputs`.
+- **Input validator.** Stick pairs over 1 plus the slack, view speed, synthesised share and
+  netcode's counters, with the ruled false-positive guards:
+  - `VIEW_SPEED` reaches `Review` only for a gamepad stick view against
+    `InputLimits::max_stick_view_rad_per_s`; mouse, keyboard, flick-stick and no-cap views are
+    `Info`;
+  - the view baseline resets on a gap, a synthesised frame or `AntiCheatServer::view_reset`;
+  - `SYNTH_RATE` and `INPUT_AHEAD` wait out `anticheat.warmup_s` after connect and after each
+    resync-sized timing report;
+  - `STICK_MAGNITUDE` and `INPUT_AHEAD` reach `Review` only on a count in the strike window;
+  - `INPUT_FLOOD` is `Info`, above an allowance;
+  - `FORGED_FLAG` is `Review`.
+- **RPC counter.** Rates come from replication's new cumulative per-client
+  `RpcRejections::totals`, not from the 16-entry list. `RPC_PROTOCOL`, `RPC_RATE` and
+  `RPC_INVALID` are all `Info`, and an event carries counts and a code, never argument bytes.
+- **Other crates.**
+  - `euc_netcode`: `ServerInputs::stats`, updated in place and pruned on leave, and
+    `InputBufferStats::resync_reports`.
+  - `euc_replication`: `RpcRejections::totals` and `record`.
+  - `euc_input`: the frame assembler clamps every 2D action to the unit disc.
+- **Settings.** Eleven new `anticheat.*` rows, none live; `AntiCheatSettings` defaults equal them.
+  The view caps and stick pairs stay game data on `InputLimits`.
+- **Tests.**
+  - `tests/validators.rs` (TESTS_V): the scheduler, the rate limit, determinism, sticks, a
+    high-sensitivity mouse and flick stick with zero `Review`, a respawn, teleport, gap and
+    synthesised tick not flagged, the synthesised share, the connect burst, the counters, the RPC
+    totals, the no-payload privacy check, the `left` cleanup, and the settings rows.
+  - `tests/soak.rs`: ten simulated minutes of netcode's clock controller, sender and jitter
+    buffer over `cross_continent`'s shape with a 300 ms outage both ways every 20 s, two seeds,
+    zero `Review`.
+  - `tests/alloc.rs`: no allocation in a steady tick for 64 connections.
+  - `tests/bench.rs`: the deterministic bound, where a flooder at transport's per-poll cap costs
+    the validators one connection and at most one event per reason a second.
+  - `euc_input/tests/stick_disc.rs`: a keyboard diagonal and a square-gate corner.
+  - Replication's RPC tests now check the totals and their pruning.
+- **The 2% gate.** The ignored release bench `bench_server_tick_150` times netcode's receive,
+  take and report for 150 clients, one of them flooding at the transport cap, replication's RPC
+  records and the anti-cheat tick: BENCH_NUMBERS. Transport's poll and decryption are not in the
+  timed loop, so the share is an upper bound. Neither number is in a gate row.
+- **Not done here.** The streak shape in `SYNTH_RATE`'s detail (N1) and the FNV code table (N2)
+  wait for the case log. The lag-compensation signals are a follow-up on ACHT-07.
 
 ### ACHT-05 Line-of-sight sampler
 
@@ -134,6 +192,15 @@ packaging build spec does not list yet.
 | P6 | L | ACHT-05 | todo |
 
 **Scope.** Feature extraction and a model walker scoring cases. Gate: score bench and the labelled set.
+
+**Follow-up from ACHT-04** (`reviews/acht04-plan-review.md`). The lag-compensation signals are
+feature rows here, tuned alongside `HitResolved` disagreement: the clamp rate, ceiling clamps,
+`too_old`, and srtt against the arrival margin. Each needs one of three calibrations from NETC-06:
+- transport's ack delay inflates srtt;
+- ceiling clamps at connect are noise while srtt is 0;
+- a synthesised frame repeats the last lag.
+
+ACHT-04's `VIEW_SPEED` `Info` events from mouse views are features here too.
 
 **Spec.** Task slicing step 7.
 

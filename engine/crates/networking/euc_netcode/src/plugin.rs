@@ -818,6 +818,10 @@ pub struct ServerInputs {
     pub views: BTreeMap<ConnectionId, ShotView>,
     /// Each connection's hit claims with this tick's frame (NETC-06), once each.
     pub claims: BTreeMap<ConnectionId, FrameClaims>,
+    /// Each connected client's input-buffer counters after this tick's take, for anti-cheat
+    /// (ACHT-04): cumulative counts (flooded, malformed, ahead of the window, forged flags,
+    /// resync-sized timing reports), updated in place; an entry goes when its client leaves.
+    pub stats: BTreeMap<ConnectionId, crate::InputBufferStats>,
     pub host: Option<InputFrame>,
 }
 
@@ -1187,6 +1191,8 @@ impl EnginePlugin for NetcodeServerPlugin {
                 inputs.by_connection.clear();
                 inputs.views.clear();
                 inputs.claims.clear();
+                // Updated in place, and a connection's entry goes when it leaves.
+                inputs.stats.retain(|conn, _| st.buffers.contains_key(conn));
                 for (conn, buffer) in &mut st.buffers {
                     match buffer.take(tick) {
                         Ok(taken) => {
@@ -1215,6 +1221,7 @@ impl EnginePlugin for NetcodeServerPlugin {
                         }
                         Err(e) => tracing::warn!("netcode: input take: {e}"),
                     }
+                    *inputs.stats.entry(*conn).or_default() = *buffer.stats();
                 }
                 inputs.host = match &mut st.host {
                     Some(source) => {

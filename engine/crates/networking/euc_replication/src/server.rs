@@ -18,7 +18,10 @@ use crate::records::{
     SWEEP_TICKS,
 };
 use crate::relevancy::{ClientRelevancy, Relevancy, RelevancyRequests};
-use crate::rpc::{clear_rejected, push_rejected, Buckets, MAX_RECORDED_REJECTIONS};
+use crate::rpc::{
+    clear_rejected, count_rejected, prune_rejection_totals, push_rejected, Buckets,
+    MAX_RECORDED_REJECTIONS,
+};
 use crate::state::{ReplicatedState, SendReport};
 use crate::wire::{
     self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE,
@@ -495,6 +498,7 @@ impl ReplicationServer {
             }
         }
         clear_rejected(world);
+        prune_rejection_totals(world, |id| self.clients.contains_key(&id));
         for view in self.clients.values_mut() {
             view.rejections_recorded = 0;
         }
@@ -717,6 +721,7 @@ impl ReplicationServer {
                             let name = id
                                 .and_then(|id| self.registry.rpc(id))
                                 .map_or("unknown", |r| r.name);
+                            count_rejected(world, m.connection, reason, disconnect);
                             if view.rejections_recorded < MAX_RECORDED_REJECTIONS {
                                 view.rejections_recorded += 1;
                                 push_rejected(

@@ -168,11 +168,14 @@ impl InputFrameAssembler {
                 frames.push(now_ns, i as u8, held);
             }
         }
+        // A 2D action goes on the wire inside the unit disc: a keyboard diagonal reads (1, 1)
+        // and a square-gate pad's corner near it, and the server's anti-cheat reports a stick
+        // pair longer than 1 (ACHT-04).
         for (value, source) in frames.axes.iter_mut().zip(&self.axes) {
             *value = match *source {
                 AxisSource::One(id) => map.state(player, id).value.as_f32(),
-                AxisSource::X(id) => map.state(player, id).value.as_vec2().x,
-                AxisSource::Y(id) => map.state(player, id).value.as_vec2().y,
+                AxisSource::X(id) => unit_disc(map.state(player, id).value.as_vec2()).x,
+                AxisSource::Y(id) => unit_disc(map.state(player, id).value.as_vec2()).y,
             }
             .clamp(-1.0, 1.0);
         }
@@ -224,6 +227,15 @@ impl PlayerFrames {
             pressed,
         });
     }
+}
+
+/// `v`, shortened to length 1 when it is longer; a non-finite pair is zero.
+fn unit_disc(v: euc_math::Vec2) -> euc_math::Vec2 {
+    if !(v.x.is_finite() && v.y.is_finite()) {
+        return euc_math::Vec2::ZERO;
+    }
+    let len = v.length();
+    if len > 1.0 { v * (1.0 / len) } else { v }
 }
 
 fn set_bit(bits: &mut u64, button: u8, on: bool) {

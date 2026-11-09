@@ -1,6 +1,7 @@
 //! RPCs (REPL-05): the `Rpc` trait `#[rpc(..)]` implements, validators, rate limits, and what
 //! the receiving side hands to gameplay.
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use euc_ecs::{Resource, World};
@@ -184,6 +185,23 @@ pub struct RpcRejected {
 #[derive(Clone, Debug, Default)]
 pub struct RpcRejections {
     rejected: Vec<RpcRejected>,
+    /// Every rejection ever recorded here, emptied or not.
+    recorded: u64,
+    /// Every rejection of each connected client, counted or not in `rejected`.
+    totals: BTreeMap<ConnectionId, RpcRejectionTotals>,
+}
+
+/// One client's RPC rejections since it connected, every one counted (the list in
+/// [`RpcRejections::rejected`] stops at [`MAX_RECORDED_REJECTIONS`] per emptying). Anti-cheat
+/// diffs these for rates (ACHT-04).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RpcRejectionTotals {
+    /// Protocol errors, each of which disconnected the client.
+    pub protocol: u64,
+    /// Over an RPC's rate limit.
+    pub rate_limited: u64,
+    /// Refused by a validator.
+    pub invalid: u64,
 }
 
 impl Resource for RpcRejections {}
@@ -195,6 +213,40 @@ impl RpcRejections {
 
     pub fn is_empty(&self) -> bool {
         self.rejected.is_empty()
+    }
+
+    /// How many rejections have been recorded here since the resource was made, including those
+    /// emptied since. A reader that runs on every tick of a frame keeps the last value it saw and
+    /// reads only the newest `recorded() - last` of [`Self::rejected`], so a frame with several
+    /// ticks does not show it the same rejections twice.
+    pub fn recorded(&self) -> u64 {
+        self.recorded
+    }
+
+    /// Each connected client's rejections since it connected, in id order. An entry goes once
+    /// the client has left and the tick's RPCs have been delivered.
+    pub fn totals(&self) -> &BTreeMap<ConnectionId, RpcRejectionTotals> {
+        &self.totals
+    }
+
+    /// Records a rejection: lists it and counts it in its client's totals. The server's RPC
+    /// receive records its own refusals; a host that refuses an RPC some other way, or a test,
+    /// records one here.
+    pub fn record(&mut self, rejected: RpcRejected) {
+        self.count(rejected.from, rejected.reason, rejected.disconnected);
+        self.rejected.push(rejected);
+        self.recorded += 1;
+    }
+
+    fn count(&mut self, from: ConnectionId, reason: RpcRejectReason, disconnected: bool) {
+        let t = self.totals.entry(from).or_default();
+        if disconnected {
+            t.protocol += 1;
+        } else if reason == RpcRejectReason::RateLimited {
+            t.rate_limited += 1;
+        } else {
+            t.invalid += 1;
+        }
     }
 }
 
@@ -409,13 +461,40 @@ impl<R: Rpc, V: RpcValidator<R>> Deliver for Typed<R, V> {
     }
 }
 
+fn rejections(world: &mut World) -> &mut RpcRejections {
+    if world.resource::<RpcRejections>().is_none() {
+        world.insert_resource(RpcRejections::default());
+    }
+    world.resource_mut::<RpcRejections>().expect("inserted above")
+}
+
+/// Counts a rejection in `from`'s totals in the world's [`RpcRejections`]; every rejection
+/// goes through here, listed or not.
+pub(crate) fn count_rejected(
+    world: &mut World,
+    from: ConnectionId,
+    reason: RpcRejectReason,
+    disconnected: bool,
+) {
+    rejections(world).count(from, reason, disconnected);
+}
+
 /// Appends `rejected` to the world's [`RpcRejections`].
 pub(crate) fn push_rejected(world: &mut World, rejected: RpcRejected) {
-    match world.resource_mut::<RpcRejections>() {
-        Some(r) => r.rejected.push(rejected),
-        None => world.insert_resource(RpcRejections {
-            rejected: vec![rejected],
-        }),
+    let r = rejections(world);
+    r.rejected.push(rejected);
+    r.recorded += 1;
+}
+
+/// Drops the totals of clients no longer connected.
+pub(crate) fn prune_rejection_totals(
+    world: &mut World,
+    connected: impl Fn(ConnectionId) -> bool,
+) {
+    if let Some(r) = world.resource_mut::<RpcRejections>()
+        && r.totals.keys().any(|&id| !connected(id))
+    {
+        r.totals.retain(|&id, _| connected(id));
     }
 }
 

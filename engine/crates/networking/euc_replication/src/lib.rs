@@ -175,7 +175,7 @@ pub use relevancy::{
 };
 pub use rpc::{
     Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
-    RpcRejections, RpcStats, RpcValidator, MAX_QUEUED_RPCS, MAX_RECORDED_REJECTIONS, MAX_RPC_BYTES,
+    RpcRejectionTotals, RpcRejections, RpcStats, RpcValidator, MAX_QUEUED_RPCS, MAX_RECORDED_REJECTIONS, MAX_RPC_BYTES,
     SERVER_BURST_SECONDS,
 };
 pub use server::{EncodedComponent, ReplicationServer, SendMode, Snapshot};

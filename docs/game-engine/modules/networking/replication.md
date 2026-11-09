@@ -344,6 +344,13 @@ ruled on in `reviews/repl06-plan-review.md`:
 - **Not done here.** No game writes `NetOrigin`, `NetTeam` or `NetViews` yet (GNET-14). Scale
   verdicts reach priorities with REPL-07; the visibility policy is REPL-14.
 
+**Done (rejection totals for anti-cheat, ACHT-04, review).** `RpcRejections::totals()` counts
+every refusal of each connected client since it connected, as `RpcRejectionTotals { protocol,
+rate_limited, invalid }`, including the ones past the 16 listed, and an entry goes once the client
+has left and the RPCs have been delivered. Anti-cheat diffs these for rates.
+`RpcRejections::record` lists and counts a refusal for a host that refuses an RPC some other way,
+or a test. `tests/rpc.rs` checks the totals after a flood and their pruning after a disconnect.
+
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope

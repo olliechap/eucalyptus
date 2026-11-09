@@ -86,6 +86,11 @@ pub struct ViolationDetail {
     pub code: u16,
     pub observed: f32,
     pub limit: f32,
+    /// Events of the same subject, kind and code that the server's rate limit held back since
+    /// the last one that passed (ACHT-04), so a reviewer still sees the size of a flood. 0 in
+    /// a case file written before it.
+    #[serde(default)]
+    pub suppressed: u32,
 }
 
 /// One finding of a server check, a model, an integrity provider or a player report.

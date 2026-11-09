@@ -369,6 +369,11 @@ fn protocol_errors_are_rejected_counted_and_disconnect() {
         assert!(rejected[0].3, "{what}: a protocol error disconnects");
         assert!(from.is_some());
         assert!(s.server_conn(1).is_none(), "{what}: disconnected");
+        let totals = s.server.world.resource::<RpcRejections>().unwrap().totals();
+        assert!(
+            !totals.contains_key(&from.unwrap()),
+            "{what}: the client's totals went with it"
+        );
         let stats = s.server.core.rpc_stats();
         assert_eq!(stats.disconnects, 1, "{what}");
         assert_eq!(stats.rejected(), 1, "{what}");
@@ -444,6 +449,13 @@ fn a_flood_and_a_validator_refusal_never_disconnect() {
         .find(|c| c.name.ends_with("::Reload"))
         .unwrap();
     assert_eq!((reload_count.accepted, reload_count.rejected), (8, 33));
+    // The per-client totals count every refusal, past the sixteen listed (ACHT-04).
+    let conn = s.server_conn(1).unwrap();
+    let totals = s.server.world.resource::<RpcRejections>().unwrap().totals()[&conn];
+    assert_eq!(
+        (totals.protocol, totals.rate_limited, totals.invalid),
+        (0, 32, 1)
+    );
     // An honest client keeps sending.
     s.clients[1].core.send_rpc(Reload { slot: 0 }).unwrap();
     s.step();

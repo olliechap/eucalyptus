@@ -7,14 +7,21 @@
 //! inventory or a hit verdict (invariant 1). Model scores never restrict or ban (invariant 2),
 //! and events and cases carry connection or account ids, never an IP address (invariant 3).
 //!
+//! [`AntiCheatServer`] runs [`ServerValidator`]s on the server tick and files what they find
+//! (ACHT-04): the [`InputValidator`] over netcode's frames and input-buffer counters, and the
+//! [`RpcRejectionCounter`] over replication's RPC refusals.
+//!
 //! The [`integrity`] module holds the build manifest, the attestation and heartbeat bytes, and
 //! the server's [`integrity::IntegrityMonitor`]; the client crate `euc_anticheat_integrity`
 //! produces the attestation.
 
 mod case;
 mod event;
+mod input;
 pub mod integrity;
+mod rpc;
 mod settings;
+mod validate;
 
 pub use case::{
     CaseAction, CaseBook, CaseCounts, CaseDecision, CaseError, CaseFileError, CaseId, CasePolicy,
@@ -22,4 +29,9 @@ pub use case::{
     ReviewCase, CASE_FILE_VERSION, MAX_CASE_DECISIONS, MAX_CASE_EVENTS,
 };
 pub use event::{ModelScore, Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind};
+pub use input::{
+    input_codes, InputLimits, InputThresholds, InputValidator, UnknownAxis, MAX_SYNTH_WINDOW_TICKS,
+};
+pub use rpc::{rpc_codes, RpcRejectionCounter, RpcThresholds};
 pub use settings::AntiCheatSettings;
+pub use validate::{AntiCheatServer, InspectCtx, ServerValidator, TickReport};

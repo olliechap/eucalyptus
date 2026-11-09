@@ -28,6 +28,7 @@ fn event(
             code: 1,
             observed: 9.5,
             limit: 7.0,
+            suppressed: 0,
         },
     }
 }

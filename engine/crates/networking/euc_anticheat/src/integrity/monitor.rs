@@ -302,6 +302,7 @@ impl IntegrityMonitor {
                 code,
                 observed: 0.0,
                 limit: 0.0,
+                suppressed: 0,
             },
         });
         Some(self.verdict(subject, outcome, stamp, event))
@@ -350,6 +351,7 @@ impl IntegrityMonitor {
                     code,
                     observed: since as f32 / 1000.0,
                     limit: limit_s,
+                    suppressed: 0,
                 },
             };
             found.push((*subject, outcome, stamp, event));
