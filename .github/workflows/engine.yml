@@ -40,8 +40,8 @@ jobs:
       # is skipped.
       - name: cargo deny
         run: |
-          curl -sSfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.18.9/cargo-deny-0.18.9-x86_64-unknown-linux-musl.tar.gz | tar xz -C "$RUNNER_TEMP"
-          mv "$RUNNER_TEMP/cargo-deny-0.18.9-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/"
+          curl -sSfL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz | tar xz -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny" "$HOME/.cargo/bin/"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine

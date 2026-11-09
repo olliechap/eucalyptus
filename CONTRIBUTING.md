@@ -31,6 +31,12 @@ machines without a GPU. Windows needs the usual Rust linker (Visual Studio's C++
 CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
 the Xcode command line tools and CMake (`brew install cmake`).
 
+`xtask ci` also needs cargo-deny 0.20 or later, the version `engine/deny.toml` is written for:
+
+```bash
+cargo install cargo-deny --locked --version 0.20.2
+```
+
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
 Dropbox), point `CARGO_TARGET_DIR` outside it. `CARGO_PROFILE_DEV_DEBUG=0` and
 `CARGO_INCREMENTAL=0` keep the target folder small.
@@ -67,8 +73,11 @@ cargo run -p xtask -- ci
 
 It stops at the first failure: the lockfile check (the lock is tracked and is the one Cargo
 resolves), format, clippy with warnings as errors, every test, the determinism
-double run, the layer, server, settings, build plan and budgets checks, and cargo-deny when it is installed
-(`cargo install cargo-deny --locked`). GitHub Actions does not run on pull requests here, so say in
+double run, the layer, server, settings, build plan and budgets checks, and cargo-deny. A missing
+cargo-deny, or one older than 0.20, fails the run. On a machine that cannot have it, or cannot
+reach the advisory database, `cargo run -p xtask -- ci --allow-missing deny` skips that step; the
+report records it as skipped and the last line names it, as in
+`ci ok (skipped: cargo deny, not installed)`. Say so in the pull request. GitHub Actions does not run on pull requests here, so say in
 the pull request that `xtask ci` passed and on which system.
 
 ## Pull requests
