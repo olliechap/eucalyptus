@@ -168,6 +168,22 @@
             spec: "Public API sketch",
         ),
         (
+            // TRAN-17 (reviews/tran17-plan-review.md). An honest client sends at most
+            // min(4 x frame rate, send budget / smallest datagram) a second; the minimum of 1000
+            // never clips a 240 fps client, and a quarter second of it rides out a burst.
+            key: "net.recv_datagrams_per_s",
+            name: "Datagrams per client per second",
+            help: "The most datagrams a second a server opens from one connected client; the rest are dropped before decryption and counted, so a flooding client costs the server tick little. An honest client sends at most 4 per frame and no more than its send budget allows. A quarter second's worth is held for bursts, and a server's network threads drop a single source's datagrams past twice this rate. The server reads it when it starts.",
+            section: "Sockets and threads",
+            kind: Int(min: 1000, max: 100000),
+            default: 2000,
+            scope: Game,
+            restart: true,
+            phase: 3,
+            live: true,
+            spec: "Public API sketch",
+        ),
+        (
             key: "net.io_backend",
             name: "Server IO backend",
             help: "How a server sends and receives datagrams. Automatic uses batched IO on network IO threads; portable uses one socket on the tick thread. Clients always use portable sockets.",

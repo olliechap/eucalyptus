@@ -165,7 +165,9 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   0.37 us per datagram, decryption and dispatch); netcode and anti-cheat add 0.04 ms (0.36%), and
   anti-cheat's own share is 0.0136 ms of the flooded tick (0.4%). Meeting the gate needs
   transport to shed a connected flooder's datagrams before it decrypts them; that is
-  transport's work, not anti-cheat's. Neither number is in a gate row.
+  transport's work, not anti-cheat's. Neither number is in a gate row. TRAN-17 (review) now
+  owns the gate and meets it on the batched UDP path: the flood adds 0.177 ms (1.48%); see its
+  Built note.
 - **Not done here.** The streak shape in `SYNTH_RATE`'s detail (N1) and the FNV code table (N2)
   wait for the case log. The lag-compensation signals are a follow-up on ACHT-07.
 
@@ -269,7 +271,11 @@ loop, acts on `disconnect`, and tells the client why before disconnecting, so th
 told to repair the install. Carry the server's `heartbeat_s` to the client. The game client
 runs `SignedBuild::from_files` on a background job. Make `anticheat.integrity_required` and
 `anticheat.heartbeat_s` live. Tests: the spec's integrity row end to end on loopback (tampered
-manifest, missing heartbeat: disconnect in competitive; no disconnect in PIE).
+manifest, missing heartbeat: disconnect in competitive; no disconnect in PIE). Also read
+transport's flood counters (`TransportStats::rate_limited_drops`,
+`EndpointCounters::flood_drops`, TRAN-17) into the input validator, as `Info`-only evidence:
+the datagrams were never opened, so the counts are unauthenticated and never reach `Review`, a
+restriction or a ban (`reviews/tran17-plan-review.md`).
 
 **Spec.** How it works, Integrity; task slicing step 6.
 

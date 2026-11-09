@@ -29,6 +29,10 @@ pub struct SocketInfo {
     pub dscp: bool,
     /// Datagrams received and dropped because an IO thread's inbox was full.
     pub io_dropped: u64,
+    /// Datagrams an IO thread dropped because their source address sent past its budget
+    /// (twice `net.recv_datagrams_per_s`, TRAN-17). Unauthenticated: never toward a ban or
+    /// anti-cheat.
+    pub io_source_drops: u64,
     /// Datagrams received and dropped because they were longer than a slot.
     pub io_truncated: u64,
     /// Socket errors the IO threads met and waited out.
@@ -188,6 +192,7 @@ impl DatagramIo for UdpIo {
             recv_buffer,
             dscp: self.dscp,
             io_dropped: 0,
+            io_source_drops: 0,
             io_truncated: 0,
             io_errors: 0,
             send_dropped: 0,

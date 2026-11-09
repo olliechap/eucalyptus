@@ -30,6 +30,10 @@ use crate::{BitError, NetInstant, SendError};
 pub const RECV_WINDOW: u16 = 1024;
 /// Sent packets remembered for acks.
 const SENT_RING: usize = 1024;
+/// How far past the newest opened sequence a datagram may be and still be opened or spend the
+/// receive budget (TRAN-17): an honest peer cannot get 2^15 datagrams ahead within
+/// `net.timeout_s`, and an off-path spoofer lands inside it once in 131,072 tries.
+pub(crate) const MAX_SEQ_AHEAD: u64 = 1 << 15;
 /// Message ids whose ack state is remembered.
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
@@ -239,6 +243,9 @@ pub struct Connection {
     budget: u32,
     bucket: f64,
     last_bucket: Option<NetInstant>,
+    /// The receive budget (TRAN-17): datagrams this connection may still have opened.
+    recv_tokens: f64,
+    last_recv_tokens: Option<NetInstant>,
     jitter_us: f64,
     last_transit: Option<(u16, NetInstant)>,
     send_rate: Window<10>,
@@ -376,6 +383,8 @@ impl Connection {
             budget,
             bucket: 0.0,
             last_bucket: None,
+            recv_tokens: 0.0,
+            last_recv_tokens: None,
             jitter_us: 0.0,
             last_transit: None,
             send_rate: Window::new(100_000),
@@ -762,20 +771,76 @@ impl Connection {
 
     /// Opens a datagram addressed to this connection in place; returns the full sequence and
     /// the plaintext body range.
-    pub(crate) fn open(
+    /// Spends one datagram of the receive budget (TRAN-17): `per_s` a second, up to `burst`
+    /// held. False when it is spent: the caller drops the datagram before opening it and counts
+    /// it in `rate_limited_drops`.
+    ///
+    /// It refills by `at`, the datagram's arrival stamp on the endpoint's monotonic clock,
+    /// capped at the poll's `now` (a stamp from the future never moves the bucket past real
+    /// time), and from the latest stamp seen (an earlier stamp refills nothing).
+    pub(crate) fn spend_recv(
+        &mut self,
+        at: NetInstant,
+        now: NetInstant,
+        per_s: u32,
+        burst: u32,
+    ) -> bool {
+        let burst = f64::from(burst.max(1));
+        let at = at.min(now);
+        let refill = match self.last_recv_tokens {
+            Some(t) => at.since(t) as f64 * f64::from(per_s) / 1_000_000.0,
+            None => burst,
+        };
+        self.last_recv_tokens = Some(self.last_recv_tokens.map_or(at, |t| t.max(at)));
+        self.recv_tokens = (self.recv_tokens + refill).min(burst);
+        if self.recv_tokens >= 1.0 {
+            self.recv_tokens -= 1.0;
+            true
+        } else {
+            self.stats.rate_limited_drops = self.stats.rate_limited_drops.saturating_add(1);
+            false
+        }
+    }
+
+    /// The cleartext checks a datagram passes before it may spend the receive budget or be
+    /// opened (TRAN-17): its length, the replay window, and the ahead bound (at most
+    /// [`MAX_SEQ_AHEAD`] past the newest opened). Returns its full sequence.
+    pub(crate) fn screen(&mut self, header: &Header, data: &[u8]) -> Option<u64> {
+        if data.len() < HEADER_BYTES + TAG_BYTES {
+            return None;
+        }
+        let highest = self.replay.highest();
+        let seq = wire::reconstruct_seq(header.seq_low, highest.unwrap_or(0));
+        if !self.replay.check(seq) {
+            self.stats.replays_rejected += 1;
+            return None;
+        }
+        if seq > highest.unwrap_or(0).saturating_add(MAX_SEQ_AHEAD) {
+            return None;
+        }
+        Some(seq)
+    }
+
+    /// [`Self::screen`] then [`Self::open`], for a datagram no budget applies to (the
+    /// client's `Connected`, tests).
+    pub(crate) fn screen_open(
         &mut self,
         now: NetInstant,
         header: &Header,
         data: &mut [u8],
     ) -> Option<(u64, usize)> {
-        if data.len() < HEADER_BYTES + TAG_BYTES {
-            return None;
-        }
-        let seq = wire::reconstruct_seq(header.seq_low, self.replay.highest().unwrap_or(0));
-        if !self.replay.check(seq) {
-            self.stats.replays_rejected += 1;
-            return None;
-        }
+        let seq = self.screen(header, data)?;
+        self.open(now, seq, header, data)
+    }
+
+    /// Opens a datagram [`Self::screen`] passed as `seq`: the AEAD, then the replay mark.
+    pub(crate) fn open(
+        &mut self,
+        now: NetInstant,
+        seq: u64,
+        header: &Header,
+        data: &mut [u8],
+    ) -> Option<(u64, usize)> {
         let aad = self.aad(data);
         let tag_at = data.len() - TAG_BYTES;
         let mut tag = [0u8; TAG_BYTES];

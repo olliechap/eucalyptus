@@ -46,7 +46,9 @@ pub struct TransportStats {
     pub pmtu_fallbacks: u64,
     /// Packets for this connection that failed to parse or authenticate. Anti-cheat reads it.
     pub malformed_packets: u32,
-    /// Packets dropped by rate limits. Anti-cheat reads it.
+    /// Packets dropped by rate limits, including datagrams shed unopened over the receive
+    /// budget (`net.recv_datagrams_per_s`, TRAN-17). Anti-cheat reads it. Unauthenticated
+    /// evidence: never toward a ban, and `Info`-only in anti-cheat.
     pub rate_limited_drops: u32,
     /// Packets sent, not counting path MTU probes (`pmtu_probes_sent`). Probe bytes do count in
     /// `bytes_sent` and `wire_bytes_sent`.
