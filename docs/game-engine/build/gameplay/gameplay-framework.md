@@ -1343,7 +1343,7 @@ in the engine pushes a settings change into it yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09, ECS-18 | todo |
+| P3b | S | ECS-09, ECS-18 | review |
 
 **Scope.** `Persistent` becomes a marker and its `save_id: u64` is retired. `build_save` writes
 each persistent entity's `EntityGuid`, and `restore_save` matches with `World::guid_entity`
@@ -1359,6 +1359,8 @@ section stores the minter state. Bump the save version, with a migration that ma
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
 and 10.6.
+
+**Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid, despawns live persistent entities minted by the save's minter that the save does not hold (a quickload removes what was spawned after the save; authored and derived guids stay), and returns `Restored { patched, spawned, despawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests and `quickload_removes_entities_spawned_after_the_save` are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 and ECS-18 (review).
 
 ### GAME-32 Sight-blocking volumes
 
@@ -1797,6 +1799,22 @@ the 3D model it does not replace).
 Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
 `awareness_waits_for_the_reaction_then_fades_from_memory`,
 `sounds_are_heard_within_their_radius_through_walls`.
+
+### GAME-43 Saves remember destroyed authored entities
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | GAME-31 | todo |
+
+**Scope.** A save holds a tombstone list: the guids of authored or derived persistent entities
+destroyed before it was taken. When the level, or a streamed cell, loads, the entities on the
+list are despawned before the cell activates, so destroyed content does not come back on a
+reload. Runtime guids never go on the list: a load despawns those itself (GAME-31). Bump the save
+schema, with a migration that adds an empty list. Tests: `destroyed_authored_entity_stays_gone_after_reload`,
+`tombstones_skip_runtime_guids`, `old_saves_load_with_no_tombstones`.
+
+**Spec.** Gameplay-framework "Save/load in a streamed world" (destroyed authored entities in
+`CellDelta`); `reviews/game31-pr397-review.md` F1.
 
 ## Module rules for implementers
 
