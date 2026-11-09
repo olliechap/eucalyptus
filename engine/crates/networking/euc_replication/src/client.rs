@@ -9,6 +9,7 @@ use euc_asset_db::AssetId;
 use euc_ecs::{ComponentId, Entity, World};
 use euc_transport::{BitReader, ConnectionId, DisconnectReason, Endpoint, TransportEvents};
 
+use crate::relevancy::RelevancyRequests;
 use crate::rpc::Buckets;
 use crate::sink::{Record, ReplicationSink, SinkId, SinkRemoval, SinkValue, Sinks};
 use crate::state::{
@@ -121,6 +122,8 @@ pub struct ReplicationClient {
     receives: u64,
     /// Whether an RPC was sent before any `set_tick`, and warned about.
     warned_tick: bool,
+    /// Whether a relevancy policy added on this client was warned about.
+    warned_policy: bool,
     /// `ToServer` RPCs for the next `send`, encoded, with their reliability.
     rpc_out: Vec<(bool, Vec<u8>)>,
     buckets: Buckets,
@@ -178,6 +181,7 @@ impl ReplicationClient {
             tick: None,
             receives: 0,
             warned_tick: false,
+            warned_policy: false,
             rpc_out: Vec::new(),
             buckets: Buckets::default(),
             rpc_filled: Vec::new(),
@@ -337,6 +341,19 @@ impl ReplicationClient {
         self.receives += 1;
         if !self.rpc_hold {
             self.clear_rpc_inboxes(world);
+        }
+        // Relevancy requests are the server's; on a client they do nothing.
+        if let Some(req) = world.resource_mut::<RelevancyRequests>() {
+            if !req.policies.is_empty() && !self.warned_policy {
+                self.warned_policy = true;
+                tracing::warn!(
+                    "replication: a relevancy policy was added on a client; policies run only on \
+                     the server"
+                );
+            }
+            req.policies.clear();
+            req.force.clear();
+            req.wake.clear();
         }
         let mut report = ApplyReport::default();
         let current = endpoint

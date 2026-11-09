@@ -77,6 +77,8 @@ fn a_spatial_send_with_moving_views_allocates_nothing() {
 
     struct KeepAll;
     impl RelevancyPolicy for KeepAll {
+        type ClientState = ();
+
         fn name(&self) -> &'static str {
             "keep_all"
         }
@@ -86,6 +88,7 @@ fn a_spatial_send_with_moving_views_allocates_nothing() {
             _: &World,
             _: &mut [RelevancyCandidate],
             _: &mut RelevancyVerdicts,
+            _: &mut (),
         ) {
         }
     }

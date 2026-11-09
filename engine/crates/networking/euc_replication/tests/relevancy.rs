@@ -324,6 +324,8 @@ struct Wall {
 }
 
 impl RelevancyPolicy for Wall {
+    type ClientState = ();
+
     fn name(&self) -> &'static str {
         "wall"
     }
@@ -334,6 +336,7 @@ impl RelevancyPolicy for Wall {
         _world: &World,
         candidates: &mut [RelevancyCandidate],
         out: &mut RelevancyVerdicts,
+        _state: &mut (),
     ) {
         let drop = self.drop.lock().unwrap();
         let mut seen = self.seen.lock().unwrap();
@@ -892,4 +895,438 @@ fn a_multicast_about_an_entity_out_of_view_is_not_delivered() {
     s.step();
     assert_eq!(waves(&s), 0, "not delivered");
     faults::clear();
+}
+
+// ---------- REPL-14: the policy hook ----------
+
+/// The (client, entity) pairs a [`Coin`] drops.
+type DropSet = Arc<Mutex<std::collections::BTreeSet<(ConnectionId, NetEntity)>>>;
+
+/// Drops what its set names for each client; the driver changes the set every tick.
+struct Coin {
+    name: &'static str,
+    cadence: u32,
+    drop: DropSet,
+}
+
+impl RelevancyPolicy for Coin {
+    type ClientState = ();
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn filter(
+        &self,
+        client: &ClientView<'_>,
+        _world: &World,
+        candidates: &mut [RelevancyCandidate],
+        out: &mut RelevancyVerdicts,
+        _state: &mut (),
+    ) {
+        let drop = self.drop.lock().unwrap();
+        for (i, c) in candidates.iter().enumerate() {
+            if drop.contains(&(client.connection(), c.entity)) {
+                out.set(i, RelevancyVerdict::Drop);
+            }
+        }
+    }
+
+    fn cadence_ticks(&self) -> u32 {
+        self.cadence
+    }
+}
+
+/// A seeded property test of REPL-14's gate: a client never receives anything about an entity a
+/// policy dropped for it. Two policies (cadence 1 and 4) drop and keep entities at random for
+/// two clients over a lossy link, in both send modes, with and without the clients' `Despawn`s
+/// held back. Every tick the server writes the tick into each entity's snapshot (`Position`) and
+/// team-only event (`Orders`) state, multicasts about one of them, and moves the ownership of
+/// those dropped for client 0. A client may only ever show a value written at a tick the entity
+/// was relevant to it, take an ownership change only through a tick it was relevant, and get a
+/// multicast only about an entity relevant to it then.
+#[test]
+fn a_policy_drop_reaches_no_send_path() {
+    use common::rpcs::{rpc_builder, Wave};
+    use euc_math::{Rng, StreamId};
+    use std::collections::{BTreeMap, BTreeSet};
+    const TICKS: u64 = 240;
+    for mode in [
+        euc_replication::SendMode::Delta,
+        euc_replication::SendMode::FullState,
+    ] {
+        for hold in [false, true] {
+            let label = format!("{mode:?}, despawns held: {hold}");
+            let mut b = rpc_builder();
+            b.register::<Orders>().unwrap();
+            b.register_class(NetClassDesc::new("loose", 50.0).with_always_relevant_to_owner(false))
+                .unwrap();
+            let lossy = |i: usize| {
+                Some(NetConditioner::symmetric(
+                    LinkModel {
+                        latency_ms: 30.0,
+                        jitter: JitterModel::Normal { sigma_ms: 8.0 },
+                        loss: LossModel::Random { p: 0.10 },
+                        ..LinkModel::default()
+                    },
+                    11 + i as u64,
+                ))
+            };
+            let mut s = Session::configured_with(2, lossy, &config(0.5), &b);
+            s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+            s.set_mode(mode);
+            s.connect_all();
+            let conns: Vec<ConnectionId> = (0..2).map(|i| s.server_conn(i).unwrap()).collect();
+            for (i, c) in conns.iter().enumerate() {
+                look(&mut s, i, at(0.0, 0.0));
+                s.server.core.set_team(*c, Some(NetTeam(1)));
+            }
+            let sets: Vec<DropSet> = (0..2).map(|_| Arc::default()).collect();
+            s.server.core.add_policy(Coin {
+                name: "coin.every",
+                cadence: 1,
+                drop: Arc::clone(&sets[0]),
+            });
+            s.server.core.add_policy(Coin {
+                name: "coin.fourth",
+                cadence: 4,
+                drop: Arc::clone(&sets[1]),
+            });
+            assert_eq!(
+                s.server.core.policies().collect::<Vec<_>>(),
+                ["coin.every", "coin.fourth"]
+            );
+            let entities: Vec<Entity> = (0..10)
+                .map(|k| {
+                    let e = thing(&mut s, "loose", Some(at(2.0 + 3.0 * f64::from(k), 0.0)));
+                    s.server.world.insert(e, NetTeam(1)).unwrap();
+                    s.server.world.insert(e, Orders(0)).unwrap();
+                    e
+                })
+                .collect();
+            s.run(10);
+            let nets: Vec<NetEntity> = entities
+                .iter()
+                .map(|e| s.server.core.net_entity(*e).unwrap())
+                .collect();
+            if hold {
+                for c in &conns {
+                    faults::inject(*c, FaultKind::Despawn, SendFault::Blocked, 1_000_000);
+                }
+            }
+            let mut rng = Rng::stream(5, StreamId(14));
+            // relevant[(client, entity)] = the ticks it was relevant at.
+            let mut relevant: BTreeMap<(usize, usize), BTreeSet<u64>> = BTreeMap::new();
+            // The server's owner changes for each entity: (tick, owned by client 0).
+            let mut owner_log: Vec<Vec<(u64, bool)>> = vec![vec![(0, false)]; entities.len()];
+            let mut seen_owned = vec![false; entities.len()];
+            let start = s.tick;
+            let (mut drops, mut checks, mut waves) = (0u32, 0u32, 0u32);
+            for _ in 0..TICKS {
+                let t = s.tick + 1;
+                for set in &sets {
+                    let mut set = set.lock().unwrap();
+                    for c in &conns {
+                        for n in &nets {
+                            if rng.f64() < 0.06 && !set.remove(&(*c, *n)) {
+                                set.insert((*c, *n));
+                            }
+                        }
+                    }
+                }
+                for (k, e) in entities.iter().enumerate() {
+                    let w = &mut s.server.world;
+                    w.insert(
+                        *e,
+                        Position {
+                            x: t as f32,
+                            y: 0.0,
+                        },
+                    )
+                    .unwrap();
+                    w.insert(*e, Orders(t as u8)).unwrap();
+                    // An entity dropped for client 0 by the cadence-1 policy changes hands.
+                    if sets[0].lock().unwrap().contains(&(conns[0], nets[k])) && t.is_multiple_of(5)
+                    {
+                        let owned = !owner_log[k].last().unwrap().1;
+                        w.set_owner(*e, owned.then_some(conns[0]), None);
+                        owner_log[k].push((t, owned));
+                    }
+                }
+                let about = nets[(t % nets.len() as u64) as usize];
+                if s.server.core.multicast(about, Wave { id: t as u8 }).is_ok() {
+                    waves += 1;
+                }
+                s.step();
+                assert_eq!(s.tick, t);
+                for (i, c) in conns.iter().enumerate() {
+                    for (k, n) in nets.iter().enumerate() {
+                        if s.server.core.is_relevant(*c, *n) {
+                            relevant.entry((i, k)).or_default().insert(t);
+                        } else {
+                            drops += 1;
+                        }
+                    }
+                }
+                let was = |i: usize, k: usize, from: u64, to: u64| {
+                    relevant
+                        .get(&(i, k))
+                        .is_some_and(|r| r.range(from..=to).next().is_some())
+                };
+                for i in 0..conns.len() {
+                    for (k, e) in entities.iter().enumerate() {
+                        let Some(proxy) = s.proxy(i, *e) else {
+                            continue;
+                        };
+                        let w = &s.clients[i].world;
+                        // Snapshot state: the tick it was written at, sent while relevant.
+                        if let Some(p) = w.get::<Position>(proxy)
+                            && p.x >= start as f32 + 1.0
+                        {
+                            let at = p.x.round() as u64;
+                            assert!(was(i, k, at, at), "{label}: position of tick {at}");
+                            checks += 1;
+                        }
+                        // Event state the same way (ticks fit a u8 here).
+                        if let Some(o) = w.get::<Orders>(proxy)
+                            && u64::from(o.0) > start
+                        {
+                            let at = u64::from(o.0);
+                            assert!(was(i, k, at, at), "{label}: orders of tick {at}");
+                            checks += 1;
+                        }
+                    }
+                    // Multicasts: only about an entity relevant to the client when sent.
+                    if let Some(inbox) = s.clients[i]
+                        .world
+                        .resource::<euc_replication::RpcInbox<Wave>>()
+                    {
+                        for r in inbox.received() {
+                            let k = nets.iter().position(|n| Some(*n) == r.about).unwrap();
+                            assert!(
+                                was(i, k, r.tick, t),
+                                "{label}: a multicast of tick {}",
+                                r.tick
+                            );
+                            checks += 1;
+                        }
+                    }
+                }
+                // Ownership: a change reaches client 0 only through a tick it was relevant.
+                for (k, n) in nets.iter().enumerate() {
+                    // A proxy that left takes its ownership record with it; that is no change.
+                    let Some(owned) = s.clients[0].core.ownership(*n).map(|o| o.owned) else {
+                        continue;
+                    };
+                    if owned != seen_owned[k] {
+                        let set_at = owner_log[k]
+                            .iter()
+                            .rev()
+                            .find(|(at, v)| *v == owned && *at <= t)
+                            .map(|(at, _)| *at)
+                            .unwrap();
+                        assert!(
+                            was(0, k, set_at, t),
+                            "{label}: an ownership change of tick {set_at}"
+                        );
+                        seen_owned[k] = owned;
+                        checks += 1;
+                    }
+                }
+            }
+            assert!(drops > 500, "{label}: {drops} client-entity ticks dropped");
+            assert!(checks > 1000, "{label}: {checks} values checked");
+            assert!(waves > 100, "{label}");
+            assert!(
+                owner_log.iter().map(Vec::len).sum::<usize>() > entities.len() + 10,
+                "{label}: ownership moved"
+            );
+            faults::clear();
+        }
+    }
+}
+
+/// A policy a plugin queues through the world, and one added on the server's handle mid-session,
+/// each drop an entity already relevant at their very next send, whatever their cadence.
+#[test]
+fn a_policy_added_mid_session_drops_at_the_next_send() {
+    for queued in [false, true] {
+        let mut s = spatial(1, 0.5);
+        look(&mut s, 0, at(0.0, 0.0));
+        let e = thing(&mut s, "prop", Some(at(5.0, 0.0)));
+        let other = thing(&mut s, "prop", Some(at(8.0, 0.0)));
+        s.run(5);
+        assert!(holds(&s, 0, e));
+        let conn = s.server_conn(0).unwrap();
+        let net = s.server.core.net_entity(e).unwrap();
+        // Pick a tick at which a cadence-64 policy would not be due for this client.
+        while (s.tick + 1 + u64::from(conn.0)).is_multiple_of(64) {
+            s.step();
+        }
+        let wall = Coin {
+            name: "late",
+            cadence: 64,
+            drop: Arc::new(Mutex::new([(conn, net)].into_iter().collect())),
+        };
+        if queued {
+            s.server.world.add_relevancy_policy(wall);
+        } else {
+            s.server.core.add_policy(wall);
+        }
+        s.step();
+        assert!(!s.server.core.is_relevant(conn, net), "queued: {queued}");
+        assert!(!holds(&s, 0, e), "despawned at that send, queued: {queued}");
+        assert!(holds(&s, 0, other), "the policy dropped only its entity");
+        assert_eq!(s.server.core.policies().collect::<Vec<_>>(), ["late"]);
+        s.check_all().unwrap();
+    }
+}
+
+/// Policies queued through the world go after the server's own, in the order queued; on a
+/// client the queue does nothing.
+#[test]
+fn queued_policies_follow_the_servers_in_order_and_do_nothing_on_a_client() {
+    let mut s = spatial(1, 0.5);
+    let none = || Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+    s.server.core.add_policy(Coin {
+        name: "first",
+        cadence: 4,
+        drop: none(),
+    });
+    s.server.world.add_relevancy_policy(Coin {
+        name: "second",
+        cadence: 4,
+        drop: none(),
+    });
+    s.server.world.add_relevancy_policy(Coin {
+        name: "third",
+        cadence: 4,
+        drop: none(),
+    });
+    s.step();
+    assert_eq!(
+        s.server.core.policies().collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    s.clients[0].world.add_relevancy_policy(Coin {
+        name: "client",
+        cadence: 4,
+        drop: none(),
+    });
+    s.run(3);
+    assert_eq!(s.server.core.policies().count(), 3);
+    s.check_all().unwrap();
+}
+
+static STATES_LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// One client's state for [`Hysteresis`]: the passes it has seen, and a live count.
+struct Passes(u32);
+
+impl Default for Passes {
+    fn default() -> Self {
+        STATES_LIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Passes(0)
+    }
+}
+
+impl Drop for Passes {
+    fn drop(&mut self) {
+        STATES_LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Counts its passes per client in its state, and logs `(policy, client, count)`.
+struct Hysteresis {
+    name: &'static str,
+    log: PassLog,
+}
+
+/// `(policy, client, count)` for each pass.
+type PassLog = Arc<Mutex<Vec<(&'static str, ConnectionId, u32)>>>;
+
+impl RelevancyPolicy for Hysteresis {
+    type ClientState = Passes;
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn filter(
+        &self,
+        client: &ClientView<'_>,
+        _world: &World,
+        _candidates: &mut [RelevancyCandidate],
+        _out: &mut RelevancyVerdicts,
+        state: &mut Passes,
+    ) {
+        state.0 += 1;
+        self.log
+            .lock()
+            .unwrap()
+            .push((self.name, client.connection(), state.0));
+    }
+
+    fn cadence_ticks(&self) -> u32 {
+        1
+    }
+}
+
+/// A policy's state is its own for each client: two policies and two clients count apart; a
+/// state is made on a client's first pass, never for a connection id that is not connected, and
+/// dropped with the client.
+#[test]
+fn policy_state_is_per_client_and_per_policy_and_goes_with_the_client() {
+    use euc_transport::DisconnectReason;
+    let mut s = spatial(2, 0.5);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    for name in ["a", "b"] {
+        s.server.core.add_policy(Hysteresis {
+            name,
+            log: Arc::clone(&log),
+        });
+    }
+    for i in 0..2 {
+        look(&mut s, i, at(0.0, 0.0));
+    }
+    thing(&mut s, "prop", Some(at(5.0, 0.0)));
+    // A view for an id nobody holds: the next send's reconcile drops it before any pass.
+    s.server.core.set_view(
+        ConnectionId(0xdead),
+        Some(ViewPoint {
+            position: at(0.0, 0.0),
+            direction: Vec3::new(1.0, 0.0, 0.0),
+        }),
+    );
+    s.run(10);
+    let conns: Vec<ConnectionId> = (0..2).map(|i| s.server_conn(i).unwrap()).collect();
+    {
+        let log = log.lock().unwrap();
+        for name in ["a", "b"] {
+            for c in &conns {
+                let counts: Vec<u32> = log
+                    .iter()
+                    .filter(|(n, cc, _)| *n == name && cc == c)
+                    .map(|(_, _, k)| *k)
+                    .collect();
+                assert!(counts.len() >= 9, "{name} {c:?}: {counts:?}");
+                assert_eq!(
+                    counts,
+                    (1..=counts.len() as u32).collect::<Vec<_>>(),
+                    "{name} {c:?}: counted alone"
+                );
+            }
+        }
+        assert!(log.iter().all(|(_, c, _)| conns.contains(c)));
+    }
+    assert_eq!(STATES_LIVE.load(std::sync::atomic::Ordering::SeqCst), 4);
+    s.server
+        .endpoint
+        .disconnect(conns[1], DisconnectReason::Kicked);
+    s.run(5);
+    assert_eq!(
+        STATES_LIVE.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the leaving client's states went with it"
+    );
 }

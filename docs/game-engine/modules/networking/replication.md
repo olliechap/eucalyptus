@@ -351,7 +351,25 @@ has left and the RPCs have been delivered. Anti-cheat diffs these for rates.
 `RpcRejections::record` lists and counts a refusal for a host that refuses an RPC some other way,
 or a test. `tests/rpc.rs` checks the totals after a flood and their pruning after a disconnect.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), the visibility hook (REPL-14), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (the visibility policy hook, REPL-14, review).** No wire change, on the plan ruled in
+`reviews/repl14-plan-review.md`. `RelevancyPolicy` has a typed `ClientState` passed to `filter`;
+replication keeps it behind an erased wrapper, so a policy never sees `Any`. A slot per (client,
+policy) is made on the client's first pass, a fresh one for a new connection that reuses an id,
+and freed with the client; an id that is not connected never gets one. A plugin without the
+server's handle queues a policy with `ReplicationCommandsExt::add_relevancy_policy` (on `World` or
+`Commands`): the server takes it at its next send, after the policies it already has, in the order
+queued; on a client it does nothing and warns once. `ReplicationServer::policies()` lists the
+names in order. A policy added either way judges every candidate at its first send, not only on
+its cadence, so an entity already relevant that it drops leaves at that send. Policies run in the
+relevancy pass, before the send is built and before any priority (REPL-07). Tests in
+`tests/relevancy.rs`: a seeded property test (two random-drop policies at cadence 1 and 4, two
+clients over a 10%-loss link, both send modes, with and without the clients' `Despawn`s held
+back) checks that no snapshot value, event state, ownership change or multicast reaches a client
+about an entity a policy dropped for it; a policy added mid-session, through the queue or the
+handle, drops a relevant entity at the next send; queued order; and state per client and per
+policy, freed on disconnect.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), priorities and budgets (REPL-07), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), tooling (REPL-11), anti-cheat's visibility policy on the hook (ACHT-03), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -872,11 +890,14 @@ pub struct RelevancyCandidate {
 
 /// Registered in order; each may veto candidates or scale their priority.
 /// Implemented by gameplay modes and by anti-cheat (visibility / fog of war).
+/// REPL-14: each policy keeps typed state per client (its own hysteresis), which replication
+/// makes on the client's first pass, resets for a new connection, and frees with the client.
 pub trait RelevancyPolicy: Send + Sync + 'static {
+    type ClientState: Default + Send + 'static;
     fn name(&self) -> &'static str;
     /// Called per client on its relevancy cadence. Must be pure w.r.t. world state reads.
     fn filter(&self, client: &ClientView, world: &World, candidates: &mut [RelevancyCandidate],
-              out: &mut RelevancyVerdicts);
+              out: &mut RelevancyVerdicts, state: &mut Self::ClientState);
     /// Re-evaluation interval in ticks for this policy (cost control).
     fn cadence_ticks(&self) -> u32 { 4 }
 }

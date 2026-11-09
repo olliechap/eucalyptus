@@ -4,7 +4,8 @@
 use euc_ecs::{Commands, Entity, World};
 use euc_transport::ConnectionId;
 
-use crate::relevancy::RelevancyRequests;
+use crate::relevancy::{Erased, RelevancyRequests};
+use crate::RelevancyPolicy;
 use crate::{Owner, OwnerChange};
 
 mod sealed {
@@ -37,6 +38,12 @@ pub trait ReplicationCommandsExt: sealed::Sealed {
 
     /// Ends `e`'s dormancy at the server's next send, as if it changed.
     fn wake(&mut self, e: Entity);
+
+    /// Adds a [`RelevancyPolicy`] for a plugin that does not hold the server's handle (anti-cheat's
+    /// visibility policy, ACHT-03). The server takes it at its next send, after the policies it
+    /// already has, in the order queued, and it judges every candidate at that send. On a client
+    /// it does nothing and warns once.
+    fn add_relevancy_policy<P: RelevancyPolicy>(&mut self, policy: P);
 }
 
 fn requests(world: &mut World) -> &mut RelevancyRequests {
@@ -76,6 +83,10 @@ impl ReplicationCommandsExt for World {
     fn wake(&mut self, e: Entity) {
         requests(self).wake.push(e);
     }
+
+    fn add_relevancy_policy<P: RelevancyPolicy>(&mut self, policy: P) {
+        requests(self).policies.push(Box::new(Erased(policy)));
+    }
 }
 
 impl ReplicationCommandsExt for Commands<'_, '_> {
@@ -89,5 +100,9 @@ impl ReplicationCommandsExt for Commands<'_, '_> {
 
     fn wake(&mut self, e: Entity) {
         self.push(move |world| world.wake(e));
+    }
+
+    fn add_relevancy_policy<P: RelevancyPolicy>(&mut self, policy: P) {
+        self.push(move |world| world.add_relevancy_policy(policy));
     }
 }
