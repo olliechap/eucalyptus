@@ -457,6 +457,7 @@ mod tests {
         let packer = Packager::new(&PackageSettings {
             jobs: 1,
             chunk_avg_kib: 32,
+            ..PackageSettings::default()
         })
         .unwrap();
         let next = packer

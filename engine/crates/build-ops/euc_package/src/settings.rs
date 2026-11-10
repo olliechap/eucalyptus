@@ -11,14 +11,19 @@ use crate::{ChunkParams, PackageError};
 pub const JOBS_KEY: &str = "package.jobs";
 /// Average FastCDC chunk size in KiB.
 pub const CHUNK_AVG_KEY: &str = "package.chunk_avg_kib";
+/// The base image a dynamically linked dedicated server is assembled onto; empty means none, so
+/// the server image is `FROM scratch` and its binary must be static (PKG-03).
+pub const SERVER_BASE_IMAGE_KEY: &str = "package.server_base_image";
 /// The project values file, relative to the project root.
 pub const SETTINGS_FILE: &str = "config/packaging-deployment.ron";
 
 /// Packaging settings with the declared defaults filled in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageSettings {
     pub jobs: u32,
     pub chunk_avg_kib: u32,
+    /// `package.server_base_image`: `name` or `name@sha256:<hex>`, or empty.
+    pub server_base_image: String,
 }
 
 impl Default for PackageSettings {
@@ -26,6 +31,7 @@ impl Default for PackageSettings {
         Self {
             jobs: 0,
             chunk_avg_kib: ChunkParams::DEFAULT_AVG_KIB,
+            server_base_image: String::new(),
         }
     }
 }
@@ -53,6 +59,14 @@ impl PackageSettings {
         }
         if let Some(value) = values.get(CHUNK_AVG_KEY) {
             settings.chunk_avg_kib = int_in(value, CHUNK_AVG_KEY, 32, 512)?;
+        }
+        if let Some(value) = values.get(SERVER_BASE_IMAGE_KEY) {
+            settings.server_base_image = value
+                .as_str()
+                .ok_or_else(|| {
+                    PackageError::Invalid(format!("{SERVER_BASE_IMAGE_KEY} must be text"))
+                })?
+                .to_string();
         }
         Ok(settings)
     }

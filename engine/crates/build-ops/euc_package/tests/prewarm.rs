@@ -71,6 +71,7 @@ fn packed(dir: &std::path::Path) -> std::path::PathBuf {
     let packer = Packager::new(&PackageSettings {
         jobs: 1,
         chunk_avg_kib: 32,
+        ..PackageSettings::default()
     })
     .unwrap();
     packer

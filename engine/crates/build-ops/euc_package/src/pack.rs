@@ -667,6 +667,7 @@ pub(crate) mod tests {
         let packer = Packager::new(&PackageSettings {
             jobs: 2,
             chunk_avg_kib: 32,
+            ..PackageSettings::default()
         })
         .unwrap();
         let image = packer
@@ -763,6 +764,7 @@ pub(crate) mod tests {
         let packer = Packager::new(&PackageSettings {
             jobs: 2,
             chunk_avg_kib: 32,
+            ..PackageSettings::default()
         })
         .unwrap();
         let image = packer
