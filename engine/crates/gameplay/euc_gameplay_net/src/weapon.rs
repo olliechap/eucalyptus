@@ -35,10 +35,10 @@ use euc_gameplay_weapons::{
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
-    ClaimOutbox, FireBucket, HitRejectReason, HitResolved, HitVerdict, LagCompensator, Predicted,
-    PredictedComponent, PredictionContext, ServerRecord, ServerStateOutcome, ServerStateTick,
-    ShotClaim, ShotView, SpawnKey, ValidationLimits, ViewCheck, MAX_CLAIMS_PER_FRAME,
-    MAX_ORIGIN_CM,
+    ClaimOutbox, FireBucket, HitRejectReason, HitResolved, HitTrace, HitVerdict, LagCompensator,
+    Predicted, PredictedComponent, PredictionContext, ServerRecord, ServerStateOutcome,
+    ServerStateTick, ShotClaim, ShotView, SpawnKey, ValidationLimits, ViewCheck,
+    MAX_CLAIMS_PER_FRAME, MAX_ORIGIN_CM,
 };
 use euc_physics::{PhysicsWorld, SceneQuery, WorldTransform};
 use euc_reflect::Reflect;
@@ -867,6 +867,7 @@ fn reject_overdrawn(
             claim: *claim,
             verdict,
             rewind_ms: 0.0,
+            trace: None,
         });
     }
     world.insert_resource(lag);
@@ -1009,6 +1010,12 @@ fn judge_claims(
     let rewind_ms = shot.filter(ShotView::rewinds).map_or(0.0, |s| {
         ((cx.tick as f64 - 1.0 - s.view.as_ticks_f64()).max(0.0) * 1000.0 / hz) as f32
     });
+    // The time the shots' rewound view stood at, for anti-cheat's re-trace (ACHT-05).
+    let view_time = shot.filter(ShotView::rewinds).and_then(|s| {
+        let physics = world.resource::<PhysicsWorld>()?;
+        LagCompensator::rewound_time(physics, cx.tick, s.view)
+    });
+    let layers = euc_gameplay_weapons::bullet_filter().layers;
     for t in traces
         .iter()
         .filter(|t| t.weapon == weapon && t.pellet == 0)
@@ -1031,6 +1038,29 @@ fn judge_claims(
             HitVerdict::judge(claim, server, origin_cm, check, tolerance)
         };
         lag.note_verdict(conn, &verdict, check);
+        let judged = matches!(
+            verdict,
+            HitVerdict::Confirmed { .. } | HitVerdict::Adjusted { .. }
+        );
+        let trace = match (judged, view_time, t.hit) {
+            (
+                true,
+                Some(view),
+                Some(euc_gameplay_weapons::ShotHit {
+                    position,
+                    entity: Some(target),
+                    ..
+                }),
+            ) => Some(HitTrace {
+                view,
+                origin: t.origin,
+                end: position,
+                shooter: pawn,
+                target,
+                layers,
+            }),
+            _ => None,
+        };
         world.send_event(HitResolved {
             shooter: conn,
             weapon,
@@ -1038,6 +1068,7 @@ fn judge_claims(
             claim: *claim,
             verdict,
             rewind_ms,
+            trace,
         });
     }
     world.insert_resource(lag);

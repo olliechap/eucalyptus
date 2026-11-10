@@ -311,6 +311,13 @@ impl DrawnBodies {
 
 /// The first hit along `ray` not part of `owner`: at the drawn poses with `drawn`, else in
 /// `owner`'s [`HitscanView`] or the live world.
+/// The filter every bullet trace starts from: every layer, solids only. The shooter's own body
+/// is excluded per trace. Anti-cheat's line-of-sight sampler re-traces with its layers
+/// (ACHT-05), so a weapon that changes it changes both.
+pub fn bullet_filter() -> QueryFilter {
+    QueryFilter::default()
+}
+
 fn trace_in(
     world: &World,
     owner: Entity,
@@ -318,7 +325,7 @@ fn trace_in(
     drawn: Option<&DrawnBodies>,
 ) -> Option<RayHit> {
     let physics = world.resource::<PhysicsWorld>()?;
-    let mut filter = QueryFilter::default();
+    let mut filter = bullet_filter();
     if let Some(body) = physics.body_of(owner) {
         filter = filter.exclude_body(body);
     }

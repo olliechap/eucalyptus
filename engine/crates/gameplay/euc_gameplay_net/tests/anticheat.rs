@@ -17,6 +17,9 @@
 //! - An injected fault that clears the weapon's cooldown is refused, its claims are rejected for
 //!   the fire rate, and it reaches `Review`.
 //! - A client predicting fire at twice the rate reaches `Review` on its unmatched claims.
+//! - ACHT-05: on the hit-registration scene every confirmed hit carries the server's trace, the
+//!   line-of-sight sampler re-traces each one in its rewound view, and none is blocked; the
+//!   soak raises no line-of-sight finding.
 
 mod common;
 
@@ -24,8 +27,9 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use euc_anticheat::{
-    AntiCheatServer, CaseBook, CheckCounters, FireRateValidator, MatchId, MovementValidator,
-    Severity, UnmatchedClaimValidator, UnmatchedThresholds, ViolationEvent, ViolationKind,
+    AntiCheatServer, AntiCheatSettings, CaseBook, CheckCounters, FireRateValidator, LosSampler,
+    LosStats, MatchId, MovementValidator, Severity, UnmatchedClaimValidator, UnmatchedThresholds,
+    ViolationEvent, ViolationKind,
 };
 use euc_ecs::{Entity, World};
 use euc_gameplay::{CharacterMovement, MovementMode, CAMERA, LOUDNESS, RESPAWN};
@@ -156,6 +160,7 @@ fn arm_client_fast(world: &mut World) {
 struct Watch {
     counters: Arc<CheckCounters>,
     events: Arc<Mutex<Vec<ViolationEvent>>>,
+    los: Arc<Mutex<LosStats>>,
 }
 
 impl Watch {
@@ -171,6 +176,10 @@ impl Watch {
             UnmatchedThresholds::default(),
             Arc::clone(&counters),
         )));
+        let settings = AntiCheatSettings::default();
+        let los = LosSampler::new(settings.los_sample_n, settings.los_max_per_tick);
+        let los_stats = los.stats_handle();
+        ac.register_validator(Box::new(los));
         let events: Arc<Mutex<Vec<ViolationEvent>>> = Arc::default();
         let (world, endpoint, out) = (
             Arc::clone(&scene.server_world),
@@ -202,7 +211,11 @@ impl Watch {
                 out.lock().unwrap().extend(ac.take_events());
             },
         );
-        Self { counters, events }
+        Self {
+            counters,
+            events,
+            los: los_stats,
+        }
     }
 
     /// Events of `kind` at `severity` or above.
@@ -430,6 +443,12 @@ fn assert_clean(watch: &Watch, ticks: u64, hz: u32, bots: usize) {
     );
     assert_eq!(movement, 0, "{}", watch.summary());
     assert_eq!(fire, 0, "{}", watch.summary());
+    assert_eq!(
+        watch.count(ViolationKind::LineOfSight, Severity::Info),
+        0,
+        "{}",
+        watch.summary()
+    );
     assert_eq!(watch.restricts(), 0);
 }
 
@@ -440,6 +459,51 @@ fn a_two_minute_soak_of_eight_bots_is_clean() {
     let stamps = soak(&mut scene, 2 * 60 * u64::from(HZ));
     assert_clean(&watch, 2 * 60 * u64::from(HZ), HZ, 8);
     stamps.assert_explained();
+}
+
+/// ACHT-05 on honest play: two shooters hitting strafing targets 8 m away over a clean link.
+/// Every confirmed or adjusted hit carries a trace whose view lies in the rewind window, ten shots
+/// a second is under the every-hit threshold, so the sampler re-traces every one, and none is
+/// blocked.
+#[test]
+fn honest_hits_are_retraced_in_their_view_and_clear() {
+    use euc_gameplay_net::hitreg::{hitreg, run};
+    use euc_netcode::HitVerdict;
+    let mut scene = hitreg(4, CLEAN);
+    let watch = Watch::attach(&mut scene);
+    let resolved = run(&mut scene);
+    let judged = resolved
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.verdict,
+                HitVerdict::Confirmed { .. } | HitVerdict::Adjusted { .. }
+            )
+        })
+        .count();
+    let traced: Vec<_> = resolved.iter().filter_map(|r| r.trace).collect();
+    assert!(judged >= 60, "{judged} judged hits");
+    // A judged hit inside the window always has a view and a target.
+    assert_eq!(traced.len(), judged);
+    let pawns = &scene.pawns;
+    assert!(traced
+        .iter()
+        .all(|t| pawns.contains(&t.shooter) && t.view.tick > 0));
+    let s = *watch.los.lock().unwrap();
+    println!("line of sight on hitreg: {s:?}");
+    assert_eq!(s.traced, traced.len() as u64, "{s:?}");
+    assert_eq!(
+        (s.checked, s.sampled_out, s.shed),
+        (s.traced, 0, 0),
+        "{s:?}"
+    );
+    assert_eq!((s.unviewable, s.blocked), (0, 0), "{s:?}");
+    assert_eq!(
+        watch.count(ViolationKind::LineOfSight, Severity::Info),
+        0,
+        "{}",
+        watch.summary()
+    );
 }
 
 /// The person check (delegated): run in release with

@@ -312,7 +312,7 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, PHYS-08 | todo |
+| P3b | M | ACHT-01, PHYS-08 | review |
 
 **Goal.** Sampled line-of-sight checks on rewound views for hits and aim.
 
@@ -321,6 +321,38 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
 **Done when.** `cargo test -p euc_anticheat`; `cargo run -p xtask -- ci`.
 
 **Review.** Sampling rate within the tick budget.
+
+**Built.** Under the ruled plan (the Decision Maker's GO with five conditions):
+
+- **The view used.** `HitResolved` gains `trace: Option<HitTrace>`, set by `euc_gameplay_net`'s
+  `judge_claims` for a `Confirmed` or `Adjusted` hitscan hit with a target, `None` otherwise.
+  `HitTrace::view` is `LagCompensator::rewound_time(physics, tick, view)`, the time `view_at`
+  actually rewound to after the clamps; `the_rewound_time_of_a_clamped_shot_is_the_view_it_used`
+  checks a clamped and a too-old shot against `ShotView::view_time`.
+- **Hitscan only.** Projectiles send no `HitResolved` (NETC-07 judges them where they land), so
+  they are not checked; swings make no claims yet. Both are in the spec's Still to do.
+- **The bullet's layers.** The trace carries `euc_gameplay_weapons::bullet_filter().layers`, the
+  filter `trace_in` uses, solids only; `a_hit_through_what_bullets_pass_is_not_reported` covers a
+  sensor and a wall on a layer outside the mask. The first weapon with penetration must extend
+  the check to trace through what the bullet passes.
+- **What it catches.** In the module docs of `los.rs` and the spec: defence in depth behind
+  NETC-07's cover rule (rewound kinematic and removed cover, server-path bugs), not an aimbot
+  detector.
+- **Fixture.** `a_hit_through_cover_destroyed_after_the_view_is_reported`: a wall destroyed at
+  physics tick 10, a hit seen at tick 5 is `Review` `BLOCKED` at 4.5 of 10 m; the same line seen
+  at tick 13 is clear. On the hit-registration scene (two shooters, strafing targets, clean link)
+  all 90 confirmed hits carry a trace and are re-traced clear; the 2-minute 8-bot soak raises no
+  line-of-sight finding.
+- **Budget.** Against the P3 validator row (0.15 ms a 60 Hz tick, 16 players, at most 40
+  shots), not a new `bench_*` row: `line_of_sight_cost_on_the_p3_row` in `tests/los.rs`
+  (ignored; release, this container) runs the cap's 16 checks every tick, each 6 ticks back,
+  through 120 static boxes and 16 moving pawns with 32 ticks of history, every line blocked: a
+  median 0.0204 ms (p99 0.0538 ms) a tick, 0.0013 ms a check. With ACHT-02's 0.0017 ms the
+  validators stay under a fifth of the row. A P3 match at 40 shots a second averages under one
+  check a tick.
+- **Setting.** `anticheat.los_max_per_tick` (16, 1 to 1024) declared in
+  `anti-cheat.settings.ron` and read by `AntiCheatSettings`, with no `live` flag until
+  `AntiCheatServer` is in the server loop (ACHT-10).
 
 ### ACHT-06 Signed build attestation
 

@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use euc_ecs::Entity;
 use euc_kernel::TickTime;
 use euc_math::WorldPos;
-use euc_physics::{ColliderHandle, PhysicsWorld, QueryFilter, Ray, RewoundView};
+use euc_physics::{ColliderHandle, LayerMask, PhysicsWorld, QueryFilter, Ray, RewoundView};
 use euc_replication::NetEntity;
 use euc_transport::ConnectionId;
 
@@ -438,9 +438,30 @@ pub struct HitResolved {
     pub verdict: HitVerdict,
     /// How far the shot was rewound.
     pub rewind_ms: f32,
+    /// The server's own trace of the hit, for anti-cheat's line-of-sight sampler (ACHT-05):
+    /// set for a `Confirmed` or `Adjusted` hitscan hit traced in a rewound view, `None` for every
+    /// other verdict. Projectiles send no `HitResolved`: they are judged where they land
+    /// (NETC-07). Server-local: never sent to a client.
+    pub trace: Option<HitTrace>,
 }
 
 impl euc_ecs::Event for HitResolved {}
+
+/// Where the server's trace of a confirmed hit ran (ACHT-05).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitTrace {
+    /// The time the verdict's rewound view stood at: the shooter's view time after NETC-06's
+    /// clamps, as [`LagCompensator::view_at`] rewound to it.
+    pub view: TickTime,
+    pub origin: WorldPos,
+    /// Where the trace hit the target.
+    pub end: WorldPos,
+    /// The shooter's pawn and the entity hit, whose colliders do not block the line.
+    pub shooter: Entity,
+    pub target: Entity,
+    /// The layers the weapon's trace saw (solids only, as every bullet trace).
+    pub layers: LayerMask,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 struct LagEstimate {
@@ -637,6 +658,14 @@ impl LagCompensator {
     ) -> Result<RewoundView, NetcodeError> {
         let back = tick.saturating_sub(1) as f64 - view.as_ticks_f64();
         self.view_rewound(physics, back, view.tick, tick)
+    }
+
+    /// The time [`Self::view_at`] rewinds to for `view` while the systems for `tick` run: `view`
+    /// measured back from the newest tick physics recorded. `None` without rewind history.
+    pub fn rewound_time(physics: &PhysicsWorld, tick: u64, view: TickTime) -> Option<TickTime> {
+        let newest = physics.rewind()?.newest_tick() as f64;
+        let back = tick.saturating_sub(1) as f64 - view.as_ticks_f64();
+        Some(TickTime::from_ticks_f64(newest - back))
     }
 
     /// The hit-relevant colliders `back` ticks (fractional) behind the newest tick physics

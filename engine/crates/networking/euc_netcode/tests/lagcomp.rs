@@ -563,3 +563,38 @@ fn bench_cover_rule_16() {
     record("euc_netcode::bench_cover_rule_16", "ms", &samples);
     record("euc_netcode::bench_cover_rule_16_rays", "rays", &rays);
 }
+
+/// ACHT-05: the time a clamped shot's view stood at, which anti-cheat's re-trace uses, is the
+/// time `view_at` rewound to, in physics' ticks (which count from 0 here, not from 1000).
+#[test]
+fn the_rewound_time_of_a_clamped_shot_is_the_view_it_used() {
+    let mut server = Server::new();
+    let mut lc = LagCompensator::new(LagCompensationConfig::default());
+    warm(&mut server, &mut lc, START + 40, 6.0);
+    let tick = server.tick;
+    let shot = lc.observe(
+        SHOOTER,
+        tick,
+        Some(TickTime::from_ticks_f64(tick as f64 - 14.0)),
+        &FAR,
+        false,
+    );
+    assert!(matches!(shot.check, ViewCheck::Clamped { .. }));
+    let used = LagCompensator::rewound_time(&server.physics, tick, shot.view).unwrap();
+    let view = lc.view_at(&server.physics, tick, shot.view).unwrap();
+    assert_eq!(view.view_time(), used);
+    assert_ne!(used, shot.view, "physics counts its own ticks");
+    // A rewind past the window, rewound to its oldest tick.
+    let mut fresh = LagCompensator::new(LagCompensationConfig::default());
+    let shot = fresh.observe(
+        SHOOTER,
+        tick,
+        Some(TickTime::from_ticks_f64(tick as f64 - 40.0)),
+        &FAR,
+        false,
+    );
+    assert_eq!(shot.check, ViewCheck::TooOld);
+    let used = LagCompensator::rewound_time(&server.physics, tick, shot.view).unwrap();
+    let view = fresh.view_at(&server.physics, tick, shot.view).unwrap();
+    assert_eq!(view.view_time(), used);
+}

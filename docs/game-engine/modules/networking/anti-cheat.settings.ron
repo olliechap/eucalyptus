@@ -30,6 +30,20 @@
             spec: "Data formats and schemas",
         ),
         (
+            // ACHT-05 (reviews/acht05-plan-review.md): the spec's sample cap, so a busy tick
+            // sheds line-of-sight checks before it sheds the simulation.
+            key: "anticheat.los_max_per_tick",
+            name: "Line-of-sight checks per tick",
+            help: "The most sampled hits re-traced for line of sight in one server tick. Sampled hits past it are skipped and counted, so a busy tick sheds these checks before it slows the game.",
+            section: "Validators",
+            kind: Int(min: 1, max: 1024),
+            default: 16,
+            scope: Game,
+            cost: [Cpu],
+            phase: 3,
+            spec: "What runs on the tick",
+        ),
+        (
             key: "anticheat.visibility_hysteresis_ms",
             name: "Visibility hold",
             help: "How long a target the client could see or hear stays visible to it after it moves out of sight, so it does not flicker.",

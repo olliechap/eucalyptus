@@ -12,6 +12,8 @@ pub struct AntiCheatSettings {
     pub movement_slack: f32,
     /// `anticheat.los_sample_n`, 1 to 16.
     pub los_sample_n: u32,
+    /// `anticheat.los_max_per_tick`, 1 to 1024.
+    pub los_max_per_tick: u32,
     /// `anticheat.visibility_hysteresis_ms`, 0 to 1000.
     pub visibility_hysteresis_ms: u32,
     /// `anticheat.visibility_hearing_m`, 0 to 200: close presence, the minimum hearing radius.
@@ -63,6 +65,7 @@ impl Default for AntiCheatSettings {
         Self {
             movement_slack: 1.05,
             los_sample_n: 4,
+            los_max_per_tick: 16,
             visibility_hysteresis_ms: 150,
             visibility_hearing_m: 4.0,
             visibility_noise_memory_ms: 500,
@@ -108,6 +111,9 @@ impl AntiCheatSettings {
         }
         if let Some(v) = num("anticheat.los_sample_n", 1.0, 16.0) {
             out.los_sample_n = v as u32;
+        }
+        if let Some(v) = num("anticheat.los_max_per_tick", 1.0, 1024.0) {
+            out.los_max_per_tick = v as u32;
         }
         if let Some(v) = num("anticheat.visibility_hysteresis_ms", 0.0, 1000.0) {
             out.visibility_hysteresis_ms = v as u32;

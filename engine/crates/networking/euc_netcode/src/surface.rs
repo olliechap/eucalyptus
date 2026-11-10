@@ -203,6 +203,13 @@ fn hit_json(h: &HitResolved) -> Value {
         "claim_zone": h.claim.zone,
         "verdict": verdict_name(&h.verdict),
         "rewind_ms": h.rewind_ms,
+        "trace": h.trace.map(|t| json!({
+            "view_ticks": t.view.as_ticks_f64(),
+            "origin": [t.origin.0.x, t.origin.0.y, t.origin.0.z],
+            "end": [t.end.0.x, t.end.0.y, t.end.0.z],
+            "shooter": t.shooter.to_bits(),
+            "target": t.target.to_bits(),
+        })),
     })
 }
 
