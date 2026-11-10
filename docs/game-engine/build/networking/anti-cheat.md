@@ -342,7 +342,10 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   physics tick 10, a hit seen at tick 5 is `Review` `BLOCKED` at 4.5 of 10 m; the same line seen
   at tick 13 is clear. On the hit-registration scene (two shooters, strafing targets, clean link)
   all 90 confirmed hits carry a trace and are re-traced clear; the 2-minute 8-bot soak raises no
-  line-of-sight finding.
+  line-of-sight finding. After review (#404, non-blocking): the target's and the shooter's hit
+  zones never block (`the_targets_own_hit_zones_do_not_block`), walking up from the collider
+  hit so a wall in the pawn's parent group still blocks (`a_wall_beside_a_parented_pawn_still_blocks`,
+  #406 review C1).
 - **Budget.** Against the P3 validator row (0.15 ms a 60 Hz tick, 16 players, at most 40
   shots), not a new `bench_*` row: `line_of_sight_cost_on_the_p3_row` in `tests/los.rs`
   (ignored; release, this container) runs the cap's 16 checks every tick, each 6 ticks back,

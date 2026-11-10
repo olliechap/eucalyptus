@@ -456,7 +456,8 @@ pub struct HitTrace {
     pub origin: WorldPos,
     /// Where the trace hit the target.
     pub end: WorldPos,
-    /// The shooter's pawn and the entity hit, whose colliders do not block the line.
+    /// The shooter's pawn and the entity hit (the pawn, for a hit on one of its hit zones), whose
+    /// colliders, and those of entities under them by `ChildOf`, do not block the line.
     pub shooter: Entity,
     pub target: Entity,
     /// The layers the weapon's trace saw (solids only, as every bullet trace).

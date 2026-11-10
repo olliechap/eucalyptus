@@ -3,7 +3,8 @@
 //! Each tick it reads netcode's [`HitResolved`] rows and re-traces a sample of the confirmed
 //! hitscan hits along the server's own ray, in the rewound view the verdict used
 //! ([`HitTrace::view`]): from the shot's origin to where it hit the target, with the weapon's
-//! bullet layers, solids only, the shooter's and the target's colliders left out. Anything in the
+//! bullet layers, solids only, the shooter's and the target's colliders left out, with those of
+//! their hit zones (colliders under them by `ChildOf`, walking up from the collider hit). Anything in the
 //! way before the hit point is a `LineOfSight` violation at `Review`, never `Restrict`: damage was
 //! already applied and stays applied.
 //!
@@ -25,6 +26,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use euc_ecs::{ChildOf, Entity, World};
 use euc_netcode::{HitResolved, HitTrace, HitVerdict};
 use euc_physics::{PhysicsWorld, QueryFilter, Ray, RayHit};
 use euc_transport::ConnectionId;
@@ -134,7 +136,12 @@ impl LosSampler {
 
     /// The distance along the trace to the first solid in the way, in `physics`'s view at the
     /// trace's time; `Err` when that view cannot be built.
-    fn blocker(&mut self, physics: &PhysicsWorld, t: &HitTrace) -> Result<Option<(f32, f32)>, ()> {
+    fn blocker(
+        &mut self,
+        world: &World,
+        physics: &PhysicsWorld,
+        t: &HitTrace,
+    ) -> Result<Option<(f32, f32)>, ()> {
         let rewind = physics.rewind().ok_or(())?;
         let view = rewind.view_at(&physics.query(), t.view).map_err(|_| ())?;
         let d = t.end.relative_to(t.origin);
@@ -150,14 +157,33 @@ impl LosSampler {
         }
         let ray = Ray::new(t.origin, d / len, len - END_SLACK_M);
         view.raycast_all(&ray, &filter, &mut self.hits);
+        // A collider of the shooter or the target, or of one of their hit zones under them (a
+        // headshot past the target's own chest zone), never blocks.
+        let ends = [t.shooter, t.target];
         let first = self
             .hits
             .iter()
-            .filter(|h| !h.entity.is_some_and(|e| e == t.shooter || e == t.target))
+            .filter(|h| !h.entity.is_some_and(|e| under(world, e, ends)))
             .map(|h| h.distance)
             .fold(None, |a: Option<f32>, d| Some(a.map_or(d, |a| a.min(d))));
         Ok(first.map(|d| (d, len)))
     }
+}
+
+/// Whether `e` is one of `ends` or lies under one by `ChildOf` (at most 8 up): a pawn's own
+/// collider or one of its hit zones. Only the path upward from `e` counts, so a wall that shares
+/// a group, a platform or a vehicle with the pawn is not skipped.
+fn under(world: &World, mut e: Entity, ends: [Entity; 2]) -> bool {
+    for _ in 0..=8 {
+        if ends.contains(&e) {
+            return true;
+        }
+        match world.get::<ChildOf>(e) {
+            Some(parent) => e = parent.0,
+            None => return false,
+        }
+    }
+    false
 }
 
 impl ServerValidator for LosSampler {
@@ -191,7 +217,7 @@ impl ServerValidator for LosSampler {
                 continue;
             }
             checked += 1;
-            let Some(found) = physics.map(|p| self.blocker(p, &trace)) else {
+            let Some(found) = physics.map(|p| self.blocker(ctx.world, p, &trace)) else {
                 self.stats.unviewable += 1;
                 continue;
             };
