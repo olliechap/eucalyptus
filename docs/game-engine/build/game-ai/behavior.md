@@ -175,7 +175,7 @@ and `ai.*` tools to inspect a brain and replay its trace.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | BEH-07, KERN-10 | todo |
+| P3b | M | BEH-07, KERN-10 | review |
 
 **Goal.** Bots run on the dedicated server as players with their own controllers, filling a 16-client
 session for the net soak.
@@ -183,6 +183,119 @@ session for the net soak.
 **Tests.** A headless server with 12 bots and 4 simulated clients runs 10 minutes in budget.
 
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Built.** Planned in the BEH-10 plan and ruled in `reviews/beh10-plan-review.md` (GO with
+conditions S1 to S4, I1 to I5, A1 to A5, R1 and R2).
+- **Seats (S1, S2, S4).** `euc_transport::ConnectionId::local_seat(n, generation)`,
+  `is_local_seat`, `seat` and `LOCAL_SEAT_BASE` (`0xFFFF_0000`), with a const assertion that the
+  largest transport id (generation 1023 above the last 14-bit slot) is below it. `Endpoint`'s
+  `connection` and `connection_mut` return `None` for a seat, so a send, a kick or a packet log
+  on one does nothing, even when its low bits name a live slot (`a_local_seat_is_never_a_connection`,
+  which also runs `allocate` through three wraps of the generations). A seat number refilled takes
+  its next generation (1 to 255, then 1). Seats sort after every client; nothing depends on it,
+  and the netcode and seat docs say so.
+- **Registry (S3).** `euc_netcode::LocalSeats` (sorted live seats, `open`, `close`, `take_left`),
+  installed by the netcode server plugin; `bots_to_fill(fill, clients)`. The host passes the live
+  seats with the transport's connections to `AntiCheatServer::tick`, so a closed seat is in
+  `InspectCtx::left` on the next tick.
+- **Frames (I1, I2, A4).** `euc_gameplay::frame_from_intent` writes an intent as the frame
+  `intent_from_frame` reads back, through `InputFrame::quantized`
+  (`a_bots_frame_reads_back_as_its_intent`: within quantisation, stick in the unit disc).
+  `euc_gameplay_net::BotSeatsPlugin` adds `gameplay_net.bot_frames` between
+  `gameplay.bot_controllers` and `netcode.server.before`; netcode's take (a `Tick` callback before
+  the world schedule) has already cleared `by_connection`. Every live seat gets a frame each tick
+  with `BOT` set and the device kind of `SeatDevice` (`Mouse` by default: the bot controller
+  turns to its aim point in a tick, as a mouse can); a seat with no intent gets an empty one.
+  `the_bot_frames_run_after_the_bot_controllers_and_before_the_server_step` pins the order.
+- **Seeded and tick-driven (I3).** Brain streams are per brain entity, split from the behaviour
+  clock's seed, and a seat's bot is one brain; nothing reads a clock. `xtask ci`'s determinism
+  step runs `euc_ecs`'s headless world, which cannot hold a networked bot session (layers), so the
+  double run is a test in the CI run instead: `two_runs_of_a_bot_session_are_identical` runs
+  900 ticks of the fill scene twice and compares the server's record of every predicted pawn,
+  each tick's seat frames as wire bytes, each bot weapon's `FireBucket` (spent and last tick) and
+  the seat tally. Each run must have at least one shot and one seat finding, so the comparison
+  covers both.
+- **Fire (I4).** A bot's weapon is a networked weapon owned by its seat; its shots spend the
+  `FireBucket` and resolve by the server's trace at the live tick. It sends no claims, view time or
+  RPCs. No player action is an RPC today: fire, aim, reload, use, melee and slots are all
+  input-frame buttons, so there is no RPC to inject.
+- **Spec line (I5).** The behaviour spec's combat responsiveness line now says bots fire through
+  the same gameplay weapon step with no claim and no rewind.
+- **Anti-cheat (A1 to A5).** `AntiCheatServer` routes an event whose subject is a seat to its
+  `SeatTally` (by kind, code and severity; `anticheat.seat.<kind>.<severity>` gauges; an error log
+  for each `Review` or `Restrict` that passes the rate limit). It never reaches the case book,
+  `take_events` or an `EnforcementRequest`
+  (`a_seats_excess_is_tallied_and_logged_and_the_case_book_stays_empty`).
+  `movement_excess_unowned` stays for pawns with no owner. Netcode's input buffer clears a
+  client-set `BOT` and counts it (`InputBufferStats::bot_flags`); the input validator reports it
+  as `Info` under `BOT_FLAG` (7). `hostile_client_cannot_break_the_buffer` now asserts `BOT` is
+  stripped. The anti-cheat spec's clean bot set names the server seats.
+- **Audit of server paths keyed on `Owner` or `ConnectionId`.**
+  - Changed: `server_hitscan_view` returns `(None, None)` for a seat with no live-fallback count;
+    `judge_claims`, `count_unmatched`, `reject_overdrawn` and the hitscan trace capture skip a
+    seat (`client_owner`); a seat's projectile is never rewound and adds no cover count;
+    `publish_interest` writes no `NetViews` entry for a seat; `AntiCheatServer::tick` tallies
+    seat events.
+  - Unchanged, correct for a seat: `PredictionContext::input` (the seat's frame);
+    `shot_view` and `hit_claims` (none for a seat); netcode's take, timing reports, RTTs and
+    the lag compensator's per-connection state (transport connections only); `hand_over` and
+    `hand_over_weapons` (an `Owner(seat)` pawn is stepped by prediction, and its weapons follow
+    the pawn's `Owner` in the same tick's hand-over; `set_owner` with no tick writes `Owner` at
+    once, so there is no tick without an owner's frame, which the hand-over test asserts);
+    netcode's `owner_of` in `spawn.rs` (predicted spawns are keyed by owner, so per seat; no
+    client predicts under a seat, so nothing matches, and spawns made under a seat stay the
+    seat's after `hand_to_client`, which is correct: the new client did not predict them);
+    `PredictionServer::update_predicted` in `reconcile.rs` (seat-owned entities get `Predicted`
+    on the server like client-owned ones, which is harmless); `spend_fire` (a seat spends its bucket); the movement, fire-rate and input validators
+    (they judge seats like clients); the unmatched-claim, RPC and buffer checks and the LoS
+    sampler (no data for a seat, so they read nothing); replication's clients (built from
+    transport connections only), owner schedule (notices go to clients) and the visibility
+    policy (it judges for clients).
+- **Replication (R1, R2).** `a_bots_pawn_and_weapon_reach_clients_and_its_team_and_owner_values_stay_in_bounds`:
+  every client holds every bot's pawn and weapon binding, its `TeamOnly` badge reaches only its
+  team, and its `OwnerOnly` `NetWeapon` and `NetWeaponSeed` reach no client.
+  `a_bots_pawn_is_handed_to_a_client_and_back` (`hand_to_seat`, `hand_to_client`): the client
+  predicts the bot's old pawn, its own pawn plays on from a new seat, the closed seat leaves
+  `LocalSeats` and `ServerInputs`, a refilled seat takes a new generation, no seat or client
+  reaches `Review` across both hand-overs, and on every tick the two pawns' current owners, seat
+  or client, have a frame.
+- **The setting.** `ai.bot_fill` (Int 0 to 64, default 0, Session scope) is the participant
+  count to fill to, not a bot count. It is not live: the engine has no dedicated server session
+  start yet to read it.
+- **The soak.** `twelve_bots_and_four_clients_fill_a_minute_clean`: 3,600 server ticks, 12 bots
+  in two squads of six on crossing lanes west of the course (sight only, showing themselves 6 s in
+  every 20 s, so fights come and go) and 4 clients over loopback at 40 ms walking and firing on
+  the course. Result: no stuck window (240 ticks, past 2 s, asked to move more than 1 m away,
+  under 0.5 m moved), every bot walked about 134 m, all 12 held an attack token and fired (91 to
+  144 shots each), 0 `Review` and 0 `Restrict` in the seat tally and among the clients' events,
+  `BOT` on all 45,672 seat frames and on none of the 15,180 client frames, and 205 input `Info`
+  (view speed) findings on seats, the expected count for a mouse-model bot snapping to targets.
+  It takes about 76 s in a debug build, inside ACHT-02's two-minute soak. The first run put
+  one client's walk back into the lane of the bot next to it: the movement check reported that
+  one seat 170 times (7.97 m/s against a 4.2 m/s ceiling), the pawn-on-pawn outside move ACHT-02's
+  soak also keeps out by layout. The clients now start 5 m further east because of it, and the
+  seat tally is clean. The false positive is the character controller's unstamped
+  depenetration, not a bot fault, and would hit players the same way: ACHT-11 owns it, with the
+  ignored `pawns_pushing_pawns_are_clean` reproducing it, and puts the clients back beside the
+  bots. ACHT-10 now waits for ACHT-11.
+- **Later, not in this WP.** The soak's lanes are fixed and clear, so "no stuck window" mostly
+  shows the lanes are clear: add a bot with a goal across the map when BEH-05's navigation lands.
+  The soak drives only the button branch of `frame_from_intent`; a variant with a move stick is
+  worth adding. `bot_frames` allocates two small `Vec`s a tick; reuse a scratch resource before
+  BEH-16's budget pass.
+- **Person check (delegated, Decision Maker, 2026-11-10).** Signed for P3b. `cargo test --release -p
+  euc_gameplay_net --test bot_fill -- --ignored --nocapture` on commit `4208753a`, tree
+  `afd4f569` (log `ci-logs/beh10-ten-minute-r2.log`, which starts with both and a clean-tree
+  line; the commit that lands differs from it only in this paragraph). 36,000 ticks, 12 bots
+  and 4 clients: no stuck window; every bot walked 1,385 m; all 12 held a token and fired (797
+  to 1,305 shots each); 0 `Review` and 0 `Restrict` in the seat tally and among the clients'
+  events; `BOT` on all 434,472 seat frames and none of the 144,780 client frames; 2,067 input
+  `Info` (view speed) on seats. The server tick (the server app's frame, 16 pawns, release, this
+  container) took p50 0.98 ms and p99 1.53 ms against the 16.7 ms tick. The bots' own systems
+  (`ai.perceive`, `ai.squads`, `ai.decide`, `gameplay.bot_eyes`, `gameplay.bot_controllers`,
+  `gameplay_net.bot_frames`) took 0.207 ms a tick, 0.017 ms a bot. Walk, shots, stuck and
+  `Review` rows pass P3b. The projected 48-bot cost, 0.83 ms a tick at 128 Hz, is over the P6
+  0.6 ms server-fill row and is carried to BEH-16; perception is most of it (BEH-05).
 
 **Review.** Bots carry the `BOT` input flag; anti-cheat treats them like players.
 

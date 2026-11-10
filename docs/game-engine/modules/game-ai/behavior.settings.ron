@@ -147,6 +147,20 @@
             live: true,
         ),
         (
+            // BEH-10: the dedicated server's session start does not read it yet (the engine has no
+            // server session start), so it is not live.
+            key: "ai.bot_fill",
+            name: "Bot fill",
+            help: "The number of participants a dedicated server fills to with bots, which play through the same input path as clients: with 4 clients and a fill of 16 there are 12 bots. A human joining past the fill takes the newest bot's place. 0 runs no bots.",
+            section: "Bots",
+            kind: Int(min: 0, max: 64),
+            default: 0,
+            unit: "participants",
+            scope: Session,
+            phase: 3,
+            spec: "Purpose and scope",
+        ),
+        (
             key: "ai.goap.max_nodes",
             name: "Planner node limit",
             help: "Most search nodes the GOAP planner expands for one plan.",

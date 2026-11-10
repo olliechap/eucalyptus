@@ -623,3 +623,106 @@ fn pawn_command_moves_toward_its_direction() {
     assert!(intent.move_axis.y.abs() < 1e-5);
     assert!((intent.wish() - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-5);
 }
+
+/// BEH-10: `frame_from_intent` writes the frame `intent_from_frame` reads back, so a server-side
+/// bot's frame drives its pawn exactly as its intent says: exactly with a move stick in the
+/// layout, and through the four move buttons, rounded to -1, 0 or 1, without one.
+#[test]
+fn a_bots_frame_reads_back_as_its_intent() {
+    use euc_input::{ActionMap, InputAction, InputFrameAssembler};
+    let buttons = [
+        "move_forward",
+        "move_back",
+        "move_left",
+        "move_right",
+        "jump",
+        "crouch",
+        "sprint",
+        "fire",
+        "aim",
+        "reload",
+        "use",
+        "melee",
+    ]
+    .map(InputAction::button);
+    let digital = InputFrameAssembler::from_map(&ActionMap::new(&buttons), 8).unwrap();
+    let mut with_stick = buttons.to_vec();
+    with_stick.push(InputAction::axis2d("move"));
+    let stick = InputFrameAssembler::from_map(&ActionMap::new(&with_stick), 8).unwrap();
+    let plain = IntentBindings::default();
+    let analog = IntentBindings {
+        move_axis: Some(euc_input::ActionId::from_name("move")),
+        ..plain
+    };
+    let intents = [
+        MoveIntent::default(),
+        MoveIntent {
+            move_axis: euc_math::Vec2::new(0.6, -0.8),
+            look_yaw: 1.25,
+            look_pitch: -0.3,
+            jump: true,
+            sprint: true,
+            actions: PawnActions {
+                fire: true,
+                aim: true,
+                melee: true,
+                ..PawnActions::default()
+            },
+            ..MoveIntent::default()
+        },
+        MoveIntent {
+            move_axis: euc_math::Vec2::new(-0.2, 0.3),
+            look_yaw: -3.0,
+            crouch: true,
+            actions: PawnActions {
+                reload: true,
+                use_: true,
+                ..PawnActions::default()
+            },
+            ..MoveIntent::default()
+        },
+    ];
+    // Equal up to the wire's quantisation: axes at 8 bits, view angles at their wire step,
+    // compared round the circle.
+    let close = |a: &MoveIntent, b: &MoveIntent| {
+        let wrap = |d: f32| {
+            (d + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+        };
+        (a.move_axis - b.move_axis).length() < 0.02
+            && wrap(a.look_yaw - b.look_yaw).abs() < 1e-3
+            && (a.look_pitch - b.look_pitch).abs() < 1e-3
+            && (a.jump, a.crouch, a.sprint, a.actions) == (b.jump, b.crouch, b.sprint, b.actions)
+    };
+    for intent in intents {
+        let frame = frame_from_intent(&intent, 7, &stick, &analog);
+        assert_eq!(frame.tick, 7);
+        // The frame is what the wire would carry: quantising it again changes nothing.
+        assert_eq!(frame.quantized(stick.schema()), frame);
+        let back = intent_from_frame(&frame, &stick, &analog);
+        assert!(close(&back, &intent), "{back:?} from {intent:?}");
+        assert!(
+            back.move_axis.length() <= 1.0 + 1e-6,
+            "the stick stays in the unit disc"
+        );
+        // Without a stick the move axis is rounded onto the buttons; everything else is as close.
+        let frame = frame_from_intent(&intent, 7, &digital, &plain);
+        let back = intent_from_frame(&frame, &digital, &plain);
+        let round = |v: f32| {
+            if v >= 0.5 {
+                1.0
+            } else if v <= -0.5 {
+                -1.0
+            } else {
+                0.0
+            }
+        };
+        let axis = intent.move_axis;
+        let expected = MoveIntent {
+            move_axis: euc_math::Vec2::new(round(axis.x), round(axis.y)),
+            ..intent
+        }
+        .sanitized();
+        assert!(close(&back, &expected), "{back:?} from {intent:?}");
+        assert!(back.move_axis.length() <= 1.0 + 1e-6);
+    }
+}

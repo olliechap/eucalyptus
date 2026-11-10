@@ -49,6 +49,35 @@ const SPARE_PACKET_LISTS: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, euc_reflect::Reflect)]
 pub struct ConnectionId(pub u32);
 
+impl ConnectionId {
+    /// The first id of the server's local seats (BEH-10): players the server runs itself, such
+    /// as bots, keyed like a connection in its input and ownership, but never a transport
+    /// connection. Every transport id fits in 24 bits (a generation of 1 to 1023 above a 14-bit
+    /// slot), so no seat is ever allocated, sent on the wire or named by a client. Seats sort
+    /// after every client.
+    pub const LOCAL_SEAT_BASE: u32 = 0xFFFF_0000;
+
+    /// Seat `n` in its `generation`. A seat refilled after its bot left takes the next
+    /// generation, so the new occupant never inherits the old one's per-connection state.
+    pub const fn local_seat(n: u8, generation: u8) -> Self {
+        Self(Self::LOCAL_SEAT_BASE | (generation as u32) << 8 | n as u32)
+    }
+
+    /// True for a local seat, never for a transport connection.
+    pub const fn is_local_seat(self) -> bool {
+        self.0 >= Self::LOCAL_SEAT_BASE
+    }
+
+    /// The seat number and generation of a local seat.
+    pub const fn seat(self) -> Option<(u8, u8)> {
+        if self.is_local_seat() {
+            Some(((self.0 & 0xFF) as u8, ((self.0 >> 8) & 0xFF) as u8))
+        } else {
+            None
+        }
+    }
+}
+
 /// A sent message, for ack notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MessageId(pub u64);

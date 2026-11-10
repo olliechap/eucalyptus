@@ -993,3 +993,59 @@ fn an_honest_client_on_cross_continent_stays_below_review() {
         watch.summary()
     );
 }
+
+/// Pawns 0 and 1 face each other on one line across the open floor west of the course. Pawn 3
+/// faces east on another line and backs west into pawn 2, which sprints east into it.
+fn push_place(i: usize) -> (euc_math::WorldPos, f32) {
+    let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
+    let east = euc_gameplay::harness::FACE_PLUS_X;
+    let west = east + std::f32::consts::PI;
+    match i {
+        0 => (wp(-14.0, 10.0), east),
+        1 => (wp(-6.0, 10.0), west),
+        2 => (wp(-14.0, 4.0), east),
+        _ => (wp(-10.0, 4.0), east),
+    }
+}
+
+/// For 4 s: pawns 0 and 1 walk into each other, pawn 2 sprints and pawn 3 walks back. Then all
+/// stand.
+fn push_script(i: usize, t: u64) -> &'static [&'static str] {
+    match (i, t) {
+        (0 | 1, 0..240) => &["move_forward"],
+        (2, 0..240) => &["move_forward", "sprint"],
+        (3, 0..240) => &["move_back"],
+        _ => &[],
+    }
+}
+
+/// ACHT-11: the character controller's depenetration moves a pawn out of a pawn it touches
+/// inside its own step, with no discontinuity stamp, so the movement check can read the push as
+/// speed above its ceiling. BEH-10's bot fill soak found it (`reviews/beh10-pr407-review.md`,
+/// 2.4); the sprint into a pawn walking back reproduces it (5.6 m/s against 4.2), the head-on
+/// walk does not today. Red until ACHT-11 stamps or explains the push.
+#[test]
+#[ignore = "ACHT-11: depenetration is unstamped"]
+fn pawns_pushing_pawns_are_clean() {
+    let mut scene = Scene::with(
+        4,
+        CLEAN,
+        false,
+        Setup {
+            server: arm_server,
+            client: arm_client,
+            place: Some(push_place),
+            script_for: Some(push_script),
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    scene.frames(360);
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+}
