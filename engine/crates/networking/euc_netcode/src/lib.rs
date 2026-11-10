@@ -31,6 +31,8 @@
 //! - ACHT-02: [`ServerMotion`] and [`FireBucket`], the server's record of its own step for a
 //!   predicted action, which the game's net layer writes and netcode's verdicts and anti-cheat
 //!   read (module `record`), and `HitRejectReason::FireRate`.
+//! - BEH-10: [`LocalSeats`], the server's own players (fill bots) keyed by reserved
+//!   `ConnectionId`s, whose frames the game puts in [`ServerInputs`] after the take.
 //!
 //! # Deriving `PredictedComponent`
 //!
@@ -237,6 +239,7 @@ mod press;
 mod reconcile;
 mod record;
 mod report;
+mod seats;
 mod smooth;
 mod spawn;
 #[cfg(feature = "tools")]
@@ -300,6 +303,7 @@ pub use reconcile::{
 pub use report::{
     ServerTimingReport, MAX_WIRE_TICK, TIMING_REPORT_SCHEMA_NAME, TIMING_REPORT_SCHEMA_VERSION,
 };
+pub use seats::{bots_to_fill, LocalSeats, MAX_LOCAL_SEATS};
 pub use smooth::{
     decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig, VisualDecay,
 };

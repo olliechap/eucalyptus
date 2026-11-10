@@ -14,6 +14,16 @@
 //! so a client that leaves and one that joins in the same tick have different ids, and the new
 //! one never inherits the old one's state.
 //!
+//! **Server seats** (BEH-10). A bot on a local seat (`ConnectionId::is_local_seat`) is judged
+//! by every validator with the same thresholds as a client: it is stepped and fired by the
+//! server within the same envelopes and buckets, so a finding on it is an engine or gameplay
+//! fault or a validator's false positive, never a player to review. Its events go to the
+//! [`SeatTally`] instead of the case book: counted by kind, code and severity and published as
+//! gauges, with an error log for each `Review` or `Restrict` that passes the rate limit. They
+//! never open a case, never produce an `EnforcementRequest` and are not in
+//! [`AntiCheatServer::take_events`]. Seats are the clean bot set for the checks on the server's
+//! own simulation.
+//!
 //! **Order.** Validators run in registration order and each reports its connections in id order,
 //! so the same inputs give the same events in the same order, and a case book rebuilds from a
 //! replay.
@@ -97,6 +107,104 @@ pub trait ServerValidator: Send + Sync + 'static {
     fn inspect(&mut self, ctx: &InspectCtx<'_>, out: &mut Vec<ViolationEvent>);
 }
 
+/// Findings on the server's own seats (BEH-10), by kind, reason code and severity: the clean
+/// bot set's count for the game team, never a case.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeatTally {
+    counts: BTreeMap<(ViolationKind, u16, Severity), u64>,
+}
+
+/// `anticheat.seat.<kind>.<severity>`, by kind index then severity.
+const SEAT_GAUGES: [[&str; 3]; 7] = [
+    [
+        "anticheat.seat.movement.info",
+        "anticheat.seat.movement.review",
+        "anticheat.seat.movement.restrict",
+    ],
+    [
+        "anticheat.seat.fire_rate.info",
+        "anticheat.seat.fire_rate.review",
+        "anticheat.seat.fire_rate.restrict",
+    ],
+    [
+        "anticheat.seat.line_of_sight.info",
+        "anticheat.seat.line_of_sight.review",
+        "anticheat.seat.line_of_sight.restrict",
+    ],
+    [
+        "anticheat.seat.input.info",
+        "anticheat.seat.input.review",
+        "anticheat.seat.input.restrict",
+    ],
+    [
+        "anticheat.seat.rpc.info",
+        "anticheat.seat.rpc.review",
+        "anticheat.seat.rpc.restrict",
+    ],
+    [
+        "anticheat.seat.integrity.info",
+        "anticheat.seat.integrity.review",
+        "anticheat.seat.integrity.restrict",
+    ],
+    [
+        "anticheat.seat.report.info",
+        "anticheat.seat.report.review",
+        "anticheat.seat.report.restrict",
+    ],
+];
+
+fn severity_index(s: Severity) -> usize {
+    match s {
+        Severity::Info => 0,
+        Severity::Review => 1,
+        Severity::Restrict => 2,
+    }
+}
+
+impl SeatTally {
+    fn add(&mut self, e: &ViolationEvent) {
+        *self
+            .counts
+            .entry((e.kind, e.detail.code, e.severity))
+            .or_default() += 1;
+    }
+
+    /// Findings of `kind` and `code` at `severity`.
+    pub fn count(&self, kind: ViolationKind, code: u16, severity: Severity) -> u64 {
+        self.counts
+            .get(&(kind, code, severity))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Findings at `severity`, every kind and code.
+    pub fn at(&self, severity: Severity) -> u64 {
+        self.counts
+            .iter()
+            .filter(|((_, _, s), _)| *s == severity)
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// Every count, in (kind, code, severity) order.
+    pub fn iter(&self) -> impl Iterator<Item = ((ViolationKind, u16, Severity), u64)> + '_ {
+        self.counts.iter().map(|(k, n)| (*k, *n))
+    }
+
+    /// Writes the counts by kind and severity to diagnostics as `anticheat.seat.*` gauges.
+    pub fn publish(&self, metrics: &euc_diagnostics::Metrics) {
+        let mut sums = [[0u64; 3]; 7];
+        for ((kind, _, severity), n) in &self.counts {
+            sums[kind.index()][severity_index(*severity)] += n;
+        }
+        for (names, row) in SEAT_GAUGES.iter().zip(sums) {
+            for (name, n) in names.iter().zip(row) {
+                metrics.set_gauge(name, i64::try_from(n).unwrap_or(i64::MAX));
+            }
+        }
+    }
+}
+
 /// What one [`AntiCheatServer::tick`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
@@ -110,6 +218,8 @@ pub struct TickReport {
     pub events: u32,
     /// Of those, the ones that opened or updated a case.
     pub cases: u32,
+    /// Events on the server's own seats, tallied instead of filed (BEH-10).
+    pub seat: u32,
 }
 
 /// The server's anti-cheat: validators, the event rate limit and the case book. Not a plugin
@@ -134,6 +244,8 @@ pub struct AntiCheatServer {
     scratch: Vec<ViolationEvent>,
     /// Events filed since the last `take_events`.
     events: Vec<ViolationEvent>,
+    /// Findings on server seats (BEH-10).
+    seats: SeatTally,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +289,7 @@ impl AntiCheatServer {
             limit: BTreeMap::new(),
             scratch: Vec::new(),
             events: Vec::new(),
+            seats: SeatTally::default(),
         }
     }
 
@@ -241,6 +354,12 @@ impl AntiCheatServer {
         self.resets.clear();
         for mut event in self.scratch.drain(..) {
             report.reported += 1;
+            let seat = matches!(event.subject, SubjectId::Connection(id) if ConnectionId(id).is_local_seat());
+            if seat {
+                // Counted whether or not the rate limit passes it.
+                self.seats.add(&event);
+                report.seat += 1;
+            }
             let key = (event.subject, event.kind, event.detail.code);
             match self.limit.get_mut(&key) {
                 // Held back, unless it escalates: a `Review` after an `Info` of the same code
@@ -269,6 +388,20 @@ impl AntiCheatServer {
                     );
                 }
             }
+            if seat {
+                if event.severity >= Severity::Review {
+                    tracing::error!(
+                        "anticheat: a server seat reached {:?} on {} code {} ({} against {}): an \
+                         engine or gameplay fault, or a false positive",
+                        event.severity,
+                        event.kind.name(),
+                        event.detail.code,
+                        event.detail.observed,
+                        event.detail.limit
+                    );
+                }
+                continue;
+            }
             report.events += 1;
             if self.cases.record(self.match_id, event.clone()).is_some() {
                 report.cases += 1;
@@ -293,6 +426,11 @@ impl AntiCheatServer {
     /// The events filed since the last `take_events`, without taking them.
     pub fn events(&self) -> &[ViolationEvent] {
         &self.events
+    }
+
+    /// Findings on the server's own seats (BEH-10).
+    pub fn seat_tally(&self) -> &SeatTally {
+        &self.seats
     }
 
     pub fn cases(&self) -> &CaseBook {

@@ -719,9 +719,7 @@ fn step_weapons_with(
                 world.insert_resource(view);
             }
             // A client's shots are traced on the record, to judge its hit claims.
-            let judge = hitscan
-                && !step.shots.is_empty()
-                && world.get::<euc_replication::Owner>(pawn).is_some();
+            let judge = hitscan && !step.shots.is_empty() && client_owner(world, pawn).is_some();
             if judge {
                 world.insert_resource(HitscanTraces::default());
             }
@@ -758,7 +756,7 @@ fn step_weapons_with(
             // newest recorded tick when it steps (after this tick's physics) back to the view.
             let rewind = server_shot
                 .filter(ShotView::rewinds)
-                .filter(|_| world.get::<euc_replication::Owner>(pawn).is_some())
+                .filter(|_| client_owner(world, pawn).is_some())
                 .map(|s| (cx.tick as f64 - s.view.as_ticks_f64()).max(0.0));
             let drawn = (!server).then(|| DrawnBodies::of(world, pawn));
             crate::projectile::launch_projectiles(
@@ -842,7 +840,7 @@ fn reject_overdrawn(
     overdrawn: &[u32],
     used: &mut [bool; MAX_CLAIMS_PER_FRAME],
 ) {
-    let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+    let Some(conn) = client_owner(world, pawn) else {
         return;
     };
     let claims = cx.hit_claims(world, pawn);
@@ -873,6 +871,17 @@ fn reject_overdrawn(
     world.insert_resource(lag);
 }
 
+/// The connection of the remote client that owns `pawn`: its `Owner`, unless that is one of the
+/// server's own seats (BEH-10). A seat's bot sends no view time and no claims, so its shots are
+/// the server's live trace, as for a pawn no client owns, with no live-fallback count, and it is
+/// never judged for claims.
+pub(crate) fn client_owner(world: &World, pawn: Entity) -> Option<euc_transport::ConnectionId> {
+    world
+        .get::<euc_replication::Owner>(pawn)
+        .map(|o| o.0)
+        .filter(|c| !c.is_local_seat())
+}
+
 /// The server's count of each client's claims this tick that matched no shot it fired.
 fn count_unmatched(
     world: &mut World,
@@ -888,7 +897,7 @@ fn count_unmatched(
         if claims == 0 {
             continue;
         }
-        let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+        let Some(conn) = client_owner(world, pawn) else {
             continue;
         };
         let used = matched
@@ -904,7 +913,7 @@ fn count_unmatched(
 /// The server's view for a client's hitscan shots on `tick` (NETC-06): the world rewound to the
 /// view time its input carried, as the lag compensator checked it (clamped, estimated, or held
 /// at the window's oldest tick), with that check. `None` (the live world) for a pawn no client
-/// owns (the host's, a bot's), and, counted as a live fallback, before the connection's view
+/// owns (the host's, a bot's, a server seat's), and, counted as a live fallback, before the connection's view
 /// times have warmed up or when no rewound view could be built.
 fn server_hitscan_view(
     world: &mut World,
@@ -912,7 +921,7 @@ fn server_hitscan_view(
     cx: &PredictionContext<'_>,
     hitscan: bool,
 ) -> (Option<HitscanView>, Option<ShotView>) {
-    let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+    let Some(conn) = client_owner(world, pawn) else {
         return (None, None);
     };
     let Some(mut lag) = world.remove_resource::<LagCompensator>() else {
@@ -996,7 +1005,7 @@ fn judge_claims(
     shot: Option<ShotView>,
     used: &mut [bool; MAX_CLAIMS_PER_FRAME],
 ) {
-    let Some(conn) = world.get::<euc_replication::Owner>(pawn).map(|o| o.0) else {
+    let Some(conn) = client_owner(world, pawn) else {
         return;
     };
     let claims = cx.hit_claims(world, pawn);

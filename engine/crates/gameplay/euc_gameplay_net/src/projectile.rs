@@ -484,6 +484,8 @@ fn server_refuses(
         .get::<euc_replication::Owner>(s.owner)
         .or_else(|| world.get::<euc_replication::Owner>(s.weapon))
         .map(|o| o.0)
+        // A server seat's projectile is never rewound (BEH-10); no cover count for it.
+        .filter(|c| !c.is_local_seat())
     else {
         return false;
     };

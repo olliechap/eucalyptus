@@ -10,7 +10,8 @@
 //!   `last_taken`: a tick that was synthesised is counted `late` once (a 64-tick bitmask
 //!   remembers which), and anything else is a duplicate. A tick already buffered is a duplicate;
 //!   the first copy wins. Late input is never applied.
-//! - **Hostile input.** A client-set `SYNTHESIZED` flag is cleared and counted; at most
+//! - **Hostile input.** A client-set `SYNTHESIZED` flag is cleared and counted, and so is a
+//!   client-set `BOT` flag (BEH-10: only the server's own seats make bot frames); at most
 //!   [`MAX_MESSAGES_PER_TICK`] messages a tick are decoded, the rest counted as flooded;
 //!   malformed messages are counted and change nothing else.
 //! - **Decoding stops early.** Messages are newest first, so `receive` decodes only down to the
@@ -128,6 +129,9 @@ pub struct InputBufferStats {
     pub malformed: u64,
     /// Received frames with the `SYNTHESIZED` flag set by the client.
     pub forged_flags: u64,
+    /// Received frames with the `BOT` flag set by the client, cleared (BEH-10). An engine tool
+    /// on a client may set it in good faith, so anti-cheat reports it as `Info` only.
+    pub bot_flags: u64,
     /// Messages past [`MAX_MESSAGES_PER_TICK`] in a tick.
     pub flooded: u64,
     /// Timing reports whose margin was at least [`crate::RESYNC_ERROR_MS`] off the target: a
@@ -257,6 +261,10 @@ impl ServerInputBuffer {
             if frame.flags.contains(InputFrameFlags::SYNTHESIZED) {
                 frame.flags.0 &= !InputFrameFlags::SYNTHESIZED;
                 self.stats.forged_flags += 1;
+            }
+            if frame.flags.contains(InputFrameFlags::BOT) {
+                frame.flags.0 &= !InputFrameFlags::BOT;
+                self.stats.bot_flags += 1;
             }
             let tick = frame.tick;
             if tick > high {

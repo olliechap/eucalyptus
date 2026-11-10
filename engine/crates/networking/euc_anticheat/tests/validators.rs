@@ -543,6 +543,10 @@ fn input_counters_report_floods_drops_and_forged_flags() {
     // A forged synthesised flag: no honest path sets one.
     stats(&mut rig, |s| s.forged_flags += 1);
     assert_eq!(codes(&idle(&mut rig, 1)), [(FORGED_FLAG, Severity::Review)]);
+    // A client-set BOT flag, cleared by netcode: only `Info` (BEH-10, A3).
+    idle(&mut rig, 120);
+    stats(&mut rig, |s| s.bot_flags += 2);
+    assert_eq!(codes(&idle(&mut rig, 1)), [(BOT_FLAG, Severity::Info)]);
 }
 
 // ---------- RPCs ----------

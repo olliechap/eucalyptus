@@ -33,7 +33,11 @@
 //! - **Buffer counters.** Growth of netcode's flooded and malformed counts past
 //!   `anticheat.flood_allowance` in the strike window (`INPUT_FLOOD`, `Info`); frames dropped for
 //!   running ahead (`INPUT_AHEAD`, `Info`, `Review` at `anticheat.ahead_count` in the window);
-//!   forged `SYNTHESIZED` flags (`FORGED_FLAG`, `Review`: no honest path sets one).
+//!   forged `SYNTHESIZED` flags (`FORGED_FLAG`, `Review`: no honest path sets one); client-set
+//!   `BOT` flags, which netcode clears (`BOT_FLAG`, `Info`: once cleared it changes nothing, and
+//!   an engine tool on a client may set it in good faith; BEH-10). Nothing exempts a frame from a
+//!   check because it carries `BOT`: a server seat is exempt from nothing either, and only its
+//!   events' destination differs (`AntiCheatServer`'s seat tally).
 //!
 //! The synthesised share and the ahead count are not judged for `anticheat.warmup_s` after a
 //! connection's first frame and after each resync-sized timing report: the jitter buffer fills
@@ -65,6 +69,8 @@ pub mod input_codes {
     pub const INPUT_AHEAD: u16 = 5;
     /// A client-set `SYNTHESIZED` flag.
     pub const FORGED_FLAG: u16 = 6;
+    /// A client-set `BOT` flag, cleared by netcode (BEH-10).
+    pub const BOT_FLAG: u16 = 7;
 }
 use input_codes::*;
 
@@ -470,6 +476,7 @@ impl InputValidator {
         );
         let ahead = grew(now.dropped_out_of_window, before.dropped_out_of_window);
         let forged = grew(now.forged_flags, before.forged_flags);
+        let bot = grew(now.bot_flags, before.bot_flags);
         if flood > 0 {
             let n = c.flood.add(tick, spans.strike, flood);
             if n > u64::from(t.flood_allowance) {
@@ -508,6 +515,9 @@ impl InputValidator {
                 forged as f32,
                 0.0,
             ));
+        }
+        if bot > 0 {
+            out.push(event(conn, tick, BOT_FLAG, Severity::Info, bot as f32, 0.0));
         }
     }
 }

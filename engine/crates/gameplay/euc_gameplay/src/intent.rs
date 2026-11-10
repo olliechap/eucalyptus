@@ -201,6 +201,57 @@ pub fn intent_from_frame(
     .sanitized()
 }
 
+/// The [`InputFrame`] that [`intent_from_frame`] reads back as `intent`: the frame a server-side
+/// bot hands netcode's server step in place of a received one (BEH-10), so it moves and fires
+/// through the same input path as a client. The move axis goes on the move stick's axes when
+/// `layout` has them (exact), else on the four move buttons, each held when its component is at
+/// least 0.5 (the digital read gives -1, 0 or 1). The frame is quantised as a client's is on
+/// the wire (`InputFrame::quantized`). Edges, aim assist and flags are left to the caller; the
+/// device is `Keyboard`.
+pub fn frame_from_intent(
+    intent: &MoveIntent,
+    tick: u64,
+    layout: &InputFrameAssembler,
+    bindings: &IntentBindings,
+) -> InputFrame {
+    let intent = intent.sanitized();
+    let mut frame = InputFrame::new(tick, layout.schema().axes().len());
+    let mut hold = |id: ActionId, down: bool| {
+        if let Some(b) = layout.button_of(id) {
+            frame.set_button(b, down);
+        }
+    };
+    let axis = intent.move_axis;
+    let stick = bindings.move_axis.and_then(|id| layout.axes_of(id));
+    if stick.is_none_or(|(_, y)| y.is_none()) {
+        hold(bindings.right, axis.x >= 0.5);
+        hold(bindings.left, axis.x <= -0.5);
+        hold(bindings.forward, axis.y >= 0.5);
+        hold(bindings.back, axis.y <= -0.5);
+    }
+    hold(bindings.jump, intent.jump);
+    hold(bindings.crouch, intent.crouch);
+    hold(bindings.sprint, intent.sprint);
+    hold(bindings.fire, intent.actions.fire);
+    hold(bindings.aim, intent.actions.aim);
+    hold(bindings.reload, intent.actions.reload);
+    hold(bindings.use_, intent.actions.use_);
+    hold(bindings.melee, intent.actions.melee);
+    if let Some((x, Some(y))) = stick {
+        if let Some(v) = frame.axes.get_mut(x) {
+            *v = axis.x;
+        }
+        if let Some(v) = frame.axes.get_mut(y) {
+            *v = axis.y;
+        }
+    }
+    frame.view.yaw = intent.look_yaw;
+    frame.view.pitch = intent.look_pitch;
+    // Quantised as a client's frame is on the wire, so a bot's intent loses exactly the
+    // precision a player's does (BEH-10 review, I1).
+    frame.quantized(layout.schema())
+}
+
 /// What a behaviour brain asks its pawn to do, in world terms. [`PawnCommand::to_intent`] turns
 /// it into the same [`MoveIntent`] a player's input makes, so a bot moves, fires and reloads
 /// through the controller path players use, with no shortcut into movement or weapons.
