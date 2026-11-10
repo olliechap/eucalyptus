@@ -25,6 +25,7 @@ euc_kernel = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_netcode = { workspace = true }
 euc_physics = { workspace = true }
+euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
@@ -34,6 +35,8 @@ euc_transport = { workspace = true }
 # only: euc_anticheat never depends on this crate, so no cycle forms, and it turns on no feature
 # of a normal dependency (reviews/acht02-plan-review.md, Q4).
 euc_anticheat = { workspace = true }
+# tests/bot_fill.rs gives its fill bots brains (BEH-10).
+euc_behavior = { workspace = true }
 euc_kernel = { workspace = true }
 # tests/visibility.rs reads the server's noises (GAME-42).
 euc_audio_types = { workspace = true }

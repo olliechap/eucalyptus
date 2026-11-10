@@ -203,6 +203,10 @@ const SPARE_DATAGRAMS: usize = MAX_PACKETS_PER_FLUSH + 1;
 /// Spare payload buffers per endpoint.
 pub(crate) const SPARE_PAYLOADS: usize = 1024;
 const SLOT_BITS: u32 = 14;
+/// The largest id transport allocates: generation 1023 above the last slot.
+const MAX_TRANSPORT_ID: u32 = (1023 << SLOT_BITS) | ((1 << SLOT_BITS) - 1);
+// Local seats (BEH-10) never collide with a transport connection.
+const _: () = assert!(MAX_TRANSPORT_ID < ConnectionId::LOCAL_SEAT_BASE);
 
 struct ClientHandshake {
     token: ConnectToken,
@@ -439,14 +443,23 @@ impl Endpoint {
         (id.0 & ((1 << SLOT_BITS) - 1)) as usize
     }
 
+    /// The connection with this id; `None` for a closed one and for a local seat.
     pub fn connection(&self, id: ConnectionId) -> Option<&Connection> {
+        if id.is_local_seat() {
+            return None;
+        }
         self.slots
             .get(Self::slot_of(id))?
             .as_ref()
             .filter(|c| c.id == id)
     }
 
+    /// The connection with this id; `None` for a closed one and for a local seat, so nothing
+    /// is ever sent to a seat.
     pub fn connection_mut(&mut self, id: ConnectionId) -> Option<&mut Connection> {
+        if id.is_local_seat() {
+            return None;
+        }
         self.slots
             .get_mut(Self::slot_of(id))?
             .as_mut()
@@ -587,6 +600,7 @@ impl Endpoint {
 
     /// Closes a connection. Disconnect packets go out on the next flush; the event arrives on
     /// the next poll.
+    /// A local seat has no connection, so this does nothing for one.
     pub fn disconnect(&mut self, id: ConnectionId, reason: DisconnectReason) {
         let Some(conn) = self.connection_mut(id) else {
             return;
@@ -2216,6 +2230,50 @@ mod tests {
             assert!(bodies.len() <= crate::connection::SPARE_BODIES);
             assert!(bodies.sizes_bounded());
         }
+    }
+
+    /// BEH-10 S1: a local seat is never a transport id, allocation never returns one, and an
+    /// endpoint given a seat (even one whose low bits name a live slot) finds no connection, so
+    /// a stray send or kick on a seat cannot touch a real client.
+    #[test]
+    fn a_local_seat_is_never_a_connection() {
+        const {
+            assert!(MAX_TRANSPORT_ID < ConnectionId::LOCAL_SEAT_BASE);
+            // Transport ids fit the 24-bit header field.
+            assert!(MAX_TRANSPORT_ID < 1 << 24);
+        }
+        let seat = ConnectionId::local_seat(3, 7);
+        assert!(seat.is_local_seat());
+        assert_eq!(seat.seat(), Some((3, 7)));
+        assert_ne!(ConnectionId::local_seat(3, 8), seat);
+        assert!(
+            seat > ConnectionId(MAX_TRANSPORT_ID),
+            "seats sort after every client"
+        );
+        let (_client, mut server, _cid, sid, _now) = connected_pair();
+        assert!(!sid.is_local_seat() && sid.seat().is_none());
+        // A seat whose low bits are the live connection's slot.
+        let slot = Endpoint::slot_of(sid) as u32;
+        let aliased = ConnectionId(ConnectionId::LOCAL_SEAT_BASE | slot);
+        for id in [seat, aliased] {
+            assert!(server.connection(id).is_none());
+            assert!(server.connection_mut(id).is_none());
+            assert!(server.packet_log(id, 1_000_000).is_none());
+            server.disconnect(id, DisconnectReason::Kicked);
+        }
+        assert!(server.connection(sid).unwrap().is_connected());
+        // Every generation of every slot transport hands out stays below the seats.
+        let mut ids = 0;
+        while let Some((slot, id)) = server.allocate() {
+            assert!(!id.is_local_seat(), "{id:?}");
+            server.free.push(slot);
+            server.active -= 1;
+            ids += 1;
+            if ids > 3 * 1023 {
+                break;
+            }
+        }
+        assert!(ids > 1023, "the generations wrapped");
     }
 
     /// TRAN-12 review B1: `send` and `send_with` refuse a connection that is not connected, on

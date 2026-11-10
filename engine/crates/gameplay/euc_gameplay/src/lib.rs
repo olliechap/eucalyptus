@@ -99,8 +99,8 @@ pub use effects::{
 };
 pub use error::GameplayError;
 pub use intent::{
-    intent_from_actions, intent_from_frame, look_angles, IntentBindings, MoveIntent, PawnActions,
-    PawnCommand,
+    frame_from_intent, intent_from_actions, intent_from_frame, look_angles, IntentBindings,
+    MoveIntent, PawnActions, PawnCommand,
 };
 pub use interaction::{
     find_focus, request_use, run_interaction, Carried, InteractAction, InteractOutcome,

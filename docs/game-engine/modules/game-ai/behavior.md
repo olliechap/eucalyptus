@@ -46,7 +46,9 @@
 
 **Done (smoke in sight checks, GAME-32).** `SightBlockers` is a resource of plain `euc_math::SightVolume`s and a blocking depth that gameplay writes each tick, since this crate sits below gameplay. Perception does not see a sight point when the volumes' summed optical depth from the eye reaches the blocking depth, and the EQS `LineOfSight` test fails there too (`EqsEnv::sight_blockers`). Tests are in gameplay's `tests/sight.rs`.
 
-**Still to do.** Taking cover and flanking from squad orders, threat maps, the studio debugger panel, utility sets, GOAP and the intent layer. Brains do not request paths yet.
+**Done (server bot fill, BEH-10).** A fill bot plays on one of the dedicated server's own seats: a `ConnectionId` in the range transport never allocates (`ConnectionId::local_seat`, with a generation per seat number), listed in netcode's `LocalSeats`. Its pawn's `Owner` is the seat, so netcode's server prediction steps it like a client's pawn. `gameplay_net.bot_frames` (`BotSeatsPlugin`) runs after netcode's take and `gameplay.bot_controllers` and before the first server prediction system, and turns each bot's controller intent into the seat's input frame with `euc_gameplay::frame_from_intent`: quantised as a client's frame is, with `BOT` set and the device kind its turning model matches (`Mouse`). An idle seat gets an empty `BOT` frame. A bot moves, fires (spending its weapon's `FireBucket`) and is recorded through the one server step, so a replay reproduces it without its brain. Anti-cheat judges seats with every validator and puts their findings in a seat tally, never a case. `seat_bot`, `unseat_bot`, `hand_to_client` and `hand_to_seat` move a pawn between a seat and a client. `ai.bot_fill` is the participant count to fill to (Session scope); nothing reads it yet. In `euc_gameplay_net/tests/bot_fill.rs`, 12 bots and 4 clients run 60 s with no stuck bot, every bot walking at least 10 m and firing, and no `Review` or `Restrict`.
+
+**Still to do.** The dedicated server's session start reading `ai.bot_fill` and opening and closing seats as clients join and leave, and backfill of a living bot by a human (BEH-16). Taking cover and flanking from squad orders, threat maps, the studio debugger panel, utility sets, GOAP and the intent layer. Brains do not request paths yet.
 
 ## Purpose and scope
 
@@ -262,8 +264,9 @@ directly tunable per encounter.
 For a responsive feel against bots and NPCs: reaction time is sampled from a per-difficulty
 distribution (e.g. Normal: 280 ms ± 60 ms) from first sighting to first shot; aim error starts as a
 cone (e.g. 3°) that shrinks over 1.5 s on target and grows with target angular velocity; all of it
-is deterministic per seed. Bots use the same `HitClaim` path as players through gameplay on the
-server; they never get hitscan shortcuts.
+is deterministic per seed. Bots fire through the same gameplay weapon step as players on the
+server; their shots resolve by the server's own trace at the live tick, as a client's damage does,
+with no claim and no rewind. They never get hitscan shortcuts.
 
 ### Driver task
 

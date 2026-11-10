@@ -82,7 +82,8 @@ fn place_of(world: &World, e: Entity) -> Option<WorldPos> {
 ///
 /// - Each replicated entity's `NetOrigin` follows [`place_of`], written only when it moved, so
 ///   an entity that stands still costs the relevancy pass nothing new.
-/// - Each pawn with an `Owner` sets its owner's view point: the pawn's eye (`eye_of`, from
+/// - Each pawn with an `Owner` that is a client, not a server seat (BEH-10), sets its owner's
+///   view point: the pawn's eye (`eye_of`, from
 ///   replicated pawn state) looking along its input's look (`look_of`), zero when it has none;
 ///   in third person ([`NetViewKind`]) the centre of its camera's boom (ACHT-03).
 ///   Nothing comes from the client but the input the pawn already steps with. A client with no
@@ -111,6 +112,8 @@ pub(crate) fn publish_interest(world: &mut World) {
         .query_filtered::<(Entity, &Owner), With<NetPawn>>()
         .iter(world)
         .map(|(e, o)| (e, *o))
+        // A server seat's bot (BEH-10) is no client: nothing is sent to it, so it has no view.
+        .filter(|(_, o)| !o.0.is_local_seat())
         .collect();
     owned.sort_unstable_by_key(|(e, _)| e.to_bits());
     if owned.is_empty() {

@@ -45,6 +45,11 @@
 //!   each pawn's `ServerMotion` ([`RECORD_MOTION`]), and each server shot spends its weapon's
 //!   `FireBucket`, a shot that overdraws it being refused (`HitRejectReason::FireRate`).
 //!
+//! - Server bot fill (BEH-10): a fill bot is a pawn owned by one of the server's local seats
+//!   ([`seat_bot`]); [`BOT_FRAMES`] turns its bot controller's intent into the seat's input
+//!   frame, so the one server step moves and fires it as a player, and [`hand_to_client`] gives
+//!   its pawn to a human who takes its place.
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
@@ -61,6 +66,7 @@ mod mirror;
 mod plugin;
 mod projectile;
 mod record;
+mod seats;
 mod sight;
 mod validation;
 mod weapon;
@@ -80,6 +86,10 @@ pub use projectile::{
 };
 pub use record::{
     mark_discontinuity, MotionDiscontinuity, RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,
+};
+pub use seats::{
+    bot_frames, hand_to_client, hand_to_seat, seat_bot, unseat_bot, BotSeatsPlugin, SeatDevice,
+    BOT_FRAMES,
 };
 pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
 pub use validation::{
