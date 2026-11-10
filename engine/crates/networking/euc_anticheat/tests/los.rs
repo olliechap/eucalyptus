@@ -195,6 +195,61 @@ fn a_clear_hit_and_the_shooter_and_target_do_not_count() {
     assert_eq!(sampler.stats().checked, 1);
 }
 
+/// A headshot whose line passes the target's own chest zone first: zones under the target (and
+/// the shooter) by `ChildOf` are its own body, so they never block. Another pawn's zone in the
+/// way does.
+#[test]
+fn the_targets_own_hit_zones_do_not_block() {
+    use euc_ecs::ChildOf;
+    use euc_gameplay::{HitZone, HitZoneCollider};
+    let mut f = Fixture::new();
+    // The target pawn's chest zone at x = 4 and its head zone at x = 5, children of the pawn.
+    let zone = |f: &mut Fixture, owner: Entity, x: f64, zone: HitZone| {
+        let e = f.world.spawn();
+        f.world.insert(e, HitZoneCollider { owner, zone }).unwrap();
+        f.world.insert(e, ChildOf(owner)).unwrap();
+        let body = f
+            .physics()
+            .create_body(&BodyDesc {
+                entity: Some(e),
+                ..BodyDesc::new(BodyKind::Kinematic, wp(x, 0.0, 0.0))
+            })
+            .unwrap();
+        f.physics()
+            .attach_collider(
+                body,
+                &ColliderDesc {
+                    hit_relevant: true,
+                    ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.3, 0.3, 0.3)))
+                },
+            )
+            .unwrap();
+        e
+    };
+    let target = f.target;
+    zone(&mut f, target, 4.0, HitZone::Body);
+    zone(&mut f, target, 5.0, HitZone::Head);
+    f.step(10);
+    let mut sampler = LosSampler::new(1, 16);
+    let mut row = f.hit(5, confirmed(), LayerMask::ALL);
+    // A headshot: the trace names the pawn and ends on the head's near face.
+    if let Some(t) = row.trace.as_mut() {
+        t.end = wp(4.7, 0.0, 0.0);
+    }
+    let out = f.inspect(&mut sampler, 100, &[row]);
+    assert!(out.is_empty(), "{out:?}");
+    // Another pawn's zone on the line blocks.
+    let other = f.world.spawn();
+    zone(&mut f, other, 0.0, HitZone::Body);
+    f.step(1);
+    let mut row = f.hit(11, confirmed(), LayerMask::ALL);
+    if let Some(t) = row.trace.as_mut() {
+        t.end = wp(4.7, 0.0, 0.0);
+    }
+    let out = f.inspect(&mut sampler, 101, &[row]);
+    assert_eq!(out.len(), 1, "{out:?}");
+}
+
 #[test]
 fn a_hit_through_what_bullets_pass_is_not_reported() {
     let mut f = Fixture::new();
