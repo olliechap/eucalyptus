@@ -57,6 +57,21 @@
             phase: 5,
             spec: "Data formats and schemas",
         ),
+        (
+            // PKG-03 (plan review, 2026-11-09): empty means FROM scratch, so the packer requires
+            // a static binary. A named base is recorded in the image's annotations; assembling
+            // the binary onto it is a later step.
+            key: "package.server_base_image",
+            name: "Server base image",
+            help: "The container image a dynamically linked dedicated server is assembled onto, as name or name@sha256:<digest>. Empty builds the server image from scratch and requires a statically linked server binary.",
+            section: "Server image",
+            kind: Text,
+            default: "",
+            scope: Project,
+            live: true,
+            phase: 3,
+            spec: "Server images and certification",
+        ),
     ],
     rules: [],
 )
