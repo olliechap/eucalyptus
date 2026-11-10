@@ -1056,7 +1056,10 @@ fn judge_claims(
                 origin: t.origin,
                 end: position,
                 shooter: pawn,
-                target,
+                // The pawn, for a hit on one of its hit zones.
+                target: world
+                    .get::<euc_gameplay::HitZoneCollider>(target)
+                    .map_or(target, |z| z.owner),
                 layers,
             }),
             _ => None,
