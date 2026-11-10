@@ -255,14 +255,21 @@ fn out_of_window_inputs_are_dropped() {
 #[test]
 fn hostile_client_cannot_break_the_buffer() {
     let schema = typical_schema();
-    // A forged SYNTHESIZED flag is cleared and counted; other client flags stay.
+    // Forged SYNTHESIZED and BOT flags are cleared and counted apart (BEH-10: only the
+    // server's seats make bot frames); other client flags stay.
     let mut b = buffer(&schema);
     let mut forged = play_frame(10, &schema);
-    forged.flags = InputFrameFlags(InputFrameFlags::SYNTHESIZED | InputFrameFlags::BOT);
+    forged.flags = InputFrameFlags(
+        InputFrameFlags::SYNTHESIZED | InputFrameFlags::BOT | InputFrameFlags::RECORDED,
+    );
     b.receive(&message(&[forged], &schema), 9.0, 10);
     assert_eq!(b.stats().forged_flags, 1);
+    assert_eq!(b.stats().bot_flags, 1);
     match b.take(10).unwrap() {
-        TakenInput::Real(f) => assert_eq!(f.flags, InputFrameFlags(InputFrameFlags::BOT)),
+        TakenInput::Real(f) => {
+            assert_eq!(f.flags, InputFrameFlags(InputFrameFlags::RECORDED));
+            assert!(!f.flags.contains(InputFrameFlags::BOT));
+        }
         other => panic!("{other:?}"),
     }
 

@@ -389,6 +389,7 @@ mod tests {
         events: Vec<ViolationEvent>,
         hz: u32,
         reset: bool,
+        owner: Option<ConnectionId>,
     }
 
     impl Rig {
@@ -420,6 +421,7 @@ mod tests {
                 events: Vec::new(),
                 hz,
                 reset: false,
+                owner,
             };
             rig.sample();
             rig
@@ -433,6 +435,15 @@ mod tests {
         }
 
         fn sample(&mut self) {
+            self.write();
+            let conns = [self.owner.unwrap_or(C)];
+            let resets: &[ConnectionId] = if self.reset { &conns } else { &[] };
+            let ctx = InspectCtx::new(&self.world, self.tick, self.hz, &conns, &[], resets);
+            self.v.inspect(&ctx, &mut self.events);
+        }
+
+        /// The pawn's motion sample at the current tick, into the record.
+        fn write(&mut self) {
             let m = ServerMotion {
                 tick: self.tick,
                 feet: WorldPos(DVec3::new(self.x, self.y, 0.0)),
@@ -443,10 +454,6 @@ mod tests {
                 discontinuity_tick: self.disc,
             };
             self.world.insert(self.pawn, m).unwrap();
-            let conns = [C];
-            let resets: &[ConnectionId] = if self.reset { &conns } else { &[] };
-            let ctx = InspectCtx::new(&self.world, self.tick, self.hz, &conns, &[], resets);
-            self.v.inspect(&ctx, &mut self.events);
         }
 
         /// One tick at `speed` m/s along +X, rising `dy` metres.
@@ -574,6 +581,47 @@ mod tests {
             (r.events[0].severity, r.events[0].detail.code),
             (Severity::Info, NO_DATA)
         );
+    }
+
+    #[test]
+    fn a_seats_excess_is_tallied_and_logged_and_the_case_book_stays_empty() {
+        use crate::{AntiCheatServer, CaseBook, CasePolicy, MatchId};
+        // A server seat's pawn (BEH-10), judged by the server's own scheduler.
+        let seat = ConnectionId::local_seat(0, 1);
+        let mut r = Rig::new(Some(seat));
+        let counters = Arc::new(CheckCounters::default());
+        let mut ac =
+            AntiCheatServer::new(MatchId(1), HZ, 1.0, CaseBook::new(CasePolicy::default()));
+        ac.register_validator(Box::new(MovementValidator::new(
+            1.05,
+            Arc::clone(&counters),
+        )));
+        let step = |r: &mut Rig, ac: &mut AntiCheatServer, speed: f64| {
+            r.tick += 1;
+            r.x += speed / f64::from(r.hz);
+            r.write();
+            ac.tick(&r.world, r.tick, &[seat, C])
+        };
+        for _ in 0..60 {
+            step(&mut r, &mut ac, 6.5);
+        }
+        let report = step(&mut r, &mut ac, 20.0);
+        assert_eq!((report.reported, report.seat, report.events), (1, 1, 0));
+        let tally = ac.seat_tally().clone();
+        assert_eq!(
+            tally.count(ViolationKind::Movement, HORIZONTAL, Severity::Review),
+            1
+        );
+        assert_eq!(tally.at(Severity::Review), 1);
+        assert!(ac.take_events().is_empty());
+        assert_eq!(ac.cases().counts().cases_opened, 0);
+        assert!(ac.live_case_of(SubjectId::Connection(seat.0)).is_none());
+        // Counted with the owned pawns, not as unowned (A2: that count is for NPCs).
+        assert_eq!(counters.movement_excess(), 1);
+        assert_eq!(counters.movement_excess_unowned(), 0);
+        let metrics = euc_diagnostics::Metrics::default();
+        tally.publish(&metrics);
+        assert_eq!(metrics.gauge("anticheat.seat.movement.review"), 1);
     }
 
     #[test]

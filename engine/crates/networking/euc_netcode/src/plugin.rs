@@ -810,6 +810,11 @@ impl NetcodeClient {
 
 /// Each connection's frame for the tick being simulated, and the host's: a world resource the
 /// server's prediction systems read, reused tick to tick.
+///
+/// The take clears every map and fills them for the transport connections. A local seat
+/// ([`crate::LocalSeats`], BEH-10) gets its frame in `by_connection` from the game's world
+/// schedule after the take and before [`SERVER_BEFORE`]; it has no view, claims or stats.
+/// Seats sort after every client.
 #[derive(Debug, Default)]
 pub struct ServerInputs {
     pub tick: u64,
@@ -1056,6 +1061,9 @@ impl NetcodeServer {
 fn install_server_systems(world: &mut World, server: PredictionServer) {
     let server = Arc::new(Mutex::new(server));
     world.insert_resource(ServerInputs::default());
+    if world.resource::<crate::LocalSeats>().is_none() {
+        world.insert_resource(crate::LocalSeats::default());
+    }
     let access: &'static [&'static str] = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
     let before = Arc::clone(&server);
     world.add_system_between(

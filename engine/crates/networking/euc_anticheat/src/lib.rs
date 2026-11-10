@@ -52,7 +52,7 @@ pub use los::{los_codes, LosSampler, LosStats, EVERY_HIT_SHOTS};
 pub use motion::{movement_codes, CheckCounters, MovementValidator};
 pub use rpc::{rpc_codes, RpcRejectionCounter, RpcThresholds};
 pub use settings::AntiCheatSettings;
-pub use validate::{AntiCheatServer, InspectCtx, ServerValidator, TickReport};
+pub use validate::{AntiCheatServer, InspectCtx, SeatTally, ServerValidator, TickReport};
 pub use visibility::{
     install_visibility, visibility_gather, VisibilityConfig, VisibilityCounters, VisibilityError,
     VisibilityFrame, VisibilityPolicy, VisibilityState, VisibilityTuning, GATHER_AFTER,

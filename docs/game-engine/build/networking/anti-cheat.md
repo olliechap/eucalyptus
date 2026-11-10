@@ -435,7 +435,7 @@ C2) and online services can purge sanction holds for it (ONLN-12).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-06, REPL-03 | todo |
+| P3b | M | ACHT-06, REPL-03, ACHT-11 | todo |
 
 **Scope.** Send the attestation and heartbeats as anti-cheat messages on a reliable channel
 after replication's `Hello` passes. The server calls `connect` there, runs the monitor in its
@@ -452,6 +452,37 @@ restriction or a ban (`reviews/tran17-plan-review.md`). `TransportStats::malform
 that fail to open (`reviews/tran17-pr384-review.md`, N1).
 
 **Spec.** How it works, Integrity; task slicing step 6.
+
+### ACHT-11 Pawn pushes in the motion record
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ACHT-02 | todo |
+
+**Goal.** A pawn pushed by another pawn is not a movement finding. The character controller's
+`depenetrate` (`euc_physics` `character.rs`) moves a capsule out of whatever it overlaps,
+another pawn included, inside the pawn's own `move_character`, so the push is part of the pawn's
+own step with no discontinuity stamp, and ACHT-02's gain rule reads it as speed above the
+ceiling. BEH-10's bot fill soak found it: a client walking back into a bot's lane gave 170
+`Review` findings on that one seat at 7.97 m/s against a 4.2 m/s ceiling
+(`reviews/beh10-pr407-review.md`, 2.4). It would hit honest players the same way, so ACHT-10
+waits for this WP before any human gets a case from the server loop.
+
+**Scope.** `MoveResult` (or the controller) reports the step's depenetration displacement;
+`gameplay_net.record_motion` stamps a discontinuity, or adds the displacement to the motion it
+explains, when it is over a threshold, so the gain is judged on the pawn's own intent. The
+threshold is a new setting in `anti-cheat.settings.ron`, not live until it is read. Then the
+BEH-10 soak's clients go back to their original place beside the bots
+(`euc_gameplay_net/tests/bot_fill.rs`, `client_place`), which they left only because of this.
+
+**Tests.** `pawns_pushing_pawns_are_clean` in `euc_gameplay_net/tests/anticheat.rs` is ignored
+until this WP and must pass with it. Two pawns walk into each other head-on, and one sprints into
+a pawn walking back into it. Today the sprint case fails, at 5.6 m/s against a 4.2 m/s ceiling.
+The head-on walk is clean, and it stays in as a regression. Add cases as the work finds them,
+such as a pawn walking into a standing one at an angle.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay_net -p euc_anticheat`;
+`cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 
