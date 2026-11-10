@@ -28,6 +28,7 @@ mod event;
 mod fire;
 mod input;
 pub mod integrity;
+mod los;
 mod motion;
 mod rpc;
 mod settings;
@@ -47,6 +48,7 @@ pub use fire::{
 pub use input::{
     input_codes, InputLimits, InputThresholds, InputValidator, UnknownAxis, MAX_SYNTH_WINDOW_TICKS,
 };
+pub use los::{los_codes, LosSampler, LosStats, EVERY_HIT_SHOTS};
 pub use motion::{movement_codes, CheckCounters, MovementValidator};
 pub use rpc::{rpc_codes, RpcRejectionCounter, RpcThresholds};
 pub use settings::AntiCheatSettings;

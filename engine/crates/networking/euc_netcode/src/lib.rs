@@ -277,7 +277,7 @@ pub use interp::{
     INTERPOLATION_STATES,
 };
 pub use lagcomp::{
-    ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitVerdict,
+    ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitTrace, HitVerdict,
     LagCompensationConfig, LagCompensationStats, LagCompensator, ShotView, VerdictCounts,
     ViewCheck, ViewMeasure, VIEW_WARMUP_SAMPLES,
 };
