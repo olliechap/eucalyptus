@@ -80,7 +80,7 @@ run).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | BUILD-07, KERN-10 | todo |
+| P3b | M | BUILD-07, KERN-10 | review |
 
 **Goal.** `euc-package --target linux-server` builds a dedicated server from the `server-ship`
 profile into an OCI image descriptor (a Dockerfile-free layout: rootfs tarball, config JSON, the
@@ -99,6 +99,35 @@ the base image reference as a setting for that person to fill.
 **Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
 
 **Review.** A person reviews the base image and the non-root user before the first image is used.
+
+**Built.** Under the plan review's rulings (`reviews/pkg03-plan-review.md`, Decision Maker,
+2026-11-09; the base-image and user person checks taken, delegated):
+
+- **Target.** No new variant: `--target linux-server` parses to `DedicatedServer` with this
+  machine's CPU, and `linux-server-x86_64` or `linux-server-arm64` names one.
+- **Layout.** `src/server_image.rs` writes an OCI image layout: `oci-layout`, `index.json`,
+  `blobs/sha256/` (one uncompressed tar layer, the config, the manifest) and `images/server.json`.
+  Deterministic: mtime 0, uid and gid 0, explicit modes, sorted entries, canonical JSON.
+  Compression is in the spec's Still to do.
+- **Digests.** `ServerImage.digest` stays the blake3 of the manifest bytes and `oci_digest` adds
+  their sha256 (`sha2`, already in the workspace); the type change is a Resolution beside the
+  spec's descriptor row.
+- **User and command.** `65532:65532`; `Entrypoint ["/server/<bin>"]`, an empty `Cmd`;
+  `<port>/udp` exposed and the `org.eucalyptus.health-port` label.
+- **Base.** `package.server_base_image` (new, live, empty by default) empty means `FROM
+  scratch`: the packer refuses a binary with `PT_INTERP` or `DT_NEEDED`. A named base goes in the
+  `org.opencontainers.image.base.*` annotations with `needs_base: true`; assembly is in Still to
+  do.
+- **Proof.** Sides from `cargo metadata` over the `cargo tree` closure of the game's build with
+  its resolved features; a `client` or `tool` crate or an `editor` or `tools` feature refuses the
+  pack; `FeatureProof` in the labels and the descriptor.
+- **Tests.** `tests/server_image.rs`: `server_image_is_deterministic`,
+  `server_image_has_no_client_crate`, `the_closure_comes_from_cargo_tree_and_metadata`,
+  `runs_as_non_root`, `the_entrypoint_names_the_packed_binary`,
+  `a_static_binary_packs_and_a_dynamic_one_is_refused` (fixture ELFs, and the host's `/bin/sh`
+  read as dynamic), `a_binary_for_the_wrong_arch_is_refused` (machine and type checked with or
+  without a base, and a crafted header is truncated, never a panic; review C1 of #405), `the_base_image_setting_is_declared_and_read`,
+  `linux_server_names_the_dedicated_server_target`.
 
 ### PKG-04 Warm-up that lasts past the first launch
 

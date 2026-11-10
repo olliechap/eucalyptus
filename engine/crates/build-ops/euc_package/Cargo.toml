@@ -20,6 +20,10 @@ required-features = ["tools"]
 name = "end_to_end"
 required-features = ["tools"]
 
+[[test]]
+name = "server_image"
+required-features = ["tools"]
+
 # Packs a stand-in install and warms its payload on a real device.
 [[test]]
 name = "prewarm"
@@ -37,6 +41,7 @@ tools = [
     "dep:euc_kernel",
     "dep:euc_reflect",
     "dep:serde_json",
+    "dep:sha2",
     "dep:zip",
 ]
 # The first-launch PSO warm-up on the game's device (`prewarm`): finds the package from the
@@ -59,6 +64,8 @@ euc_rhi = { workspace = true, optional = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
+# OCI digests for the server image (PKG-03): registries address blobs by sha256.
+sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 zip = { workspace = true, optional = true }
 

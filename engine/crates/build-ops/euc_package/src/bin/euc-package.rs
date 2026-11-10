@@ -8,6 +8,8 @@
 //!     [--runtime <dir>] [--pso <dir>] [--content-licences <file>] [--licence-texts <dir>]
 //!     [--product <name>] [--version <text>] [--bundle-id <id>] [--shipping]
 //!     [--store-config <file>] [--upload] [--engine <dir>]
+//! euc-package package --target linux-server[-x86_64|-arm64] --game <crate> --binary <file>
+//!     --port <udp port> --out <dir> [--features <list>] [--licence-texts <dir>] [--engine <dir>]
 //! euc-package verify <archive.zip> --trust <key.pub>... [--dev]
 //! euc-package keygen --out <file> [--release]
 //! euc-package notices --game <crate> --out <dir> [--platform ..] [--arch ..] [--features ..]
@@ -42,6 +44,8 @@ const ENV_KEY: &str = "EUC_PACKAGE_KEY";
 
 const USAGE: &str = "\
 Usage: euc-package package --game <crate> --out <dir> --key <file> [options]
+       euc-package package --target linux-server --game <crate> --binary <file>
+                           --port <udp port> --out <dir> [options]
        euc-package verify <archive.zip> --trust <key.pub>... [--dev]
        euc-package keygen --out <file> [--release]
        euc-package notices --game <crate> --out <dir> [options]
@@ -69,6 +73,13 @@ package options:
   --store-config <file>            store ids for --store steam
   --upload                         hand the build to the store tool when it is configured
   --engine <dir>                   the engine workspace (default: found from here)
+
+package --target linux-server (the dedicated server's OCI image; no signing key):
+  --target linux-server[-x86_64|-arm64]
+                                   linux-server is this machine's CPU
+  --binary <file>                  the server-ship binary (xtask build --profile server-ship)
+  --port <port>                    the transport port, exposed over UDP
+  package.server_base_image empty means FROM scratch: the binary must be static
 
 The signing key comes from --key or EUC_PACKAGE_KEY and must live outside the repo.";
 
@@ -303,6 +314,9 @@ fn notices(args: &Args, game: &Game, product: &str) -> Result<Notices, String> {
 }
 
 fn package(args: &Args) -> Result<(), String> {
+    if let Some(target) = args.get("target") {
+        return server_image(args, target);
+    }
     args.check_known(&[
         "game",
         "platform",
@@ -487,6 +501,97 @@ fn package(args: &Args) -> Result<(), String> {
     } else {
         println!("upload: not asked for; pass --upload to hand the build to the store tool");
     }
+    Ok(())
+}
+
+/// `package --target linux-server`: the dedicated server's OCI image layout from a
+/// `server-ship` binary (PKG-03).
+fn server_image(args: &Args, target: &str) -> Result<(), String> {
+    use euc_package::server_image::{
+        build_closure, build_server_image, BaseImage, ServerImageInput,
+    };
+    use euc_package::BuildId;
+    args.check_known(&[
+        "target",
+        "game",
+        "binary",
+        "features",
+        "port",
+        "out",
+        "content-licences",
+        "licence-texts",
+        "product",
+        "engine",
+    ])?;
+    let target = PlatformTarget::parse_server(target).ok_or_else(|| {
+        format!(
+            "unknown target {target:?}: linux-server, linux-server-x86_64 or linux-server-arm64"
+        )
+    })?;
+    let mut game = game(args, PcStore::Sideload)?;
+    game.target = target;
+    let out = PathBuf::from(args.require("out")?);
+    let binary_path = args.path("binary").ok_or(
+        "--binary is required: build it with `cargo run -p xtask -- build --profile server-ship -p <game>`",
+    )?;
+    let port: u16 = args
+        .require("port")?
+        .parse()
+        .map_err(|_| "--port must be a UDP port number".to_string())?;
+    let settings = PackageSettings::load(&game.project).map_err(|err| err.to_string())?;
+    let base = BaseImage::parse(&settings.server_base_image).map_err(|err| err.to_string())?;
+    let product = args.get("product").unwrap_or(&game.name).to_string();
+    println!(
+        "closure: cargo tree for {} on {}",
+        game.name,
+        target.triple()
+    );
+    let (crates, features) =
+        build_closure(&game.engine, &game.name, target.triple(), &game.features)
+            .map_err(|err| err.to_string())?;
+    let notices = notices(args, &game, &product)?;
+    let binary =
+        std::fs::read(&binary_path).map_err(|err| format!("{}: {err}", binary_path.display()))?;
+    let binary_name = binary_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the binary has no file name")?
+        .to_string();
+    let layout = build_server_image(&ServerImageInput {
+        binary_name: &binary_name,
+        binary: &binary,
+        notices: &notices.to_text(),
+        build_id: BuildId::from_digest(euc_package::Digest::of(&binary)),
+        arch: target.arch(),
+        health_port: port,
+        crates: &crates,
+        features: &features,
+        base,
+    })
+    .map_err(|err| err.to_string())?;
+    let dir = out.join(format!("{product}-{}.oci", target.tag()));
+    if dir.exists() {
+        return Err(format!(
+            "{} already exists; remove it or pick another --out",
+            dir.display()
+        ));
+    }
+    layout.write(&dir).map_err(|err| err.to_string())?;
+    let image = &layout.image;
+    println!(
+        "server image: {} ({} workspace crates, editor and tools off), {} blake3 {}, user {}, \
+         entrypoint {}, port {port}/udp{}",
+        dir.display(),
+        crates.len(),
+        image.oci_digest,
+        image.digest,
+        image.user,
+        image.entrypoint.join(" "),
+        match &image.base {
+            Some(base) => format!(", needs assembly onto {}", base.name),
+            None => ", from scratch".into(),
+        }
+    );
     Ok(())
 }
 

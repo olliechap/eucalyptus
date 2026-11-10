@@ -55,6 +55,18 @@ impl PlatformTarget {
         Some(Self::pc(PcOs::host()?, Arch::host()?, store))
     }
 
+    /// A dedicated server target by name: `linux-server` (this machine's CPU, else x86_64),
+    /// `linux-server-x86_64` or `linux-server-arm64`.
+    pub fn parse_server(text: &str) -> Option<Self> {
+        let arch = match text.strip_prefix("linux-server")? {
+            "" => Arch::host().unwrap_or(Arch::X86_64),
+            "-x86_64" | "-amd64" => Arch::X86_64,
+            "-arm64" | "-aarch64" => Arch::Aarch64,
+            _ => return None,
+        };
+        Some(Self::DedicatedServer { arch })
+    }
+
     /// rustc triple of the matching build profile.
     pub fn triple(&self) -> &'static str {
         match (self.os(), self.arch()) {
