@@ -700,7 +700,9 @@ fn the_thresholds_are_the_settings_rows() {
         "anticheat.rpc_rate_strikes",
     ] {
         let s = catalogue.setting(key).unwrap_or_else(|| panic!("{key}"));
-        assert!(!s.live, "{key} is not read from settings yet");
+        // Live since the server loop reads them (ACHT-10): `tests/server_loop.rs` shows each
+        // one reaching its reader.
+        assert!(s.live, "{key} is read by the server loop");
     }
     assert_eq!(
         InputThresholds::default(),

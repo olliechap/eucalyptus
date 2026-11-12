@@ -34,12 +34,12 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::ac::{installed, with_anticheat};
 use common::*;
 use euc_anticheat::{
-    AntiCheatServer, AntiCheatSettings, CaseBook, CheckCounters, FireRateValidator, InputLimits,
-    InputThresholds, InputValidator, LosSampler, MatchId, MovementValidator, SeatTally, Severity,
-    SubjectId, UnmatchedClaimValidator, UnmatchedThresholds, ViolationEvent,
+    AntiCheatHandle, CheckCounters, SeatTally, Severity, SubjectId, ViolationEvent, ViolationKind,
 };
+use euc_anticheat_integrity::IntegrityClient;
 use euc_behavior::{
     Blackboard, Brain, BrainActions, BrainAsset, BrainAssetDef, BrainLibrary, BtTaskRegistry,
     FactionId, Perceivable, Perception, Squad,
@@ -314,6 +314,8 @@ struct Watch {
     seat_bytes: Arc<Mutex<Option<SeatBytes>>>,
     /// Pawns whose current owner must have a frame every tick.
     follow: Arc<Mutex<Vec<Entity>>>,
+    server: AntiCheatHandle,
+    clients: Vec<IntegrityClient>,
 }
 
 /// Each tick's seat frames as wire bytes.
@@ -334,50 +336,25 @@ struct FlagCheck {
 
 impl Watch {
     fn attach(scene: &mut Scene) -> Self {
-        let counters = Arc::new(CheckCounters::default());
-        let mut ac = AntiCheatServer::new(MatchId(10), HZ, 1.0, CaseBook::default());
-        ac.register_validator(Box::new(MovementValidator::new(
-            1.05,
-            Arc::clone(&counters),
-        )));
-        ac.register_validator(Box::new(FireRateValidator::new(Arc::clone(&counters))));
-        ac.register_validator(Box::new(UnmatchedClaimValidator::new(
-            UnmatchedThresholds::default(),
-            Arc::clone(&counters),
-        )));
-        let settings = AntiCheatSettings::default();
-        ac.register_validator(Box::new(LosSampler::new(
-            settings.los_sample_n,
-            settings.los_max_per_tick,
-        )));
+        // The scene's anti-cheat plugin (`common::ac`) runs every engine validator and the
+        // integrity monitor; this callback, after the plugin's tick, reads what it filed.
+        let installed = installed().expect("a scene built with `with_anticheat`");
+        let counters = Arc::clone(&installed.checks.counters);
+        let ac = installed.server.clone();
         let schema = intent().layout.schema().clone();
-        ac.register_validator(Box::new(
-            InputValidator::new(
-                InputLimits {
-                    sticks: Vec::new(),
-                    ..InputLimits::default()
-                },
-                InputThresholds::default(),
-                &schema,
-            )
-            .unwrap(),
-        ));
         let events: Arc<Mutex<Vec<ViolationEvent>>> = Arc::default();
         let tally: Arc<Mutex<SeatTally>> = Arc::default();
         let flags: Arc<Mutex<FlagCheck>> = Arc::default();
         let seat_bytes: Arc<Mutex<Option<SeatBytes>>> = Arc::default();
         let follow: Arc<Mutex<Vec<Entity>>> = Arc::default();
         let (bytes_out, follow_in) = (Arc::clone(&seat_bytes), Arc::clone(&follow));
-        let (world, endpoint) = (
-            Arc::clone(&scene.server_world),
-            Arc::clone(&scene.server_endpoint),
-        );
+        let world = Arc::clone(&scene.server_world);
         let (out, tally_out, flags_out) =
             (Arc::clone(&events), Arc::clone(&tally), Arc::clone(&flags));
         let mut last = None;
         scene.server.frame_loop_mut().add_phase_callback(
             FramePhase::Tick,
-            10,
+            11,
             "test.anticheat",
             move |_| {
                 let w = world.lock().unwrap();
@@ -393,13 +370,6 @@ impl Watch {
                     .resource::<LocalSeats>()
                     .map(|s| s.live().to_vec())
                     .unwrap_or_default();
-                let mut conns: Vec<ConnectionId> = endpoint
-                    .lock()
-                    .unwrap()
-                    .connections()
-                    .filter(|c| c.is_connected())
-                    .map(|c| c.id())
-                    .collect();
                 {
                     let mut f = flags_out.lock().unwrap();
                     f.ticks += 1;
@@ -439,10 +409,9 @@ impl Watch {
                     }
                     record.push((tick, bytes));
                 }
-                conns.extend_from_slice(&seats);
-                ac.tick(&w, tick, &conns);
+                drop(w);
                 out.lock().unwrap().extend(ac.take_events());
-                *tally_out.lock().unwrap() = ac.seat_tally().clone();
+                *tally_out.lock().unwrap() = ac.server(|ac| ac.seat_tally().clone()).unwrap();
             },
         );
         Self {
@@ -452,6 +421,8 @@ impl Watch {
             flags,
             seat_bytes,
             follow,
+            server: installed.server,
+            clients: installed.clients,
         }
     }
 
@@ -479,13 +450,13 @@ fn fill_scene() -> Scene {
             loss: 0.0,
         },
         false,
-        Setup {
+        with_anticheat(Setup {
             server: fill_server,
             client: fill_client,
             script_for: Some(client_script),
             place: Some(client_place),
             ..Setup::pawn()
-        },
+        }),
     );
     BotSeatsPlugin::default()
         .install(&mut scene.server_world.lock().unwrap())
@@ -678,6 +649,34 @@ fn assert_fill(scene: &Scene, watch: &Watch, run: &Run, ticks: u64) {
     assert_eq!(flags.missing_seats, 0);
     assert!(flags.client_frames > 0);
     assert_eq!(flags.client_with_bot, 0);
+    // ACHT-10, M8: integrity is required on this server and a seat never attests, yet no seat
+    // joined the monitor (only the clients did), none was sent a policy or a notice, none was
+    // disconnected, no integrity finding was filed or tallied for one, and the case book is
+    // empty.
+    let wire = watch.server.wire_counts();
+    println!(
+        "integrity: {wire:?}; monitor {:?}",
+        watch.server.integrity_counts()
+    );
+    assert_eq!(watch.server.integrity_counts().connections, CLIENTS as u32);
+    assert_eq!(wire.policies_sent, CLIENTS as u64);
+    assert_eq!((wire.notices_sent, wire.kicks), (0, 0));
+    assert!(tally
+        .iter()
+        .all(|((kind, _, _), _)| kind != ViolationKind::Integrity));
+    assert!(watch
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|e| e.kind != ViolationKind::Integrity));
+    let (validators, cases) = watch
+        .server
+        .server(|ac| (ac.validators().count(), ac.cases().cases().count()))
+        .unwrap();
+    assert_eq!((validators, cases), (6, 0));
+    assert!(watch.clients.iter().all(|c| c.attested()));
+    assert_eq!(watch.server.internal_errors(), 0);
     // No case was opened for a seat.
     let w = scene.server_world.lock().unwrap();
     let seats = w.resource::<LocalSeats>().unwrap();

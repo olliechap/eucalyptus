@@ -177,6 +177,10 @@ impl UnmatchedClaimValidator {
             counters,
         }
     }
+
+    pub fn thresholds(&self) -> &UnmatchedThresholds {
+        &self.thresholds
+    }
 }
 
 impl ServerValidator for UnmatchedClaimValidator {

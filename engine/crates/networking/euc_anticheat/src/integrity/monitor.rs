@@ -174,7 +174,8 @@ pub struct IntegrityVerdict {
     /// this, never the client's byte.
     pub stamp: Option<IntegrityStamp>,
     /// True only when the policy requires integrity and the outcome is neither `Ok` nor
-    /// `DevAccepted`.
+    /// `DevAccepted`, and never for a `HeartbeatStopped` on a connection stamped `Dev` under
+    /// `accept_dev` (a PIE client paused in a debugger).
     pub disconnect: bool,
     /// The `Integrity` event to record, if any. Never `Severity::Restrict`.
     pub event: Option<ViolationEvent>,
@@ -427,10 +428,17 @@ impl IntegrityMonitor {
         stamp: Option<IntegrityStamp>,
         event: Option<ViolationEvent>,
     ) -> IntegrityVerdict {
-        let passes = matches!(
-            outcome,
-            IntegrityOutcome::Ok | IntegrityOutcome::DevAccepted
-        );
+        // A dev build on a server that accepts one (editor, PIE, a dev server) is never
+        // disconnected for a stopped heartbeat: a client paused in a debugger stops beating
+        // (ACHT-10). The event is still filed. Only a `tools` build accepts dev at all.
+        let dev_pause = outcome == IntegrityOutcome::HeartbeatStopped
+            && stamp == Some(IntegrityStamp::Dev)
+            && self.policy.accepts_dev();
+        let passes = dev_pause
+            || matches!(
+                outcome,
+                IntegrityOutcome::Ok | IntegrityOutcome::DevAccepted
+            );
         IntegrityVerdict {
             subject,
             outcome,

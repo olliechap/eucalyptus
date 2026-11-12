@@ -293,6 +293,23 @@ impl AntiCheatServer {
         }
     }
 
+    /// The rate limit's interval in ticks: `anticheat.event_interval_s` at the tick rate.
+    pub fn event_interval_ticks(&self) -> u64 {
+        self.interval
+    }
+
+    /// The host's match: cases are filed under it.
+    pub fn match_id(&self) -> MatchId {
+        self.match_id
+    }
+
+    /// The host starts another match (ACHT-10): events from now on are filed under `match_id`.
+    /// The validators' per-connection state and the rate limit carry over, since the
+    /// connections do.
+    pub fn begin_match(&mut self, match_id: MatchId) {
+        self.match_id = match_id;
+    }
+
     /// Adds a validator; it runs after those registered before it.
     pub fn register_validator(&mut self, v: Box<dyn ServerValidator>) {
         self.validators.push(v);
@@ -352,67 +369,83 @@ impl AntiCheatServer {
             v.inspect(&ctx, &mut self.scratch);
         }
         self.resets.clear();
-        for mut event in self.scratch.drain(..) {
-            report.reported += 1;
-            let seat = matches!(event.subject, SubjectId::Connection(id) if ConnectionId(id).is_local_seat());
-            if seat {
-                // Counted whether or not the rate limit passes it.
-                self.seats.add(&event);
-                report.seat += 1;
-            }
-            let key = (event.subject, event.kind, event.detail.code);
-            match self.limit.get_mut(&key) {
-                // Held back, unless it escalates: a `Review` after an `Info` of the same code
-                // always passes.
-                Some(l)
-                    if tick < l.last.saturating_add(self.interval)
-                        && event.severity <= l.severity =>
-                {
-                    l.held = l.held.saturating_add(1);
-                    report.suppressed += 1;
-                    continue;
-                }
-                Some(l) => {
-                    l.last = tick;
-                    l.severity = event.severity;
-                    event.detail.suppressed = std::mem::take(&mut l.held);
-                }
-                None => {
-                    self.limit.insert(
-                        key,
-                        Limit {
-                            last: tick,
-                            severity: event.severity,
-                            held: 0,
-                        },
-                    );
-                }
-            }
-            if seat {
-                if event.severity >= Severity::Review {
-                    tracing::error!(
-                        "anticheat: a server seat reached {:?} on {} code {} ({} against {}): an \
-                         engine or gameplay fault, or a false positive",
-                        event.severity,
-                        event.kind.name(),
-                        event.detail.code,
-                        event.detail.observed,
-                        event.detail.limit
-                    );
-                }
-                continue;
-            }
-            report.events += 1;
-            if self.cases.record(self.match_id, event.clone()).is_some() {
-                report.cases += 1;
-            }
-            self.events.push(event);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        for event in scratch.drain(..) {
+            self.admit(event, tick, &mut report);
         }
+        self.scratch = scratch;
         // Rate-limit entries long idle are dropped, so the map stays as small as the flood.
         if self.limit.len() > 256 {
             let horizon = tick.saturating_sub(self.interval.saturating_mul(4));
             self.limit.retain(|_, l| l.last >= horizon || l.held > 0);
         }
+        report
+    }
+
+    /// Runs one event through the rate limit, then the seat tally or the case book.
+    fn admit(&mut self, mut event: ViolationEvent, tick: u64, report: &mut TickReport) {
+        report.reported += 1;
+        let seat =
+            matches!(event.subject, SubjectId::Connection(id) if ConnectionId(id).is_local_seat());
+        if seat {
+            // Counted whether or not the rate limit passes it.
+            self.seats.add(&event);
+            report.seat += 1;
+        }
+        let key = (event.subject, event.kind, event.detail.code);
+        match self.limit.get_mut(&key) {
+            // Held back, unless it escalates: a `Review` after an `Info` of the same code
+            // always passes.
+            Some(l)
+                if tick < l.last.saturating_add(self.interval) && event.severity <= l.severity =>
+            {
+                l.held = l.held.saturating_add(1);
+                report.suppressed += 1;
+                return;
+            }
+            Some(l) => {
+                l.last = tick;
+                l.severity = event.severity;
+                event.detail.suppressed = std::mem::take(&mut l.held);
+            }
+            None => {
+                self.limit.insert(
+                    key,
+                    Limit {
+                        last: tick,
+                        severity: event.severity,
+                        held: 0,
+                    },
+                );
+            }
+        }
+        if seat {
+            if event.severity >= Severity::Review {
+                tracing::error!(
+                    "anticheat: a server seat reached {:?} on {} code {} ({} against {}): an \
+                     engine or gameplay fault, or a false positive",
+                    event.severity,
+                    event.kind.name(),
+                    event.detail.code,
+                    event.detail.observed,
+                    event.detail.limit
+                );
+            }
+            return;
+        }
+        report.events += 1;
+        if self.cases.record(self.match_id, event.clone()).is_some() {
+            report.cases += 1;
+        }
+        self.events.push(event);
+    }
+
+    /// Files an event found outside the validators (the integrity monitor's, ACHT-10) through
+    /// the same rate limit, seat tally and case book as a validator's, at `tick`. Counted in
+    /// the returned report alone.
+    pub fn file(&mut self, event: ViolationEvent, tick: u64) -> TickReport {
+        let mut report = TickReport::default();
+        self.admit(event, tick, &mut report);
         report
     }
 

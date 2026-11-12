@@ -216,3 +216,51 @@ fn providers_are_objects_the_owner_holds() {
     let providers: Vec<Box<dyn IntegrityProvider>> = vec![Box::new(DevNull::new())];
     assert_eq!(providers[0].heartbeat().seq, 1);
 }
+
+/// ACHT-10's measurement, not a gate: how long `SignedBuild::from_files` takes over a package
+/// the size of the largest one expected (a 256 MiB executable and four 64 MiB modules, 512 MiB
+/// hashed). The client plugin starts this on a background job when the app is built, so it has
+/// from app start to the first connect. Run in release:
+/// `cargo test --release -p euc_anticheat_integrity --test signed_build -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement: writes and hashes 512 MiB"]
+fn hash_time_of_a_large_package() {
+    const MIB: usize = 1 << 20;
+    let root = package("large");
+    let mut block = vec![0u8; MIB];
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut write = |name: &str, mib: usize| {
+        use std::io::Write;
+        let mut file = fs::File::create(root.join(name)).unwrap();
+        for _ in 0..mib {
+            for chunk in block.as_chunks_mut::<8>().0 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *chunk = state.to_le_bytes();
+            }
+            file.write_all(&block).unwrap();
+        }
+    };
+    write("game.exe", 256);
+    let modules = ["m0.dll", "m1.dll", "m2.dll", "m3.dll"];
+    for name in modules {
+        write(name, 64);
+    }
+    let manifest = manifest_from_files(&root, "game.exe", &modules, "large").unwrap();
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        // A wall-clock measurement of file IO, not sim code.
+        #[allow(clippy::disallowed_methods)]
+        let start = std::time::Instant::now();
+        let build = SignedBuild::from_files(&root.join("game.exe"), &root, &manifest).unwrap();
+        times.push(start.elapsed());
+        assert!(build.missing_modules().is_empty());
+    }
+    times.sort();
+    println!(
+        "hash_time_of_a_large_package: 512 MiB, median {:?}, min {:?}, max {:?}",
+        times[2], times[0], times[4]
+    );
+    let _ = fs::remove_dir_all(&root);
+}
