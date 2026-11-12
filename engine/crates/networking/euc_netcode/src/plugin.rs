@@ -28,9 +28,16 @@
 //!   since this frame's poll, which is the tick's start).
 //! - `Tick`, at [`NETCODE_TICK_ORDER`]: each connection's frame for the tick (and the host's, from
 //!   its [`InputSource`]) into the [`ServerInputs`] resource, reused.
-//! - The world schedule: [`SERVER_BEFORE`] after `physics.sync_in` and before `physics.step`, and
-//!   [`SERVER_AFTER`] after `physics.step` and before `physics.sync_out`, run the game's
-//!   [`Prediction`] with those inputs.
+//! - The world schedule: [`SERVER_BEFORE`] before `physics.pose_colliders` (and so before
+//!   `physics.sync_in`), and [`SERVER_AFTER`] after `physics.step` and before
+//!   `physics.sync_out`, run the game's [`Prediction`] with those inputs. As on a client, whose
+//!   prediction runs before the world schedule, the step moves a pawn before sync in, so its
+//!   body, the colliders posed from it after `physics.pose_colliders` and the rewind slot
+//!   `physics.step` records hold the step's pose for the tick (NETC-20). Live queries in the
+//!   step see the world as the last physics step left it, tick N-1; queries after the physics
+//!   step (`SERVER_AFTER`, and after sync out) see tick N. Bodies the step spawns are held out of
+//!   this tick's physics step (`PhysicsWorld::hold_first_step`), so they are first stepped the
+//!   tick after their spawn, as the client that predicts them steps them.
 //! - `NetSend`, before replication's send: each connection's timing report into its owner slot.
 //!
 //! Lock order, in every callback: the replication core, then netcode's state, then the world,
@@ -40,11 +47,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use euc_ecs::{SystemDesc, World};
+use euc_ecs::{Entity, SystemDesc, World};
 use euc_input::{InputFrame, InputSchema};
 use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
 use euc_physics::{
-    PhysicsWorld, StepMode, PHYSICS_ACCESS, STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,
+    PhysicsWorld, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT, TRANSFORM_ACCESS,
 };
 use euc_replication::{
     ReplicationClient, ReplicationHost, ReplicationPlugin, ReplicationServer, REPLICATION_PLUGIN,
@@ -1057,7 +1064,20 @@ impl NetcodeServer {
     }
 }
 
-/// The two prediction systems, between the physics systems.
+/// The entities spawned under a key, sorted.
+fn spawned(world: &mut World) -> Vec<Entity> {
+    let mut out: Vec<Entity> = world
+        .query::<(Entity, &crate::SpawnKey)>()
+        .iter(world)
+        .map(|(e, _)| e)
+        .collect();
+    out.sort_unstable_by_key(|e| e.to_bits());
+    out
+}
+
+/// The two prediction systems around the physics systems: the pawn and weapon step before
+/// `physics.pose_colliders` (and so before sync in), the after list between the step and sync
+/// out.
 fn install_server_systems(world: &mut World, server: PredictionServer) {
     let server = Arc::new(Mutex::new(server));
     world.insert_resource(ServerInputs::default());
@@ -1066,9 +1086,12 @@ fn install_server_systems(world: &mut World, server: PredictionServer) {
     }
     let access: &'static [&'static str] = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
     let before = Arc::clone(&server);
-    world.add_system_between(
-        SYNC_IN,
-        STEP,
+    // The pawn and weapon step runs before physics' sync in, as a client's prediction does
+    // (NETC-20): the bodies it moves, and the colliders posed from them after
+    // `physics.pose_colliders`, reach physics at this tick's pose, so the step and its rewind
+    // slot hold it. Live queries in the step see the world as the last physics step left it.
+    world.add_system_before(
+        POSE_COLLIDERS,
         SystemDesc {
             name: SERVER_BEFORE,
             reads: &[],
@@ -1081,8 +1104,25 @@ fn install_server_systems(world: &mut World, server: PredictionServer) {
             let Some(inputs) = world.remove_resource::<ServerInputs>() else {
                 return;
             };
+            let before = spawned(world);
             server.run_before_physics_with(world, &inputs);
             world.insert_resource(inputs);
+            // What the step spawned gets its body at this tick's sync in, but a client creates
+            // its copy's body after its prediction and first steps it next tick: physics holds
+            // the new bodies out of this tick's step (NETC-20).
+            let new: Vec<Entity> = spawned(world)
+                .into_iter()
+                .filter(|e| {
+                    before
+                        .binary_search_by_key(&e.to_bits(), |b| b.to_bits())
+                        .is_err()
+                })
+                .collect();
+            if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+                for e in new {
+                    physics.hold_first_step(e);
+                }
+            }
         },
     );
     world.add_system_between(

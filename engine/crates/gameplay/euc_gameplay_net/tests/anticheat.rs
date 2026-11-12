@@ -361,6 +361,10 @@ fn soak(scene: &mut Scene, ticks: u64) -> Stamps {
         stamped: vec![0; n],
         respawns: vec![0; n],
         warps: vec![0; n],
+        pushed: vec![None; n],
+        push_m: 0.0,
+        push_max_m: 0.0,
+        push_ticks: 0,
     };
     for t in 0..ticks {
         scene.frame();
@@ -404,6 +408,12 @@ struct Stamps {
     stamped: Vec<u64>,
     respawns: Vec<u64>,
     warps: Vec<u64>,
+    /// Each pawn's running push total (ACHT-11) last tick, and what the pushes added up to: the
+    /// metres, the largest in one tick and the pawn-ticks with one (NETC-20 reports them).
+    pushed: Vec<Option<euc_math::DVec3>>,
+    push_m: f64,
+    push_max_m: f64,
+    push_ticks: u64,
 }
 
 impl Stamps {
@@ -415,6 +425,19 @@ impl Stamps {
                 self.stamped[i] += 1;
                 self.seen[i] = tick;
             }
+            let pushed = w.get::<ServerMotion>(p).map(|m| m.pushed);
+            if let (Some(now), Some(Some(last))) = (pushed, self.pushed.get(i)) {
+                let d = ((now.x - last.x).powi(2)
+                    + (now.y - last.y).powi(2)
+                    + (now.z - last.z).powi(2))
+                .sqrt();
+                if d > 0.0 {
+                    self.push_m += d;
+                    self.push_max_m = self.push_max_m.max(d);
+                    self.push_ticks += 1;
+                }
+            }
+            self.pushed[i] = pushed;
         }
     }
 
@@ -424,6 +447,10 @@ impl Stamps {
         println!(
             "stamps per pawn {:?}, respawns {:?}, warps {:?}",
             self.stamped, self.respawns, self.warps
+        );
+        println!(
+            "pushes: {:.3} m over {} pawn-ticks, largest {:.4} m",
+            self.push_m, self.push_ticks, self.push_max_m
         );
         for i in 0..self.stamped.len() {
             let caused = self.respawns[i] + self.warps[i];
@@ -458,6 +485,10 @@ fn a_two_minute_soak_of_eight_bots_is_clean() {
     let watch = Watch::attach(&mut scene);
     let stamps = soak(&mut scene, 2 * 60 * u64::from(HZ));
     assert_clean(&watch, 2 * 60 * u64::from(HZ), HZ, 8);
+    let rollbacks: Vec<u64> = (0..scene.clients.len())
+        .map(|i| scene.rollbacks(i))
+        .collect();
+    println!("rollbacks per client {rollbacks:?}");
     stamps.assert_explained();
 }
 
@@ -515,6 +546,10 @@ fn a_ten_minute_soak_of_eight_bots_is_clean() {
     let watch = Watch::attach(&mut scene);
     let stamps = soak(&mut scene, 10 * 60 * u64::from(HZ));
     assert_clean(&watch, 10 * 60 * u64::from(HZ), HZ, 8);
+    let rollbacks: Vec<u64> = (0..scene.clients.len())
+        .map(|i| scene.rollbacks(i))
+        .collect();
+    println!("rollbacks per client {rollbacks:?}");
     stamps.assert_explained();
 }
 

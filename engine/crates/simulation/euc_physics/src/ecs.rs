@@ -22,6 +22,12 @@ use crate::world::{PhysicsWorld, PhysicsWorldDesc};
 
 /// System names, for ordering other systems with `add_system_before`.
 pub const SYNC_IN: &str = "physics.sync_in";
+/// An empty marker before [`SYNC_IN`]: the last point at which a collider's pose can be set for
+/// this tick's step. A system that poses a collider from another entity (a hit zone, a socket, a
+/// volume attached to a pawn) is added with `add_system_between(POSE_COLLIDERS, SYNC_IN, ..)`,
+/// on every side, networked or not; whatever moves the entities it follows (gameplay's movement,
+/// netcode's server step) runs before it (NETC-20).
+pub const POSE_COLLIDERS: &str = "physics.pose_colliders";
 pub const STEP: &str = "physics.step";
 pub const SYNC_OUT: &str = "physics.sync_out";
 
@@ -358,7 +364,8 @@ impl PhysicsPlugin {
     }
 
     /// Inserts the [`PhysicsWorld`] resource (and an inline [`SimJobs`] if none is present),
-    /// registers the reflected components and adds the three systems.
+    /// registers the reflected components and adds the three systems, with the
+    /// [`POSE_COLLIDERS`] marker before them.
     pub fn install(&self, world: &mut World) -> Result<(), PhysicsError> {
         let mut physics = PhysicsWorld::new(self.desc.clone())?;
         physics.set_step_mode(self.step_mode);
@@ -373,6 +380,17 @@ impl PhysicsPlugin {
         world.register_reflected::<Joint>("euc_physics::Joint");
         world.register_reflected::<KinematicCharacter>("euc_physics::KinematicCharacter");
         let access = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
+        // The marker writes what the syncs write, so the parallel executor keeps it in its
+        // place between what moves entities and what poses colliders from them.
+        world.add_system_before(
+            SYNC_IN,
+            SystemDesc {
+                name: POSE_COLLIDERS,
+                reads: &[],
+                writes: access,
+            },
+            |_: &mut World| {},
+        );
         world.add_system_before(
             STEP,
             SystemDesc {
@@ -534,6 +552,7 @@ impl PhysicsWorld {
             },
             None => None,
         };
+        self.hold_if_asked(entity, body);
         Ok(EcsBody {
             body,
             collider,

@@ -128,12 +128,11 @@ pub(crate) fn record_motion(world: &mut World) {
     for pawn in pawns {
         // The feet from the pawn's mirror, which its step (or, for a pawn `gameplay.movement`
         // steps, `gameplay_net.publish_rigs`, and after a respawn `respawn_mirrors`) wrote
-        // this tick. Not its `WorldTransform`: prediction steps a pawn after `physics.sync_in`,
-        // so its kinematic body is a tick behind it, and `physics.sync_out` writes that older
-        // pose back over the transform whenever the two differ in their last bits, which while
-        // the pawn turns is every other tick (ACHT-11, NETC-20). The mirror is on the codec's
-        // 2^-10 m grid inside ±1024 m: when owner precision (REPL-25) or a large world lands,
-        // this read moves to the step's exact pose.
+        // this tick. Not its `WorldTransform`: `physics.sync_out` writes the body's pose back
+        // over it, which since NETC-20 is the step's pose but round-tripped through physics' f32
+        // frame and a re-normalised quaternion (ACHT-11 found the stale write-back NETC-20
+        // removed). The mirror is on the codec's 2^-10 m grid inside ±1024 m: when owner
+        // precision (REPL-25) or a large world lands, this read moves to the step's exact pose.
         let (Some(p), Some(m)) = (
             world.get::<NetPawn>(pawn),
             world.get::<CharacterMovement>(pawn),

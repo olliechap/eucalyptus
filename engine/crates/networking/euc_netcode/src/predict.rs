@@ -130,6 +130,12 @@ pub struct HostOwned;
 impl Component for HostOwned {}
 
 /// What a prediction system sees of the tick it runs.
+///
+/// A system before physics sees live queries as the last physics step left the world: a client
+/// predicts before its world schedule, and the server steps before `physics.sync_in` (NETC-20).
+/// On the server that is tick N-1, where rewind slot N-1 holds every other pawn; on a client,
+/// the pawns it does not predict are where it last drew them. An after-physics system sees the
+/// step's tick N.
 pub struct PredictionContext<'a> {
     /// The tick being simulated.
     pub tick: u64,

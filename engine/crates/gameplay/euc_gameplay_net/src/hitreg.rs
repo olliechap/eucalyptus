@@ -63,8 +63,9 @@ struct HasHead;
 
 impl Component for HasHead {}
 
-/// `test.heads`, before physics' sync in, on every side: each networked pawn gets a head, and
-/// each head is put on its pawn's pose, rotation and all, so both bodies reach physics together.
+/// `test.heads`, between `physics.pose_colliders` and physics' sync in, on every side: each
+/// networked pawn gets a head, and each head is put on its pawn's pose, rotation and all, so
+/// both bodies reach physics together.
 fn heads(world: &mut World) {
     let bare: Vec<Entity> = world
         .query_filtered::<Entity, (With<NetPawn>, Without<HasHead>)>()
@@ -110,7 +111,8 @@ fn heads(world: &mut World) {
 }
 
 fn add_heads(world: &mut World) {
-    world.add_system_before(
+    world.add_system_between(
+        euc_physics::POSE_COLLIDERS,
         euc_physics::SYNC_IN,
         SystemDesc {
             name: "test.heads",
