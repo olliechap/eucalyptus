@@ -2007,3 +2007,37 @@ supported yet" behind its own gate).
   `hitreg_scenarios_keep_the_p7_gate_and_their_bounds` with a stub runner, and the contract test's
   list. `euc_engine_mcp/tests/contract.rs`: `the_hitreg_scenario_runs_on_a_scene_of_its_own`.
   `catalogue.json` regenerated.
+
+### NETC-20 A server pawn's transform is its step's
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ACHT-11 | todo |
+
+**Goal.** On the server, a pawn that prediction steps has its step's pose in `WorldTransform`
+on every tick. Today it has it only on some. `SERVER_BEFORE` runs after `physics.sync_in`, so the
+pawn's kinematic body gets last tick's pose as its target. The step then writes this tick's pose
+to the transform. `physics.sync_out` writes the body's pose back whenever it differs from the
+pose `sync_in` last wrote. It differs in the last bits whenever the quaternion is
+re-normalised, which happens on every tick a pawn turns. So a turning pawn's transform holds
+this tick's pose on one tick and last tick's on the next. ACHT-11 found it in BEH-10's bot fill
+soak: a bot steering around a client read as 7.97 m/s against 4.2. ACHT-11 reads the motion
+record's feet from the pawn's mirror instead, so the movement check is fixed. Every other
+reader of a server pawn's transform after `sync_out` is not. That includes interest, the
+visibility policy's eye, and gameplay systems after the step.
+
+**Scope.** Choose and build one of these:
+- The server steps pawns before `sync_in`.
+- The pawns' bodies are re-synced after the step.
+- `sync_out` never writes a kinematic body's pose back over its transform. Only its velocity
+  is written.
+
+ACHT-11 tried the last one. It turns `ignoring_the_press_loses_the_head` (`tests/hitreg.rs`)
+green: the shot lands even when netcode is not told the fire button. So the hit volumes' timing
+against NETC-18's view at the press has to be settled in the same change.
+
+**Tests.** A turning server pawn's transform equals its mirror's feet after `sync_out` on every
+tick. The hit-registration suite passes, with any change to its numbers explained.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.

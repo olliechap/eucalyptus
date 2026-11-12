@@ -457,7 +457,7 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ACHT-02 | todo |
+| P3b | S | ACHT-02 | review |
 
 **Goal.** A pawn pushed by another pawn is not a movement finding. The character controller's
 `depenetrate` (`euc_physics` `character.rs`) moves a capsule out of whatever it overlaps,
@@ -483,6 +483,45 @@ such as a pawn walking into a standing one at an angle.
 
 **Done when.** `cargo test -p euc_physics -p euc_gameplay_net -p euc_anticheat`;
 `cargo run -p xtask -- ci`.
+
+**Built.** Two causes, both fixed. The soak's 170 findings came from the second.
+- **Depenetration.** `euc_physics::MoveResult::depenetration` holds the depenetration's
+  displacement. `euc_gameplay::step_movement` sums it over the step's moves into
+  `CharacterMovement::pushed_out` (`#[serde(skip)]`: an output, cleared at the step's start).
+  `gameplay_net.record_motion` adds it to `ServerMotion::pushed`, a running total in metres, and
+  clears it, so a pawn nothing steps next tick does not count it twice. `MovementValidator`
+  takes the change in `pushed` between two samples off the feet's motion.
+  - Why subtract, not stamp. A push explains only its own displacement, so a speed gain on top
+    of it is still caught. A pawn pushed on every tick is still judged on every tick. A stamp
+    would skip the push tick and the one after it, so a pawn kept in contact would never be
+    judged.
+  - No threshold, and so no setting. A subtraction needs no threshold: a 2 mm push explains
+    2 mm. The scope's threshold setting would only have let small pushes through as speed, so
+    `anti-cheat.settings.ron` is unchanged.
+  - Every depenetration counts, a wall's as well as a pawn's. The server computes it from its own
+    overlaps; a client cannot make one beyond what the server's own step does.
+- **The transform a tick behind.** With the soak's clients back beside the bots, the soak still
+  gave 170 findings on one seat, with pushes under 5 mm. The seat's motion samples alternated
+  between this tick's feet and last tick's. Netcode's server prediction steps pawns between
+  `physics.sync_in` and the step, so a pawn's kinematic body gets last tick's pose as its
+  target. `physics.sync_out` writes the body's pose back over `WorldTransform` whenever it
+  differs from what `sync_in` wrote, and while the pawn turns the re-normalised quaternion
+  differs in its last bits. The record now reads the feet from the pawn's `NetPawn` mirror,
+  which is the step's own result. The respawn check still compares transforms, both read after
+  `sync_out` in the same tick. Making `sync_out` skip kinematic poses fixes the transform too,
+  but it turns the hit-registration mutation `ignoring_the_press_loses_the_head` green. That
+  belongs with the view-time work, so it is filed as NETC-20 and not changed here.
+- **Tests.**
+  - `pawns_pushing_pawns_are_clean` (`euc_gameplay_net/tests/anticheat.rs`) is no longer
+    ignored. With the subtraction disabled it still fails at 5.57 m/s against 4.2; with it,
+    it passes.
+  - `a_push_out_of_another_pawn_is_not_the_pawns_speed` (`euc_anticheat` `motion.rs`): pushed
+    0.1 m a tick for 30 ticks is clean, the same move unmarked is caught, and half again over
+    the envelope while pushed is still caught.
+  - BEH-10's soak has its clients back at x = 1, so one walking back runs into a bot's lane.
+    It is clean: 0 `Review` in the seat tally and among the clients' events, and every bot
+    walked 134 m (bot 7, which the client bumps, 135 m). Before this change it gave 170.
+  - The hand-over test is clean with the clients there too. Before, it gave 7.
 
 ## Module rules for implementers
 

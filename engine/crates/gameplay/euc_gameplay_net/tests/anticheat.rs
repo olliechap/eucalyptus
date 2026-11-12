@@ -1025,7 +1025,6 @@ fn push_script(i: usize, t: u64) -> &'static [&'static str] {
 /// 2.4); the sprint into a pawn walking back reproduces it (5.6 m/s against 4.2), the head-on
 /// walk does not today. Red until ACHT-11 stamps or explains the push.
 #[test]
-#[ignore = "ACHT-11: depenetration is unstamped"]
 fn pawns_pushing_pawns_are_clean() {
     let mut scene = Scene::with(
         4,

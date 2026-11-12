@@ -24,6 +24,9 @@
 //!   ([`crate::AntiCheatServer::view_reset`]) set `K = s·E + allowance` and check nothing. A
 //!   sample whose `discontinuity_tick` lies in `(t′, t]` and the sample after it are skipped; the
 //!   next sets `K = max(s·E + allowance, x)`, so a launch's speed is carried and may only fall.
+//! - **Pushes.** The feet's motion between two samples has the difference of their
+//!   [`ServerMotion::pushed`] taken off first: a pawn pushed out of another pawn that walked into
+//!   it (the character controller's depenetration) is judged on its own motion only (ACHT-11).
 //! - Acceleration is not checked: collisions make it noisy, and the speed rule bounds the gain.
 
 use std::collections::BTreeMap;
@@ -110,6 +113,8 @@ impl CheckCounters {
 struct Track {
     tick: u64,
     feet: [f64; 3],
+    /// The sample's `pushed`, as `feet`.
+    pushed: [f64; 3],
     mode: u8,
     owner: Option<ConnectionId>,
     /// Per axis (horizontal, up, down): the last speed and ceiling.
@@ -202,6 +207,7 @@ impl ServerValidator for MovementValidator {
             };
             let owner = ctx.world.get::<Owner>(pawn).map(|o| o.0);
             let feet = [sample.feet.0.x, sample.feet.0.y, sample.feet.0.z];
+            let pushed = [sample.pushed.x, sample.pushed.y, sample.pushed.z];
             let key = pawn.to_bits();
             let reset = owner.is_some_and(|c| ctx.view_resets.binary_search(&c).is_ok());
             let Some(track) = self.tracks.get_mut(&key) else {
@@ -212,6 +218,7 @@ impl ServerValidator for MovementValidator {
                     Track {
                         tick: sample.tick,
                         feet,
+                        pushed,
                         mode: sample.mode,
                         owner,
                         speed: [0.0; 3],
@@ -228,9 +235,11 @@ impl ServerValidator for MovementValidator {
                 continue;
             }
             let dt = (sample.tick - track.tick) as f64 / hz;
-            let (prev_feet, prev_mode, prev_tick) = (track.feet, track.mode, track.tick);
+            let (prev_feet, prev_pushed, prev_mode, prev_tick) =
+                (track.feet, track.pushed, track.mode, track.tick);
             track.tick = sample.tick;
             track.feet = feet;
+            track.pushed = pushed;
             track.mode = sample.mode;
             let new_owner = track.owner != owner;
             track.owner = owner;
@@ -258,11 +267,9 @@ impl ServerValidator for MovementValidator {
                 track.rebase = false;
                 continue;
             }
-            let (dx, dy, dz) = (
-                feet[0] - prev_feet[0],
-                feet[1] - prev_feet[1],
-                feet[2] - prev_feet[2],
-            );
+            // The pawn's own motion: its feet's, less the pushes out of overlaps between.
+            let own = |a: usize| (feet[a] - prev_feet[a]) - (pushed[a] - prev_pushed[a]);
+            let (dx, dy, dz) = (own(0), own(1), own(2));
             let x = [
                 (dx * dx + dz * dz).sqrt() / dt,
                 dy.max(0.0) / dt,
@@ -386,6 +393,8 @@ mod tests {
         y: f64,
         mode: u8,
         disc: Option<u64>,
+        /// The sample's `pushed` along X.
+        pushed: f64,
         events: Vec<ViolationEvent>,
         hz: u32,
         reset: bool,
@@ -418,6 +427,7 @@ mod tests {
                 y: 0.0,
                 mode: WALK,
                 disc: None,
+                pushed: 0.0,
                 events: Vec::new(),
                 hz,
                 reset: false,
@@ -452,6 +462,7 @@ mod tests {
                 view_side_m: 0.0,
                 noise_radius_m: 0.0,
                 discontinuity_tick: self.disc,
+                pushed: DVec3::new(self.pushed, 0.0, 0.0),
             };
             self.world.insert(self.pawn, m).unwrap();
         }
@@ -492,6 +503,30 @@ mod tests {
         );
         assert!((e.detail.limit - 6.5 * 1.05).abs() < 1e-3, "{e:?}");
         assert_eq!(r.v.counters().movement_excess(), 1);
+    }
+
+    #[test]
+    fn a_push_out_of_another_pawn_is_not_the_pawns_speed() {
+        let mut r = Rig::new(Some(C));
+        r.run(60, |_| 6.5);
+        // Pushed 0.1 m a tick (6 m/s at 60 Hz) on top of its own run, and marked as pushed: clean.
+        for _ in 0..30 {
+            r.pushed += 0.1;
+            r.x += 0.1;
+            r.step(6.5, 0.0);
+        }
+        assert_eq!(r.reviews(), 0);
+        // The same move unmarked is speed over the ceiling.
+        r.x += 0.1;
+        r.step(6.5, 0.0);
+        assert_eq!(r.reviews(), 1);
+        // A push only explains itself: running half again while pushed is still caught.
+        let mut r = Rig::new(Some(C));
+        r.run(60, |_| 6.5);
+        r.pushed += 0.1;
+        r.x += 0.1;
+        r.step(6.5 * 1.5, 0.0);
+        assert_eq!(r.reviews(), 1);
     }
 
     #[test]

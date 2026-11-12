@@ -131,6 +131,13 @@ pub struct CharacterMovement {
     pub mantle: Option<Mantle>,
     pub prev_jump: bool,
     pub prev_crouch: bool,
+    /// How far the last [`step_movement`] pushed the pawn out of what it overlapped before its
+    /// own moves (the character controller's depenetration, summed over the step's moves): a
+    /// pawn pushed by another pawn. An output of the step, not state; saves leave it out.
+    /// The server's motion record subtracts it, so anti-cheat judges the pawn's own motion
+    /// (ACHT-11).
+    #[serde(skip)]
+    pub pushed_out: Vec3,
 }
 
 impl Component for CharacterMovement {}
@@ -165,6 +172,7 @@ impl CharacterMovement {
             mantle: None,
             prev_jump: false,
             prev_crouch: false,
+            pushed_out: Vec3::ZERO,
         }
     }
 
@@ -223,6 +231,7 @@ pub fn step_movement(
     root_motion: Vec3,
 ) -> WorldPos {
     let intent = intent.sanitized();
+    m.pushed_out = Vec3::ZERO;
     let rm = if finite(root_motion) {
         root_motion
     } else {
@@ -288,6 +297,7 @@ fn ride(s: &PawnStep, m: &mut CharacterMovement, feet: WorldPos) -> WorldPos {
         &s.params.free_settings(),
         &s.filter.exclude_body(body),
     );
+    m.pushed_out += r.depenetration;
     r.position
 }
 
@@ -471,6 +481,7 @@ fn ground_tick(
         &p.ground_settings(),
         &s.filter,
     );
+    m.pushed_out += r.depenetration;
     m.velocity = flat(clip_velocity(m.velocity, &r));
     after_ground_move(s, m, &r, intent)
 }
@@ -577,6 +588,7 @@ fn air_move(
         &p.free_settings(),
         &s.filter,
     );
+    m.pushed_out += r.depenetration;
     m.velocity = clip_velocity(m.velocity, &r);
     if try_grab(s, m, &r, intent) {
         return r.position;
@@ -636,6 +648,7 @@ fn slide_tick(
         &p.ground_settings(),
         &s.filter,
     );
+    m.pushed_out += r.depenetration;
     m.velocity = flat(clip_velocity(m.velocity, &r));
     after_ground_move(s, m, &r, intent)
 }
@@ -816,6 +829,7 @@ fn climb_tick(
         &p.free_settings(),
         &s.filter,
     );
+    m.pushed_out += r.depenetration;
     m.velocity = r.displacement * (1.0 / dt);
     if up_in < 0.0 && r.grounded.is_some() {
         m.ground_body = r.grounded.map(|g| g.body);
@@ -901,6 +915,7 @@ fn ladder_tick(
         &p.free_settings(),
         &s.filter,
     );
+    m.pushed_out += r.depenetration;
     m.velocity = r.displacement * (1.0 / dt);
     m.facing_yaw = yaw_of(into);
     m.ladder = Some(grip);

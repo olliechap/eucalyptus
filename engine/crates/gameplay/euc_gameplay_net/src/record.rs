@@ -13,6 +13,12 @@
 //! - any other path that marks it with [`mark_discontinuity`]: an authored warp, a possession
 //!   that places the pawn, a launch pad's impulse.
 //!
+//! A push is not a discontinuity: when another pawn walked into this one, the character
+//! controller's depenetration moved it out inside its own step. The step reports how far
+//! ([`CharacterMovement::pushed_out`]), and the record adds it to the sample's running
+//! `pushed`, which the movement check takes off the feet's motion (ACHT-11). A pawn pushed every
+//! tick stays judged on its own motion, with no tick skipped.
+//!
 //! A path that moves a pawn and marks nothing (a mod's raw transform write) is read as the
 //! pawn's own speed. It can only reach `Review`, never a restriction (the anti-cheat spec's
 //! Resolution on server-stepped pawns).
@@ -21,7 +27,7 @@ use euc_ecs::{Component, Entity, With, World};
 #[cfg(doc)]
 use euc_gameplay::Respawned;
 use euc_gameplay::{CharacterMovement, Damaged, MovementMode};
-use euc_math::{Vec3, WorldPos};
+use euc_math::{DVec3, Vec3, WorldPos};
 use euc_netcode::{ServerMotion, ServerRecord};
 use euc_physics::{PhysicsWorld, WorldTransform};
 
@@ -110,14 +116,21 @@ pub(crate) fn record_motion(world: &mut World) {
     let mut index = world.remove_resource::<ServerRecord>().unwrap_or_default();
     index.retain(|e| world.is_alive(e));
     for pawn in pawns {
-        let (Some(t), Some(m)) = (
-            world.get::<WorldTransform>(pawn),
+        // The feet from the pawn's mirror, which its step (or, for a pawn `gameplay.movement`
+        // steps, `gameplay_net.publish_rigs`, and after a respawn `respawn_mirrors`) wrote
+        // this tick. Not its `WorldTransform`: prediction steps a pawn after `physics.sync_in`,
+        // so its kinematic body is a tick behind it, and `physics.sync_out` writes that older
+        // pose back over the transform whenever the two differ in their last bits, which while
+        // the pawn turns is every other tick (ACHT-11).
+        let (Some(p), Some(m)) = (
+            world.get::<NetPawn>(pawn),
             world.get::<CharacterMovement>(pawn),
         ) else {
             continue;
         };
-        let feet = t.position;
+        let feet = p.feet();
         let mode = mode_code(m.mode);
+        let push = m.pushed_out;
         let eye_height_m =
             euc_gameplay::eye_of(world, pawn).map_or(0.0, |e| (e.0.y - feet.0.y) as f32);
         let noise_radius_m = world
@@ -133,10 +146,12 @@ pub(crate) fn record_motion(world: &mut World) {
             || prev.is_some_and(|p| p.mode == external)
             || carried
             || world.get::<MotionDiscontinuity>(pawn).is_some()
-            || before
-                .0
-                .binary_search_by_key(&pawn.to_bits(), |(e, _)| e.to_bits())
-                .is_ok_and(|i| before.0[i].1 != feet)
+            || world.get::<WorldTransform>(pawn).is_some_and(|t| {
+                before
+                    .0
+                    .binary_search_by_key(&pawn.to_bits(), |(e, _)| e.to_bits())
+                    .is_ok_and(|i| before.0[i].1 != t.position)
+            })
             || damaged
                 .iter()
                 .any(|d| d.target == pawn && d.impulse != Vec3::ZERO);
@@ -145,6 +160,16 @@ pub(crate) fn record_motion(world: &mut World) {
         } else {
             prev.and_then(|p| p.discontinuity_tick)
         };
+        let pushed = prev.map_or(DVec3::default(), |p| p.pushed);
+        let pushed = DVec3::new(
+            pushed.x + f64::from(push.x),
+            pushed.y + f64::from(push.y),
+            pushed.z + f64::from(push.z),
+        );
+        // Read once: a pawn nothing steps next tick must not count this push again.
+        if let Some(m) = world.get_mut::<CharacterMovement>(pawn) {
+            m.pushed_out = Vec3::ZERO;
+        }
         let _ = world.remove::<MotionDiscontinuity>(pawn);
         let _ = world.insert(
             pawn,
@@ -156,6 +181,7 @@ pub(crate) fn record_motion(world: &mut World) {
                 view_side_m: crate::interest::view_side(world, pawn),
                 noise_radius_m,
                 discontinuity_tick,
+                pushed,
             },
         );
         index.add_pawn(pawn);

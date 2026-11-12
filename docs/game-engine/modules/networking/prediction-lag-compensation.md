@@ -73,6 +73,8 @@ anti-cheat restarts its warm-up when it grows.
 
 **Done (local seats, BEH-10).** `LocalSeats`, installed by the server plugin, lists the server's own seats (sorted, with `open`, `close` and `take_left`), and `bots_to_fill` turns `ai.bot_fill` into a bot count. The take still clears `ServerInputs` and fills it for transport connections; the game puts each seat's frame in `by_connection` from the world schedule before `netcode.server.before` (`euc_gameplay_net`'s `gameplay_net.bot_frames`), so a bot is stepped, fired and recorded by the one server step, with no view, claims or stats. The input buffer clears a client-set `BOT` flag and counts it (`InputBufferStats::bot_flags`): only a seat makes bot frames.
 
+**Done (pushes in the record, ACHT-11).** `ServerMotion::pushed` is the running total of the pushes out of overlaps that the pawn's own steps made, in metres. A reader judging speed takes the difference between two samples off their feet's. NETC-20 is filed: on the server, a turning pawn's `WorldTransform` holds last tick's pose on every other tick, because prediction steps it after `physics.sync_in`.
+
 **Still to do.** Everything else below: the rest of hit registration, and rollback mode. Clock sync and the input buffer read no settings yet (callers and `NetcodeConfig` pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time is TRAN-15's on the batched backend (listen servers on `UdpIo` keep whole-tick margins), and 128 Hz waits for the tick-rate handshake.
 
 ## Purpose and scope

@@ -122,6 +122,11 @@ pub struct MoveResult {
     pub position: WorldPos,
     /// How far the feet actually moved.
     pub displacement: Vec3,
+    /// The part of [`Self::displacement`] that pushed the capsule out of what it overlapped at
+    /// the start, before the sweep: a body that moved into the character (another character
+    /// stepped earlier in the same tick, a door), or a shape grown into a wall. Not the
+    /// character's own motion (ACHT-11).
+    pub depenetration: Vec3,
     /// Walkable ground under the feet after the move.
     pub grounded: Option<GroundInfo>,
     /// The surface hit hardest by the move was too steep to walk on.
@@ -303,6 +308,7 @@ pub fn move_and_slide(
     let no_move = MoveResult {
         position: from,
         displacement: Vec3::ZERO,
+        depenetration: Vec3::ZERO,
         grounded: None,
         hit_steep: false,
         stepped_up: false,
@@ -328,6 +334,7 @@ pub fn move_and_slide(
     };
     let lift = UP * shape.center_height();
     let mut center = ctx.depenetrate(start + lift);
+    let depenetration = m3(center - (start + lift));
     let was_grounded = ctx
         .ground(center, ctx.skin + GROUND_PROBE)
         .is_some_and(|g| g.walkable);
@@ -409,6 +416,7 @@ pub fn move_and_slide(
     MoveResult {
         position: query.world(feet),
         displacement: m3(feet - start),
+        depenetration,
         grounded,
         hit_steep,
         stepped_up,
