@@ -160,8 +160,9 @@ pub fn hit_zone_collider(shape: euc_physics::ShapeRef) -> euc_physics::Collider 
     }
 }
 
-/// `gameplay.hit_zones`, before `physics.sync_in`: a hit zone's collider built without
-/// [`hit_zone_collider`] is made hit-relevant, so no hit zone is left out of the rewind.
+/// `gameplay.hit_zones`, between `physics.pose_colliders` and `physics.sync_in`: a hit zone's
+/// collider built without [`hit_zone_collider`] is made hit-relevant, so no hit zone is left out
+/// of the rewind.
 pub(crate) fn mark_hit_zones(world: &mut World) {
     let zones: Vec<Entity> = world
         .query_filtered::<Entity, euc_ecs::With<HitZoneCollider>>()

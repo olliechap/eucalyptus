@@ -580,6 +580,11 @@ pub struct PhysicsWorld {
     subset: SubsetScratch,
     /// Whether the `physics.step` system steps this world (NETC-13).
     step_mode: crate::ecs::StepMode,
+    /// Entities (by bits) whose next body from the ECS sync is left out of the step that
+    /// follows ([`PhysicsWorld::hold_first_step`]), and the bodies held out of this tick's
+    /// step. Both sorted, so the order never depends on the order of the requests.
+    hold_requests: BTreeSet<u64>,
+    held: BTreeSet<BodyHandle>,
 }
 
 /// What one `step_subset` call swaps and puts back.
@@ -813,6 +818,8 @@ impl PhysicsWorld {
             rewind_jump_all: false,
             subset: SubsetScratch::default(),
             step_mode: crate::ecs::StepMode::Full,
+            hold_requests: BTreeSet::new(),
+            held: BTreeSet::new(),
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
@@ -1630,6 +1637,7 @@ impl PhysicsWorld {
         let dt = self.tick_dt(dt);
         self.update_swept_ccd(None);
         let collector = self.advance(dt);
+        self.release_held();
         self.events.clear();
         self.collect_events(collector, None);
         self.break_joints(dt);
@@ -1688,6 +1696,7 @@ impl PhysicsWorld {
             self.swap_in(&mut scratch);
             self.update_swept_ccd(Some(&scratch.listed));
             let collector = self.advance(dt);
+            self.release_held();
             self.check_left_alone(&scratch);
             self.swap_out(&scratch);
             self.events.clear();
@@ -1696,6 +1705,43 @@ impl PhysicsWorld {
         }
         self.subset = scratch;
         checked
+    }
+
+    /// Leaves the dynamic body the ECS sync creates for `entity` out of the step that follows,
+    /// as if it were created after that step: it keeps its pose and velocity, and nothing
+    /// collides with it, until the next step. Only a dynamic body is held. A request is used
+    /// once, and one the next step finds unused (the entity got no body) is dropped.
+    ///
+    /// Why it exists: netcode's server runs its pawn and weapon step before `physics.sync_in`
+    /// (NETC-20), so a body that step spawns is created and would be stepped in its spawn
+    /// tick; on the server before NETC-20, and on the client that predicts it, it is first
+    /// stepped the tick after. Netcode asks for the hold to keep that tick. One first-step rule
+    /// for both sides, which keeps or replaces this, is NETC-22's.
+    pub fn hold_first_step(&mut self, entity: Entity) {
+        self.hold_requests.insert(entity.to_bits());
+    }
+
+    /// Called by the ECS sync for a body it created: holds it when its entity asked.
+    pub(crate) fn hold_if_asked(&mut self, entity: Entity, body: BodyHandle) {
+        if !self.hold_requests.remove(&entity.to_bits()) {
+            return;
+        }
+        if let Some(rb) = self.state.bodies.get_mut(raw_body(body))
+            && rb.is_dynamic()
+        {
+            rb.set_enabled(false);
+            self.held.insert(body);
+        }
+    }
+
+    /// After a step: the held bodies take part from the next one, and unused requests go.
+    fn release_held(&mut self) {
+        for body in std::mem::take(&mut self.held) {
+            if let Some(rb) = self.state.bodies.get_mut(raw_body(body)) {
+                rb.set_enabled(true);
+            }
+        }
+        self.hold_requests.clear();
     }
 
     fn tick_dt(&self, dt: f64) -> f32 {

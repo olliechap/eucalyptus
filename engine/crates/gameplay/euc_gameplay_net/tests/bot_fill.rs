@@ -502,6 +502,11 @@ struct Run {
     spent: Vec<u64>,
     /// The server's frame time (one tick), per tick.
     frame_ns: Vec<u64>,
+    /// What every pawn's pushes (ACHT-11) added up to: the metres, the largest in one tick and
+    /// the pawn-ticks with one (NETC-20 reports them).
+    push_m: f64,
+    push_max_m: f64,
+    push_ticks: u64,
 }
 
 /// Steps `ticks` frames, each bot showing itself for 6 s in every 20 s, and measures each bot.
@@ -527,7 +532,12 @@ fn run(scene: &mut Scene, ticks: u64) -> Run {
         held_token: vec![false; n],
         spent: vec![0; n],
         frame_ns: Vec::new(),
+        push_m: 0.0,
+        push_max_m: 0.0,
+        push_ticks: 0,
     };
+    let everyone: Vec<Entity> = pawns.iter().chain(&scene.pawns).copied().collect();
+    let mut pushed: Vec<Option<euc_math::DVec3>> = vec![None; everyone.len()];
     let mut last: Vec<Option<WorldPos>> = vec![None; n];
     // Per bot, the last `STUCK_WINDOW` ticks: (metres moved, asked to move more than 1 m away).
     let mut window: Vec<Vec<(f64, bool)>> = vec![Vec::new(); n];
@@ -587,11 +597,35 @@ fn run(scene: &mut Scene, ticks: u64) -> Run {
         for (i, &e) in weapons.iter().enumerate() {
             out.spent[i] = w.get::<FireBucket>(e).map_or(0, FireBucket::spent);
         }
+        for (i, &p) in everyone.iter().enumerate() {
+            let now = w.get::<euc_netcode::ServerMotion>(p).map(|m| m.pushed);
+            if let (Some(now), Some(last)) = (now, pushed[i]) {
+                let d = ((now.x - last.x).powi(2)
+                    + (now.y - last.y).powi(2)
+                    + (now.z - last.z).powi(2))
+                .sqrt();
+                if d > 0.0 {
+                    out.push_m += d;
+                    out.push_max_m = out.push_max_m.max(d);
+                    out.push_ticks += 1;
+                }
+            }
+            pushed[i] = now;
+        }
     }
     out
 }
 
 fn assert_fill(scene: &Scene, watch: &Watch, run: &Run, ticks: u64) {
+    println!(
+        "pushes: {:.3} m over {} pawn-ticks, largest {:.4} m; rollbacks per client {:?}",
+        run.push_m,
+        run.push_ticks,
+        run.push_max_m,
+        (0..scene.clients.len())
+            .map(|i| scene.rollbacks(i))
+            .collect::<Vec<_>>()
+    );
     let tally = watch.tally.lock().unwrap().clone();
     let flags = watch.flags.lock().unwrap();
     let fired = run.spent.iter().filter(|&&s| s > 0).count();
