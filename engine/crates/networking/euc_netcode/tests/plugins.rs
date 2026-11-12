@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use euc_ecs::{Component, Entity, With, World, WorldDesc};
+use euc_ecs::{Component, Entity, Resource, With, World, WorldDesc};
 use euc_input::{ActionEdge, InputFrame, InputSchema, SubTick};
 use euc_kernel::{App, AppDesc, AppMode, FramePhase};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
@@ -18,16 +18,19 @@ use euc_netcode::{
     drawn_or, hermite, netcode_channels, Drawn, InputRequest, Interpolated, InterpolatedPose,
     InterpolationBuffer, InterpolationClock, NetVisualOffset, NetcodeClient, NetcodeClientPlugin,
     NetcodeConfig, NetcodeServer, NetcodeServerPlugin, Predicted, PredictedComponent,
-    PredictedPose, Prediction, PredictionContext, VisualError, SERVER_AFTER, SERVER_BEFORE,
+    PredictedPose, Prediction, PredictionContext, SpawnKey, VisualError, SERVER_AFTER,
+    SERVER_BEFORE,
 };
 use euc_physics::{
-    drawn_transform, BodyDesc, BodyHandle, BodyKind, ColliderDesc, PhysicsPlugin, PhysicsWorld,
-    PhysicsWorldDesc, ShapeRef, StepMode, VisualOffset, WorldTransform, STEP, SYNC_IN, SYNC_OUT,
+    drawn_transform, BodyDesc, BodyHandle, BodyKind, Collider, ColliderDesc, PhysicsPlugin,
+    PhysicsWorld, PhysicsWorldDesc, RigidBody, ShapeRef, StepMode, VisualOffset, WorldTransform,
+    POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
 };
 use euc_reflect::Reflect;
 use euc_replication::{
-    replication_channels, NetClassDesc, NetReplicate, NetRole, Owner, RelevancyMode, Replicated,
-    ReplicationConfig, ReplicationHost, ReplicationPlugin, ReplicationRegistry, ReplicationServer,
+    replication_channels, NetClass, NetClassDesc, NetReplicate, NetRole, Owner, RelevancyMode,
+    Replicated, ReplicationConfig, ReplicationHost, ReplicationPlugin, ReplicationRegistry,
+    ReplicationServer,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
@@ -101,6 +104,66 @@ impl Interpolated for PawnState {
         Some((pos(self), Quat::IDENTITY))
     }
 }
+
+/// A grenade (NETC-20): a predicted spawn with a dynamic body under gravity, thrown by a
+/// predicted pawn under a key on both sides. Its state is read back from its body after the step.
+#[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
+#[replicated(stream = snapshot, condition = All)]
+#[predicted(pose)]
+struct Grenade {
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
+    x: f32,
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
+    y: f32,
+    #[net(range = -512.0..=512.0, precision = 0.001)]
+    #[predict(tolerance = 0.002)]
+    z: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    #[predict(tolerance = 0.02)]
+    vy: f32,
+}
+impl Component for Grenade {}
+
+impl Grenade {
+    fn at(&self) -> WorldPos {
+        WorldPos(DVec3::new(
+            f64::from(self.x),
+            f64::from(self.y),
+            f64::from(self.z),
+        ))
+    }
+}
+
+impl PredictedPose for Grenade {
+    fn pose_error(old: &Self, new: &Self) -> VisualError {
+        VisualError {
+            translation: new.at().relative_to(old.at()),
+            rotation: Quat::IDENTITY,
+        }
+    }
+
+    fn pose_body(&self) -> Option<euc_netcode::BodyPose> {
+        Some(euc_netcode::BodyPose {
+            position: self.at(),
+            rotation: Quat::IDENTITY,
+            linear: Vec3::new(0.0, self.vy, 0.0),
+            angular: Vec3::ZERO,
+        })
+    }
+}
+
+/// On the server: the class its grenades replicate with.
+#[derive(Clone, Copy)]
+struct GrenadeClass(NetClass);
+impl Resource for GrenadeClass {}
+
+/// Ticks between throws, and a grenade's life in ticks.
+const THROW_EVERY: u64 = 60;
+const GRENADE_LIFE: u64 = 30;
+/// Where a grenade starts: above and beside its thrower, clear of every pawn.
+const GRENADE_UP: f32 = 20.0;
 
 /// A door nothing predicts (NETC-17): it swings on a hinge at a fixed place; its pose is the
 /// hinge's turn.
@@ -265,6 +328,9 @@ fn systems(p: &mut Prediction) {
         "read_back",
         |world: &mut World, _cx: &PredictionContext<'_>| {
             for e in predicted(world) {
+                if world.get::<PawnState>(e).is_none() {
+                    continue;
+                }
                 let Some(b) = body(world, e) else { continue };
                 let physics = world.resource::<PhysicsWorld>().unwrap();
                 let (at, _) = physics.body_pose(b).unwrap();
@@ -280,6 +346,93 @@ fn systems(p: &mut Prediction) {
             }
         },
     );
+}
+
+/// [`prediction`], and each predicted pawn throws a grenade every `THROW_EVERY` ticks: spawned
+/// under the tick as its key, with a dynamic body the world's sync in creates, read back after
+/// the step and despawned at `GRENADE_LIFE` ticks old. A world with [`GrenadeClass`] (the
+/// server's) replicates it.
+fn grenades() -> Prediction {
+    let mut p = prediction();
+    p.register::<Grenade>();
+    p.add_system("throw", |world: &mut World, cx: &PredictionContext<'_>| {
+        if !cx.tick.is_multiple_of(THROW_EVERY) {
+            return;
+        }
+        for e in predicted(world) {
+            let Some(s) = world.get::<PawnState>(e).copied() else {
+                continue;
+            };
+            let Some(g) = cx.spawn(world, e, cx.tick as u32) else {
+                continue;
+            };
+            let state = Grenade {
+                x: s.x,
+                y: GRENADE_UP,
+                z: s.z + 2.0,
+                vy: 0.0,
+            };
+            world.insert(g, state).unwrap();
+            world.insert(g, WorldTransform::at(state.at())).unwrap();
+            world
+                .insert(
+                    g,
+                    RigidBody {
+                        can_sleep: false,
+                        ..RigidBody::dynamic()
+                    },
+                )
+                .unwrap();
+            world
+                .insert(g, Collider::new(ShapeRef::sphere(0.1)))
+                .unwrap();
+            if let Some(GrenadeClass(class)) = world.resource::<GrenadeClass>().copied() {
+                world
+                    .insert(
+                        g,
+                        NetReplicate {
+                            class,
+                            template: None,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+    });
+    p.add_system("fuse", |world: &mut World, cx: &PredictionContext<'_>| {
+        let live: Vec<(Entity, u32)> = world
+            .query_filtered::<(Entity, &SpawnKey), With<Grenade>>()
+            .iter(world)
+            .map(|(e, k)| (e, k.key))
+            .collect();
+        for (e, key) in live {
+            if world.get::<Predicted>(e).is_some() && cx.tick >= u64::from(key) + GRENADE_LIFE {
+                cx.despawn(world, e);
+            }
+        }
+    });
+    p.add_after_physics(
+        "grenade_back",
+        |world: &mut World, _cx: &PredictionContext<'_>| {
+            for e in predicted(world) {
+                if world.get::<Grenade>(e).is_none() {
+                    continue;
+                }
+                let Some(b) = body(world, e) else { continue };
+                let physics = world.resource::<PhysicsWorld>().unwrap();
+                let (at, _) = physics.body_pose(b).unwrap();
+                let (lin, _) = physics.body_velocity(b).unwrap();
+                let g = Grenade {
+                    x: at.0.x as f32,
+                    y: at.0.y as f32,
+                    z: at.0.z as f32,
+                    vy: lin.y,
+                };
+                world.insert(e, g).unwrap();
+            }
+        },
+    );
+    p
 }
 
 fn physics_desc(deterministic: bool) -> PhysicsWorldDesc {
@@ -318,6 +471,7 @@ fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     b.register::<Door>().unwrap();
     b.register::<Npc>().unwrap();
     b.register::<Gait>().unwrap();
+    b.register::<Grenade>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
 }
@@ -1069,7 +1223,9 @@ fn corrections_are_drawn_through_the_visual_offset() {
     assert_eq!(w.get::<VisualOffset>(own), Some(&VisualOffset::default()));
 }
 
-/// The server's schedule: sync_in, netcode's before list, the step, its after list, sync_out.
+/// The server's schedule: netcode's before list, the collider-posing marker, sync_in, the step,
+/// its after list, sync_out (NETC-20: the pawn and weapon step runs before sync in, as a
+/// client's prediction does).
 #[test]
 fn the_server_schedule_runs_netcode_around_the_physics_step() {
     let mut s = Scene::new(0.0, [None, None], true);
@@ -1077,10 +1233,53 @@ fn the_server_schedule_runs_netcode_around_the_physics_step() {
     let w = s.server_world.lock().unwrap();
     let order: Vec<&str> = w.last_plan().iter().flatten().copied().collect();
     let at = |name: &str| order.iter().position(|n| *n == name).unwrap();
-    assert!(at(SYNC_IN) < at(SERVER_BEFORE), "{order:?}");
-    assert!(at(SERVER_BEFORE) < at(STEP), "{order:?}");
+    assert!(at(SERVER_BEFORE) < at(POSE_COLLIDERS), "{order:?}");
+    assert!(at(POSE_COLLIDERS) < at(SYNC_IN), "{order:?}");
+    assert!(at(SYNC_IN) < at(STEP), "{order:?}");
     assert!(at(STEP) < at(SERVER_AFTER), "{order:?}");
     assert!(at(SERVER_AFTER) < at(SYNC_OUT), "{order:?}");
+}
+
+/// NETC-20: the server's pawn and weapon step runs before physics' sync in, so a body it spawns
+/// is created in the same tick; physics holds it out of that tick's step, so it is first stepped
+/// at the tick after its spawn, as before the move and as on the client that predicts it. A
+/// grenade under gravity spawned under key `K` (its spawn tick) has had `t - K` steps at tick `t`.
+#[test]
+fn a_predicted_spawn_with_a_dynamic_body_is_first_stepped_the_tick_after() {
+    let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &grenades);
+    {
+        let mut w = s.server_world.lock().unwrap();
+        let class = w.get::<NetReplicate>(s.pawns[0]).unwrap().class;
+        w.insert_resource(GrenadeClass(class));
+    }
+    s.connect();
+    s.own();
+    let g = 9.81_f32 * DT as f32;
+    let mut checked = 0u32;
+    let mut wrong = Vec::new();
+    for _ in 0..300 {
+        s.frames(1);
+        let tick = s.server.clock().tick().0;
+        let mut w = s.server_world.lock().unwrap();
+        let live: Vec<(u32, Grenade)> = w
+            .query::<(&SpawnKey, &Grenade)>()
+            .iter(&w)
+            .map(|(k, g)| (k.key, *g))
+            .collect();
+        for (key, gr) in live {
+            let steps = (-gr.vy / g).round() as i64;
+            checked += 1;
+            if steps != tick as i64 - i64::from(key) {
+                wrong.push((tick, key, steps));
+            }
+        }
+    }
+    assert!(checked >= 100, "{checked}");
+    assert!(
+        wrong.is_empty(),
+        "(tick, key, steps): {:?}",
+        &wrong[..wrong.len().min(6)]
+    );
 }
 
 /// Install refuses a client world whose physics steps itself, and rates that differ.

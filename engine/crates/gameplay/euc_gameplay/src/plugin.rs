@@ -12,7 +12,7 @@ use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, CollisionEvent, PhysicsWorld, QueryFilter, SceneQuery, SimJobs, WorldTransform,
-    PHYSICS_ACCESS, SYNC_IN, TRANSFORM_ACCESS,
+    PHYSICS_ACCESS, POSE_COLLIDERS, TRANSFORM_ACCESS,
 };
 
 use crate::anim;
@@ -92,7 +92,7 @@ impl GameplayPlugin {
         // Added first so it runs ahead of everything else that waits on movement.
         world.add_system_before(MOVEMENT, hook(anim::ROOT_MOTION), anim::root_motion);
         world.add_system_before(MOVEMENT, desc(CONTROLLERS), controllers);
-        world.add_system_before(SYNC_IN, desc(MOVEMENT), movement);
+        world.add_system_before(POSE_COLLIDERS, desc(MOVEMENT), movement);
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         world.add_system_before(CAMERA, desc(RESPAWN), respawn);
         world.add_system_between(RESPAWN, CAMERA, desc(LOUDNESS), crate::loudness::loudness);

@@ -12,8 +12,8 @@ use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
 use euc_netcode::{HostOwned, Predicted, Prediction, PredictionContext};
 use euc_physics::{
-    PhysicsWorld, QueryFilter, Ray, RigidBody, WorldTransform, PHYSICS_ACCESS, SYNC_IN, SYNC_OUT,
-    TRANSFORM_ACCESS,
+    PhysicsWorld, QueryFilter, Ray, RigidBody, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS,
+    SYNC_OUT, TRANSFORM_ACCESS,
 };
 use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
 
@@ -207,7 +207,13 @@ impl GameplayNetPlugin {
                     desc(crate::validation::PUBLISH_LIMITS),
                     crate::validation::publish_limits,
                 );
-                world.add_system_between(MOVEMENT, SYNC_IN, desc(PUBLISH_RIGS), publish_rigs);
+                // Before netcode's step, so the step reads this tick's rigs (NETC-20).
+                world.add_system_between(
+                    MOVEMENT,
+                    euc_netcode::SERVER_BEFORE,
+                    desc(PUBLISH_RIGS),
+                    publish_rigs,
+                );
                 if world.resource::<euc_replication::NetViews>().is_none() {
                     world.insert_resource(euc_replication::NetViews::default());
                 }
@@ -242,9 +248,11 @@ impl GameplayNetPlugin {
                 );
             }
             NetSide::Client => {
-                world.add_system_before(SYNC_IN, desc(FOLLOW_PAWNS), follow_pawns);
+                // It moves the pawns a client does not predict, so it runs before colliders are
+                // posed from them (NETC-20); the sight blockers keep the same side of the marker.
+                world.add_system_before(POSE_COLLIDERS, desc(FOLLOW_PAWNS), follow_pawns);
                 world.add_system_before(
-                    SYNC_IN,
+                    POSE_COLLIDERS,
                     desc(crate::sight::FOLLOW_SIGHT_BLOCKERS),
                     crate::sight::follow_sight_blockers,
                 );

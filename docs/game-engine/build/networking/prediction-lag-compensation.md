@@ -930,6 +930,21 @@ starve lag compensation; a policy's drop does not wait.
 > **Note from the review of #408 (ACHT-11).** These numbers were measured with every server
 > pawn's body, and so its rewind slot, a tick behind its step (two for a turning pawn's hit
 > zones on alternate ticks). They stand as measured and are re-measured under NETC-20.
+>
+> **Re-measured under NETC-20.** The numbers here are the same with the server's pawns at their
+> step's pose, and that says nothing for or against the fix: these checks cannot see a server
+> pose that lags the view. The strafe suites aim at the centre of the chest or head, so an
+> error under the volume's half-width (0.15 m for the head; main's worst was 0.134 m) still
+> hits on both sides. The press scene aims 3 cm inside the head's trailing edge, and a lagging
+> head moves onto that aim. The two press mutations are caught on the client's own trace.
+> NETC-20's leading-edge control (`a_press_at_the_leading_edge_is_confirmed_in_the_head`) is
+> the check that moves: 0 of 45 in the head on main, 45 of 45 after.
+>
+> **The step's live queries (NETC-20).** On the server, a live trace in the pawn and weapon step
+> at tick N (a bot's shot, any host-authored trace) sees every other pawn where the last physics
+> step left it, tick N-1, which is where rewind slot N-1 holds it; the shooter's own pose is its
+> step's for N. A body created this tick outside the step first blocks in tick N+1's step; it is
+> in rewind slot N from the tick it exists.
 
 **Built (part A).** The view time on the wire, the lag compensator, and the server's hitscan in
 the rewound world.
@@ -1903,6 +1918,15 @@ person approves one.
 > **Note from the review of #408 (ACHT-11).** These numbers were measured with every server
 > pawn's body, and so its rewind slot, a tick behind its step (two for a turning pawn's hit
 > zones on alternate ticks). They stand as measured and are re-measured under NETC-20.
+>
+> **Re-measured under NETC-20.** The numbers here are the same with the server's pawns at their
+> step's pose, and that says nothing for or against the fix: these checks cannot see a server
+> pose that lags the view. The strafe suites aim at the centre of the chest or head, so an
+> error under the volume's half-width (0.15 m for the head; main's worst was 0.134 m) still
+> hits on both sides. The press scene aims 3 cm inside the head's trailing edge, and a lagging
+> head moves onto that aim. The two press mutations are caught on the client's own trace.
+> NETC-20's leading-edge control (`a_press_at_the_leading_edge_is_confirmed_in_the_head`) is
+> the check that moves: 0 of 45 in the head on main, 45 of 45 after.
 
 **Built.** Provisional on: NETC-07 and NETC-17 (`review`). One PR, on the plan the Decision Maker
 ruled (`PressViews::record` from the game's pump, the mask in `NetcodeConfig`, the review items
@@ -1983,6 +2007,15 @@ its plan review, because the suite lives a layer above netcode.
 > **Note from the review of #408 (ACHT-11).** These numbers were measured with every server
 > pawn's body, and so its rewind slot, a tick behind its step (two for a turning pawn's hit
 > zones on alternate ticks). They stand as measured and are re-measured under NETC-20.
+>
+> **Re-measured under NETC-20.** The numbers here are the same with the server's pawns at their
+> step's pose, and that says nothing for or against the fix: these checks cannot see a server
+> pose that lags the view. The strafe suites aim at the centre of the chest or head, so an
+> error under the volume's half-width (0.15 m for the head; main's worst was 0.134 m) still
+> hits on both sides. The press scene aims 3 cm inside the head's trailing edge, and a lagging
+> head moves onto that aim. The two press mutations are caught on the client's own trace.
+> NETC-20's leading-edge control (`a_press_at_the_leading_edge_is_confirmed_in_the_head`) is
+> the check that moves: 0 of 45 in the head on main, 45 of 45 after.
 
 **Built.** Provisional on: NETC-08 (`review`). One PR, on the plan the Decision Maker ruled
 (`reviews/netc19-plan-review.md`: the trait in netcode with the runner from `euc_gameplay_net`,
@@ -2024,7 +2057,7 @@ supported yet" behind its own gate).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ACHT-11, NETC-18 | todo |
+| P3b | L | ACHT-11, NETC-18 | review |
 
 **Goal.** On the server, a pawn that prediction steps is at its step's pose for tick N in its
 body, its hit-zone colliders, the rewind slot for N and its `WorldTransform`. Today none of them
@@ -2072,3 +2105,106 @@ NETC-18 and NETC-19's recorded numbers are re-measured.
 
 **Done when.** `cargo test -p euc_physics -p euc_netcode -p euc_gameplay_net`;
 `cargo run -p xtask -- ci`.
+
+**Built.** One PR, on the plan the Decision Maker ruled (`reviews/netc20-plan-review.md`, with
+its addendum on T4): option A.
+- **The order.** `euc_physics` adds an empty marker, `physics.pose_colliders`
+  (`POSE_COLLIDERS`), before `physics.sync_in`, writing what the syncs write so the parallel
+  executor keeps it in place. Netcode's server adds `netcode.server.before` before it, so the
+  pawn and weapon step runs before `sync_in`, as a client's prediction runs before its world
+  schedule. `gameplay.movement` runs before the marker; `gameplay.hit_zones`, `test.heads` and
+  any game's collider posing run between it and `sync_in` on every side. `euc_gameplay_net` pins
+  `gameplay_net.publish_rigs` between `gameplay.movement` and `netcode.server.before`, and on a
+  client `gameplay_net.follow_pawns` before the marker. `sync_out`'s write-back is unchanged; it
+  now carries the step's pose through physics' f32 frame and a re-normalised quaternion.
+- **What the step spawns.** A body the step spawns is now created at this tick's `sync_in`.
+  `PhysicsWorld::hold_first_step(entity)` leaves that dynamic body out of the step that follows
+  (disabled for one step), so it is first stepped at the tick after its spawn, as before NETC-20
+  and as on the client; the server step asks for it for every entity spawned under a key in
+  `netcode.server.before`. Only dynamic bodies are held, each request is used once, one the next
+  step finds unused is dropped, and the held set is sorted.
+- **Measured on main first (red).** On the hit-registration pair, over 237 ticks of a strafing,
+  turning target: rewind slot N held the capsule and the head at the step's pose for N on 7
+  ticks, N-1 on 194 and N-2 on 36 (worst 0.134 m); the transform after `sync_out` was the step's
+  on 165, N-1 on 36 and neither on 36 (worst 0.067 m). After: all 237 at N for all three, worst
+  0.2 µm against a stated tolerance of 0.1 mm and 1e-4 rad.
+- **A predicted spawn with a dynamic body (T4, for NETC-22).** A grenade under gravity thrown
+  under a key on both sides (`tests/plugins.rs`): on main the client's prediction already ran
+  two physics steps behind the server's; over 600 ticks all 435 compared states differed, 393
+  server states came back `Corrected`, and each client rolled back about 185 times. A body is
+  never adopted in place (`compare_spawn` skips bodies). Without the hold the move put the server
+  one step further ahead; with it the server's first step is at the spawn's next tick, as on
+  main.
+- **Numbers.** The same before and after: the hit-registration suite (all 45 of 45 per shooter
+  at agreement 1.0, the 16-player run 360 claims at 1.0000 on each link), the press scene (45 of
+  45 in the head at 60 and 150 ms), the projectile, cover, visibility and fire suites, ACHT-02's
+  two-minute and ten-minute soaks (0 at Review, 0 pushes, the same rollbacks per client:
+  [147, 153, 146, 148, 76, 75, 77, 77] over ten minutes), and BEH-10's fill soak (0 at Review).
+  BEH-10's pushes went from 0.162 m over 52 pawn-ticks (largest 0.0145 m) to 0.151 m over 48
+  (largest 0.0149 m); one client's rollbacks went from 17 to 27 in the fill, the others 0.
+  Those rollbacks come from one contact early in the run (the one-minute and the ten-minute
+  runs both give 27, and 17 on main), where that client walks back into a bot. The direction
+  is expected: a client predicts a contact against the remote pawn's body at its interpolated
+  pose, about the interpolation delay in the past, and the server now resolves it against the
+  other pawn at N-1 where main used N-2, further from the client's assumption. No recalibration
+  was needed, so NETC-21 is not filed.
+- **Why the hit numbers did not move, and the control that does.** The existing suites cannot
+  see a server pose behind the view: centre aims tolerate up to the volume's half-width, the
+  press scene's trailing-edge aim is moved onto by a lagging head, and the press mutations are
+  caught on the client's trace. `a_press_at_the_leading_edge_is_confirmed_in_the_head` aims the
+  same presses 3 cm inside the head's leading edge (`aim_leading_head`), where a head a tick
+  behind is off the aim: 0 of 45 in the head on main (`netc20-leading-main.log`), 45 of 45 at a
+  60 and a 150 ms round trip after (`netc20-leading-after.log`). With the trailing-edge test it
+  bounds the view time's slot on both sides, end to end.
+- **Where the logs were taken.** The before and after logs were taken on working trees over
+  6fea899a, not on the head commit; full CI on the clean head covers every test that is not
+  ignored, and the ignored ten-minute soaks exist only in those logs.
+- **Keyed spawns only.** The hold covers entities spawned under a key. A prediction system that
+  spawns a dynamic body without one has it stepped in its spawn tick, a tick earlier than on
+  main; no engine system does, and the netcode plugin doc says to spawn bodied entities under a
+  key. `gameplay_net.follow_sight_blockers` also moved before the marker on a client.
+- **Mutations.** `ignoring_the_press_loses_the_head` still finds 10 of 45 in the head, and with
+  `begin_press_view` skipped `a_press_between_frames_is_traced_at_the_frame_on_screen` fails
+  at 10 of 45 (`netc20-press-mutation.log`). The pose test fails on main.
+- **Tests.** `euc_gameplay_net/tests/server_pose.rs`:
+  `a_server_pawn_and_its_head_are_recorded_at_the_steps_pose`,
+  `a_live_trace_in_the_step_sees_the_last_steps_world`,
+  `a_press_at_the_leading_edge_is_confirmed_in_the_head` (`tests/hitreg.rs`),
+  `pawns_walking_into_each_other_move_the_same_in_either_order`,
+  `the_server_steps_pawns_before_colliders_are_posed`; `euc_netcode/tests/plugins.rs`:
+  `a_predicted_spawn_with_a_dynamic_body_is_first_stepped_the_tick_after` (fails without the
+  hold) and the server order test; `euc_physics/tests/physics.rs`:
+  `a_held_body_is_left_out_of_its_first_step_only`. The ACHT-02 and BEH-10 soaks print their
+  pushes and each client's rollbacks.
+
+### NETC-22 A predicted spawn with a dynamic body agrees with the server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-20 | todo |
+
+**Goal.** A predicted spawn with a dynamic body (a grenade, a thrown prop), spawned under a key on
+both sides, is simulated alike by the server and the client that predicts it, and its server
+entity takes the client's copy's place. NETC-20 measured it (its Built note): on main and after
+it, the client's prediction runs two physics steps behind the server's, every server state
+corrects it, and a body is never adopted in place, because `compare_spawn` skips copies with a
+body (the ring keeps a body's history by body, not by entity).
+
+**Scope.**
+- One first-step rule for both sides, which keeps or replaces NETC-20's
+  `PhysicsWorld::hold_first_step`. The hold covers only entities spawned under a key: a dynamic
+  body a prediction system spawns without one is stepped in its spawn tick on the server. The
+  rule covers both, and what `SERVER_AFTER` sees of a held body in its spawn tick.
+- Find which steps the client misses: a body created at the world schedule's `sync_in` after the
+  prediction callback, re-simulation from before the spawn, and the copy's body after the swap.
+- Adoption with bodies: the ring's body history moved to the server's entity.
+
+**Tests.** NETC-20's grenade scene, with the agreement check: each client's prediction of every
+grenade at the server's tick is what the server simulated, no grenade's server state is
+`Corrected`, and the copy is adopted without a rollback. The baseline is NETC-20's: 435
+compared, 435 different, 393 `Corrected`, about 185 rollbacks per client in 600 ticks.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** The server stays authoritative throughout; this is the client's view. It does not
+block ACHT-10.

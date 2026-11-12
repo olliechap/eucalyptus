@@ -282,6 +282,40 @@ fn a_press_between_frames_is_traced_at_the_frame_on_screen() {
     }
 }
 
+/// NETC-20's two-sided control: the same presses aimed 3 cm inside the *leading* edge of the
+/// drawn head. The trailing-edge aim above still hits a server head that lags the frame on
+/// screen (the lag moves the head onto the aim), so with it alone the suite cannot see a rewound
+/// pose that is too old. Here a head one tick behind, 5 cm or more at strafe speed, is off the
+/// aim: every claim is confirmed in the head only when the rewind slot the view maps to holds
+/// the pose the shooter saw. Before NETC-20 the server's bodies were a tick or two behind their
+/// steps and this failed.
+#[test]
+fn a_press_at_the_leading_edge_is_confirmed_in_the_head() {
+    for link in [
+        CLEAN,
+        Link {
+            latency_ms: 75.0,
+            loss: 0.0,
+        },
+    ] {
+        let rtt = link.latency_ms * 2.0;
+        let mut scene = Scene::with(2, link, false, leading_press_setup());
+        let resolved = run(&mut scene);
+        let confirmed = in_head(&resolved);
+        eprintln!(
+            "leading edge, rtt {rtt}: {confirmed} of {} in the head",
+            resolved.len()
+        );
+        assert!(resolved.len() >= 40, "rtt {rtt}: {} claims", resolved.len());
+        assert_eq!(
+            confirmed,
+            resolved.len(),
+            "rtt {rtt}: {:?}",
+            resolved.iter().map(|r| r.verdict).collect::<Vec<_>>()
+        );
+    }
+}
+
 /// The mutation: the same presses, stamped and aimed the same way, but netcode not told the
 /// fire button, so the frame's view is the one at its build, three frames later. The server and
 /// the client trace a moment the player did not see, and the shots at the head's trailing edge

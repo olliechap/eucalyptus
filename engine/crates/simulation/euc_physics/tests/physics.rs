@@ -1539,3 +1539,51 @@ fn a_child_is_drawn_with_its_ancestors_offset() {
         wp(12.0, 1.0, 0.0)
     );
 }
+
+/// NETC-20: a dynamic body the ECS sync creates for an entity that asked for a hold is left out
+/// of the step that follows and moves from the next; the hold is used once; a kinematic body is
+/// never held; and a request for an entity with no body is dropped by the next step, so it
+/// holds nothing later.
+#[test]
+fn a_held_body_is_left_out_of_its_first_step_only() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    let spawn = |ecs: &mut World, at: f64, rigid: RigidBody| {
+        let e = ecs.spawn();
+        ecs.insert(e, WorldTransform::at(wp(at, 10.0, 0.0)))
+            .unwrap();
+        ecs.insert(e, rigid).unwrap();
+        ecs.insert(e, Collider::new(ShapeRef::sphere(0.2))).unwrap();
+        e
+    };
+    let y = |ecs: &World, e: Entity| ecs.get::<WorldTransform>(e).unwrap().position.0.y;
+    // A request for an entity that gets no body before the next step is dropped.
+    let late = ecs.spawn();
+    ecs.resource_mut::<PhysicsWorld>()
+        .unwrap()
+        .hold_first_step(late);
+    ecs.run_schedule();
+    let held = spawn(&mut ecs, 0.0, RigidBody::dynamic());
+    let free = spawn(&mut ecs, 2.0, RigidBody::dynamic());
+    let door = spawn(&mut ecs, 4.0, RigidBody::kinematic());
+    let physics = ecs.resource_mut::<PhysicsWorld>().unwrap();
+    physics.hold_first_step(held);
+    physics.hold_first_step(door);
+    ecs.run_schedule();
+    assert_eq!(y(&ecs, held), 10.0, "held out of its first step");
+    assert!(y(&ecs, free) < 10.0, "a body nobody held falls at once");
+    assert_eq!(y(&ecs, door), 10.0);
+    ecs.run_schedule();
+    assert!(y(&ecs, held) < 10.0, "it falls from the next step");
+    let free_after_two = y(&ecs, free);
+    // The late entity gets its body now: the dropped request holds nothing.
+    ecs.insert(late, WorldTransform::at(wp(6.0, 10.0, 0.0)))
+        .unwrap();
+    ecs.insert(late, RigidBody::dynamic()).unwrap();
+    ecs.insert(late, Collider::new(ShapeRef::sphere(0.2)))
+        .unwrap();
+    ecs.run_schedule();
+    assert!(y(&ecs, late) < 10.0, "a stale request held a later body");
+    // The held body is one step behind the free one.
+    assert_eq!(y(&ecs, held), free_after_two);
+}

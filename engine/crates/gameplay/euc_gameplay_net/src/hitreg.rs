@@ -63,8 +63,9 @@ struct HasHead;
 
 impl Component for HasHead {}
 
-/// `test.heads`, before physics' sync in, on every side: each networked pawn gets a head, and
-/// each head is put on its pawn's pose, rotation and all, so both bodies reach physics together.
+/// `test.heads`, between `physics.pose_colliders` and physics' sync in, on every side: each
+/// networked pawn gets a head, and each head is put on its pawn's pose, rotation and all, so
+/// both bodies reach physics together.
 fn heads(world: &mut World) {
     let bare: Vec<Entity> = world
         .query_filtered::<Entity, (With<NetPawn>, Without<HasHead>)>()
@@ -110,7 +111,8 @@ fn heads(world: &mut World) {
 }
 
 fn add_heads(world: &mut World) {
-    world.add_system_before(
+    world.add_system_between(
+        euc_physics::POSE_COLLIDERS,
         euc_physics::SYNC_IN,
         SystemDesc {
             name: "test.heads",
@@ -291,6 +293,20 @@ pub fn press_script(i: usize, t: u64) -> &'static [&'static str] {
 /// trace a fraction of a tick later than the frame on screen misses it. The target keeps its
 /// start yaw.
 pub fn aim_trailing_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
+    aim_head_edge(world, i, -1.0)
+}
+
+/// The shooter aims at the leading side of its target's drawn head, 3 cm inside its edge: a
+/// server whose rewound head is a tick behind the frame on screen (5 cm or more at strafe
+/// speed) misses it. With [`aim_trailing_head`] it bounds the server's view on both sides
+/// (NETC-20).
+pub fn aim_leading_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
+    aim_head_edge(world, i, 1.0)
+}
+
+/// The aim at the drawn head's edge on `toward` times its direction of travel (1 leading, -1
+/// trailing), 3 cm inside it.
+fn aim_head_edge(world: &mut World, i: usize, toward: f32) -> Option<(f32, f32)> {
     if i % 2 == 1 {
         return Some((place(i).1, 0.0));
     }
@@ -321,9 +337,9 @@ pub fn aim_trailing_head(world: &mut World, i: usize) -> Option<(f32, f32)> {
         .value()
         .vx;
     let side = if vx > 0.5 {
-        -1.0
+        toward
     } else if vx < -0.5 {
-        1.0
+        -toward
     } else {
         0.0
     };
@@ -344,6 +360,14 @@ pub fn press_setup(ignored: bool) -> Setup {
         press_views: true,
         press_ignored: ignored,
         ..setup()
+    }
+}
+
+/// [`press_setup`] with the presses aimed at the leading edge of the drawn head.
+pub fn leading_press_setup() -> Setup {
+    Setup {
+        aim: Some(aim_leading_head),
+        ..press_setup(false)
     }
 }
 

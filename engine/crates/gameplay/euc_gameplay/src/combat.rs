@@ -52,7 +52,8 @@ impl CombatPlugin {
         world.add_system_after(EFFECTS, desc(DAMAGE), apply_damage);
         world.add_system_after(DAMAGE, desc(INTERACTION), run_interaction);
         if world.resource::<PhysicsWorld>().is_some() {
-            world.add_system_before(
+            world.add_system_between(
+                euc_physics::POSE_COLLIDERS,
                 euc_physics::SYNC_IN,
                 SystemDesc {
                     name: HIT_ZONES,
