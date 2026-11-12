@@ -183,6 +183,7 @@ fn visibility() {
                     view_side_m: 0.0,
                     noise_radius_m: 0.0,
                     discontinuity_tick: None,
+                    pushed: euc_math::DVec3::default(),
                 },
             )
             .unwrap();

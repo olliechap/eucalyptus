@@ -995,7 +995,8 @@ fn an_honest_client_on_cross_continent_stays_below_review() {
 }
 
 /// Pawns 0 and 1 face each other on one line across the open floor west of the course. Pawn 3
-/// faces east on another line and backs west into pawn 2, which sprints east into it.
+/// faces east on another line and backs west into pawn 2, which sprints east into it. Pawn 4
+/// walks east into pawn 5, which stands 0.4 m to its side, so the two meet at an angle.
 fn push_place(i: usize) -> (euc_math::WorldPos, f32) {
     let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
     let east = euc_gameplay::harness::FACE_PLUS_X;
@@ -1004,15 +1005,17 @@ fn push_place(i: usize) -> (euc_math::WorldPos, f32) {
         0 => (wp(-14.0, 10.0), east),
         1 => (wp(-6.0, 10.0), west),
         2 => (wp(-14.0, 4.0), east),
-        _ => (wp(-10.0, 4.0), east),
+        3 => (wp(-10.0, 4.0), east),
+        4 => (wp(-14.0, 16.0), east),
+        _ => (wp(-10.0, 16.4), east),
     }
 }
 
-/// For 4 s: pawns 0 and 1 walk into each other, pawn 2 sprints and pawn 3 walks back. Then all
-/// stand.
+/// For 4 s: pawns 0 and 1 walk into each other, pawn 2 sprints and pawn 3 walks back, pawn 4
+/// walks and pawn 5 stands. Then all stand.
 fn push_script(i: usize, t: u64) -> &'static [&'static str] {
     match (i, t) {
-        (0 | 1, 0..240) => &["move_forward"],
+        (0 | 1 | 4, 0..240) => &["move_forward"],
         (2, 0..240) => &["move_forward", "sprint"],
         (3, 0..240) => &["move_back"],
         _ => &[],
@@ -1020,15 +1023,12 @@ fn push_script(i: usize, t: u64) -> &'static [&'static str] {
 }
 
 /// ACHT-11: the character controller's depenetration moves a pawn out of a pawn it touches
-/// inside its own step, with no discontinuity stamp, so the movement check can read the push as
-/// speed above its ceiling. BEH-10's bot fill soak found it (`reviews/beh10-pr407-review.md`,
-/// 2.4); the sprint into a pawn walking back reproduces it (5.6 m/s against 4.2), the head-on
-/// walk does not today. Red until ACHT-11 stamps or explains the push.
+/// inside its own step. BEH-10's bot fill soak found it (`reviews/beh10-pr407-review.md`, 2.4);
+/// without the record's push the sprint into a pawn walking back reads 5.6 m/s against 4.2.
 #[test]
-#[ignore = "ACHT-11: depenetration is unstamped"]
 fn pawns_pushing_pawns_are_clean() {
     let mut scene = Scene::with(
-        4,
+        6,
         CLEAN,
         false,
         Setup {
@@ -1046,6 +1046,49 @@ fn pawns_pushing_pawns_are_clean() {
         watch.count(ViolationKind::Movement, Severity::Review),
         0,
         "{}",
+        watch.summary()
+    );
+}
+
+/// ACHT-11: a push out of level geometry stays the pawn's own motion. A block dropped onto a
+/// standing pawn's side overlaps it by 0.3 m; its steps pop it out. The record explains none of
+/// it, so the pop is judged: a check that subtracted every depenetration would read it clean.
+#[test]
+fn a_pop_out_of_level_geometry_is_the_pawns_own_motion() {
+    let (mut scene, watch) = one_bot(arm_client, |_| &[]);
+    scene.frames(120);
+    let p = pawn(&scene, 0);
+    let (before, feet) = {
+        let w = scene.server_world.lock().unwrap();
+        (
+            w.get::<ServerMotion>(p).copied().unwrap(),
+            w.get::<WorldTransform>(p).unwrap().position,
+        )
+    };
+    assert_eq!(watch.count(ViolationKind::Movement, Severity::Review), 0);
+    {
+        // The pawn's radius is 0.35 m; the block's west face 0.3 m inside it.
+        let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+        let (x, z) = (feet.0.x, feet.0.z);
+        let mut w = scene.server_world.lock().unwrap();
+        euc_gameplay::harness::GreyboxBuilder::new()
+            .block(wp(x + 0.05, 0.0, z - 1.0), wp(x + 1.0, 2.5, z + 1.0), 0)
+            .spawn(&mut w);
+    }
+    scene.frames(30);
+    let w = scene.server_world.lock().unwrap();
+    let after = w.get::<ServerMotion>(p).copied().unwrap();
+    assert!(
+        after.feet.0.x < before.feet.0.x - 0.2,
+        "the block pushed nothing: {before:?} then {after:?}"
+    );
+    assert_eq!(
+        after.pushed, before.pushed,
+        "a wall's push is not another pawn's"
+    );
+    assert!(
+        watch.count(ViolationKind::Movement, Severity::Review) > 0,
+        "the pop was explained away: {}",
         watch.summary()
     );
 }

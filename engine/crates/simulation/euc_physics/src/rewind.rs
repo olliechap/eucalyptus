@@ -935,6 +935,8 @@ fn query_entry(collider: ColliderHandle, r: &ColliderRecord, pose: Pose) -> Quer
         material: r.material,
         triangle_materials: r.triangle_materials.clone(),
         hit_relevant: true,
+        // Rewound entries answer hit checks only; no character moves against them.
+        character: false,
     }
 }
 
