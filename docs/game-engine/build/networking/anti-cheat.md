@@ -435,7 +435,7 @@ C2) and online services can purge sanction holds for it (ONLN-12).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-06, REPL-03, ACHT-11 | todo |
+| P3b | M | ACHT-06, REPL-03, ACHT-11, NETC-20 | todo |
 
 **Scope.** Send the attestation and heartbeats as anti-cheat messages on a reliable channel
 after replication's `Hello` passes. The server calls `connect` there, runs the monitor in its
@@ -457,7 +457,7 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ACHT-02 | todo |
+| P3b | S | ACHT-02 | review |
 
 **Goal.** A pawn pushed by another pawn is not a movement finding. The character controller's
 `depenetrate` (`euc_physics` `character.rs`) moves a capsule out of whatever it overlaps,
@@ -483,6 +483,86 @@ such as a pawn walking into a standing one at an angle.
 
 **Done when.** `cargo test -p euc_physics -p euc_gameplay_net -p euc_anticheat`;
 `cargo run -p xtask -- ci`.
+
+**Built.** Two causes, both fixed. The soak's 170 findings came from the second.
+- **Pushes, by source.** The character controller's `depenetrate` credits each push to the
+  contact it moved out of:
+  - another character's collider (`ColliderDesc::character`, set on `pawn_capsule`):
+    `MoveResult::character_push`;
+  - a dynamic or kinematic body that is not a character, such as a door or platform:
+    `MoveResult::mover_push`;
+  - a static body: neither. It is the pawn's own move.
+
+  How each is handled:
+  - `step_movement` sums the character part over the step's moves into
+    `CharacterMovement::pushed_out`, and sets `pushed_by_mover` for any mover part. Both are
+    `#[serde(skip)]` outputs, cleared at the step's start.
+  - `gameplay_net.record_motion` adds `pushed_out` to `ServerMotion::pushed`, a running total
+    in metres. It stamps a discontinuity on `pushed_by_mover`, as for a carry, because a mover's
+    speed is not a pawn's. Then it clears both.
+  - `MovementValidator` takes the change in `pushed` between two samples off the feet's motion,
+    capped per axis at `c·Δ + 2·skin`. `c` is the largest `s·E` of any recorded pawn in any mode
+    with limits, since no pawn can move into another faster than that. The skin is 0.02 m, the
+    controller's default. A push above the cap stays in the pawn's own motion.
+  - A push out of level geometry is never subtracted. A pop out of a ceiling, a corner or a
+    wedge is the speed and clip exploit the check exists for, and ACHT-02's soak along walls
+    was clean with it counted.
+- **Why subtract, not stamp.** A push explains only its own displacement, so a speed gain on
+  top of it is still caught, and a pawn pushed on every tick is still judged on every tick. A
+  stamp would skip the push tick and the one after it, so a pawn kept in contact would never be
+  judged.
+- **No threshold setting.** A subtraction needs no threshold: a 2 mm push explains 2 mm. The
+  scope's threshold would only have let small pushes through as speed. The cap derives from the
+  limits the validator already reads, so `anti-cheat.settings.ron` is unchanged.
+- **The transform a tick behind.** With the soak's clients back beside the bots, the soak still
+  gave 170 findings on one seat, with pushes under 5 mm. The seat's samples alternated between
+  this tick's feet and last tick's.
+  - Cause: netcode's server prediction steps pawns between `physics.sync_in` and the physics
+    step, so the kinematic body gets last tick's pose. `physics.sync_out` writes that pose back
+    over `WorldTransform` whenever it differs from what `sync_in` wrote, and while the pawn
+    turns, the re-normalised quaternion differs in its last bits.
+  - Fix: the record reads the feet from the pawn's `NetPawn` mirror, the step's own result and
+    what clients are sent.
+  - The respawn check still compares transforms. That is correct only because both reads come
+    after `sync_out` in the same tick, which a comment in the code now says.
+  - The mirror is on the codec's 2^-10 m grid inside ±1024 m. When REPL-25 gives owners exact
+    values, or a large world leaves that range, the record moves to the step's exact pose.
+    REPL-25's scope says so.
+  - The same order puts every server pawn's body, and the rewind slot, a tick behind (two for a
+    turning pawn's hit zones on alternate ticks). Making `sync_out` skip kinematic poses turned
+    the hit-registration mutation `ignoring_the_press_loses_the_head` green. So it is filed as
+    NETC-20 (P3b, L, after NETC-18), and ACHT-10 waits for it.
+- **Residuals.**
+  - The feet are on the 2^-10 m grid and the push is not, so the pawn's own motion carries up
+    to about one grid step per axis per sample: about 0.13 m/s per axis at 128 Hz, inside
+    ACHT-02's allowance.
+  - If a server pawn were ever stepped twice in a tick, the second step's clear would lose the
+    first step's push. That fails toward a finding, the safe direction, and nothing steps a pawn
+    twice today.
+  - A teammate pushing at right angles can carry a sprinting pawn at up to about √2 × sprint.
+    That is honest physics. If a game does not want it, it belongs in a GAME WP (soft pawn
+    collision, or a push speed limit).
+- **Tests.**
+  - `euc_physics` `tests/physics.rs`,
+    `a_push_out_of_a_character_is_reported_and_one_out_of_level_geometry_is_not`: a wall's
+    push is in neither field, another capsule's is `character_push`, and a kinematic door's is
+    `mover_push`.
+  - `euc_gameplay_net` `tests/anticheat.rs`:
+    - `pawns_pushing_pawns_are_clean` is no longer ignored. It covers a head-on walk, a sprint
+      into a pawn walking back, and a walk into a standing pawn 0.4 m to the side, which meet at
+      an angle. Without the record's push, the sprint case fails at 5.57 m/s against 4.2.
+    - `a_pop_out_of_level_geometry_is_the_pawns_own_motion`: a block dropped 0.3 m into a
+      standing pawn pops it out, `pushed` is unchanged, and the pop is a movement `Review`.
+      With static pushes credited as character pushes, the test fails.
+  - `euc_anticheat` `motion.rs`:
+    - `a_push_out_of_another_pawn_is_not_the_pawns_speed`;
+    - `a_push_above_the_cap_leaves_the_excess_judged`, horizontal and downward;
+    - `at_128_hz_a_push_out_of_another_pawn_is_clean`. Netcode runs at 60 Hz until P6, so the
+      networked tests run at 60 Hz.
+  - BEH-10's soak has its clients back at x = 1, so one walking back runs into a bot's lane.
+    It is clean: 0 `Review` in the seat tally and among the clients' events, and every bot
+    walked 134 m (bot 7, which the client bumps, 135 m). Before this change it gave 170. The
+    hand-over test is clean too; before, it gave 7.
 
 ## Module rules for implementers
 

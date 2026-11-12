@@ -286,6 +286,17 @@ fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector;
     }
 }
 
+/// What a contact the character controller depenetrates out of belongs to (ACHT-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PushSource {
+    /// Another character's own collider (`ColliderDesc::character`).
+    Character,
+    /// A dynamic or kinematic body that is not a character: a door, a platform, a prop.
+    Mover,
+    /// A static body: level geometry.
+    Static,
+}
+
 #[derive(Clone)]
 pub(crate) struct QueryEntry {
     pub collider: ColliderHandle,
@@ -302,6 +313,8 @@ pub(crate) struct QueryEntry {
     pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
     /// Recorded for rewind (`ColliderDesc::hit_relevant`).
     pub hit_relevant: bool,
+    /// A character's own collider (`ColliderDesc::character`).
+    pub character: bool,
 }
 
 impl QueryEntry {
@@ -1016,7 +1029,7 @@ impl SceneQuery {
         at: &Pose,
         prediction: f32,
         filter: &QueryFilter,
-    ) -> Vec<(f32, Vector, ColliderHandle)> {
+    ) -> Vec<(f32, Vector, ColliderHandle, PushSource)> {
         let aabb = shape.compute_aabb(at).loosened(prediction);
         let mut out = Vec::new();
         for tree in self.trees() {
@@ -1027,7 +1040,14 @@ impl SceneQuery {
                 if let Ok(Some(c)) = pq::contact(at, shape, &e.pose, &*e.shape, prediction) {
                     // In world space; normal2 points out of the obstacle, towards the shape.
                     let n = c.normal2.normalize_or_zero();
-                    out.push((c.dist, n, e.collider));
+                    let source = if e.character {
+                        PushSource::Character
+                    } else if e.kind == BodyKind::Static {
+                        PushSource::Static
+                    } else {
+                        PushSource::Mover
+                    };
+                    out.push((c.dist, n, e.collider, source));
                 }
             }
         }

@@ -7,7 +7,7 @@
 //!
 //! This module holds only the server's per-tick record of its own simulation's outcome for
 //! predicted actions: a pawn's motion sample (server tick, feet, movement mode code, the last
-//! discontinuity tick) and a weapon's fire bucket. It is server-only, never replicated and never
+//! discontinuity tick, the pushes out of overlaps its steps made) and a weapon's fire bucket. It is server-only, never replicated and never
 //! written from a client value. It holds no gameplay types, no thresholds and no detection
 //! logic. Bounds live in [`crate::ValidationLimits`] (the `limits` fence); anything that fits
 //! neither fence is the trigger to move both into a contracts crate at L3, which is a
@@ -19,7 +19,7 @@
 //! passes to the anti-cheat server and that violation events carry.
 
 use euc_ecs::{Component, Entity, Resource};
-use euc_math::WorldPos;
+use euc_math::{DVec3, WorldPos};
 
 use crate::FireLimits;
 
@@ -96,6 +96,11 @@ pub struct ServerMotion {
     /// (a respawn, a warp, an impulse, a carrying body, an externally driven mode). A stamp, not
     /// a flag, so a reader that runs less often than every tick cannot miss one.
     pub discontinuity_tick: Option<u64>,
+    /// Every push out of an overlap the pawn's own movement steps made (the character
+    /// controller's depenetration: another pawn walked into it), summed since its first sample,
+    /// in metres. Part of `feet`'s motion that is not the pawn's own: a reader judging speed
+    /// takes the difference between two samples off their feet's (ACHT-11).
+    pub pushed: DVec3,
 }
 
 impl Component for ServerMotion {}
@@ -256,6 +261,7 @@ mod tests {
             view_side_m: 0.0,
             noise_radius_m: 0.0,
             discontinuity_tick: Some(8),
+            pushed: DVec3::default(),
         };
         assert!(s.discontinuity_since(7));
         assert!(!s.discontinuity_since(8));

@@ -772,6 +772,63 @@ fn walk(
     (at, last.unwrap())
 }
 
+/// A capsule standing at the origin with `body` overlapping it by 0.1 m on +X: a static
+/// wall, another character's capsule, or a kinematic door. The controller's push out of it is
+/// credited to its source (ACHT-11).
+fn pushed_out_of(body: BodyDesc, character: bool) -> MoveResult {
+    let mut world = character_world();
+    let shape = CharacterShape::default();
+    let b = world.create_body(&body).unwrap();
+    let collider = if character {
+        ColliderDesc {
+            character: true,
+            ..ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius))
+        }
+    } else {
+        ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 1.0, 1.0)))
+    };
+    world.attach_collider(b, &collider).unwrap();
+    let q = world.query();
+    move_and_slide(
+        &q,
+        &shape,
+        wp(0.0, 0.0, 0.0),
+        Vec3::ZERO,
+        &MoveSettings::default(),
+        &QueryFilter::default(),
+    )
+}
+
+#[test]
+fn a_push_out_of_a_character_is_reported_and_one_out_of_level_geometry_is_not() {
+    let shape = CharacterShape::default();
+    // The wall's face and the other capsule's side both 0.1 m inside this one.
+    let wall_x = f64::from(shape.radius) - 0.1 + 0.5;
+    let capsule_x = 2.0 * f64::from(shape.radius) - 0.1;
+    let centre = f64::from(shape.center_height());
+
+    let wall = pushed_out_of(BodyDesc::fixed(wp(wall_x, 1.0, 0.0)), false);
+    assert!(wall.displacement.x < -0.05, "{wall:?}");
+    assert_eq!(
+        wall.character_push,
+        Vec3::ZERO,
+        "a wall's push is the move's own"
+    );
+    assert_eq!(wall.mover_push, Vec3::ZERO);
+
+    let other = pushed_out_of(BodyDesc::kinematic(wp(capsule_x, centre, 0.0)), true);
+    assert!(other.character_push.x < -0.05, "{other:?}");
+    assert!(
+        (other.character_push.x - other.displacement.x).abs() < 0.02,
+        "{other:?}"
+    );
+    assert_eq!(other.mover_push, Vec3::ZERO);
+
+    let door = pushed_out_of(BodyDesc::kinematic(wp(wall_x, 1.0, 0.0)), false);
+    assert!(door.mover_push.x < -0.05, "{door:?}");
+    assert_eq!(door.character_push, Vec3::ZERO);
+}
+
 #[test]
 fn character_walks_on_flat_ground_and_reports_it() {
     let world = character_world();

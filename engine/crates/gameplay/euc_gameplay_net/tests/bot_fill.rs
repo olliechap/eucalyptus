@@ -292,12 +292,12 @@ fn client_script(i: usize, t: u64) -> &'static [&'static str] {
     }
 }
 
-/// The clients on lanes A, B, C and E of the course, facing +X, east of the bots and far
-/// enough that walking back never brings one into a bot's lane (a pawn pushed by another pawn
-/// is an outside move, which the movement check reports).
+/// The clients on lanes A, B, C and E of the course, facing +X, beside the bots' lanes: a
+/// client walking back runs into the bots there, and a pawn pushed by another pawn is judged on
+/// its own motion (ACHT-11).
 fn client_place(i: usize) -> (WorldPos, f32) {
     (
-        wp(6.0, [0.0, 6.0, 12.0, 18.0][i % 4]),
+        wp(1.0, [0.0, 6.0, 12.0, 18.0][i % 4]),
         euc_gameplay::harness::FACE_PLUS_X,
     )
 }

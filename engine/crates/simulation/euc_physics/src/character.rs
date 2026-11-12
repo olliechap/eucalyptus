@@ -10,7 +10,7 @@ use rapier3d::parry::shape::Capsule;
 use serde::{Deserialize, Serialize};
 
 use crate::convert::{m3, v3};
-use crate::query::{QueryFilter, SceneQuery, SweepHit, SweepOptions};
+use crate::query::{PushSource, QueryFilter, SceneQuery, SweepHit, SweepOptions};
 use crate::types::{BodyHandle, ColliderHandle, PhysicsMaterialId};
 
 /// An upright capsule. `skin` is the gap kept between the capsule and every surface.
@@ -122,6 +122,14 @@ pub struct MoveResult {
     pub position: WorldPos,
     /// How far the feet actually moved.
     pub displacement: Vec3,
+    /// The part of [`Self::displacement`] that pushed the capsule out of another character's
+    /// collider ([`crate::ColliderDesc::character`]) it overlapped at the start, before the
+    /// sweep: that character moved into this one. Not this character's own motion (ACHT-11).
+    pub character_push: Vec3,
+    /// The part that pushed it out of a dynamic or kinematic body that is not a character (a
+    /// door, a platform). A push out of a static body is in neither: it is the character's own
+    /// move, as when it stands up or mantles into a low ceiling.
+    pub mover_push: Vec3,
     /// Walkable ground under the feet after the move.
     pub grounded: Option<GroundInfo>,
     /// The surface hit hardest by the move was too steep to walk on.
@@ -149,6 +157,13 @@ struct Ctx<'a> {
     skin: f32,
     cos_max_slope: f32,
     filter: QueryFilter,
+}
+
+/// How far `depenetrate` pushed the capsule out of characters and out of movers.
+#[derive(Default)]
+struct Pushes {
+    character: Vector,
+    mover: Vector,
 }
 
 /// A ground probe: the surface below and the gap between it and the capsule.
@@ -188,7 +203,10 @@ impl Ctx<'_> {
     /// capsule shrunk by the skin, so a capsule exactly touching a surface still gets a clean
     /// normal. At most `radius + 2 * skin` per call, so a deep overlap clears over a few ticks
     /// instead of teleporting through a wall.
-    fn depenetrate(&self, mut center: Vector) -> Vector {
+    ///
+    /// Each push is along one contact's normal, so it is credited to that contact's source.
+    fn depenetrate(&self, mut center: Vector) -> (Vector, Pushes) {
+        let mut pushes = Pushes::default();
         let inner = Capsule::new_y(
             self.capsule.half_height(),
             (self.capsule.radius - self.skin).max(self.capsule.radius * 0.5),
@@ -203,7 +221,8 @@ impl Ctx<'_> {
                 want,
                 &self.filter,
             );
-            let Some((dist, n, _)) = contacts.into_iter().find(|c| c.0 < want - 1e-4) else {
+            let Some((dist, n, _, source)) = contacts.into_iter().find(|c| c.0 < want - 1e-4)
+            else {
                 break;
             };
             let push = (want - dist).min(budget);
@@ -212,8 +231,13 @@ impl Ctx<'_> {
             }
             center += n * push;
             budget -= push;
+            match source {
+                PushSource::Character => pushes.character += n * push,
+                PushSource::Mover => pushes.mover += n * push,
+                PushSource::Static => {}
+            }
         }
-        center
+        (center, pushes)
     }
 
     /// Casts down from one skin above the capsule, so a capsule already inside the skin (or
@@ -303,6 +327,8 @@ pub fn move_and_slide(
     let no_move = MoveResult {
         position: from,
         displacement: Vec3::ZERO,
+        character_push: Vec3::ZERO,
+        mover_push: Vec3::ZERO,
         grounded: None,
         hit_steep: false,
         stepped_up: false,
@@ -327,7 +353,7 @@ pub fn move_and_slide(
         filter,
     };
     let lift = UP * shape.center_height();
-    let mut center = ctx.depenetrate(start + lift);
+    let (mut center, pushes) = ctx.depenetrate(start + lift);
     let was_grounded = ctx
         .ground(center, ctx.skin + GROUND_PROBE)
         .is_some_and(|g| g.walkable);
@@ -409,6 +435,8 @@ pub fn move_and_slide(
     MoveResult {
         position: query.world(feet),
         displacement: m3(feet - start),
+        character_push: m3(pushes.character),
+        mover_push: m3(pushes.mover),
         grounded,
         hit_steep,
         stepped_up,

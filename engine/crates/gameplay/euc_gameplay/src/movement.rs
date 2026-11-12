@@ -131,6 +131,18 @@ pub struct CharacterMovement {
     pub mantle: Option<Mantle>,
     pub prev_jump: bool,
     pub prev_crouch: bool,
+    /// How far the last [`step_movement`] pushed the pawn out of other characters it
+    /// overlapped before its own moves (the character controller's
+    /// [`MoveResult::character_push`], summed over the step's moves): another pawn walked into
+    /// it. An output of the step, not state; saves leave it out. The server's motion record
+    /// subtracts it, so anti-cheat judges the pawn's own motion (ACHT-11). A push out of level
+    /// geometry is not in it: that is the pawn's own move.
+    #[serde(skip)]
+    pub pushed_out: Vec3,
+    /// The last step pushed the pawn out of a moving body that is not a character (a door, a
+    /// platform): the server's motion record stamps a discontinuity, as for a carry.
+    #[serde(skip)]
+    pub pushed_by_mover: bool,
 }
 
 impl Component for CharacterMovement {}
@@ -165,7 +177,15 @@ impl CharacterMovement {
             mantle: None,
             prev_jump: false,
             prev_crouch: false,
+            pushed_out: Vec3::ZERO,
+            pushed_by_mover: false,
         }
+    }
+
+    /// Adds one move's pushes out of characters and movers.
+    fn add_pushes(&mut self, r: &MoveResult) {
+        self.pushed_out += r.character_push;
+        self.pushed_by_mover |= r.mover_push != Vec3::ZERO;
     }
 
     /// Clears motion and holds for a respawn at a new place.
@@ -201,6 +221,7 @@ pub fn pawn_capsule(params: &MovementParams, crouched: bool) -> Collider {
             ..Transform::IDENTITY
         },
         hit_relevant: true,
+        character: true,
         ..Collider::new(ShapeRef::capsule(shape.half_height, shape.radius))
     }
 }
@@ -223,6 +244,8 @@ pub fn step_movement(
     root_motion: Vec3,
 ) -> WorldPos {
     let intent = intent.sanitized();
+    m.pushed_out = Vec3::ZERO;
+    m.pushed_by_mover = false;
     let rm = if finite(root_motion) {
         root_motion
     } else {
@@ -288,6 +311,7 @@ fn ride(s: &PawnStep, m: &mut CharacterMovement, feet: WorldPos) -> WorldPos {
         &s.params.free_settings(),
         &s.filter.exclude_body(body),
     );
+    m.add_pushes(&r);
     r.position
 }
 
@@ -471,6 +495,7 @@ fn ground_tick(
         &p.ground_settings(),
         &s.filter,
     );
+    m.add_pushes(&r);
     m.velocity = flat(clip_velocity(m.velocity, &r));
     after_ground_move(s, m, &r, intent)
 }
@@ -577,6 +602,7 @@ fn air_move(
         &p.free_settings(),
         &s.filter,
     );
+    m.add_pushes(&r);
     m.velocity = clip_velocity(m.velocity, &r);
     if try_grab(s, m, &r, intent) {
         return r.position;
@@ -636,6 +662,7 @@ fn slide_tick(
         &p.ground_settings(),
         &s.filter,
     );
+    m.add_pushes(&r);
     m.velocity = flat(clip_velocity(m.velocity, &r));
     after_ground_move(s, m, &r, intent)
 }
@@ -816,6 +843,7 @@ fn climb_tick(
         &p.free_settings(),
         &s.filter,
     );
+    m.add_pushes(&r);
     m.velocity = r.displacement * (1.0 / dt);
     if up_in < 0.0 && r.grounded.is_some() {
         m.ground_body = r.grounded.map(|g| g.body);
@@ -901,6 +929,7 @@ fn ladder_tick(
         &p.free_settings(),
         &s.filter,
     );
+    m.add_pushes(&r);
     m.velocity = r.displacement * (1.0 / dt);
     m.facing_yaw = yaw_of(into);
     m.ladder = Some(grip);

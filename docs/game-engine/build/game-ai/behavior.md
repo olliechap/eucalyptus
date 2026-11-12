@@ -277,7 +277,7 @@ conditions S1 to S4, I1 to I5, A1 to A5, R1 and R2).
   seat tally is clean. The false positive is the character controller's unstamped
   depenetration, not a bot fault, and would hit players the same way: ACHT-11 owns it, with the
   ignored `pawns_pushing_pawns_are_clean` reproducing it, and puts the clients back beside the
-  bots. ACHT-10 now waits for ACHT-11.
+  bots. ACHT-10 now waits for ACHT-11. ACHT-11 has since put the clients back at x = 1, and the soak is clean.
 - **Later, not in this WP.** The soak's lanes are fixed and clear, so "no stuck window" mostly
   shows the lanes are clear: add a bot with a goal across the map when BEH-05's navigation lands.
   The soak drives only the button branch of `frame_from_intent`; a variant with a move stick is

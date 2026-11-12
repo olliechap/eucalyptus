@@ -219,6 +219,9 @@ pub struct Collider {
     pub sensor: bool,
     pub hit_relevant: bool,
     pub user_tag: u32,
+    /// A character's own collider ([`ColliderDesc::character`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub character: bool,
     /// A material per triangle of a triangle mesh ([`ColliderDesc::triangle_materials`]);
     /// empty uses `material` throughout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -235,6 +238,7 @@ impl Collider {
             sensor: false,
             hit_relevant: false,
             user_tag: 0,
+            character: false,
             triangle_materials: Vec::new(),
         }
     }
@@ -255,6 +259,7 @@ impl Collider {
             sensor: self.sensor,
             hit_relevant: self.hit_relevant,
             user_tag: self.user_tag,
+            character: self.character,
             entity: Some(entity),
             triangle_materials: (!self.triangle_materials.is_empty())
                 .then(|| self.triangle_materials.as_slice().into()),
