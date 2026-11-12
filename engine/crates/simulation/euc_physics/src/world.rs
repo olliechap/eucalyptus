@@ -294,6 +294,7 @@ struct ColliderMeta {
     user_tag: u32,
     material: PhysicsMaterialId,
     hit_relevant: bool,
+    character: bool,
     triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
@@ -906,6 +907,7 @@ impl PhysicsWorld {
                     material: m.material,
                     triangle_materials: m.triangle_materials.clone(),
                     hit_relevant: m.hit_relevant,
+                    character: m.character,
                 })
             })
             .collect()
@@ -1371,6 +1373,7 @@ impl PhysicsWorld {
                 user_tag: desc.user_tag,
                 material: desc.material,
                 hit_relevant: desc.hit_relevant,
+                character: desc.character,
                 triangle_materials,
             },
         );
@@ -2356,6 +2359,7 @@ impl PhysicsWorld {
                 material: m.material,
                 triangle_materials: m.triangle_materials.clone(),
                 hit_relevant: m.hit_relevant,
+                character: m.character,
             });
         }
         out

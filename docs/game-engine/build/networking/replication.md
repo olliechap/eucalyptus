@@ -2301,6 +2301,11 @@ NETC-03.
 > store exact values, `on_grid` and its range constants go, and GAME-13's tests still show no
 > rollbacks on a clean link.
 
+> **From the review of #408 (ACHT-11).** The server's motion record
+> (`gameplay_net.record_motion`) reads a pawn's feet from its `NetPawn` mirror, which is on the
+> codec's 2^-10 m grid inside ±1024 m today. When this WP gives the mirrors exact values, or a
+> large world leaves that range, the record must move with it to the step's exact pose.
+
 **Tests.** An owned predicted component round-trips bit-exact to its owner and quantised to
 everyone else; the wire digests are re-pinned on purpose.
 

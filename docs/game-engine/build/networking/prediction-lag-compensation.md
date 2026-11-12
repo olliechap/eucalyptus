@@ -927,6 +927,10 @@ starve lag compensation; a policy's drop does not wait.
 > - The input message carries `render_tick()` (the view time the server rewinds to), as a new
 >   message version.
 
+> **Note from the review of #408 (ACHT-11).** These numbers were measured with every server
+> pawn's body, and so its rewind slot, a tick behind its step (two for a turning pawn's hit
+> zones on alternate ticks). They stand as measured and are re-measured under NETC-20.
+
 **Built (part A).** The view time on the wire, the lag compensator, and the server's hitscan in
 the rewound world.
 - **Input message v2.** After each frame, a presence bit and a varuint of its view lag: how far
@@ -1896,6 +1900,10 @@ person approves one.
 > - `hitreg.rs`'s formulas do not subtract `in_cover`.
 > - At the minimum `physics.rewind_ticks`, a projectile at the window's edge flies live.
 
+> **Note from the review of #408 (ACHT-11).** These numbers were measured with every server
+> pawn's body, and so its rewind slot, a tick behind its step (two for a turning pawn's hit
+> zones on alternate ticks). They stand as measured and are re-measured under NETC-20.
+
 **Built.** Provisional on: NETC-07 and NETC-17 (`review`). One PR, on the plan the Decision Maker
 ruled (`PressViews::record` from the game's pump, the mask in `NetcodeConfig`, the review items
 here with the statics limit as its own physics WP).
@@ -1972,6 +1980,10 @@ its plan review, because the suite lives a layer above netcode.
 
 **Review.** The refusal keeps a P6 run off the 150-player 128 Hz bench.
 
+> **Note from the review of #408 (ACHT-11).** These numbers were measured with every server
+> pawn's body, and so its rewind slot, a tick behind its step (two for a turning pawn's hit
+> zones on alternate ticks). They stand as measured and are re-measured under NETC-20.
+
 **Built.** Provisional on: NETC-08 (`review`). One PR, on the plan the Decision Maker ruled
 (`reviews/netc19-plan-review.md`: the trait in netcode with the runner from `euc_gameplay_net`,
 `net.simulate` alone with a Resolution note and the multi-permission question Open, 128 Hz "not
@@ -2007,3 +2019,56 @@ supported yet" behind its own gate).
   `hitreg_scenarios_keep_the_p7_gate_and_their_bounds` with a stub runner, and the contract test's
   list. `euc_engine_mcp/tests/contract.rs`: `the_hitreg_scenario_runs_on_a_scene_of_its_own`.
   `catalogue.json` regenerated.
+
+### NETC-20 A server pawn's body is at its step's pose
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | ACHT-11, NETC-18 | todo |
+
+**Goal.** On the server, a pawn that prediction steps is at its step's pose for tick N in its
+body, its hit-zone colliders, the rewind slot for N and its `WorldTransform`. Today none of them
+are. The server's schedule runs `physics.sync_in`, then `SERVER_BEFORE` (the step), then
+`physics.step`, which records the rewind slot, then `SERVER_AFTER`, then `physics.sync_out`. So
+`sync_in` gives the pawn's kinematic body tick N-1's pose, and the rewind slot for N holds the
+pawn's capsule at N-1, on every tick. On every other tick of a turn, `sync_out` writes the N-1
+pose back over the pawn's transform, because the re-normalised quaternion differs in its last
+bits. The hit zones take their transforms from it, so they reach `sync_in` a tick later again:
+a turning pawn's head is at N-2 on those ticks. A client's view of tick N is `NetPawn(N)`, so
+the server judges a claim against a target a tick or two behind where the shooter saw it, about
+5 cm at 128 Hz and 11 cm at 60 Hz at strafe speed. Readers:
+- the lag-compensation rewind and the hitscan judge;
+- projectile cover;
+- ACHT-03's line of sight against live bodies;
+- interest;
+- gameplay systems after the step.
+
+ACHT-11 found it in BEH-10's bot fill soak and moved the motion record to the `NetPawn` mirror,
+which stays the right source. Nothing else is fixed.
+
+**Scope.** The chosen order must give the step's pose to the body and the hit zones before
+`physics.step` records the rewind slot. The options:
+- the server steps pawns before `sync_in`;
+- the stepped pawns' bodies, and their hit zones', are re-synced after `SERVER_BEFORE` and
+  before `physics.step`;
+- `sync_out` never writes a kinematic body's pose back. This one alone is not enough: the body
+  and the rewind slot stay a tick behind.
+
+ACHT-11 tried the last one. It turned `ignoring_the_press_loses_the_head` (`tests/hitreg.rs`)
+green, which shows the suite's 3 cm aim margin is calibrated on the stale pose and not on the
+view at the press alone. The view timing NETC-18 settled has to be re-checked in the same change.
+This WP may be split in two: the order with the pose-equality tests, then a re-calibration of the
+hit-registration suite.
+
+**Tests.** First, before any re-tuning:
+- on every tick, turning and not, a server pawn's rewound capsule pose and its head zone's pose
+  for tick N equal the step's pose for N (`NetPawn(N)` and the rig);
+- `ignoring_the_press_loses_the_head`, and the mutation that skips `begin_press_view`, still
+  fail. An aim margin that has to change is derived from the target's motion per tick, not
+  fixed at 3 cm.
+
+Then the hit-registration suite passes, with any change to its numbers explained. NETC-06,
+NETC-18 and NETC-19's recorded numbers are re-measured.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.

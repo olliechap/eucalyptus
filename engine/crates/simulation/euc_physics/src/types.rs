@@ -542,6 +542,9 @@ pub struct ColliderDesc {
     pub hit_relevant: bool,
     /// Caller-owned tag returned in every hit (gameplay keeps hit zones and surface tags here).
     pub user_tag: u32,
+    /// A character's own collider (a pawn's capsule). The character controller reports a push
+    /// out of one apart from other pushes ([`crate::MoveResult::character_push`], ACHT-11).
+    pub character: bool,
     pub entity: Option<Entity>,
     /// A material per triangle of a [`ShapeRef::TriMesh`], in index order, so one level mesh
     /// can be concrete, metal and glass. Ray, sweep and triangle queries report the triangle's
@@ -560,6 +563,7 @@ impl ColliderDesc {
             sensor: false,
             hit_relevant: false,
             user_tag: 0,
+            character: false,
             entity: None,
             triangle_materials: None,
         }
