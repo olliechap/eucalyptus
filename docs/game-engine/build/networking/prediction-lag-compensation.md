@@ -2359,10 +2359,10 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
   holds nothing"; the given-body test asserts the first directly (its step count).
 - **Pinned numbers.** Listed in the PR after the full run; none is expected to move.
 - **Residuals.**
-  - NETC-23 (filed below): a body-state restore fails whole when one of its bodies is gone.
+  - NETC-24 (filed below): a body-state restore fails whole when one of its bodies is gone.
   - The server's "no allocation per tick" is by construction (two reused lists), not measured.
 
-### NETC-23 A body-state restore survives a body that is gone
+### NETC-24 A body-state restore survives a body that is gone
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -2385,5 +2385,5 @@ and the re-simulation matches a run that never held the despawned body.
 
 **Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci`.
 
-**Review.** Filed by NETC-22's ruling (C10). NETC-21 was named and deliberately not filed; the
-number is not reused.
+**Review.** Filed by NETC-22's ruling (C10, which called it NETC-23; that number went to
+REND-17's follow-up). NETC-21 was named and deliberately not filed; the number is not reused.
