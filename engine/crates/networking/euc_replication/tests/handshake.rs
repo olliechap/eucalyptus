@@ -305,6 +305,126 @@ fn mismatched_wire_version_is_refused() {
     assert!(!c.connected());
 }
 
+/// REPL-32: an entity that leaves a client's view and comes back keeps its `NetEntity`, and its
+/// `Despawn` and `Spawn` go on `events`, which a resend can hold up. A snapshot of the new stay
+/// that overtakes both is applied to the old proxy and acked; the `Despawn` must not throw it
+/// away, or the client ends on the `Spawn`'s older state while the server counts the newer one
+/// acked. States from before the `Despawn` go with it.
+#[test]
+fn a_state_that_overtook_its_despawn_and_spawn_is_kept() {
+    let mut raw = RawServer::ready();
+    let pos = raw.cid::<Position>();
+    let a = net(3, 0);
+    let x = |raw: &RawServer| {
+        let p = raw.proxy(a).unwrap();
+        (raw.client.world.get::<Position>(p).unwrap().x * 100.0).round() / 100.0
+    };
+    let s = raw.events(spawn(10, a, position(pos, 1.0)));
+    raw.step(&[s]).as_ref().unwrap();
+    let old = raw.proxy(a).unwrap();
+    // The first stay's last state, then the second stay's state at 22, ahead of the `Despawn`
+    // at 20 and the `Spawn` at 21.
+    let before = raw.snapshot(chunk(15, vec![(a, Box::new(position(pos, 2.0)))]));
+    let ahead = raw.snapshot(chunk(22, vec![(a, Box::new(position(pos, 4.0)))]));
+    raw.step(&[before, ahead]).as_ref().unwrap();
+    assert_eq!(x(&raw), 4.0);
+    let msgs = [
+        raw.events(despawn(20, a)),
+        raw.events(spawn(21, a, position(pos, 3.0))),
+    ];
+    let r = raw.step(&msgs).as_ref().unwrap().clone();
+    assert_eq!((r.despawned, r.spawned), (1, 1));
+    assert_ne!(raw.proxy(a).unwrap(), old);
+    assert_eq!(x(&raw), 4.0, "the state at 22 belongs to the second stay");
+    assert_eq!(raw.client.core.map().state_tick(a), Some(22));
+    // A state older than the one applied is dropped: the server relies on it once a newer
+    // send is acked.
+    let late = raw.snapshot(chunk(21, vec![(a, Box::new(position(pos, 9.0)))]));
+    assert_eq!(raw.step(&[late]).as_ref().unwrap().dropped_stale, 1);
+    assert_eq!(x(&raw), 4.0);
+
+    // With nothing from the second stay held, the `Spawn`'s state stands, and the `Despawn`
+    // frees what the first stay held: its states at 15 and at the `Despawn`'s own tick (the
+    // server sends none at that tick; one is not kept).
+    let b = net(4, 0);
+    let s = raw.events(spawn(10, b, position(pos, 1.0)));
+    let before = raw.snapshot(chunk(15, vec![(b, Box::new(position(pos, 2.0)))]));
+    let at = raw.snapshot(chunk(20, vec![(b, Box::new(position(pos, 2.5)))]));
+    raw.step(&[s, before, at]).as_ref().unwrap();
+    assert_eq!(raw.client.core.held_states(b), 2);
+    let d = raw.events(despawn(20, b));
+    raw.step(&[d]).as_ref().unwrap();
+    assert_eq!(
+        raw.client.core.held_states(b),
+        0,
+        "freed with no `Spawn` to follow"
+    );
+    let s = raw.events(spawn(21, b, position(pos, 3.0)));
+    raw.step(&[s]).as_ref().unwrap();
+    let q = raw.proxy(b).unwrap();
+    assert!((raw.client.world.get::<Position>(q).unwrap().x - 3.0).abs() < 0.01);
+    assert_eq!(raw.client.core.map().state_tick(b), Some(21));
+
+    // A state at the `Despawn`'s own tick goes even when a next stay's state is held after it:
+    // only the state from after the tick is kept.
+    let f = net(7, 0);
+    let s = raw.events(spawn(10, f, position(pos, 1.0)));
+    let at = raw.snapshot(chunk(20, vec![(f, Box::new(position(pos, 2.0)))]));
+    let ahead = raw.snapshot(chunk(22, vec![(f, Box::new(position(pos, 4.0)))]));
+    raw.step(&[s, at, ahead]).as_ref().unwrap();
+    assert_eq!(raw.client.core.held_states(f), 2);
+    let d = raw.events(despawn(20, f));
+    raw.step(&[d]).as_ref().unwrap();
+    assert_eq!(
+        raw.client.core.held_states(f),
+        1,
+        "the state at 20 went; the one at 22 stays"
+    );
+
+    // Two leaves and re-enters inside one resend delay: `events` is ordered, so the client
+    // sees `Despawn` 30, `Spawn` 31, `Despawn` 40, `Spawn` 41 in that order, after states of
+    // the second stay (35) and the third (45). It ends on the third stay's.
+    let c = net(5, 0);
+    let s = raw.events(spawn(10, c, position(pos, 1.0)));
+    let second = raw.snapshot(chunk(35, vec![(c, Box::new(position(pos, 5.0)))]));
+    let third = raw.snapshot(chunk(45, vec![(c, Box::new(position(pos, 7.0)))]));
+    raw.step(&[s, second, third]).as_ref().unwrap();
+    let msgs = [
+        raw.events(despawn(30, c)),
+        raw.events(spawn(31, c, position(pos, 4.0))),
+        raw.events(despawn(40, c)),
+    ];
+    raw.step(&msgs).as_ref().unwrap();
+    assert!(raw.proxy(c).is_none());
+    assert_eq!(
+        raw.client.core.held_states(c),
+        1,
+        "the second stay's state went"
+    );
+    let s = raw.events(spawn(41, c, position(pos, 6.0)));
+    raw.step(&[s]).as_ref().unwrap();
+    let q = raw.proxy(c).unwrap();
+    assert!((raw.client.world.get::<Position>(q).unwrap().x - 7.0).abs() < 0.01);
+    assert_eq!(raw.client.core.map().state_tick(c), Some(45));
+
+    // A `Despawn` with no `Spawn` after it: the state held for a next stay is freed once it is
+    // a second old, as any state buffered without a proxy.
+    let e = net(6, 0);
+    let s = raw.events(spawn(50, e, none));
+    let ahead = raw.snapshot(chunk(55, vec![(e, Box::new(position(pos, 1.0)))]));
+    let d = raw.events(despawn(52, e));
+    raw.step(&[s, ahead, d]).as_ref().unwrap();
+    assert_eq!(raw.client.core.held_states(e), 1);
+    let later = raw.snapshot(chunk(200, vec![(a, Box::new(position(pos, 4.0)))]));
+    let r = raw.step(&[later]).as_ref().unwrap().clone();
+    assert_eq!(
+        r.buffer_dropped, 2,
+        "e's state, and f's held since its `Despawn`"
+    );
+    assert_eq!(raw.client.core.held_states(e), 0);
+    assert_eq!(raw.client.core.held_states(f), 0);
+}
+
 #[test]
 fn stale_state_is_not_applied() {
     let mut raw = RawServer::ready();

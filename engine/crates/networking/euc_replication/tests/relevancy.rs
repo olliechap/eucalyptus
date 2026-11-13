@@ -1632,3 +1632,156 @@ fn a_parent_and_child_spawned_together_reach_a_client_together() {
     }
     assert!(!holds(&s, 0, child2));
 }
+
+/// REPL-32: what a client can be left holding when a send is lost, for each kind of change. A
+/// `Despawn`, an ownership note and a relevance leave go on `events`, which transport resends;
+/// snapshot-stream values and removals, and the owner-only, skip-owner and team-only components
+/// that an ownership or team change adds and removes, go in snapshots, where a loss is a guess
+/// that a late datagram proves wrong. Twelve entities over a link with 30% loss change value
+/// and lose and regain components, with values from small sets so that a state often returns
+/// to the one a client acked, and take the routes in `routes`. After a clean second every
+/// client holds exactly its view. 48 seeds each.
+fn heavy_loss(routes: u32) {
+    let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
+    let cases: Vec<u64> = only.map_or((0..48).collect(), |o| vec![o]);
+    std::thread::scope(|scope| {
+        for chunk in cases.chunks(12) {
+            scope.spawn(move || {
+                for &seed in chunk {
+                    heavy_loss_run(seed, routes);
+                }
+            });
+        }
+    });
+}
+
+/// Entities die, and their indices are reused.
+const DIE: u32 = 1;
+/// Ownership moves between the two clients and nobody.
+const OWN: u32 = 1 << 1;
+/// Entities leave both clients' range and come back.
+const LEAVE: u32 = 1 << 2;
+/// Entities change team, and with it who sees their team-only state.
+const TEAM: u32 = 1 << 3;
+
+#[test]
+fn values_and_removals_converge_under_heavy_loss() {
+    heavy_loss(0);
+}
+
+#[test]
+fn despawns_converge_under_heavy_loss() {
+    heavy_loss(DIE);
+}
+
+#[test]
+fn ownership_changes_converge_under_heavy_loss() {
+    heavy_loss(OWN);
+}
+
+#[test]
+fn leaves_and_re_enters_converge_under_heavy_loss() {
+    heavy_loss(LEAVE);
+}
+
+#[test]
+fn team_changes_converge_under_heavy_loss() {
+    heavy_loss(TEAM);
+}
+
+#[test]
+fn every_route_at_once_converges_under_heavy_loss() {
+    heavy_loss(DIE | OWN | LEAVE | TEAM);
+}
+
+fn heavy_loss_run(seed: u64, routes: u32) {
+    use euc_replication::Owner;
+    let mut rng = Rng(seed + 1);
+    let link = |i: usize| {
+        Some(NetConditioner::symmetric(
+            LinkModel {
+                latency_ms: 30.0,
+                jitter: JitterModel::Normal { sigma_ms: 8.0 },
+                loss: LossModel::Random { p: 0.30 },
+                duplicate_p: 0.02,
+                reorder_p: 0.05,
+                ..LinkModel::default()
+            },
+            seed * 10 + i as u64,
+        ))
+    };
+    let mut s = spatial_with(2, 0.2, link);
+    let conns: Vec<ConnectionId> = (0..2).map(|i| s.server_conn(i).unwrap()).collect();
+    for (i, c) in conns.iter().enumerate() {
+        look(&mut s, i, at(0.0, 0.0));
+        s.server.core.set_team(*c, Some(NetTeam(1 + i as u16)));
+    }
+    let (near, far) = (at(5.0, 0.0), at(PROP_R * 4.0, 0.0));
+    let mut live: Vec<Entity> = Vec::new();
+    for _ in 0..180 {
+        while live.len() < 12 {
+            let e = thing(&mut s, "loose", Some(near));
+            live.push(e);
+        }
+        for _ in 0..4 {
+            let e = live[rng.below(live.len() as u64) as usize];
+            let v = rng.below(2) as u8;
+            let w = &mut s.server.world;
+            let pick = rng.below(14);
+            let off = match pick {
+                0 | 1 => routes & LEAVE == 0,
+                4 | 5 => routes & OWN == 0,
+                6 | 7 => routes & TEAM == 0,
+                _ => false,
+            };
+            if off {
+                continue;
+            }
+            match pick {
+                0 => w.insert(e, NetOrigin(near)).unwrap(),
+                1 => w.insert(e, NetOrigin(far)).unwrap(),
+                2 | 3 => w
+                    .insert(
+                        e,
+                        Position {
+                            x: f32::from(v),
+                            y: 2.0,
+                        },
+                    )
+                    .unwrap(),
+                4 => w.insert(e, Owner(conns[usize::from(v)])).unwrap(),
+                5 => w.remove::<Owner>(e).unwrap(),
+                6 => w.insert(e, NetTeam(1 + u16::from(v))).unwrap(),
+                7 => w.remove::<NetTeam>(e).unwrap(),
+                8 => w.insert(e, Plan(v)).unwrap(),
+                9 => w.remove::<Plan>(e).unwrap(),
+                10 => w
+                    .insert(
+                        e,
+                        Ammo {
+                            rounds: u16::from(v),
+                        },
+                    )
+                    .unwrap(),
+                11 => w.remove::<Ammo>(e).unwrap(),
+                12 => w.insert(e, Pose { lean: f32::from(v) }).unwrap(),
+                _ => w.remove::<Pose>(e).unwrap(),
+            }
+        }
+        if routes & DIE != 0 && rng.below(100) < 6 {
+            let at = rng.below(live.len() as u64) as usize;
+            let e = live.swap_remove(at);
+            s.server.world.despawn(e).unwrap();
+        }
+        s.step();
+    }
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        assert!(c.endpoint.set_conditioner(&NetConditioner::symmetric(
+            LinkModel::default(),
+            seed * 10 + 5 + i as u64
+        )));
+    }
+    s.run(90);
+    s.check_all()
+        .unwrap_or_else(|e| panic!("routes {routes:#06b}, seed {seed}: {e}"));
+}

@@ -1827,6 +1827,13 @@ with that.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
+**From REPL-32.** The send path keeps one invariant: never count an entity covered without a
+send while a state newer than `acked` may be in flight. `SpawnBatch` must keep it, and the plan
+says how (its state sent reliable and ordered, or the unsettled flag set wherever it sends past
+`acked`). REPL-10's join path first brought REPL-32's bug into `convergence_under_loss`'s
+pinned set, at seed 8 at 10% loss; that seed is not re-pinned and must pass on its merits.
+Plan it with REPL-33.
+
 **Review.** Catch-up does not starve other clients' budgets.
 
 ### REPL-11 Tooling and agent surface
@@ -2484,6 +2491,136 @@ paths.
   hidden pawn arrives first); `euc_replication/tests/alloc.rs`'s spatial send now parents every
   fifth entity and still allocates nothing in a steady tick (link bookkeeping is a sorted `Vec`
   reused in place).
+
+### REPL-32 A client keeps a state the server stopped counting
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-21 | review |
+
+**Goal.** Under loss a client could end on a state the server's view no longer has, for good: a
+removed component kept, an owner-only one kept after ownership moved. Found by REPL-10 while
+widening `convergence_under_loss`; on the P3b → P4 gate. Plan and ruling:
+`reviews/repl32-plan.md`, `reviews/repl32-plan-review.md` (C1 to C9).
+
+**Built (review).** The server keeps one invariant, stated in the code: never count an entity
+covered without a send while a state newer than `acked` may be in flight. Four holes broke it, each found by the seed named.
+
+- **A loss is a guess.** The snapshot send's shortcut (an empty delta against `acked`, with
+  `covered == acked`, marked covered with no send) read `covered == acked` as "nothing newer is
+  in flight". After a loss `resolve` puts `covered` back to `acked`, but the "lost" datagram can
+  still arrive. Its ack never reaches replication: transport ignores an ack for a packet it has
+  declared lost, and `settle` skips a flight already settled. So the server never learns the
+  client holds it. Seed 1138 at 30% loss.
+- **An owner's sends.** `flush_plan` leaves `covered == acked` after each owned send so it
+  resends. When ownership moves away and the non-owner state equals the acked one, the shortcut
+  fired with the owner's states in flight, and `judge` dropped an entity with nothing newer than
+  its covered state. This needs no loss on the server-to-client path: only that the owner's
+  acks are not counted before the move. Seed 1317 at 30% loss.
+- **A `Despawn` dropped the next stay's state (client).** The plan's route list called a
+  relevance leave and re-enter safe; it was not. A `Despawn` dropped every state held for the
+  entity, including one of its next stay that had overtaken the `Despawn` and `Spawn` on
+  `events` and been applied and acked; the `Spawn` then made a proxy with its older state. Seed
+  16 of the every-route test at 30% loss, with the first two fixes in.
+- **A flight from before a `Despawn` made a baseline (server).** A snapshot flight sent before
+  the `Despawn` could still be acked after the entity came back with the same `NetEntity`, and
+  become a baseline the client had dropped with its proxy. Seed 27 of the leave and re-enter
+  test at 30% loss, with the first three fixes in.
+
+The fixes, with no wire, handshake, `Hello` or `DisconnectReason` change:
+
+- `Hot`'s `RESENT` bit becomes `UNSETTLED`, kept across sends: set by a send to the owner and by
+  a loss guess, cleared by a send to a non-owner (that state is then the newest sent, and its
+  ack or loss settles the rest). The shortcut requires it clear; `judge` counts a non-owned
+  unsettled entity as needing a send. No bit is taken from the cold-slot index, so `MAX_COLD`
+  is unchanged.
+- The client's `Despawn` at tick D keeps the states held for the entity from after D, buffered,
+  for the next `Spawn`'s existing "applied if newer" step, and drops the rest, D included. In one
+  send the server writes `Despawn`s, then `Spawn`s, then the snapshot, and a despawned entity
+  leaves the client's records before the snapshot is planned, so no state of the ended stay is
+  at or after D. What is kept is bounded as any state held without a proxy: `prune` frees it
+  after a second or past `MAX_BUFFERED` entities, with or without a `Spawn`, and one entity
+  holds at most the ring.
+- The server marks every snapshot flight member of an entity it sends a `Despawn` for as
+  dropped, so its ack makes no baseline. The entity's next stay starts with no baseline and a
+  full state. For REPL-10: a `SpawnBatch` entry is a `Spawn` on `blob`, so the same rule holds
+  for an entity despawned and joined again, and the batch's own ack is what makes its
+  snapshot baseline count (REPL-10's C2). For REPL-33: this closes the old stay's flights; what
+  REPL-33 closes is the new stay acked before its `Spawn` applies, and either of its designs
+  leaves this marking as it is.
+- `SendReport::unsettled_candidates` and `unsettled_records` count what the fix adds.
+
+**Tests.** `a_state_reported_lost_that_arrives_late_is_corrected` (seed 1138) and
+`an_owner_s_states_in_flight_when_ownership_moves_are_corrected` (seed 1317);
+`an_ownership_move_at_no_loss_takes_back_what_the_owner_saw` (no loss, 100 ms each way);
+`an_unchanged_entity_whose_owner_acks_were_lost_is_corrected` (the owner's acks lost, nothing
+changed); `a_nacked_entity_left_with_nothing_still_gets_its_state`;
+`a_state_that_overtook_its_despawn_and_spawn_is_kept` (the boundary, a state at the `Despawn`'s
+tick, two leaves and re-enters inside one resend delay, a `Despawn` with no `Spawn`, and the
+stale drop the fix relies on); one test a route at 30% loss with values from small sets, 48
+seeds each, in `tests/relevancy.rs` (values and removals, despawns, ownership, leave and
+re-enter, team changes, every route at once); `unsettled_records_are_a_small_share`.
+`convergence_under_loss` goes from 32 to 160 seeds a loss rate (about 45 s in a debug build on
+4 cores; 32 took 9 s).
+
+**Counts.** `convergence_under_loss` at 640 seeds a rate: on `main` 0 of 640 fail at 10% loss
+and 7 of 640 at 30% (1138, 1196, 1317, 1399, 1440, 1506, 1533); after, 0 of 1,280. The route
+tests: with the server fix alone, seed 16 failed; with the client fix too, seed 27 (leave and
+re-enter); after all three, 0 of 400 seeds a route. Log: `ci-logs/repl32-seeds.log`.
+
+**Cost.** The pinned churn (three clients, 400 ticks, delta mode), before and after:
+
+| Loss | Seed | Records | Bytes a client | Added records |
+|---|---|---|---|---|
+| 10% (pinned) | 21 | 5,183 → 5,186 | 89,144 → 89,150 | 4 |
+| 10% (pinned) | 7 | 4,229 → 4,232 | 99,725 → 99,905 | 6 |
+| 0% | 21 | 5,141 → 5,144 | 88,099 → 88,103 | 5 |
+| 0% | 7 | 4,177 → 4,180 | 98,741 → 98,801 | 6 |
+| 1% | 21 | 5,143 → 5,145 | 87,732 → 87,735 | 3 |
+| 1% | 7 | 4,183 → 4,186 | 98,491 → 98,664 | 6 |
+| 30% | 21 | 5,297 → 5,308 | 94,520 → 94,538 | 13 |
+| 30% | 7 | 4,329 → 4,347 | 102,730 → 102,345 | 14 |
+
+At 0% loss the churn moves ownership, which is where its added records come from. The added
+records are not the difference in records exactly: an added record moves a baseline, and later
+deltas are written against it. Once settled nothing is added
+(`an_ownership_move_at_no_loss_takes_back_what_the_owner_saw` asserts no record on a quiet tick).
+
+**Pins.** Only the two delta-mode digests of `every_payload_sent_is_pinned` move, as approved
+(ruling (a)); the full-state digest, the bandwidth goldens, both replay goldens and the oracle
+digests do not. The recorder keeps no acked or covered state for a viewer, so it is not exposed.
+
+**Mutations** (`ci-logs/repl32-mutations.log`), each caught by a named test: the shortcut
+ignores the flag; a loss does not set it; an owned send does not set it; `judge` does not add an
+unsettled entity; the flag is never cleared; an owned send clears it; the client's `Despawn`
+drops every held state; a flight from before a `Despawn` still makes a baseline; the client
+keeps a state at the `Despawn`'s own tick.
+
+**Not in this WP.** REPL-33: `prune` frees a buffered state after a second, so a `Spawn` held
+up longer than that on `events` ends the same way.
+
+### REPL-33 A re-entered entity is never acked ahead of its `Spawn`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | REPL-32 | todo |
+
+**Goal.** A re-entered entity's new stay can never be acked by a client that has not applied its
+`Spawn`. Today the client keeps a state that overtook the `Spawn` for one second (`prune`); a
+`Spawn` held up on `events` for longer leaves the client on the `Spawn`'s older state while the
+server counts the newer one acked, for good. Filed by REPL-32's ruling; on the P3b → P4 gate.
+
+**Designs for a plan ruling.** (1) The client holds a new stay's states until its `Spawn`
+however long it takes, bounded per entity and per connection, with a disconnect on overflow.
+(2) The server does not count a re-entered entity's snapshot as covered until its `Spawn` is
+acked, the rule REPL-10's C2 sets for `SpawnBatch`. Plan it with REPL-10: one rule may serve
+both.
+
+**Tests.** `events` held for over a second while the entity's snapshots flow; both send modes.
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** A plan ruling first: it changes when a baseline counts.
 
 ## Module rules for implementers
 

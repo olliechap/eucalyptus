@@ -154,7 +154,7 @@ const COVERED_SHIFT: u32 = 3;
 const PENDING: u32 = 1 << 6;
 const OVERSIZE: u32 = 1 << 7;
 const SNAPSHOT_KNOWN: u32 = 1 << 8;
-const RESENT: u32 = 1 << 9;
+const UNSETTLED: u32 = 1 << 9;
 /// The cold slot, plus 1, sits above the flags; 0 is none.
 const COLD_SHIFT: u32 = 10;
 const FLAGS: u32 = (1 << COLD_SHIFT) - 1;
@@ -273,13 +273,18 @@ impl Hot {
         self.set_flag(SNAPSHOT_KNOWN, on);
     }
 
-    /// An owned entity resent last tick, during the send that looks at it.
-    pub fn resent(&self) -> bool {
-        self.flag(RESENT)
+    /// A state newer than `acked` may have reached the client, or may yet: one sent to it as
+    /// the owner (`covered` stays at `acked` for those), or one transport reported lost, which
+    /// is a guess a late datagram can prove wrong. While it is set, a state equal to the acked
+    /// one still has to be sent, or the client can keep the other for good (REPL-32). A send to
+    /// a client that does not own the entity clears it: that state is then the newest sent, and
+    /// its ack or its loss settles the rest.
+    pub fn unsettled(&self) -> bool {
+        self.flag(UNSETTLED)
     }
 
-    pub fn set_resent(&mut self, on: bool) {
-        self.set_flag(RESENT, on);
+    pub fn set_unsettled(&mut self, on: bool) {
+        self.set_flag(UNSETTLED, on);
     }
 
     fn cold(&self) -> Option<usize> {
@@ -668,7 +673,7 @@ mod tests {
         }));
         v.reliable_mut(s).insert(ComponentNetId::new(2), None);
         let h = v.get(net(3, 1)).unwrap();
-        assert!(h.pending() && h.oversize() && h.snapshot_known() && !h.resent());
+        assert!(h.pending() && h.oversize() && h.snapshot_known() && !h.unsettled());
         assert_eq!(
             h.acked(10),
             Some(Base {

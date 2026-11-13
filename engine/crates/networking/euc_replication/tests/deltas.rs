@@ -240,15 +240,20 @@ fn lossy_run(seed: u64, loss: f32) -> Vec<ApplyReport> {
     totals
 }
 
+/// Seeds of each loss rate in `convergence_under_loss`. 32 did not reach REPL-32's two cases;
+/// 160 reaches the first, and both are pinned by name below.
+const LOSS_SEEDS: u64 = 160;
+
 #[test]
 fn convergence_under_loss() {
-    // 64 seeded cases (32 at 10% loss, 32 at 30%), which also check
+    // 320 seeded cases (160 at 10% loss, 160 at 30%), which also check
     // `client_states_existed_on_the_server` every tick.
     let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
-    let cases: Vec<(u64, f32)> = (0..32)
+    let cases: Vec<(u64, f32)> = (0..LOSS_SEEDS)
         .flat_map(|seed| [(seed, 0.1), (1000 + seed, 0.3)])
-        .filter(|(seed, _)| only.is_none_or(|o| o == *seed))
         .collect();
+    // `SEED=n` runs one case, in the set or not: under 1000 at 10% loss, from 1000 at 30%.
+    let cases = only.map_or(cases, |o| vec![(o, if o < 1000 { 0.1 } else { 0.3 })]);
     std::thread::scope(|scope| {
         for chunk in cases.chunks(8) {
             scope.spawn(move || {
@@ -346,6 +351,168 @@ fn missing_baseline_recovers_by_nack() {
         assert!(ticks <= 5, "not converged after {ticks} ticks");
     }
     assert!(s.server.core.mode() == euc_replication::SendMode::Delta);
+}
+
+/// REPL-32: transport's `lost` is a guess. An entity changes and is sent twice, both sends are
+/// reported lost, and by the next send its state equals the acked one again, so the delta is
+/// empty; the second "lost" datagram then arrives. The server has to send the empty delta, or
+/// the client keeps the late state for good. Seed 1138 at 30% loss is that sequence.
+#[test]
+fn a_state_reported_lost_that_arrives_late_is_corrected() {
+    lossy_run(1138, 0.3);
+}
+
+/// REPL-32: an owner's states are in flight with `covered` left at `acked`, and ownership moves
+/// while the state every other client sees equals the acked one. The former owner has to get
+/// that state again, or it keeps what only an owner sees. Seed 1317 at 30% loss is that
+/// sequence.
+#[test]
+fn an_owner_s_states_in_flight_when_ownership_moves_are_corrected() {
+    lossy_run(1317, 0.3);
+}
+
+/// REPL-32, case 2 with no loss at all: a client owns an entity for a few ticks on a slow link,
+/// so the states it got as the owner (with `Ammo`, which only an owner sees) are still in
+/// flight when ownership moves away, and what a non-owner sees equals what it acked before.
+/// It must get that state again, as one record, and then nothing more.
+#[test]
+fn an_ownership_move_at_no_loss_takes_back_what_the_owner_saw() {
+    for held in 1..=6 {
+        // 100 ms each way and nothing else: an ack is a dozen ticks behind its send.
+        let slow = |i: usize| {
+            Some(NetConditioner::symmetric(
+                LinkModel {
+                    latency_ms: 100.0,
+                    ..LinkModel::default()
+                },
+                50 + i as u64,
+            ))
+        };
+        let mut s = Session::with(2, slow, |_| {});
+        s.connect_all();
+        let e = s.spawn();
+        let w = &mut s.server.world;
+        w.insert(e, Position { x: 1.0, y: 2.0 }).unwrap();
+        w.insert(e, Ammo { rounds: 7 }).unwrap();
+        s.run(60);
+        s.check_complete().unwrap();
+        let proxy = s.proxy(0, e).unwrap();
+        assert!(s.clients[0].world.get::<Ammo>(proxy).is_none());
+
+        s.own(e, 0);
+        s.run(held);
+        s.server.world.remove::<Owner>(e).unwrap();
+        let mut added = 0;
+        let mut seen = false;
+        for _ in 0..90 {
+            s.step();
+            added += s.last_send.unsettled_records;
+            seen |= s.clients[0].world.get::<Ammo>(proxy).is_some();
+        }
+        assert!(seen, "held {held}: the owner's state never arrived");
+        s.check_complete()
+            .unwrap_or_else(|e| panic!("held {held}: {e}"));
+        assert!(s.clients[0].world.get::<Ammo>(proxy).is_none());
+        // Settled: nothing is unsettled, and a quiet tick sends no record.
+        s.run(30);
+        s.step();
+        let last = &s.last_send;
+        assert_eq!(last.deltas + last.full_states, 0, "held {held}: {last:?}");
+        assert_eq!(last.unsettled_candidates, 0, "held {held}");
+        println!("held {held}: {added} unsettled records");
+        assert!(added <= 1, "held {held}: {added} unsettled records");
+    }
+}
+
+/// REPL-32: a nack drops an entity's baselines, so its next state is a full one. When the
+/// entity has no snapshot-stream component left that full state is empty, and it still has to
+/// go: the client holds whatever it applied last.
+#[test]
+fn a_nacked_entity_left_with_nothing_still_gets_its_state() {
+    let mut s = Session::with(1, |_| Some(clean(3)), |_| {});
+    s.connect_all();
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 2.0 })
+        .unwrap();
+    s.run(10);
+    s.check_complete().unwrap();
+    let net = s.server.core.net_entity(e).unwrap();
+    let proxy = s.proxy(0, e).unwrap();
+    // The client loses what it held, so the next delta is nacked; by the time the nack
+    // arrives the entity has nothing.
+    s.clients[0].core.forget_history(net);
+    s.server
+        .world
+        .insert(e, Position { x: 5.0, y: 2.0 })
+        .unwrap();
+    s.step();
+    s.server.world.remove::<Position>(e).unwrap();
+    let mut nacks = 0;
+    for _ in 0..30 {
+        s.step();
+        nacks += s.last_send.nacks;
+    }
+    assert!(nacks > 0, "the delta was not nacked");
+    s.check_complete().unwrap();
+    assert!(s.clients[0].world.get::<Position>(proxy).is_none());
+}
+
+/// REPL-32, case 2 with nothing changed: a client owns an entity for a few ticks and gets the
+/// owner-only `Ammo`, but its acks are lost, so the server never counts those states acked.
+/// Ownership moves away, and to every client but the owner the entity is as it was acked: no
+/// change, the same facts. It is unsettled, so it is a candidate anyway (`judge`) and its state
+/// goes, and the former owner drops `Ammo`.
+#[test]
+fn an_unchanged_entity_whose_owner_acks_were_lost_is_corrected() {
+    let mut caught = 0;
+    for held in [2, 4, 8] {
+        for dark in [30, 60, 120] {
+            let mut s = Session::with(1, |_| Some(clean(4)), |_| {});
+            s.connect_all();
+            let e = s.spawn();
+            let w = &mut s.server.world;
+            w.insert(e, Position { x: 1.0, y: 2.0 }).unwrap();
+            w.insert(e, Ammo { rounds: 7 }).unwrap();
+            s.run(30);
+            s.check_complete().unwrap();
+            let proxy = s.proxy(0, e).unwrap();
+            // The client's acks stop; what the server sends still arrives.
+            let mut acks_lost = clean(5);
+            acks_lost.upstream.loss = LossModel::Random { p: 1.0 };
+            assert!(s.clients[0].endpoint.set_conditioner(&acks_lost));
+            let ammo = s.clients[0].registry.net_id::<Ammo>().unwrap();
+            let holds_ammo = |s: &Session| {
+                let c = &s.clients[0];
+                c.core
+                    .state(&c.world)
+                    .iter()
+                    .any(|(_, l)| l.iter().any(|(id, _)| *id == ammo))
+            };
+            s.own(e, 0);
+            let mut seen = false;
+            for _ in 0..held {
+                s.step();
+                seen |= holds_ammo(&s);
+            }
+            s.server.world.remove::<Owner>(e).unwrap();
+            for _ in 0..dark {
+                s.step();
+                seen |= holds_ammo(&s);
+            }
+            assert!(s.clients[0].endpoint.set_conditioner(&clean(6)));
+            s.run(60);
+            if s.server_conn(0).is_none() {
+                continue;
+            }
+            caught += u32::from(seen);
+            s.check_complete()
+                .unwrap_or_else(|err| panic!("held {held}, dark {dark}: {err}"));
+            assert!(s.clients[0].world.get::<Ammo>(proxy).is_none());
+        }
+    }
+    assert!(caught > 0, "no case delivered the owner's state");
 }
 
 #[test]
@@ -900,17 +1067,68 @@ fn payload_digest(s: &Session) -> u64 {
     h
 }
 
-fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
-    let mut s = Session::with(3, |k| Some(link(seed + k as u64, 0.1, 30.0)), |_| {});
+/// What the server sent over a run: messages, snapshot records, payload bytes, and the records
+/// and candidates REPL-32 adds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sent {
+    messages: u64,
+    records: u64,
+    bytes: u64,
+    unsettled_records: u64,
+    unsettled_candidates: u64,
+}
+
+impl Sent {
+    fn add(&mut self, r: &euc_replication::SendReport) {
+        self.messages += u64::from(r.messages);
+        self.records += u64::from(r.deltas + r.full_states);
+        self.bytes += r.bytes;
+        self.unsettled_records += u64::from(r.unsettled_records);
+        self.unsettled_candidates += u64::from(r.unsettled_candidates);
+    }
+}
+
+/// The pinned session: three clients, the seeded churn for 400 ticks over `loss`.
+fn churn_run(mode: euc_replication::SendMode, seed: u64, loss: f32) -> (u64, Sent) {
+    let mut s = Session::with(3, |k| Some(link(seed + k as u64, loss, 30.0)), |_| {});
     s.set_mode(mode);
     s.record = true;
     s.connect_all();
     let mut churn = Churn::new(seed);
+    let mut sent = Sent::default();
     for _ in 0..400 {
         churn.tick(&mut s);
         s.step();
+        sent.add(&s.last_send);
     }
-    payload_digest(&s)
+    (payload_digest(&s), sent)
+}
+
+fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
+    let (digest, sent) = churn_run(mode, seed, 0.1);
+    println!("pinned run {mode:?} seed {seed}: {sent:?}");
+    digest
+}
+
+/// REPL-32's cost: the records it adds are a small share of what a churning session sends at
+/// any loss rate, and the table of bytes a client the build spec quotes. An entity is unsettled
+/// after a loss guess or a move away from its owner, and costs a record only when its state
+/// then equals the acked one, so at 0% loss the only added records follow ownership moves.
+#[test]
+fn unsettled_records_are_a_small_share() {
+    for loss in [0.0, 0.01, 0.3] {
+        for seed in [21, 7] {
+            let (_, sent) = churn_run(euc_replication::SendMode::Delta, seed, loss);
+            println!(
+                "loss {loss}, seed {seed}: {sent:?}; {} bytes a client",
+                sent.bytes / 3
+            );
+            assert!(
+                sent.unsettled_records * 50 <= sent.records,
+                "loss {loss}, seed {seed}: {sent:?}"
+            );
+        }
+    }
 }
 
 /// REPL-21: every byte sent is pinned, in both modes, under loss, with spawns, despawns, index
@@ -937,11 +1155,17 @@ fn every_payload_sent_is_pinned() {
 /// then by weight × age, replaces the round robin, so which message carries which entity
 /// changes, and the byte budget held back 47 candidates in the spawn waves of these runs. The
 /// full-state digest is unchanged.
+/// REPL-32 changed the two delta-mode digests on purpose: an entity that is unsettled (a state
+/// newer than the acked one was sent to it as the owner, or was reported lost) gets its state
+/// as a record where the send used to count it covered with none. That is 4 records of 5,186
+/// in the first run and 6 of 4,232 in the third (`SendReport::unsettled_records`); the runs
+/// are over a lossy link, so every later byte differs too. The full-state digest is unchanged.
 const PINNED: [u64; 3] = [
-    0x1559_9b5a_6797_c6bd,
+    0xa6a5_9b26_e2b4_9d3d,
     0x5698_1fa0_6e7b_8098,
-    0x666b_780d_9cc0_3c75,
+    0x3d26_6de6_a175_ecb6,
 ];
+// Before REPL-32: [0x1559_9b5a_6797_c6bd, 0x5698_1fa0_6e7b_8098, 0x666b_780d_9cc0_3c75].
 // Before REPL-07: [0x719b_48da_5675_2f0d, 0x5698_1fa0_6e7b_8098, 0x4434_a5ed_e62b_4cba].
 // Before REPL-05: [0xb49b_6ccb_fd01_122f, 0x09bc_197a_4a8a_5cc6, 0x5704_5eb6_827f_4d0c].
 // Before REPL-24: [0x56a1_d313_b2c0_6bc3, 0x09bc_197a_4a8a_5cc6, 0xb901_efcf_82b2_19c3].
