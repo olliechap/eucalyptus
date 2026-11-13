@@ -116,7 +116,7 @@ fn target_of(world: &World, rig: Entity) -> Option<Entity> {
 /// Keeps, for every pawn a rig follows, the crouch drop, aim blend and shoulder side it has as
 /// the tick begins. Call it as a tick begins, before anything changes a pawn: from a kernel
 /// `Tick` callback at [`RECORD_PRESENTATION_ORDER`]
-/// ([`FramePresentationPlugin`](crate::FramePresentationPlugin) registers it), or by hand right
+/// (the frame presentation plugin of GAME-29 registers it), or by hand right
 /// after `euc_physics::TickRecorder::record`. Never from the world's schedule: a client's
 /// predicted pawn has already stepped by then. A world that never calls it frames every tick's
 /// own values, as before.
