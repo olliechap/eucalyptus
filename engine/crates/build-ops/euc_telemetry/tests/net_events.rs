@@ -276,7 +276,14 @@ fn shipped_events_only_ever_grow_at_the_end() {
             values: &[
                 (
                     "service",
-                    &["accounts", "parties", "social", "matchmaker", "sessions", "regions"],
+                    &[
+                        "accounts",
+                        "parties",
+                        "social",
+                        "matchmaker",
+                        "sessions",
+                        "regions",
+                    ],
                 ),
                 (
                     "call",
