@@ -2314,6 +2314,8 @@ fn resolve(view: &mut ClientState, flight: Flight, acked: bool, now: u64) {
                 }
             }
         } else if sp.covered(now).is_some_and(|c| c.tick == flight.tick) {
+            // Lost is transport's guess: the state can still arrive (REPL-32).
+            sp.set_unsettled(true);
             sp.cover_acked();
             requeue(&mut view.queue, sp, m.net);
         }
@@ -3782,7 +3784,7 @@ fn send_deltas(
             // Nothing the client lacks. With nothing newer in flight it is covered as it is;
             // otherwise it goes, so the client ends on this tick's state.
             let sp = view.spawned.hot_mut(slot);
-            if facts & OWNS == 0 && sp.covered_is_acked() && !sp.resent() {
+            if facts & OWNS == 0 && sp.covered_is_acked() && !sp.resent() && !sp.unsettled() {
                 sp.set_covered(Some(Base { tick, facts }));
                 return None;
             }
@@ -3933,6 +3935,8 @@ fn judge(cx: &SendCtx<'_>, view: &mut ClientState, net: NetEntity, slot: usize) 
         Some(c) => latest > c.tick || c.facts != facts,
     };
     let owned = facts & OWNS != 0;
+    // Unsettled: the client may hold a state the server does not count, so it gets this one.
+    let needs = needs || (!owned && sp.unsettled());
     if !owned && !needs {
         return Judged::Drop;
     }
@@ -4029,6 +4033,7 @@ fn flush_plan(
                         tick,
                         facts: p.facts,
                     }));
+                    sp.set_unsettled(p.facts & OWNS != 0);
                     // An owned entity resends every tick until acked, up to the cap.
                     if p.facts & OWNS != 0 {
                         if view.resend.len() < OWNED_RESEND_CAP {

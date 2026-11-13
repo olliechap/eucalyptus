@@ -155,8 +155,9 @@ const PENDING: u32 = 1 << 6;
 const OVERSIZE: u32 = 1 << 7;
 const SNAPSHOT_KNOWN: u32 = 1 << 8;
 const RESENT: u32 = 1 << 9;
+const UNSETTLED: u32 = 1 << 10;
 /// The cold slot, plus 1, sits above the flags; 0 is none.
-const COLD_SHIFT: u32 = 10;
+const COLD_SHIFT: u32 = 11;
 const FLAGS: u32 = (1 << COLD_SHIFT) - 1;
 
 /// One spawned entity's hot fields in a client's view. A tick is held as its low 32 bits and
@@ -282,6 +283,20 @@ impl Hot {
         self.set_flag(RESENT, on);
     }
 
+    /// A state newer than `acked` may have reached the client, or may yet: one sent to it as
+    /// the owner (`covered` stays at `acked` for those), or one transport reported lost, which
+    /// is a guess a late datagram can prove wrong. While it is set, a state equal to the acked
+    /// one still has to be sent, or the client can keep the other for good (REPL-32). A send to
+    /// a client that does not own the entity clears it: that state is then the newest sent, and
+    /// its ack or its loss settles the rest.
+    pub fn unsettled(&self) -> bool {
+        self.flag(UNSETTLED)
+    }
+
+    pub fn set_unsettled(&mut self, on: bool) {
+        self.set_flag(UNSETTLED, on);
+    }
+
     fn cold(&self) -> Option<usize> {
         (self.flags >> COLD_SHIFT)
             .checked_sub(1)
@@ -299,7 +314,7 @@ const EMPTY: u32 = 0;
 /// are common once interest management walks the server table (REPL-06).
 pub(crate) const LOAD_NUM: usize = 3;
 pub(crate) const LOAD_DEN: usize = 4;
-/// Cold slots fit the 22 bits above the flags.
+/// Cold slots fit the 21 bits above the flags.
 const MAX_COLD: usize = (1 << (32 - COLD_SHIFT)) - 2;
 
 /// One client's spawned entities: hot records in a compact list, an open-addressed index from
