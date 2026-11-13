@@ -1785,3 +1785,191 @@ fn heavy_loss_run(seed: u64, routes: u32) {
     s.check_all()
         .unwrap_or_else(|e| panic!("routes {routes:#06b}, seed {seed}: {e}"));
 }
+
+/// The REPL-32 review's N2: a snapshot flight from before a `Despawn`, acked after the entity
+/// re-entered with the same `NetEntity`, makes no baseline for the new stay. Deterministic: no
+/// loss, 100 ms each way, so the flight is still out when the entity leaves and comes back.
+#[test]
+fn a_flight_from_before_a_despawn_makes_no_baseline_after_re_entry() {
+    let link = |i: usize| {
+        Some(NetConditioner::symmetric(
+            LinkModel {
+                latency_ms: 100.0,
+                ..LinkModel::default()
+            },
+            90 + i as u64,
+        ))
+    };
+    let mut s = spatial_with(1, 0.0, link);
+    look(&mut s, 0, at(0.0, 0.0));
+    let (near, far) = (at(5.0, 0.0), at(PROP_R * 4.0, 0.0));
+    let e = thing(&mut s, "loose", Some(near));
+    s.run(60);
+    s.check_complete().unwrap();
+    let (mut missing, mut nacks, mut despawned, mut spawned) = (0, 0, 0, 0);
+    let mut step = |s: &mut Session| {
+        s.step();
+        let r = s.clients[0].last.as_ref().unwrap();
+        missing += r.missing_baseline;
+        nacks += r.nacks_sent;
+        despawned += r.despawned;
+        spawned += r.spawned;
+    };
+    // A state in flight, then a leave and a re-entry inside its round trip.
+    s.server
+        .world
+        .insert(e, Position { x: 5.0, y: 2.0 })
+        .unwrap();
+    step(&mut s);
+    s.server.world.insert(e, NetOrigin(far)).unwrap();
+    step(&mut s);
+    s.server.world.insert(e, NetOrigin(near)).unwrap();
+    for _ in 0..120 {
+        step(&mut s);
+    }
+    assert_eq!((despawned, spawned), (1, 1), "one leave and one re-entry");
+    assert_eq!(
+        (missing, nacks),
+        (0, 0),
+        "no delta against the old stay's state"
+    );
+    s.check_complete().unwrap();
+    let p = s.proxy(0, e).unwrap();
+    let x = s.clients[0].world.get::<Position>(p).unwrap().x;
+    assert!((x - 5.0).abs() < 0.01, "the client is at {x}");
+}
+
+/// About 216 bytes on the wire, to hold `events` up behind a path's datagram limit (REPL-33).
+#[derive(Reflect, NetCodec, Replicated, Clone, Debug, PartialEq)]
+#[replicated(stream = event)]
+pub struct HeldNote {
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+    pub d: i64,
+    pub e: i64,
+    pub f: i64,
+    pub g: i64,
+    pub h: i64,
+    pub i: i64,
+    pub j: i64,
+    pub k: i64,
+    pub l: i64,
+    pub m: i64,
+    pub n: i64,
+    pub o: i64,
+    pub p: i64,
+    pub q: i64,
+    pub r: i64,
+    pub s: i64,
+    pub t: i64,
+    pub u: i64,
+    pub v: i64,
+    pub w: i64,
+    pub x: i64,
+}
+impl Component for HeldNote {}
+
+/// REPL-33: an entity spawns, leaves and re-enters while `events` is held, so its second
+/// `Spawn` is still undelivered when the first one is; the client ends on the server's state.
+#[test]
+fn a_re_entry_while_events_is_held_converges() {
+    let link = |max_datagram: Option<u16>| NetConditioner {
+        upstream: LinkModel {
+            latency_ms: 20.0,
+            ..LinkModel::default()
+        },
+        downstream: LinkModel {
+            latency_ms: 20.0,
+            max_datagram,
+            ..LinkModel::default()
+        },
+        seed: 3,
+    };
+    let mut b = registrations();
+    b.register::<HeldNote>().unwrap();
+    let mut s = Session::configured_with(1, |_| Some(link(None)), &config(0.0), &b);
+    s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+    s.connect_all();
+    look(&mut s, 0, at(0.0, 0.0));
+    let (near, far) = (at(5.0, 0.0), at(PROP_R * 4.0, 0.0));
+    let blocker = thing(&mut s, "mode", None);
+    s.run(30);
+    // Hold `events`: the blocker's big `EventState` cannot pass the path.
+    s.clients[0].endpoint.set_conditioner(&link(Some(200)));
+    let v = i64::MAX / 3;
+    s.server
+        .world
+        .insert(
+            blocker,
+            HeldNote {
+                a: v,
+                b: v,
+                c: v,
+                d: v,
+                e: v,
+                f: v,
+                g: v,
+                h: v,
+                i: v,
+                j: v,
+                k: v,
+                l: v,
+                m: v,
+                n: v,
+                o: v,
+                p: v,
+                q: v,
+                r: v,
+                s: v,
+                t: v,
+                u: v,
+                v,
+                w: v,
+                x: v,
+            },
+        )
+        .unwrap();
+    s.step();
+    let e = thing(&mut s, "loose", Some(near));
+    s.run(5);
+    s.server.world.insert(e, NetOrigin(far)).unwrap();
+    s.run(5);
+    s.server.world.insert(e, NetOrigin(near)).unwrap();
+    for t in 0..20 {
+        let x = 3.0 + t as f32 * 0.5;
+        s.server.world.insert(e, Position { x, y: 2.0 }).unwrap();
+        // The blocker moves too, so snapshots reach the client and its buffer ages.
+        s.server
+            .world
+            .insert(
+                blocker,
+                Position {
+                    x: t as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.step();
+    }
+    for t in 0..70 {
+        s.server
+            .world
+            .insert(
+                blocker,
+                Position {
+                    x: 20.0 + t as f32,
+                    y: 0.0,
+                },
+            )
+            .unwrap();
+        s.step();
+    }
+    assert!(s.proxy(0, e).is_none(), "every `Spawn` is still held");
+    s.clients[0].endpoint.set_conditioner(&link(None));
+    s.run(180);
+    s.check_complete().unwrap();
+    let p = s.proxy(0, e).unwrap();
+    let x = s.clients[0].world.get::<Position>(p).unwrap().x;
+    assert!((x - 12.5).abs() < 0.01, "the client is at {x}");
+}

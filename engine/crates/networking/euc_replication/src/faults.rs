@@ -70,3 +70,18 @@ pub(crate) fn take(connection: ConnectionId, bytes: &[u8]) -> Option<SendFault> 
         Some(fault)
     })
 }
+
+thread_local! {
+    static DELIVERY_RULE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns REPL-33's rule off on this thread (`true`) or back on: a snapshot sent before the
+/// client was given the entity's `Spawn` then makes a baseline when acked, as before REPL-33.
+/// Only for tests that show what the rule changes, and the pin proof.
+pub fn set_delivery_rule_off(off: bool) {
+    DELIVERY_RULE_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn delivery_rule_off() -> bool {
+    DELIVERY_RULE_OFF.with(|c| c.get())
+}

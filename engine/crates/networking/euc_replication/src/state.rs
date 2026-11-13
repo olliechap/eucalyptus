@@ -249,6 +249,12 @@ pub struct SendReport {
     /// an entity counted in `unsettled_candidates`. About one for each loss guess and each move
     /// away from an owner whose state then equals the acked one; none once settled (REPL-32).
     pub unsettled_records: u32,
+    /// Clients disconnected because an `events` message went undelivered for
+    /// `RELIABLE_STALL_TIMEOUT_S` (REPL-33).
+    pub reliable_stalls: u32,
+    /// Entities whose `Spawn` the client was given this send (REPL-33): each owes one record,
+    /// written once it is a candidate, if no state was sent after delivery anyway.
+    pub spawns_delivered: u32,
     /// Entities the reliable path (`Despawn`, `Spawn`, `EventState`) looked at, over every
     /// client: with nothing changed, none (REPL-20).
     pub reliable_visits: u32,

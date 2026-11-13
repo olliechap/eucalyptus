@@ -1378,3 +1378,55 @@ fn simulated_arrivals_are_stamped_between_polls() {
     }
     assert_eq!(stamps, run(), "the same seed gives the same stamps");
 }
+
+#[test]
+fn an_ordered_message_acked_behind_a_missing_one_is_not_delivered() {
+    // The client's path drops datagrams over 300 bytes (an MTU black hole): `older` (800 bytes)
+    // is lost at every resend, while `newer` (small) behind it arrives and is acked (REPL-33).
+    let link = |max_datagram: Option<u16>| NetConditioner {
+        upstream: LinkModel {
+            latency_ms: 10.0,
+            max_datagram,
+            ..LinkModel::default()
+        },
+        downstream: LinkModel {
+            latency_ms: 10.0,
+            ..LinkModel::default()
+        },
+        seed: 1,
+    };
+    let mut w = World::with(1, |_| Some(link(None)), |_| {});
+    w.run(1_000, 10);
+    assert!(w.all_connected());
+    assert!(w.clients[0].set_conditioner(&link(Some(300))));
+    let older = w.client_conn(0).send(EVENTS, &[7; 800]).unwrap();
+    w.run(10, 10);
+    let newer = w.client_conn(0).send(EVENTS, b"newer").unwrap();
+    let unordered = w.client_conn(0).send(BLOBS, b"any order").unwrap();
+    w.run(500, 10);
+    let c = w.client_conn(0);
+    assert_eq!(c.is_acked(older), AckState::Pending);
+    assert_eq!(c.is_acked(newer), AckState::Acked);
+    assert_eq!(
+        c.is_delivered(newer),
+        AckState::Pending,
+        "acked behind `older`"
+    );
+    assert_eq!(c.is_delivered(older), AckState::Pending);
+    // An unordered channel delivers on arrival: delivered is acked.
+    assert_eq!(c.is_delivered(unordered), AckState::Acked);
+    assert!(w.server_messages(EVENTS).is_empty());
+    assert!(w.clients[0].set_conditioner(&link(None)));
+    w.run(2_000, 10);
+    let c = w.client_conn(0);
+    assert_eq!(c.is_delivered(older), AckState::Acked);
+    assert_eq!(c.is_delivered(newer), AckState::Acked);
+    assert_eq!(
+        w.server_messages(EVENTS),
+        vec![vec![7; 800], b"newer".to_vec()]
+    );
+    // An unreliable message: delivered is acked.
+    let input = w.client_conn(0).send(INPUT, b"seen").unwrap();
+    w.run(100, 10);
+    assert_eq!(w.client_conn(0).is_delivered(input), AckState::Acked);
+}

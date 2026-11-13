@@ -230,6 +230,8 @@ struct SentPacket {
 struct MsgState {
     units_left: u32,
     state: AckState,
+    /// Its channel's index, for [`Connection::is_delivered`].
+    channel: u8,
 }
 
 /// A connection's traffic keys and wire identity.
@@ -557,7 +559,7 @@ impl Connection {
                     flushes: 0,
                     queued_bytes: msg.len(),
                 });
-                self.push_msg_state(1);
+                self.push_msg_state(1, channel.0);
             }
             Channel::Reliable { .. } => {
                 let frag = self.fragment_bytes();
@@ -600,7 +602,7 @@ impl Connection {
                     });
                 }
                 self.pending_reliable += msg.len();
-                self.push_msg_state(count as u32);
+                self.push_msg_state(count as u32, channel.0);
             }
         }
         self.next_msg += 1;
@@ -667,12 +669,46 @@ impl Connection {
             .map_or(AckState::Unknown, |s| s.state)
     }
 
+    /// Whether the peer has been given `id`: on a reliable ordered channel, `Acked` once `id` is
+    /// acked and no older unit on its channel is still unacked, since the peer applies an ordered
+    /// message only after every earlier one; elsewhere the same as [`Self::is_acked`]. A message
+    /// acked behind a missing older one is `Pending`. `Unknown` once the message's state has left
+    /// the ring, as for `is_acked`: never take it as delivered.
+    pub fn is_delivered(&self, id: MessageId) -> AckState {
+        let state = self.is_acked(id);
+        if state != AckState::Acked {
+            return state;
+        }
+        let Some(s) =
+            id.0.checked_sub(self.msg_base)
+                .and_then(|i| self.msg_states.get(i as usize))
+        else {
+            return AckState::Unknown;
+        };
+        let ordered = self
+            .layout
+            .get(ChannelId(s.channel))
+            .is_some_and(|d| d.kind == Channel::Reliable { ordered: true });
+        // Acked units leave the front of a channel's queue at once, so its front is the oldest
+        // unacked one.
+        let behind = ordered
+            && self.send[usize::from(s.channel)]
+                .units
+                .front()
+                .is_some_and(|u| u.msg.0 < id.0);
+        if behind {
+            AckState::Pending
+        } else {
+            AckState::Acked
+        }
+    }
+
     /// Smoothed RTT in microseconds (0 before the first sample).
     pub fn srtt_us(&self) -> u64 {
         self.rtt.srtt_us() as u64
     }
 
-    fn push_msg_state(&mut self, units: u32) {
+    fn push_msg_state(&mut self, units: u32, channel: u8) {
         // Make room first, so the ring never outgrows the capacity it was made with.
         while self.msg_states.len() >= MESSAGE_STATES {
             self.msg_states.pop_front();
@@ -681,6 +717,7 @@ impl Connection {
         self.msg_states.push_back(MsgState {
             units_left: units,
             state: AckState::Pending,
+            channel,
         });
     }
 
