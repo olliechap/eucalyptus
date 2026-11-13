@@ -1,9 +1,8 @@
-//! The fallback gamepad backend (`gamepads-gilrs`, [`crate::GamepadBackend::Gilrs`]): gilrs,
-//! wrapped here and nowhere else, buttons and sticks only. SDL3 is the main backend (PLAT-10);
-//! PLAT-11 removes this one from Windows and Linux once the manual pad check passes.
+//! macOS's gamepad backend (`gamepads-gilrs`, [`crate::GamepadBackend::Gilrs`]): gilrs, wrapped
+//! here and nowhere else, buttons and sticks only. SDL3 is the backend on Linux and Windows
+//! (PLAT-10), where this module is not built (PLAT-11); PLAT-13 moves macOS to SDL and removes it.
 //!
-//! gilrs reads evdev through udev on Linux, Windows.Gaming.Input on Windows and IOKit on
-//! macOS, and carries the SDL controller mapping database for generic pads. Its dead-zone and
+//! gilrs reads IOKit on macOS, and carries the SDL controller mapping database for generic pads. Its dead-zone and
 //! jitter filters are off: input applies the player's own dead zones to raw values. Pads are
 //! polled when [`crate::RawInput::pump`] runs; a dedicated high-rate input thread is phase 3.
 
