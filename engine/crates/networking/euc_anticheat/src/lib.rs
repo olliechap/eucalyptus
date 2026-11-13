@@ -30,6 +30,7 @@ mod input;
 pub mod integrity;
 mod los;
 mod motion;
+mod plugin;
 mod rpc;
 mod settings;
 mod validate;
@@ -46,10 +47,16 @@ pub use fire::{
     UNMATCHED_MIN_CLAIMS,
 };
 pub use input::{
-    input_codes, InputLimits, InputThresholds, InputValidator, UnknownAxis, MAX_SYNTH_WINDOW_TICKS,
+    input_codes, ConnectionTransportStats, InputLimits, InputThresholds, InputValidator,
+    TransportEvidence, UnknownAxis, MAX_SYNTH_WINDOW_TICKS,
 };
 pub use los::{los_codes, LosSampler, LosStats, EVERY_HIT_SHOTS};
 pub use motion::{movement_codes, CheckCounters, MovementValidator};
+pub use plugin::{
+    AntiCheatHandle, AntiCheatPluginError, AntiCheatServerConfig, AntiCheatServerPlugin,
+    EngineChecks, EngineValidators, IntegrityWireCounts, ANTICHEAT_PLUGIN, INTEGRITY_GAUGES,
+    LIVE_SETTING_KEYS, RESTART_SETTING_KEYS,
+};
 pub use rpc::{rpc_codes, RpcRejectionCounter, RpcThresholds};
 pub use settings::AntiCheatSettings;
 pub use validate::{AntiCheatServer, InspectCtx, SeatTally, ServerValidator, TickReport};

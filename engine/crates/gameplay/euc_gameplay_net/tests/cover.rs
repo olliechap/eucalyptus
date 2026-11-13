@@ -190,6 +190,9 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,
+            channels: None,
+            server_plugins: None,
+            client_plugins: None,
         },
     )
 }

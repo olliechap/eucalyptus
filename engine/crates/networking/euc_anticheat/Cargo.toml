@@ -24,6 +24,8 @@ euc_audio_types = { workspace = true }
 euc_diagnostics = { workspace = true }
 euc_ecs = { workspace = true }
 euc_input = { workspace = true }
+# The server plugin's phase callbacks (ACHT-10); L0, below anti-cheat's L4.
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_netcode = { workspace = true }
 # The visibility policy's scene query (ACHT-03); L2, below anti-cheat's L4.
@@ -37,8 +39,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# tests/soak.rs runs netcode's clock controller in simulated seconds.
-euc_kernel = { workspace = true }
 # tests/alloc.rs counts allocations.
 euc_memory = { workspace = true }
 ron = { workspace = true }

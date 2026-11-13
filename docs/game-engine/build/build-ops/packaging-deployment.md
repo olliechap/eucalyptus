@@ -278,6 +278,25 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### PKG-13 Integrity manifests for anti-cheat
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PKG-03, ACHT-06 | todo |
+
+**Scope.** Filed by ACHT-10's ruling (`reviews/acht10-plan-review.md`, M9). Packaging writes each
+client platform package's `BuildManifest` as `integrity.ron`, derived from the signed
+`PackageManifest` (the executable and the native modules by package path, blake3 of the raw
+bytes, which is `euc_package::Digest`). The server image (PKG-03) carries the accepted set, one
+manifest per client platform package, at a fixed path its config names, and the dedicated server
+reads it into `AcceptedManifests` at start. The file IO lives in packaging and the server's
+launch code: `euc_anticheat` stays without file IO. This is a dependency of a dedicated server's
+competitive launch, not of ACHT-10: until it lands, a competitive server is given its accepted
+manifests by hand. Tests: a packed client attests `Ok` against the set its server image carries;
+a one-byte change to the executable or a module does not.
+
+**Spec.** Anti-cheat's module spec, Integrity; this module's spec, the manifest.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

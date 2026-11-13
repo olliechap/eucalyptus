@@ -39,6 +39,17 @@
 //!   check because it carries `BOT`: a server seat is exempt from nothing either, and only its
 //!   events' destination differs (`AntiCheatServer`'s seat tally).
 //!
+//! - **Transport's counters** (ACHT-10). Growth of the connection's
+//!   `TransportStats::rate_limited_drops` (`TRANSPORT_FLOOD`) and `malformed_packets`
+//!   (`MALFORMED_PACKETS`), read from [`ConnectionTransportStats`]: the growth since the code's
+//!   last event, at most once per `anticheat.event_interval_s`, `Info` always, with no threshold
+//!   and no strikes. Unauthenticated: transport dropped those datagrams unopened, so an on-path
+//!   spoofer can raise the counts; they never reach `Review`, a restriction or a ban, and are
+//!   not a model feature until ACHT-07 rules on unauthenticated evidence
+//!   (`reviews/tran17-plan-review.md`, `reviews/acht10-plan-review.md` M5).
+//!   `EndpointCounters::flood_drops` is the endpoint's total of the same drops and names no
+//!   connection, so it stays transport's gauge.
+//!
 //! The synthesised share and the ahead count are not judged for `anticheat.warmup_s` after a
 //! connection's first frame and after each resync-sized timing report: the jitter buffer fills
 //! at connect and a clock resync steps the lead. The synthesised-tick window starts recording
@@ -71,6 +82,34 @@ pub mod input_codes {
     pub const FORGED_FLAG: u16 = 6;
     /// A client-set `BOT` flag, cleared by netcode (BEH-10).
     pub const BOT_FLAG: u16 = 7;
+    /// Datagrams of the connection that transport dropped unopened over its receive budget
+    /// (`TransportStats::rate_limited_drops`, TRAN-17). `Info` only. Unauthenticated: the
+    /// datagrams were never opened, so an on-path spoofer can raise it (ACHT-10).
+    pub const TRANSPORT_FLOOD: u16 = 8;
+    /// Datagrams of the connection that failed to open (`TransportStats::malformed_packets`).
+    /// `Info` only. Unauthenticated: an on-path spoofer can raise it
+    /// (`reviews/tran17-pr384-review.md`, N1).
+    pub const MALFORMED_PACKETS: u16 = 9;
+}
+
+/// Transport's per-connection counts the input validator reads as evidence (ACHT-10):
+/// `AntiCheatServerPlugin` copies them from each connection's `TransportStats` every receive,
+/// updated in place and pruned when a connection leaves. A host without the plugin can insert
+/// and fill it itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionTransportStats {
+    pub by_connection: BTreeMap<ConnectionId, TransportEvidence>,
+}
+
+impl euc_ecs::Resource for ConnectionTransportStats {}
+
+/// One connection's cumulative counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransportEvidence {
+    /// `TransportStats::rate_limited_drops`.
+    pub rate_limited_drops: u64,
+    /// `TransportStats::malformed_packets`.
+    pub malformed_packets: u64,
 }
 use input_codes::*;
 
@@ -128,6 +167,8 @@ pub struct InputThresholds {
     pub synth_window_s: f32,
     /// `anticheat.warmup_s`.
     pub warmup_s: f32,
+    /// `anticheat.event_interval_s`: transport's counts are reported at most once in it.
+    pub event_interval_s: f32,
 }
 
 impl Default for InputThresholds {
@@ -160,6 +201,29 @@ impl Window {
     }
 }
 
+/// A count that grew since its last event, reported at most once an interval.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pending {
+    delta: u64,
+    /// The tick of the last event, once there was one.
+    last: Option<u64>,
+}
+
+impl Pending {
+    fn grow(&mut self, k: u64) {
+        self.delta = self.delta.saturating_add(k);
+    }
+
+    /// The growth since the last event, when there is some and `interval` ticks have passed.
+    fn take(&mut self, tick: u64, interval: u64) -> Option<u64> {
+        if self.delta == 0 || self.last.is_some_and(|l| tick < l.saturating_add(interval)) {
+            return None;
+        }
+        self.last = Some(tick);
+        Some(std::mem::take(&mut self.delta))
+    }
+}
+
 const SYNTH_WORDS: usize = (MAX_SYNTH_WINDOW_TICKS / 64) as usize;
 
 #[derive(Clone, Debug)]
@@ -175,6 +239,10 @@ struct Conn {
     stick: Window,
     ahead: Window,
     flood: Window,
+    transport_flood: Pending,
+    malformed: Pending,
+    /// Transport's counts at the last tick.
+    transport: Option<TransportEvidence>,
     /// The synthesised bit of each of the last ticks, newest at `at`, and how many are set.
     synth: [u64; SYNTH_WORDS],
     at: u32,
@@ -196,6 +264,9 @@ impl Conn {
             stick: Window::default(),
             ahead: Window::default(),
             flood: Window::default(),
+            transport_flood: Pending::default(),
+            malformed: Pending::default(),
+            transport: None,
             synth: [0; SYNTH_WORDS],
             at: 0,
             filled: 0,
@@ -254,6 +325,7 @@ fn event(
 /// The thresholds' windows in ticks at the server's tick rate.
 struct Spans {
     strike: u64,
+    event: u64,
     warmup: u64,
     synth: u32,
 }
@@ -311,6 +383,7 @@ impl InputValidator {
         let t = &self.thresholds;
         Spans {
             strike: ctx.ticks(t.strike_window_s),
+            event: ctx.ticks(t.event_interval_s),
             warmup: if t.warmup_s > 0.0 {
                 ctx.ticks(t.warmup_s)
             } else {
@@ -522,6 +595,44 @@ impl InputValidator {
     }
 }
 
+impl InputValidator {
+    /// Transport's flood and malformed counts (ACHT-10): each count's growth since its last
+    /// event, reported at most once per `anticheat.event_interval_s`, `Info` whatever its size.
+    /// No threshold and no strikes: the datagrams were never opened, so the counts are
+    /// unauthenticated and never reach `Review`, a restriction or a ban.
+    fn check_transport(
+        &mut self,
+        ctx: &InspectCtx<'_>,
+        spans: &Spans,
+        conn: ConnectionId,
+        now: TransportEvidence,
+        out: &mut Vec<ViolationEvent>,
+    ) {
+        let tick = ctx.tick;
+        let c = self
+            .conns
+            .entry(conn)
+            .or_insert_with(|| Conn::new(tick.saturating_add(spans.warmup)));
+        let before = c.transport.replace(now).unwrap_or(now);
+        c.transport_flood.grow(
+            now.rate_limited_drops
+                .saturating_sub(before.rate_limited_drops),
+        );
+        c.malformed.grow(
+            now.malformed_packets
+                .saturating_sub(before.malformed_packets),
+        );
+        for (pending, code) in [
+            (&mut c.transport_flood, TRANSPORT_FLOOD),
+            (&mut c.malformed, MALFORMED_PACKETS),
+        ] {
+            if let Some(delta) = pending.take(tick, spans.event) {
+                out.push(event(conn, tick, code, Severity::Info, delta as f32, 0.0));
+            }
+        }
+    }
+}
+
 /// An angle difference wrapped to (-pi, pi].
 fn wrap(a: f32) -> f32 {
     let tau = std::f32::consts::TAU;
@@ -548,18 +659,28 @@ impl ServerValidator for InputValidator {
             self.conns
                 .retain(|c, _| ctx.connected.binary_search(c).is_ok());
         }
-        let Some(inputs) = ctx.world.resource::<ServerInputs>() else {
-            return;
-        };
         let spans = self.spans(ctx);
         // Connections in id order, so the events come out in a fixed order.
-        for (&conn, frame) in &inputs.by_connection {
+        let frames = ctx
+            .world
+            .resource::<ServerInputs>()
+            .map(|i| (&i.by_connection, &i.stats));
+        for (&conn, frame) in frames.into_iter().flat_map(|(f, _)| f) {
             if ctx.connected.binary_search(&conn).is_err() {
                 continue;
             }
             self.check_frame(ctx, &spans, conn, frame, out);
-            if let Some(&stats) = inputs.stats.get(&conn) {
+            if let Some(&stats) = frames.and_then(|(_, st)| st.get(&conn)) {
                 self.check_stats(ctx, &spans, conn, stats, out);
+            }
+        }
+        // Transport's evidence, for every connected connection it has, frames or not: a
+        // flooding client may send no frame that opens.
+        if let Some(transport) = ctx.world.resource::<ConnectionTransportStats>() {
+            for (&conn, &now) in &transport.by_connection {
+                if ctx.connected.binary_search(&conn).is_ok() {
+                    self.check_transport(ctx, &spans, conn, now, out);
+                }
             }
         }
     }

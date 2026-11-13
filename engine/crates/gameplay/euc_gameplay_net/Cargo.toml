@@ -34,7 +34,10 @@ euc_transport = { workspace = true }
 # tests/anticheat.rs runs anti-cheat's ACHT-02 validators on a networked server (the soak). Test
 # only: euc_anticheat never depends on this crate, so no cycle forms, and it turns on no feature
 # of a normal dependency (reviews/acht02-plan-review.md, Q4).
-euc_anticheat = { workspace = true }
+euc_anticheat = { workspace = true, features = ["tools"] }
+# The soaks run anti-cheat's server plugin with a `DevNull` client on a dev server (ACHT-10,
+# reviews/acht10-plan-review.md M10); `tools` above is the server's `accept_dev`.
+euc_anticheat_integrity = { workspace = true }
 # tests/bot_fill.rs gives its fill bots brains (BEH-10).
 euc_behavior = { workspace = true }
 euc_kernel = { workspace = true }

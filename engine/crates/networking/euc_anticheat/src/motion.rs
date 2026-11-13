@@ -156,6 +156,11 @@ impl MovementValidator {
     pub fn counters(&self) -> &Arc<CheckCounters> {
         &self.counters
     }
+
+    /// The slack in use: `anticheat.movement_slack`, clamped to 1 to 1.5.
+    pub fn slack(&self) -> f64 {
+        self.slack
+    }
 }
 
 /// The envelope in force for `mode` on `pawn`: its own, else the server's default.

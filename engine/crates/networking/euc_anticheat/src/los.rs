@@ -97,6 +97,11 @@ impl LosSampler {
         }
     }
 
+    /// `(sample_n, max_per_tick)` in use.
+    pub fn sampling(&self) -> (u32, u32) {
+        (self.sample_n as u32, self.max_per_tick as u32)
+    }
+
     pub fn stats(&self) -> LosStats {
         self.stats
     }
