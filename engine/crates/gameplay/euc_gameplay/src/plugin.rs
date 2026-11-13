@@ -369,6 +369,10 @@ fn camera(world: &mut World) {
         .unwrap_or_default()
         == CameraPresentation::Frame
     {
+        // Nothing moves the rigs here; count the tick, so a client that set `Frame` and never
+        // presents hears about it once (GAME-29).
+        let rate = (1.0 / tick_dt(world)).round().clamp(1.0, 100_000.0) as u32;
+        crate::frame_plugin::count_tick_without_present(world, rate);
         return;
     }
     let dt = tick_dt(world);

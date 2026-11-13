@@ -405,8 +405,8 @@ tracked by default from their pose at the first record; `track`, `snap`, `shift`
 `include` on `PreviousTransform` are the rest of the surface, and `NoTickInterpolation` keeps an
 entity out. Netcode shifts the previous pose on a correction, snaps only past
 `netcode.snap_distance_m`, and keeps remote entities out; `gameplay_net.follow_pawns` tracks a
-client's predicted pawn, which has no body component. Nothing installs the plugin yet: GAME-29's
-driver does, with `Frame` presentation (GAME-28 blends the camera's follow target from the same
+client's predicted pawn, which has no body component. GAME-29's `FramePresentationPlugin`
+installs the plugin, with `Frame` presentation (GAME-28 blends the camera's follow target from the same
 state). Tests: `euc_physics/tests/tick_interp.rs` (ten, among them
 `a_body_at_constant_speed_is_drawn_evenly_spaced` at 60 ticks and 240 frames a second,
 `the_endpoints_are_exact_and_halfway_is_on_the_short_arc`,

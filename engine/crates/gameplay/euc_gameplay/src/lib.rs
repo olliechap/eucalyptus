@@ -54,6 +54,7 @@ mod combat;
 mod damage;
 mod effects;
 mod error;
+mod frame_plugin;
 pub mod harness;
 mod intent;
 mod interaction;
@@ -98,6 +99,10 @@ pub use effects::{
     GameplayClock, GameplayEffect, StackingPolicy, EFFECT_SOURCE_BIT,
 };
 pub use error::GameplayError;
+pub use frame_plugin::{
+    look_rig, present_frame, FramePresentationPlugin, PresentWatch, FRAME_PRESENTATION_PLUGIN,
+    PRESENT_ORDER,
+};
 pub use intent::{
     frame_from_intent, intent_from_actions, intent_from_frame, look_angles, IntentBindings,
     MoveIntent, PawnActions, PawnCommand,
@@ -122,7 +127,7 @@ pub use plugin::{
 };
 pub use present::{
     camera_follow_pose, present_cameras, record_presentation, reticle, CameraPresentation,
-    PreviousAimPose, RECORD_PRESENTATION_ORDER,
+    PresentationRecorder, PreviousAimPose, RECORD_PRESENTATION_ORDER,
 };
 pub use save::{
     apply_tombstones, capture_save, destroy, engine_migrations, persist, persist_unidentified,
