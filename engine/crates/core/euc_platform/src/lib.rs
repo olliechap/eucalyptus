@@ -53,7 +53,7 @@ mod winit_input;
 use std::path::Path;
 use std::time::Instant;
 
-pub use crash::CrashHook;
+pub use crash::{gnu_build_id, CrashHook};
 #[cfg(feature = "window")]
 pub use display::monitors;
 pub use display::{

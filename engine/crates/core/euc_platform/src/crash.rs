@@ -12,6 +12,12 @@
 //! so it has loaded what it needs. Then it puts the default action back and raises the signal
 //! again, so the process still dies of it (and dumps core where that is on).
 //!
+//! A report also names the executable as a module (TELE-06): its file name without a folder, its
+//! GNU build-id, its load bias and the range of its executable segments, so a reader can turn an
+//! address into an offset the build's symbol table knows. All of it is gathered at install and
+//! built into the report's head; the signal path only copies the head, as before. Linux only:
+//! elsewhere `modules` is empty.
+//!
 //! The alternate stack is set for the thread that installs the hook; a stack overflow on another
 //! thread is caught only if that thread has its own. Windows (a vectored exception handler) and
 //! the out-of-process handler are still to do.
@@ -64,7 +70,7 @@ static STATE: OnceLock<State> = OnceLock::new();
 
 /// Everything a report needs that is known at install.
 struct State {
-    /// `{"build_id":"…","session":"…","kind":`
+    /// `{"build_id":"…","session":"…","modules":[…],"kind":`
     head: Vec<u8>,
     /// `<dir>/report.json`, `<dir>/report-2.json`, …
     files: Vec<PathBuf>,
@@ -82,7 +88,11 @@ impl State {
         json_str(&mut head, build_id.as_bytes());
         head.extend_from_slice(b",\"session\":");
         json_str(&mut head, session.as_bytes());
-        head.extend_from_slice(b",\"kind\":");
+        head.extend_from_slice(b",\"modules\":[");
+        if let Some(module) = modules::executable() {
+            module.write_json(&mut head);
+        }
+        head.extend_from_slice(b"],\"kind\":");
         let files: Vec<PathBuf> = (1..=REPORT_NAMES)
             .map(|n| {
                 dir.join(if n == 1 {
@@ -120,6 +130,160 @@ fn session_id() -> String {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
     (x ^ (x >> 31)).to_string()
+}
+
+// ---------- modules ----------
+
+/// The GNU build-id in a run of ELF notes (a `PT_NOTE` segment or a `.note.gnu.build-id`
+/// section): the descriptor of the first note of type `NT_GNU_BUILD_ID` named `GNU`. The crash
+/// hook reads the loaded image with it and the packer reads the file with it, so both see the
+/// same id. Returns `None` for bytes that hold no such note, however they are malformed.
+pub fn gnu_build_id(notes: &[u8]) -> Option<&[u8]> {
+    const NT_GNU_BUILD_ID: u32 = 3;
+    let word = |at: usize| -> Option<u32> {
+        let bytes = notes.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+    // Each field is padded to four bytes.
+    let pad = |n: usize| n.checked_add(3).map(|n| n & !3);
+    let mut at = 0usize;
+    loop {
+        let name_len = word(at)? as usize;
+        let desc_len = word(at.checked_add(4)?)? as usize;
+        let kind = word(at.checked_add(8)?)?;
+        let name_at = at.checked_add(12)?;
+        let desc_at = name_at.checked_add(pad(name_len)?)?;
+        let next = desc_at.checked_add(pad(desc_len)?)?;
+        let name = notes.get(name_at..name_at.checked_add(name_len)?)?;
+        let desc = notes.get(desc_at..desc_at.checked_add(desc_len)?)?;
+        if kind == NT_GNU_BUILD_ID && name == b"GNU\0" && !desc.is_empty() {
+            return Some(desc);
+        }
+        at = next;
+    }
+}
+
+mod modules {
+    /// The executable as a crash report names it.
+    pub(super) struct Module {
+        /// The file name only: the folder can hold the player's user name.
+        pub name: String,
+        /// The GNU build-id, as bytes.
+        pub id: Vec<u8>,
+        /// The load bias (`dlpi_addr`): a symbol's value plus this is its address.
+        pub base: u64,
+        /// The lowest address of an executable segment, before the bias.
+        pub start: u64,
+        /// From `start` to the end of the highest executable segment.
+        pub size: u64,
+    }
+
+    impl Module {
+        pub(super) fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"name\":");
+            super::json_str(out, self.name.as_bytes());
+            out.extend_from_slice(b",\"id\":\"");
+            for byte in &self.id {
+                out.extend_from_slice(format!("{byte:02x}").as_bytes());
+            }
+            out.extend_from_slice(
+                format!(
+                    "\",\"base\":{},\"start\":{},\"size\":{}}}",
+                    self.base, self.start, self.size
+                )
+                .as_bytes(),
+            );
+        }
+    }
+
+    /// The running executable, or `None` where this is not read (anything but Linux) or the
+    /// image has no build-id note.
+    pub(super) fn executable() -> Option<Module> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut found = linux::Found::default();
+            // SAFETY: the callback only reads the `dl_phdr_info` it is handed and the program
+            // headers and note segments of a loaded image, and `found` outlives the call.
+            unsafe {
+                libc::dl_iterate_phdr(Some(linux::visit), (&raw mut found).cast());
+            }
+            let name = std::env::current_exe()
+                .ok()?
+                .file_name()?
+                .to_string_lossy()
+                .into_owned();
+            let size = found.end.checked_sub(found.start)?;
+            (!found.id.is_empty() && size > 0).then_some(Module {
+                name,
+                id: found.id,
+                base: found.base,
+                start: found.start,
+                size,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        #[derive(Default)]
+        pub(super) struct Found {
+            pub id: Vec<u8>,
+            pub base: u64,
+            pub start: u64,
+            pub end: u64,
+        }
+
+        /// Reads the first image `dl_iterate_phdr` reports, which is the executable, and stops.
+        pub(super) unsafe extern "C" fn visit(
+            info: *mut libc::dl_phdr_info,
+            _size: libc::size_t,
+            data: *mut libc::c_void,
+        ) -> libc::c_int {
+            // SAFETY: `data` is the `Found` the caller passed, and `info` is valid for the
+            // call; `dlpi_phdr` points at `dlpi_phnum` program headers of a loaded image.
+            let (found, info) = unsafe { (&mut *data.cast::<Found>(), &*info) };
+            if info.dlpi_phdr.is_null() {
+                return 1;
+            }
+            // SAFETY: as above.
+            let headers =
+                unsafe { std::slice::from_raw_parts(info.dlpi_phdr, usize::from(info.dlpi_phnum)) };
+            let bias = info.dlpi_addr as u64;
+            found.base = bias;
+            let mut start = u64::MAX;
+            let mut end = 0u64;
+            for header in headers {
+                let vaddr = header.p_vaddr as u64;
+                let memsz = header.p_memsz as u64;
+                if header.p_type == libc::PT_LOAD && header.p_flags & libc::PF_X != 0 {
+                    start = start.min(vaddr);
+                    end = end.max(vaddr.saturating_add(memsz));
+                }
+                if header.p_type == libc::PT_NOTE && found.id.is_empty() {
+                    // SAFETY: a `PT_NOTE` segment of a loaded image is mapped at its address
+                    // plus the bias for `p_memsz` bytes, and stays mapped.
+                    let notes = unsafe {
+                        std::slice::from_raw_parts(
+                            bias.wrapping_add(vaddr) as *const u8,
+                            memsz as usize,
+                        )
+                    };
+                    if let Some(id) = super::super::gnu_build_id(notes) {
+                        found.id = id.to_vec();
+                    }
+                }
+            }
+            if start < end {
+                found.start = start;
+                found.end = end;
+            }
+            1
+        }
+    }
 }
 
 // ---------- writing without allocating ----------
@@ -566,6 +730,35 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_build_id_note_is_found_and_bad_notes_are_not_read_past() {
+        let note = |name: &[u8], kind: u32, desc: &[u8]| {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(desc.len() as u32).to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(name);
+            out.resize(out.len().next_multiple_of(4), 0);
+            out.extend_from_slice(desc);
+            out.resize(out.len().next_multiple_of(4), 0);
+            out
+        };
+        let id = [0xabu8; 20];
+        let mut notes = note(b"GNU\0", 1, &[0; 16]);
+        notes.extend(note(b"Other\0", 3, &[1; 5]));
+        notes.extend(note(b"GNU\0", 3, &id));
+        assert_eq!(gnu_build_id(&notes), Some(&id[..]));
+        // Cut anywhere, it is found whole or not at all.
+        for cut in 0..notes.len() {
+            assert_eq!(gnu_build_id(&notes[..cut]), None, "cut at {cut}");
+        }
+        // Lengths that run past the end, or overflow, are refused.
+        let mut huge = notes.clone();
+        huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(gnu_build_id(&huge), None);
+        assert_eq!(gnu_build_id(&[]), None);
+    }
 
     #[test]
     fn fixed_writer_formats_without_allocating() {

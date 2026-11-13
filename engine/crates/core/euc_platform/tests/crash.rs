@@ -80,6 +80,53 @@ fn crash_in_child_writes_report() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// TELE-06: the report names the executable by file name only, with its build id and where
+/// its code is loaded, and the crash's own frames fall inside it. The child runs from a copy
+/// under a folder named like a user's, which must not reach the report.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn the_report_names_the_executable_without_its_folder() {
+    let dir = temp("modules");
+    let home = dir.join("home").join("jane.doe").join("games");
+    std::fs::create_dir_all(&home).unwrap();
+    let exe = home.join("crash-fixture");
+    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    let reports = dir.join("reports");
+    let status = Command::new(&exe)
+        .args([
+            "--exact",
+            "child_segfaults",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
+        .env(CHILD_ENV, "child_segfaults")
+        .env(DIR_ENV, &reports)
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    let text = std::fs::read_to_string(reports.join("report.json")).unwrap();
+    assert!(
+        !text.contains("jane.doe"),
+        "no folder in the report: {text}"
+    );
+    let report = only_report(&reports);
+    assert_eq!(report.modules.len(), 1);
+    let module = &report.modules[0];
+    assert_eq!(module.name, "crash-fixture");
+    assert!(!module.name.contains('/'));
+    assert!(module.id.as_bytes().len() >= 8, "a build id: {}", module.id);
+    assert!(module.size > 0);
+    let inside = report
+        .frames
+        .iter()
+        .filter_map(|frame| u64::from_str_radix(frame.trim_start_matches("0x"), 16).ok())
+        .filter(|addr| module.offset_of(*addr).is_some())
+        .count();
+    assert!(inside > 0, "some frame is in the executable: {report:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn child_aborts() {
     as_child("child_aborts", || std::process::abort());

@@ -584,6 +584,13 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
                 Ok(upload) if unasked && !upload.is_minimal() => {
                     respond(&mut stream, 400, b"not a minimal crash upload");
                 }
+                Ok(upload) if !upload.modules_are_valid() => {
+                    respond(
+                        &mut stream,
+                        400,
+                        b"a frame names a module the upload does not list",
+                    );
+                }
                 Ok(upload) => {
                     let crash = shared.symbols.symbolicate(&upload);
                     let reply = serde_json::to_vec(&crash).unwrap_or_default();

@@ -199,21 +199,33 @@ fn ingest_drops_unknown_and_personal_events() {
 
 #[test]
 fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure() {
+    let module = euc_diagnostics::symbols::ModuleId::from_bytes(&[0xb1; 20]).unwrap();
+    let row = |offset, name: &str| euc_diagnostics::symbols::SymbolRow {
+        offset,
+        size: 0x100,
+        name: name.into(),
+    };
     let mut symbols = SymbolIndex::new();
-    symbols
-        .add_build(
-            BuildId(0xb1),
-            "0x1000 euc_kernel::step\n0x2000 game::tick\n",
-        )
-        .unwrap();
+    symbols.add_table(euc_diagnostics::symbols::SymbolTable::new(
+        module.clone(),
+        vec![row(0x1000, "euc_kernel::step"), row(0x2000, "game::tick")],
+    ));
     let server = IngestServer::start(Arc::new(EventRegistry::engine().unwrap()), symbols).unwrap();
     let dir = temp("crashes");
     // A report from build b1's session 3, written with diagnostics' own writer.
     let mut report = euc_diagnostics::CrashReport::new(
         euc_diagnostics::CrashKind::Panic,
         "stopped",
-        vec!["0x2010".into(), "main".into()],
+        vec!["0x7f0000002010".into(), "main".into()],
     );
+    // The game was loaded at 0x7f0000000000; the upload must not say so.
+    report.modules = vec![euc_diagnostics::CrashModule {
+        name: "game".into(),
+        id: module,
+        base: 0x7f00_0000_0000,
+        start: 0x1000,
+        size: 0x2000,
+    }];
     report.build_id = BuildId(0xb1).to_string();
     report.session = "3".into();
     report.write(&dir.join("3")).unwrap();
@@ -225,7 +237,7 @@ fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure()
         .collect();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].message, "stopped");
-    assert_eq!(found[0].frames, ["0x2010", "main"]);
+    assert_eq!(found[0].frames, ["0x7f0000002010", "main"]);
     assert_eq!(BuildId::parse(&found[0].build_id), Some(BuildId(0xb1)));
 
     let mut c = client(&server, Consent::Crashes, None);
@@ -238,6 +250,7 @@ fn diagnostics_crash_reports_upload_symbolicate_and_feed_the_crash_free_figure()
         crashes[0].frames[0], "game::tick+0x10",
         "top frame symbolicated"
     );
+    assert_eq!(crashes[0].upload.frames, ["m0+0x2010", "main"]);
     assert_eq!(crashes[0].upload.gpu, "Test GPU");
     assert!(
         find_reports(&dir).unwrap().is_empty(),
