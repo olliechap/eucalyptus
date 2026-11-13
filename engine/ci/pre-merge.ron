@@ -21,6 +21,9 @@
         // Dev sign-in compiles only with the tools feature, and nothing in the workspace can turn
         // on euc_online_svc's: no crate may depend on a service crate (ONLN-02).
         (name: "clippy online dev auth", step: Cargo(["clippy", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--all-targets", "--", "-D", "warnings"])),
+        // Telemetry's adapters from transport and netcode compile only with its net feature,
+        // which no workspace crate turns on (TELE-04).
+        (name: "clippy telemetry net", step: Cargo(["clippy", "-p", "euc_telemetry", "--features", "net", "--all-targets", "--", "-D", "warnings"])),
         (name: "test", step: Cargo(["test"]), affected: true),
         // euc_memory's own tests turn on leak-sampling through their dev-dependency on the
         // crate, so the library is built once without it, as a shipping build has it; and
@@ -39,6 +42,8 @@
         // The same, tested: dev sign-in, its refusals and the login integration on loopback
         // (ONLN-02). Doc tests already ran in "test".
         (name: "test online dev auth", step: Cargo(["test", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--tests"])),
+        // The same, tested on a real loopback link through to the local ingest (TELE-04).
+        (name: "test telemetry net", step: Cargo(["test", "-p", "euc_telemetry", "--features", "net", "--test", "net_adapters"])),
         (name: "determinism", step: Xtask(["determinism"])),
         // euc_memory's library tests under Miri on the nightly xtask pins, skipped when it is not
         // installed; the virtual-memory tests are left out, since Miri has no PROT_NONE (MEM-10).
