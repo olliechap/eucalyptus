@@ -34,7 +34,8 @@ const CHILD_ENV: &str = "EUC_PACKAGE_SYMBOLS_CHILD";
 const DIR_ENV: &str = "EUC_PACKAGE_SYMBOLS_DIR";
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("euc_package_symbols_{name}_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("euc_package_symbols_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -116,7 +117,11 @@ fn names(frames: &[String]) -> Vec<&str> {
     frames
         .iter()
         .filter(|frame| !frame.starts_with("0x") && !frame.starts_with('m'))
-        .map(|frame| frame.rsplit_once("+0x").map_or(frame.as_str(), |(name, _)| name))
+        .map(|frame| {
+            frame
+                .rsplit_once("+0x")
+                .map_or(frame.as_str(), |(name, _)| name)
+        })
         .collect()
 }
 
@@ -157,7 +162,10 @@ fn a_crash_is_read_by_name_from_the_store() {
     assert_eq!(status.signal(), Some(SIGABRT), "{status}");
     assert_eq!(report.kind, CrashKind::Signal(SIGABRT));
     assert_eq!(report.modules.len(), 1);
-    assert_eq!(report.modules[0].id, id, "the loaded image has the file's id");
+    assert_eq!(
+        report.modules[0].id, id,
+        "the loaded image has the file's id"
+    );
     assert!(!report.modules[0].name.contains('/'));
     let (named, count) = symbolicate_report(&store, &report).unwrap();
     assert!(count > 0);
@@ -204,7 +212,11 @@ fn a_crash_is_read_by_name_from_the_store() {
     assert!(stripped.len() < binary.len());
     assert_eq!(build_id(&stripped).unwrap(), id);
     assert_eq!(unstripped_reason(&stripped).unwrap(), None);
-    assert!(ElfFile::parse(&stripped).unwrap().functions().unwrap().is_empty());
+    assert!(ElfFile::parse(&stripped)
+        .unwrap()
+        .functions()
+        .unwrap()
+        .is_empty());
     let shipped = dir.join("shipped").join("game");
     std::fs::create_dir_all(shipped.parent().unwrap()).unwrap();
     std::fs::write(&shipped, &stripped).unwrap();
@@ -255,8 +267,14 @@ fn a_crash_is_read_by_name_from_the_store() {
         crashes[0].frames
     );
     let sent = serde_json::to_string(&crashes[0].upload).unwrap();
-    assert!(!sent.contains(&base.to_string()), "no load address was sent");
-    assert!(!sent.contains(&format!("{base:x}")), "no load address was sent");
+    assert!(
+        !sent.contains(&base.to_string()),
+        "no load address was sent"
+    );
+    assert!(
+        !sent.contains(&format!("{base:x}")),
+        "no load address was sent"
+    );
     assert!(!sent.contains("\"game\""), "no file name was sent");
     for frame in &crashes[0].upload.frames {
         let inside = u64::from_str_radix(frame.trim_start_matches("0x"), 16)
@@ -291,12 +309,18 @@ fn a_store_never_changes_what_an_id_means() {
     });
     assert_eq!(build_id(&other).unwrap(), id);
     let err = publish_symbols(&store, &other, false).unwrap_err();
-    assert!(err.to_string().contains("already has other symbols"), "{err}");
+    assert!(
+        err.to_string().contains("already has other symbols"),
+        "{err}"
+    );
     assert_eq!(read_table(&store, &id).unwrap(), Some(table));
     // Keyed by the binary's id, not by the release: the release file only points at it.
     let release = BuildId::from_digest(Digest::of(b"release"));
     assert!(!store.join("buildid").join(release.to_hex()).exists());
-    assert_eq!(read_table(&store, &ModuleId::from_bytes(&[9; 20]).unwrap()).unwrap(), None);
+    assert_eq!(
+        read_table(&store, &ModuleId::from_bytes(&[9; 20]).unwrap()).unwrap(),
+        None
+    );
     // A file under the wrong id is refused, not served.
     let wrong = ModuleId::from_bytes(&[7; 20]).unwrap();
     let from = store.join(format!("buildid/{id}/symbols"));
@@ -318,7 +342,8 @@ fn a_release_lists_its_binaries_once() {
     publish_release(&dir, release, vec![binary("game", 2)]).unwrap();
     publish_release(&dir, release, vec![binary("game", 2)]).unwrap();
     // The same release packed for another architecture adds its binary.
-    let both = publish_release(&dir, release, vec![binary("game", 1), binary("server", 3)]).unwrap();
+    let both =
+        publish_release(&dir, release, vec![binary("game", 1), binary("server", 3)]).unwrap();
     assert_eq!(
         both.binaries,
         [binary("game", 1), binary("game", 2), binary("server", 3)]
@@ -375,11 +400,23 @@ fn synthetic_elf(spec: &SyntheticElf) -> Vec<u8> {
     let rows: Vec<(u32, u8, u16, u64, u64)> = vec![
         (0, 0, 0, 0, 0),
         // Legacy mangling, with its hash.
-        (name("_ZN4game4tick17h0123456789abcdefE"), 0x12, 1, 0x1000, spec.first_size),
+        (
+            name("_ZN4game4tick17h0123456789abcdefE"),
+            0x12,
+            1,
+            0x1000,
+            spec.first_size,
+        ),
         // v0 mangling.
         (name("_RNvC4game4step"), 0x12, 1, 0x1040, 0x20),
         // Folded with `game::step`: one row, the lexically smaller name.
-        (name("_ZN4game5zebra17h0123456789abcdefE"), 0x12, 1, 0x1040, 0x20),
+        (
+            name("_ZN4game5zebra17h0123456789abcdefE"),
+            0x12,
+            1,
+            0x1040,
+            0x20,
+        ),
         // A C name, and an indirect function.
         (name("main"), 0x12, 1, 0x1060, 0x10),
         (name("resolve_me"), 0x1a, 1, 0x1070, 0x8),
@@ -409,7 +446,15 @@ fn synthetic_elf(spec: &SyntheticElf) -> Vec<u8> {
     let mut sections: Vec<(u32, u32, u64, u64, Vec<u8>, u32, u64)> = vec![
         (0, 0, 0, 0, Vec::new(), 0, 0),
         (section_name(".text"), 1, 0x6, 0x1000, text, 0, 0),
-        (section_name(".note.gnu.build-id"), 7, 0x2, 0x2000, note, 0, 0),
+        (
+            section_name(".note.gnu.build-id"),
+            7,
+            0x2,
+            0x2000,
+            note,
+            0,
+            0,
+        ),
     ];
     if spec.symtab {
         let strtab_index = sections.len() as u32 + 1;
@@ -579,7 +624,10 @@ fn a_shipped_binary_must_be_stripped_and_keep_its_id() {
     check_stripped(&no_symtab, Some(&id)).unwrap();
     // A symbol table left in.
     let err = check_stripped(&plain, Some(&id)).unwrap_err();
-    assert!(err.to_string().contains("still has a symbol table"), "{err}");
+    assert!(
+        err.to_string().contains("still has a symbol table"),
+        "{err}"
+    );
     // A debug section left in.
     let debug = synthetic_elf(&SyntheticElf {
         symtab: false,
@@ -595,7 +643,10 @@ fn a_shipped_binary_must_be_stripped_and_keep_its_id() {
         ..SyntheticElf::default()
     });
     let err = check_stripped(&other, Some(&id)).unwrap_err();
-    assert!(err.to_string().contains("symbols were published under"), "{err}");
+    assert!(
+        err.to_string().contains("symbols were published under"),
+        "{err}"
+    );
     // No id at all: nothing to key symbols by.
     let mut no_note = plain.clone();
     let at = no_note.windows(4).position(|w| w == b"GNU\0").unwrap();
@@ -647,8 +698,14 @@ fn a_binary_stripped_by_the_linker_is_refused() {
         debuginfo: false,
     };
     let err = prepare_executable(&linker_stripped, true, true, &policy).unwrap_err();
-    assert!(err.to_string().contains("stripped when it was linked"), "{err}");
-    assert!(!store.join("buildid").exists(), "nothing was published for it");
+    assert!(
+        err.to_string().contains("stripped when it was linked"),
+        "{err}"
+    );
+    assert!(
+        !store.join("buildid").exists(),
+        "nothing was published for it"
+    );
     // Stripped after the link, the id is the one the symbols are under.
     let prepared = prepare_executable(&kept, true, true, &policy).unwrap();
     assert_eq!(prepared.id.as_ref(), Some(&id));
@@ -714,7 +771,10 @@ fn a_shipping_pack_publishes_then_strips_then_signs() {
     let err = packer
         .pack(&unset, &dir.join("unset.image"), &key, &codesign)
         .unwrap_err();
-    assert!(matches!(&err, PackageError::Invalid(why) if why == NO_SYMBOLS_REFUSAL), "{err}");
+    assert!(
+        matches!(&err, PackageError::Invalid(why) if why == NO_SYMBOLS_REFUSAL),
+        "{err}"
+    );
     assert!(!dir.join("unset.image").exists());
 
     // Published: the store has the table, the image has the stripped binary, and the manifest
@@ -740,7 +800,11 @@ fn a_shipping_pack_publishes_then_strips_then_signs() {
         .iter()
         .find(|file| file.path == "game")
         .unwrap();
-    assert_eq!(entry.hash, Digest::of(&shipped), "the manifest signs what ships");
+    assert_eq!(
+        entry.hash,
+        Digest::of(&shipped),
+        "the manifest signs what ships"
+    );
     assert_eq!(entry.size, shipped.len() as u64);
     assert!(read_table(&store, &id).unwrap().is_some());
     let release = read_release(&store, image.manifest.build_id).unwrap();

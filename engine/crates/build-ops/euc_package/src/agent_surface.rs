@@ -126,6 +126,12 @@ impl PackageSurface {
             &out.join(format!("{product}.zip")),
         )
         .map_err(|e| ToolError::failed(e.to_string()))?;
+        // The binary's own GNU build-id (TELE-06): what a crash report from this build names
+        // and what its symbols would be stored under. Absent for a binary that is not ELF.
+        let executable_id = std::fs::read(image.dir.join(&image.manifest.executable))
+            .ok()
+            .and_then(|bytes| crate::symbols::build_id(&bytes).ok())
+            .map(|id| id.to_string());
         let rel = |p: &Path| {
             p.strip_prefix(&self.root)
                 .unwrap_or(p)
@@ -137,6 +143,8 @@ impl PackageSurface {
             "archive": rel(&archive.path),
             "archive_bytes": archive.bytes,
             "build_id": format!("{:?}", image.manifest.build_id),
+            "executable_build_id": executable_id,
+            "symbols": "not published: a dev pack ships the binary as built",
             "files": image.manifest.files.len(),
             "bytes": image.manifest.total_bytes(),
             "mpaks": image.manifest.mpak_roots.iter().map(|m| json!({
@@ -191,7 +199,7 @@ impl AgentSurface for PackageSurface {
             ToolDesc::new(
                 "package_pack",
                 "Pack a sideload build",
-                "Packs a built game binary, with optional runtime files and cooked content, into a signed image and a zip for this machine's platform, under .eucalyptus/packages/<product> unless `out` says. Paths are relative to the project. Signed with a dev key this server made, never a key from the repository; nothing uploads.",
+                "Packs a built game binary, with optional runtime files and cooked content, into a signed image and a zip for this machine's platform, under .eucalyptus/packages/<product> unless `out` says. Paths are relative to the project. `executable_build_id` is the binary's GNU build-id, which its crash reports name; a dev pack does not publish symbols or strip. Signed with a dev key this server made, never a key from the repository; nothing uploads.",
                 Permission::AssetWrite,
             )
             .example("Pack a build", serde_json::json!({"executable": "target/release/harbour-run", "product": "Harbour Run"}))

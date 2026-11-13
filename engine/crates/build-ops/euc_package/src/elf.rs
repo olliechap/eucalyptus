@@ -118,7 +118,6 @@ pub fn elf_info(bytes: &[u8]) -> Result<ElfInfo, PackageError> {
     })
 }
 
-
 fn truncated() -> PackageError {
     PackageError::format("ELF file", "truncated ELF file")
 }

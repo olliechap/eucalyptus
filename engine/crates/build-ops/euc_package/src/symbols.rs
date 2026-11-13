@@ -18,9 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use euc_diagnostics::symbols::{
-    self as format, ModuleId, SymbolRow, SymbolTable, MAX_SYMBOL_NAME,
-};
+use euc_diagnostics::symbols::{self as format, ModuleId, SymbolRow, SymbolTable, MAX_SYMBOL_NAME};
 use euc_diagnostics::CrashReport;
 use serde::{Deserialize, Serialize};
 
@@ -264,7 +262,8 @@ pub fn read_release(store: &Path, build_id: BuildId) -> Result<ReleaseSymbols, P
         .ok_or_else(|| bad("the build id cannot name a file"))?;
     let path = store.join(rel);
     let bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
-    serde_json::from_slice(&bytes).map_err(|err| PackageError::format(path.display().to_string(), err))
+    serde_json::from_slice(&bytes)
+        .map_err(|err| PackageError::format(path.display().to_string(), err))
 }
 
 /// Why a file that should be stripped is not, or `None` when it is: no symbol table and no

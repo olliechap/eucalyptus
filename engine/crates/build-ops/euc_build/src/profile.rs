@@ -70,6 +70,8 @@ pub struct BuildProfile {
     pub lto: Lto,
     pub codegen_units: u16,
     pub debug: DebugInfo,
+    /// Strip at link time. Never for a profile that ships: the packer strips after it has
+    /// published the symbols (TELE-06).
     pub strip: bool,
     /// A rustc triple; `None` builds for the host.
     #[serde(default)]
@@ -182,8 +184,18 @@ impl BuildProfile {
         })
     }
 
-    /// The rules a profile keeps on its own: a shipping profile turns on no dev-only feature.
+    /// The rules a profile keeps on its own: a shipping profile turns on no dev-only feature
+    /// and keeps its symbols.
     pub fn check(&self) -> Result<(), String> {
+        if self.ships && self.strip {
+            // The linker's strip gives the binary another build id and leaves no symbol table,
+            // so its crashes could never be read (TELE-06).
+            return Err(format!(
+                "profile {} ships, so it may not strip at link time: the packer publishes the \
+                 binary's symbols and then strips it",
+                self.name
+            ));
+        }
         if self.ships && self.is_dev_only() {
             return Err(format!(
                 "profile {} ships, so it may not turn on an editor, tools or leak-sampling feature: {:?}",
@@ -467,13 +479,13 @@ mod tests {
             args("client-ship"),
             "build --release --config profile.release.opt-level=3 \
              --config profile.release.lto=\"thin\" --config profile.release.codegen-units=1 \
-             --config profile.release.debug=0 --config profile.release.strip=true -p euc_client"
+             --config profile.release.debug=0 --config profile.release.strip=false -p euc_client"
         );
         assert_eq!(
             args("server-ship"),
             "build --release --config profile.release.opt-level=3 \
              --config profile.release.lto=\"thin\" --config profile.release.codegen-units=16 \
-             --config profile.release.debug=0 --config profile.release.strip=true -p euc_gameplay"
+             --config profile.release.debug=0 --config profile.release.strip=false -p euc_gameplay"
         );
         assert_eq!(
             args("headless"),
@@ -554,6 +566,36 @@ mod tests {
         for p in profiles().iter().filter(|p| !p.ships) {
             p.check_closure(&svc).unwrap();
         }
+    }
+
+    /// TELE-06: a binary stripped by the linker has another build id and no table to publish.
+    #[test]
+    fn shipping_profiles_keep_their_symbols_for_the_packer() {
+        for p in profiles().iter().filter(|p| p.ships) {
+            assert!(!p.strip, "{} strips at link time", p.name);
+        }
+        let mut ship = profile("server-ship");
+        ship.strip = true;
+        assert!(ship
+            .check()
+            .unwrap_err()
+            .contains("may not strip at link time"));
+        let mut dev = profile("dev");
+        dev.strip = true;
+        dev.check().unwrap();
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/profiles.ron"),
+        )
+        .unwrap();
+        // `client-ship` is the third profile in the file.
+        let parts: Vec<&str> = text.splitn(4, "strip: false").collect();
+        assert_eq!(parts.len(), 4);
+        let stripped = format!(
+            "{}strip: false{}strip: false{}strip: true{}",
+            parts[0], parts[1], parts[2], parts[3]
+        );
+        assert_ne!(stripped, text);
+        assert!(BuildProfile::parse_all(&stripped).is_err());
     }
 
     #[test]

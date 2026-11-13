@@ -46,8 +46,8 @@ use euc_package::notices::{
 use euc_package::pack::{PackRequest, Packager};
 use euc_package::settings::PackageSettings;
 use euc_package::sign::SigningKey;
-use euc_package::symbols::SymbolsPolicy;
 use euc_package::store::{FirstPartyDepot, SteamConfig, SteamPipe, StoreUploader, UploadOutcome};
+use euc_package::symbols::SymbolsPolicy;
 use euc_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget, PublicKey, VerifyPolicy};
 
 const ENV_KEY: &str = "EUC_PACKAGE_KEY";
@@ -675,9 +675,12 @@ fn symbolicate(args: &Args) -> Result<(), String> {
     let path = PathBuf::from(args.require("report")?);
     let report = euc_diagnostics::CrashReport::read(&path)
         .map_err(|err| format!("{}: {err}", path.display()))?;
-    let (frames, named) = euc_package::symbols::symbolicate_report(&store, &report)
-        .map_err(|err| err.to_string())?;
-    println!("{:?} on thread {}: {}", report.kind, report.thread, report.message);
+    let (frames, named) =
+        euc_package::symbols::symbolicate_report(&store, &report).map_err(|err| err.to_string())?;
+    println!(
+        "{:?} on thread {}: {}",
+        report.kind, report.thread, report.message
+    );
     if report.modules.is_empty() {
         println!("the report names no module, so its frames cannot be looked up");
     }
