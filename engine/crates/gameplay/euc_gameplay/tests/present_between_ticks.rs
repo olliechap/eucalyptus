@@ -159,7 +159,10 @@ fn at_alpha_zero_the_pose_is_the_previous_ticks() {
         publish_tick_alpha(&mut h.world, 0.0, 1, 1);
         let at_zero = pose(&h);
         let close = |a: WorldPos, b: WorldPos| a.relative_to(b).length() < 1e-5;
-        assert!(close(at_zero.eye, before.eye), "step {i}: {at_zero:?} {before:?}");
+        assert!(
+            close(at_zero.eye, before.eye),
+            "step {i}: {at_zero:?} {before:?}"
+        );
         assert!(
             close(at_zero.shoulder, before.shoulder),
             "step {i}: {at_zero:?} {before:?}"
@@ -192,7 +195,10 @@ fn crouch_aim_and_shoulder_move_on_every_frame() {
     // The view moves with it.
     let views: Vec<f64> = {
         tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X), true);
-        frames(&mut h, true).iter().map(|f| f.1.position.0.y).collect()
+        frames(&mut h, true)
+            .iter()
+            .map(|f| f.1.position.0.y)
+            .collect()
     };
     assert!(views.windows(2).all(|w| w[1] > w[0] + 0.05), "{views:?}");
 
@@ -242,15 +248,24 @@ fn crouch_aim_and_shoulder_move_on_every_frame() {
 fn the_camera_keeps_its_offset_from_the_drawn_pawn() {
     let mut h = harness(first_person(), true);
     for _ in 0..60 {
-        tick(&mut h, MoveIntent::forward_at(FACE_PLUS_X).with_sprint(), true);
+        tick(
+            &mut h,
+            MoveIntent::forward_at(FACE_PLUS_X).with_sprint(),
+            true,
+        );
         frames(&mut h, true);
     }
     let mut offsets = Vec::new();
     let mut drawn_at = Vec::new();
     for _ in 0..4 {
-        tick(&mut h, MoveIntent::forward_at(FACE_PLUS_X).with_sprint(), true);
+        tick(
+            &mut h,
+            MoveIntent::forward_at(FACE_PLUS_X).with_sprint(),
+            true,
+        );
         for k in 1..=FRAMES {
-            publish_tick_alpha(&mut h.world, k as f32 / FRAMES as f32, u32::from(k == 1), 1);
+            let ran = u32::from(k == 1);
+            publish_tick_alpha(&mut h.world, k as f32 / FRAMES as f32, ran, ran);
             present_cameras(&mut h.world, TICK / FRAMES as f32, None);
             let drawn = drawn_transform(&h.world, h.pawn).unwrap().position;
             offsets.push(view(&h).position.relative_to(drawn));
@@ -258,7 +273,10 @@ fn the_camera_keeps_its_offset_from_the_drawn_pawn() {
         }
     }
     // The drawn pawn moves on every frame, and the camera with it.
-    assert!(drawn_at.windows(2).all(|w| w[1] > w[0] + 0.005), "{drawn_at:?}");
+    assert!(
+        drawn_at.windows(2).all(|w| w[1] > w[0] + 0.005),
+        "{drawn_at:?}"
+    );
     for offset in &offsets {
         assert!((*offset - offsets[0]).length() < 1e-3, "{offsets:?}");
     }
@@ -289,7 +307,10 @@ fn a_teleport_and_a_new_target_cut() {
     PreviousTransform::snap(&mut h.world, pawn);
     h.world.get_mut::<PawnInput>(pawn).unwrap().0.look_yaw = FACE_PLUS_X + 2.0;
     for (k, (pose, view)) in frames(&mut h, true).into_iter().enumerate() {
-        assert!(pose.eye.relative_to(to).length() < 3.0, "frame {k}: {pose:?}");
+        assert!(
+            pose.eye.relative_to(to).length() < 3.0,
+            "frame {k}: {pose:?}"
+        );
         assert!(
             view.position.relative_to(to).length() < 6.0,
             "frame {k}: no frame lies between the two places: {view:?}"
@@ -315,11 +336,17 @@ fn a_teleport_and_a_new_target_cut() {
     }
     let controller = h.controller;
     h.world.get_mut::<CameraRig>(controller).unwrap().target = Some(other);
-    let look = h.world.get::<PawnInput>(other).map_or(0.0, |i| i.0.look_yaw);
+    let look = h
+        .world
+        .get::<PawnInput>(other)
+        .map_or(0.0, |i| i.0.look_yaw);
     publish_tick_alpha(&mut h.world, 0.5, 0, 0);
     present_cameras(&mut h.world, TICK / FRAMES as f32, None);
     let yaw = h.world.get::<CameraRig>(controller).unwrap().yaw;
-    assert!((yaw - look).abs() < 1e-5, "the rig cut to the new target: {yaw} {look}");
+    assert!(
+        (yaw - look).abs() < 1e-5,
+        "the rig cut to the new target: {yaw} {look}"
+    );
     let other_at = h.position_of(other);
     assert!(view(&h).position.relative_to(other_at).length() < 6.0);
     // The frame after it lags again from there: one cut, not one a frame.
@@ -334,21 +361,34 @@ fn a_teleport_and_a_new_target_cut() {
 fn a_respawn_is_drawn_at_once() {
     let mut h = harness(lagged(), true);
     for _ in 0..40 {
-        tick(&mut h, MoveIntent::forward_at(FACE_PLUS_X).with_sprint(), true);
+        tick(
+            &mut h,
+            MoveIntent::forward_at(FACE_PLUS_X).with_sprint(),
+            true,
+        );
         frames(&mut h, true);
     }
     let pawn = h.pawn;
     let away = h.position();
     let home = h.world.get::<RespawnPoint>(pawn).unwrap().position;
-    assert!(away.relative_to(home).length() > 2.0, "the pawn left its respawn point");
+    assert!(
+        away.relative_to(home).length() > 2.0,
+        "the pawn left its respawn point"
+    );
     h.world.insert(pawn, RespawnRequest).unwrap();
     tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X), true);
-    assert!(h.position().relative_to(home).length() < 0.5, "it respawned");
+    assert!(
+        h.position().relative_to(home).length() < 0.5,
+        "it respawned"
+    );
     assert!(h.world.get::<PreviousTransform>(pawn).unwrap().teleport);
     for (k, (pose, _)) in frames(&mut h, true).into_iter().enumerate() {
         let drawn = drawn_transform(&h.world, pawn).unwrap().position;
         assert!(drawn.relative_to(home).length() < 0.5, "frame {k}");
-        assert!(pose.eye.relative_to(home).length() < 3.0, "frame {k}: {pose:?}");
+        assert!(
+            pose.eye.relative_to(home).length() < 3.0,
+            "frame {k}: {pose:?}"
+        );
     }
 }
 
@@ -379,7 +419,10 @@ fn the_reticle_reads_the_frames_look_and_writes_nothing() {
     let look = look_of(&h.world, h.pawn).unwrap();
     assert_eq!(Some(on_tick), solve_aim(&h.world, h.pawn, look, eye));
     let want = look_dir(FACE_PLUS_X + 0.2, 0.1);
-    let along = on_frame.target.relative_to(on_frame.shoulder).normalize_or_zero();
+    let along = on_frame
+        .target
+        .relative_to(on_frame.shoulder)
+        .normalize_or_zero();
     assert!((along - want).length() < 1e-3, "{along:?} {want:?}");
     assert_ne!(on_frame.target, on_tick.target);
     // Tolerance: the reticle is solved from the simulated eye and drawn through a camera
@@ -413,7 +456,11 @@ fn the_records_never_reach_simulation_or_a_snapshot() {
         tick(&mut drawn, intent, true);
         frames(&mut plain, false);
         frames(&mut drawn, true);
-        assert_eq!(plain.sample(plain.pawn), drawn.sample(drawn.pawn), "tick {i}");
+        assert_eq!(
+            plain.sample(plain.pawn),
+            drawn.sample(drawn.pawn),
+            "tick {i}"
+        );
         assert_eq!(
             plain.world.get::<PawnInput>(plain.pawn),
             drawn.world.get::<PawnInput>(drawn.pawn)
