@@ -701,7 +701,7 @@ accepted and logged, as today.
 |---|---|---|---|
 | P4 | M | PLAT-10 | todo |
 
-**Scope.** The SDL backend on macOS: which thread pumps it (a spawned thread if IOKit and
+**Scope.** First, compile `euc_platform` for macOS with `gamepads-gilrs` and with `gamepads`: no check in this repository builds the macOS path since PLAT-11 (PLAT-11 PR review, N1). Then the SDL backend on macOS: which thread pumps it (a spawned thread if IOKit and
 GameController hot-plug work there, otherwise inside `pump_events` within `plat.pump_budget_ms`
 keeping SDL's sample times), built and run on a Mac, then gilrs removed from macOS. Person check: a
 DualSense or Switch Pro gyro on macOS.
