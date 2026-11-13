@@ -236,26 +236,20 @@ fn lossy_run(seed: u64, loss: f32) -> Vec<ApplyReport> {
         views.check(&s);
     }
     s.check_all()
-        .unwrap_or_else(|e| {
-            if let Some(ix) = std::env::var("DBGN").ok().and_then(|v| v.parse::<u32>().ok()) { for ci in 0..2 {
-            let conn = s.server_conn(ci).unwrap();
-            let view = s.server.core.view(&s.server.world, conn).unwrap();
-            let state = s.clients[ci].core.state(&s.clients[ci].world);
-            for (n, l) in view.iter() { if n.index() == ix { eprintln!("DBGT c{ci} view {n:?} {:?}", l.iter().map(|(i, b)| (i.index(), b.clone())).collect::<Vec<_>>()); } }
-            for (n, l) in state.iter() { if n.index() == ix { eprintln!("DBGT c{ci} state {n:?} {:?} tick {:?} owned {:?}", l.iter().map(|(i, b)| (i.index(), b.clone())).collect::<Vec<_>>(), s.clients[ci].core.map().state_tick(n), s.clients[ci].core.ownership(n)); } }
-            } }
-            panic!("seed {seed}, loss {loss}: {e}")
-        });
+        .unwrap_or_else(|e| panic!("seed {seed}, loss {loss}: {e}"));
     totals
 }
 
+/// Seeds of each loss rate in `convergence_under_loss`. 32 did not reach REPL-32's two cases;
+/// 160 reaches the first, and both are pinned by name below.
+const LOSS_SEEDS: u64 = 160;
+
 #[test]
 fn convergence_under_loss() {
-    // 64 seeded cases (32 at 10% loss, 32 at 30%), which also check
+    // 320 seeded cases (160 at 10% loss, 160 at 30%), which also check
     // `client_states_existed_on_the_server` every tick.
     let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
-    let hi: u64 = std::env::var("SEEDHI").ok().map_or(32, |v| v.parse().unwrap());
-    let cases: Vec<(u64, f32)> = (0..hi)
+    let cases: Vec<(u64, f32)> = (0..LOSS_SEEDS)
         .flat_map(|seed| [(seed, 0.1), (1000 + seed, 0.3)])
         .filter(|(seed, _)| only.is_none_or(|o| o == *seed))
         .collect();
@@ -263,12 +257,9 @@ fn convergence_under_loss() {
         for chunk in cases.chunks(8) {
             scope.spawn(move || {
                 for &(seed, loss) in chunk {
-                    let r = std::panic::catch_unwind(|| {
                     for total in lossy_run(seed, loss) {
                         assert_eq!(total.missing_baseline, 0, "seed {seed}");
                     }
-                    });
-                    if r.is_err() { eprintln!("FAILCASE {seed} {loss}"); }
                 }
             });
         }
@@ -359,6 +350,24 @@ fn missing_baseline_recovers_by_nack() {
         assert!(ticks <= 5, "not converged after {ticks} ticks");
     }
     assert!(s.server.core.mode() == euc_replication::SendMode::Delta);
+}
+
+/// REPL-32: transport's `lost` is a guess. An entity changes and is sent twice, both sends are
+/// reported lost, and by the next send its state equals the acked one again, so the delta is
+/// empty; the second "lost" datagram then arrives. The server has to send the empty delta, or
+/// the client keeps the late state for good. Seed 1138 at 30% loss is that sequence.
+#[test]
+fn a_state_reported_lost_that_arrives_late_is_corrected() {
+    lossy_run(1138, 0.3);
+}
+
+/// REPL-32: an owner's states are in flight with `covered` left at `acked`, and ownership moves
+/// while the state every other client sees equals the acked one. The former owner has to get
+/// that state again, or it keeps what only an owner sees. Seed 1317 at 30% loss is that
+/// sequence.
+#[test]
+fn an_owner_s_states_in_flight_when_ownership_moves_are_corrected() {
+    lossy_run(1317, 0.3);
 }
 
 #[test]

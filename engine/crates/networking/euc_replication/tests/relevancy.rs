@@ -1632,3 +1632,107 @@ fn a_parent_and_child_spawned_together_reach_a_client_together() {
     }
     assert!(!holds(&s, 0, child2));
 }
+
+/// REPL-32: what a client can be left holding when a send is lost, for each kind of change. A
+/// `Despawn`, an ownership note and a relevance leave go on `events`, which transport resends;
+/// snapshot-stream values and removals, and the owner-only, skip-owner and team-only components
+/// that an ownership or team change adds and removes, go in snapshots, where a loss is a guess
+/// (the hole REPL-32 closed). Twelve entities move in and out of two clients' range, change
+/// owner and team, lose and regain components and die, over a link with 30% loss, with values
+/// from small sets so that a state often returns to the one a client acked. After a clean
+/// second every client holds exactly its view.
+#[test]
+fn leaves_owners_teams_and_removals_converge_under_heavy_loss() {
+    let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
+    let cases: Vec<u64> = (0..48).filter(|s| only.is_none_or(|o| o == *s)).collect();
+    std::thread::scope(|scope| {
+        for chunk in cases.chunks(12) {
+            scope.spawn(move || {
+                for &seed in chunk {
+                    heavy_loss_run(seed);
+                }
+            });
+        }
+    });
+}
+
+fn heavy_loss_run(seed: u64) {
+    use euc_replication::Owner;
+    let mut rng = Rng(seed + 1);
+    let link = |i: usize| {
+        Some(NetConditioner::symmetric(
+            LinkModel {
+                latency_ms: 30.0,
+                jitter: JitterModel::Normal { sigma_ms: 8.0 },
+                loss: LossModel::Random { p: 0.30 },
+                duplicate_p: 0.02,
+                reorder_p: 0.05,
+                ..LinkModel::default()
+            },
+            seed * 10 + i as u64,
+        ))
+    };
+    let mut s = spatial_with(2, 0.2, link);
+    let conns: Vec<ConnectionId> = (0..2).map(|i| s.server_conn(i).unwrap()).collect();
+    for (i, c) in conns.iter().enumerate() {
+        look(&mut s, i, at(0.0, 0.0));
+        s.server.core.set_team(*c, Some(NetTeam(1 + i as u16)));
+    }
+    let (near, far) = (at(5.0, 0.0), at(PROP_R * 4.0, 0.0));
+    let mut live: Vec<Entity> = Vec::new();
+    for _ in 0..180 {
+        while live.len() < 12 {
+            let e = thing(&mut s, "loose", Some(near));
+            live.push(e);
+        }
+        for _ in 0..4 {
+            let e = live[rng.below(live.len() as u64) as usize];
+            let v = rng.below(2) as u8;
+            let w = &mut s.server.world;
+            match rng.below(14) {
+                0 => w.insert(e, NetOrigin(near)).unwrap(),
+                1 => w.insert(e, NetOrigin(far)).unwrap(),
+                2 | 3 => w
+                    .insert(
+                        e,
+                        Position {
+                            x: f32::from(v),
+                            y: 2.0,
+                        },
+                    )
+                    .unwrap(),
+                4 => w.insert(e, Owner(conns[usize::from(v)])).unwrap(),
+                5 => w.remove::<Owner>(e).unwrap(),
+                6 => w.insert(e, NetTeam(1 + u16::from(v))).unwrap(),
+                7 => w.remove::<NetTeam>(e).unwrap(),
+                8 => w.insert(e, Plan(v)).unwrap(),
+                9 => w.remove::<Plan>(e).unwrap(),
+                10 => w
+                    .insert(
+                        e,
+                        Ammo {
+                            rounds: u16::from(v),
+                        },
+                    )
+                    .unwrap(),
+                11 => w.remove::<Ammo>(e).unwrap(),
+                12 => w.insert(e, Pose { lean: f32::from(v) }).unwrap(),
+                _ => w.remove::<Pose>(e).unwrap(),
+            }
+        }
+        if rng.below(100) < 6 {
+            let at = rng.below(live.len() as u64) as usize;
+            let e = live.swap_remove(at);
+            s.server.world.despawn(e).unwrap();
+        }
+        s.step();
+    }
+    for (i, c) in s.clients.iter_mut().enumerate() {
+        assert!(c.endpoint.set_conditioner(&NetConditioner::symmetric(
+            LinkModel::default(),
+            seed * 10 + 5 + i as u64
+        )));
+    }
+    s.run(90);
+    s.check_all().unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+}
