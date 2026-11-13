@@ -1277,7 +1277,10 @@ unchanged. The cosmetic third-person reticle is projected from `solve_aim` on th
 it stays on the screen centre between ticks. Tests: at a 60 Hz tick and 240 Hz presents, a
 sprinting pawn's offset from the camera is constant within 1 mm across the frames of a tick; alpha
 0 gives today's view bit for bit; a respawn does not sweep the camera across the map;
-`presentation_never_feeds_back_into_simulation` still passes.
+`presentation_never_feeds_back_into_simulation` still passes. REND-17 (review) publishes the
+state: `euc_physics::TickAlpha` and `PreviousTransform`. Under `CameraPresentation::Tick` the
+camera steps while a tracked pawn is drawn smoothly, so `TickInterpolationPlugin` is installed
+only together with `Frame` presentation (GAME-29).
 
 **Spec.** This module's spec (camera, the Decided aim item); renderer spec `FrameContext::tick_alpha`;
 runtime-kernel `TickClock::alpha`.
@@ -1299,7 +1302,7 @@ clients present per frame, while headless, server, bot, scenario and determinism
 second. The expansion also settles N5 of the GAME-24 review: either presentation state is left out
 of `snapshot_ron` state hashes, or determinism runs are documented as `Tick`-only. Tests: a
 headless client run gets per-frame views without game code; a headless world without the driver
-still gets tick views; the determinism double run is unchanged.
+still gets tick views; the determinism double run is unchanged. The driver installs `TickInterpolationPlugin` (REND-17).
 
 **Spec.** This module's spec; input spec item 11 and "Late-latch look"; runtime-kernel "Game client".
 

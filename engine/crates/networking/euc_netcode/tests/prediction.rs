@@ -25,7 +25,8 @@ use euc_netcode::{
     SmoothingConfig, SpawnKey, VisualError,
 };
 use euc_physics::{
-    BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef, VisualOffset,
+    drawn_transform, publish_tick_alpha, BodyDesc, BodyHandle, ColliderDesc, PhysicsWorld,
+    PhysicsWorldDesc, PreviousTransform, ShapeRef, TickRecorder, VisualOffset, WorldTransform,
 };
 use euc_reflect::Reflect;
 use euc_replication::{
@@ -499,6 +500,41 @@ struct Client {
     drawn_easing: Vec<f32>,
     /// The own pawn's simulated state after each predicted tick.
     sim_log: Vec<PawnState>,
+    /// REND-17: when set, the own pawn is tick-interpolated by hand, as a game stepping its
+    /// world does, and each reconcile runs on a frame between two ticks.
+    tick_interp: Option<TickRecorder>,
+    /// With `tick_interp`: each reconcile that corrected the own pawn.
+    corrected_frames: Vec<CorrectedFrame>,
+}
+
+/// A frame between two ticks on which a reconcile corrected the own pawn (REND-17).
+#[derive(Clone, Copy, Debug)]
+struct CorrectedFrame {
+    alpha: f32,
+    /// The correction, in metres.
+    moved: f32,
+    /// How far the drawn pose moved along x on the frame, tick interpolation on.
+    drawn: f64,
+    /// How far it moves without tick interpolation: the simulated pose plus its offset.
+    plain: f64,
+    /// Whether the drawn pose after the correction is the newest pose plus its offset exactly.
+    at_newest: bool,
+    teleport: bool,
+}
+
+/// The game's part of REND-17 in this scene: the pawn's `WorldTransform` follows its state.
+fn mirror_pose(world: &mut World, e: Entity) {
+    if let Some(s) = world.get::<PawnState>(e).copied() {
+        world.insert(e, WorldTransform::at(pos(&s))).unwrap();
+    }
+}
+
+/// `e`'s pose without tick interpolation: simulated plus its offset.
+fn plain_pose(world: &World, e: Entity) -> WorldTransform {
+    world
+        .get::<WorldTransform>(e)
+        .unwrap()
+        .drawn(world.get::<VisualOffset>(e))
 }
 
 /// The input queue to the server: (server tick it arrives at, client, frame).
@@ -600,6 +636,8 @@ impl Scene {
                 drawn_jumps: Vec::new(),
                 drawn_easing: Vec::new(),
                 sim_log: Vec::new(),
+                tick_interp: None,
+                corrected_frames: Vec::new(),
             });
         }
         let class = reg.class("pawn").unwrap();
@@ -778,7 +816,35 @@ impl Scene {
                 .unwrap();
             let own = pawn_nets[i].and_then(|n| c.core.map().entity(n));
             let drawn_before = own.and_then(|e| drawn(&c.world, e));
+            // REND-17: a frame between two ticks, a quarter or three quarters of the way.
+            let alpha = if tick.is_multiple_of(2) { 0.25 } else { 0.75 };
+            let between = own.filter(|_| c.tick_interp.is_some()).map(|e| {
+                mirror_pose(&mut c.world, e);
+                PreviousTransform::track(&mut c.world, e);
+                publish_tick_alpha(&mut c.world, alpha, 0, 0);
+                (
+                    e,
+                    drawn_transform(&c.world, e).unwrap(),
+                    plain_pose(&c.world, e),
+                )
+            });
             let report = c.predict.reconcile(&mut c.world, &c.history);
+            if let Some((e, drawn0, plain0)) = between {
+                // The game's re-simulation leaves the pawn's transform at its corrected state.
+                mirror_pose(&mut c.world, e);
+                if report.max_position_error_m > 0.0 {
+                    let drawn1 = drawn_transform(&c.world, e).unwrap();
+                    let plain1 = plain_pose(&c.world, e);
+                    c.corrected_frames.push(CorrectedFrame {
+                        alpha,
+                        moved: report.max_position_error_m,
+                        drawn: drawn1.position.0.x - drawn0.position.0.x,
+                        plain: plain1.position.0.x - plain0.position.0.x,
+                        at_newest: drawn1 == plain1,
+                        teleport: c.world.get::<PreviousTransform>(e).unwrap().teleport,
+                    });
+                }
+            }
             c.corrections.push(report.max_position_error_m);
             if report.max_position_error_m > 0.0
                 && let (Some(a), Some(b)) = (drawn_before, own.and_then(|e| drawn(&c.world, e)))
@@ -821,7 +887,13 @@ impl Scene {
             self.queue.push((at, i, frame.clone()));
             let sim_before = own.and_then(|e| c.world.get::<PawnState>(e).copied());
             let drawn_prev = own.and_then(|e| drawn(&c.world, e));
+            if let Some(recorder) = &mut c.tick_interp {
+                recorder.record(&mut c.world);
+            }
             c.predict.predict(&mut c.world, &c.core, p, Some(&frame));
+            if let (Some(e), true) = (own, c.tick_interp.is_some()) {
+                mirror_pose(&mut c.world, e);
+            }
             // One render frame a tick: the offsets ease.
             decay_visual_offsets(&mut c.world, DT as f32);
             if let Some(e) = own
@@ -2366,4 +2438,105 @@ fn reconcile_labels_each_server_state() {
             .all(|(o, _, snaps)| *o == ServerStateOutcome::Snapped && *snaps > 0),
         "{old:?}"
     );
+}
+
+/// Moves the server's pawn `i` by `dx` metres along x outside its step, so its client
+/// mispredicted by that much.
+fn shove(s: &mut Scene, i: usize, dx: f32) {
+    let e = s.pawns[i];
+    let b = body(&s.server_world, e).unwrap();
+    let physics = s.server_world.resource_mut::<PhysicsWorld>().unwrap();
+    let (at, rot) = physics.body_pose(b).unwrap();
+    let moved = WorldPos(DVec3::new(at.0.x + f64::from(dx), at.0.y, at.0.z));
+    physics.teleport_body(b, moved, rot).unwrap();
+    let state = s.server_world.get_mut::<PawnState>(e).unwrap();
+    state.x = moved.0.x as f32;
+}
+
+/// Client 1 strafes at full speed with its pawn tick-interpolated; the server shoves the pawn
+/// by `dx` four times, an odd number of ticks apart. Returns the corrected frames of about
+/// that size.
+fn corrected_between_ticks(
+    smoothing: SmoothingConfig,
+    dx: f32,
+    unsmoothed: bool,
+) -> Vec<CorrectedFrame> {
+    let config = PredictionConfig {
+        smoothing,
+        ..PredictionConfig::default()
+    };
+    // Both strafe along z, apart, so only the shoves correct along x.
+    let mut s = Scene::scripted(clean, config, Box::new(|_, _| (0.0, 1.0)));
+    let own = s.proxy(1, s.pawns[1]).unwrap();
+    if unsmoothed {
+        s.clients[1].world.insert(own, NoVisualSmoothing).unwrap();
+    }
+    s.clients[1].tick_interp = Some(TickRecorder::new());
+    s.run(40);
+    for _ in 0..4 {
+        shove(&mut s, 1, dx);
+        s.run(41);
+    }
+    let c = &s.clients[1];
+    // The pawn moves between ticks: a snap is not a shift here.
+    let moving = c.sim_log.windows(2).all(|w| (w[1].z - w[0].z).abs() > 0.05);
+    assert!(moving, "the pawn strafes");
+    let frames: Vec<CorrectedFrame> = c
+        .corrected_frames
+        .iter()
+        .copied()
+        .filter(|f| (f.moved - dx.abs()).abs() < 0.25 * dx.abs())
+        .collect();
+    assert!(frames.iter().any(|f| f.alpha == 0.25), "{frames:?}");
+    assert!(frames.iter().any(|f| f.alpha == 0.75), "{frames:?}");
+    frames
+}
+
+/// REND-17 (R5): a correction on a frame between two ticks moves the drawn pose exactly as it
+/// does without tick interpolation, a quarter and three quarters of the way through the tick:
+/// not at all when it is smoothed, and by the whole correction when it is not.
+#[test]
+fn a_correction_between_ticks_is_drawn_as_without_tick_interpolation() {
+    let smoothed = corrected_between_ticks(SmoothingConfig::default(), 0.5, false);
+    for f in &smoothed {
+        assert!((f.drawn - f.plain).abs() < 1e-5, "{f:?}");
+        assert!(
+            f.plain.abs() < 1e-5,
+            "the offset holds the drawn pose: {f:?}"
+        );
+        assert!(!f.teleport, "{f:?}");
+    }
+    // Under `ignore_below_m`, with `NoVisualSmoothing` and with smoothing off, the drawn pose
+    // jumps by the correction, and by no more: the pawn is still drawn between its ticks.
+    let ignored = SmoothingConfig {
+        ignore_below_m: 0.05,
+        ..SmoothingConfig::default()
+    };
+    let off = SmoothingConfig {
+        half_life_ms: 0,
+        ..SmoothingConfig::default()
+    };
+    for (smoothing, dx, unsmoothed) in [
+        (ignored, 0.03, false),
+        (SmoothingConfig::default(), 0.5, true),
+        (off, 0.5, false),
+    ] {
+        for f in corrected_between_ticks(smoothing, dx, unsmoothed) {
+            assert!((f.drawn - f.plain).abs() < 1e-5, "{f:?}");
+            assert!(
+                (f.plain - f64::from(dx)).abs() < 0.25 * f64::from(dx),
+                "{f:?}"
+            );
+            assert!(!f.teleport && !f.at_newest, "{f:?}");
+        }
+    }
+}
+
+/// REND-17 (R5): a correction past `netcode.snap_distance_m` is a discontinuity. The pawn is
+/// drawn at its newest pose on that frame, with no frame in between.
+#[test]
+fn a_correction_past_the_snap_distance_draws_no_in_between_frame() {
+    for f in corrected_between_ticks(SmoothingConfig::default(), 3.0, false) {
+        assert!(f.teleport && f.at_newest, "{f:?}");
+    }
 }
