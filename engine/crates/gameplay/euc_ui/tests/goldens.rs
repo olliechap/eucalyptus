@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 
 use euc_rhi::{Device, DeviceType, Format, TextureDesc, TextureUsage};
 use euc_ui::{
-    sample_hud, sample_menu, Canvas, Color, ReactiveCx, UiDriver, UiKey, UiRenderer, UiTree,
-    SAMPLE_HEIGHT as H, SAMPLE_WIDTH as W,
+    add_browser_strings, sample_hud, sample_menu, sample_session_browser, BrowserStyle, Canvas,
+    Color, ReactiveCx, SessionBrowserScreen, UiDriver, UiKey, UiRenderer, UiRootDesc, UiTree,
+    BROWSER_STYLE, SAMPLE_BROWSER_HEIGHT, SAMPLE_BROWSER_WIDTH, SAMPLE_HEIGHT as H,
+    SAMPLE_WIDTH as W,
 };
 
 const BLESS_ENV: &str = "EUC_UI_BLESS";
@@ -30,12 +32,19 @@ fn golden_path(name: &str) -> PathBuf {
         .join(format!("{name}.png"))
 }
 
+/// The tree's viewport in pixels: the size its frame is captured at.
+fn size(ui: &UiTree) -> (u32, u32) {
+    let desc = ui.desc();
+    (desc.width as u32, desc.height as u32)
+}
+
 fn render(device: &Device, ui: &UiTree) -> Vec<u8> {
+    let (w, h) = size(ui);
     let target = device
         .create_texture(&TextureDesc::d2(
             "test.ui.golden",
-            W,
-            H,
+            w,
+            h,
             Format::Rgba8Unorm,
             TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
         ))
@@ -68,18 +77,19 @@ fn check(name: &str, ui: &UiTree) {
     let gpu = render(&device, ui);
     assert!(device.take_validation_errors().is_empty());
 
-    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    let (w, h) = size(ui);
+    let mut canvas = Canvas::new(w, h, Color::BLACK);
     canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
     let cpu: Vec<u8> = canvas.pixels.iter().flatten().copied().collect();
     let (worst, over) = diff(&gpu, &cpu);
     assert_eq!(over, 0, "{name}: GPU and canvas differ, worst {worst}");
 
-    against_golden(&device, name, &gpu);
+    against_golden(&device, name, &gpu, (w, h));
 }
 
 /// On a software driver, compares RGBA8 `pixels` with golden `name`, or writes it when
 /// blessing.
-fn against_golden(device: &Device, name: &str, gpu: &[u8]) {
+fn against_golden(device: &Device, name: &str, gpu: &[u8], (w, h): (u32, u32)) {
     if !device.info().is_software() {
         eprintln!("{name}: not a software driver, golden skipped");
         return;
@@ -87,14 +97,14 @@ fn against_golden(device: &Device, name: &str, gpu: &[u8]) {
     let path = golden_path(name);
     if std::env::var_os(BLESS_ENV).is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        image::save_buffer(&path, gpu, W, H, image::ColorType::Rgba8).unwrap();
+        image::save_buffer(&path, gpu, w, h, image::ColorType::Rgba8).unwrap();
         eprintln!("{name}: wrote {}", path.display());
         return;
     }
     let golden = image::open(&path)
         .unwrap_or_else(|e| panic!("{}: {e}; bless it with {BLESS_ENV}=1", path.display()))
         .to_rgba8();
-    assert_eq!(golden.dimensions(), (W, H), "{name}: golden size");
+    assert_eq!(golden.dimensions(), (w, h), "{name}: golden size");
     let (worst, over) = diff(gpu, golden.as_raw());
     assert_eq!(
         over, 0,
@@ -110,6 +120,29 @@ fn sample_menu_matches_its_golden() {
     driver.press(UiKey::Down);
     assert_eq!(driver.text("Button:focus")[0].1, "Options");
     check("sample_menu", &driver.tree);
+}
+
+/// The session browser (UI-09) on the sample sessions and party, focus on the second session.
+#[test]
+fn session_browser_matches_its_golden() {
+    let mut ui = UiTree::new(UiRootDesc {
+        width: SAMPLE_BROWSER_WIDTH as f32,
+        height: SAMPLE_BROWSER_HEIGHT as f32,
+        scale: 1.0,
+    });
+    ui.text_system().add_font("ui", font()).unwrap();
+    ui.add_style_sheet(BROWSER_STYLE).unwrap();
+    add_browser_strings(&mut ui, "en").unwrap();
+    let mut screen = SessionBrowserScreen::new(BrowserStyle::default());
+    screen.show(&mut ui, &sample_session_browser()).unwrap();
+    let mut driver = UiDriver::new(ui, ReactiveCx::new());
+    driver.press(UiKey::Down);
+    assert_eq!(
+        driver.text(".sessions-row:focus")[0].1,
+        "Session A  Co-op  eu-west  3/8  48 ms"
+    );
+    assert_eq!(driver.tree.strings().take_missing(), []);
+    check("session_browser", &driver.tree);
 }
 
 #[test]
@@ -180,7 +213,7 @@ fn sample_hud_on_an_hdr_target_is_scaled_to_paper_white() {
             [rgb[0], rgb[1], rgb[2], p[3].clamp(0.0, 1.0)].map(|c| (c * 255.0).round() as u8)
         })
         .collect();
-    against_golden(&device, "sample_hud_hdr", &encoded);
+    against_golden(&device, "sample_hud_hdr", &encoded, (W, H));
 }
 
 /// A 16×16 map: a grey grid with a yellow patch north-east of the middle and a red one to the
@@ -260,7 +293,7 @@ fn rotated_round_minimap_matches_its_golden() {
         over <= 12,
         "GPU and canvas differ at {over} pixels, worst {worst}"
     );
-    against_golden(&device, "rotated_minimap", &gpu);
+    against_golden(&device, "rotated_minimap", &gpu, (W, H));
 }
 
 /// A card with a soft `box-shadow` over a lit background, whose title inherits the card's

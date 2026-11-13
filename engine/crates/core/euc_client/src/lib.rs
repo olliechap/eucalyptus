@@ -52,6 +52,8 @@ mod client;
 mod content;
 mod features;
 mod input;
+#[cfg(feature = "online")]
+mod lobby;
 mod overlay;
 mod play;
 #[cfg(feature = "online")]
@@ -74,6 +76,8 @@ pub use euc_asset_pipeline::{Content, ContentSource};
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
+#[cfg(feature = "online")]
+pub use lobby::{lobby_members, session_id, session_key, session_row};
 pub use overlay::OVERLAY_NODE_ID;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
