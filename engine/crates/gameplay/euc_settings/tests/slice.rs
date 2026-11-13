@@ -92,7 +92,7 @@ fn look_rows_round_trip_through_input() {
 }
 
 #[test]
-fn gyro_rows_reach_input_and_only_flick_stick_shows() {
+fn gyro_rows_reach_input_and_show() {
     let dir = temp_dir("gyro");
     let (mut s, _) = open(&dir, &GYRO_KEYS);
     let shown: Vec<String> = Page::ALL
@@ -100,11 +100,15 @@ fn gyro_rows_reach_input_and_only_flick_stick_shows() {
         .flat_map(|page| s.view(Some(*page), &[]).rows)
         .map(|r| r.key)
         .collect();
-    // Flick stick works with any pad, so its row shows. The motion rows wait for a backend
-    // that reports pad motion, so they stay hidden even when the game lists them.
-    assert!(shown.iter().any(|k| k == GYRO_FLICK_STICK_KEY), "{shown:?}");
-    for key in [GYRO_MODE_KEY, GYRO_SENSITIVITY_KEY, GYRO_AIM_ONLY_KEY] {
-        assert!(!shown.iter().any(|k| k == key), "{key}: {shown:?}");
+    // Every gyro row the game lists shows: the motion rows are live since PLAT-11, when
+    // platform's SDL backend became the one that reports pad motion on Linux and Windows.
+    for key in [
+        GYRO_FLICK_STICK_KEY,
+        GYRO_MODE_KEY,
+        GYRO_SENSITIVITY_KEY,
+        GYRO_AIM_ONLY_KEY,
+    ] {
+        assert!(shown.iter().any(|k| k == key), "{key}: {shown:?}");
     }
     let mut runtime = input();
     s.apply_input(&mut runtime).unwrap();

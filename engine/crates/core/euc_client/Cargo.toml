@@ -65,7 +65,7 @@ euc_online = { workspace = true, optional = true }
 # The installed game's first-launch PSO warm-up (`euc_package::prewarm`, with `world`: it warms
 # the materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
 euc_package = { workspace = true, optional = true }
-# SDL3 gamepads, and gilrs as the fallback until PLAT-11 (PLAT-10).
+# SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
 euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
 euc_post = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
