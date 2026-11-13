@@ -1249,7 +1249,8 @@ machine; unbudgeted 0.80, 0.79, 0.83 and 0.78, 0.86, 0.79. Logs:
 
 **The profile, reconciled** (callgrind at trees `6a280e64` and `3c287cf1`; inclusive listings
 `ci-logs/tran22-callgrind-before-inclusive.txt` and `-after-inclusive.txt`, beside the top 60 by
-self cost in `ci-logs/tran22-callgrind-before.txt` and `-after.txt`).
+self cost in `ci-logs/tran22-callgrind-before.txt` and `-after.txt`; the raw outputs are
+`ci-logs/tran22-callgrind-before.out.gz` and `-after.out.gz`).
 The bench times only the recorder's append, `Recorder::tick`. Its inclusive cost fell from 81.7M
 to 66.3M instructions (19%): `write_delta_body` 53.4M to 38.0M (65% of the tick before, close to
 the filing's "about 70%") and `delta_encode::<Motion>` 32.0M to 19.5M. Time fell more than
@@ -1258,7 +1259,8 @@ instruction each at many cycles. A first report of this WP quoted the whole bina
 (2,196M to 2,181M): that was the wrong measure for this bench. Most of the binary is
 `ReplicationServer::send` (60%), and gather's encode of world values (43% of the binary) is in
 it; the bench does not time either. What remains in the timed tick: `Motion::encode_delta_bits`
-18.8M over 19,442 calls (about 970 instructions a call, field-by-field bit reads and writes),
+18.8M over 12,750 calls (about 1,480 instructions a call, field-by-field bit reads and writes;
+a first report divided by `write_delta_body`'s 19,442 calls instead),
 `write_snapshot` 6.5M, history `value_at` 6.4M, the plan sort 4.5M. TRAN-23 takes it.
 
 ### TRAN-23 The recorder's append within its mean on both machines
@@ -1273,7 +1275,7 @@ the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the reco
 0.114 ms on the second. On the P3b → P4 gate.
 
 **Scope.** The timed tick's remaining cost (TRAN-22's Built note): `encode_delta_bits` at about
-970 instructions a call, field by field. Copy unchanged bit runs a word at a time, and cut the
+1,480 instructions a call, field by field. Copy unchanged bit runs a word at a time, and cut the
 per-call overhead around it (the erased call, the reader and writer set-up). Keep TRAN-22's total
 equivalence and its property test. The callgrind output is in
 `ci-logs/tran22-callgrind-after-inclusive.txt`.
