@@ -1945,7 +1945,7 @@ allocates twice per component per entity in the state history; size an entity's 
   (option C) was not adopted for its memory; revisit it only with numbers.
 
 **From TRAN-22.** A profile of the replay-append bench's binary (callgrind, at TRAN-22's head;
-`ci-logs/tran22-callgrind-after.txt`): `ReplicationServer::send` is 60% of the instructions, and
+`ci-logs/tran22-callgrind-after-inclusive.txt`): `ReplicationServer::send` is 60% of the instructions, and
 gather's encode of world values 43% (`Gatherer::encode`, with `quantize_f32` at 5% of the
 binary). The replay bench does not time it; the live send's CPU gate does. Start here.
 

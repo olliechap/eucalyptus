@@ -1215,10 +1215,21 @@ for every type that takes the bitwise one.
 random bit strings for every derived test type and generated types at the bound's edge; an
 encoding `decode` refuses is refused before any write; the bound decides each edge; a type that
 does not qualify says which field and why. `euc_transport_attrs`: the bound's margin and floor.
-Mutations, each caught by a named test: `ci-logs/tran22-mutations.log` (M1 to M12, M4b, M10b).
+`euc_gameplay_net/tests/delta_bits.rs`: the same comparison on `NetPawn`, `NetAimStance`,
+`NetProjectile`, `NetLoadout` and `SpawnKey`. C6's random history harness in `gather.rs` writes
+no deltas, so whole sends stand in for it: two pinned live sessions with loss, spawns,
+despawns, ownership and oversize entities, the recorder's seeded session and the bench fixture,
+whose digests and `replay.txt` predate TRAN-22 and pass unchanged on the bitwise path and again
+with every delta forced by value. Mutations, each caught by a named test:
+`ci-logs/tran22-mutations.log` (M1 to M12, M4b, M10b). The tests ran on both machines
+(`ci-logs/tran22-tests-second-machine.log` for the second).
+
+**The build measured.** The benches, the profile and the mutations ran on the change applied to
+`6a280e64` (tree `3c287cf1`, `patches/tran22-on-6a280e6.patch`), then rebased unchanged onto
+`91566f02`; the CI log is at the PR head.
 
 **Measured: the Done when is not met.** `bench_replay_append`, mean ms a tick, three runs before
-(main `6a280e64`) and three after, each with the mean taking each tick at its least of three
+(main `6a280e64`) and three after (tree `3c287cf1`), each with the mean taking each tick at its least of three
 runs in brackets:
 
 | Machine | Before | After |
@@ -1228,16 +1239,20 @@ runs in brackets:
 
 0.06 ms is reached in two of three runs on the build machine and in none on the second, whose
 plain mean is dominated by noise (single-run worst ticks up to 1.9 ms); the least-of-three mean
-fell from about 0.088 to 0.061 there. The least-of-three mean is report-only; the gate statistic
-does not change until TRAN-23's measurement ruling. The live send path did not move measurably:
+fell from about 0.088 to 0.061 there. On the second machine after-run 2 failed REPL-09's own
+gate (`the mean append is 0.1144 ms`, `bench.rs:737`); no before-run failed it there (one stopped
+at "the writer fell behind", the other two passed at 0.098 and 0.093). The least-of-three mean is
+report-only and is not a gate. The live send path did not move measurably:
 `bench_repl_16x60` server mean 0.81, 0.78, 0.81 ms before and 0.77, 0.82, 0.83 after on the build
 machine; unbudgeted 0.80, 0.79, 0.83 and 0.78, 0.86, 0.79. Logs:
 `ci-logs/tran22-bench-build-machine.log`, `ci-logs/tran22-bench-second-machine.log`.
 
-**The profile, reconciled** (callgrind, `ci-logs/tran22-callgrind-before.txt` and `-after.txt`).
+**The profile, reconciled** (callgrind at trees `6a280e64` and `3c287cf1`; inclusive listings
+`ci-logs/tran22-callgrind-before-inclusive.txt` and `-after-inclusive.txt`, beside the top 60 by
+self cost in `ci-logs/tran22-callgrind-before.txt` and `-after.txt`).
 The bench times only the recorder's append, `Recorder::tick`. Its inclusive cost fell from 81.7M
-to 66.3M instructions (19%): `write_delta_body` 53.4M to 38.0M (65% of the tick before, so the
-filing's "about 70%" was right) and `delta_encode::<Motion>` 32.0M to 19.5M. Time fell more than
+to 66.3M instructions (19%): `write_delta_body` 53.4M to 38.0M (65% of the tick before, close to
+the filing's "about 70%") and `delta_encode::<Motion>` 32.0M to 19.5M. Time fell more than
 instructions, about 28% on the build machine, because the removed work was `f64` divides, one
 instruction each at many cycles. A first report of this WP quoted the whole binary instead
 (2,196M to 2,181M): that was the wrong measure for this bench. Most of the binary is
@@ -1252,7 +1267,7 @@ it; the bench does not time either. What remains in the timed tick: `Motion::enc
 |---|---|---|---|
 | P3b | M | TRAN-22 | todo |
 
-**Goal.** `bench_replay_append`'s mean at or under REPL-09's target on the build machine and on
+**Goal.** `bench_replay_append`'s mean at or under REPL-09's 0.1 ms on the build machine and on
 the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the recorder's tick from
 81.7M to 66.3M instructions and its mean to 0.054 to 0.062 ms on the build machine, but 0.078 to
 0.114 ms on the second. On the P3b → P4 gate.
@@ -1260,15 +1275,18 @@ the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the reco
 **Scope.** The timed tick's remaining cost (TRAN-22's Built note): `encode_delta_bits` at about
 970 instructions a call, field by field. Copy unchanged bit runs a word at a time, and cut the
 per-call overhead around it (the erased call, the reader and writer set-up). Keep TRAN-22's total
-equivalence and its property test. The callgrind output is in `ci-logs/tran22-callgrind-after.txt`.
+equivalence and its property test. The callgrind output is in
+`ci-logs/tran22-callgrind-after-inclusive.txt`.
 
 **The measurement question, for a ruling with data.** Run a fixed pure-CPU calibration loop
 beside the bench on both machines and report its spread, so the ruling knows how much of the
-second machine's 0.078 to 0.114 ms is the machine. Until then the gate statistic stays the plain
-mean, and the least-of-three mean is report-only.
+second machine's 0.078 to 0.114 ms is the machine. The ruling decides which runs and machines
+are valid; it does not choose the statistic. The gate statistic is the plain mean; the
+least-of-three mean is report-only and is not a gate.
 
 **Done when.** `cargo test -p euc_transport -p euc_replication`; `cargo run -p xtask -- ci`;
-REPL-09's mean met on both machines by the statistic the ruling sets.
+`bench_replay_append`'s mean at or under REPL-09's 0.1 ms on the build machine and on the
+dashboard thread's machine, on runs the measurement ruling accepts.
 
 **Review.** A plan ruling before code, as a transport change.
 
