@@ -21,6 +21,9 @@
   dependency; `euc_ui` re-exports it.
 - UI-02 (review): `TextField` (caret, selection, IME preedit, clipboard) and `TextInput` from
   platform text events; `NameEntry` stays for controller-only grid entry.
+- The session browser and lobby (UI-09, review): `SessionBrowser` (the model: rows, filter, sort,
+  selection, party, ready check, commands out) and `SessionBrowserScreen`, with a golden; the game
+  client passes online data in through `euc_client`'s conversions.
 - **Missing:** style inheritance, box shadows, `em`
   units, MSDF glyphs, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -169,7 +172,7 @@ atlas uploads, and paper white from the renderer on HDR targets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-04 | todo |
+| P3b | M | ONLN-04 | review |
 
 **Goal.** A generic session browser and lobby screen model (list, filter, join, party members) over
 the online client.
@@ -179,6 +182,32 @@ the online client.
 **Done when.** `cargo test -p euc_ui -p euc_online`; `cargo run -p xtask -- ci`.
 
 **Review.** No online calls from UI code; the game client passes data in.
+
+**Built.** `euc_ui::session_browser`. `SessionBrowser` is the model: the game client passes in
+`SessionRow`s (an opaque `SessionKey`, display name, mode, region, players, cap, ping, party members
+in it), the party as `LobbyMember`s (leader, local, ready, presence) and a `BrowserStatus` (idle,
+loading, joining, failed with a reason id). It keeps a `SessionFilter` (search, mode, region, hide
+full, ping ceiling), a `SessionSort` (best, players, name; ties by name then key, so the order never
+depends on arrival order) and the selection by key, which follows its session through a refresh.
+`join_selected` hands back `BrowserCommand::Join` once, never for a full or hidden session and
+never while a join is out; `toggle_ready` hands back the local member's ready check; nothing in the
+model changes party or session state, which comes back in from the client. `SessionBrowserScreen`
+shows the model with the engine's widgets on a menu screen (`show`, `command`, `close`, as the
+Settings screen does): title, filter row, sessions in a scrolling list, status line, party, and
+Join, New session, Refresh, Ready, Leave party and Back. A filter control changes the model; the
+other controls return a `BrowserCommand`. A rebuild keeps focus on the same session or control.
+`BrowserStyle` names the classes, `BROWSER_STYLE` styles the defaults and `BROWSER_STRINGS` with
+`BROWSER_BUTTON_STRINGS` are the English text (`add_browser_strings`). `euc_ui` has no online
+dependency and makes no call: `euc_client` (L5, `online` feature) converts with `session_row`,
+`lobby_members`, `session_key` and `session_id`. Tests: `euc_ui/tests/session_browser.rs` (10: the
+model's sort, filter, selection, join and ready check on data a fake client hands over, and the
+screen driven through the input bridge), the `session_browser` golden at 640 by 400 in
+`tests/goldens.rs` (GPU against the canvas and the PNG), and `euc_client/tests/lobby.rs`, where a
+party and its private session on `FakeOnline` reach the browser and its Join command reaches
+`join_session`. The golden helpers now take the frame size from the tree. Not built: a list of
+sessions beyond the party's own (the services have no listing call until matchmaking, ONLN-08),
+a search text field on the screen (the model filters by `search`), invites and kick on the screen,
+and the `.mui` template form. Provisional on: ONLN-04 (review).
 
 ### UI-10 Distance-field glyphs
 

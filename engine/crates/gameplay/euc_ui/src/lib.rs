@@ -82,6 +82,7 @@ mod menu;
 mod mission;
 mod name_entry;
 mod sample;
+mod session_browser;
 mod template;
 mod text_field;
 mod widgets;
@@ -124,6 +125,12 @@ pub use reactive::{EffectId, Memo, ReactiveCx, Signal};
 pub use sample::{
     sample_bitmap_font, sample_glyph_ink, sample_hud, sample_menu, SAMPLE_GLYPH, SAMPLE_HEIGHT,
     SAMPLE_MENU_BUTTONS, SAMPLE_WIDTH,
+};
+pub use session_browser::{
+    add_browser_strings, sample_session_browser, BrowserCommand, BrowserStatus, BrowserStyle,
+    LobbyMember, MemberPresence, SessionBrowser, SessionBrowserScreen, SessionFilter, SessionKey,
+    SessionRow, SessionSort, BROWSER_BUTTON_STRINGS, BROWSER_STRINGS, BROWSER_STYLE,
+    SAMPLE_BROWSER_HEIGHT, SAMPLE_BROWSER_WIDTH,
 };
 pub use style::{
     Align, Display, Easing, FlexDirection, Justify, Length, States, Style, StyleDiagnostic,
