@@ -4499,7 +4499,7 @@
           },
           "name": "package_pack",
           "permission": "asset.write",
-          "summary": "Packs a built game binary, with optional runtime files and cooked content, into a signed image and a zip for this machine's platform, under .eucalyptus/packages/<product> unless `out` says. Paths are relative to the project. Signed with a dev key this server made, never a key from the repository; nothing uploads.",
+          "summary": "Packs a built game binary, with optional runtime files and cooked content, into a signed image and a zip for this machine's platform, under .eucalyptus/packages/<product> unless `out` says. Paths are relative to the project. `executable_build_id` is the binary's GNU build-id, which its crash reports name; a dev pack does not publish symbols or strip. Signed with a dev key this server made, never a key from the repository; nothing uploads.",
           "title": "Pack a sideload build",
           "version": 1
         },
