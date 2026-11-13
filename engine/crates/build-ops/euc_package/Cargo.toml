@@ -24,6 +24,11 @@ required-features = ["tools"]
 name = "server_image"
 required-features = ["tools"]
 
+# Crashes a copy of itself and reads the crash by name from a symbol store (TELE-06).
+[[test]]
+name = "symbols"
+required-features = ["tools"]
+
 # Packs a stand-in install and warms its payload on a real device.
 [[test]]
 name = "prewarm"
@@ -36,11 +41,15 @@ default = ["tools"]
 # only verify an install and run the PSO warm-up build without it.
 tools = [
     "dep:euc_agent_surface",
+    "dep:euc_compress",
+    "dep:euc_diagnostics",
+    "dep:euc_platform",
     "dep:fastcdc",
     "dep:getrandom",
     "dep:euc_kernel",
     "dep:euc_reflect",
     "dep:serde_json",
+    "dep:rustc-demangle",
     "dep:sha2",
     "dep:zip",
 ]
@@ -53,6 +62,10 @@ prewarm = ["dep:euc_materials", "dep:euc_platform", "dep:euc_rhi"]
 blake3 = { workspace = true }
 euc_agent_surface = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
+# The symbol store (TELE-06): the table format and lookup are diagnostics', a stored table is
+# one zstd frame, and the build-id note parser is the one the crash hook reads its image with.
+euc_compress = { workspace = true, optional = true }
+euc_diagnostics = { workspace = true, optional = true }
 fastcdc = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 euc_io = { workspace = true }
@@ -62,6 +75,8 @@ euc_platform = { workspace = true, optional = true }
 euc_reflect = { workspace = true, optional = true }
 euc_rhi = { workspace = true, optional = true }
 ron = { workspace = true }
+# Readable Rust names in published symbol tables (TELE-06). Tools only: nothing a game links.
+rustc-demangle = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true, optional = true }
 # OCI digests for the server image (PKG-03): registries address blobs by sha256.
@@ -73,6 +88,8 @@ zip = { workspace = true, optional = true }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_asset_db = { workspace = true }
+# tests/symbols.rs uploads a crash to the local ingest, which symbolicates from the store.
+euc_telemetry = { workspace = true }
 # The PSO warm-up tests run the materials cook's payload through `PsoWarmup` on a real device.
 euc_materials = { workspace = true }
 euc_rhi = { workspace = true }

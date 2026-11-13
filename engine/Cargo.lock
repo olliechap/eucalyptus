@@ -1615,15 +1615,19 @@ dependencies = [
  "ed25519-dalek",
  "euc_agent_surface",
  "euc_asset_db",
+ "euc_compress",
+ "euc_diagnostics",
  "euc_io",
  "euc_kernel",
  "euc_materials",
  "euc_platform",
  "euc_reflect",
  "euc_rhi",
+ "euc_telemetry",
  "fastcdc",
  "getrandom 0.4.3",
  "ron",
+ "rustc-demangle",
  "serde",
  "serde_json",
  "sha2",
@@ -4374,6 +4378,12 @@ dependencies = [
  "num-traits",
  "smallvec",
 ]
+
+[[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"

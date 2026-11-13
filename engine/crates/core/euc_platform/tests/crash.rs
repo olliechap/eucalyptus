@@ -127,6 +127,73 @@ fn the_report_names_the_executable_without_its_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Writes through a null pointer. Never inlined, so the fault is inside this function.
+#[inline(never)]
+fn fixture_null_write(at: *mut u8) {
+    // SAFETY: none; this is the crash the test is about.
+    unsafe { at.write_volatile(1) };
+    std::hint::black_box(at);
+}
+
+#[test]
+fn child_writes_through_null() {
+    // The parent reads where the function is from the child, which may be loaded elsewhere.
+    as_child("child_writes_through_null", || {
+        fixture_null_write(std::hint::black_box(std::ptr::null_mut()));
+    });
+}
+
+/// TELE-06: a real fault's frame, minus the module's base, is the faulting function's offset
+/// in the file. The offset is the same in every run, wherever the image was loaded, so the
+/// parent finds it from its own copy of the function.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_faulting_frame_rebases_to_the_functions_offset() {
+    let dir = temp("null");
+    let status = run_child("child_writes_through_null", &dir);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    let report = only_report(&dir);
+    let module = &report.modules[0];
+    let addrs: Vec<u64> = report
+        .frames
+        .iter()
+        .map(|frame| u64::from_str_radix(frame.trim_start_matches("0x"), 16).unwrap())
+        .collect();
+    // The handler's frames, then libc's signal trampoline (outside the executable), then the
+    // instruction that faulted.
+    let trampoline = addrs
+        .iter()
+        .position(|addr| module.offset_of(*addr).is_none())
+        .expect("the handler was entered through libc");
+    let fault = module
+        .offset_of(addrs[trampoline + 1])
+        .expect("the fault is in the executable");
+    // This process's own base and the function's address give the function's offset.
+    let me = fixture_null_write as *const () as usize as u64;
+    let own_base = own_load_bias();
+    let function = me - own_base;
+    assert!(
+        (function..function + 64).contains(&fault),
+        "the fault at offset {fault:#x} is in fixture_null_write at {function:#x}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// This process's load bias, from `/proc/self/maps`: the lowest mapping of the executable,
+/// which is the bias for a position-independent executable (its first segment is at 0).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn own_load_bias() -> u64 {
+    let exe = std::env::current_exe().unwrap();
+    let exe = exe.to_string_lossy();
+    std::fs::read_to_string("/proc/self/maps")
+        .unwrap()
+        .lines()
+        .filter(|line| line.ends_with(exe.as_ref()))
+        .filter_map(|line| u64::from_str_radix(line.split('-').next()?, 16).ok())
+        .min()
+        .expect("the executable is mapped")
+}
+
 #[test]
 fn child_aborts() {
     as_child("child_aborts", || std::process::abort());

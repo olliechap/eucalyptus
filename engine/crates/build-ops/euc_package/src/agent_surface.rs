@@ -109,6 +109,7 @@ impl PackageSurface {
             pso_dir: None,
             notices,
             bundle_id: None,
+            symbols: crate::symbols::SymbolsPolicy::Unset,
         };
         let packer = Packager::new(&PackageSettings::default())
             .map_err(|e| ToolError::failed(e.to_string()))?;

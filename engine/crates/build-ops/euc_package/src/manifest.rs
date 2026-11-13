@@ -223,6 +223,18 @@ pub struct NoticesRef {
     pub assets: u32,
 }
 
+/// What a package did about its binary's symbols (TELE-06).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SymbolsRecord {
+    /// Published to the symbol store under the binary's GNU build-id (hex) before the binary
+    /// was stripped. A crash report from this build names the same id.
+    Published { id: String },
+    /// Shipped stripped with nothing published (`--no-symbols`): its crashes cannot be read.
+    Declined,
+    /// The target's binaries are not ELF files, the only kind the publish step reads.
+    Unsupported,
+}
+
 /// One installable product for one platform.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageManifest {
@@ -248,6 +260,10 @@ pub struct PackageManifest {
     pub registry: Option<Digest>,
     pub pso_payload: Option<PsoPayloadRef>,
     pub notices: NoticesRef,
+    /// What was done about the executable's symbols. Absent from a dev package that chose
+    /// nothing and from manifests written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<SymbolsRecord>,
     /// blake3 of this file's bytes with this value written as zeros.
     pub manifest_hash: Digest,
 }
@@ -496,6 +512,7 @@ pub(crate) mod tests {
                 crates: 0,
                 assets: 0,
             },
+            symbols: None,
             manifest_hash: Digest::ZERO,
         }
     }
