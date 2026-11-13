@@ -242,12 +242,12 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   - hit verdicts: 26,881 shots, 23,869 confirmed hits; shot to verdict at the client p50 10,
     p99 12, largest 13 ticks (fence 13 and 14); 0 within the spec row's 7 ticks (reported);
   - interpolation: 64 starved frames of 576,000;
-  - server tick (wall time, not judged): p50 967 µs, p95 1,361 µs, p99 1,651 µs;
+  - server tick (wall time, not judged): p50 988 µs, p95 1,444 µs, p99 1,779 µs;
   - the end state: every client's copies within 0.000 m of the server's.
 
   Two runs of the same head give the same report apart from wall time.
 - **Disk and time** (C8): the release build reuses `target/release` and added about 540 MB (1,171 MB to 1,710 MB; the first build took 10 min 30 s); the
-  full run took 456 s on 4 cores, beside a full CI, of the gate's 3,600 s.
+  full run took 456 to 468 s on 4 cores, beside a full CI, of the gate's 3,600 s.
 - **Netcode.** `ReconcileReport::max_drawn_snap_m`, the largest drawn correction of a
   reconcile. Report-only: nothing reads it but the soak. Not on the agent surface, so the
   catalogue is unchanged.
