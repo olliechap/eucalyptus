@@ -69,6 +69,18 @@ const VERDICT_GIVE_UP: u64 = 120;
 /// within this many ticks of the shot's tick: the press was in a frame that arrived late
 /// (NETC-25).
 pub const UNFIRED_EXPLAINED_TICKS: u64 = 5;
+
+/// The validators `AntiCheatServerPlugin::register_engine_validators` registers, by name. The
+/// soak judges that the server ran every one of them (C11): a validator that stopped
+/// registering would otherwise leave the soak passing without its check.
+pub const ENGINE_VALIDATORS: [&str; 6] = [
+    "anticheat.input",
+    "anticheat.rpc",
+    "anticheat.movement",
+    "anticheat.fire_rate",
+    "anticheat.unmatched_claims",
+    "anticheat.line_of_sight",
+];
 /// How far a client's copy of a player may stand from the server's at the end, in metres.
 pub const END_STATE_M: f64 = 0.05;
 /// The spec files the limits come from, relative to the project root.
@@ -299,6 +311,8 @@ pub struct SecondRow {
 pub struct AntiCheatRow {
     /// Validators the server plugin runs.
     pub validators: usize,
+    /// Their names, in the order they run.
+    pub validator_names: Vec<&'static str>,
     pub info: u64,
     pub review: u64,
     pub restrict: u64,
@@ -529,7 +543,7 @@ impl SoakReport {
 thread_local! {
     /// Set once the measured time is over: every script lets go of its buttons.
     static IDLE: Cell<bool> = const { Cell::new(false) };
-    static SERVER: RefCell<Option<(AntiCheatHandle, usize)>> = const { RefCell::new(None) };
+    static SERVER: RefCell<Option<(AntiCheatHandle, Vec<&'static str>)>> = const { RefCell::new(None) };
 }
 
 fn pair_phase(i: usize) -> u64 {
@@ -666,8 +680,8 @@ fn server_plugins(app: &mut App, replication: &ReplicationPlugin, transport: &Tr
     }
     let validators = plugin
         .handle()
-        .server(|s| s.validators().count())
-        .unwrap_or(0);
+        .server(|s| s.validators().collect::<Vec<_>>())
+        .unwrap_or_default();
     SERVER.with(|s| *s.borrow_mut() = Some((plugin.handle(), validators)));
 }
 
@@ -1371,7 +1385,8 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         .map(|t| t.turn_rad)
         .fold(f32::INFINITY, f32::min);
     if let Some((handle, validators)) = &anticheat {
-        report.anticheat.validators = *validators;
+        report.anticheat.validators = validators.len();
+        report.anticheat.validator_names = validators.clone();
         report.anticheat.cases = handle
             .with_cases(|book| book.cases().count() as u64)
             .unwrap_or(0);
@@ -1591,8 +1606,19 @@ pub fn judge(report: &mut SoakReport) {
                 ),
             );
         }
-        if report.anticheat.validators == 0 {
-            fail("anticheat", "the server ran no validators".into());
+        let missing: Vec<&str> = ENGINE_VALIDATORS
+            .iter()
+            .copied()
+            .filter(|name| !report.anticheat.validator_names.contains(name))
+            .collect();
+        if !missing.is_empty() {
+            fail(
+                "anticheat",
+                format!(
+                    "the server did not run the engine validators {missing:?}; it ran {:?}",
+                    report.anticheat.validator_names
+                ),
+            );
         }
     }
     for (client, d) in &report.end_state.mismatched {

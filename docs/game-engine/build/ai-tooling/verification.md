@@ -188,7 +188,9 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
     compared with the server's; the short form also runs twice and compares the report's
     deterministic part;
   - anti-cheat (C11): `AntiCheatServerPlugin` with the six engine validators and integrity with
-    `DevNull`; any `Review` or `Restrict` about a client fails; the case book is reported;
+    `DevNull`; any `Review` or `Restrict` about a client, or any case, fails; so does a server
+    that did not run every one of `ENGINE_VALIDATORS` (input, RPC, movement, fire rate,
+    unmatched claims, line of sight), judged by name, and the report lists the names;
   - bandwidth: per-client downstream, average and every one-second window. **UDP payload is
     judged**, as the transport spec defines the budget; the figure with IP and UDP headers is
     reported beside it. Upstream is reported;
@@ -223,9 +225,15 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   by component and by relevant entity (from `ReplicationServer::client_stats`).
 - **The short form** (C5): `tests/net_soak.rs`,
   `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
-  link, seed 1, 10 simulated seconds, run twice and equal apart from wall-time fields. 30 s
-  did not fit the wall cap in debug: a 30 s run took 203 s and a 10 s run 81 to 86 s on the
-  build VM (4 cores) while a full CI ran beside it. The test binary took 171 s for its five tests, the short soak's two 16-client runs among them, also beside a full CI. It writes no file.
+  link, seed 1, 10 simulated seconds, run twice and equal apart from wall-time fields. The two
+  runs go on two threads (each run's scene state is thread-local). It writes no file.
+
+  **Deviation from C5's 60 s wall cap.** 30 s did not fit the cap in debug (a 30 s run took
+  203 s), so the form is at C5's 10 s floor. Even there a run takes 81 to 86 s on the build VM
+  (4 cores), beside a full CI or alone, so the test is over the cap. Measured: run one after
+  the other, the two runs took 165 to 171 s of the test binary in a full CI; on two threads
+  the test takes 82 s alone and the binary's five tests 86 s. Nothing the test judges reads
+  wall time, so a slow machine makes it slow, not flaky.
 - **The full form** (C6): `cargo run --release -p xtask -- soak net --minutes 10 --clients 16
   --seed 1` (the `net-soak` binary of `euc_verify_bots`), and exactly the approved
   `gate.net_soak` entry in `verify/gates/engine.ron`. The report is
@@ -251,12 +259,26 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
 - **Netcode.** `ReconcileReport::max_drawn_snap_m`, the largest drawn correction of a
   reconcile. Report-only: nothing reads it but the soak. Not on the agent surface, so the
   catalogue is unchanged.
-- **Tests.** `the_limits_are_the_specs_budget_rows`; the short soak, which also re-judges its
-  report against half the bandwidth budget and a fence one tick stricter and expects both to
-  fail, and checks the bytes breakdown; `another_seed_gives_another_report` (a seed that is
+- **Tests.** `the_limits_are_the_specs_budget_rows`; the short soak, which checks the bytes
+  breakdown and the validator names; `another_seed_gives_another_report` (a seed that is
   ignored fails it); `a_moved_copy_fails_as_a_desync`; `a_client_on_another_link_fails` (a
-  conditioner on the wrong client). The short soak also re-judges its report under the nightly
-  rule and with one unfired shot unexplained, and expects `unfired_shots` to fail each time.
+  conditioner on the wrong client).
+- **Every judged row can fail** (C10's "limits off and budget halved", row by row). The short
+  soak re-judges its own report with one field or limit moved past a row, and asserts that
+  exactly that row fails and names the seed:
+  - bandwidth: half the budget average; one client one byte over the peak;
+  - hit verdicts: the fence's max and its p99 a tick stricter; one shot with no verdict heard;
+  - unfired shots: the nightly rule; one shot unexplained;
+  - corrections: visible snaps over 1% of corrections; one correction past the snap distance;
+  - anti-cheat: one `Review`, one `Restrict`, one case, the movement validator missing;
+  - stability: an unstable tick, a resync, too little travel, too little turn, no push;
+  - detectors: one finding.
+
+  Desync and link fail in runs with injected faults (above). Mutation: with the validator
+  check back to "none registered", the test fails on the missing movement validator. The
+  judge's change adds only `validator_names` to the report: a 10 s, 16-client run of seed 1
+  gives the same report before and after apart from wall time
+  (`ci-logs/ver05-short-soak-after-r1r2.txt`).
 - **The gate is red, as it should be.** The first 10 minute run failed two criteria, and each
   is an engine defect with its own WP on the P3b → P4 gate. No criterion was loosened.
   - `unfired_shots`: 43 of 26,881 shots (about 1 in 600), every one within a tick of a synthesised server input frame for its client. A press in an input frame that arrives a tick late is

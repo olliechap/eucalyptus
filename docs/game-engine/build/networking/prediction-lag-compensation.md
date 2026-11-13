@@ -2482,8 +2482,10 @@ just before the server simulates T, which is the client's lead later (`srtt/2` i
 `target_ticks`, `clock.rs`). The verdict then takes another `srtt/2` and a send interval to come
 back. The floor is RTT + the input-buffer target + about 1 tick. The server's target is
 `clamp(0.5 + 2·J + late_bump, 0.5, 3)` ticks (`buffer.rs`), so at 100 ms and 60 Hz the floor is
-at most about 10 ticks. VER-05 measured p50 11 to 12, p99 12 to 13 and a largest of 13 ticks at
-100 ms RTT with 2 ms jitter and 1% loss, 16 clients, so 1 to 3 ticks are not accounted for.
+at most about 10 ticks. VER-05's 30 s development runs measured p50 11 to 12, p99 12 to 13 and
+a largest of 13 ticks at 100 ms RTT with 2 ms jitter and 1% loss, 16 clients, so 1 to 3 ticks
+are not accounted for. Its 10-minute run (`ci-logs/ver05-soak-final.txt`) measured p50 10, p99
+12 and a largest of 13.
 
 **Scope.**
 - **A breakdown per shot.** Report-only fields in the hit stats: the client's lead at fire, the

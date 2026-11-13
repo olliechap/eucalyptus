@@ -2,15 +2,19 @@
 //!
 //! - Sixteen clients at a 100 ms round trip and 1% loss pass every criterion, and a second run
 //!   of the same seed gives the same report apart from its wall-time fields.
-//! - The same measurements judged against half the bandwidth they used fail on `bandwidth`,
-//!   naming the client and the number.
+//!   The two runs go on two threads.
+//! - Every judged row can fail: the short run's report, re-judged with one field or limit
+//!   moved past a row, fails on exactly that row and names the seed (bandwidth average and
+//!   peak, the verdict fence's p99 and max, verdicts heard plus unfired against shots, both
+//!   unfired-shot rules, the snap share and the snap distance, anti-cheat findings, cases and
+//!   a missing engine validator, stability and the players who did not play, detectors).
 //! - Another seed gives another report.
 //! - A client whose copy of another player is moved fails on `desync`; a client given a clean
 //!   link instead of the configured one fails on `link`.
 //! - The limits are the specs' budget rows.
 
 use euc_verify_bots::net_soak::{
-    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, SCENE,
+    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, ENGINE_VALIDATORS, SCENE,
 };
 
 /// Simulated seconds of the short form (reviews/mcp10-ver05-plan-review.md, C5: 30 s when one
@@ -23,6 +27,19 @@ fn budgets() -> SoakBudgets {
 
 fn criteria(report: &SoakReport) -> Vec<&'static str> {
     report.failures.iter().map(|f| f.criterion).collect()
+}
+
+/// Re-judges `report` with one field or limit changed by `change`, and asserts that exactly one
+/// failure comes back, on `criterion`, naming the seed. Returns its message.
+fn fails_on(report: &SoakReport, criterion: &str, change: impl FnOnce(&mut SoakReport)) -> String {
+    let mut changed = report.clone();
+    change(&mut changed);
+    judge(&mut changed);
+    assert!(!changed.passed, "{criterion}: {}", changed.summary());
+    assert_eq!(criteria(&changed), [criterion], "{}", changed.summary());
+    let message = changed.failures[0].detail.clone();
+    assert!(message.contains("seed 1"), "{message}");
+    message
 }
 
 #[test]
@@ -44,7 +61,13 @@ fn the_limits_are_the_specs_budget_rows() {
 #[test]
 fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     let config = SoakConfig::gate(16, SHORT_S, 1);
-    let first = run(&config, &budgets());
+    // The two runs go on two threads: each takes about 80 s in a debug build, and nothing a
+    // run judges reads wall time, so they cannot disturb each other's report.
+    let (first, second) = std::thread::scope(|scope| {
+        let second = scope.spawn(|| run(&config, &budgets()));
+        let first = run(&config, &budgets());
+        (first, second.join().expect("the second run"))
+    });
     println!("{}", first.summary());
     assert!(first.passed, "{}", first.summary());
     assert_eq!(first.scene, SCENE);
@@ -61,13 +84,16 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         .clients
         .iter()
         .all(|c| c.shots > 20 && c.rollbacks > 0));
-    assert!(first.anticheat.validators >= 5, "{:?}", first.anticheat);
+    assert_eq!(
+        first.anticheat.validator_names, ENGINE_VALIDATORS,
+        "{:?}",
+        first.anticheat
+    );
     assert_eq!(first.anticheat.seats, 0);
     // Tick time is recorded and never judged.
     assert!(!first.server_tick_time.judged);
     assert_eq!(first.server_tick_time.samples as u64, SHORT_S * 60);
 
-    let second = run(&config, &budgets());
     assert_eq!(
         first.deterministic(),
         second.deterministic(),
@@ -90,12 +116,11 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         message.contains("B/s down") && message.contains("seed 1"),
         "{message}"
     );
-    // So is half the snap distance's worth of corrections, or a verdict share nobody meets.
-    // So is a verdict a tick slower than the fence allows.
-    let mut strict = first.clone();
-    strict.budgets.verdict_max_ticks = first.verdict_ticks.max - 1;
-    judge(&mut strict);
-    assert_eq!(criteria(&strict), ["hit_verdicts"]);
+    // A verdict a tick slower than the fence allows.
+    let message = fails_on(&first, "hit_verdicts", |r| {
+        r.budgets.verdict_max_ticks = r.verdict_ticks.max - 1;
+    });
+    assert!(message.contains("at most"), "{message}");
     // The spec's row is reported and not judged (NETC-25).
     assert!(!first.verdict_ticks.judged);
     // Every shot the server fired has a verdict its client heard.
@@ -116,14 +141,67 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         .clients
         .iter()
         .all(|c| c.shots_unfired <= c.server_inputs_synthesized));
-    let mut nightly = first.clone();
-    nightly.unfired_shots.strict_judged = true;
-    judge(&mut nightly);
-    assert_eq!(criteria(&nightly), ["unfired_shots"]);
-    let mut unexplained = first.clone();
-    unexplained.unfired_shots.unexplained = 1;
-    judge(&mut unexplained);
-    assert_eq!(criteria(&unexplained), ["unfired_shots"]);
+    fails_on(&first, "unfired_shots", |r| {
+        r.unfired_shots.strict_judged = true
+    });
+    fails_on(&first, "unfired_shots", |r| r.unfired_shots.unexplained = 1);
+
+    // Every other judged row fails when one field or limit is moved past it (C10's "limits
+    // off and budget halved", row by row).
+    // Bandwidth: one second over the peak.
+    let message = fails_on(&first, "bandwidth", |r| {
+        r.clients[3].down_peak_bytes_per_s = r.budgets.down_peak_bytes_per_s as u64 + 1;
+    });
+    assert!(
+        message.contains("client 3") && message.contains("in one second"),
+        "{message}"
+    );
+    // Hit verdicts: the fence's p99 a tick stricter than the run's.
+    let message = fails_on(&first, "hit_verdicts", |r| {
+        r.budgets.verdict_p99_ticks = r.verdict_ticks.p99 - 1;
+    });
+    assert!(message.contains("p99"), "{message}");
+    // Hit verdicts: a shot the server fired with no verdict its client heard.
+    let message = fails_on(&first, "hit_verdicts", |r| r.clients[5].shots += 1);
+    assert!(message.contains("verdicts were heard"), "{message}");
+    // Corrections: more than 1% of corrections seen to snap.
+    let corrections: u64 = first.clients.iter().map(|c| c.corrections).sum();
+    assert!(corrections > 0);
+    let message = fails_on(&first, "corrections", |r| {
+        r.clients[0].visible_snaps = corrections / 50 + 1;
+    });
+    assert!(message.contains("jumped more than 5 cm"), "{message}");
+    // Corrections: one past the snap distance.
+    let message = fails_on(&first, "corrections", |r| {
+        r.clients[7].max_correction_m = r.budgets.snap_distance_m as f32 + 0.01;
+    });
+    assert!(
+        message.contains("client 7") && message.contains("snap distance"),
+        "{message}"
+    );
+    // Anti-cheat: one Review, one Restrict, one case, one engine validator missing.
+    fails_on(&first, "anticheat", |r| r.anticheat.review = 1);
+    fails_on(&first, "anticheat", |r| r.anticheat.restrict = 1);
+    fails_on(&first, "anticheat", |r| r.anticheat.cases = 1);
+    let message = fails_on(&first, "anticheat", |r| {
+        r.anticheat
+            .validator_names
+            .retain(|name| *name != "anticheat.movement");
+    });
+    assert!(message.contains("anticheat.movement"), "{message}");
+    // Stability: an unstable tick, a resync, a run that never started, and players who did
+    // not play (no travel, no turn, no push).
+    let message = fails_on(&first, "stability", |r| r.clients[2].unstable_ticks = 1);
+    assert!(message.contains("client 2"), "{message}");
+    fails_on(&first, "stability", |r| r.clients[2].resyncs = 1);
+    fails_on(&first, "stability", |r| r.end_state.min_travel_m = 0.5);
+    fails_on(&first, "stability", |r| r.end_state.min_turn_rad = 0.05);
+    fails_on(&first, "stability", |r| r.end_state.pushed_players = 0);
+    // Detectors: one finding.
+    let message = fails_on(&first, "detectors", |r| {
+        r.detectors.push("stuck: client 4 at tick 300".into());
+    });
+    assert!(message.contains("client 4"), "{message}");
     // The bytes are broken down by component and by relevant entity.
     assert_eq!(first.bytes.relevant_entities, 32, "16 pawns and 16 rifles");
     assert!(first
