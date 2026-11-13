@@ -159,6 +159,7 @@ fn head_of_line(
         .insert(b, Position { x: 1.0, y: 1.0 })
         .unwrap();
     let mut x = 1.0;
+    let mut bytes = 0;
     for t in 0..held {
         // The blocker keeps moving, so snapshots keep reaching the client and its buffer ages.
         let ax = t as f32 * 0.5;
@@ -171,13 +172,18 @@ fn head_of_line(
             s.server.world.insert(b, Position { x, y: 1.0 }).unwrap();
         }
         s.step();
+        bytes += s.last_send.bytes;
     }
     assert!(
         s.proxy(0, b).is_none(),
         "the `Spawn` was held behind the big message"
     );
     release(&mut s);
-    s.run(180);
+    for _ in 0..180 {
+        s.step();
+        bytes += s.last_send.bytes;
+    }
+    println!("rule {rule}, moving {moving}, held {held}: {bytes} bytes to the client");
     faults::set_delivery_rule_off(false);
     (x_on_client(&s, b), x, s.check_all())
 }
@@ -248,7 +254,12 @@ fn a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered() {
     s.step();
     assert_eq!(s.last_send.full_states, 1);
     let mut sent = 0;
-    for _ in 0..90 {
+    for t in 0..90 {
+        // An event-stream change queues the entity, but is no snapshot change: still no
+        // record in the window.
+        if t == 30 {
+            s.server.world.insert(b, Label(7)).unwrap();
+        }
         s.step();
         sent += s.last_send.full_states + s.last_send.deltas;
         assert_eq!(
@@ -279,6 +290,8 @@ fn a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered() {
 #[test]
 fn a_mass_enter_during_a_stall_stays_within_the_budget() {
     let mut s = session(SendMode::Delta);
+    // A small budget, so most of the enter is held back.
+    s.server.core.set_budget_kbps(8, 16);
     let a = blocker(&mut s);
     hold(&mut s, a);
     let mut quiet = Vec::new();
@@ -298,11 +311,23 @@ fn a_mass_enter_during_a_stall_stays_within_the_budget() {
     }
     let conn = s.server_conn(0).unwrap();
     let (mut unsettled, mut bytes) = (0u32, 0u64);
-    for _ in 0..180 {
+    for t in 0..180 {
+        // A few changes while the budget holds most of them back, so the held-back list is
+        // judged again after a later send covered an entity: still no forced record.
+        if t % 20 == 10 {
+            for (i, &e) in quiet.iter().enumerate().take(100) {
+                let x = i as f32 + t as f32;
+                s.server.world.insert(e, Position { x, y: 2.0 }).unwrap();
+            }
+        }
         s.step();
-        unsettled += s.last_send.unsettled_records;
+        assert_eq!(
+            s.last_send.unsettled_records, 0,
+            "no record only because unsettled in the window"
+        );
         bytes += s.last_send.bytes;
     }
+    assert_eq!(s.server.core.undelivered_spawns(conn), 200);
     release(&mut s);
     for _ in 0..300 {
         s.step();
@@ -316,15 +341,14 @@ fn a_mass_enter_during_a_stall_stays_within_the_budget() {
     );
     // Within the budget: the default average rate over the 8 s run, plus one second of peak
     // (the debt floor and the first spawn burst).
-    let cfg = euc_replication::ReplicationConfig::default();
-    let kb = |kbps: u16| u64::from(kbps) * 1024;
-    let allowed = kb(cfg.budget_kbps_avg) * 8 + kb(cfg.budget_kbps_peak);
+    let allowed = 8 * 1024 * 8 + 16 * 1024;
     assert!(bytes <= allowed, "{bytes} bytes against {allowed}");
     let stats = s.server.core.client_stats(conn).unwrap();
     assert!(stats.budget_saturation <= 1.0);
     for e in quiet {
         assert!(s.proxy(0, e).is_some());
     }
+    assert_eq!(s.server.core.undelivered_spawns(conn), 0);
     s.check_all().unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -428,4 +452,26 @@ fn a_spawn_whose_state_left_transport_s_ring_is_never_taken_as_delivered() {
     assert_eq!(delivered, 0, "an `Unknown` spawn was taken as delivered");
     // The stall probe is `Unknown` too: the connection ends, as a stalled one does.
     assert_eq!(stalls, 1);
+}
+
+#[test]
+fn a_despawn_while_the_spawn_is_held_frees_its_entry() {
+    // A5: the list holds only spawned entities whose `Spawn` is undelivered.
+    let mut s = session(SendMode::Delta);
+    let a = blocker(&mut s);
+    hold(&mut s, a);
+    let conn = s.server_conn(0).unwrap();
+    let b = s.spawn();
+    s.server
+        .world
+        .insert(b, Position { x: 1.0, y: 1.0 })
+        .unwrap();
+    s.run(3);
+    assert_eq!(s.server.core.undelivered_spawns(conn), 1);
+    s.server.world.despawn(b).unwrap();
+    s.run(3);
+    assert_eq!(s.server.core.undelivered_spawns(conn), 0);
+    release(&mut s);
+    s.run(120);
+    s.check_complete().unwrap();
 }

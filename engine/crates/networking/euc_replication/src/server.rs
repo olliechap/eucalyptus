@@ -681,6 +681,15 @@ impl ReplicationServer {
         self.budget_peak = peak.max(avg).saturating_mul(1024);
     }
 
+    /// For tests: how many of `connection`'s entities have a `Spawn` not yet delivered
+    /// (REPL-33).
+    #[doc(hidden)]
+    pub fn undelivered_spawns(&self, connection: ConnectionId) -> usize {
+        self.clients
+            .get(&connection)
+            .map_or(0, |v| v.undelivered.len())
+    }
+
     /// For tests and goldens: calls `f` with each entity `connection` holds and is relevant
     /// to that needs a send, and its age in ticks (REPL-07's priority age: since the state it
     /// was last sent, or since birth).
