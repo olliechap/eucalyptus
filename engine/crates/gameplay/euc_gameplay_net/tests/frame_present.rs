@@ -18,6 +18,22 @@ fn steps(values: &[f64]) -> (f64, f64) {
     (largest, hi - lo)
 }
 
+/// The harness pawns have the default rig, which never aims in: give each an aimed pose. The
+/// server publishes the rig, so the clients' pawns follow.
+fn aiming_rigs(
+    world: &mut euc_ecs::World,
+    _: &euc_replication::ReplicationRegistry,
+    pawns: &[euc_ecs::Entity],
+) {
+    for pawn in pawns {
+        let rig = euc_gameplay::AimRig {
+            aim: Some(euc_gameplay::AimPose::default()),
+            ..euc_gameplay::AimRig::default()
+        };
+        let _ = world.insert(*pawn, rig);
+    }
+}
+
 #[test]
 fn a_predicted_pawns_crouch_and_aim_move_on_every_frame() {
     let mut scene = Scene::with(
@@ -27,6 +43,7 @@ fn a_predicted_pawns_crouch_and_aim_move_on_every_frame() {
         Setup {
             frame_presentation: true,
             frames_per_tick: 4,
+            server: aiming_rigs,
             ..Setup::pawn()
         },
     );
@@ -43,11 +60,20 @@ fn a_predicted_pawns_crouch_and_aim_move_on_every_frame() {
     println!("eye height: range {range:.3} m, largest frame step {largest:.3} m");
     assert!(range > 0.6, "the pawn crouched: {range}");
     // A tick moves the eye by the whole drop; four frames share it.
-    assert!(largest < range / 4.0 + 0.01, "the eye stepped {largest} m in one frame");
-    let aims: Vec<f64> = presented.iter().map(|(pose, _)| f64::from(pose.aim)).collect();
+    assert!(
+        largest < range / 4.0 + 0.01,
+        "the eye stepped {largest} m in one frame"
+    );
+    let aims: Vec<f64> = presented
+        .iter()
+        .map(|(pose, _)| f64::from(pose.aim))
+        .collect();
     let (largest, range) = steps(&aims);
     println!("aim fraction: range {range:.3}, largest frame step {largest:.4}");
     assert!(range > 0.99, "the pawn aimed in: {range}");
     // The eased blend moves at most 0.21 a tick (1.5 times a tick's share of 0.12 s).
-    assert!(largest < 0.21 / 4.0 + 0.005, "the aim stepped {largest} in one frame");
+    assert!(
+        largest < 0.21 / 4.0 + 0.005,
+        "the aim stepped {largest} in one frame"
+    );
 }

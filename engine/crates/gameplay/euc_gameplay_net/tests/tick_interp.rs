@@ -147,7 +147,10 @@ fn a_lossy_run_is_the_same_with_tick_interpolation() {
     let presenting = outcome(&mut scene);
     assert!(interpolating(&scene));
     for c in &scene.clients {
-        assert!(c.presented.lock().unwrap().len() >= 600, "every frame was presented");
+        assert!(
+            c.presented.lock().unwrap().len() >= 600,
+            "every frame was presented"
+        );
     }
     assert_eq!(presenting, without);
 }
