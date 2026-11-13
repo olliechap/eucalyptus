@@ -1315,6 +1315,27 @@ mod tests {
         assert_eq!(kept.unwrap(), Some(1), "a part stays with its session");
     }
 
+    /// GAME-29: a session world has no frame driver, so it presents cameras once a tick and
+    /// its state hashes cannot see frame times.
+    #[test]
+    fn a_session_world_is_on_tick_presentation() {
+        let sessions = Sessions::sandbox();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        call(&mut registry, "session_open", json!({})).unwrap();
+        let access: Arc<dyn SessionAccess> = sessions;
+        let frame = access
+            .with_session("s1", |session| {
+                session.step_ticks(4);
+                let world = session.get::<World>().expect("the world is a part");
+                Ok(world
+                    .resource::<euc_gameplay::CameraPresentation>()
+                    .is_some_and(|p| *p == euc_gameplay::CameraPresentation::Frame))
+            })
+            .unwrap();
+        assert!(!frame);
+    }
+
     #[derive(Clone, Debug, PartialEq, Reflect)]
     struct Health {
         current: i32,

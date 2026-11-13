@@ -1301,8 +1301,7 @@ G5, G10, G11).
   callback at `RECORD_PRESENTATION_ORDER` (`RECORD_PREVIOUS_ORDER + 1`, -99), before netcode's
   prediction steps the local pawn at -10, and `euc_gameplay_net` asserts that order at compile
   time. A world stepped by hand calls it right after `TickRecorder::record`. GAME-29's plugin
-  registers the callback; until then the networked harness wires it by hand
-  (`Setup::frame_presentation`).
+  registers the callback.
 - **Cosmetic storage (G3).** `PreviousAimPose` and the rig's private last target are sparse,
   never reflected and never replicated: in no snapshot and no state hash. Only `frame_rig` and
   the reticle read them.
@@ -1340,7 +1339,7 @@ G5, G10, G11).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-24, GAME-28, KERN-07 | todo |
+| P3b | S | GAME-24, GAME-28, KERN-07 | review |
 
 **Scope.** The engine, not each game, calls `present_cameras`. A driver registered by the windowed
 client (in `euc_client`, L5, which may depend on `euc_gameplay`; or a client feature of
@@ -1356,6 +1355,52 @@ headless client run gets per-frame views without game code; a headless world wit
 still gets tick views; the determinism double run is unchanged. The driver installs `TickInterpolationPlugin` (REND-17).
 
 **Spec.** This module's spec; input spec item 11 and "Late-latch look"; runtime-kernel "Game client".
+
+**Built.** Plan and ruling: `reviews/game28-29-plan.md`, `reviews/game28-29-plan-review.md` (G6 to
+G11).
+- **Placement (G6).** `FramePresentationPlugin` and the per-frame function `present_frame` are in
+  `euc_gameplay` (`frame_plugin.rs`). `euc_client` is unchanged and no crate gains a dependency
+  or a feature. The client's frame is still the window's redraw (runtime-kernel "Still to do"):
+  when `euc_client` runs the kernel's `FrameLoop`, the window installs the plugin; until then a
+  client with a frame loop of its own calls `present_frame` once a frame, after input's late
+  latch. A server never installs it.
+- **Wiring (G7).** `build` installs `euc_physics::TickInterpolationPlugin` only when the app does
+  not have it, sets `CameraPresentation::Frame`, registers `record_presentation` on `Tick` at
+  `RECORD_PRESENTATION_ORDER` (GAME-28's record) and `gameplay.present_cameras` on `LateLatch` at
+  `PRESENT_ORDER` (100, after `input.late_latch` at 0). The callback locks the input runtime,
+  copies `LookLatch::player` and `LookLatch::latched`, releases it, and only then locks the
+  world; the plugin's doc states the order. The frame `dt` is the kernel's `FrameTime::dt`.
+- **Slot to rig.** `look_rig(world, slot)`: the local human controllers in `PlayerId` order, slot
+  `n` being the `n`th; the rig is that controller's `camera_rig`, or the controller itself when
+  it carries the `CameraRig`. No rig, no latched look: every rig follows its pawn's tick view.
+- **N5 (G8).** Resolution (delegated review, 2026-11-13): option two. `CameraRig` and
+  `CameraView` stay reflected, so they stay in `snapshot_ron`, hot reload and agent inspection;
+  state hashes and determinism checks are taken from worlds without the frame driver, which are
+  on `Tick` because nothing there installs it. The determinism double run steps `euc_ecs`'s
+  headless world, a layer below this crate, so it cannot hold the resource at all. The proper
+  fix, a cosmetic codec flag that keeps a component in snapshots and out of a state-hash view,
+  is filed as ECS-24.
+- **The dev warning (G9).** `PresentWatch`, a resource that is never reflected, counts the ticks
+  `gameplay.camera` runs under `Frame`; `present_cameras` clears it. After one second of ticks
+  (the physics tick rate) with no present it logs one `tracing` warning, once in a world's
+  life. No wall clock.
+- **The networked harness.** `Setup::frame_presentation` now installs the plugin and nothing
+  else for presentation; GAME-28's networked test and the lossy tick-interpolation run pass
+  through it unchanged.
+- **Tests.** `euc_gameplay/tests/frame_plugin.rs`:
+  `the_plugin_alone_presents_every_frame_with_the_latched_look` (an app's frames with no game
+  code; the pawn's view is untouched), `without_an_input_runtime_the_rigs_follow_the_tick_view`,
+  `a_game_that_already_has_tick_interpolation_records_once` (both install orders),
+  `slot_n_looks_through_the_nth_local_humans_rig`, `headless_worlds_stay_on_tick_presentation`
+  (the world `gameplay_run_scenario` steps), `frame_mode_with_no_presenter_warns_once_after_a_second`,
+  `a_presenting_client_never_warns`. `euc_engine_mcp`:
+  `a_session_world_is_on_tick_presentation`. The determinism double run is unchanged.
+- **Mutations that fail a test.** The present's clear of the count removed; the latched look
+  dropped; `Frame` not set; the warning at two seconds.
+- **Deviation.** G8 asks for a test that the determinism double run's world has no `Frame`.
+  That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
+  gameplay harness world and an agent session world instead.
+- Provisional on: GAME-24, GAME-28, REND-17 (review).
 
 ### GAME-30 Camera shake as a frame-rate cosmetic layer
 

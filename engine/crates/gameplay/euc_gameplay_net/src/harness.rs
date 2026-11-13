@@ -187,9 +187,8 @@ pub struct Setup {
     /// `TickInterpolationPlugin` (REND-17). Setting `EUC_HARNESS_TICK_INTERPOLATION` in the
     /// environment turns it on for every scene, to run the whole suite with it.
     pub tick_interpolation: bool,
-    /// Whether every client presents its camera each frame (GAME-28): tick interpolation, the
-    /// presentation record as each tick begins, `CameraPresentation::Frame`, a first-person rig
-    /// on the client's own pawn once it predicts one, and `present_cameras` each frame. Each
+    /// Whether every client presents its camera each frame: `FramePresentationPlugin`
+    /// (GAME-29) and a first-person rig on the client's own pawn once it predicts one. Each
     /// frame's follow pose and drawn feet are kept in [`Client::presented`].
     pub frame_presentation: bool,
     /// Channels and schemas both ends add after replication's and netcode's (anti-cheat's
@@ -500,51 +499,55 @@ pub struct Client {
 /// Each presented frame's camera follow pose and the drawn position of the pawn it frames.
 pub type Presented = Arc<Mutex<Vec<(euc_gameplay::camera::CameraPose, euc_math::WorldPos)>>>;
 
-/// What GAME-29's plugin will do for a windowed client, wired by hand: the presentation
-/// record as each tick begins, before netcode's prediction steps the pawn, and the rigs moved
-/// once a frame after the frame's alpha is published.
-fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Presented, dt: f32) {
+/// A presenting client with no game code for it: `FramePresentationPlugin` (GAME-29) alone
+/// records as each tick begins and moves the rigs once a frame. The harness only gives the
+/// client's own pawn a first-person rig once it predicts one, and keeps what each frame showed.
+fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Presented) {
     use euc_gameplay::camera::{CameraMode, CameraRig};
-    world
-        .lock()
-        .unwrap()
-        .insert_resource(euc_gameplay::CameraPresentation::Frame);
-    let w = Arc::clone(world);
-    app.frame_loop_mut().add_phase_callback(
-        FramePhase::Tick,
-        euc_gameplay::RECORD_PRESENTATION_ORDER,
-        "test.record_presentation",
-        move |_| euc_gameplay::record_presentation(&mut w.lock().unwrap()),
-    );
-    let (w, presented) = (Arc::clone(world), Arc::clone(presented));
-    let mut rig = None;
+    app.add_plugin(&euc_gameplay::FramePresentationPlugin::new(
+        Arc::clone(world),
+        None,
+    ))
+    .unwrap();
+    let rig: Arc<Mutex<Option<Entity>>> = Arc::default();
+    let (w, made) = (Arc::clone(world), Arc::clone(&rig));
     app.frame_loop_mut().add_phase_callback(
         FramePhase::LateLatch,
-        100,
-        "test.present_cameras",
+        euc_gameplay::PRESENT_ORDER - 1,
+        "test.camera_rig",
         move |_| {
             let mut w = w.lock().unwrap();
-            if rig.is_none() {
-                let own = w
-                    .query_filtered::<Entity, (With<euc_netcode::Predicted>, With<NetPawn>)>()
-                    .iter(&w)
-                    .next();
-                let Some(own) = own else {
-                    return;
-                };
-                let e = w.spawn();
-                let _ = w.insert(
-                    e,
-                    CameraRig {
-                        mode: CameraMode::FirstPerson,
-                        target: Some(own),
-                        ..CameraRig::default()
-                    },
-                );
-                rig = Some(e);
+            let mut made = made.lock().unwrap();
+            if made.is_some() {
+                return;
             }
-            euc_gameplay::present_cameras(&mut w, dt, None);
-            let Some(rig) = rig else {
+            let own = w
+                .query_filtered::<Entity, (With<euc_netcode::Predicted>, With<NetPawn>)>()
+                .iter(&w)
+                .next();
+            let Some(own) = own else {
+                return;
+            };
+            let e = w.spawn();
+            let _ = w.insert(
+                e,
+                CameraRig {
+                    mode: CameraMode::FirstPerson,
+                    target: Some(own),
+                    ..CameraRig::default()
+                },
+            );
+            *made = Some(e);
+        },
+    );
+    let (w, presented) = (Arc::clone(world), Arc::clone(presented));
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::LateLatch,
+        euc_gameplay::PRESENT_ORDER + 1,
+        "test.presented",
+        move |_| {
+            let w = w.lock().unwrap();
+            let Some(rig) = *rig.lock().unwrap() else {
                 return;
             };
             let target = w.get::<CameraRig>(rig).and_then(|r| r.target);
@@ -748,12 +751,7 @@ impl Scene {
             }
             let presented = Presented::default();
             if setup.frame_presentation {
-                present_each_frame(
-                    &mut app,
-                    &world,
-                    &presented,
-                    DT as f32 / setup.frames_per_tick.max(1) as f32,
-                );
+                present_each_frame(&mut app, &world, &presented);
             }
             let start = ScriptStart::default();
             let script = Arc::clone(&start);

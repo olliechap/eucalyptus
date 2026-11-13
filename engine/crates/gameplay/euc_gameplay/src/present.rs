@@ -184,7 +184,9 @@ pub enum CameraPresentation {
     /// `gameplay.camera` moves every rig on the fixed tick (the default).
     #[default]
     Tick,
-    /// The game calls [`present_cameras`] each frame; `gameplay.camera` does nothing.
+    /// [`present_cameras`] runs each frame, from the engine's
+    /// [`FramePresentationPlugin`](crate::FramePresentationPlugin) or from the game;
+    /// `gameplay.camera` moves no rig.
     Frame,
 }
 
@@ -215,6 +217,7 @@ pub fn present_cameras(world: &mut World, frame_dt: f32, latched: Option<(Entity
     } else {
         0.0
     };
+    crate::frame_plugin::note_present(world);
     crate::shake::advance_clock(world, dt);
     let mut rigs = world.entities_with::<CameraRig>();
     rigs.sort_by_key(|e| e.to_bits());
