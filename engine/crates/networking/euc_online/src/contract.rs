@@ -13,7 +13,7 @@ use crate::social::{
 };
 use crate::{
     AccountId, Call, Method, ModeId, OnlineClient, OnlineError, OnlineTransport, PartyId,
-    PlatformToken, Presence, PresenceState, SessionId, StatusCode, PROFILE_BYTES_MAX,
+    PlatformToken, Presence, PresenceState, RegionId, SessionId, StatusCode, PROFILE_BYTES_MAX,
 };
 
 /// What the suite needs from a set-up: fresh clients on one service, sign-in tokens, and a way
@@ -41,6 +41,9 @@ pub trait Harness {
     fn set_mint_limits(&mut self, limits: MintConfig);
     /// The dedicated server private sessions name, and its fleet region.
     fn session_server(&mut self) -> (std::net::SocketAddr, String);
+    /// The fleet regions the service is configured with, in order: two or more (ONLN-15).
+    /// The first is [`Harness::session_server`]'s region.
+    fn regions(&mut self) -> Vec<crate::Region>;
 }
 
 /// How long [`wait`] pumps before it gives up.
@@ -119,6 +122,7 @@ pub fn run_all<H: Harness>(h: &mut H) {
     a_mint_over_the_account_limit_is_refused(h);
     a_mint_over_the_server_limit_is_refused(h);
     export_and_deletion_cover_the_session(h);
+    regions_are_listed_and_a_session_runs_in_the_one_it_names(h);
 }
 
 /// A first login makes an account; the next login of the same identity finds it, with the same
@@ -389,6 +393,9 @@ pub fn every_sdk_method_is_served<H: Harness>(h: &mut H) {
                 .map(|c| wait(h, &mut client, c).map(drop)),
             Method::EndSession => client
                 .end_session()
+                .map(|c| wait(h, &mut client, c).map(drop)),
+            Method::ListRegions => client
+                .list_regions()
                 .map(|c| wait(h, &mut client, c).map(drop)),
             Method::Queue | Method::Accept => {
                 assert!(NOT_YET_SERVED.contains(&method), "{method:?}");
@@ -1599,5 +1606,48 @@ pub fn export_and_deletion_cover_the_session<H: Harness>(h: &mut H) {
         call!(h, lead, get_session()).unwrap().unwrap().players,
         [lid]
     );
+    call!(h, lead, leave_party()).unwrap();
+}
+
+/// `ListRegions` returns the configured regions in order to a signed-in caller. A session is
+/// made in the region its leader names, or in the first when it names none; any other id is
+/// one fixed `InvalidArgument`, before any party rule; and a join's allocation names the
+/// session's region (ONLN-15).
+pub fn regions_are_listed_and_a_session_runs_in_the_one_it_names<H: Harness>(h: &mut H) {
+    let regions = h.regions();
+    assert!(regions.len() >= 2, "the contract needs two regions");
+    let (first, second) = (regions[0].id.clone(), regions[1].id.clone());
+    let (mut lead, _) = signed_in(h, "region-lead");
+    let (mut alone, _) = signed_in(h, "region-alone");
+    assert_eq!(call!(h, lead, list_regions()).unwrap(), regions);
+    let unknown = (StatusCode::InvalidArgument, crate::UNKNOWN_REGION.to_string());
+    // The same answer whether or not the caller could make a session at all.
+    for id in ["nowhere", "LOCAL", " ", "a=b", "x".repeat(300).as_str()] {
+        let id = RegionId(id.to_string());
+        for client in [&mut lead, &mut alone] {
+            assert_eq!(
+                refusal(call!(h, *client, create_private_session_in(ModeId(2), &id))),
+                unknown,
+                "{id:?}"
+            );
+        }
+    }
+    call!(h, lead, create_party()).unwrap();
+    assert!(call!(h, lead, get_session()).unwrap().is_none());
+    let session = call!(h, lead, create_private_session_in(ModeId(2), &second)).unwrap();
+    assert_eq!(session.region, second);
+    // The party's session keeps the region it was made with.
+    let again = call!(h, lead, create_private_session_in(ModeId(2), &first)).unwrap();
+    assert_eq!((again.id, again.region.clone()), (session.id, second.clone()));
+    assert_eq!(call!(h, lead, create_private_session(ModeId(2))).unwrap(), again);
+    assert_eq!(
+        call!(h, lead, join_session(session.id)).unwrap().region,
+        second
+    );
+    // With no region named, the first.
+    call!(h, lead, end_session()).unwrap();
+    let default = call!(h, lead, create_private_session(ModeId(2))).unwrap();
+    assert_eq!(default.region, first);
+    assert_eq!(h.session_server().1, first.0);
     call!(h, lead, leave_party()).unwrap();
 }

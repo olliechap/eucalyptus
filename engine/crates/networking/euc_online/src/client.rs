@@ -9,8 +9,8 @@ use prost::Message;
 use crate::types::{id128_from_wire, id128_to_wire, telemetry_id_from_wire};
 use crate::{
     wire, AccountExport, AccountId, BlockedAccount, MatchRequest, MatchTicket, ModeId, OnlineError,
-    Party, PartyId, PartyInvite, PlatformToken, PlayerProfile, Presence, ProfileBytes,
-    ServerAllocation, Session, SessionId, TelemetryId, TicketId, PROFILE_BYTES_MAX,
+    Party, PartyId, PartyInvite, PlatformToken, PlayerProfile, Presence, ProfileBytes, Region,
+    RegionId, ServerAllocation, Session, SessionId, TelemetryId, TicketId, PROFILE_BYTES_MAX,
 };
 
 /// How often an owner polls [`OnlineClient::party`] while a party screen is open.
@@ -50,6 +50,7 @@ pub enum Method {
     JoinSession,
     GetSession,
     EndSession,
+    ListRegions,
 }
 
 impl Method {
@@ -81,6 +82,7 @@ impl Method {
             Method::JoinSession => wire::sessions::JOIN_SESSION,
             Method::GetSession => wire::sessions::GET_SESSION,
             Method::EndSession => wire::sessions::END_SESSION,
+            Method::ListRegions => wire::regions::LIST_REGIONS,
         }
     }
 
@@ -118,11 +120,12 @@ impl Method {
             Method::JoinSession => 22,
             Method::GetSession => 23,
             Method::EndSession => 24,
+            Method::ListRegions => 25,
         }
     }
 
     /// Every method, for transports and fakes that route by path.
-    pub const ALL: [Method; 25] = [
+    pub const ALL: [Method; 26] = [
         Method::Login,
         Method::GetProfile,
         Method::GetProfileBytes,
@@ -148,6 +151,7 @@ impl Method {
         Method::JoinSession,
         Method::GetSession,
         Method::EndSession,
+        Method::ListRegions,
     ];
 }
 
@@ -738,8 +742,31 @@ impl<T: OnlineTransport> OnlineClient<T> {
 
     /// The leader makes the party's private session, or gets the one it has (ONLN-04). Its
     /// `players` lists the members given a join token so far.
+    /// It runs in the services' first region; [`Self::create_private_session_in`] names one.
     pub fn create_private_session(&mut self, mode: ModeId) -> Result<Call<Session>, OnlineError> {
-        let request = wire::CreatePrivateSessionRequest { mode: mode.0 };
+        self.create_session(mode, String::new())
+    }
+
+    /// [`Self::create_private_session`] in `region`, an id [`Self::list_regions`] returned
+    /// (ONLN-15). `InvalidArgument` "unknown region" for any other. A party that already has a
+    /// session gets that one, in the region it was made with.
+    pub fn create_private_session_in(
+        &mut self,
+        mode: ModeId,
+        region: &RegionId,
+    ) -> Result<Call<Session>, OnlineError> {
+        self.create_session(mode, region.0.clone())
+    }
+
+    fn create_session(
+        &mut self,
+        mode: ModeId,
+        region: String,
+    ) -> Result<Call<Session>, OnlineError> {
+        let request = wire::CreatePrivateSessionRequest {
+            mode: mode.0,
+            region,
+        };
         self.start(Method::CreatePrivateSession, &request, |bytes, _, _| {
             wire::CreatePrivateSessionResponse::decode(bytes)
                 .map_err(decode_error)?
@@ -790,6 +817,20 @@ impl<T: OnlineTransport> OnlineClient<T> {
             |bytes, _, _| {
                 wire::EndSessionResponse::decode(bytes).map_err(decode_error)?;
                 Ok(())
+            },
+        )
+    }
+
+    /// The fleet's regions and their ping beacons, in the services' order (ONLN-15).
+    /// [`RegionChoice`](crate::RegionChoice) pings them and picks one.
+    pub fn list_regions(&mut self) -> Result<Call<Vec<Region>>, OnlineError> {
+        self.start(
+            Method::ListRegions,
+            &wire::ListRegionsRequest {},
+            |bytes, _, _| {
+                crate::region::regions_from_wire(
+                    wire::ListRegionsResponse::decode(bytes).map_err(decode_error)?,
+                )
             },
         )
     }
