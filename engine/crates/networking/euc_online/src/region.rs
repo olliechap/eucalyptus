@@ -213,8 +213,9 @@ impl RegionChoice {
         RegionPinger::new(regions.iter().map(|r| (r.id.clone(), r.beacon)), seed)
     }
 
-    /// The region to play in, from a finished ping: the preferred one when its beacon answered
-    /// under the limit, otherwise the lowest ping under the limit. `None` when no region is.
+    /// The region to play in, from a finished ping ([`PingVector::pick`]): with a preferred
+    /// region, that one when its beacon answered at or under the limit and otherwise none;
+    /// with no preference, the lowest ping at or under the limit.
     pub fn pick(&self, pings: &PingVector) -> Option<RegionId> {
         let preferred: Vec<RegionId> = self.preferred.iter().cloned().collect();
         pings.pick(self.max_rtt_ms, &preferred)

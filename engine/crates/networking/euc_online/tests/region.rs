@@ -41,7 +41,9 @@ fn a_table_is_never_empty_and_lists_each_region_once() {
     assert!(RegionTable::new(Vec::new()).is_err());
     assert!(RegionTable::new(vec![region("a", 1), region("a", 2)]).is_err());
     assert!(RegionTable::new(vec![region("A", 1)]).is_err());
-    let many = (0..=MAX_REGIONS).map(|i| region(&format!("r{i}"), 1)).collect();
+    let many = (0..=MAX_REGIONS)
+        .map(|i| region(&format!("r{i}"), 1))
+        .collect();
     assert!(RegionTable::new(many).is_err());
     let table = RegionTable::new(vec![region("b", 1), region("a", 2)]).unwrap();
     // The configured order, never sorted: the first is the default.
@@ -65,7 +67,10 @@ fn configured_regions_are_checked_against_the_fleet_regions_setting() {
     assert!(table.check_fleet_regions(" , ").is_ok());
     assert!(table.check_fleet_regions("us, eu, ap").is_ok());
     let err = table.check_fleet_regions("eu, ap").unwrap_err();
-    assert!(err.contains("`us`") && err.contains("online.fleet_regions"), "{err}");
+    assert!(
+        err.contains("`us`") && err.contains("online.fleet_regions"),
+        "{err}"
+    );
 }
 
 fn pings(samples: &[(&str, Option<u64>)]) -> PingVector {
@@ -74,7 +79,9 @@ fn pings(samples: &[(&str, Option<u64>)]) -> PingVector {
             .iter()
             .map(|(id, rtt)| RegionPing {
                 region: RegionId((*id).into()),
-                rtt_us: rtt.map(|ms| ms * 1000),
+                beacon: SocketAddr::from(([10, 0, 0, 1], 7000)),
+                median_us: rtt.map(|ms| ms * 1000),
+                answered: if rtt.is_some() { 5 } else { 0 },
             })
             .collect(),
     }
@@ -90,12 +97,19 @@ fn the_client_picks_from_its_settings() {
     };
     let measured = pings(&[("eu", Some(40)), ("us", Some(120)), ("ap", None)]);
     // No preference: the lowest ping under the limit.
-    assert_eq!(settings("", 150).pick(&measured), Some(RegionId("eu".into())));
-    // The preferred region wins while it is under the limit.
-    assert_eq!(settings("us", 150).pick(&measured), Some(RegionId("us".into())));
-    assert_eq!(settings("us", 100).pick(&measured), Some(RegionId("eu".into())));
-    // A region whose beacon did not answer is never picked, preferred or not.
-    assert_eq!(settings("ap", 150).pick(&measured), Some(RegionId("eu".into())));
+    assert_eq!(
+        settings("", 150).pick(&measured),
+        Some(RegionId("eu".into()))
+    );
+    // A preferred region is the only one picked: under the limit it wins, and over it, or
+    // with no answer from its beacon, there is no region (ONLN-06's rule: the player asked
+    // for that region, so the game says so and never moves them without asking).
+    assert_eq!(
+        settings("us", 150).pick(&measured),
+        Some(RegionId("us".into()))
+    );
+    assert_eq!(settings("us", 100).pick(&measured), None);
+    assert_eq!(settings("ap", 150).pick(&measured), None);
     assert_eq!(settings("", 30).pick(&measured), None);
     // Values outside the settings' ranges are as if unset.
     let odd = settings("Not A Region", 5);

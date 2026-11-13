@@ -1620,7 +1620,10 @@ pub fn regions_are_listed_and_a_session_runs_in_the_one_it_names<H: Harness>(h: 
     let (mut lead, _) = signed_in(h, "region-lead");
     let (mut alone, _) = signed_in(h, "region-alone");
     assert_eq!(call!(h, lead, list_regions()).unwrap(), regions);
-    let unknown = (StatusCode::InvalidArgument, crate::UNKNOWN_REGION.to_string());
+    let unknown = (
+        StatusCode::InvalidArgument,
+        crate::UNKNOWN_REGION.to_string(),
+    );
     // The same answer whether or not the caller could make a session at all.
     for id in ["nowhere", "LOCAL", " ", "a=b", "x".repeat(300).as_str()] {
         let id = RegionId(id.to_string());
@@ -1638,8 +1641,14 @@ pub fn regions_are_listed_and_a_session_runs_in_the_one_it_names<H: Harness>(h: 
     assert_eq!(session.region, second);
     // The party's session keeps the region it was made with.
     let again = call!(h, lead, create_private_session_in(ModeId(2), &first)).unwrap();
-    assert_eq!((again.id, again.region.clone()), (session.id, second.clone()));
-    assert_eq!(call!(h, lead, create_private_session(ModeId(2))).unwrap(), again);
+    assert_eq!(
+        (again.id, again.region.clone()),
+        (session.id, second.clone())
+    );
+    assert_eq!(
+        call!(h, lead, create_private_session(ModeId(2))).unwrap(),
+        again
+    );
     assert_eq!(
         call!(h, lead, join_session(session.id)).unwrap().region,
         second

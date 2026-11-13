@@ -239,8 +239,11 @@ impl Sessions for SessionsService {
         getrandom::fill(&mut id).map_err(|_| Status::internal("internal error"))?;
         let id = SessionId(u128::from_le_bytes(id));
         let now_s = self.clock.now_s();
+        let requested = &request.get_ref().region;
         let session = self.run(caller, |s, host, _| {
-            s.create_private_session(caller, id, mode, host.region.clone(), now_s)
+            // The region first: one fixed answer for an unknown id, whoever asks (ONLN-15).
+            let region = host.pick_region(requested)?;
+            s.create_private_session(caller, id, mode, region, now_s)
         })?;
         Ok(Response::new(wire::CreatePrivateSessionResponse {
             session: Some((&session).into()),
@@ -260,11 +263,11 @@ impl Sessions for SessionsService {
         let client = ClientId(random_u64()?);
         let now_ms = self.clock.now_ms();
         let allocation = self.run(caller, |s, host, limits| {
-            s.joinable_session(caller, id, now_ms / 1000)?;
+            let session = s.joinable_session(caller, id, now_ms / 1000)?;
             let token = limits.mint(host, caller, id, client, now_ms)?;
             s.add_player(caller, id);
             Ok(ServerAllocation {
-                region: host.region.clone(),
+                region: session.region,
                 endpoint: host.server,
                 token,
                 resource_class: ResourceClass(String::new()),
@@ -294,5 +297,33 @@ impl Sessions for SessionsService {
         let now_s = self.clock.now_s();
         self.run(caller, |s, _, _| s.end_session(caller, now_s).map(drop))?;
         Ok(Response::new(wire::EndSessionResponse {}))
+    }
+}
+
+/// The fleet's regions and their beacons (ONLN-15), from the session host's configuration.
+#[derive(Clone)]
+pub struct RegionsService {
+    store: Arc<dyn SocialStore>,
+}
+
+impl RegionsService {
+    pub fn new(store: Arc<dyn SocialStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[tonic::async_trait]
+impl crate::wire::regions_server::Regions for RegionsService {
+    async fn list_regions(
+        &self,
+        request: Request<wire::ListRegionsRequest>,
+    ) -> Result<Response<wire::ListRegionsResponse>, Status> {
+        let caller = caller(&request)?;
+        let mut out = None;
+        self.store
+            .sessions(caller, &mut |_, host, _| out = Some(host.list_regions()))
+            .map_err(store_status)?;
+        out.map(Response::new)
+            .ok_or_else(|| Status::internal("internal error"))
     }
 }
