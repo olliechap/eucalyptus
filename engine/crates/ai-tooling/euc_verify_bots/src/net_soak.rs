@@ -259,6 +259,11 @@ pub struct ClientRow {
     pub verdict_max_ticks: u64,
     pub interp_frames: u64,
     pub interp_starved_frames: u64,
+    /// Server ticks that ran this client's pawn on a synthesised input frame, because its own
+    /// had not arrived (reported). A press in such a frame is a shot the server never fires.
+    pub server_inputs_synthesized: u64,
+    /// Of those, ticks whose real frame arrived afterwards (reported).
+    pub server_inputs_late: u64,
 }
 
 /// One second of the run, over every client.
@@ -716,6 +721,8 @@ struct Track {
     /// Verdicts waiting for the client to hear the server's tick: (server tick, fired frame).
     judged: Vec<(u64, u64)>,
     seen_verdicts: BTreeSet<u32>,
+    /// The server's synthesised and late input counts for this client at T0.
+    synth0: (u64, u64),
     start: Option<[f64; 3]>,
     start_yaw: Option<f32>,
     travel_m: f64,
@@ -927,6 +934,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         t.t0 = counters(&scene, i);
         t.edge = t.t0;
         t.last = t.t0;
+        if let Some(stats) = scene.conn(i).and_then(|conn| {
+            lock(&scene.server_world)
+                .resource::<euc_netcode::ServerInputs>()
+                .and_then(|inputs| inputs.stats.get(&conn).copied())
+        }) {
+            t.synth0 = (stats.synthesized, stats.late);
+        }
     }
     let mut rows: Vec<ClientRow> = (0..n)
         .map(|client| ClientRow {
@@ -974,8 +988,8 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 }
                 if event.severity >= Severity::Review && report.anticheat.first.len() < 8 {
                     report.anticheat.first.push(format!(
-                        "tick {} {:?} {:?}",
-                        event.at_tick, event.kind, event.subject
+                        "tick {} {:?} {:?} {:?}",
+                        event.at_tick, event.kind, event.subject, event.detail
                     ));
                 }
             }
@@ -1209,6 +1223,14 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         row.resimulated_ticks = now.resimulated.saturating_sub(t.t0.resimulated);
         row.interp_frames = now.interp_frames.saturating_sub(t.t0.interp_frames);
         row.interp_starved_frames = now.interp_starved.saturating_sub(t.t0.interp_starved);
+        if let Some(stats) = scene.conn(i).and_then(|conn| {
+            lock(&scene.server_world)
+                .resource::<euc_netcode::ServerInputs>()
+                .and_then(|inputs| inputs.stats.get(&conn).copied())
+        }) {
+            row.server_inputs_synthesized = stats.synthesized.saturating_sub(t.synth0.0);
+            row.server_inputs_late = stats.late.saturating_sub(t.synth0.1);
+        }
         if let Some(stats) = scene
             .conn(i)
             .and_then(|conn| lock(&scene.replication).client_stats(conn))
