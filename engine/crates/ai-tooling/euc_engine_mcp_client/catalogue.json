@@ -4048,6 +4048,34 @@
           "examples": [
             {
               "args": {
+                "session": "n1"
+              },
+              "title": "Close a session"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_close",
+          "permission": "net.simulate",
+          "summary": "Closes a networked session and frees its place in the server's count. It closes only networked sessions, so whoever may open one may close it; `session_close` works too, for a caller with `session.manage`.",
+          "title": "Close a networked session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "client": 1,
                 "session": "n1"
               },
