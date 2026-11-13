@@ -522,6 +522,10 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
   `unmatched_window_s`, `unmatched_share`. `integrity_required` and `heartbeat_s` are also
   `restart: true`: the plugin reads them once when it is built, so the client's interval and
   the server's window cannot drift. The five `anticheat.visibility_*` keys stay not live.
+  - **Follow-up (PR review N3, 2026-11-13).** The other 18 live keys are `restart: true` too:
+    all 20 are read once in `AntiCheatServerConfig::from_values`, so a change in a running
+    server did nothing and the catalogue did not say so. `RESTART_SETTING_KEYS` is now the 20
+    keys. A reload path would be its own WP.
 - **What the check proves.** A client that reports the digests of an unmodified install passes.
   A modified client can send honest digests by design: there is no nonce, no signature and no
   kernel component. The check is a tripwire for naive tampering and for stale or broken
@@ -562,6 +566,21 @@ that fail to open (`reviews/tran17-pr384-review.md`, N1).
     client attested and heartbeating, and no notice or kick. Rollbacks per client are the
     same as `main` at `d1c4fad`: [37, 39, 36, 38, 23, 22, 22, 24] in the two-minute soak and
     [0, 0, 27, 0] in the bot fill, whose seat tally is also unchanged (205 `Info`, 0 `Review`).
+  - **Follow-up (PR review N1, N2, N4, N5, 2026-11-13).**
+    - N2: the two-minute soak's output on the merged tree is `ci-logs/acht10-two-minute.log`
+      (rollbacks [37, 39, 36, 38, 23, 22, 22, 24]); `ci-logs/netc22-soaks.log` has the same
+      run again at `ddcb5bf`, with the commit and tree header.
+    - N1: every honest connection in the `cross_continent` soaks counts one
+      `malformed_packets` at about tick 488, filed as an `Info` code 9. TRAN-20 is filed to
+      find the source. Until it reports, code 9 is not evidence for ACHT-07.
+    - N4: `every_live_key_reaches_what_reads_it` calls the plugin's constructors, not the
+      built plugin. Two keys go end to end through the plugin (`heartbeat_s`,
+      `integrity_required`); the rest do not, and a version that reads `AntiCheatHandle` is
+      left as optional.
+    - N5: the mutation logs (`acht10-mut-no-notice.txt`, `acht10-mut-no-kick.txt`) now carry a
+      header with the commit they were taken over. CI logs from this thread name the
+      `CARGO_PROFILE_*` and `CARGO_INCREMENTAL` overrides in their header by hand; `xtask ci`
+      does not print them.
 - **Harness.** `euc_gameplay_net::harness::Setup` gained `channels`, `server_plugins` and
   `client_plugins` hooks so a test adds plugins beside netcode's; no shipped behaviour changed.
 - **Pinned numbers changed.** None. New pins: the four kind bytes, the four notice codes, the
