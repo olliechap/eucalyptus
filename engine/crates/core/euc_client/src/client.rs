@@ -411,7 +411,7 @@ impl Client {
         match (input.pad_backend(), input.pad_error()) {
             (euc_platform::GamepadBackend::Native, _) => eprintln!("{program}: gamepads: SDL3"),
             (euc_platform::GamepadBackend::Gilrs, Some(e)) => {
-                eprintln!("{program}: gamepads: gilrs, the fallback (SDL: {e})")
+                eprintln!("{program}: gamepads: gilrs (SDL: {e})")
             }
             (euc_platform::GamepadBackend::Gilrs, None) => eprintln!("{program}: gamepads: gilrs"),
             (euc_platform::GamepadBackend::Headless, Some(e)) => {
