@@ -171,10 +171,10 @@ fn number_before(cell: &str, unit: &str) -> Result<f64, String> {
     };
     let words: Vec<&str> = cell.split_whitespace().collect();
     for (at, word) in words.iter().enumerate() {
-        if let Some(number) = word.strip_suffix(unit).filter(|n| !n.is_empty()) {
-            if let Some(value) = clean(number) {
-                return Ok(value);
-            }
+        if let Some(number) = word.strip_suffix(unit).filter(|n| !n.is_empty())
+            && let Some(value) = clean(number)
+        {
+            return Ok(value);
         }
         if word
             .trim_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '%')
@@ -570,7 +570,7 @@ fn moves(buttons: &[&str]) -> bool {
 /// Pair `i / 2` along x: one player at z = 5 facing +Z, its partner 8 m further on facing back.
 pub fn place(i: usize) -> (WorldPos, f32) {
     let x = -16.0 + 3.2 * (i / 2) as f64;
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         (wp(x, 0.0, 5.0), std::f32::consts::PI)
     } else {
         (wp(x, 0.0, 13.0), 0.0)
@@ -913,11 +913,11 @@ impl Detectors {
 
     fn observe(&mut self, player: usize, obs: &DetectorObservation, tick: u64) {
         for d in &mut self.per_player[player] {
-            if let Some(finding) = d.observe(obs, tick) {
-                if self.found.len() < 16 {
-                    self.found
-                        .push(format!("{}: {}", d.name(), finding.message));
-                }
+            if let Some(finding) = d.observe(obs, tick)
+                && self.found.len() < 16
+            {
+                self.found
+                    .push(format!("{}: {}", d.name(), finding.message));
             }
         }
     }
