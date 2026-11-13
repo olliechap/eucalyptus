@@ -3293,6 +3293,25 @@ fn span(start: usize, end: usize) -> (u32, u32) {
     )
 }
 
+/// One of `base`'s components, its bits and bytes, and `target`'s bits and bytes for it.
+type Paired<'a> = (ComponentNetId, u32, &'a [u8], Option<(u32, &'a [u8])>);
+
+/// `target`'s value for each of `base`'s components: both are in id order, so one walk pairs
+/// them.
+fn paired<'a>(base: &'a StateBuf, target: &'a StateBuf) -> impl Iterator<Item = Paired<'a>> + 'a {
+    let mut targets = target.iter().peekable();
+    base.iter().map(move |(id, b, bytes)| {
+        while targets.peek().is_some_and(|&(t, _, _)| t < id) {
+            targets.next();
+        }
+        let now = targets
+            .peek()
+            .filter(|&&(t, _, _)| t == id)
+            .map(|&(_, bits, now)| (bits, now));
+        (id, b, bytes, now)
+    })
+}
+
 /// A delta body into `arena`: the changed mask over `base`'s components, each change, then the
 /// additions. `empty` when nothing differs.
 fn write_delta_body(
@@ -3303,15 +3322,29 @@ fn write_delta_body(
     target: &StateBuf,
 ) -> Option<Body> {
     let parts_start = parts.len();
+    // Both states are in id order, so one walk of the two pairs each of `base`'s components
+    // with `target`'s, and counts what `target` adds.
     // An upper bound: the mask, each changed component's delta, the additions.
     let mut bound = base.len() as u64 + 1 + 64;
-    for (id, _, _) in base.iter() {
-        let c = registry.component(id)?;
-        bound += 1 + u64::from(c.max_delta_bits);
-    }
     let mut additions = 0u64;
-    for (id, b, _) in target.iter() {
-        if base.get(id).is_none() {
+    {
+        let mut targets = target.iter().peekable();
+        for (id, _, _) in base.iter() {
+            let c = registry.component(id)?;
+            bound += 1 + u64::from(c.max_delta_bits);
+            while let Some(&(t, b, _)) = targets.peek() {
+                if t >= id {
+                    break;
+                }
+                additions += 1;
+                bound += 24 + u64::from(b);
+                targets.next();
+            }
+            if targets.peek().is_some_and(|&(t, _, _)| t == id) {
+                targets.next();
+            }
+        }
+        for (_, b, _) in targets {
             additions += 1;
             bound += 24 + u64::from(b);
         }
@@ -3322,17 +3355,17 @@ fn write_delta_body(
     let mut w = BitWriter::new(&mut arena[start..start + len]);
     let mut empty = additions == 0;
     let written = (|| {
-        for (id, b, bytes) in base.iter() {
-            let changed = target.get(id) != Some((b, bytes));
+        for (_, b, bytes, now) in paired(base, target) {
+            let changed = now != Some((b, bytes));
             empty &= !changed;
             w.write_bool(changed)?;
         }
-        for (id, b, bytes) in base.iter() {
-            if target.get(id) == Some((b, bytes)) {
+        for (id, b, bytes, now) in paired(base, target) {
+            if now == Some((b, bytes)) {
                 continue;
             }
             let before = w.bits_written();
-            match target.get(id) {
+            match now {
                 Some((_, now)) => {
                     w.write_bool(true)?;
                     let c = registry
