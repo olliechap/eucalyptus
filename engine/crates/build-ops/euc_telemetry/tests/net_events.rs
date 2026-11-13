@@ -93,7 +93,7 @@ fn golden() -> PathBuf {
 fn the_engine_registry_matches_its_golden() {
     let registry = EventRegistry::engine().unwrap();
     let now = serde_json::to_string_pretty(registry.schemas()).unwrap() + "\n";
-    if std::env::var_os("EUC_BLESS").is_some() {
+    if std::env::var("EUC_BLESS").as_deref() == Ok("1") {
         std::fs::create_dir_all(golden().parent().unwrap()).unwrap();
         std::fs::write(golden(), &now).unwrap();
     }
@@ -104,42 +104,83 @@ fn the_engine_registry_matches_its_golden() {
     );
 }
 
-/// Append-only, and not from the golden, so blessing cannot hide a break: the events that
-/// shipped before TELE-04 keep their order, and their props keep their order and kinds at the
-/// front. New props and events go after them.
+/// Append-only, and not from the golden, so blessing cannot hide a break. Every event that has
+/// shipped keeps its place, its consent class and its account flag; its props keep their order
+/// and kinds at the front; and each closed value list keeps its values at the front. New props,
+/// values and events go after them. Add a row here in the change that ships an event.
 #[test]
 fn shipped_events_only_ever_grow_at_the_end() {
     use PropKind::{Bool, Float, Int, Str};
-    let shipped: [(&str, &[(&str, PropKind)]); 7] = [
-        (
-            "perf.frame",
-            &[
+    struct Shipped {
+        name: &'static str,
+        class: EventClass,
+        account: bool,
+        props: &'static [(&'static str, PropKind)],
+        values: &'static [(&'static str, &'static [&'static str])],
+    }
+    let shipped: [Shipped; 13] = [
+        Shipped {
+            name: "perf.frame",
+            class: EventClass::Perf,
+            account: false,
+            props: &[
                 ("frame_ms", Float),
                 ("hitch", Bool),
                 ("cell", Int),
                 ("tick_us", Int),
                 ("down_bytes", Int),
             ],
-        ),
-        (
-            "perf.hitch",
-            &[("frame_ms", Float), ("budget_ms", Float), ("cell", Int)],
-        ),
-        (
-            "net.stats",
-            &[
+            values: &[],
+        },
+        Shipped {
+            name: "perf.hitch",
+            class: EventClass::Perf,
+            account: false,
+            props: &[("frame_ms", Float), ("budget_ms", Float), ("cell", Int)],
+            values: &[],
+        },
+        Shipped {
+            name: "net.stats",
+            class: EventClass::Perf,
+            account: false,
+            props: &[
                 ("rtt_ms", Float),
                 ("loss_pct", Float),
                 ("down_bytes", Int),
                 ("up_bytes", Int),
+                ("jitter_ms", Float),
+                ("resends", Int),
+                ("mtu", Int),
+                ("window_ms", Int),
             ],
-        ),
-        ("session.start", &[("mode", Str)]),
-        ("session.end", &[("seconds", Float), ("crashed", Bool)]),
-        ("crash", &[("top_frame", Str), ("frames", Int)]),
-        (
-            "settings.applied",
-            &[
+            values: &[],
+        },
+        Shipped {
+            name: "session.start",
+            class: EventClass::Session,
+            account: true,
+            props: &[("mode", Str)],
+            values: &[],
+        },
+        Shipped {
+            name: "session.end",
+            class: EventClass::Session,
+            account: true,
+            props: &[("seconds", Float), ("crashed", Bool)],
+            values: &[],
+        },
+        Shipped {
+            name: "crash",
+            class: EventClass::Crash,
+            account: false,
+            props: &[("top_frame", Str), ("frames", Int)],
+            values: &[],
+        },
+        Shipped {
+            name: "settings.applied",
+            class: EventClass::Session,
+            account: false,
+            props: &[
                 ("preset", Str),
                 ("width", Int),
                 ("height", Int),
@@ -148,20 +189,190 @@ fn shipped_events_only_ever_grow_at_the_end() {
                 ("hdr", Bool),
                 ("device_kind", Str),
             ],
-        ),
+            values: &[],
+        },
+        Shipped {
+            name: "net.connect",
+            class: EventClass::Session,
+            account: false,
+            props: &[("handshake_ms", Int), ("mtu", Int)],
+            values: &[],
+        },
+        Shipped {
+            name: "net.disconnect",
+            class: EventClass::Session,
+            account: false,
+            props: &[("reason", Str), ("seconds", Float)],
+            values: &[(
+                "reason",
+                &[
+                    "timeout",
+                    "closed",
+                    "removed",
+                    "token_expired",
+                    "protocol_error",
+                    "server_full",
+                    "layout_mismatch",
+                    "other",
+                ],
+            )],
+        },
+        Shipped {
+            name: "net.prediction",
+            class: EventClass::Perf,
+            account: false,
+            props: &[
+                ("rollbacks", Int),
+                ("resimulated", Int),
+                ("resyncs", Int),
+                ("too_old", Int),
+                ("interp_starved_pct", Float),
+                ("interp_delay_ms", Float),
+                ("window_ms", Int),
+            ],
+            values: &[],
+        },
+        Shipped {
+            name: "net.server",
+            class: EventClass::Perf,
+            account: false,
+            props: &[
+                ("connections", Int),
+                ("bots", Int),
+                ("rtt_p50_ms", Float),
+                ("rtt_p95_ms", Float),
+                ("loss_pct", Float),
+                ("up_bytes", Int),
+                ("down_bytes", Int),
+                ("connects", Int),
+                ("disconnects", Int),
+                ("timeouts", Int),
+            ],
+            values: &[],
+        },
+        Shipped {
+            name: "online.session",
+            class: EventClass::Session,
+            account: false,
+            props: &[
+                ("action", Str),
+                ("mode_id", Int),
+                ("region", Str),
+                ("players", Int),
+                ("wait_ms", Int),
+            ],
+            values: &[("action", &["create", "join", "matched", "leave", "end"])],
+        },
+        Shipped {
+            name: "online.error",
+            class: EventClass::Session,
+            account: false,
+            props: &[
+                ("service", Str),
+                ("call", Str),
+                ("kind", Str),
+                ("status", Str),
+            ],
+            values: &[
+                (
+                    "service",
+                    &["accounts", "parties", "social", "matchmaker", "sessions"],
+                ),
+                (
+                    "call",
+                    &[
+                        "login",
+                        "get_profile",
+                        "get_profile_bytes",
+                        "put_profile_bytes",
+                        "export_account",
+                        "delete_account",
+                        "create_party",
+                        "get_party",
+                        "invite_to_party",
+                        "list_invites",
+                        "accept_invite",
+                        "decline_invite",
+                        "leave_party",
+                        "kick_member",
+                        "set_presence",
+                        "get_presence",
+                        "block",
+                        "unblock",
+                        "list_blocked",
+                        "queue",
+                        "accept",
+                        "create_private_session",
+                        "join_session",
+                        "get_session",
+                        "end_session",
+                    ],
+                ),
+                (
+                    "kind",
+                    &[
+                        "status",
+                        "timeout",
+                        "transport",
+                        "bad_reply",
+                        "not_logged_in",
+                        "cancelled",
+                    ],
+                ),
+                (
+                    "status",
+                    &[
+                        "none",
+                        "cancelled",
+                        "unknown",
+                        "invalid_argument",
+                        "deadline_exceeded",
+                        "not_found",
+                        "already_exists",
+                        "permission_denied",
+                        "resource_exhausted",
+                        "failed_precondition",
+                        "aborted",
+                        "out_of_range",
+                        "unimplemented",
+                        "internal",
+                        "unavailable",
+                        "data_loss",
+                        "unauthenticated",
+                    ],
+                ),
+            ],
+        },
     ];
     let registry = EventRegistry::engine().unwrap();
     let schemas = registry.schemas();
-    for (i, (name, props)) in shipped.iter().enumerate() {
+    assert!(
+        schemas.len() >= shipped.len(),
+        "a shipped event was removed"
+    );
+    for (i, want) in shipped.iter().enumerate() {
         let schema = &schemas[i];
-        assert_eq!(schema.name, *name, "event {i} moved");
+        let name = want.name;
+        assert_eq!(schema.name, name, "event {i} moved");
+        assert_eq!(schema.class, want.class, "{name} changed consent class");
+        assert_eq!(
+            schema.account, want.account,
+            "{name}'s account flag changed"
+        );
         let head: Vec<(&str, PropKind)> = schema
             .props
             .iter()
-            .take(props.len())
+            .take(want.props.len())
             .map(|(n, k)| (n.as_str(), *k))
             .collect();
-        assert_eq!(head, *props, "{name}'s shipped props changed");
+        assert_eq!(head, want.props, "{name}'s shipped props changed");
+        for (prop, values) in want.values {
+            let now = schema
+                .allowed(prop)
+                .unwrap_or_else(|| panic!("{name}.{prop} lost its value list"));
+            let head: Vec<&str> = now.iter().take(values.len()).map(String::as_str).collect();
+            assert_eq!(head, *values, "{name}.{prop}'s shipped values changed");
+        }
     }
     // `settings.applied` is fixed at seven by player settings (SET-07).
     assert_eq!(schemas[6].props.len(), 7);

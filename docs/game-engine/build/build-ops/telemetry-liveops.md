@@ -164,8 +164,11 @@ nearest rank. Kicked and banned are one code, `removed`; a reason this build doe
 `valid_region` and the value lint. Nothing in the engine calls the reporters yet: a game wires
 them where it owns its endpoint and online client (the ruling's O5 is not built, nor O2 or O3).
 `EventRegistry::event` allocates the event's props, as it did before this WP; the reporters
-check consent and the cadence first, so a frame between samples builds nothing. The R10 pre-merge
-steps and the R11 golden were signed as Person check (delegated, Decision Maker, 2026-11-13).
+check consent and the cadence first, so a frame between samples builds nothing. The two R10
+pre-merge steps were approved in reviews/tele04-plan-review.md (2026-11-12); the R11 golden is
+signed in reviews/tele04-pr414-review.md: Person check (delegated, Decision Maker, 2026-11-13).
+The append-only guard lists all thirteen events with their class, account flag and value lists,
+and the golden is rewritten only when `EUC_BLESS` is exactly `1`.
 Mutations that fail a test: the `ipv4:port` lint off, declared values unchecked, the open window
 kept across a consent withdrawal, totals in place of deltas, a saturating reconnect delta,
 `net.connect` emitted by the server, a connecting slot counted as a link, bots added to
@@ -522,6 +525,28 @@ props, with rules for data already stored. Until this is done no `net.*` or `onl
 changes again (reviews/tele04-plan-review.md, R13).
 
 **Spec.** Module spec, "Network and session events". A person reviews the stored-data rules.
+
+### TELE-17 Wire the network reporters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TELE-04 | todo |
+
+**Scope.** TELE-04 built the reporters and nothing in the engine calls them. Wire them in:
+
+- **`euc_client` online errors.** `euc_client` already holds a `TelemetryClient`, and `roaming.rs`
+  sees every `OnlineError` of its calls. Route those through `report_online_error`.
+- **A networked client and server.** The `euc_gameplay_net` host, or whichever engine crate first
+  runs a networked client loop or a dedicated server with telemetry, calls `NetReporter` and
+  `ServerNetReporter`. Include the test TELE-04's R4 left for this WP: the server's
+  `TelemetryClient` session id is random per process run and is never the online session id.
+- **Docs.** `docs/games.md` gets a short "what a game wires" note for a game that owns its
+  endpoint.
+
+No new event and no change to a shipped one (TELE-16). The async-runtime and layering rules hold:
+`euc_telemetry`'s `net` feature stays off by default.
+
+**Spec.** Module spec, "Network and session events" (reviews/tele04-pr414-review.md, C4).
 
 ## Module rules for implementers
 
