@@ -60,9 +60,9 @@ pub use snapshot::{
     SNAPSHOT_VERSION,
 };
 pub use tick_interp::{
-    publish_tick_alpha, record_previous, register_tick_interpolation, NoTickInterpolation,
-    PreviousTransform, TickAlpha, TickInterpolationPlugin, TickRecorder, PUBLISH_ALPHA_ORDER,
-    RECORD_PREVIOUS_ORDER,
+    publish_tick_alpha, record_previous, register_tick_interpolation, reset_tick_alpha,
+    NoTickInterpolation, PreviousTransform, TickAlpha, TickInterpolationPlugin, TickRecorder,
+    PUBLISH_ALPHA_ORDER, RECORD_PREVIOUS_ORDER, RESET_ALPHA_ORDER,
 };
 pub use types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,

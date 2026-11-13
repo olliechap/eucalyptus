@@ -423,9 +423,16 @@ plugin on the server and every client, and NETC-20's leading-edge control still 
 press in the head. `EUC_HARNESS_TICK_INTERPOLATION=1` runs the whole `euc_gameplay_net` suite
 with the plugin in every scene. Cost on the 4-vCPU cloud VM, release: the record 34 ns an
 entity, a blended drawn pose 53 ns against 24 ns at alpha 1. A tracked moving instance changes
-every frame instead of every tick. Left for other WPs: `GpuScene::teleport` on a snap (motion
-vectors), animation pose rows between ticks, 2D entities, one `Quat::slerp` in `euc_math` in
-place of the four copies, and starting netcode's `HandBack` from the interpolated drawn pose.
+every frame instead of every tick. The blended drawn pose is over the extraction row's 40 ns
+target and under its 80 ns hard limit; the renderer spec records it as an exception, with no
+baseline change. Left for other WPs: `GpuScene::teleport` on a snap, for motion vectors
+(REND-28), 2D entities (REND-29), animation pose rows between ticks (ANIM-16), one `Quat::slerp`
+in `euc_math` in place of the four copies (MATH-11), and starting netcode's `HandBack` from the
+interpolated drawn pose (NETC-23). After the #411 review: the alpha is also reset to 1 as a frame
+begins (`reset_tick_alpha`, first in `PumpOs`), so a re-simulation in `NetReceive` never reads
+the alpha the last frame drew with (`net_receive_never_sees_the_last_frames_alpha`), and
+`alpha_zero_and_below_are_the_previous_pose_bit_for_bit` holds the endpoint over 256 seeded
+rotation pairs.
 
 ### REND-18 Canvas at its own resolution and quad transforms
 
@@ -1358,6 +1365,32 @@ the adapter allows ahead of a normal one. Every frame fails while it is queued, 
 removed the normal stream draws, which the old code dropped. The RHI test device cannot fail one
 `write_texture` on demand, so the band retry has no test of its own.
 
+
+### REND-28 Motion vectors across a tick-interpolation snap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-17 | todo |
+
+**Scope.** When a tracked entity snaps (`PreviousTransform::snap`, a teleport or respawn), its instance calls
+`GpuScene::teleport` on the frame that draws the new pose, so motion vectors and temporal
+upscaling do not smear it across the map. Test: a snapped instance's motion vector is zero on that
+frame and normal on the next.
+
+**Spec.** Renderer spec, Implementation status (REND-17); physics spec `PreviousTransform`.
+
+### REND-29 Tick interpolation for 2D entities
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-17 | todo |
+
+**Scope.** 2D entities drawn on the pixel canvas move between their last two tick poses at `TickAlpha`, as 3D
+instances do: a 2D transform is tracked, recorded and blended by the same record and alpha, and
+snaps the same way. Test: a sprite at constant speed is drawn evenly spaced at 240 Hz on a 60 Hz
+tick, and alpha 1 draws today's pixels.
+
+**Spec.** Renderer spec, Implementation status (REND-17); the 2D canvas sections.
 
 ## Module rules for implementers
 

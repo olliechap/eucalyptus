@@ -229,6 +229,20 @@ its tests passing unchanged. The tools reach a session through the session acces
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### ANIM-16 Pose rows between ticks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-17 | todo |
+
+**Scope.** A skinned character's pose is drawn between its last two tick poses at `TickAlpha`, so limbs
+move at the frame rate as the root already does (REND-17): the previous tick's pose rows are kept
+for drawn characters and blended in extraction, never in the simulation. A snap of the root snaps
+the pose. Tests: a walking character's hand moves every frame at 240 Hz on a 60 Hz tick; alpha 1
+draws today's pose bit for bit; no pose row is kept for a character that is not drawn.
+
+**Spec.** This module's spec; renderer spec, Implementation status (REND-17).
+
 ## Module rules for implementers
 
 1. `evaluate` is pure and allocation-free; hashes match across worker counts.

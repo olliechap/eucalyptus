@@ -7,11 +7,13 @@
 //! - [`PreviousTransform`] is the pose a tracked entity had when the current tick began. It is
 //!   stored sparse, so tracking never moves an entity between archetype tables, and it is not
 //!   reflected, so it is in no snapshot, state hash, rollback or replicated state.
-//! - [`TickAlpha`] is the frame's interpolation factor. [`record_previous`] sets it to 1 as
-//!   each tick begins, and at 1 [`drawn_transform`](crate::drawn_transform) is exactly the
-//!   pose it was before interpolation existed. So everything that runs between a frame's first
-//!   tick and the alpha's publication (`Tick`, `PostTick`, `NetSend`, `AgentSync`) sees the
-//!   uninterpolated drawn pose, and the simulation cannot read a frame's alpha.
+//! - [`TickAlpha`] is the frame's interpolation factor. It is 1 from the start of a frame
+//!   ([`reset_tick_alpha`], in `PumpOs`) and again as each tick begins ([`record_previous`]),
+//!   and at 1 [`drawn_transform`](crate::drawn_transform) is exactly the pose it was before
+//!   interpolation existed. Only `LateLatch`, `Extract` and `Present` see the frame's alpha.
+//!   Everything before them (`PumpOs`, `InputSample`, `NetReceive`, where netcode
+//!   re-simulates, `Tick`, `PostTick`, `NetSend`, `AgentSync`) sees the uninterpolated drawn
+//!   pose, so the simulation cannot read a frame's alpha.
 //! - Tracked by default: every entity with a [`WorldTransform`], a dynamic or kinematic
 //!   [`RigidBody`], no `ChildOf` and no [`NoTickInterpolation`], from the first record after
 //!   it has all three, at its pose then (never from a default pose). A child is never tracked
@@ -25,10 +27,11 @@
 //! current pose until the next tick begins. There is no distance heuristic: a fast projectile
 //! moves metres a tick.
 //!
-//! Wiring. Under the kernel's frame loop, [`TickInterpolationPlugin`] records at
-//! [`RECORD_PREVIOUS_ORDER`] in `Tick`, before anything moves an entity (netcode's prediction
-//! runs at -10, the world schedule at 0), and publishes the clock's alpha at
-//! [`PUBLISH_ALPHA_ORDER`] in `LateLatch`. A game that steps its world by hand calls
+//! Wiring. Under the kernel's frame loop, [`TickInterpolationPlugin`] resets the alpha to 1
+//! first in `PumpOs`, records at [`RECORD_PREVIOUS_ORDER`] in `Tick`, before anything moves an
+//! entity (netcode's prediction runs at -10, the world schedule at 0), and publishes the
+//! clock's alpha at [`PUBLISH_ALPHA_ORDER`] in `LateLatch`. A game that steps its world by hand
+//! calls [`reset_tick_alpha`] as its frame begins (before it receives from the network),
 //! [`TickRecorder::record`] before each tick and [`publish_tick_alpha`] before it draws. Only
 //! windowed clients install either: servers, bots, scenarios and determinism runs record
 //! nothing and draw at alpha 1.
@@ -51,6 +54,9 @@ pub const RECORD_PREVIOUS_ORDER: i32 = -100;
 /// The order the frame's alpha is published at in `LateLatch`: before `input.late_latch` (0)
 /// and any frame presentation after it.
 pub const PUBLISH_ALPHA_ORDER: i32 = -100;
+
+/// The order the alpha is reset at in `PumpOs`: first in the frame.
+pub const RESET_ALPHA_ORDER: i32 = i32::MIN;
 
 const PREVIOUS_NAME: &str = "euc_physics::PreviousTransform";
 const OPT_OUT_NAME: &str = "euc_physics::NoTickInterpolation";
@@ -286,6 +292,16 @@ pub fn publish_tick_alpha(world: &mut World, clock_alpha: f32, ticks_ran: u32, t
     set_alpha(world, alpha);
 }
 
+/// Sets the alpha back to 1 as a frame begins, so nothing before the frame's `LateLatch` reads
+/// the alpha the last frame drew with: netcode re-simulates in `NetReceive`, before the frame's
+/// first tick resets it. Does nothing in a world with no [`TickAlpha`], and leaves a paused
+/// game's hold as it is.
+pub fn reset_tick_alpha(world: &mut World) {
+    if let Some(slot) = world.resource_mut::<TickAlpha>() {
+        slot.0 = 1.0;
+    }
+}
+
 /// The frame's alpha when it asks for a blend: `None` at 1 or above, or with no [`TickAlpha`].
 pub(crate) fn blend_alpha(world: &World) -> Option<f32> {
     let alpha = world.resource::<TickAlpha>()?.0;
@@ -456,6 +472,17 @@ impl EnginePlugin for TickInterpolationPlugin {
         if let Ok(mut world) = self.world.lock() {
             register_tick_interpolation(&mut world);
         }
+        let world = self.world.clone();
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::PumpOs,
+            RESET_ALPHA_ORDER,
+            "physics.reset_tick_alpha",
+            move |_| {
+                if let Ok(mut world) = world.lock() {
+                    reset_tick_alpha(&mut world);
+                }
+            },
+        );
         let world = self.world.clone();
         let mut recorder = TickRecorder::new();
         app.frame_loop_mut().add_phase_callback(

@@ -595,8 +595,10 @@ fn follow_pawns(world: &mut World) {
             continue;
         }
         if world.get::<Predicted>(e).is_some() {
-            // A client's pawn has no `RigidBody` for tick interpolation to find it by, so it
-            // is tracked here, when the world interpolates at all (REND-17). Drawn only.
+            // A predicted pawn may have no `RigidBody` for tick interpolation to find it by: the
+            // branch below gives a kinematic one only to a pawn first seen without
+            // `CharacterMovement`, and a pawn predicted from its first tick has that already. So
+            // it is tracked here, when the world interpolates at all (REND-17). Drawn only.
             if world.resource::<TickAlpha>().is_some() {
                 PreviousTransform::track(world, e);
             }

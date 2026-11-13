@@ -145,6 +145,125 @@ fn the_endpoints_are_exact_and_halfway_is_on_the_short_arc() {
     assert_eq!(drawn_transform(&world, e), Some(from));
 }
 
+/// P2 of the #411 review. `WorldTransform::interpolated` itself, not through the published
+/// alpha (which clamps): alpha 0 and any negative alpha are the previous pose bit for bit, over
+/// seeded rotation pairs at small and large angles. A slerp at 0 followed by a renormalise
+/// changes the last bit of about a third of unit quaternions, so the endpoint must not be
+/// computed.
+#[test]
+fn alpha_zero_and_below_are_the_previous_pose_bit_for_bit() {
+    fn bits(t: &WorldTransform) -> ([u64; 3], [u32; 4]) {
+        let (p, q) = (t.position.0, t.rotation);
+        (
+            [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+            [q.x.to_bits(), q.y.to_bits(), q.z.to_bits(), q.w.to_bits()],
+        )
+    }
+    let mut rng = euc_math::Rng::stream(0x0411, euc_math::StreamId(2));
+    let unit = |rng: &mut euc_math::Rng| {
+        let axis = Vec3::new(rng.f32() - 0.5, rng.f32() - 0.5, rng.f32() - 0.5);
+        let axis = if axis.length() < 1e-3 {
+            Vec3::Y
+        } else {
+            axis.normalize_or_zero()
+        };
+        (axis, (rng.f32() - 0.5) * 6.0)
+    };
+    let mut changed_by_slerp = 0;
+    for i in 0..256 {
+        let (axis, angle) = unit(&mut rng);
+        let from = WorldTransform {
+            position: wp(
+                f64::from(rng.f32()) * 1.0e6,
+                f64::from(rng.f32()) * 100.0,
+                -f64::from(rng.f32()) * 1.0e6,
+            ),
+            rotation: Quat::from_axis_angle(axis, angle),
+        };
+        // Even pairs turn a little (the small-angle branch), odd ones a lot.
+        let turn = if i % 2 == 0 {
+            0.002
+        } else {
+            0.5 + rng.f32() * 2.5
+        };
+        let (axis, _) = unit(&mut rng);
+        let to = WorldTransform {
+            position: from.position.offset(Vec3::new(0.25, -0.5, 1.0)),
+            rotation: mul(Quat::from_axis_angle(axis, turn), from.rotation),
+        };
+        let previous = PreviousTransform {
+            pose: from,
+            teleport: false,
+        };
+        for alpha in [0.0, -0.0, -0.5, -1.0e9, f32::NEG_INFINITY] {
+            let got = to.interpolated(Some(&previous), alpha);
+            assert_eq!(bits(&got), bits(&from), "pair {i}, alpha {alpha}");
+        }
+        // The same pose just above 0 is computed, and close to the previous one.
+        let near = to.interpolated(Some(&previous), 1.0e-6);
+        changed_by_slerp += u32::from(bits(&near).1 != bits(&from).1);
+        assert!((near.position.0.x - from.position.0.x).abs() < 1e-5);
+    }
+    assert!(changed_by_slerp > 0, "no pair's rotation was ever computed");
+}
+
+/// P1 of the #411 review. Netcode re-simulates in `NetReceive`, before the frame's first tick:
+/// it must read today's pose, not the alpha the last frame drew with.
+#[test]
+fn net_receive_never_sees_the_last_frames_alpha() {
+    let shared = Arc::new(Mutex::new(world()));
+    let pawn = body(
+        &mut shared.lock().unwrap(),
+        wp(0.0, 0.0, 0.0),
+        RigidBody::kinematic(),
+    );
+    let mut app = App::new(AppDesc::default()).unwrap();
+    app.add_plugin(&TickInterpolationPlugin::new(shared.clone()))
+        .unwrap();
+    let world = shared.clone();
+    app.frame_loop_mut()
+        .add_phase_callback(FramePhase::Tick, -10, "test.predict", move |_| {
+            move_x(&mut world.lock().unwrap(), pawn, 1.0);
+        });
+    // What the frame before drew with, and what a re-simulation reads at the next frame's start.
+    let drew = Arc::new(Mutex::new(1.0f32));
+    let (world, last) = (shared.clone(), drew.clone());
+    app.frame_loop_mut()
+        .add_phase_callback(FramePhase::Present, 0, "test.drawn", move |_| {
+            let world = world.lock().unwrap();
+            *last.lock().unwrap() = world.resource::<TickAlpha>().map_or(1.0, |a| a.0);
+        });
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (world, log, last) = (shared.clone(), seen.clone(), drew.clone());
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::NetReceive,
+        i32::MIN,
+        "test.resimulate",
+        move |_| {
+            let world = world.lock().unwrap();
+            let today = *world.get::<WorldTransform>(pawn).unwrap();
+            log.lock().unwrap().push((
+                *last.lock().unwrap(),
+                world.resource::<TickAlpha>().map(|a| a.0),
+                drawn_transform(&world, pawn) == Some(today),
+            ));
+        },
+    );
+    let rate = f64::from(app.clock().tick_rate());
+    app.step_frames(40, 0.7 / rate);
+    let seen = seen.lock().unwrap();
+    let after_a_blend: Vec<_> = seen
+        .iter()
+        .skip(4)
+        .filter(|(drew, ..)| *drew > 0.05 && *drew < 0.95)
+        .collect();
+    assert!(after_a_blend.len() > 10, "no frame followed a blended one");
+    for (drew, alpha, today) in after_a_blend {
+        assert_eq!(*alpha, Some(1.0), "after a frame drawn at {drew}");
+        assert!(*today, "NetReceive read a pose blended at {drew}");
+    }
+}
+
 /// Test 3. A teleport draws no in-between frame, and the next tick interpolates again.
 #[test]
 fn a_teleport_draws_no_in_between_frame() {
