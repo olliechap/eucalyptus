@@ -1086,10 +1086,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 }
                 t.last.corrected = now.corrected;
                 // Shots: the newest tick's weapon, as the client's prediction left it.
-                let newest_seq = lock(&scene.clients[i].weapons)
+                // The ticks its prediction ran this frame, re-simulated ones included, with the
+                // shot counter each left.
+                let counters: Vec<(u64, u32)> = lock(&scene.clients[i].weapons)
                     .iter()
-                    .next_back()
-                    .and_then(|(tick, (weapons, _))| weapons.first().map(|w| (w.shot_seq, *tick)));
+                    .filter_map(|(tick, (weapons, _))| weapons.first().map(|w| (*tick, w.shot_seq)))
+                    .collect();
+                let newest_seq = counters.last().map(|&(_, seq)| seq);
                 if let Some(stats) = conns[i].and_then(|conn| {
                     server
                         .resource::<euc_netcode::ServerInputs>()
@@ -1102,7 +1105,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         t.synthesized_at.pop_front();
                     }
                 }
-                if let Some((seq, shot_tick)) = newest_seq {
+                if let Some(seq) = newest_seq {
                     if let Some(prev) = t.shot_seq
                         && seq > prev
                         && seq - prev < 64
@@ -1110,6 +1113,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         // The counter reads the shots fired so far: shot `s` raised it to
                         // `s + 1`.
                         for s in prev..seq {
+                            // The tick it was fired on: the first this frame whose counter
+                            // passed it.
+                            let shot_tick = counters
+                                .iter()
+                                .find(|&&(_, after)| after > s)
+                                .map_or(0, |&(tick, _)| tick);
                             if !t.seen_verdicts.contains(&s) {
                                 t.fired.insert(s, (frame, shot_tick));
                                 row.shots += 1;
