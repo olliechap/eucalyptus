@@ -24,7 +24,8 @@ pub const ENGINE_EVENTS: &str = r#"[
     (name: "perf.hitch", owner: "telemetry", class: Perf,
      props: [("frame_ms", Float), ("budget_ms", Float), ("cell", Int)]),
     (name: "net.stats", owner: "transport", class: Perf, sample_every: 1,
-     props: [("rtt_ms", Float), ("loss_pct", Float), ("down_bytes", Int), ("up_bytes", Int)]),
+     props: [("rtt_ms", Float), ("loss_pct", Float), ("down_bytes", Int), ("up_bytes", Int),
+             ("jitter_ms", Float), ("resends", Int), ("mtu", Int), ("window_ms", Int)]),
     (name: "session.start", owner: "telemetry", class: Session, account: true,
      props: [("mode", Str)]),
     (name: "session.end", owner: "telemetry", class: Session, account: true,
@@ -34,6 +35,39 @@ pub const ENGINE_EVENTS: &str = r#"[
     (name: "settings.applied", owner: "player-settings", class: Session,
      props: [("preset", Str), ("width", Int), ("height", Int), ("upscaler", Str),
              ("frame_cap", Str), ("hdr", Bool), ("device_kind", Str)]),
+    (name: "net.connect", owner: "transport", class: Session,
+     props: [("handshake_ms", Int), ("mtu", Int)]),
+    (name: "net.disconnect", owner: "transport", class: Session,
+     props: [("reason", Str), ("seconds", Float)],
+     values: [("reason", ["timeout", "closed", "removed", "token_expired", "protocol_error",
+                          "server_full", "layout_mismatch", "other"])]),
+    (name: "net.prediction", owner: "prediction-lag-compensation", class: Perf,
+     props: [("rollbacks", Int), ("resimulated", Int), ("resyncs", Int), ("too_old", Int),
+             ("interp_starved_pct", Float), ("interp_delay_ms", Float), ("window_ms", Int)]),
+    (name: "net.server", owner: "transport", class: Perf,
+     props: [("connections", Int), ("bots", Int), ("rtt_p50_ms", Float), ("rtt_p95_ms", Float),
+             ("loss_pct", Float), ("up_bytes", Int), ("down_bytes", Int), ("connects", Int),
+             ("disconnects", Int), ("timeouts", Int)]),
+    (name: "online.session", owner: "online-services", class: Session,
+     props: [("action", Str), ("mode_id", Int), ("region", Str), ("players", Int),
+             ("wait_ms", Int)],
+     values: [("action", ["create", "join", "matched", "leave", "end"])]),
+    (name: "online.error", owner: "online-services", class: Session,
+     props: [("service", Str), ("call", Str), ("kind", Str), ("status", Str)],
+     values: [("service", ["accounts", "parties", "social", "matchmaker", "sessions"]),
+              ("call", ["login", "get_profile", "get_profile_bytes", "put_profile_bytes",
+                        "export_account", "delete_account", "create_party", "get_party",
+                        "invite_to_party", "list_invites", "accept_invite", "decline_invite",
+                        "leave_party", "kick_member", "set_presence", "get_presence", "block",
+                        "unblock", "list_blocked", "queue", "accept", "create_private_session",
+                        "join_session", "get_session", "end_session"]),
+              ("kind", ["status", "timeout", "transport", "bad_reply", "not_logged_in",
+                        "cancelled"]),
+              ("status", ["none", "cancelled", "unknown", "invalid_argument",
+                          "deadline_exceeded", "not_found", "already_exists",
+                          "permission_denied", "resource_exhausted", "failed_precondition",
+                          "aborted", "out_of_range", "unimplemented", "internal", "unavailable",
+                          "data_loss", "unauthenticated"])]),
 ]"#;
 
 /// Where a game's content keeps its events: a RON list of [`EventSchema`], cooked as data with
@@ -142,6 +176,21 @@ pub struct EventSchema {
     /// Whether the event may carry an account id.
     #[serde(default)]
     pub account: bool,
+    /// The only values a `Str` prop may hold, by prop name: a closed vocabulary. An event built
+    /// or received with any other value is refused, so the prop cannot carry free text. A prop
+    /// not listed takes any string the value lint allows.
+    #[serde(default)]
+    pub values: Vec<(String, Vec<String>)>,
+}
+
+impl EventSchema {
+    /// The closed vocabulary of `prop`, when it has one.
+    pub fn allowed(&self, prop: &str) -> Option<&[String]> {
+        self.values
+            .iter()
+            .find(|(name, _)| name == prop)
+            .map(|(_, values)| values.as_slice())
+    }
 }
 
 fn one() -> u32 {
@@ -326,7 +375,7 @@ impl EventRegistry {
                     event: name.to_string(),
                     message: format!("missing {prop}"),
                 })?;
-            check_value(name, prop, *kind, &value)?;
+            check_value(schema, prop, *kind, &value)?;
             ordered.push(value);
         }
         Ok(TelemetryEvent {
@@ -391,7 +440,7 @@ impl EventRegistry {
                     event: name.to_string(),
                     message: format!("{prop} is missing or of the wrong type"),
                 })?;
-            check_value(name, prop, *kind, &v)?;
+            check_value(schema, prop, *kind, &v)?;
             ordered.push(v);
         }
         Ok(TelemetryEvent {
@@ -434,6 +483,35 @@ fn lint_schema(schema: &EventSchema) -> Result<(), TelemetryError> {
             return refuse(format!("prop `{prop}` looks like personal data"));
         }
     }
+    for (i, (prop, values)) in schema.values.iter().enumerate() {
+        let is_str = schema
+            .props
+            .iter()
+            .any(|(name, kind)| name == prop && *kind == PropKind::Str);
+        if !is_str {
+            return refuse(format!(
+                "values are listed for `{prop}`, which is not a Str prop"
+            ));
+        }
+        if schema.values[..i].iter().any(|(name, _)| name == prop) {
+            return refuse(format!("values are listed twice for `{prop}`"));
+        }
+        if values.is_empty() {
+            return refuse(format!("`{prop}` lists no values"));
+        }
+        for value in values {
+            let word = !value.is_empty()
+                && value.len() <= MAX_STR
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !word || looks_personal_value(value) {
+                return refuse(format!(
+                    "`{prop}` lists `{value}`, which is not a lower-case word"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -445,36 +523,76 @@ pub fn looks_personal_name(prop: &str) -> bool {
         .any(|word| PII_NAMES.contains(&word))
 }
 
-/// True when a string value looks like an email address, a raw IP address or a platform token.
+/// True when a string value looks like an email address, a raw IP address (alone, with a port,
+/// in brackets, with a zone, or IPv4 mapped into IPv6) or a platform token.
 pub fn looks_personal_value(value: &str) -> bool {
     let v = value.trim();
     let email = v.split_once('@').is_some_and(|(user, host)| {
         !user.is_empty() && host.contains('.') && !host.starts_with('.')
     });
-    let ipv4 = {
-        let parts: Vec<&str> = v.split('.').collect();
-        parts.len() == 4
-            && parts
-                .iter()
-                .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
-    };
-    let ipv6 = v.matches(':').count() >= 2
-        && v.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
-        && v.chars().any(|c| c.is_ascii_hexdigit());
     // A long run of token characters with digits in it: a key, a ticket, a session token.
     let token = v.len() >= 24
         && v.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
         && v.chars().any(|c| c.is_ascii_digit());
-    email || ipv4 || ipv6 || token
+    email || looks_like_address(v) || token
+}
+
+fn is_port(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 5 && text.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_ipv4(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 3 && p.parse::<u8>().is_ok())
+}
+
+/// An IPv6 address without brackets: at least two colons, hex groups, an optional IPv4 tail
+/// (`::ffff:10.0.0.1`) and an optional `%zone`.
+fn is_ipv6(text: &str) -> bool {
+    let text = text
+        .split_once('%')
+        .map_or(text, |(address, _zone)| address);
+    if text.matches(':').count() < 2 {
+        return false;
+    }
+    let (head, tail) = match text.rsplit_once(':') {
+        Some((head, tail)) if tail.contains('.') => (head, Some(tail)),
+        _ => (text, None),
+    };
+    if tail.is_some_and(|t| !is_ipv4(t)) {
+        return false;
+    }
+    head.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+        && (tail.is_some() || head.chars().any(|c| c.is_ascii_hexdigit()))
+}
+
+fn looks_like_address(v: &str) -> bool {
+    if is_ipv4(v) || is_ipv6(v) {
+        return true;
+    }
+    // `[ipv6]` and `[ipv6]:port`.
+    if let Some(rest) = v.strip_prefix('[')
+        && let Some((address, after)) = rest.split_once(']')
+    {
+        let port_ok = after.is_empty() || after.strip_prefix(':').is_some_and(is_port);
+        return is_ipv6(address) && port_ok;
+    }
+    // `ipv4:port`.
+    v.rsplit_once(':')
+        .is_some_and(|(address, port)| is_ipv4(address) && is_port(port))
 }
 
 fn check_value(
-    event: &str,
+    schema: &EventSchema,
     prop: &str,
     kind: PropKind,
     value: &Prop,
 ) -> Result<(), TelemetryError> {
+    let event = schema.name.as_str();
     let bad = |m: String| {
         Err(TelemetryError::BadProps {
             event: event.to_string(),
@@ -493,6 +611,11 @@ fn check_value(
                 event: event.to_string(),
                 prop: prop.to_string(),
             });
+        }
+        if let Some(allowed) = schema.allowed(prop)
+            && !allowed.iter().any(|a| a == s)
+        {
+            return bad(format!("{prop} is not one of its declared values"));
         }
     }
     if let Prop::Float(f) = value

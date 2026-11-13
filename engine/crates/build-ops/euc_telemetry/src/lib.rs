@@ -42,6 +42,7 @@ mod consent;
 mod crash;
 mod event;
 mod ingest;
+mod net;
 mod policy;
 mod sink;
 mod upload;
@@ -73,6 +74,13 @@ pub use event::{
 pub use ingest::{
     IngestClock, IngestConfig, IngestServer, IngestStore, RegionStore, StoredCrash, StoredEvent,
     LOCAL_REGION,
+};
+#[cfg(feature = "net")]
+pub use net::{server_bots, server_links};
+pub use net::{
+    DisconnectCode, LinkSample, NetReporter, OnlineCall, OnlineFailure, OnlineService,
+    OnlineStatus, PredictionSample, ServerNetReporter, SessionAction, SessionEvent,
+    MIN_PERCENTILE_CONNECTIONS, SERVER_REPORT_S,
 };
 pub use policy::{valid_region, RegionPolicies, RegionPolicy, MAX_REGION_LEN};
 pub use sink::{BatchingSink, MemorySink, NullSink, SinkStats, TelemetrySink, RING_EVENTS};

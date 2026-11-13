@@ -15,6 +15,10 @@ default = ["https"]
 # HttpsTransport: upload over TLS through euc_tls (TELE-03). Off, a lean client has only the
 # loopback HttpTransport and links no TLS.
 https = ["dep:euc_tls"]
+# Adapters from transport's and netcode's stats to the network reporters' inputs (TELE-04). Off
+# by default and turned on by no workspace crate: without it telemetry links no networking
+# crate (`xtask check-server`). A game's client or server that reports its links turns it on.
+net = ["dep:euc_transport", "dep:euc_netcode"]
 
 [dependencies]
 # zstd batch bodies (TELE-09); libzstd only through euc_compress (IO-05).
@@ -23,7 +27,9 @@ euc_tls = { workspace = true, features = ["client"], optional = true }
 ed25519-dalek = { workspace = true }
 # Diagnostics owns the crash report format and its reader (TELE-01).
 euc_diagnostics = { workspace = true }
+euc_netcode = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
+euc_transport = { workspace = true, optional = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +38,11 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # A TLS ingest made at test time (tests/tls.rs).
 euc_tls = { workspace = true, features = ["client", "server"] }
+
+# The adapters on a real loopback link; run by the `test telemetry net` pre-merge step.
+[[test]]
+name = "net_adapters"
+required-features = ["net"]
 
 [lints.rust]
 unsafe_code = "forbid"
