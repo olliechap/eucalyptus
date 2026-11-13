@@ -1761,6 +1761,14 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
     encodings and quantising them again; TRAN-22 (bitwise deltas, on the P3b → P4 gate) is the
     fix for margin, with 0.06 ms on both machines in its Done when. Raw output:
     `dashboard/capture/raw-p3b/REPL-09/bench.txt` and `bench-after.txt`.
+  - **Hosts (2026-11-14).** The dashboard thread's machine is a cloud container whose host can
+    change at a restart. The runs above at `866c521c` and `fa5b9cfd` were on a 4-core Intel Xeon
+    @ 2.10 GHz host. After TRAN-22 the mean was missed on that host (0.1144 ms in one of three
+    runs, tree `3c287cf1`) and met on the 4-core Intel Xeon @ 2.30 GHz host it later moved to
+    (0.046 ms at `c1e858fb`; 0.066 to 0.073 ms before TRAN-22 at `6a280e64`). So the target is
+    missed on a 2.10 GHz host and met on a 2.30 GHz host; it is not plainly met. TRAN-23 asks
+    for a ruling on how a host's figure is judged (TRAN-22's Built note,
+    `dashboard/capture/raw-p3b/TRAN-22/bench.txt`).
   - **The bench is `#[ignore]`.** Only the perf gate runs it, so a regression does not show in
     `xtask ci`.
   - **Why this fixture is the gated one.** Its pawn changes a 19-byte `Motion` and a `Pose`
@@ -2710,6 +2718,11 @@ listed entity again, which the churn reaches and the stall fixtures did not.
 
 **Seeds.** `convergence_under_loss` at 640 seeds a rate and the six heavy-loss route tests at 400
 seeds each: `ci-logs/repl33-seeds.log`. Seed 8 at 10% loss passes on its merits.
+
+**Also in this PR, from TRAN-22's merge** (reviewer's ruling on the host change):
+`euc_verify_harness::bench::host_header` (CPU model line, core count, a fixed calibration loop)
+printed by the replication budget benches, and the REPL-09, TRAN-22 and TRAN-23 notes corrected
+to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 
 ## Module rules for implementers
 

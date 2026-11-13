@@ -1242,7 +1242,17 @@ plain mean is dominated by noise (single-run worst ticks up to 1.9 ms); the leas
 fell from about 0.088 to 0.061 there. On the second machine after-run 2 failed REPL-09's own
 gate (`the mean append is 0.1144 ms`, `bench.rs:737`); no before-run failed it there (one stopped
 at "the writer fell behind", the other two passed at 0.098 and 0.093). The least-of-three mean is
-report-only and is not a gate. The live send path did not move measurably:
+report-only and is not a gate.
+
+**The hosts (found after merge, 2026-11-14).** The dashboard thread's machine is a cloud
+container whose host can change at a restart, so it is not one machine. The runs above were on
+a 4-core Intel Xeon @ 2.10 GHz host (model line read at 15:39 UTC, 2026-11-13). Rerun back to
+back on the 4-core Intel Xeon @ 2.30 GHz host it later moved to: before (`6a280e64`) 0.0662,
+0.0660, 0.0731 ms (least of three 0.063); after (merged `c1e858fb`) 0.0463, 0.0464, 0.0460 ms
+(least of three 0.044). So REPL-09's 0.1 ms mean was missed on a 2.10 GHz host (0.1144 ms,
+after-run 2, tree `3c287cf1`) and met on a 2.30 GHz host (`c1e858fb`); the cut is about 30% on
+both. The Done when stays not met until TRAN-23's ruling says how a host's figure is judged.
+Raw: `dashboard/capture/raw-p3b/TRAN-22/bench.txt`. The live send path did not move measurably:
 `bench_repl_16x60` server mean 0.81, 0.78, 0.81 ms before and 0.77, 0.82, 0.83 after on the build
 machine; unbudgeted 0.80, 0.79, 0.83 and 0.78, 0.86, 0.79. Logs:
 `ci-logs/tran22-bench-build-machine.log`, `ci-logs/tran22-bench-second-machine.log`.
@@ -1274,6 +1284,15 @@ the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the reco
 81.7M to 66.3M instructions and its mean to 0.054 to 0.062 ms on the build machine, but 0.078 to
 0.114 ms on the second. On the P3b → P4 gate.
 
+**Found after TRAN-22 merged: the second machine changed hosts.** The dashboard thread's runs
+were on a 4-core Intel Xeon @ 2.10 GHz host, where after-run 2 failed the gate at 0.1144 ms
+(tree `3c287cf1`). Its container later moved to a 4-core Intel Xeon @ 2.30 GHz host, where
+before (`6a280e64`) measured 0.0662, 0.0660, 0.0731 ms and after (`c1e858fb`) 0.0463, 0.0464,
+0.0460 ms: the mean is met there before and after. REPL-09's figures on that machine
+(`866c521c`, `fa5b9cfd`) were on the 2.10 GHz host. The build machine's TRAN-22 runs recorded no
+model line; it read Intel Xeon @ 2.10 GHz, 4 cores, on 2026-11-14. Raw:
+`dashboard/capture/raw-p3b/TRAN-22/bench.txt` and `REPL-09/bench.txt`, `bench-after.txt`.
+
 **Scope.** The timed tick's remaining cost (TRAN-22's Built note): `encode_delta_bits` at about
 1,480 instructions a call, field by field. Copy unchanged bit runs a word at a time, and cut the
 per-call overhead around it (the erased call, the reader and writer set-up). Keep TRAN-22's total
@@ -1283,12 +1302,24 @@ equivalence and its property test. The callgrind output is in
 **The measurement question, for a ruling with data.** Run a fixed pure-CPU calibration loop
 beside the bench on both machines and report its spread, so the ruling knows how much of the
 second machine's 0.078 to 0.114 ms is the machine. The ruling decides which runs and machines
-are valid; it does not choose the statistic. The gate statistic is the plain mean; the
+are valid; it does not choose the statistic. Every bench log that backs a budget claim records in
+its header the CPU model line, the core count and the calibration loop's result, run just before
+the bench (`euc_verify_harness::bench::host_header`, added in REPL-33); a figure without that
+header is not evidence for a budget. Before the ruling, the plan brings what the specs already
+say about reference hardware for CPU budgets (the performance and verification module specs,
+the perf gate's baselines, TRAN-11's reference-VM run) with the calibration data from both
+hosts; the ruling sets how a cloud host's figure is judged against it (by scaling with the
+calibration loop, or by margin). Until then the gate statistic and the 0.1 ms target stand. The gate statistic is the plain mean; the
 least-of-three mean is report-only and is not a gate.
 
 **Done when.** `cargo test -p euc_transport -p euc_replication`; `cargo run -p xtask -- ci`;
 `bench_replay_append`'s mean at or under REPL-09's 0.1 ms on the build machine and on the
 dashboard thread's machine, on runs the measurement ruling accepts.
+
+**From REPL-33 (N6).** Replication now ends a connection whose reliable sends make no progress
+for 10 s (`DisconnectReason::Timeout`, REPL-33's stall rule, armed per message in
+`euc_replication`). A generic reliable-stall disconnect in transport itself, so every reliable
+user gets it, is a candidate for this module; it is not in TRAN-23's Done when.
 
 **Review.** A plan ruling before code, as a transport change.
 

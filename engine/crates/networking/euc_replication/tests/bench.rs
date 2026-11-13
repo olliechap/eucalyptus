@@ -128,6 +128,7 @@ fn bench_repl_16x60_unbudgeted() {
 }
 
 fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
+    println!("{name}: {}", euc_verify_harness::bench::host_header());
     let (mut s, entities) = fixture(16, 2000);
     if let Some((avg, peak)) = budget {
         s.server.core.set_budget_kbps(avg, peak);
@@ -645,6 +646,7 @@ fn bench_replay_append_heavy() {
 }
 
 fn run_replay_append(name: &str, heavy: bool) {
+    println!("{name}: {}", euc_verify_harness::bench::host_header());
     let samples_wanted = euc_verify_harness::bench::sample_count();
     let ticks = (samples_wanted as u64 * 60).max(1800) + 120;
     let (took, keyframes, bytes, manifest, registry) = replay_fixture(ticks, heavy);
