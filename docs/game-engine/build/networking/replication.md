@@ -1944,6 +1944,11 @@ allocates twice per component per entity in the state history; size an entity's 
   baselines, already in scope here, is the matching lever. Per-client encode reuse across ticks
   (option C) was not adopted for its memory; revisit it only with numbers.
 
+**From TRAN-22.** A profile of the replay-append bench's binary (callgrind, at TRAN-22's head;
+`ci-logs/tran22-callgrind-after.txt`): `ReplicationServer::send` is 60% of the instructions, and
+gather's encode of world values 43% (`Gatherer::encode`, with `quantize_f32` at 5% of the
+binary). The replay bench does not time it; the live send's CPU gate does. Start here.
+
 **Spec.** Task slicing step 10.
 
 **From GAME-41.** The critical-path measurement includes `gameplay_net.publish_interest`, which

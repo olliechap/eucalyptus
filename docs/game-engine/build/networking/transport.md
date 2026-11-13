@@ -1144,7 +1144,7 @@ the visibility margins.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** `#[derive(NetCodec)]` gains a delta that works on two encodings directly: it compares
 and copies bit ranges, with no decode and no second quantisation. Replication's registry uses it
@@ -1182,6 +1182,95 @@ thread's machine; the live send path's cost before and after (`bench_repl_16x60`
 
 **Review.** A plan ruling before code, as a transport change. Both paths give identical bytes
 for every type that takes the bitwise one.
+
+**Built (review; Done when not met).** On the plan ruled in `reviews/tran22-plan-review.md`
+(GO with C1 to C11).
+
+- **The derive.** `#[derive(NetCodec)]` writes `encode_delta_bits(base, target, w)` and sets the
+  hidden `NetCodec::DELTA_BITS` when every sent field qualifies: a keyed integer, a keyed float
+  within the bound, or an unkeyed field whose type is one fixed-width word (the hidden
+  `NetCodec::WORD`: `bool`, `u8` to `u64`, `i8`, `i16` and derived fieldless enums; never `f32`,
+  the varint `i32` and `i64`, `Vec3`, a nested struct or a hand-written impl). It reads every
+  field of the base, then every field of the target, with `decode`'s checks, and writes nothing
+  before both pass. For every pair of bit strings it writes what the value path writes or fails
+  with the same error, and it does no float work. `DELTA_BITS_WHY` names the first field that
+  prevents it; `euc_transport::assert_delta_bits!(T, ..)` makes that a compile error.
+- **The bound.** A ranged float qualifies when `max(M, 2^-126) × steps <= 2^21 × range`
+  (`euc_transport_attrs::float_delta_bits`, with its proof in the doc comment). It admits at
+  most 22 bits.
+- **Replication.** `delta_encode::<T>` dispatches on the constant; `RegisteredComponent` records
+  it as `delta_bits`. With feature `test-faults`, `value_deltas::force(true)` sends every delta
+  by value, for the whole-send-path comparison.
+- **Which take it** (`euc_gameplay_net/tests/delta_bits.rs`, a tested list): `NetPawn`,
+  `NetAimStance`, `NetLoadout`, `NetProjectile` and `SpawnKey` do; `NetPawnMotion`,
+  `NetPawnRig`, `NetMovementParams`, `NetWeaponBinding`, `NetWeaponSeed`, `NetWeapon` (its
+  `fired: i64`), `NetProjectileSpec` and `NetSightBlocker` do not. `NetPawn`, `NetAimStance` and
+  `NetProjectile` assert it.
+- **No wire, `NET_PLAN`, schema hash, pin or golden change.** Every payload digest, bandwidth
+  golden and replay golden passes unchanged, and they pass again with every delta forced by
+  value (`deltas_by_value_send_the_pinned_payloads_too`, `deltas_by_value_record_the_same_file`,
+  `bench_replay_fixture_is_the_same_by_value`).
+
+**Tests.** `euc_transport/tests/delta_bits.rs`: both paths write the same bits or fail alike over
+random bit strings for every derived test type and generated types at the bound's edge; an
+encoding `decode` refuses is refused before any write; the bound decides each edge; a type that
+does not qualify says which field and why. `euc_transport_attrs`: the bound's margin and floor.
+Mutations, each caught by a named test: `ci-logs/tran22-mutations.log` (M1 to M12, M4b, M10b).
+
+**Measured: the Done when is not met.** `bench_replay_append`, mean ms a tick, three runs before
+(main `6a280e64`) and three after, each with the mean taking each tick at its least of three
+runs in brackets:
+
+| Machine | Before | After |
+|---|---|---|
+| Build machine (4 cores) | 0.079 (0.071), stopped at "the writer fell behind", 0.079 (0.062) | 0.054 (0.049), 0.057 (0.051), 0.062 (0.051) |
+| Dashboard thread's machine (4 cores, shared VM) | 0.098 (0.088), 0.093 (0.088), stopped at "the writer fell behind" | 0.097 (0.061), 0.114 (0.060), 0.078 (0.062) |
+
+0.06 ms is reached in two of three runs on the build machine and in none on the second, whose
+plain mean is dominated by noise (single-run worst ticks up to 1.9 ms); the least-of-three mean
+fell from about 0.088 to 0.061 there. The least-of-three mean is report-only; the gate statistic
+does not change until TRAN-23's measurement ruling. The live send path did not move measurably:
+`bench_repl_16x60` server mean 0.81, 0.78, 0.81 ms before and 0.77, 0.82, 0.83 after on the build
+machine; unbudgeted 0.80, 0.79, 0.83 and 0.78, 0.86, 0.79. Logs:
+`ci-logs/tran22-bench-build-machine.log`, `ci-logs/tran22-bench-second-machine.log`.
+
+**The profile, reconciled** (callgrind, `ci-logs/tran22-callgrind-before.txt` and `-after.txt`).
+The bench times only the recorder's append, `Recorder::tick`. Its inclusive cost fell from 81.7M
+to 66.3M instructions (19%): `write_delta_body` 53.4M to 38.0M (65% of the tick before, so the
+filing's "about 70%" was right) and `delta_encode::<Motion>` 32.0M to 19.5M. Time fell more than
+instructions, about 28% on the build machine, because the removed work was `f64` divides, one
+instruction each at many cycles. A first report of this WP quoted the whole binary instead
+(2,196M to 2,181M): that was the wrong measure for this bench. Most of the binary is
+`ReplicationServer::send` (60%), and gather's encode of world values (43% of the binary) is in
+it; the bench does not time either. What remains in the timed tick: `Motion::encode_delta_bits`
+18.8M over 19,442 calls (about 970 instructions a call, field-by-field bit reads and writes),
+`write_snapshot` 6.5M, history `value_at` 6.4M, the plan sort 4.5M. TRAN-23 takes it.
+
+### TRAN-23 The recorder's append within its mean on both machines
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-22 | todo |
+
+**Goal.** `bench_replay_append`'s mean at or under REPL-09's target on the build machine and on
+the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the recorder's tick from
+81.7M to 66.3M instructions and its mean to 0.054 to 0.062 ms on the build machine, but 0.078 to
+0.114 ms on the second. On the P3b → P4 gate.
+
+**Scope.** The timed tick's remaining cost (TRAN-22's Built note): `encode_delta_bits` at about
+970 instructions a call, field by field. Copy unchanged bit runs a word at a time, and cut the
+per-call overhead around it (the erased call, the reader and writer set-up). Keep TRAN-22's total
+equivalence and its property test. The callgrind output is in `ci-logs/tran22-callgrind-after.txt`.
+
+**The measurement question, for a ruling with data.** Run a fixed pure-CPU calibration loop
+beside the bench on both machines and report its spread, so the ruling knows how much of the
+second machine's 0.078 to 0.114 ms is the machine. Until then the gate statistic stays the plain
+mean, and the least-of-three mean is report-only.
+
+**Done when.** `cargo test -p euc_transport -p euc_replication`; `cargo run -p xtask -- ci`;
+REPL-09's mean met on both machines by the statistic the ruling sets.
+
+**Review.** A plan ruling before code, as a transport change.
 
 ## Module rules for implementers
 
