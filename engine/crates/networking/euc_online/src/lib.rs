@@ -42,6 +42,7 @@ pub mod grpc_web;
 mod grpc_web_transport;
 mod http1;
 pub mod join;
+mod region;
 pub mod session;
 pub mod social;
 mod types;
@@ -67,7 +68,7 @@ pub mod fuzzing {
 }
 
 pub use beacon::{
-    beacon_reply, BeaconResponder, BeaconStats, PingVector, RegionPing, RegionPinger,
+    beacon_reply, BeaconLimits, BeaconResponder, BeaconStats, PingVector, RegionPing, RegionPinger,
 };
 pub use client::{
     Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,
@@ -87,6 +88,9 @@ pub use grpc_web_transport::{
     MAX_QUEUED_CALLS,
 };
 pub use join::{AdmitReport, JoinClaims, JoinError, JoinGate, JoinKey, JoinToken, SessionJoinKey};
+pub use region::{
+    valid_region_id, Region, RegionChoice, RegionTable, MAX_REGIONS, REGION_ID_MAX, UNKNOWN_REGION,
+};
 pub use session::{MintConfig, MintLimits, SessionError, SessionHost, NO_SUCH_SESSION};
 pub use social::{BlockedAccount, Presence, PresenceState, SocialExport};
 #[doc(hidden)]

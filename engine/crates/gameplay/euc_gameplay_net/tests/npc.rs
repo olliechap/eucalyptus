@@ -247,6 +247,8 @@ fn scene(client: fn(&mut World)) -> Scene {
             press_views: false,
             press_ignored: false,
             tick_interpolation: false,
+            frame_presentation: false,
+            camera: None,
             channels: None,
             server_plugins: None,
             client_plugins: None,

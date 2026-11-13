@@ -23,7 +23,9 @@ use crate::connection::{
     Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason, Keys, MessageId,
     ReceivedMessage, MAX_PACKETS_PER_FLUSH,
 };
-use crate::crypto::{keyed_hash64, xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
+use crate::crypto::{xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
+use crate::limiter::SourceLimiter;
+// The TRAN-14 tests below name these, as they did before the limiter moved (ONLN-15).
 use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo, UdpIo};
 use crate::metrics::{self, TRANSPORT_METRICS};
 use crate::packet_log::{PacketLogDump, CLOSED_LOGS_KEPT, PACKET_LOG_WINDOW_US};
@@ -39,6 +41,8 @@ use crate::wire::{
     binding, is_mnp_first_byte, Header, PacketType, BINDING_BYTES, FLAG_PROBE, HEADER_BYTES,
     MAX_DATAGRAM, REQUEST_BYTES, WIRE_REVISION,
 };
+#[cfg(test)]
+use crate::{crypto::keyed_hash64, limiter::limiter_source};
 use crate::{NetInstant, TransportError};
 
 /// Which side of connections an endpoint is.
@@ -171,31 +175,6 @@ const CONNECTED_BODY: usize = 4 + 8 + 2 + 8 + 2;
 const LIMITER_BUCKETS: usize = 256;
 const LIMITER_RATE: f64 = 20.0;
 const LIMITER_BURST: f64 = 40.0;
-
-/// The source the handshake limiter keys on (TRAN-14): a family byte and the address bytes it
-/// counts. IPv4 is the whole address. IPv6 is its /64 prefix, so one host, which owns a whole
-/// /64, cannot spread its handshakes over every bucket by changing its interface id. An
-/// IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, which a dual-stack socket reports for IPv4
-/// peers) is keyed as the IPv4 address it carries, or every IPv4 client would share the one
-/// `::/64` bucket.
-fn limiter_source(ip: IpAddr) -> (u8, [u8; 8]) {
-    let v4 = |v: std::net::Ipv4Addr| {
-        let mut out = [0; 8];
-        out[..4].copy_from_slice(&v.octets());
-        (4, out)
-    };
-    match ip {
-        IpAddr::V4(v) => v4(v),
-        IpAddr::V6(v) => match v.to_ipv4_mapped() {
-            Some(m) => v4(m),
-            None => {
-                let mut out = [0; 8];
-                out.copy_from_slice(&v.octets()[..8]);
-                (6, out)
-            }
-        },
-    }
-}
 const MAX_DATAGRAMS_PER_POLL: usize = 8192;
 /// Outgoing datagram buffers per endpoint: one connection's flush, at most
 /// [`MAX_PACKETS_PER_FLUSH`] packets and a probe, or three disconnect copies.
@@ -231,6 +210,8 @@ pub struct Endpoint {
     cookie_key: Key,
     cookie_prefix: [u8; 16],
     cookie_counter: u64,
+    /// The limiter's key. The limiter holds its own copy; TRAN-14's tests read this one.
+    #[cfg_attr(not(test), allow(dead_code))]
     limiter_key: Key,
     server_info: u64,
     public_addrs: Vec<SocketAddr>,
@@ -241,7 +222,8 @@ pub struct Endpoint {
     active: usize,
     client: Option<ClientHandshake>,
     used_tokens: UsedTokens,
-    limiter: Vec<(f64, NetInstant)>,
+    /// The handshake limiter, keyed by `limiter_key`.
+    limiter: SourceLimiter,
     bans: Vec<(IpAddr, NetInstant)>,
     handshake_seq: u64,
     counters: EndpointCounters,
@@ -338,7 +320,7 @@ impl Endpoint {
             active: 0,
             client: None,
             used_tokens: UsedTokens::new(),
-            limiter: vec![(LIMITER_BURST, NetInstant::ZERO); LIMITER_BUCKETS],
+            limiter: SourceLimiter::new(limiter_key, LIMITER_BUCKETS, LIMITER_RATE, LIMITER_BURST),
             bans: Vec::new(),
             handshake_seq: 0,
             counters: EndpointCounters::default(),
@@ -635,19 +617,7 @@ impl Endpoint {
     }
 
     fn rate_ok(&mut self, ip: IpAddr, now: NetInstant) -> bool {
-        let (family, prefix) = limiter_source(ip);
-        let i = (keyed_hash64(&self.limiter_key, &[&[family], &prefix]) % LIMITER_BUCKETS as u64)
-            as usize;
-        let (tokens, last) = &mut self.limiter[i];
-        let dt = now.since(*last) as f64 / 1e6;
-        *tokens = (*tokens + dt * LIMITER_RATE).min(LIMITER_BURST);
-        *last = now;
-        if *tokens >= 1.0 {
-            *tokens -= 1.0;
-            true
-        } else {
-            false
-        }
+        self.limiter.allow(ip, now)
     }
 
     /// Receives every waiting datagram, runs timeouts and fills `out`. Call before simulation
@@ -1694,6 +1664,20 @@ mod tests {
 
     fn v6(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    /// ONLN-15 moved the limiter into `SourceLimiter`. The handshake numbers are pinned here
+    /// as literals, so the move, or a later change to the shared type, cannot shift them.
+    #[test]
+    fn the_handshake_limiter_admits_forty_then_twenty_a_second() {
+        let (mut server, now) = limiter_server();
+        let ip = [IpAddr::from([198, 51, 100, 9])];
+        assert_eq!(admitted(&mut server, now, &ip, 1_000), 40);
+        let later = NetInstant::from_secs(1_001);
+        assert_eq!(admitted(&mut server, later, &ip, 1_000), 20);
+        let much_later = NetInstant::from_secs(2_000);
+        assert_eq!(admitted(&mut server, much_later, &ip, 1_000), 40);
+        assert_eq!(server.limiter.iter().count(), 256);
     }
 
     #[test]

@@ -1265,7 +1265,7 @@ sees over the same wall) and `a_perceiver_that_is_not_a_pawn_keeps_its_eye`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-24, REND-17 | todo |
+| P3b | M | GAME-24, REND-17 | review |
 
 **Scope.** With `CameraPresentation::Frame`, the rigs frame the pawn where the renderer draws it:
 `frame_rig` takes the pawn's position, its eye (`eye_of` at both ticks) and `AimStance` blends
@@ -1275,21 +1275,103 @@ zoom and shoulder swap no longer step at tick rate. A discontinuity (teleport, r
 change) does not interpolate. The tick path, `PawnInput` and every authoritative read are
 unchanged. The cosmetic third-person reticle is projected from `solve_aim` on the latched look, so
 it stays on the screen centre between ticks. Tests: at a 60 Hz tick and 240 Hz presents, a
-sprinting pawn's offset from the camera is constant within 1 mm across the frames of a tick; alpha
-0 gives today's view bit for bit; a respawn does not sweep the camera across the map;
+sprinting pawn's offset from the camera is constant within 1 mm across the frames of a tick; at
+alpha 1, and with no `TickAlpha`, the view equals today's bit for bit; at alpha 0 the follow target
+is built from the previous tick's values; a respawn does not sweep the camera across the map;
 `presentation_never_feeds_back_into_simulation` still passes. REND-17 (review) publishes the
 state: `euc_physics::TickAlpha` and `PreviousTransform`. Under `CameraPresentation::Tick` the
 camera steps while a tracked pawn is drawn smoothly, so `TickInterpolationPlugin` is installed
 only together with `Frame` presentation (GAME-29).
 
+Resolution (delegated review, 2026-11-13): the outline's "alpha 0 gives today's view bit for bit" is read under REND-17's convention, where alpha 1 draws the current tick; it now reads alpha 1 and no `TickAlpha` (reviews/game28-29-plan-review.md).
+
 **Spec.** This module's spec (camera, the Decided aim item); renderer spec `FrameContext::tick_alpha`;
 runtime-kernel `TickClock::alpha`.
+
+**Built.** Plan and ruling: `reviews/game28-29-plan.md`, `reviews/game28-29-plan-review.md` (G1 to
+G5, G10, G11).
+- **The blend.** `frame_rig` builds its pose through `follow_pose`. With a `TickAlpha` below 1
+  and a `PreviousAimPose` on the target it blends the crouch drop, `AimStance::aim_blend` and
+  `AimStance::side` linearly from the recorded values to the tick's and builds the shoulder and
+  eye from them (`shoulder_pose_dropped`); the position is REND-17's `drawn_transform`, so the
+  camera and the mesh share one blend. At alpha 1 or above, or with no record, the pose is
+  the tick's, bit for bit; with no `TickAlpha` nothing differs from before. Wherever a
+  `TickAlpha` exists, a teleport or a target change cuts the rig at any alpha, alpha 1
+  included, and the rig keeps its last target (`CameraLastTarget`) (G1).
+- **The record (G2).** `record_presentation` keeps `PreviousAimPose { drop_m, aim_blend, side }`
+  on every pawn a rig follows. It is not a schedule system: it runs from a kernel `Tick`
+  callback at `RECORD_PRESENTATION_ORDER` (`RECORD_PREVIOUS_ORDER + 1`, -99), before netcode's
+  prediction steps the local pawn at -10, and `euc_gameplay_net` asserts that order at compile
+  time. A world stepped by hand calls it right after `TickRecorder::record`. GAME-29's plugin
+  registers the callback.
+- **Cosmetic storage (G3).** `PreviousAimPose` and the rig's private last target are sparse,
+  never reflected and never replicated: in no snapshot and no state hash. Only the camera
+  reads them (`frame_rig` and `camera_follow_pose`); the reticle reads neither.
+- **Discontinuities (G4).** `gameplay.respawn` now calls `PreviousTransform::snap` after it
+  moves the pawn. While the target's `PreviousTransform::teleport` is set, or the rig's target
+  is not the one it framed last, `frame_rig` uses the tick's values and cuts
+  (`started = false`); both only in a world that draws between ticks. After a change of
+  target the rig frames the tick's values until the next record, since the new target's
+  `PreviousAimPose` may be from the last time a rig followed it (a spectator switching back);
+  the lag is reset on the frame of the change only (#420 review, R2). On a client a respawn
+  arrives as a correction past `netcode.snap_distance_m`, which netcode marks with
+  `PreviousTransform::shift(.., teleport)`; the same flag cuts the camera (R1).
+- **Reticle (G5).** `reticle(world, rig, latched)` solves the aim from the pawn's simulated eye
+  along the latched look. It is a pure read. Shots and claims still use `eye_of`, `PawnInput`
+  and the simulated world. Its tolerance: the camera follows the drawn pawn, up to a tick of
+  motion behind the simulated eye, so at short range the projected point shows that parallax;
+  standing still the target is on the camera's axis within 1 cm beyond the shoulder offset.
+- **Tests.** `euc_gameplay/tests/present_between_ticks.rs`:
+  `alpha_one_and_no_alpha_are_the_ticks_view_bit_for_bit` (three rigs, 120 ticks of sprint,
+  crouch, aim and turns, four frames a tick, against a world with none of this),
+  `at_alpha_zero_the_pose_is_the_previous_ticks`, `crouch_aim_and_shoulder_move_on_every_frame`,
+  `the_camera_keeps_its_offset_from_the_drawn_pawn` (within 1 mm),
+  `a_teleport_and_a_new_target_cut`, `a_respawn_is_drawn_at_once`,
+  `the_reticle_reads_the_frames_look_and_writes_nothing`,
+  `the_records_never_reach_simulation_or_a_snapshot`. `euc_gameplay_net/tests/frame_present.rs`:
+  `a_predicted_pawns_crouch_and_aim_move_on_every_frame` (a networked client at four frames a
+  tick). `tests/tick_interp.rs`: `a_lossy_run_is_the_same_with_tick_interpolation` now also runs
+  with every client presenting each frame, at one frame a tick, and gets the same verdicts,
+  states and rollbacks. After the #420 review: `at_alpha_one_the_blend_is_not_entered` (200
+  value pairs whose blend at alpha 1 does not round back),
+  `a_switch_back_to_an_earlier_target_frames_what_it_has_now` (R2), and in `frame_present.rs`
+  `a_correction_past_the_snap_distance_cuts_the_camera` (R1: a 30 m server warp of a predicted
+  pawn under a turning, lagged rig at four frames a tick; no frame's pawn, eye or shoulder
+  lies between the two places, and the rig's yaw equals the look on the correction's frames
+  and trails it before and after).
+  `presentation_never_feeds_back_into_simulation` is unchanged and passes.
+- **Mutations, each with the test that failed.**
+  - The blend skipped: `at_alpha_zero_the_pose_is_the_previous_ticks`,
+    `crouch_aim_and_shoulder_move_on_every_frame`.
+  - The blend from the wrong end: the same two, and
+    `a_switch_back_to_an_earlier_target_frames_what_it_has_now`.
+  - G1's guard, the blend entered at alpha 1 (`alpha <= 1.0`): it survived the first test
+    set, as the review expected; `at_alpha_one_the_blend_is_not_entered` was added and fails
+    under it.
+  - The teleport ignored: `a_teleport_and_a_new_target_cut`, and on a client
+    `a_correction_past_the_snap_distance_cuts_the_camera`.
+  - The target change ignored: `a_teleport_and_a_new_target_cut`.
+  - The changed-target flag ignored (R2): `a_switch_back_to_an_earlier_target_frames_what_it_has_now`.
+  - The respawn's snap removed: `a_respawn_is_drawn_at_once`.
+  - The record after prediction (callback order -5, with the compile-time assertion's
+    constant left alone): `a_predicted_pawns_crouch_and_aim_move_on_every_frame`.
+  - G2's, the record moved into the world's schedule: the same test (the whole 0.700 m drop
+    lands in one frame).
+- **Deviations, accepted in the #420 review.**
+  - G1 asks for golden values taken on main for the alpha 1 view. The test instead runs a
+    second world with none of the records or alpha beside it and compares every frame bit for
+    bit, which also covers the scripts' crouch, aim and turns; no golden file is added.
+  - The plan said the aim fraction and side are blended after easing. They are blended
+    before it, as raw `aim_blend` and `side` passed through `aim_t` and `smooth`, which
+    samples the eased curve at sub-tick times.
+- **Follow-up.** A discontinuity on a remote, interpolated pawn is not marked: NETC-26.
+- Provisional on: GAME-24, REND-17 (review).
 
 ### GAME-29 Engine-driven frame presentation for windowed clients
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-24, GAME-28, KERN-07 | todo |
+| P3b | S | GAME-24, GAME-28, KERN-07 | review |
 
 **Scope.** The engine, not each game, calls `present_cameras`. A driver registered by the windowed
 client (in `euc_client`, L5, which may depend on `euc_gameplay`; or a client feature of
@@ -1305,6 +1387,78 @@ headless client run gets per-frame views without game code; a headless world wit
 still gets tick views; the determinism double run is unchanged. The driver installs `TickInterpolationPlugin` (REND-17).
 
 **Spec.** This module's spec; input spec item 11 and "Late-latch look"; runtime-kernel "Game client".
+
+**Built.** Plan and ruling: `reviews/game28-29-plan.md`, `reviews/game28-29-plan-review.md` (G6 to
+G11).
+- **Placement (G6).** `FramePresentationPlugin` and the per-frame function `present_frame` are in
+  `euc_gameplay` (`frame_plugin.rs`). `euc_client` is unchanged and no crate gains a normal
+  dependency or a feature. `euc_gameplay` gains a dev-dependency on `euc_memory` and a test
+  target without libtest's harness (`present_record_alloc`), for the allocation count. The client's frame is still the window's redraw (runtime-kernel "Still to do"):
+  when `euc_client` runs the kernel's `FrameLoop`, the window installs the plugin; until then a
+  client with a frame loop of its own calls `present_frame` once a frame, after input's late
+  latch. A server never installs it.
+- **Wiring (G7).** `build` installs `euc_physics::TickInterpolationPlugin` only when the app does
+  not have it, sets `CameraPresentation::Frame`, registers `record_presentation` on `Tick` at
+  `RECORD_PRESENTATION_ORDER` (GAME-28's record) and `gameplay.present_cameras` on `LateLatch` at
+  `PRESENT_ORDER` (100, after `input.late_latch` at 0). The callback locks the input runtime,
+  copies `LookLatch::player` and `LookLatch::latched`, releases it, and only then locks the
+  world; the plugin's doc states the order. The frame `dt` is the kernel's `FrameTime::dt`.
+- **Slot to rig.** `look_rig(world, slot)`: the local human controllers in `PlayerId` order, slot
+  `n` being the `n`th; the rig is that controller's `camera_rig`, or the controller itself when
+  it carries the `CameraRig`. No rig, no latched look: every rig follows its pawn's tick view.
+- **N5 (G8).** Resolution (delegated review, 2026-11-13): option two. `CameraRig` and
+  `CameraView` stay reflected, so they stay in `snapshot_ron`, hot reload and agent inspection;
+  state hashes and determinism checks are taken from worlds without the frame driver, which are
+  on `Tick` because nothing there installs it. The determinism double run steps `euc_ecs`'s
+  headless world, a layer below this crate, so it cannot hold the resource at all. The proper
+  fix, a cosmetic codec flag that keeps a component in snapshots and out of a state-hash view,
+  is filed as ECS-24.
+- **The dev warning (G9).** `PresentWatch`, a resource that is never reflected, counts the ticks
+  `gameplay.camera` runs under `Frame`; `present_cameras` clears it. After one second of ticks
+  (the physics tick rate) with no present it logs one `tracing` warning, once in a world's
+  life. No wall clock.
+- **The networked harness.** `Setup::frame_presentation` now installs the plugin and nothing
+  else for presentation; GAME-28's networked test and the lossy tick-interpolation run pass
+  through it unchanged, as does GAME-28's snap-distance correction test with its lagged rig
+  (`Setup::camera`).
+- **The record allocates nothing (O1 of the #420 review).** `PresentationRecorder` keeps the
+  rig query and its scratch across ticks; the plugin owns one. `record_presentation(world)`
+  stays for a caller without a recorder and builds one each call.
+  `tests/present_record_alloc.rs` (its own binary, counting allocator): 120 records over 64
+  rigs, with a pawn's aim changing each tick, allocate nothing.
+- **Tests.** `euc_gameplay/tests/frame_plugin.rs`:
+  `the_plugin_alone_presents_every_frame_with_the_latched_look` (an app's frames with no game
+  code; the pawn's view is untouched), `without_an_input_runtime_the_rigs_follow_the_tick_view`,
+  `a_game_that_already_has_tick_interpolation_records_once` (both install orders),
+  `slot_n_looks_through_the_nth_local_humans_rig`, `headless_worlds_stay_on_tick_presentation`
+  (the world `gameplay_run_scenario` steps), `frame_mode_with_no_presenter_warns_once_after_a_second`,
+  `a_presenting_client_never_warns`. `euc_engine_mcp`:
+  `a_session_world_is_on_tick_presentation`. The determinism double run is unchanged.
+- **Mutations, each run, with the tests that fail** (`euc_gameplay`'s `frame_plugin` and
+  `present_between_ticks`, and `euc_gameplay_net`'s `frame_present`, run under each):
+  - the present's clear of the count removed: `frame_mode_with_no_presenter_warns_once_after_a_second`,
+    `a_presenting_client_never_warns`;
+  - the latched look dropped: `the_plugin_alone_presents_every_frame_with_the_latched_look`;
+  - `Frame` not set: `the_plugin_alone_presents_every_frame_with_the_latched_look`,
+    `a_correction_past_the_snap_distance_cuts_the_camera`;
+  - the warning at two seconds: `frame_mode_with_no_presenter_warns_once_after_a_second`;
+  - the plugin not registering the record (#422 review, R3):
+    `a_game_that_already_has_tick_interpolation_records_once`,
+    `a_predicted_pawns_crouch_and_aim_move_on_every_frame`;
+  - the recorder collecting its rigs into a new list each tick: `present_record_alloc`
+    (600 allocations).
+- **Deviation.** G8 asks for a test that the determinism double run's world has no `Frame`.
+  That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
+  gameplay harness world and an agent session world instead.
+- Provisional on: GAME-24, GAME-28, REND-17, KERN-07 (review).
+- **Still open.**
+  - KERN-07's person check carries here: in the studio, Play a game in Standalone; Pause
+    stops its fixed ticks while the window keeps drawing and responding, Step advances
+    exactly one step, Resume carries on, and Stop closes the window.
+  - Per-frame allocations (#422 review, optional): `PresentWatch` boxes a new value each tick
+    it counts, and `look_rig` and `present_cameras` collect into new lists each frame. They
+    are small and bounded by the rig count; a cached query and scratch, as the record has,
+    removes them.
 
 ### GAME-30 Camera shake as a frame-rate cosmetic layer
 

@@ -187,6 +187,13 @@ pub struct Setup {
     /// `TickInterpolationPlugin` (REND-17). Setting `EUC_HARNESS_TICK_INTERPOLATION` in the
     /// environment turns it on for every scene, to run the whole suite with it.
     pub tick_interpolation: bool,
+    /// Whether every client presents its camera each frame: `FramePresentationPlugin`
+    /// (GAME-29) and a first-person rig on the client's own pawn once it predicts one. Each
+    /// frame's follow pose and drawn feet are kept in [`Client::presented`].
+    pub frame_presentation: bool,
+    /// With `frame_presentation`: the rig each client's camera starts as, following its own
+    /// pawn; `None` is a first-person rig with no lag.
+    pub camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
     /// Channels and schemas both ends add after replication's and netcode's (anti-cheat's
     /// `anticheat_channels`, ACHT-10); `None` adds none, and the layout hash is as it was.
     pub channels: Option<fn(ChannelLayoutBuilder) -> ChannelLayoutBuilder>,
@@ -214,6 +221,8 @@ impl Setup {
             press_views: false,
             press_ignored: false,
             tick_interpolation: false,
+            frame_presentation: false,
+            camera: None,
             channels: None,
             server_plugins: None,
             client_plugins: None,
@@ -493,6 +502,92 @@ pub struct Client {
     pub weapons: WeaponRecord,
     pub projectiles: ProjectileRecord,
     pub receipts: Receipts,
+    /// With [`Setup::frame_presentation`]: each frame's follow pose and the drawn feet of the
+    /// pawn it frames.
+    pub presented: Presented,
+    /// The rig's yaw on each of those frames: behind the pose's look while it lags, equal to it
+    /// on a cut.
+    pub presented_yaw: Arc<Mutex<Vec<f32>>>,
+}
+
+/// Each presented frame's camera follow pose and the drawn position of the pawn it frames.
+pub type Presented = Arc<Mutex<Vec<(euc_gameplay::camera::CameraPose, euc_math::WorldPos)>>>;
+
+/// A presenting client with no game code for it: `FramePresentationPlugin` (GAME-29) alone
+/// records as each tick begins and moves the rigs once a frame. The harness only gives the
+/// client's own pawn a rig once it predicts one (`camera`, or a first-person rig with no
+/// lag), and keeps what each frame showed.
+fn present_each_frame(
+    app: &mut App,
+    world: &Arc<Mutex<World>>,
+    presented: &Presented,
+    yaws: &Arc<Mutex<Vec<f32>>>,
+    camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
+) {
+    use euc_gameplay::camera::{CameraMode, CameraRig};
+    app.add_plugin(&euc_gameplay::FramePresentationPlugin::new(
+        Arc::clone(world),
+        None,
+    ))
+    .unwrap();
+    let rig: Arc<Mutex<Option<Entity>>> = Arc::default();
+    let (w, made) = (Arc::clone(world), Arc::clone(&rig));
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::LateLatch,
+        euc_gameplay::PRESENT_ORDER - 1,
+        "test.camera_rig",
+        move |_| {
+            let mut w = w.lock().unwrap();
+            let mut made = made.lock().unwrap();
+            if made.is_some() {
+                return;
+            }
+            let own = w
+                .query_filtered::<Entity, (With<euc_netcode::Predicted>, With<NetPawn>)>()
+                .iter(&w)
+                .next();
+            let Some(own) = own else {
+                return;
+            };
+            let e = w.spawn();
+            let start = camera.map_or_else(
+                || CameraRig {
+                    mode: CameraMode::FirstPerson,
+                    ..CameraRig::default()
+                },
+                |camera| camera(),
+            );
+            let _ = w.insert(
+                e,
+                CameraRig {
+                    target: Some(own),
+                    ..start
+                },
+            );
+            *made = Some(e);
+        },
+    );
+    let (w, presented, yaws) = (Arc::clone(world), Arc::clone(presented), Arc::clone(yaws));
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::LateLatch,
+        euc_gameplay::PRESENT_ORDER + 1,
+        "test.presented",
+        move |_| {
+            let w = w.lock().unwrap();
+            let Some(rig) = *rig.lock().unwrap() else {
+                return;
+            };
+            let target = w.get::<CameraRig>(rig).and_then(|r| r.target);
+            if let (Some(pose), Some(drawn)) = (
+                euc_gameplay::camera_follow_pose(&w, rig, None),
+                target.and_then(|t| euc_physics::drawn_transform(&w, t)),
+            ) {
+                presented.lock().unwrap().push((pose, drawn.position));
+                let yaw = w.get::<CameraRig>(rig).map_or(0.0, |r| r.yaw);
+                yaws.lock().unwrap().push(yaw);
+            }
+        },
+    );
 }
 
 pub struct Scene {
@@ -620,7 +715,8 @@ impl Scene {
         )
         .unwrap();
         netcode.install(&mut server).unwrap();
-        let tick_interpolation = setup.tick_interpolation || tick_interpolation_forced();
+        let tick_interpolation =
+            setup.tick_interpolation || setup.frame_presentation || tick_interpolation_forced();
         if tick_interpolation {
             server
                 .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&server_world)))
@@ -683,6 +779,11 @@ impl Scene {
             if tick_interpolation {
                 app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
                     .unwrap();
+            }
+            let presented = Presented::default();
+            let presented_yaw: Arc<Mutex<Vec<f32>>> = Arc::default();
+            if setup.frame_presentation {
+                present_each_frame(&mut app, &world, &presented, &presented_yaw, setup.camera);
             }
             let start = ScriptStart::default();
             let script = Arc::clone(&start);
@@ -799,6 +900,8 @@ impl Scene {
                 weapons: records.weapons,
                 projectiles: records.projectiles,
                 receipts,
+                presented,
+                presented_yaw,
             });
         }
         Self {

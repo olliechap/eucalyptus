@@ -1669,6 +1669,24 @@ into it.
 **Spec.** Prediction spec Rollback mode and item 19; module spec items 15, 16 and 20; ECS-21;
 `reviews/ecs10-expansion-review.md`.
 
+### ECS-24 Cosmetic components: in snapshots, out of state hashes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-21 | todo |
+
+**Scope.** Outline. A registration flag (for example `register_reflected_cosmetic`) for a
+component that is presentation state: it stays in `snapshot_ron`, so script hot reload and agent
+sessions restore it and agents can inspect it, and it is left out of a state-hash view of the
+world, so a hash cannot see frame times. One hash definition, used by `euc_verify`'s determinism
+checker and by agent sessions. First users: `euc_gameplay`'s `CameraRig` lag state and
+`CameraView` (GAME-29 settled the GAME-24 review's N5 by keeping determinism runs on tick
+presentation until this exists). Tests: a cosmetic component round-trips through a snapshot; two
+worlds that differ only in cosmetic components hash the same; a non-cosmetic difference still
+diverges.
+
+**Spec.** This module's spec (reflection and snapshots); verification "Determinism".
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.
