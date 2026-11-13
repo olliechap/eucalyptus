@@ -17,11 +17,12 @@ window = ["dep:winit"]
 # SDL3: the gamepad backend, on the pad thread (PLAT-10). Linux and Windows; on macOS it is
 # not built (PLAT-13). Without it `RawInput` runs headless.
 gamepads = ["dep:sdl3-sys"]
-# gilrs: the fallback backend, buttons and sticks only, until PLAT-11 removes it.
+# gilrs: macOS's gamepad backend, buttons and sticks only, until SDL runs there (PLAT-13). The
+# dependency is macOS only, so on Linux and Windows this feature links and builds nothing
+# (PLAT-11).
 gamepads-gilrs = ["dep:gilrs"]
 
 [dependencies]
-gilrs = { workspace = true, optional = true }
 libloading = { workspace = true }
 socket2 = { workspace = true }
 euc_reflect = { workspace = true }
@@ -34,6 +35,10 @@ libc = { workspace = true }
 # SDL3 gamepads (PLAT-10), Linux and Windows only; macOS is PLAT-13.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 sdl3-sys = { workspace = true, optional = true }
+
+# gilrs gamepads, macOS only until PLAT-13 (PLAT-11).
+[target.'cfg(target_os = "macos")'.dependencies]
+gilrs = { workspace = true, optional = true }
 
 # Raw Input on the raw input thread (PLAT-05).
 [target.'cfg(windows)'.dependencies]

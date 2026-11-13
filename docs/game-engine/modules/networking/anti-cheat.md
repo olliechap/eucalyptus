@@ -262,6 +262,31 @@ runs after `gameplay.loudness` (`GATHER_AFTER`), which runs after `gameplay.weap
 > frame keeps every candidate, with a warning once. `install_visibility` refuses a world with no
 > physics, which is a configuration error.
 
+### Replays are full-information records
+
+Replication's server replay log records every replicated entity, regardless of relevancy, of
+`VisibilityPolicy` and of distance. So a log undoes information hiding for anyone who is sent it.
+The rule (REPL-09's ruling, `reviews/repl09-plan-review.md`, C2; the replication spec's Replay
+log section carries the same text):
+
+1. **No server log to a live match's players.** No part of a server replay log, and nothing
+   derived from it, may be sent to any client of a match while that match is running. This
+   includes kill-cams, "watch your death" views and spectator feeds sent to participants.
+   "Running" means until the match ends, not the round.
+2. **Kill-cams during a match.** They are built from what that client was itself sent: its own
+   received stream, recorded client-side (the replication spec's item 16). If they are served from the
+   server, they must come from a per-viewer stream that applies the same relevancy and
+   visibility policies, for that viewer, as live. The GAME kill-cam WPs must state which they
+   use.
+3. **Live spectators (Open).** They are a separate connection type. Showing full information to
+   a spectator who could relay it to a participant needs a broadcast delay. That delay is a
+   policy and product decision and stays Open; REPL-09 does not build or decide it.
+4. **After a match (Open).** Whether a full-information replay is offered to its players, and
+   when, is a product and policy decision and stays Open. The engine imposes no rule beyond (1).
+
+A teamless log cannot show what one player was able to see. Review of a visibility case needs
+replication's per-client sent-entity logs, which are not built.
+
 ### Integrity
 
 At connect the client sends `SignedBuild`'s digest (executable hash, allow-listed module

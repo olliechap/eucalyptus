@@ -31,7 +31,7 @@ pub struct Input {
     pub bridge: UiInputBridge,
     /// The game's own actions, in [`InputDesc`] order: the rows of the Controls page.
     actions: Vec<ActionId>,
-    /// Why SDL gamepads did not start, kept across the gilrs fallback.
+    /// Why SDL gamepads did not start, kept across macOS's gilrs fallback.
     pad_error: Option<String>,
     /// A recorded session fed in place of the devices, one sample a frame (KERN-20).
     replay: Option<Replay>,
@@ -50,9 +50,9 @@ struct Replay {
 
 impl Input {
     /// Input for `desc`, with native gamepads or, with `native_pads` false, a headless backend
-    /// (screenshot runs and tests). Native gamepads are SDL3 (PLAT-10); when SDL cannot start, or
-    /// is not built for this OS (macOS, PLAT-13), the client falls back to gilrs until PLAT-11, and
-    /// [`Self::pad_error`] keeps SDL's reason.
+    /// (screenshot runs and tests). Native gamepads are SDL3 (PLAT-10). When SDL cannot start,
+    /// gamepads are off and [`Self::pad_error`] says why. On macOS, where SDL is not built yet
+    /// (PLAT-13), the client runs gilrs instead and [`Self::pad_error`] keeps SDL's reason.
     ///
     /// `setting` reads the player's resolved settings: `plat.mouse_raw` (on unless set off)
     /// starts the raw input thread when `native_pads` is true too, so headless runs start none.
@@ -86,7 +86,12 @@ impl Input {
         };
         let mut raw = open(gamepads);
         let mut pad_error = raw.backend_error().map(str::to_string);
-        if gamepads == GamepadBackend::Native && raw.gamepad_backend() == GamepadBackend::Headless {
+        // macOS has no SDL backend yet (PLAT-13): gilrs runs there. Linux and Windows have no
+        // fallback since PLAT-11, so SDL failing leaves gamepads off with its reason.
+        if cfg!(target_os = "macos")
+            && gamepads == GamepadBackend::Native
+            && raw.gamepad_backend() == GamepadBackend::Headless
+        {
             drop(raw);
             raw = open(GamepadBackend::Gilrs);
             if let Some(gilrs) = raw.backend_error() {
@@ -147,8 +152,8 @@ impl Input {
         self.runtime.recorder.stop()
     }
 
-    /// Why SDL gamepads are not running, when they are not (gilrs may be running instead:
-    /// [`Self::pad_backend`]).
+    /// Why SDL gamepads are not running, when they are not (on macOS gilrs may be running
+    /// instead: [`Self::pad_backend`]).
     pub fn pad_error(&self) -> Option<&str> {
         self.pad_error.as_deref()
     }

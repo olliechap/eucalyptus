@@ -2,7 +2,7 @@
 //! rumble, a monotonic clock, save storage, portable non-blocking UDP sockets, and dynamic
 //! libraries.
 //!
-//! The `window` feature (winit) and the `gamepads` feature (gilrs) are on by default and are
+//! The `window` feature (winit) and the `gamepads` feature (SDL3) are on by default and are
 //! the only external presentation dependencies here. Servers and sim crates depend on this
 //! crate with `default-features = false`: every type stays, and only the functions that touch
 //! a window or the OS gamepad backend go away.
@@ -14,14 +14,15 @@
 //!
 //! Raw input goes through [`RawInput`]: apps push keyboard and mouse events from their window
 //! (see [`raw_from_window_event`]), gamepads arrive from SDL3 on the pad thread (PLAT-10), from
-//! the gilrs fallback, or from injected events in headless runs, and every event carries a
+//! gilrs on macOS, or from injected events in headless runs, and every event carries a
 //! timestamp on the [`now_ns`] timeline. SDL and gilrs are wrapped here and nowhere else.
 
 mod crash;
 mod display;
 pub mod env;
-// gilrs, the fallback backend until PLAT-11. Without its feature, servers link no gilrs.
-#[cfg(feature = "gamepads-gilrs")]
+// gilrs, macOS's gamepad backend until PLAT-13. Linux and Windows link no gilrs (PLAT-11), and
+// without its feature neither does a macOS server.
+#[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
 mod gamepad;
 mod input;
 mod keys;

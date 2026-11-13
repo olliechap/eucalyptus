@@ -674,7 +674,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PLAT-10 | todo |
+| P3b | S | PLAT-10 | review |
 
 **Scope.** Runs after PLAT-10's manual pad check passes on Windows and Linux. Removes gilrs and
 `gamepads-gilrs` from Windows and Linux builds and `libudev-dev` from CONTRIBUTING, keeps gilrs as a
@@ -682,6 +682,25 @@ macOS-only dependency until PLAT-13, and sets `live: true` on the five gyro rows
 (`input.gyro.mode`, `sensitivity`, `aim_only`, `space`, `auto_calibrate`).
 
 **Spec.** `reviews/plat10-expansion-review.md` ruling 6.
+
+**Built.** Provisional on: PLAT-10 (review). gilrs is a dependency of `euc_platform` under
+`cfg(target_os = "macos")` only, so no Linux or Windows build links it; the `gamepads-gilrs`
+feature keeps its name and turns on nothing there, and `src/gamepad.rs` is built only on macOS.
+`GamepadBackend::Gilrs` on Linux or Windows runs nothing and `backend_error` says gilrs is macOS
+only. The client falls back to gilrs only on macOS; elsewhere SDL failing leaves gamepads off with
+SDL's reason. The five gyro rows are live. An xtask test reads the workspace metadata and fails if
+gilrs is a dependency of any crate but `euc_platform`, or outside the macOS target.
+
+- **The manual pad check did not run.** Ollie, 2026-11-13: "I don't have a gamepad so assume it
+  is fine." This WP goes ahead on that decision, not on a passed hardware test. PLAT-10's three
+  Person check bullets (a DualSense or Switch Pro gyro on Windows and Linux, the Steam Deck, the
+  unplug release) stay open for whoever next has a pad.
+- **`libudev-dev` stays in CONTRIBUTING, with a new reason.** SDL3's build turns on its udev
+  support only when `libudev.h` is present (`SDL_LIBUDEV`, `HAVE_LIBUDEV_H` in this build's
+  `SDL_build_config.h`), and it finds and hot-plugs pads through it. Dropping the package would
+  build SDL without it, silently. This departs from the scope line above and from ruling 6.
+- The macOS path is not compiled by this change's checks: no macOS target is installed here.
+  The code under the new `cfg` is unchanged.
 
 ### PLAT-12 DualSense adaptive trigger effects
 
