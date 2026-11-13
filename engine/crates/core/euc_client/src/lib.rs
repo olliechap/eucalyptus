@@ -54,6 +54,8 @@ mod features;
 mod input;
 #[cfg(feature = "online")]
 mod lobby;
+#[cfg(feature = "online")]
+mod online_events;
 mod overlay;
 mod play;
 #[cfg(feature = "online")]
@@ -78,6 +80,8 @@ pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
 #[cfg(feature = "online")]
 pub use lobby::{lobby_members, session_id, session_key, session_row};
+#[cfg(feature = "online")]
+pub use online_events::{online_call, online_failure, report_online_error};
 pub use overlay::OVERLAY_NODE_ID;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};

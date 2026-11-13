@@ -22,8 +22,11 @@
 - Consent and region checks at ingest: declared in request headers, events beyond the consent
   dropped, a region not served refused with 421, data kept per residency region and expired by
   each region's signed policy (TELE-10, review).
+- Network and session events: seven `net.*` and `online.*` events with closed value lists, a
+  client reporter at `telemetry.perf_hz` and a server aggregate at 1 Hz, in `net.rs` (TELE-04,
+  review).
 - **Missing:** zstd batches
-  (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step, network and session events,
+  (TELE-09, through `euc_compress`), platform minidumps, the symbol server and publish step,
   `telemetry.trace_export`, experiments, heatmaps, alerts, regression
   tasks, the agent surface, `euc_telemetry_svc`. Settings: 8 keys, 5 live.
 
@@ -104,13 +107,74 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-01, ONLN-02 | todo |
+| P3b | M | TRAN-01, ONLN-02 | review |
 
-**Scope.** Connection, session, RTT, loss and correction events from transport, replication and
-online services, sampled per the registry, with no raw IPs or account ids beyond what the schema
-allows.
+**Goal.** A playtest shows how its links, prediction and online calls behaved: a client reports
+its own connection under the player's consent, a dedicated server reports all its links together
+once a second, and neither can put an address, a port, a connection, client, session or account
+id, or a service's message into an event. Plan and ruling: reviews/tele04-plan-review.md (R1 to
+R13).
 
-**Spec.** Module spec event catalogue; the privacy lint.
+**Read first.** `event.rs` (`ENGINE_EVENTS`, the value lint, `from_json`), `sink.rs`, `lib.rs`
+(`TelemetryClient::emit`, `consent`); transport's `TransportStats`, `DisconnectReason` and
+`ConnectionId::is_local_seat`; netcode's `PredictionStats`, `InterpolationClock` and `LocalSeats`;
+the online SDK's `Method`, `OnlineError` and `StatusCode`; `xtask/src/server.rs` (`LEAN`).
+
+**Scope.**
+
+- Registry: `net.stats` gains `jitter_ms`, `resends`, `mtu` and `window_ms` after its four
+  props; new events `net.connect`, `net.disconnect`, `net.prediction`, `net.server`,
+  `online.session` and `online.error`, appended after `settings.applied`. None may carry an
+  account. A `Str` prop may declare a closed list of values (`EventSchema::values`), checked
+  when an event is built and at ingest; every code-like prop here declares one.
+- The value lint also refuses `ipv4:port`, `[ipv6]`, `[ipv6]:port`, zoned and IPv4-mapped
+  addresses.
+- `euc_telemetry::net`, always built and linking no networking crate: `NetReporter` (client)
+  and `ServerNetReporter` (server), fed plain numbers and telemetry's own enums. The client
+  samples at `telemetry.perf_hz`; the server emits only `net.server`, at 1 Hz, with bots counted
+  apart. No `repl_saturation_pct` or `relevant_mean`: replication has no allocation-free server
+  aggregate yet (interface request).
+- A `net` feature, off by default and turned on by no workspace crate, with the adapters from
+  `euc_transport` and `euc_netcode` types. `LEAN` rows keep telemetry and the lean client free
+  of networking crates; two pre-merge steps lint and test the feature.
+- `euc_client` (`online`): `online_call`, `online_failure` and `report_online_error` map the
+  SDK's `Method` and `OnlineError` to codes without reading a message.
+
+**Tests.** `tests/net_events.rs`: the registry golden (`tests/golden/engine_events.json`,
+`EUC_BLESS=1`) and an append-only guard that blessing cannot change; the closed lists equal the
+enums; addresses refused at build and at ingest; cadence at `perf_hz` 1 and 4; deltas, a
+reconnect; nothing kept at `unasked`, `none`, `crashes` or with upload off, and a window never
+covering time without consent; percentiles, bots, the server's cadence; an upload to the local
+ingest with no free text. `tests/net_adapters.rs` (`net`): a server, five clients and twelve
+seats on `LoopbackNet` through to ingest, searched for the address, ports and client ids.
+`euc_client`: every `Method` maps to its own call and service; a message never reaches an event.
+
+**Done when.** `cargo test -p euc_telemetry`; `cargo test -p euc_telemetry --features net`;
+`cargo test -p euc_client --lib online_events`; `cargo run -p xtask -- ci`.
+
+**Review.** The six events and their columns are privacy annotations and new warehouse columns
+(module spec, Human review required). Nothing the server emits is about one connection.
+
+**Built.** Provisional on: TRAN-01, ONLN-02 (both at `review`). As scoped, with these notes.
+`net.stats`'s `loss_pct` is transport's own 5 s figure, not a per-window delta, and byte counts
+are UDP payload bytes (path MTU probes included), not wire bytes. `net.server` reports its
+percentiles as 0 below five connections (`MIN_PERCENTILE_CONNECTIONS`, the ruling's O1), by
+nearest rank. Kicked and banned are one code, `removed`; a reason this build does not know is
+`other`. `online.session`'s `region` is the one string a caller supplies: it must pass
+`valid_region` and the value lint. Nothing in the engine calls the reporters yet: a game wires
+them where it owns its endpoint and online client (the ruling's O5 is not built, nor O2 or O3).
+`EventRegistry::event` allocates the event's props, as it did before this WP; the reporters
+check consent and the cadence first, so a frame between samples builds nothing. The two R10
+pre-merge steps were approved in reviews/tele04-plan-review.md (2026-11-12); the R11 golden is
+signed in reviews/tele04-pr414-review.md: Person check (delegated, Decision Maker, 2026-11-13).
+The append-only guard lists all thirteen events with their class, account flag and value lists,
+and the golden is rewritten only when `EUC_BLESS` is exactly `1`.
+Mutations that fail a test: the `ipv4:port` lint off, declared values unchecked, the open window
+kept across a consent withdrawal, totals in place of deltas, a saturating reconnect delta,
+`net.connect` emitted by the server, a connecting slot counted as a link, bots added to
+connections, `kicked` reported, the five-connection floor removed, a floor-rank percentile, the
+wait reported for every action, the region unchecked, `perf_hz` ignored, the server's cadence
+removed, timeouts counted wrongly, the handshake not measured, and a `kind` off its list.
 
 ### TELE-05 Live content delivery
 
@@ -569,6 +633,45 @@ function in `upload.rs`, written with `Consent`'s methods (`allows_every_class`,
 Still open: none for the engine. The person-only review of this consent change was ruled under
 Ollie's delegation in reviews/tele15-expansion-review.md.
 
+### TELE-16 Event schema evolution
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | TELE-04 | todo |
+
+**Scope.** A rule for changing an event after it has shipped. Ingest refuses an event whose prop
+count differs from its own registry, so a client built before an append and one built after cannot
+share an ingest. Either versioned names (`net.stats.v2`) or ingest tolerance for known trailing
+props, with rules for data already stored. Until this is done no `net.*` or `online.*` event
+changes again (reviews/tele04-plan-review.md, R13).
+
+**Spec.** Module spec, "Network and session events". A person reviews the stored-data rules.
+
+### TELE-17 Wire the network reporters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TELE-04 | todo |
+
+**Scope.** TELE-04 built the reporters and nothing in the engine calls them. Wire them in:
+
+- **`euc_client` online errors.** `euc_client` already holds a `TelemetryClient`, and `roaming.rs`
+  sees every `OnlineError` of its calls. Route those through `report_online_error`.
+- **A networked client and server.** The `euc_gameplay_net` host, or whichever engine crate first
+  runs a networked client loop or a dedicated server with telemetry, calls `NetReporter` and
+  `ServerNetReporter`. Include the test TELE-04's R4 left for this WP: the server's
+  `TelemetryClient` session id is random per process run and is never the online session id.
+- **Docs.** `docs/games.md` gets a short "what a game wires" note for a game that owns its
+  endpoint.
+- **Two points left from TELE-04's review** (reviews/tele04-pr414-review.md, optional items):
+  the reporters read consent through `Consent`'s methods, not a comparison of levels; and
+  `net.server` below five connections either zeroes its loss and byte figures as it does its
+  round-trip percentiles, or the spec says why it does not.
+
+No new event and no change to a shipped one (TELE-16). The async-runtime and layering rules hold:
+`euc_telemetry`'s `net` feature stays off by default.
+
+**Spec.** Module spec, "Network and session events" (reviews/tele04-pr414-review.md, C4).
 ### TELE-18 Platform minidumps
 
 | Milestone | Size | Depends on | Status |

@@ -38,13 +38,15 @@
 
 **Done (telemetry account id, TELE-13, review).** `euc_telemetry::AccountId` is renamed `TelemetryAccount(u64)` (the old name stays as a deprecated alias): telemetry's pseudonym for an account, set only from the account service's telemetry id (`LoginResponse::telemetry_id`, which ONLN-02's protos and the services already issue at login and destroy with the account; `OnlineClient::telemetry_id`), never from `euc_online::AccountId`. Events, rollout buckets and experiment variants key on it, so buckets stay stable for the account's life. The "Ingest and privacy" text says so.
 
+**Done (network and session events, TELE-04, review).** Seven events: `net.stats` (four props appended), `net.connect`, `net.disconnect`, `net.prediction`, `net.server`, `online.session` and `online.error`; "Network and session events" defines each prop. A `Str` prop can declare a closed list of values (`EventSchema::values`), checked when an event is built and at ingest, and every code-like prop of these events has one; the value lint also refuses an address with a port, in brackets, with a zone or IPv4-mapped. `NetReporter` reports a client's one link and its prediction once per `1 / telemetry.perf_hz` seconds with the window each count covers, under the player's consent; `ServerNetReporter` reports every link of a dedicated server together once a second, bots counted apart, and has no call that emits an event about one connection. Both take plain numbers and telemetry's own enums, so no address or id can reach an event, and telemetry links no networking crate; the `net` feature, off by default, adds the adapters from transport's and netcode's types. The game client maps the online SDK's calls and errors to codes (`report_online_error`) and never reads a message. The registry has a golden file and an append-only guard. Not built: the game client calling the reporters itself, engine prefixes reserved against game events, and automated clients marked apart.
+
 **Done (symbol store and the publish step, TELE-06, review).** A crash from a Linux client or dedicated server reads as function names. The store is a folder of static files in the debuginfod layout, keyed by the binary's own GNU build-id: `buildid/<id>/symbols` (the function table, one zstd frame), `buildid/<id>/debuginfo` (the unstripped file, only with `--debuginfo`) and `builds/<release id>.json` (a release's binaries). `euc_package` publishes into it and only then strips the binary (packaging spec). The table format, the store paths and the lookup are `euc_diagnostics::symbols`, with no ELF code, so ingest reads tables without linking a reader of executables. `CrashUpload` gains typed `modules` (id and size) and its frames are rebased on the device to `m<index>+0x<offset>`; the address a module was loaded at, its file name and any absolute address inside it never leave the device. `minimal()` keeps the ids and the rebased frames, and `is_minimal` accepts them. Ingest refuses an id that is not hex of 8 to 64 bytes and a frame that names a module the upload does not list (400). `SymbolIndex::from_store` reads the store per upload; `add_table` adds one by hand. An upload with no modules (an older build, Windows, macOS) parses and is passed through with `symbolicated: false`. A frame is a return address, so it is looked up at `offset - 1` and resolves only inside a function's own range; a fault at a function's first byte (a stack overflow in its prologue) therefore reads as unnamed or as the function before it. Not built: minidumps (TELE-18), Windows and macOS symbols (TELE-19; a Windows report has no frames at all until PLAT-15), file and line (TELE-20), store retention (TELE-11).
 
 **Resolution (delegated review, 2026-11-13).** The minimal crash upload sent before the player chooses (TELE-14) may carry the module ids and the rebased frames. They are another way of writing the frames it already carried, and every player of a build has the same ids (reviews/tele06-plan-review.md, R4).
 
 **Resolution (delegated review, 2026-11-13).** A build has two ids with a fixed mapping, because no single id can do both jobs. Code identity is the binary's GNU build-id: symbols are keyed by it and by nothing else, and a crash report names it for each module. Release identity is packaging's `BuildId(u128)`: the manifest records its binary's GNU id, and the symbol store's `builds/<release id>.json` lists a release's binaries. `EUC_BUILD_ID` and telemetry's `BuildId(u64)` stay as they are, and symbolication does not depend on them. PKG-14 brings the run-time id to the release id (reviews/tele06-plan-review.md, R12). A person may revisit this.
 
-**Still to do.** platform minidumps in `CrashUpload` (TELE-18; diagnostics' text report is read instead), symbols for Windows and macOS builds (TELE-19), each game's region policy document (written and signed off by a person; see Region policy), the account's consent and residency region checked by the service (TELE-11; the telemetry id it maps from is TELE-13) and the residency region from online services (ONLN-13, review; the game passes it to `set_account`), the network and session events from transport and online services, `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
+**Still to do.** calling the network reporters from the engine's client and server (TELE-17), platform minidumps in `CrashUpload` (TELE-18; diagnostics' text report is read instead), symbols for Windows and macOS builds (TELE-19), each game's region policy document (written and signed off by a person; see Region policy), the account's consent and residency region checked by the service (TELE-11; the telemetry id it maps from is TELE-13) and the residency region from online services (ONLN-13, review; the game passes it to `set_account`), a rule for changing a shipped event (TELE-16), `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
 
 ## Purpose and scope
 
@@ -140,6 +142,38 @@ the account's consent on the service side. It is omitted from events that do not
 rate by build can be anonymous).
 
 **Resolution (delegated review, 2026-11-02).** A request's `Euc-Telemetry-Consent` is a ceiling, never a grant: ingest stores nothing above it, judging each event's class from its own registry. When ingest also knows an account's consent (TELE-11, TELE-13), it applies the lower of the two, so a withdrawal through any channel stops storage at once. When it knows an account's residency region and the request names another, the answer is 421. A reply can only lower what a client sends, never raise it (reviews/tele10-expansion-review.md).
+
+### Network and session events
+
+A client reports its own link under the player's consent. A dedicated server reports all its
+links together, under the operator's configuration: it cannot know a player's consent, and an
+event about one connection, joined to the services' session records, would name the player. So
+a server emits `net.server` and nothing about one connection. A server's telemetry session id is
+random per process run and is never the online session id, which is anti-cheat's match id.
+
+No event below may carry an account. Counts are deltas over `window_ms`; gauges are the value at
+the sample. Bytes are UDP payload bytes (datagrams without IP and UDP headers, path MTU probes
+included).
+
+| Event | Owner | Who emits, when | Props |
+|---|---|---|---|
+| `net.stats` | transport | client, once per `1 / telemetry.perf_hz` s | `rtt_ms` smoothed round trip (gauge, ms); `loss_pct` transport's lost share over its last 5 s (gauge, %); `down_bytes`, `up_bytes`; `jitter_ms` (gauge, ms); `resends` reliable fragments sent again; `mtu` largest datagram sent now (bytes); `window_ms` |
+| `net.connect` | transport | client, when its connection is up | `handshake_ms` from the connect call to connected; `mtu` |
+| `net.disconnect` | transport | client, when its connection ends | `reason`: `timeout`, `closed`, `removed` (kicked or banned: a sanction is anti-cheat's record), `token_expired`, `protocol_error`, `server_full`, `layout_mismatch`, `other`; `seconds` connected |
+| `net.prediction` | prediction-lag-compensation | client that predicts, with `net.stats` | `rollbacks`; `resimulated` ticks; `resyncs`; `too_old` server states older than the history; `interp_starved_pct` share of interpolated frames that ran past the newest server tick (%); `interp_delay_ms` (gauge); `window_ms` |
+| `net.server` | transport | dedicated server, 1 Hz | `connections` connected remote clients (no connecting slot, no local seat); `bots` live local seats, in no other figure; `rtt_p50_ms`, `rtt_p95_ms` nearest rank, 0 below five connections so one player's figure is never a row; `loss_pct` mean over links; `up_bytes`, `down_bytes` the links' rates over about the last second, summed; `connects`, `disconnects`, `timeouts` since the last report |
+| `online.session` | online-services | client, after a session call succeeds | `action`: `create`, `join`, `matched`, `leave`, `end`; `mode_id`; `region` the match's fleet region id, never the residency region; `players`; `wait_ms` queue to match, 0 unless `matched` |
+| `online.error` | online-services | client, after a call fails | `service`: `accounts`, `parties`, `social`, `matchmaker`, `sessions`; `call` the SDK method, snake case; `kind`: `status`, `timeout`, `transport`, `bad_reply`, `not_logged_in`, `cancelled`; `status` the gRPC status in snake case, `none` when the failure was not a status |
+
+Every `Str` prop above except `region` has a closed list of values in the registry. An event
+built or received with any other value is refused, so none can carry an id or a message; `region`
+must be a region id. No ticket, session, party or allocation id is a prop.
+
+**Resolution (delegated review, 2026-11-12).** These seven events, their props and their value
+lists were ruled in reviews/tele04-plan-review.md under the delegated review, as the privacy
+annotations and new warehouse columns that "Human review required" names. The schema is frozen
+from here: ingest refuses an event whose prop count differs from its registry, so no `net.*` or
+`online.*` event changes again before the registry has an evolution rule (TELE-16).
 
 `settings.applied` is registered with exactly these props: `preset`, `width`, `height`,
 `upscaler`, `frame_cap`, `hdr`, `device_kind`. Bindings, centimetres per turn, and DPI are not
@@ -310,6 +344,8 @@ impl TelemetryClient {
 
 - **diagnostics**: `CrashReport` should include build id, GPU id and the recent span-name ring so `CrashUpload` does not scrape process memory itself.
 - **online-services**: a consent bit on `PlayerProfile`, and the account's residency region (a telemetry region id, 1 to 16 characters from `[a-z0-9-]`) returned at login beside the telemetry id. It is not the fleet region of a match. Telemetry will not store a second profile.
+- **replication**: an allocation-free server aggregate each second (budget saturation and the mean relevant entities per connection), so `net.server` can carry them; `euc_replication::ClientReplicationStats` (from `ServerReplication::client_stats`) today is per connection and costs an allocation to gather (TELE-04).
+- **prediction-lag-compensation**: a correction-distance histogram on the client, so a `net.correction` event can carry it at the `net.prediction` cadence (TELE-04).
 - **agent-orchestration**: accept a `RegressionTask` as a JSON task request with `source = "telemetry"` and no code suggestion, over its HTTP API (no crate edge).
 
 ## Performance budgets

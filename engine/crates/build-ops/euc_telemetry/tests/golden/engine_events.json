@@ -1,0 +1,463 @@
+[
+  {
+    "name": "perf.frame",
+    "owner": "telemetry",
+    "class": "Perf",
+    "props": [
+      [
+        "frame_ms",
+        "Float"
+      ],
+      [
+        "hitch",
+        "Bool"
+      ],
+      [
+        "cell",
+        "Int"
+      ],
+      [
+        "tick_us",
+        "Int"
+      ],
+      [
+        "down_bytes",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "perf.hitch",
+    "owner": "telemetry",
+    "class": "Perf",
+    "props": [
+      [
+        "frame_ms",
+        "Float"
+      ],
+      [
+        "budget_ms",
+        "Float"
+      ],
+      [
+        "cell",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "net.stats",
+    "owner": "transport",
+    "class": "Perf",
+    "props": [
+      [
+        "rtt_ms",
+        "Float"
+      ],
+      [
+        "loss_pct",
+        "Float"
+      ],
+      [
+        "down_bytes",
+        "Int"
+      ],
+      [
+        "up_bytes",
+        "Int"
+      ],
+      [
+        "jitter_ms",
+        "Float"
+      ],
+      [
+        "resends",
+        "Int"
+      ],
+      [
+        "mtu",
+        "Int"
+      ],
+      [
+        "window_ms",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "session.start",
+    "owner": "telemetry",
+    "class": "Session",
+    "props": [
+      [
+        "mode",
+        "Str"
+      ]
+    ],
+    "sample_every": 1,
+    "account": true,
+    "values": []
+  },
+  {
+    "name": "session.end",
+    "owner": "telemetry",
+    "class": "Session",
+    "props": [
+      [
+        "seconds",
+        "Float"
+      ],
+      [
+        "crashed",
+        "Bool"
+      ]
+    ],
+    "sample_every": 1,
+    "account": true,
+    "values": []
+  },
+  {
+    "name": "crash",
+    "owner": "telemetry",
+    "class": "Crash",
+    "props": [
+      [
+        "top_frame",
+        "Str"
+      ],
+      [
+        "frames",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "settings.applied",
+    "owner": "player-settings",
+    "class": "Session",
+    "props": [
+      [
+        "preset",
+        "Str"
+      ],
+      [
+        "width",
+        "Int"
+      ],
+      [
+        "height",
+        "Int"
+      ],
+      [
+        "upscaler",
+        "Str"
+      ],
+      [
+        "frame_cap",
+        "Str"
+      ],
+      [
+        "hdr",
+        "Bool"
+      ],
+      [
+        "device_kind",
+        "Str"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "net.connect",
+    "owner": "transport",
+    "class": "Session",
+    "props": [
+      [
+        "handshake_ms",
+        "Int"
+      ],
+      [
+        "mtu",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "net.disconnect",
+    "owner": "transport",
+    "class": "Session",
+    "props": [
+      [
+        "reason",
+        "Str"
+      ],
+      [
+        "seconds",
+        "Float"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": [
+      [
+        "reason",
+        [
+          "timeout",
+          "closed",
+          "removed",
+          "token_expired",
+          "protocol_error",
+          "server_full",
+          "layout_mismatch",
+          "other"
+        ]
+      ]
+    ]
+  },
+  {
+    "name": "net.prediction",
+    "owner": "prediction-lag-compensation",
+    "class": "Perf",
+    "props": [
+      [
+        "rollbacks",
+        "Int"
+      ],
+      [
+        "resimulated",
+        "Int"
+      ],
+      [
+        "resyncs",
+        "Int"
+      ],
+      [
+        "too_old",
+        "Int"
+      ],
+      [
+        "interp_starved_pct",
+        "Float"
+      ],
+      [
+        "interp_delay_ms",
+        "Float"
+      ],
+      [
+        "window_ms",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "net.server",
+    "owner": "transport",
+    "class": "Perf",
+    "props": [
+      [
+        "connections",
+        "Int"
+      ],
+      [
+        "bots",
+        "Int"
+      ],
+      [
+        "rtt_p50_ms",
+        "Float"
+      ],
+      [
+        "rtt_p95_ms",
+        "Float"
+      ],
+      [
+        "loss_pct",
+        "Float"
+      ],
+      [
+        "up_bytes",
+        "Int"
+      ],
+      [
+        "down_bytes",
+        "Int"
+      ],
+      [
+        "connects",
+        "Int"
+      ],
+      [
+        "disconnects",
+        "Int"
+      ],
+      [
+        "timeouts",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": []
+  },
+  {
+    "name": "online.session",
+    "owner": "online-services",
+    "class": "Session",
+    "props": [
+      [
+        "action",
+        "Str"
+      ],
+      [
+        "mode_id",
+        "Int"
+      ],
+      [
+        "region",
+        "Str"
+      ],
+      [
+        "players",
+        "Int"
+      ],
+      [
+        "wait_ms",
+        "Int"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": [
+      [
+        "action",
+        [
+          "create",
+          "join",
+          "matched",
+          "leave",
+          "end"
+        ]
+      ]
+    ]
+  },
+  {
+    "name": "online.error",
+    "owner": "online-services",
+    "class": "Session",
+    "props": [
+      [
+        "service",
+        "Str"
+      ],
+      [
+        "call",
+        "Str"
+      ],
+      [
+        "kind",
+        "Str"
+      ],
+      [
+        "status",
+        "Str"
+      ]
+    ],
+    "sample_every": 1,
+    "account": false,
+    "values": [
+      [
+        "service",
+        [
+          "accounts",
+          "parties",
+          "social",
+          "matchmaker",
+          "sessions"
+        ]
+      ],
+      [
+        "call",
+        [
+          "login",
+          "get_profile",
+          "get_profile_bytes",
+          "put_profile_bytes",
+          "export_account",
+          "delete_account",
+          "create_party",
+          "get_party",
+          "invite_to_party",
+          "list_invites",
+          "accept_invite",
+          "decline_invite",
+          "leave_party",
+          "kick_member",
+          "set_presence",
+          "get_presence",
+          "block",
+          "unblock",
+          "list_blocked",
+          "queue",
+          "accept",
+          "create_private_session",
+          "join_session",
+          "get_session",
+          "end_session"
+        ]
+      ],
+      [
+        "kind",
+        [
+          "status",
+          "timeout",
+          "transport",
+          "bad_reply",
+          "not_logged_in",
+          "cancelled"
+        ]
+      ],
+      [
+        "status",
+        [
+          "none",
+          "cancelled",
+          "unknown",
+          "invalid_argument",
+          "deadline_exceeded",
+          "not_found",
+          "already_exists",
+          "permission_denied",
+          "resource_exhausted",
+          "failed_precondition",
+          "aborted",
+          "out_of_range",
+          "unimplemented",
+          "internal",
+          "unavailable",
+          "data_loss",
+          "unauthenticated"
+        ]
+      ]
+    ]
+  }
+]

@@ -34,6 +34,9 @@ pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-exe
 /// the 3D world stack (KERN-16), no post stack (the settings' post-rule locks are behind its
 /// `post` feature, which `world` turns on) and no TLS (telemetry's HTTPS upload is the client's
 /// `https` feature; KERN-19), and no online SDK (profile roaming is its `online` feature; SET-05).
+/// Telemetry's network reporters take plain numbers: neither telemetry nor the client links a
+/// networking crate through it, and only telemetry's `net` feature, which no workspace crate
+/// turns on, adds the adapters from transport and netcode (TELE-04).
 /// Neither the client nor the cook
 /// links libopus without default features (AUD-12), or the mesh and scene importers and the
 /// collider cook (KERN-18). The renderer reads cooked records from `euc_asset_format` and links
@@ -64,6 +67,19 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "rustls",
             "ring",
             "euc_online",
+            "euc_transport",
+            "euc_netcode",
+            "euc_replication",
+        ],
+    ),
+    (
+        "euc_telemetry",
+        &[
+            "euc_transport",
+            "euc_netcode",
+            "euc_replication",
+            "euc_online",
+            "euc_physics",
         ],
     ),
     (

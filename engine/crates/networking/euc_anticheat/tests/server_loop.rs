@@ -522,7 +522,8 @@ fn the_keys_the_server_loop_reads_are_the_live_rows() {
     live.sort_unstable();
     read.sort_unstable();
     assert_eq!(live, read);
-    // The integrity keys are fixed at server start: the client is sent the interval at connect.
+    // Every key is read once at plugin build, so the catalogue marks each `restart`: a change
+    // in a running server does nothing until the next start.
     let mut restart: Vec<&str> = module
         .settings
         .iter()
@@ -533,6 +534,7 @@ fn the_keys_the_server_loop_reads_are_the_live_rows() {
     let mut fixed = RESTART_SETTING_KEYS.to_vec();
     fixed.sort_unstable();
     assert_eq!(restart, fixed);
+    assert_eq!(restart, read);
     // The visibility keys wait for a loop that installs the policy.
     assert!(module
         .settings
