@@ -2504,7 +2504,7 @@ widening `convergence_under_loss`; on the P3b → P4 gate. Plan and ruling:
 `reviews/repl32-plan.md`, `reviews/repl32-plan-review.md` (C1 to C9).
 
 **Built (review).** The server keeps one invariant, stated in the code: never count an entity
-covered without a send while a state newer than `acked` may be in flight. Three holes broke it.
+covered without a send while a state newer than `acked` may be in flight. Four holes broke it, each found by the seed named.
 
 - **A loss is a guess.** The snapshot send's shortcut (an empty delta against `acked`, with
   `covered == acked`, marked covered with no send) read `covered == acked` as "nothing newer is
@@ -2517,12 +2517,15 @@ covered without a send while a state newer than `acked` may be in flight. Three 
   fired with the owner's states in flight, and `judge` dropped an entity with nothing newer than
   its covered state. This needs no loss on the server-to-client path: only that the owner's
   acks are not counted before the move. Seed 1317 at 30% loss.
-- **A relevance leave and re-enter.** The plan's route list called this safe; it was not. (a) On
-  the client, a `Despawn` dropped every state held for the entity, including one of its next
-  stay that had overtaken the `Despawn` and `Spawn` on `events` and been applied and acked; the
-  `Spawn` then made a proxy with its older state. (b) On the server, a snapshot flight from
-  before the `Despawn` could still be acked after the entity came back with the same
-  `NetEntity`, and become a baseline the client no longer had.
+- **A `Despawn` dropped the next stay's state (client).** The plan's route list called a
+  relevance leave and re-enter safe; it was not. A `Despawn` dropped every state held for the
+  entity, including one of its next stay that had overtaken the `Despawn` and `Spawn` on
+  `events` and been applied and acked; the `Spawn` then made a proxy with its older state. Seed
+  16 of the every-route test at 30% loss, with the first two fixes in.
+- **A flight from before a `Despawn` made a baseline (server).** A snapshot flight sent before
+  the `Despawn` could still be acked after the entity came back with the same `NetEntity`, and
+  become a baseline the client had dropped with its proxy. Seed 27 of the leave and re-enter
+  test at 30% loss, with the first three fixes in.
 
 The fixes, with no wire, handshake, `Hello` or `DisconnectReason` change:
 
@@ -2539,7 +2542,12 @@ The fixes, with no wire, handshake, `Hello` or `DisconnectReason` change:
   after a second or past `MAX_BUFFERED` entities, with or without a `Spawn`, and one entity
   holds at most the ring.
 - The server marks every snapshot flight member of an entity it sends a `Despawn` for as
-  dropped, so its ack makes no baseline.
+  dropped, so its ack makes no baseline. The entity's next stay starts with no baseline and a
+  full state. For REPL-10: a `SpawnBatch` entry is a `Spawn` on `blob`, so the same rule holds
+  for an entity despawned and joined again, and the batch's own ack is what makes its
+  snapshot baseline count (REPL-10's C2). For REPL-33: this closes the old stay's flights; what
+  REPL-33 closes is the new stay acked before its `Spawn` applies, and either of its designs
+  leaves this marking as it is.
 - `SendReport::unsettled_candidates` and `unsettled_records` count what the fix adds.
 
 **Tests.** `a_state_reported_lost_that_arrives_late_is_corrected` (seed 1138) and
