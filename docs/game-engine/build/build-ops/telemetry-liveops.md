@@ -287,7 +287,7 @@ two). As scoped, with these points a reviewer should know:
   that names the flag.
 - **The packer finds `llvm-objcopy` under rustc's sysroot** and falls back to the `rust-objcopy`
   rustc itself ships (the same program), or `EUC_OBJCOPY`. `llvm-tools` is in
-  `rust-toolchain.toml`.
+  `engine/rust-toolchain.toml` and in the project root's copy, which `euc_agents` keeps equal.
 - **The server image's step is in the command,** not in `build_server_image`, which still takes
   bytes and builds a layout; `euc-package package --target linux-server` publishes, strips and
   then builds, and needs `--symbols` or `--no-symbols`. The PKG-03 tests are unchanged.
