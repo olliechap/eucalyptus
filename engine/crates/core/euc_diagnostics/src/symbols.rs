@@ -70,7 +70,7 @@ impl ModuleId {
     /// From lower-case hex.
     pub fn parse(hex: &str) -> Result<Self, SymbolError> {
         let text = hex.as_bytes();
-        if text.len() % 2 != 0 {
+        if !text.len().is_multiple_of(2) {
             return Err(SymbolError::BadId);
         }
         let nibble = |c: u8| match c {
@@ -79,7 +79,7 @@ impl ModuleId {
             _ => None,
         };
         let mut bytes = Vec::with_capacity(text.len() / 2);
-        for pair in text.chunks_exact(2) {
+        for pair in text.as_chunks::<2>().0 {
             match (nibble(pair[0]), nibble(pair[1])) {
                 (Some(high), Some(low)) => bytes.push(high << 4 | low),
                 _ => return Err(SymbolError::BadId),

@@ -354,6 +354,9 @@ fn a_release_lists_its_binaries_once() {
 
 // ---------- a synthetic ELF, built byte by byte ----------
 
+/// A section of the synthetic file: name, type, flags, address, bytes, link and entry size.
+type Section = (u32, u32, u64, u64, Vec<u8>, u32, u64);
+
 /// What varies between the synthetic files.
 #[derive(Clone)]
 struct SyntheticElf {
@@ -443,7 +446,7 @@ fn synthetic_elf(spec: &SyntheticElf) -> Vec<u8> {
         at
     };
     // (name, type, flags, addr, bytes, link, entsize)
-    let mut sections: Vec<(u32, u32, u64, u64, Vec<u8>, u32, u64)> = vec![
+    let mut sections: Vec<Section> = vec![
         (0, 0, 0, 0, Vec::new(), 0, 0),
         (section_name(".text"), 1, 0x6, 0x1000, text, 0, 0),
         (
@@ -927,7 +930,7 @@ fn mutate(rng: &mut Rng, original: &[u8]) -> Vec<u8> {
 
 #[test]
 fn no_elf_file_makes_the_reader_panic() {
-    let mut rng = Rng(0x7e1e_06);
+    let mut rng = Rng(0x007e_1e06);
     // The synthetic file, where every byte is a header or a table: 10,000 mutations.
     let small = synthetic_elf(&SyntheticElf {
         debug: true,

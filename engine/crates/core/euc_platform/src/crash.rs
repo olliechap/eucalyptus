@@ -238,6 +238,8 @@ mod modules {
         }
 
         /// Reads the first image `dl_iterate_phdr` reports, which is the executable, and stops.
+        // The casts widen on 32-bit targets, where these fields are `u32`.
+        #[allow(clippy::unnecessary_cast)]
         pub(super) unsafe extern "C" fn visit(
             info: *mut libc::dl_phdr_info,
             _size: libc::size_t,

@@ -320,10 +320,10 @@ impl<'a> ElfFile<'a> {
         const PT_NOTE: u32 = 4;
         const SHT_NOTE: u32 = 7;
         for (kind, offset, size) in &self.segments {
-            if *kind == PT_NOTE {
-                if let Some(id) = euc_platform::gnu_build_id(self.range(*offset, *size)?) {
-                    return Ok(Some(id.to_vec()));
-                }
+            if *kind == PT_NOTE
+                && let Some(id) = euc_platform::gnu_build_id(self.range(*offset, *size)?)
+            {
+                return Ok(Some(id.to_vec()));
             }
         }
         for section in self.sections.iter().filter(|s| s.kind == SHT_NOTE) {
