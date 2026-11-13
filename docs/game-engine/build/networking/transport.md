@@ -1108,6 +1108,38 @@ before code 9 (`MALFORMED_PACKETS`) is used as evidence. `cargo test -p euc_tran
 
 **Review.** Filed by the ACHT-10 PR review (N1, 2026-11-13).
 
+### TRAN-21 The round trip recovers after a step up in latency
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** Found by MCP-10's networked sessions (2026-11-13). A connection whose round trip
+rises in one step past the loss limit (`rto + 2 × net.min_rto_ms`, about 170 ms on a 70 ms
+link) never recovers its estimate: every packet is declared lost before its ack arrives, a late
+ack of a packet already declared lost gives no RTT sample (`Connection::on_ack` returns on
+`!rec.live`), so `srtt` and the limit stay where they were. From then on `loss_ratio` reads
+100%, every reliable message is sent again although it arrived, and the congestion and
+bandwidth estimates run on a false signal, for as long as the connection lives. A route change
+mid-match does this. Repro: `netsim_open` with `{"clients": 2, "link": {"latency_ms": 20,
+"jitter_ms": 0}}`, step 240, `netsim_link_set` client 1 to `{"latency_ms": 150}`, step 600:
+`netsim_stats` shows `rtt_ms` still 70 and `loss_pct` 100 for client 1.
+
+Take the sample from a late ack (the packet was not lost, so the loss verdict was spurious:
+count it as such and undo what it can), or back the limit off while consecutive packets time
+out, as an RTO does, so one ack gets through and the estimate follows.
+
+**Tests.** The repro above at the transport level: after a step from 40 ms to 300 ms round trip
+the estimate reaches the new round trip within a bounded time, reported loss returns under the
+link's own, and no reliable message is re-sent after its ack arrived; a step down still
+converges; a real 100% loss still times the connection out.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** The P3b to P4 gate depends on this WP (delegated review, 2026-11-13): a link that
+steps up reads as 100% loss for good, and the false round trip also feeds lag compensation and
+the visibility margins.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.
