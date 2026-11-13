@@ -27,7 +27,9 @@ use euc_transport::{ClientId, ConnectToken, Key, TokenMinter};
 use crate::join::SessionJoinKey;
 use crate::join::{JoinKey, JoinToken};
 use crate::social::Social;
-use crate::{AccountId, ModeId, PartyId, RegionId, Session, SessionId, StatusCode};
+use crate::{
+    wire, AccountId, ModeId, PartyId, RegionId, RegionTable, Session, SessionId, StatusCode,
+};
 
 /// The one answer to a join of a session the caller may not see: it never existed, it ended,
 /// the caller is not a member of its party, or the caller is in no party.
@@ -71,6 +73,9 @@ pub enum SessionError {
     ServerLimit,
     /// `Internal`: the token could not be built.
     Internal,
+    /// `InvalidArgument` [`UNKNOWN_REGION`](crate::UNKNOWN_REGION): a session asked for in a
+    /// region the services do not list, whatever the id was.
+    UnknownRegion,
 }
 
 impl SessionError {
@@ -84,6 +89,7 @@ impl SessionError {
             SessionError::AccountLimit => "too many join requests for this account; try again soon",
             SessionError::ServerLimit => "too many join requests for this server; try again soon",
             SessionError::Internal => "internal error",
+            SessionError::UnknownRegion => crate::UNKNOWN_REGION,
         }
     }
 
@@ -95,6 +101,7 @@ impl SessionError {
             SessionError::NotLeader => StatusCode::PermissionDenied,
             SessionError::AccountLimit | SessionError::ServerLimit => StatusCode::ResourceExhausted,
             SessionError::Internal => StatusCode::Internal,
+            SessionError::UnknownRegion => StatusCode::InvalidArgument,
         }
     }
 }
@@ -381,8 +388,11 @@ pub struct SessionHost {
     join_key: JoinKey,
     /// The one dedicated server private sessions name until ONLN-05's fleet allocates them.
     pub server: SocketAddr,
-    /// Its fleet region.
+    /// Its fleet region, and the region a session gets when its maker names none.
     pub region: RegionId,
+    /// The fleet's regions with their beacons (ONLN-15), `region` first; `None` for a dev run
+    /// with one server and no beacon, which lists no region and accepts only `region`.
+    regions: Option<RegionTable>,
     /// `net.token_expiry_s`.
     pub token_lifetime_s: u64,
     /// The connection timeout minted into tokens.
@@ -404,8 +414,35 @@ impl SessionHost {
             join_key,
             server,
             region,
+            regions: None,
             token_lifetime_s,
             token_timeout_s,
+        }
+    }
+
+    /// Names the fleet's regions. The first becomes [`Self::region`], the default.
+    pub fn with_regions(mut self, regions: RegionTable) -> Self {
+        self.region = regions.first().clone();
+        self.regions = Some(regions);
+        self
+    }
+
+    /// What `ListRegions` answers: the configured regions in order, or none.
+    pub fn list_regions(&self) -> wire::ListRegionsResponse {
+        self.regions
+            .as_ref()
+            .map_or_else(wire::ListRegionsResponse::default, RegionTable::to_wire)
+    }
+
+    /// The region a new session runs in ([`RegionTable::pick`]): `requested` when it is
+    /// configured, the default when it is empty, and [`SessionError::UnknownRegion`] otherwise.
+    pub fn pick_region(&self, requested: &str) -> Result<RegionId, SessionError> {
+        match &self.regions {
+            Some(table) => table
+                .pick(requested)
+                .map_err(|_| SessionError::UnknownRegion),
+            None if requested.is_empty() || requested == self.region.0 => Ok(self.region.clone()),
+            None => Err(SessionError::UnknownRegion),
         }
     }
 

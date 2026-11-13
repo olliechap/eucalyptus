@@ -6,7 +6,8 @@
 //!                 [--residency-region <id>]
 //!                 [--token-key-file <path> --join-key-file <path>]
 //!                 [--protocol-id <u64>] [--session-server 127.0.0.1:40000]
-//!                 [--session-region local] [--token-expiry-s 30]
+//!                 [--session-region local] [--region <id>=<beacon ip:port>]...
+//!                 [--settings <file>] [--token-expiry-s 30]
 //!                 [--mint-per-account 6] [--mint-per-server-s 200]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
 //! ```
@@ -24,9 +25,17 @@
 //! `SessionConfig::from_settings`; the service refuses to start when the per-server rate times
 //! the lifetime, plus the burst, is over 32,768.
 //!
-//! `--party-cap` is for dev runs: it feeds `online.party_cap` (1 to 16, default 4) to
-//! `PartiesConfig::from_settings`. Deployed services take the game's resolved setting from
-//! ONLN-05 on. `--residency-region` is the data residency region new accounts get, a telemetry
+//! `--settings` names the game's saved `online.*` values (`config/online-services.ron` in the
+//! game's repository, ONLN-15): `online.party_cap`, `online.mint_per_account`,
+//! `online.mint_per_server_s` and `online.fleet_regions` are read from it by key. A flag
+//! overrides the file, for dev runs: `--party-cap` feeds `online.party_cap` (1 to 16, default
+//! 4) to `PartiesConfig::from_settings`.
+//!
+//! `--region <id>=<beacon ip:port>`, once per region, names the fleet's regions and their ping
+//! beacons, which `Regions.ListRegions` hands to clients; the first is the default a session
+//! runs in and replaces `--session-region`. When `online.fleet_regions` is not empty, every
+//! `--region` id must be one it names, or the service refuses to start. With no `--region`,
+//! no region is listed and sessions run in `--session-region`. `--residency-region` is the data residency region new accounts get, a telemetry
 //! region id, empty (none) by default; an invalid one is refused at startup (ONLN-13). Expired
 //! invites, presence and idle party members are swept every `SWEEP_S`.
 //!
@@ -52,6 +61,8 @@ struct Args {
     protocol_id: u64,
     session_server: SocketAddr,
     session_region: String,
+    regions: Vec<euc_online::Region>,
+    settings: Option<std::path::PathBuf>,
     token_expiry_s: Option<i64>,
     mint_per_account: Option<i64>,
     mint_per_server_s: Option<i64>,
@@ -69,6 +80,8 @@ fn args() -> Result<Args, String> {
         protocol_id: 0,
         session_server: SocketAddr::from(([127, 0, 0, 1], 40000)),
         session_region: "local".into(),
+        regions: Vec::new(),
+        settings: None,
         token_expiry_s: None,
         mint_per_account: None,
         mint_per_server_s: None,
@@ -116,6 +129,11 @@ fn args() -> Result<Args, String> {
                     .map_err(|e| format!("--session-server: {e}"))?
             }
             "--session-region" => out.session_region = value("--session-region")?,
+            "--region" => out.regions.push(
+                euc_online::Region::parse(&value("--region")?)
+                    .map_err(|e| format!("--region: {e}"))?,
+            ),
+            "--settings" => out.settings = Some(value("--settings")?.into()),
             "--token-expiry-s" => {
                 let v = int("--token-expiry-s", value("--token-expiry-s")?)?;
                 if !(5..=300).contains(&v) {
@@ -183,12 +201,32 @@ fn main() {
         let platforms = platforms(&args)?;
         euc_online_svc::check_dev_binds(&platforms, &[args.listen, args.health])
             .map_err(|e| e.to_string())?;
+        let settings = match &args.settings {
+            Some(path) => euc_online_svc::OnlineSettings::load(path)
+                .map_err(|e| format!("--settings: {e}"))?,
+            None => euc_online_svc::OnlineSettings::empty(),
+        };
+        // A flag first, then the game's saved value; a reader keeps its default for neither.
         let session_config = euc_online_svc::SessionConfig::from_settings(|key| match key {
             euc_online_svc::sessions::TOKEN_EXPIRY_KEY => args.token_expiry_s,
-            euc_online_svc::sessions::MINT_PER_ACCOUNT_KEY => args.mint_per_account,
-            euc_online_svc::sessions::MINT_PER_SERVER_KEY => args.mint_per_server_s,
+            euc_online_svc::sessions::MINT_PER_ACCOUNT_KEY => {
+                args.mint_per_account.or_else(|| settings.int(key))
+            }
+            euc_online_svc::sessions::MINT_PER_SERVER_KEY => {
+                args.mint_per_server_s.or_else(|| settings.int(key))
+            }
             _ => None,
         });
+        let regions = if args.regions.is_empty() {
+            None
+        } else {
+            let table = euc_online::RegionTable::new(args.regions.clone())
+                .map_err(|e| format!("--region: {e}"))?;
+            table
+                .check_fleet_regions(&settings.fleet_regions())
+                .map_err(|e| format!("--region: {e}"))?;
+            Some(table)
+        };
         session_config.check()?;
         let keys =
             euc_online_svc::load_session_keys(&args.keys, &[args.listen, args.health], dev_dir)?;
@@ -202,6 +240,10 @@ fn main() {
             euc_online::RegionId(args.session_region.clone()),
             &session_config,
         );
+        let host = match regions {
+            Some(table) => host.with_regions(table),
+            None => host,
+        };
         drop(keys);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -224,7 +266,7 @@ fn main() {
             }));
             let config = PartiesConfig::from_settings(|key| {
                 (key == euc_online_svc::PARTY_CAP_KEY)
-                    .then_some(args.party_cap)
+                    .then(|| args.party_cap.or_else(|| settings.int(key)))
                     .flatten()
             });
             let store = Arc::new(

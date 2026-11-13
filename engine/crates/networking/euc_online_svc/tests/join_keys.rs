@@ -202,7 +202,10 @@ fn the_master_join_key_never_leaves_the_service() {
             let created = sessions
                 .create_private_session(as_caller(
                     account,
-                    wire::CreatePrivateSessionRequest { mode: 1 },
+                    wire::CreatePrivateSessionRequest {
+                        mode: 1,
+                        region: String::new(),
+                    },
                 ))
                 .await
                 .unwrap()

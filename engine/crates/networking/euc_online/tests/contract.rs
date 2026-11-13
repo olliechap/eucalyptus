@@ -629,6 +629,7 @@ fn method_paths_come_from_the_protos() {
             "/euc.online.v1.Sessions/JoinSession",
             "/euc.online.v1.Sessions/GetSession",
             "/euc.online.v1.Sessions/EndSession",
+            "/euc.online.v1.Regions/ListRegions",
         ]
     );
 }
@@ -714,11 +715,24 @@ impl euc_online::contract::Harness for FakeHarness {
     fn session_server(&mut self) -> (SocketAddr, String) {
         (server_addr(), "local".into())
     }
+    fn regions(&mut self) -> Vec<Region> {
+        contract_regions()
+    }
+}
+
+/// The two regions the contract run's fake is configured with.
+fn contract_regions() -> Vec<Region> {
+    vec![
+        Region::parse("local=127.0.0.1:40001").unwrap(),
+        Region::parse("far-2=[::1]:40002").unwrap(),
+    ]
 }
 
 #[test]
 fn the_fake_keeps_the_contract() {
-    let fake = SharedFake(std::rc::Rc::new(std::cell::RefCell::new(fake())));
+    let mut fake = fake();
+    fake.config_mut().regions = contract_regions();
+    let fake = SharedFake(std::rc::Rc::new(std::cell::RefCell::new(fake)));
     euc_online::contract::run_all(&mut FakeHarness(fake));
 }
 

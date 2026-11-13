@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use crate::auth::Platforms;
 use crate::service::{AccountsService, Authenticator, Clock, RequireAuth};
-use crate::sessions::SessionsService;
+use crate::sessions::{RegionsService, SessionsService};
 use crate::social::SocialService;
 use crate::store::AccountStore;
 use crate::wire::accounts_server::AccountsServer;
 use crate::wire::parties_server::PartiesServer;
+use crate::wire::regions_server::RegionsServer;
 use crate::wire::sessions_server::SessionsServer;
 use crate::wire::social_server::SocialServer;
 
@@ -117,8 +118,23 @@ pub fn sessions(
     auth.require(server, SESSIONS_OPEN)
 }
 
+/// The gRPC paths of `Regions` open without an auth token: none.
+pub const REGIONS_OPEN: &[&str] = &[];
+
+/// The regions service (ONLN-15) as tonic serves it: the generated server with the social
+/// decode limit, behind the authenticator. No path is open.
+pub fn regions(
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+) -> RequireAuth<RegionsServer<RegionsService>> {
+    let auth = Authenticator::new(store.clone(), clock);
+    let server = RegionsServer::new(RegionsService::new(store))
+        .max_decoding_message_size(MAX_SOCIAL_DECODE_BYTES);
+    auth.require(server, REGIONS_OPEN)
+}
+
 /// Serves gRPC and gRPC-Web on `grpc` until `shutdown` resolves: `Accounts`, `Parties`,
-/// `Social` and `Sessions`, over one store.
+/// `Social`, `Sessions` and `Regions`, over one store.
 pub async fn serve_grpc(
     grpc: tokio::net::TcpListener,
     store: Arc<dyn AccountStore>,
@@ -137,7 +153,8 @@ pub async fn serve_grpc(
         .add_service(accounts(store.clone(), clock.clone(), platforms))
         .add_service(parties(store.clone(), clock.clone()))
         .add_service(social(store.clone(), clock.clone()))
-        .add_service(sessions(store, clock))
+        .add_service(sessions(store.clone(), clock.clone()))
+        .add_service(regions(store, clock))
         .serve_with_incoming_shutdown(tonic::transport::server::TcpIncoming::from(grpc), shutdown)
         .await?;
     Ok(())
