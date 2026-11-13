@@ -1265,7 +1265,7 @@ sees over the same wall) and `a_perceiver_that_is_not_a_pawn_keeps_its_eye`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-24, REND-17 | todo |
+| P3b | M | GAME-24, REND-17 | review |
 
 **Scope.** With `CameraPresentation::Frame`, the rigs frame the pawn where the renderer draws it:
 `frame_rig` takes the pawn's position, its eye (`eye_of` at both ticks) and `AimStance` blends
@@ -1275,15 +1275,66 @@ zoom and shoulder swap no longer step at tick rate. A discontinuity (teleport, r
 change) does not interpolate. The tick path, `PawnInput` and every authoritative read are
 unchanged. The cosmetic third-person reticle is projected from `solve_aim` on the latched look, so
 it stays on the screen centre between ticks. Tests: at a 60 Hz tick and 240 Hz presents, a
-sprinting pawn's offset from the camera is constant within 1 mm across the frames of a tick; alpha
-0 gives today's view bit for bit; a respawn does not sweep the camera across the map;
+sprinting pawn's offset from the camera is constant within 1 mm across the frames of a tick; at
+alpha 1, and with no `TickAlpha`, the view equals today's bit for bit; at alpha 0 the follow target
+is built from the previous tick's values; a respawn does not sweep the camera across the map;
 `presentation_never_feeds_back_into_simulation` still passes. REND-17 (review) publishes the
 state: `euc_physics::TickAlpha` and `PreviousTransform`. Under `CameraPresentation::Tick` the
 camera steps while a tracked pawn is drawn smoothly, so `TickInterpolationPlugin` is installed
 only together with `Frame` presentation (GAME-29).
 
+Resolution (delegated review, 2026-11-13): the outline's "alpha 0 gives today's view bit for bit" is read under REND-17's convention, where alpha 1 draws the current tick; it now reads alpha 1 and no `TickAlpha` (reviews/game28-29-plan-review.md).
+
 **Spec.** This module's spec (camera, the Decided aim item); renderer spec `FrameContext::tick_alpha`;
 runtime-kernel `TickClock::alpha`.
+
+**Built.** Plan and ruling: `reviews/game28-29-plan.md`, `reviews/game28-29-plan-review.md` (G1 to
+G5, G10, G11).
+- **The blend.** `frame_rig` builds its pose through `follow_pose`. With a `TickAlpha` below 1
+  and a `PreviousAimPose` on the target it blends the crouch drop, `AimStance::aim_blend` and
+  `AimStance::side` linearly from the recorded values to the tick's and builds the shoulder and
+  eye from them (`shoulder_pose_dropped`); the position is REND-17's `drawn_transform`, so the
+  camera and the mesh share one blend. At alpha 1 or above, with no `TickAlpha`, or with no
+  record, it takes the path it took before, unchanged (G1).
+- **The record (G2).** `record_presentation` keeps `PreviousAimPose { drop_m, aim_blend, side }`
+  on every pawn a rig follows. It is not a schedule system: it runs from a kernel `Tick`
+  callback at `RECORD_PRESENTATION_ORDER` (`RECORD_PREVIOUS_ORDER + 1`, -99), before netcode's
+  prediction steps the local pawn at -10, and `euc_gameplay_net` asserts that order at compile
+  time. A world stepped by hand calls it right after `TickRecorder::record`. GAME-29's plugin
+  registers the callback; until then the networked harness wires it by hand
+  (`Setup::frame_presentation`).
+- **Cosmetic storage (G3).** `PreviousAimPose` and the rig's private last target are sparse,
+  never reflected and never replicated: in no snapshot and no state hash. Only `frame_rig` and
+  the reticle read them.
+- **Discontinuities (G4).** `gameplay.respawn` now calls `PreviousTransform::snap` after it
+  moves the pawn. While the target's `PreviousTransform::teleport` is set, or the rig's target
+  is not the one it framed last, `frame_rig` uses the tick's values and cuts
+  (`started = false`); both only in a world that draws between ticks.
+- **Reticle (G5).** `reticle(world, rig, latched)` solves the aim from the pawn's simulated eye
+  along the latched look. It is a pure read. Shots and claims still use `eye_of`, `PawnInput`
+  and the simulated world. Its tolerance: the camera follows the drawn pawn, up to a tick of
+  motion behind the simulated eye, so at short range the projected point shows that parallax;
+  standing still the target is on the camera's axis within 1 cm beyond the shoulder offset.
+- **Tests.** `euc_gameplay/tests/present_between_ticks.rs`:
+  `alpha_one_and_no_alpha_are_the_ticks_view_bit_for_bit` (three rigs, 120 ticks of sprint,
+  crouch, aim and turns, four frames a tick, against a world with none of this),
+  `at_alpha_zero_the_pose_is_the_previous_ticks`, `crouch_aim_and_shoulder_move_on_every_frame`,
+  `the_camera_keeps_its_offset_from_the_drawn_pawn` (within 1 mm),
+  `a_teleport_and_a_new_target_cut`, `a_respawn_is_drawn_at_once`,
+  `the_reticle_reads_the_frames_look_and_writes_nothing`,
+  `the_records_never_reach_simulation_or_a_snapshot`. `euc_gameplay_net/tests/frame_present.rs`:
+  `a_predicted_pawns_crouch_and_aim_move_on_every_frame` (a networked client at four frames a
+  tick). `tests/tick_interp.rs`: `a_lossy_run_is_the_same_with_tick_interpolation` now also runs
+  with every client presenting each frame and gets the same verdicts, states and rollbacks.
+  `presentation_never_feeds_back_into_simulation` is unchanged and passes.
+- **Mutations that fail a test.** The blend skipped; the blend from the wrong end; the
+  teleport ignored; the target change ignored; the respawn's snap removed; the record order
+  raised above netcode's (the compile-time assertion, and the networked test with it removed).
+- **Deviation.** G1 asks for golden values taken on main for the alpha 1 view. The test
+  instead runs a second world with none of the records or alpha beside it and compares every
+  frame bit for bit, which also covers the scripts' crouch, aim and turns; no golden file is
+  added.
+- Provisional on: GAME-24, REND-17 (review).
 
 ### GAME-29 Engine-driven frame presentation for windowed clients
 
