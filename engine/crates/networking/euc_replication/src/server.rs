@@ -3577,11 +3577,6 @@ fn send_deltas(
     let mut resent = std::mem::take(&mut cx.scratch.resent);
     resent.clear();
     resent.append(&mut view.resend);
-    for &net in &resent {
-        if let Some(sp) = view.spawned.get_mut(net) {
-            sp.set_resent(true);
-        }
-    }
 
     // Judge each fresh one: whether it needs a send, and its age, weight and deadline.
     let mut cands = std::mem::take(&mut cx.scratch.ranked);
@@ -3784,7 +3779,7 @@ fn send_deltas(
             // Nothing the client lacks. With nothing newer in flight it is covered as it is;
             // otherwise it goes, so the client ends on this tick's state.
             let sp = view.spawned.hot_mut(slot);
-            if facts & OWNS == 0 && sp.covered_is_acked() && !sp.resent() && !sp.unsettled() {
+            if facts & OWNS == 0 && sp.covered_is_acked() && !sp.unsettled() {
                 sp.set_covered(Some(Base { tick, facts }));
                 return None;
             }
@@ -3849,7 +3844,6 @@ fn send_deltas(
         let Some(sp) = view.spawned.get_mut(net) else {
             continue;
         };
-        sp.set_resent(false);
         if view.resend.contains(&net) {
             continue;
         }

@@ -154,10 +154,9 @@ const COVERED_SHIFT: u32 = 3;
 const PENDING: u32 = 1 << 6;
 const OVERSIZE: u32 = 1 << 7;
 const SNAPSHOT_KNOWN: u32 = 1 << 8;
-const RESENT: u32 = 1 << 9;
-const UNSETTLED: u32 = 1 << 10;
+const UNSETTLED: u32 = 1 << 9;
 /// The cold slot, plus 1, sits above the flags; 0 is none.
-const COLD_SHIFT: u32 = 11;
+const COLD_SHIFT: u32 = 10;
 const FLAGS: u32 = (1 << COLD_SHIFT) - 1;
 
 /// One spawned entity's hot fields in a client's view. A tick is held as its low 32 bits and
@@ -274,15 +273,6 @@ impl Hot {
         self.set_flag(SNAPSHOT_KNOWN, on);
     }
 
-    /// An owned entity resent last tick, during the send that looks at it.
-    pub fn resent(&self) -> bool {
-        self.flag(RESENT)
-    }
-
-    pub fn set_resent(&mut self, on: bool) {
-        self.set_flag(RESENT, on);
-    }
-
     /// A state newer than `acked` may have reached the client, or may yet: one sent to it as
     /// the owner (`covered` stays at `acked` for those), or one transport reported lost, which
     /// is a guess a late datagram can prove wrong. While it is set, a state equal to the acked
@@ -314,7 +304,7 @@ const EMPTY: u32 = 0;
 /// are common once interest management walks the server table (REPL-06).
 pub(crate) const LOAD_NUM: usize = 3;
 pub(crate) const LOAD_DEN: usize = 4;
-/// Cold slots fit the 21 bits above the flags.
+/// Cold slots fit the 22 bits above the flags.
 const MAX_COLD: usize = (1 << (32 - COLD_SHIFT)) - 2;
 
 /// One client's spawned entities: hot records in a compact list, an open-addressed index from
@@ -683,7 +673,7 @@ mod tests {
         }));
         v.reliable_mut(s).insert(ComponentNetId::new(2), None);
         let h = v.get(net(3, 1)).unwrap();
-        assert!(h.pending() && h.oversize() && h.snapshot_known() && !h.resent());
+        assert!(h.pending() && h.oversize() && h.snapshot_known() && !h.unsettled());
         assert_eq!(
             h.acked(10),
             Some(Base {

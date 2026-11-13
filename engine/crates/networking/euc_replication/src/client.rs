@@ -920,6 +920,28 @@ impl ReplicationClient {
         }
     }
 
+    /// A `Despawn` sent at `tick`: `net`'s held states from before it go. One from `tick` on
+    /// was sent after the `Despawn`, so it belongs to the `Spawn` that follows on `events` (an
+    /// entity that left a client's view and came back keeps its `NetEntity`) and overtook
+    /// both: it stays, buffered, for that `Spawn` to apply. Dropped, the client would end on
+    /// the `Spawn`'s older state while the server counts the newer one acked (REPL-32).
+    fn despawn_history(&mut self, net: NetEntity, tick: u64) {
+        let Some(states) = self.history.get_mut(&net) else {
+            return;
+        };
+        let Some(last) = states.last_key_value().map(|(at, _)| *at) else {
+            self.history.remove(&net);
+            return;
+        };
+        if last < tick {
+            self.history.remove(&net);
+            self.buffered.remove(&(last, net));
+            return;
+        }
+        *states = states.split_off(&tick);
+        self.buffered.insert((last, net));
+    }
+
     pub fn map(&self) -> &NetEntityMap {
         &self.map
     }
@@ -1262,7 +1284,7 @@ impl ReplicationClient {
                 });
             }
             KIND_DESPAWN => {
-                self.drop_history(net);
+                self.despawn_history(net, tick);
                 self.nacked.remove(&net);
                 self.ownership.remove(&net);
                 if self.gone.remove(&net) {
