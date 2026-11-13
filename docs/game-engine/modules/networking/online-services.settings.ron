@@ -20,7 +20,6 @@
             scope: Game,
             phase: 3,
             spec: "Data formats and schemas",
-            live: true,
         ),
         (
             key: "online.skill_widen_s",

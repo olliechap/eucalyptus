@@ -34,6 +34,11 @@ fn a_region_argument_is_an_id_and_an_address() {
     }
     assert!(valid_region_id(&"a".repeat(REGION_ID_MAX)));
     assert!(!valid_region_id(&"a".repeat(REGION_ID_MAX + 1)));
+    assert_eq!(REGION_ID_MAX, 16);
+    for bad in ["-eu", "germanywestcentral", ""] {
+        assert!(!valid_region_id(bad), "{bad}");
+    }
+    assert!(valid_region_id("0-eu-west"));
 }
 
 #[test]

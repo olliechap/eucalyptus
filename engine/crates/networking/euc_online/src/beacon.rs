@@ -5,7 +5,8 @@
 //! version byte, a kind byte (0 ping, 1 pong), two zero bytes and a little-endian `u64` nonce.
 //! A beacon answers an exact, valid ping from a source port of 1024 or above with the pong of
 //! the same nonce and the same size, so it can never amplify traffic, and drops everything else.
-//! It keeps no state per sender.
+//! Its only state is a fixed table of rate buckets ([`BeaconResponder::with_limits`]): sources
+//! share buckets under a keyed hash, so its memory does not grow with the senders.
 //!
 //! The client sends [`BEACON_SAMPLES`] pings to each region and takes the median round trip of
 //! those that come back within [`BEACON_TIMEOUT_MS`], in microseconds. Both ends run over

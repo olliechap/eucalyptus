@@ -10,7 +10,7 @@ use crate::beacon::{PingVector, RegionPinger};
 use crate::{wire, OnlineError, RegionId, StatusCode};
 
 /// The longest region id, in bytes.
-pub const REGION_ID_MAX: usize = 64;
+pub const REGION_ID_MAX: usize = 16;
 /// Most regions one environment's fleet lists.
 pub const MAX_REGIONS: usize = 64;
 /// What `CreatePrivateSession` answers for a region the services do not list.
@@ -24,12 +24,16 @@ pub struct Region {
     pub beacon: SocketAddr,
 }
 
-/// Whether `id` can name a region: 1 to [`REGION_ID_MAX`] bytes of `a-z`, `0-9` and `-`.
+/// Whether `id` can name a region: 1 to [`REGION_ID_MAX`] bytes of `a-z`, `0-9` and `-`,
+/// starting with a letter or digit. No looser than telemetry's region rule, so a session in any
+/// region can be reported in `online.session` (`euc_client` tests that the two agree). A cloud
+/// zone with a longer name gets a short fleet id of its own.
 pub fn valid_region_id(id: &str) -> bool {
-    (1..=REGION_ID_MAX).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    let b = id.as_bytes();
+    (1..=REGION_ID_MAX).contains(&b.len())
+        && b[0] != b'-'
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
 impl Region {
