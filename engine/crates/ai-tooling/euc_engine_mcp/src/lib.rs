@@ -47,6 +47,7 @@ mod engine;
 mod games;
 mod http;
 mod mcp;
+mod net_session;
 mod process;
 mod resources;
 mod sessions;
@@ -88,6 +89,9 @@ pub use euc_vfx::VfxSurface;
 pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
+pub use net_session::{
+    NetSimSurface, MAX_NET_CLIENTS, MAX_NET_SESSIONS, MAX_NET_STEP, NET_CALL_BUDGET_S,
+};
 pub use process::{replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY};
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
@@ -202,7 +206,7 @@ fn with_surfaces(
     registry.register(LightSurface::new(sessions.clone()))?;
     registry.register(RenderSurface::new(sessions.clone()))?;
     registry.register(CharSurface::new(sessions.clone()))?;
-    registry.register(VfxSurface::new(root, sessions))?;
+    registry.register(VfxSurface::new(root, sessions.clone()))?;
     // The shading models the client registers (`euc_client`), so graphs naming them compile.
     registry.register(
         MaterialSurface::new(root).with_shading_models(
@@ -219,6 +223,7 @@ fn with_surfaces(
     registry.register(UiSurface::new())?;
     registry.register(PostSurface)?;
     registry.register(NetSurface::new())?;
+    registry.register(NetSimSurface(sessions.clone()))?;
     registry.register(
         NetcodeSurface::new()
             .with_hitreg(Box::new(euc_gameplay_net::hitreg::HitregScenarios::new())),
