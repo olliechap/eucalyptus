@@ -1739,6 +1739,30 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
   of its ticks were over 0.3 ms: 0.10 to 0.18 ms and none over in the runs recorded here. Stray
   slow ticks on a shared machine do not repeat at the same tick, which is why the gate takes
   the least of three. The writer thread compresses for about 1 ms per second of session.
+  - **Corrected after merge (2026-11-13): the mean is met on the build machine and missed on a
+    second one.** The figures above are the build machine's first runs at `72b0b1c4`. The
+    dashboard thread ran the bench at the merge commit `866c521c` on its own 4-core cloud
+    machine and the mean assert failed in all three runs: 0.107, 0.108 and 0.135 ms. A follow-up
+    took what could be had without changing the codec (the derive quantises a ranged float once
+    for its test and its write; `write_delta_body` pairs base and target in one walk;
+    `quantize_f32` rounds without a library call; bytes identical, goldens untouched). Measured
+    at `fa5b9cfd`:
+
+    | Machine | Mean, before (`866c521c`) | Mean, after (`fa5b9cfd`) | After, each tick at its least of three runs |
+    |---|---|---|---|
+    | Build machine | 0.084 to 0.097 ms | 0.075 to 0.090 ms | 0.072 to 0.076 ms |
+    | Dashboard thread's machine | 0.107, 0.108, 0.135 ms | 0.131, 0.111, 0.110 ms | 0.087 to 0.089 ms |
+
+    So the 0.1 ms target is met on the build machine with little margin and is still missed by
+    the plain mean on the second machine, where the change is within noise; with the
+    scheduler's stray ticks left out that machine is at 0.088 ms. The hard limit holds on both
+    (least-of-three worst tick 0.09 to 0.16 ms). Interleaved runs on the build machine put the
+    follow-up's gain at about 6%. About 70% of the tick is the shared delta codec decoding both
+    encodings and quantising them again; TRAN-22 (bitwise deltas, on the P3b → P4 gate) is the
+    fix for margin, with 0.06 ms on both machines in its Done when. Raw output:
+    `dashboard/capture/raw-p3b/REPL-09/bench.txt` and `bench-after.txt`.
+  - **The bench is `#[ignore]`.** Only the perf gate runs it, so a regression does not show in
+    `xtask ci`.
   - **Why this fixture is the gated one.** Its pawn changes a 19-byte `Motion` and a `Pose`
     every tick at 60 Hz. The engine's real pawn (`euc_gameplay_net`'s `NetPawn`: position
     3 × 21 bits, yaw 16 bits, velocity 3 × 16 bits, a mode and three bools) is about 17 bytes a
@@ -1774,8 +1798,9 @@ Still open:
   scan recovers everything before it. The plugin does not finish the recording on shutdown.
 - Rule points 3 (a live spectator's delay) and 4 (replays offered after a match), and retention,
   are a person's decisions and stay Open.
-- Follow-ups filed: REPL-27 (the playback role), REPL-28 (the nightly fuzz target) and REPL-29
-  (field names in the privacy check).
+- Follow-ups filed: REPL-27 (the playback role), REPL-28 (the nightly fuzz target), REPL-29
+  (field names in the privacy check) and TRAN-22 (bitwise deltas, for the append budget's
+  margin).
 - Not built: client-side recording of a received stream, inputs referenced from netcode's log,
   schema migration on playback, level 19 archival re-compression, upload, the `repl_replay_*`
   agent tools.

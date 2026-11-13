@@ -1773,6 +1773,36 @@ larger than one frame of motion.
 
 **Spec.** This module's spec, Implementation status (REND-17); physics spec `drawn_transform`.
 
+### NETC-26 A discontinuity on an interpolated remote entity
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NETC-05, REND-17, GAME-28 | todo |
+
+**Goal.** A remote entity that teleports (a respawn, a warp) is drawn at its new place at once,
+and a camera that follows it cuts. Today remote entities carry `NoTickInterpolation` and are
+drawn by snapshot interpolation, and `interp.rs` has no notion of a discontinuity: the two
+states either side of a respawn are interpolated like any others, so the entity sweeps across
+the map for an interpolation delay, and a rig following it (a spectator, a kill cam) sweeps
+with it. GAME-28's cut reads `PreviousTransform::teleport`, which a remote pawn never carries.
+
+**Scope (outline; a plan goes to expansion review first).**
+- A replicated discontinuity marker on the entity's state (the server's
+  `ServerMotion::discontinuity_tick` is the source for pawns), following replication's and
+  transport's rules for any change to the wire.
+- Snapshot interpolation holds the old state up to the marked tick and shows the new one from
+  it, never a blend across it.
+- The marker is readable where the camera's cut reads `PreviousTransform::teleport`, so a rig
+  following a remote entity cuts on the same frame.
+
+**Tests.** A remote pawn respawns 30 m away on a lossy link: no drawn frame lies between the
+two places, and a lagged rig following it cuts. Mutation: the marker ignored.
+
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Filed by GAME-28's PR review (`reviews/game28-pr420-review.md`, F1), confirmed by
+reading `interp.rs`. NETC-25 is the hit verdict latency WP filed by VER-05's ruling.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
