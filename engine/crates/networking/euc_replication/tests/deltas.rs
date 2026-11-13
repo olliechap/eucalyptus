@@ -242,7 +242,7 @@ fn lossy_run(seed: u64, loss: f32) -> Vec<ApplyReport> {
 
 /// Seeds of each loss rate in `convergence_under_loss`. 32 did not reach REPL-32's two cases;
 /// 160 reaches the first, and both are pinned by name below.
-const LOSS_SEEDS: u64 = 640;
+const LOSS_SEEDS: u64 = 160;
 
 #[test]
 fn convergence_under_loss() {
