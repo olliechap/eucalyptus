@@ -44,9 +44,9 @@ pub use character::{
 pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 pub use ecs::{
-    drawn_transform, Collider, Joint, PhysicsPlugin, RigidBody, SimJobs, StepMode, Velocity,
-    VisualOffset, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
-    TRANSFORM_ACCESS,
+    drawn_transform, sync_in_entity, Collider, Joint, PhysicsPlugin, RigidBody, SimJobs, StepMode,
+    Velocity, VisualOffset, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN,
+    SYNC_OUT, TRANSFORM_ACCESS,
 };
 pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,

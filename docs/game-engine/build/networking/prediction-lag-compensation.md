@@ -2181,7 +2181,7 @@ its addendum on T4): option A.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-20 | todo |
+| P3b | M | NETC-20 | review |
 
 **Goal.** A predicted spawn with a dynamic body (a grenade, a thrown prop), spawned under a key on
 both sides, is simulated alike by the server and the client that predicts it, and its server
@@ -2208,3 +2208,59 @@ compared, 435 different, 393 `Corrected`, about 185 rollbacks per client in 600 
 
 **Review.** The server stays authoritative throughout; this is the client's view. It does not
 block ACHT-10.
+
+**Built.** Planned in `reviews/netc22-plan.md`. Provisional on: NETC-20, NETC-16 (both `review`).
+
+- **The baseline was partly a test fault.** The grenade scene never registered `SpawnKey` with
+  replication, so no server grenade matched its client's copy: every copy expired and the
+  server's entity was predicted apart from it, with no body. That gave NETC-20's 435 different
+  and about 185 rollbacks a client. `euc_gameplay_net` registers `SpawnKey`, so games were not
+  affected. The scene registers it now.
+- **What main did with the scene fixed** (`ci-logs/netc22-main-red.log`). The copy agreed with
+  the server while it was a copy: the client was not two steps behind. The fault was the
+  hand-over: `compare_spawn` skipped a copy with a body, and the server's entity put in its
+  place had no body until the next sync, so it sat at its spawn pose until the next state
+  corrected it. Over 600 ticks and 10 grenades a client: 25 of 587 first predictions
+  different, 20 server states `Corrected`, 20 rollbacks a client, none adopted.
+- **One first-step rule.** A dynamic body the step adds is made in that tick, held out of that
+  tick's physics step and first stepped the tick after. In the spawn tick the systems after
+  the step see it at its spawn pose, at rest, and nothing collides with it.
+  - Server: the hold covers any entity that gained a `RigidBody` during
+    `netcode.server.before` (spawned under a key, spawned with none, or an existing entity
+    given a body). `PhysicsWorld::hold_first_step` is kept.
+  - Client: the predicted tick makes the body itself (`euc_physics::sync_in_entity`) for each
+    entity `PredictionContext::spawn` returned that tick, and holds it
+    (`PhysicsWorld::hold_body`). A re-simulation from before the spawn puts the body that is
+    still here back at the entity's `WorldTransform`, at rest, and holds it; a spawn the
+    rollback took back has its body held for the ticks before its spawn tick.
+- **Adoption with bodies.** `PhysicsWorld::rebind_entity(from, to)` gives the copy's body to
+  the server's entity in place (the same handles, pose, velocity and contacts). `adopt` and
+  `hand_over` call it after copying `RigidBody`, `Collider` and `WorldTransform`. The ring
+  keeps body history by handle, so it carries over unchanged. `compare_spawn` now compares a
+  copy with a body.
+- **Numbers after**, same run: 0 of 587 first predictions different, 0 of 350 server states
+  `Corrected`, 0 rollbacks, 10 of 10 adopted. Server 1 m higher (forced mismatch): one rollback
+  a grenade, the last ten ticks of each life agree. 20 % loss: 0 different, 0 and 1 rollbacks,
+  8 and 9 of 10 adopted, the rest re-simulated.
+- **Tests.** `euc_netcode/tests/plugins.rs`: `a_predicted_grenade_agrees_with_the_server`,
+  `a_wrong_predicted_grenade_is_corrected_with_one_body`,
+  `a_predicted_grenade_keeps_one_body_on_a_lossy_link`,
+  `a_replay_from_before_a_grenades_spawn_is_identical`,
+  `a_body_the_server_step_spawns_with_no_key_is_first_stepped_the_tick_after`; NETC-20's
+  step-count test is unchanged. `euc_physics/tests/physics.rs`:
+  `an_entitys_body_can_be_made_before_the_sync_and_held`,
+  `a_synced_body_moves_to_another_entity_in_place`. The first, second, third and fifth are red
+  on main; the fourth and the physics tests need the new calls.
+- **Mutations.** `move_body` does nothing: the agreement and lossy tests fail. The client does
+  not make or hold spawn bodies: the replay and forced-mismatch tests fail. A body back from a
+  rollback is not reset: the replay test fails. The server holds keyed spawns only: the no-key
+  test fails. The server holds nothing: four tests fail. One survives: leaving the client's
+  fresh and unspawned bodies out of the step without disabling them, which differs only when
+  something touches the grenade in its spawn tick.
+- **Residuals.**
+  - A body-state restore fails whole when one of its bodies no longer exists
+    (`SnapshotMismatch`), so a rollback into the ticks before a bodied entity's despawn arrived
+    from the server would restore no predicted body. A client's own predicted despawn keeps the
+    entity for the window, so these scenes do not reach it.
+  - Physics' rewind buffer keeps the old entity for slots recorded before a rebind; a client
+    has no rewind buffer.

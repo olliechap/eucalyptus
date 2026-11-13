@@ -515,6 +515,26 @@ impl RewindBuffer {
         }
     }
 
+    /// The records of `body`'s colliders name `to` where they named `from`
+    /// ([`crate::PhysicsWorld::rebind_entity`]), in every slot of the window: a slot holds
+    /// poses and reads the entity from this table.
+    pub(crate) fn rebind(&mut self, body: BodyHandle, from: euc_ecs::Entity, to: euc_ecs::Entity) {
+        if !self
+            .records
+            .iter()
+            .any(|e| e.record.body == body && e.record.entity == Some(from))
+        {
+            return;
+        }
+        for e in Arc::make_mut(&mut self.records) {
+            if e.record.body == body && e.record.entity == Some(from) {
+                Arc::make_mut(&mut e.record).entity = Some(to);
+            }
+        }
+        // A tree built before shares the old table.
+        self.drop_trees();
+    }
+
     fn insert_record(&mut self, collider: ColliderHandle, record: ColliderRecord) -> u32 {
         let local = record.shape.compute_local_aabb();
         let radius = local.mins.abs().max(local.maxs.abs()).length();
