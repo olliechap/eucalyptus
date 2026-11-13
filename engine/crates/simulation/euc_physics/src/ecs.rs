@@ -591,31 +591,127 @@ impl PhysicsWorld {
         }
         self.links_mut().errors.retain(|k, _| alive.contains(k));
         for &(entity, rigid, shape, transform) in inputs {
-            let key = entity.to_bits();
-            let existing = self.links().bodies.get(&key).cloned();
-            let result = match existing {
-                None => self.create_for(entity, rigid, shape, transform),
-                Some(link) if link.rigid.as_ref() != rigid => {
-                    let _ = self.destroy_body(link.body);
-                    self.create_for(entity, rigid, shape, transform)
-                }
-                Some(mut link) => self
-                    .update_link(entity, &mut link, shape, transform)
-                    .map(|_| link),
-            };
-            match result {
-                Ok(link) => {
-                    self.links_mut().errors.remove(&key);
-                    self.links_mut().bodies.insert(key, link);
-                }
-                Err(err) => {
-                    self.links_mut().bodies.remove(&key);
-                    self.links_mut().errors.insert(key, err);
-                }
+            self.sync_one(entity, rigid, shape, transform);
+        }
+    }
+
+    /// One entity's part of the sync: its body is created, replaced when its `RigidBody`
+    /// changed, or updated.
+    fn sync_one(
+        &mut self,
+        entity: Entity,
+        rigid: Option<&RigidBody>,
+        shape: Option<&Collider>,
+        transform: WorldTransform,
+    ) {
+        let key = entity.to_bits();
+        let existing = self.links().bodies.get(&key).cloned();
+        let result = match existing {
+            None => self.create_for(entity, rigid, shape, transform),
+            Some(link) if link.rigid.as_ref() != rigid => {
+                let _ = self.destroy_body(link.body);
+                self.create_for(entity, rigid, shape, transform)
+            }
+            Some(mut link) => self
+                .update_link(entity, &mut link, shape, transform)
+                .map(|_| link),
+        };
+        match result {
+            Ok(link) => {
+                self.links_mut().errors.remove(&key);
+                self.links_mut().bodies.insert(key, link);
+            }
+            Err(err) => {
+                self.links_mut().bodies.remove(&key);
+                self.links_mut().errors.insert(key, err);
             }
         }
     }
 
+    /// Gives the body the ECS sync made for `from` to `to`, in place: the same body and
+    /// collider handles, the same order among the bodies, pose, velocity and contacts, so a
+    /// body-state snapshot taken before still restores it. `rigid` and `shape` are the
+    /// `RigidBody` and `Collider` that `to` carries; they must equal the ones the body was made
+    /// from, so the next sync keeps the body instead of making another. Give `to` the
+    /// `WorldTransform` of `from` as well, or that sync moves the body to `to`'s.
+    ///
+    /// It has one purpose: netcode puts the server's entity in the place of a client's
+    /// predicted copy (NETC-22), and the copy's body, with its history, goes with it. Nothing
+    /// else should call it.
+    ///
+    /// Everything that names the entity is updated: the sync's link, the body, each of its
+    /// colliders (so query hits and contact events name `to`), a pending
+    /// [`PhysicsWorld::hold_first_step`], and the rewind buffer's record of each collider, so a
+    /// rewound query inside the window names `to` as well. `from` keeps its components; unless
+    /// it is despawned or loses them, the next sync makes it a new body.
+    ///
+    /// Refused, with nothing changed: the world does not allow it
+    /// ([`PhysicsWorld::set_allow_rebind`], off by default; only netcode's client plugin turns
+    /// it on, so a server never rebinds and its rewind records are never rewritten), with
+    /// [`PhysicsError::RebindNotAllowed`]; `from` is `to`; `from` has no synced body; `to`
+    /// already has a body or a link; or `rigid` or `shape` differs from what the body was made
+    /// from.
+    pub fn rebind_entity(
+        &mut self,
+        from: Entity,
+        to: Entity,
+        rigid: Option<&RigidBody>,
+        shape: Option<&Collider>,
+    ) -> Result<BodyHandle, PhysicsError> {
+        let (from_key, to_key) = (from.to_bits(), to.to_bits());
+        let refuse = |why: &str| {
+            Err(PhysicsError::InvalidValue(format!(
+                "rebind {from_key:#x} to {to_key:#x}: {why}"
+            )))
+        };
+        if !self.allow_rebind() {
+            return Err(PhysicsError::RebindNotAllowed);
+        }
+        if from == to {
+            return refuse("the same entity");
+        }
+        if self.links().bodies.contains_key(&to_key) || self.body_of(to).is_some() {
+            return refuse("the taker already has a body");
+        }
+        let Some(link) = self.links().bodies.get(&from_key) else {
+            return Err(PhysicsError::StaleHandle(from_key));
+        };
+        if link.rigid.as_ref() != rigid || link.shape.as_ref() != shape {
+            return refuse("the taker's RigidBody or Collider differs");
+        }
+        let link = self
+            .links_mut()
+            .bodies
+            .remove(&from_key)
+            .expect("found above");
+        let body = link.body;
+        self.links_mut().bodies.insert(to_key, link);
+        self.links_mut().errors.remove(&to_key);
+        self.rebind_body(body, from, to);
+        Ok(body)
+    }
+}
+
+/// Runs the body part of `physics.sync_in` for one entity, now: its body is created from its
+/// `RigidBody`, `Collider` and `WorldTransform` (or updated, as the sync would), without
+/// waiting for the world schedule. An entity with no `WorldTransform`, or neither a `RigidBody`
+/// nor a `Collider`, is left alone. Returns the entity's body.
+///
+/// Why it exists: a client's netcode creates a predicted spawn's body inside the predicted
+/// tick that spawns it, where the server's sync creates it (NETC-22).
+pub fn sync_in_entity(world: &mut World, entity: Entity) -> Option<BodyHandle> {
+    let rigid = world.get::<RigidBody>(entity).copied();
+    let shape = world.get::<Collider>(entity).cloned();
+    let transform = *world.get::<WorldTransform>(entity)?;
+    if rigid.is_none() && shape.is_none() {
+        return None;
+    }
+    let physics = world.resource_mut::<PhysicsWorld>()?;
+    physics.sync_one(entity, rigid.as_ref(), shape.as_ref(), transform);
+    physics.body_of(entity)
+}
+
+impl PhysicsWorld {
     fn update_link(
         &mut self,
         entity: Entity,

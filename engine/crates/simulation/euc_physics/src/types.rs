@@ -87,6 +87,8 @@ pub enum PhysicsError {
         oldest: u64,
         newest: u64,
     },
+    #[error("this world does not allow a body to move to another entity (set_allow_rebind)")]
+    RebindNotAllowed,
 }
 
 pub(crate) fn finite(name: &str, value: f32) -> Result<f32, PhysicsError> {

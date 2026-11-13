@@ -16,8 +16,8 @@ use euc_ecs::{ChildOf, Children, ColumnSnapshot, Component, Entity, RollbackSet,
 use euc_input::InputFrame;
 use euc_kernel::JobSystem;
 use euc_physics::{
-    BodyHandle, BodyKind, PhysicsSnapshot, PhysicsSnapshotFilter, PhysicsWorld, VisualOffset,
-    WorldTransform,
+    BodyHandle, BodyKind, Collider, PhysicsSnapshot, PhysicsSnapshotFilter, PhysicsWorld,
+    RigidBody, VisualOffset, WorldTransform,
 };
 use euc_replication::{
     ComponentNetId, NetEntity, Owner, RegisteredComponent, ReplicationClient, ReplicationError,
@@ -32,7 +32,7 @@ use crate::predict::{
 };
 use crate::press::PressViews;
 use crate::smooth::{smooth, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
-use crate::spawn::{self, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
+use crate::spawn::{self, BodyAt, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
 use crate::{
     InputHistory, NetcodeError, PredictedStep, ServerInputs, ServerTimingReport, VisualError,
 };
@@ -274,6 +274,13 @@ pub struct PredictionClient {
     /// Before a rollback, for the visual error.
     before: ColumnSnapshot,
     bodies: Vec<BodyHandle>,
+    /// The bodies held out of this tick's step, sorted.
+    fresh: Vec<BodyHandle>,
+    /// The predicted entities holding a `RigidBody` before and after this tick's systems.
+    bodied_before: Vec<Entity>,
+    bodied_now: Vec<Entity>,
+    /// The entities holding a `BodyAt`, reused tick to tick.
+    body_at: Vec<(Entity, BodyAt)>,
     entities: Vec<Entity>,
     /// Whether the debug check of two pose-carrying components on one entity has warned.
     warned_two_poses: std::sync::atomic::AtomicBool,
@@ -321,6 +328,10 @@ impl PredictionClient {
             last: ReconcileReport::default(),
             before: ColumnSnapshot::new(),
             bodies: Vec::new(),
+            fresh: Vec::new(),
+            bodied_before: Vec::new(),
+            bodied_now: Vec::new(),
+            body_at: Vec::new(),
             entities: Vec::new(),
             warned_two_poses: std::sync::atomic::AtomicBool::new(false),
             only_values: Arc::default(),
@@ -766,9 +777,10 @@ impl PredictionClient {
 
     /// What presentation attached to a predicted spawn's copy goes to the server's entity that
     /// replaces it, before the copy is despawned (which would take its children with it): its
-    /// children, re-parented, and its visual offsets, which netcode owns, so the drawn pose
-    /// does not jump.
+    /// children, re-parented, its visual offsets, which netcode owns, and its previous pose for
+    /// tick interpolation, so the drawn pose does not jump.
     fn hand_over(world: &mut World, copy: Entity, proxy: Entity) {
+        Self::move_body(world, copy, proxy);
         if let Some(children) = world.get::<Children>(copy).map(|c| c.0.clone()) {
             for child in children {
                 let _ = world.insert(child, ChildOf(proxy));
@@ -780,12 +792,14 @@ impl PredictionClient {
         if let Some(offset) = world.get::<VisualOffset>(copy).copied() {
             let _ = world.insert(proxy, offset);
         }
+        // The pose it is drawn from between ticks goes with it as well (REND-17).
+        euc_physics::PreviousTransform::hand_over(world, copy, proxy);
     }
 
     /// Whether a matched server entity's newest state equals its copy's history at that state's
     /// tick (NETC-16): `Some((tick, true))` to adopt it in place, `Some((tick, false))` for a
     /// mismatch to correct, `None` when nothing can be compared (no state with a tick yet, a tick
-    /// outside the history, or a body, whose history the ring keeps by body and not by entity).
+    /// outside the history, or a server entity with a body of its own).
     fn compare_spawn(
         &self,
         world: &World,
@@ -794,8 +808,10 @@ impl PredictionClient {
         oldest: u64,
         newest: u64,
     ) -> Option<(u64, bool)> {
+        // The copy's body goes to the server's entity with the copy's history (`move_body`). A
+        // server entity that already has a body of its own cannot take it.
         if let Some(physics) = world.resource::<PhysicsWorld>()
-            && (physics.body_of(copy).is_some() || physics.body_of(proxy).is_some())
+            && physics.body_of(proxy).is_some()
         {
             return None;
         }
@@ -817,6 +833,139 @@ impl PredictionClient {
             }
         }
         (matched && !unsent).then_some((t, true))
+    }
+
+    /// The predicted entities holding a `RigidBody`, sorted, into `out`.
+    fn bodied(world: &mut World, out: &mut Vec<Entity>) {
+        out.clear();
+        out.extend(
+            world
+                .query_filtered::<(Entity, &RigidBody), With<Predicted>>()
+                .iter(world)
+                .map(|(e, _)| e),
+        );
+        out.sort_unstable_by_key(|e| e.to_bits());
+    }
+
+    /// The first-step rule (NETC-22), with the server's reach: a dynamic body the prediction
+    /// systems added this tick, by spawning an entity under a key or by giving a predicted
+    /// entity a `RigidBody`, is made now, where the server's `physics.sync_in` makes it, and
+    /// held out of this tick's step (`PhysicsWorld::hold_body`: nothing collides with it), so
+    /// the systems after the step see it at its spawn pose, at rest. The entity keeps the tick
+    /// in `BodyAt`. When a re-simulation reaches that tick again the body is still here: it is
+    /// put back at the entity's `WorldTransform`, at rest and awake, as a new one is made, and
+    /// held. Before that tick, and while a rollback has the entity `Unspawned`, the body is
+    /// held too. `self.fresh` is left holding the bodies held this tick, sorted.
+    fn spawn_bodies(&mut self, world: &mut World, tick: u64) {
+        self.fresh.clear();
+        // Which entities got their body this tick.
+        let mut now = std::mem::take(&mut self.bodied_now);
+        Self::bodied(world, &mut now);
+        for &e in &now {
+            if self
+                .bodied_before
+                .binary_search_by_key(&e.to_bits(), |b| b.to_bits())
+                .is_err()
+            {
+                let _ = world.insert(e, BodyAt { tick });
+            }
+        }
+        self.bodied_now = now;
+        let mut spawned = world
+            .resource_mut::<spawn::SpawnLedger>()
+            .map(|l| std::mem::take(&mut l.spawned_now))
+            .unwrap_or_default();
+        for &e in &spawned {
+            if world.get::<RigidBody>(e).is_some() {
+                let _ = world.insert(e, BodyAt { tick });
+            }
+        }
+        spawned.clear();
+        if let Some(ledger) = world.resource_mut::<spawn::SpawnLedger>() {
+            ledger.spawned_now = spawned;
+        }
+        let mut marked = std::mem::take(&mut self.body_at);
+        marked.clear();
+        marked.extend(
+            world
+                .query::<(Entity, &BodyAt)>()
+                .iter(world)
+                .map(|(e, at)| (e, *at)),
+        );
+        marked.sort_unstable_by_key(|(e, _)| e.to_bits());
+        let window = self.ring.len() as u64;
+        for &(e, at) in &marked {
+            // Past the history window no re-simulation can reach the tick again.
+            if at.tick + window < tick {
+                let _ = world.remove::<BodyAt>(e);
+                continue;
+            }
+            let had = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e));
+            let waiting = at.tick > tick || world.get::<Unspawned>(e).is_some();
+            let body = if waiting {
+                had
+            } else if at.tick == tick {
+                euc_physics::sync_in_entity(world, e)
+            } else {
+                None
+            };
+            let Some(body) = body else { continue };
+            let to = world.get::<WorldTransform>(e).copied();
+            let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
+                continue;
+            };
+            if physics.body_kind(body) != Some(BodyKind::Dynamic) {
+                continue;
+            }
+            if !waiting
+                && had.is_some()
+                && let Some(to) = to
+            {
+                let moved = physics
+                    .teleport_body(body, to.position, to.rotation)
+                    .and_then(|()| {
+                        physics.set_velocity(body, euc_math::Vec3::ZERO, euc_math::Vec3::ZERO)
+                    })
+                    .and_then(|()| physics.wake_up(body));
+                if let Err(e) = moved {
+                    tracing::warn!("netcode: could not reset a spawned body: {e}");
+                }
+            }
+            physics.hold_body(body);
+            self.fresh.push(body);
+        }
+        self.body_at = marked;
+        self.fresh.sort_unstable();
+    }
+
+    /// The copy's body, with its history, goes to the server's entity that takes its place
+    /// (NETC-22), with the components physics' sync reads, so the sync keeps the body as it is.
+    fn move_body(world: &mut World, copy: Entity, proxy: Entity) {
+        let free = world
+            .resource::<PhysicsWorld>()
+            .is_some_and(|p| p.body_of(copy).is_some() && p.body_of(proxy).is_none());
+        if !free {
+            return;
+        }
+        if let Some(c) = world.get::<RigidBody>(copy).copied() {
+            let _ = world.insert(proxy, c);
+        }
+        if let Some(c) = world.get::<Collider>(copy).cloned() {
+            let _ = world.insert(proxy, c);
+        }
+        if let Some(c) = world.get::<WorldTransform>(copy).copied() {
+            let _ = world.insert(proxy, c);
+        }
+        if let Some(c) = world.get::<BodyAt>(copy).copied() {
+            let _ = world.insert(proxy, c);
+        }
+        let rigid = world.get::<RigidBody>(proxy).copied();
+        let shape = world.get::<Collider>(proxy).cloned();
+        if let Some(physics) = world.resource_mut::<PhysicsWorld>()
+            && let Err(e) = physics.rebind_entity(copy, proxy, rigid.as_ref(), shape.as_ref())
+        {
+            tracing::warn!("netcode: could not move a predicted spawn's body: {e}");
+        }
     }
 
     fn predicted_bodies(&mut self, world: &mut World) {
@@ -841,8 +990,17 @@ impl PredictionClient {
             first_time_predicted: first,
             inputs: Inputs::Client(input),
         };
+        if let Some(ledger) = world.resource_mut::<spawn::SpawnLedger>() {
+            ledger.spawned_now.clear();
+        }
+        let mut before = std::mem::take(&mut self.bodied_before);
+        Self::bodied(world, &mut before);
+        self.bodied_before = before;
         self.prediction.run_before(world, &cx);
+        self.spawn_bodies(world, tick);
         self.predicted_bodies(world);
+        let fresh = &self.fresh;
+        self.bodies.retain(|b| fresh.binary_search(b).is_err());
         let dt = 1.0 / f64::from(self.config.tick_hz.max(1));
         if let Some(mut physics) = world.remove_resource::<PhysicsWorld>() {
             if let Err(e) = physics.step_subset(&self.jobs, dt, &self.bodies) {

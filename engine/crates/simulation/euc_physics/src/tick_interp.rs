@@ -164,6 +164,25 @@ impl PreviousTransform {
     pub fn include(world: &mut World, entity: Entity) {
         let _ = world.remove::<NoTickInterpolation>(entity);
     }
+
+    /// `to` takes `from`'s place on screen: it is let back into tick interpolation
+    /// ([`NoTickInterpolation`] removed) and gets `from`'s previous pose, `teleport` included,
+    /// or loses its own when `from` has none. Give `to` the `WorldTransform` of `from` as well.
+    /// Netcode calls it when the server's entity replaces a client's predicted copy (NETC-22):
+    /// on a frame with no tick, `to` is then drawn where `from` would have been, not a part of
+    /// a tick's motion ahead of it.
+    pub fn hand_over(world: &mut World, from: Entity, to: Entity) {
+        register_tick_interpolation(world);
+        let _ = world.remove::<NoTickInterpolation>(to);
+        match world.get::<PreviousTransform>(from).copied() {
+            Some(previous) => {
+                let _ = world.insert(to, previous);
+            }
+            None => {
+                let _ = world.remove::<PreviousTransform>(to);
+            }
+        }
+    }
 }
 
 // Read only: a writing query over a sparse component collects its column on every run
