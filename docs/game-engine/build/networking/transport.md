@@ -1078,7 +1078,7 @@ Before any external playtest relies on the batched backend or ACHT-04's rotating
 
 **Resolution.** Open. If the loss reproduces on quiet hardware, it blocks TRAN-19.
 
-### TRAN-20 The round trip recovers after a step up in latency
+### TRAN-21 The round trip recovers after a step up in latency
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1105,6 +1105,10 @@ link's own, and no reliable message is re-sent after its ack arrived; a step dow
 converges; a real 100% loss still times the connection out.
 
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** The P3b to P4 gate depends on this WP (delegated review, 2026-11-13): a link that
+steps up reads as 100% loss for good, and the false round trip also feeds lag compensation and
+the visibility margins.
 
 ## Module rules for implementers
 

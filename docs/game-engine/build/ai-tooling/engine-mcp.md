@@ -305,7 +305,7 @@ for net scenarios and the 16-client soak (VER-05).
   - No game plugin and no `Session` settings: a networked session runs the harness scene only.
 - **Found while testing.** A client whose round trip jumps past the transport's loss limit
   (20 ms to 150 ms each way) reports 100% loss from then on and never measures the new round
-  trip: TRAN-20.
+  trip: TRAN-21.
 - **Not built.** Real processes over UDP (MCP-23); snapshots (MCP-24).
 - Provisional on: MCP-06, MCP-09, MCP-22, NETC-19, ACHT-10 (review).
 
