@@ -365,6 +365,22 @@ fn a_state_that_overtook_its_despawn_and_spawn_is_kept() {
     assert!((raw.client.world.get::<Position>(q).unwrap().x - 3.0).abs() < 0.01);
     assert_eq!(raw.client.core.map().state_tick(b), Some(21));
 
+    // A state at the `Despawn`'s own tick goes even when a next stay's state is held after it:
+    // only the state from after the tick is kept.
+    let f = net(7, 0);
+    let s = raw.events(spawn(10, f, position(pos, 1.0)));
+    let at = raw.snapshot(chunk(20, vec![(f, Box::new(position(pos, 2.0)))]));
+    let ahead = raw.snapshot(chunk(22, vec![(f, Box::new(position(pos, 4.0)))]));
+    raw.step(&[s, at, ahead]).as_ref().unwrap();
+    assert_eq!(raw.client.core.held_states(f), 2);
+    let d = raw.events(despawn(20, f));
+    raw.step(&[d]).as_ref().unwrap();
+    assert_eq!(
+        raw.client.core.held_states(f),
+        1,
+        "the state at 20 went; the one at 22 stays"
+    );
+
     // Two leaves and re-enters inside one resend delay: `events` is ordered, so the client
     // sees `Despawn` 30, `Spawn` 31, `Despawn` 40, `Spawn` 41 in that order, after states of
     // the second stay (35) and the third (45). It ends on the third stay's.
@@ -401,8 +417,12 @@ fn a_state_that_overtook_its_despawn_and_spawn_is_kept() {
     assert_eq!(raw.client.core.held_states(e), 1);
     let later = raw.snapshot(chunk(200, vec![(a, Box::new(position(pos, 4.0)))]));
     let r = raw.step(&[later]).as_ref().unwrap().clone();
-    assert_eq!(r.buffer_dropped, 1);
+    assert_eq!(
+        r.buffer_dropped, 2,
+        "e's state, and f's held since its `Despawn`"
+    );
     assert_eq!(raw.client.core.held_states(e), 0);
+    assert_eq!(raw.client.core.held_states(f), 0);
 }
 
 #[test]
