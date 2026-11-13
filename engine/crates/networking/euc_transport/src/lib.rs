@@ -442,6 +442,100 @@ pub mod __derive {
             b
         }
     }
+
+    use crate::{BitError, BitReader, BitWriter, NetCodec, NetWord};
+
+    /// Whether `T` is one fixed-width word (TRAN-22).
+    pub const fn is_word<T: NetCodec>() -> bool {
+        T::WORD.is_some()
+    }
+
+    /// Reads `T`'s encoding as its word, with the check `T::decode` makes. A type that is not
+    /// one word is refused.
+    #[inline]
+    pub fn read_word<T: NetCodec>(r: &mut BitReader<'_>) -> Result<u64, BitError> {
+        match T::WORD {
+            Some(NetWord { bits, limit }) => {
+                let v = r.read_bits(bits)?;
+                if v > limit {
+                    return Err(BitError::OutOfRange);
+                }
+                Ok(v)
+            }
+            None => Err(BitError::OutOfRange),
+        }
+    }
+
+    /// Writes a word [`read_word`] read.
+    #[inline]
+    pub fn write_word<T: NetCodec>(w: &mut BitWriter<'_>, v: u64) -> Result<(), BitError> {
+        match T::WORD {
+            Some(NetWord { bits, .. }) => w.write_bits(v, bits),
+            None => Err(BitError::OutOfRange),
+        }
+    }
+
+    /// The default `encode_delta` of a one-word type, from two encodings: a changed bit, then
+    /// the target's word.
+    #[inline]
+    pub fn word_delta<T: NetCodec>(
+        base: &mut BitReader<'_>,
+        target: &mut BitReader<'_>,
+        w: &mut BitWriter<'_>,
+    ) -> Result<(), BitError> {
+        let b = read_word::<T>(base)?;
+        let t = read_word::<T>(target)?;
+        if b == t {
+            w.write_bool(false)
+        } else {
+            w.write_bool(true)?;
+            write_word::<T>(w, t)
+        }
+    }
+
+    /// A derived fieldless enum's `encode_delta`, from two encodings: `true` for the same
+    /// variant, else `false` and the target's index.
+    #[inline]
+    pub fn unit_enum_delta<T: NetCodec>(
+        base: &mut BitReader<'_>,
+        target: &mut BitReader<'_>,
+        w: &mut BitWriter<'_>,
+    ) -> Result<(), BitError> {
+        let b = read_word::<T>(base)?;
+        let t = read_word::<T>(target)?;
+        if b == t {
+            w.write_bool(true)
+        } else {
+            w.write_bool(false)?;
+            write_word::<T>(w, t)
+        }
+    }
+}
+
+/// A type whose encoding is one word of exactly `bits` bits (at most 64), where a word decodes
+/// exactly when it is at most `limit`, and two decoded values are equal exactly when their
+/// words are (TRAN-22). Set by the primitive impls and the derive only: `f32` (`-0.0 == 0.0`,
+/// `NaN != NaN`), the varint integers and hand-written impls never have one.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetWord {
+    pub bits: u32,
+    pub limit: u64,
+}
+
+/// Fails to compile unless every listed type's derived `NetCodec` writes its deltas from two
+/// encodings without decoding them (TRAN-22), naming the first field that prevents it. For
+/// components the send path's cost depends on; a type without this falls back silently to
+/// decoding both values, which is always correct. Changes nothing on the wire or in the plan.
+#[macro_export]
+macro_rules! assert_delta_bits {
+    ($($t:ty),+ $(,)?) => {$(
+        const _: () = {
+            if !<$t as $crate::NetCodec>::DELTA_BITS {
+                ::core::panic!("{}", <$t as $crate::NetCodec>::DELTA_BITS_WHY);
+            }
+        };
+    )+};
 }
 pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, SocketInfo, UdpIo};
 pub use limiter::SourceLimiter;
@@ -509,6 +603,17 @@ pub trait NetCodec: Sized + PartialEq + Clone {
     /// The derived codec plan, for [`check_net_plan`]; `None` for hand-written impls.
     #[doc(hidden)]
     const NET_PLAN: Option<&'static NetPlan> = None;
+    /// Set when the type is one fixed-width word. Primitive impls and the derive only.
+    #[doc(hidden)]
+    const WORD: Option<NetWord> = None;
+    /// Whether [`NetCodec::encode_delta_bits`] is implemented (TRAN-22). Primitive impls and
+    /// the derive only.
+    #[doc(hidden)]
+    const DELTA_BITS: bool = false;
+    /// Why `DELTA_BITS` is false, for [`assert_delta_bits`].
+    #[doc(hidden)]
+    const DELTA_BITS_WHY: &'static str =
+        "this type's `NetCodec` is not derived, so it has no bitwise delta";
     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError>;
     fn decode(r: &mut BitReader<'_>) -> Result<Self, BitError>;
     /// Delta against a baseline. The default writes one "changed" bit, then the full value.
@@ -527,12 +632,46 @@ pub trait NetCodec: Sized + PartialEq + Clone {
             Ok(base.clone())
         }
     }
+    /// [`NetCodec::encode_delta`] computed from two encodings of `Self` without decoding them:
+    /// for every pair of bit strings it writes the bits `decode`, `decode`, `encode_delta`
+    /// would, or fails where they would. It reads all of `base`, then all of `target`, with
+    /// `decode`'s checks, and writes nothing before both pass. Only when
+    /// [`NetCodec::DELTA_BITS`]; otherwise it is refused.
+    #[doc(hidden)]
+    fn encode_delta_bits(
+        base: &mut BitReader<'_>,
+        target: &mut BitReader<'_>,
+        w: &mut BitWriter<'_>,
+    ) -> Result<(), BitError> {
+        let _ = (base, target, w);
+        Err(BitError::OutOfRange)
+    }
+}
+
+/// The word constants and bitwise delta of a full-width primitive.
+macro_rules! word_items {
+    ($bits:expr) => {
+        const WORD: Option<NetWord> = Some(NetWord {
+            bits: $bits,
+            limit: u64::MAX,
+        });
+        const DELTA_BITS: bool = true;
+        const DELTA_BITS_WHY: &'static str = "";
+        fn encode_delta_bits(
+            base: &mut BitReader<'_>,
+            target: &mut BitReader<'_>,
+            w: &mut BitWriter<'_>,
+        ) -> Result<(), BitError> {
+            __derive::word_delta::<Self>(base, target, w)
+        }
+    };
 }
 
 macro_rules! uint_codec {
     ($($t:ty),*) => {$(
         impl NetCodec for $t {
             const MAX_BITS: u32 = <$t>::BITS;
+            word_items!(<$t>::BITS);
             fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
                 w.write_bits(u64::from(*self), <$t>::BITS)
             }
@@ -547,6 +686,7 @@ uint_codec!(u8, u16, u32, u64);
 
 impl NetCodec for bool {
     const MAX_BITS: u32 = 1;
+    word_items!(1);
     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
         w.write_bool(*self)
     }
@@ -560,6 +700,7 @@ macro_rules! small_int_codec {
         /// Full-width two's complement: smaller than a varint at this size.
         impl NetCodec for $t {
             const MAX_BITS: u32 = <$t>::BITS;
+            word_items!(<$t>::BITS);
             fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
                 w.write_bits(u64::from(*self as $u), <$t>::BITS)
             }

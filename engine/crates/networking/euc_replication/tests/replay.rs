@@ -358,6 +358,22 @@ fn the_file_does_not_depend_on_the_clients_or_the_network() {
     assert!(alone == rough, "three lossy clients changed the file");
 }
 
+/// TRAN-22: the recorder's deltas are the same bytes whether written from the encodings' bits
+/// or by value: the same seeded session records the same file both ways.
+#[test]
+fn deltas_by_value_record_the_same_file() {
+    let (bits, manifest, _) = record(0, |_| None, TICKS);
+    euc_replication::value_deltas::force(true);
+    let (value, by_value, _) = record(0, |_| None, TICKS);
+    euc_replication::value_deltas::force(false);
+    assert!(manifest.raw_bytes > 0);
+    assert_eq!(manifest.raw_bytes, by_value.raw_bytes);
+    assert!(
+        bits == value,
+        "the two delta paths recorded different files"
+    );
+}
+
 /// C4: recording changes nothing a client is sent. The same session with and without the
 /// recorder gives every client the same messages in every step, on a clean link and a lossy
 /// one, and the same send reports.

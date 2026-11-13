@@ -134,6 +134,10 @@ pub struct NetPawn {
 
 impl Component for NetPawn {}
 
+// The send path's cost rests on these writing their deltas from bits (TRAN-22): a field that
+// stops that is a compile error here, not a silent slowdown.
+euc_transport::assert_delta_bits!(NetPawn, NetAimStance);
+
 /// The position fields' codec range: a power-of-two grid (2^-10 m) with zero on it.
 pub const POSITION_RANGE: RangeInclusive<f32> = -1024.0..=1024.0 - 1.0 / 1024.0;
 /// The velocity fields' codec range: a power-of-two grid (2^-9 m/s) with zero on it, so a pawn
