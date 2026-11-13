@@ -1,6 +1,10 @@
 //! The server core: NetEntity ids, the per-client views, baselines and deltas (REPL-04), the
 //! full-state oracle (REPL-03), ownership and the owner slot (REPL-08), and RPCs (REPL-05).
 
+mod record;
+
+pub use record::ReplayStatus;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -191,6 +195,8 @@ struct ClientState {
 /// A `Multicast` RPC for the next send.
 #[derive(Debug)]
 struct Multicast {
+    /// The RPC's id.
+    id: u16,
     about: NetEntity,
     reliable: bool,
     bytes: Vec<u8>,
@@ -481,6 +487,8 @@ pub struct ReplicationServer {
     /// By NetEntity index, as of each entity's last change: what judging a candidate reads,
     /// kept server-wide (not per client) so a send reads one entry, not the history.
     ent_prio: Vec<EntInfo>,
+    /// The replay recording, while one runs (REPL-09).
+    recorder: Option<Box<record::Recorder>>,
 }
 
 /// One entity's facts for priorities and the reliable step, as of its last change (REPL-07).
@@ -607,6 +615,7 @@ impl ReplicationServer {
             class_times: Vec::new(),
             comp_prio: Vec::new(),
             ent_prio: Vec::new(),
+            recorder: None,
         }
         .with_times()
     }
@@ -1417,6 +1426,11 @@ impl ReplicationServer {
             cx.team = view.rel.team;
             send_client(&mut cx, conn, view, &mut report);
         }
+        // The replay log (REPL-09): after every client's send, so recording cannot change one,
+        // and before the multicast queue is emptied.
+        if self.mode == SendMode::Delta {
+            self.record_tick(tick);
+        }
         self.flush_rpcs(endpoint, &mut report);
         for view in self.clients.values_mut() {
             view.slot_set = false;
@@ -1691,6 +1705,7 @@ impl ReplicationServer {
         }
         let bytes = encode_rpc(self.rpc_tick, id, Some(about), &rpc)?;
         self.rpc_multicast.push(Multicast {
+            id,
             about,
             reliable,
             bytes,
@@ -4104,7 +4119,9 @@ fn filtered(
 }
 
 /// One encoded server state for every replicated entity at a tick (the snapshot stream,
-/// unfiltered): a view into the state history. `decode_into` comes with REPL-09 and REPL-10.
+/// unfiltered): a view into the state history. REPL-09 records in the live wire format and did
+/// not need `decode_into`; REPL-10 adds it, and any view of other ticks, if join in progress
+/// needs one.
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     history: &'a StateHistory,

@@ -1686,18 +1686,82 @@ progress.md; NETC-03's From REPL-08 note.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | todo |
+| P3b | M | REPL-04 | review |
 
 **Goal.** The server records the replicated stream to a log that plays back as a spectator client.
+Planned in `reviews/repl09-plan.md` and ruled in `reviews/repl09-plan-review.md` (go, with C1 to
+C14).
 
 **Tests.** Replay golden.
 
 **From REPL-04.** `ReplicationServer::snapshot()` gives the newest tick only; this WP adds
 `Snapshot::decode_into` and any view of other ticks it needs.
+Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationServer` (`record_tick`) in the live wire format and does not add `Snapshot::decode_into`; REPL-10 adds a view of other ticks if join in progress needs one (`reviews/repl09-plan-review.md`).
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Log format versioned.
+
+**Built.**
+- **The recorder** (`server/record.rs`). `start_replay(desc, out)`, `replay_status()` and
+  `finish_replay()` on `ReplicationServer`; `send` appends each tick in `SendMode::Delta`. The
+  log is the live wire stream (version 4) of a viewer that owns nothing, has no team and sees
+  every entity: `Spawn`, `Despawn`, `EventState`, snapshot chunks and multicast RPCs. A chunk
+  (10 s by default) starts with a keyframe; between keyframes a changed entity is a delta
+  against its last recorded tick while the ring holds it. Recording changes no client's bytes
+  and does not depend on the clients or the network.
+- **The container** (`replay/container.rs`), format version 1: a header with the format and wire
+  versions, both registry hashes and an opaque `replay_id`; self-delimiting chunks of zstd
+  blocks (level 3, through `euc_compress`); a trailing index. The tick thread only encodes and
+  allocates nothing once warm; a writer thread compresses and writes; a full queue or a write
+  error stops the recording and is reported once, and the tick never waits
+  (`WhenBehind::Stop`).
+- **The reader** (`replay/mod.rs`). `ReplayReader::open`, `step_into` and `seek` drive a
+  `ReplicationClient` through its own apply path (`playback_*`); another format version, wire
+  version or registry is refused; a file with no index is scanned and plays its complete
+  chunks (`recovered`). Every count and length has a named cap checked before allocation.
+- **Privacy** (C3). `ReplayDesc::exclude` and `public`, by name; `start_replay` refuses with
+  `ReplayPrivacy(names)` while a public component or multicast RPC has a name with a word of
+  `PERSONAL_WORDS`, which starts with `euc_telemetry`'s `PII_NAMES` (each list's doc names the
+  other).
+- **The plugin and the setting.** `repl.replay.enabled` is `live` and `restart`. The server
+  plugin records only with the setting on and a `ReplaySink` resource inserted by the host; on
+  without a sink it logs once. `NetRole::ReplayPlayback` is still refused (REPL-27).
+- **The full-information rule** (C2) is in the replication spec's Replay log section and the
+  anti-cheat spec; its points 3 and 4 stay Open. The per-player-view need is noted, undecided,
+  under ACHT-08.
+- **Budget** (C12). `bench_replay_append`, 150 pawns whose position, facing and velocity change
+  every tick and 200 other entities with 100 changes a tick, keyframe every 10 s, release build:
+  mean 0.08 ms a tick (target 0.1 ms); worst tick 0.09 ms taking each tick's least over three
+  runs of the same session (hard limit 0.3 ms); keyframe ticks 0.06 to 0.08 ms, so no "spread
+  the keyframe" WP is filed. A single run on the shared build machine shows stray ticks of 0.2
+  to 6 ms that do not repeat at the same tick, which is why the gate takes the least of three.
+  The writer thread compresses for about 1 ms per second of session.
+  `bench_replay_append_heavy` (a second, larger component on every pawn; reported, not gated):
+  mean 0.14 ms.
+- **File size** (a measurement, not a gate). The bench scene: 66.0 KB a player-minute compressed
+  (80.3 KB raw), 165 KB/s, 290 MB for 30 minutes at 150 players, at the top of the spec's 150 to
+  300 MB; keyframes are 1% of the records. The 16-client soak scene (`measure_replay_16x60`:
+  2,000 entities, 200 random position changes a tick): 318.3 KB a player-minute (440.2 raw),
+  84.9 KB/s. Extrapolated to 150 players by scaling the bytes by 150/16, which holds the changes
+  a player (12.5 a tick) fixed: 1.4 GB for 30 minutes. Holding the changes a tick fixed instead
+  it is 149 MB. The file's size follows what changes, and the soak scene's churn a player is
+  several times the bench scene's.
+- **Tests.** `tests/replay.rs` (17), `tests/replay_alloc.rs` (1, its own binary so the engine
+  allocator counts the tick thread alone), `damaged_replay_files_allocate_no_more_than_a_block_and_a_message`
+  in `tests/alloc.rs`, `the_plugin_records_only_with_the_setting_on_and_a_sink` in
+  `tests/handshake.rs`, the unit tests of the name check, and the bench's smoke test. Golden:
+  `tests/golden/replay.txt`. Eleven mutations each fail a named test (the PR's table; log in
+  `ci-logs/repl09-mutations.log`).
+
+Still open:
+- The golden was approved under delegated qa-lead sign-off, `reviews/repl09-plan-review.md`.
+- Rule points 3 (a live spectator's delay) and 4 (replays offered after a match), and retention,
+  are a person's decisions and stay Open.
+- Follow-ups filed: REPL-27 (the playback role) and REPL-28 (the nightly fuzz target).
+- Not built: client-side recording of a received stream, inputs referenced from netcode's log,
+  schema migration on playback, level 19 archival re-compression, upload, the `repl_replay_*`
+  agent tools.
 
 ### REPL-10 Join in progress
 
@@ -2380,3 +2444,41 @@ paths.
 2. Full-state replication (REPL-03) stays as the oracle every optimisation is tested against.
 3. Decoding hostile bytes never panics.
 4. Networking code gets a person's review (phase 3 risk table).
+
+### REPL-27 Replay playback role
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-09 | todo |
+
+**Goal.** `ReplicationPlugin::new(NetRole::ReplayPlayback, ..)` builds a client with no endpoint
+and drives a `ReplayReader`'s `step_into` on the kernel's tick, with seek and pause; gameplay
+framework's replay viewer is its first user. Filed by the REPL-09 ruling
+(`reviews/repl09-plan-review.md`, R2). Until then the role is refused and a host drives the
+reader itself.
+
+**Tests.** A recorded session played by the plugin in an app equals the same file played by
+`step_into` directly, at every tick; a seek while playing; a file that fails to open is reported
+and nothing is applied.
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** Playback sends nothing and needs no transport.
+
+### REPL-28 Nightly fuzz target for the replay reader
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-09 | todo |
+
+**Goal.** A `cargo fuzz` target in `engine/fuzz` that calls `euc_replication::fuzz::replay_file`,
+with seeds from `tests/replay.rs`'s short recording, for the spec's fuzz row (zero crashes, no
+allocation over 64 KB an input beyond the declared block, 1 CPU-hour nightly). Filed by the
+REPL-09 ruling (`reviews/repl09-plan-review.md`, C8); CI's deterministic sweep
+(`a_damaged_file_never_panics`) covers the same entry until then.
+
+**Tests.** The target builds on the fuzz crate's toolchain and runs its seeds.
+
+**Done when.** `cargo fuzz run replay_file -- -runs=10000` from `engine/fuzz`; `cargo run -p xtask -- ci`.
+
+**Review.** The target links no feature a shipped build lacks.

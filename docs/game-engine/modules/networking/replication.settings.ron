@@ -125,12 +125,14 @@
         (
             key: "repl.replay.enabled",
             name: "Record replays",
-            help: "The server records each session for kill-cams, spectators, anti-cheat review and bug repro. About 150 to 300 MB for 30 minutes at 150 players.",
+            help: "The server records each session for kill-cams, spectators, anti-cheat review and bug repro. About 150 to 300 MB for 30 minutes at 150 players. The file holds every player's public state, unfiltered by relevancy; see the replication spec's replay rule.",
             section: "Replays",
             kind: Toggle,
             default: true,
             scope: Game,
+            restart: true,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

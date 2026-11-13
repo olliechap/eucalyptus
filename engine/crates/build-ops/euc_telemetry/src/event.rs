@@ -261,6 +261,8 @@ pub struct EventRegistry {
 }
 
 /// Prop name fragments that read as personal data. A registry that declares one does not load.
+/// `euc_replication`'s `PERSONAL_WORDS` (what a replay may record) starts with this list: a
+/// change to one list is a change to the other.
 const PII_NAMES: [&str; 12] = [
     "email", "mail", "ip", "ipv4", "ipv6", "token", "password", "phone", "address", "name",
     "steamid", "ticket",

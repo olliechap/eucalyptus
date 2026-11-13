@@ -13,6 +13,7 @@ ships = true
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 euc_asset_db = { workspace = true }
+euc_compress = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }
@@ -35,11 +36,17 @@ euc_replication = { path = ".", features = ["test-faults", "tools"] }
 euc_agent_surface = { workspace = true, features = ["host"] }
 # tests/alloc.rs counts allocations; tests/bench.rs records through the perf gate.
 euc_memory = { workspace = true }
+# tests/replay.rs builds replay files by hand.
+euc_compress = { workspace = true }
 euc_verify_harness = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]
 name = "alloc"
+harness = false
+
+[[test]]
+name = "replay_alloc"
 harness = false
 
 [lints.rust]
