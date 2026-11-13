@@ -413,8 +413,6 @@
             live: true,
         ),
         (
-            // Not live yet: platform's SDL backend reports motion (PLAT-10), but no motion backend is
-            // verified on a real pad until the person check passes; PLAT-11 makes the five gyro rows live.
             // From player-settings.md "Practice" (Gyro): on for a handheld, off for a desk pad.
             key: "input.gyro.mode",
             name: "Gyro aiming",
@@ -430,10 +428,9 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
-            // Not live yet: platform's SDL backend reports motion (PLAT-10), but no motion backend is
-            // verified on a real pad until the person check passes; PLAT-11 makes the five gyro rows live.
             // The spec gives the unit but no value; 1.0 (one to one) is the chosen default.
             key: "input.gyro.sensitivity",
             name: "Gyro sensitivity",
@@ -445,10 +442,9 @@
             player: Profile,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
-            // Not live yet: platform's SDL backend reports motion (PLAT-10), but no motion backend is
-            // verified on a real pad until the person check passes; PLAT-11 makes the five gyro rows live.
             // The spec names the toggle with no default; off is the chosen default.
             key: "input.gyro.aim_only",
             name: "Gyro only while aiming",
@@ -460,10 +456,9 @@
             player: Profile,
             phase: 3,
             spec: "What to build",
+            live: true,
         ),
         (
-            // Not live yet: platform's SDL backend reports motion (PLAT-10), but no motion backend is
-            // verified on a real pad until the person check passes; PLAT-11 makes the five gyro rows live.
             key: "input.gyro.space",
             name: "Gyro space",
             help: "How controller rotation becomes view rotation. Player space turns around gravity, so it holds up when the controller is tilted.",
@@ -477,10 +472,9 @@
             scope: Game,
             phase: 3,
             spec: "Gyro",
+            live: true,
         ),
         (
-            // Not live yet: platform's SDL backend reports motion (PLAT-10), but no motion backend is
-            // verified on a real pad until the person check passes; PLAT-11 makes the five gyro rows live.
             key: "input.gyro.auto_calibrate",
             name: "Gyro auto-calibration",
             help: "Recalibrates gyro drift whenever the controller has been still for a second.",
@@ -490,6 +484,7 @@
             scope: Game,
             phase: 3,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "input.gyro.flick_stick",

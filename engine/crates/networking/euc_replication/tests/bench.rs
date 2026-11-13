@@ -419,3 +419,320 @@ fn measure_relevancy_64x10k() {
         relevant as f64 / (ticks * 64) as f64,
     );
 }
+
+/// A sink that keeps a recording's bytes.
+#[derive(Clone, Default)]
+struct ReplayFile(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A pawn's moving state for the replay fixture: a position, a facing and a velocity,
+/// quantised as a game would: 19 bytes.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = snapshot, condition = All)]
+pub struct Motion {
+    #[net(range = -2048.0..=2048.0, precision = 0.01)]
+    pub x: f32,
+    #[net(range = -2048.0..=2048.0, precision = 0.01)]
+    pub y: f32,
+    #[net(range = -2048.0..=2048.0, precision = 0.01)]
+    pub z: f32,
+    #[net(range = -3.1416..=3.1416, bits = 12)]
+    pub yaw: f32,
+    #[net(range = -1.5708..=1.5708, bits = 12)]
+    pub pitch: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    pub vx: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    pub vy: f32,
+    #[net(range = -64.0..=64.0, precision = 0.01)]
+    pub vz: f32,
+}
+impl euc_ecs::Component for Motion {}
+
+/// REPL-09's fixture at the spec's 150-player scale: 150 pawns whose `Motion` and `Pose`
+/// change every tick, and 200 other entities, half of them moving each tick; recorded with a
+/// keyframe every 10 s. With `heavy`, every pawn also carries a `Bulk0`, two of whose
+/// fields change every tick (reported, not gated: a file nearly twice the size the spec
+/// assumes). No client is
+/// connected, so a tick's send is the gather, and the recorder's tick is timed alone through
+/// `bench_record_tick`. Returns the seconds each tick's append took, which ticks were
+/// keyframes, the file and its manifest.
+fn replay_fixture(
+    ticks: u64,
+    heavy: bool,
+) -> (
+    Vec<f64>,
+    Vec<bool>,
+    Vec<u8>,
+    euc_replication::ReplayManifest,
+    std::sync::Arc<euc_replication::ReplicationRegistry>,
+) {
+    use euc_replication::{ReplayDesc, WhenBehind};
+    let mut b = builder();
+    b.register::<Motion>().unwrap();
+    let mut s = Session::with_builder(0, |_| None, &b);
+    let motion = |rng: &mut Rng| Motion {
+        x: rng.unit() * 2000.0,
+        y: rng.unit() * 2000.0,
+        z: rng.unit() * 50.0,
+        yaw: rng.unit() * 3.0,
+        pitch: rng.unit(),
+        vx: rng.unit() * 10.0,
+        vy: rng.unit() * 10.0,
+        vz: rng.unit(),
+    };
+    let mut rng = Rng(23);
+    let pawns: Vec<Entity> = (0..150)
+        .map(|k| {
+            let e = s.spawn();
+            let w = &mut s.server.world;
+            w.insert(e, motion(&mut rng)).unwrap();
+            w.insert(e, Pose { lean: 0.0 }).unwrap();
+            if heavy {
+                w.insert(e, Bulk0::filled(k)).unwrap();
+            }
+            e
+        })
+        .collect();
+    let others: Vec<Entity> = (0..200)
+        .map(|k| {
+            let e = s.spawn();
+            let p = Position {
+                x: 0.0,
+                y: k as f32,
+            };
+            s.server.world.insert(e, p).unwrap();
+            e
+        })
+        .collect();
+    let file = ReplayFile::default();
+    // `WhenBehind::Stop`, a live server's mode: the tick never waits for the writer thread, so
+    // no measured tick holds a wait. A writer that fell behind would stop the recording, which
+    // the check after the loop would fail on.
+    let mut d = ReplayDesc::new(9);
+    d.when_behind = WhenBehind::Stop;
+    s.server
+        .core
+        .start_replay(d, Box::new(file.clone()))
+        .unwrap();
+    s.server.core.bench_hold_replay(true);
+    let mut took = Vec::new();
+    let mut keyframes = Vec::new();
+    for t in 0..ticks {
+        for (k, &e) in pawns.iter().enumerate() {
+            // A pawn moves a little each tick, as one does.
+            let mut m = s.server.world.get::<Motion>(e).cloned().unwrap();
+            m.x = (m.x + m.vx / 60.0).clamp(-2000.0, 2000.0);
+            m.y = (m.y + m.vy / 60.0).clamp(-2000.0, 2000.0);
+            m.yaw = (m.yaw + rng.unit() * 0.05).clamp(-3.0, 3.0);
+            m.pitch = (m.pitch + rng.unit() * 0.02).clamp(-1.5, 1.5);
+            m.vx = (m.vx + rng.unit() * 0.5).clamp(-60.0, 60.0);
+            m.vy = (m.vy + rng.unit() * 0.5).clamp(-60.0, 60.0);
+            let w = &mut s.server.world;
+            w.insert(e, m).unwrap();
+            w.insert(e, Pose { lean: rng.unit() }).unwrap();
+            if heavy {
+                let mut bulk = Bulk0::filled(k as i64);
+                bulk.a = t as i64;
+                bulk.h = rng.next() as i64;
+                w.insert(e, bulk).unwrap();
+            }
+        }
+        for _ in 0..100 {
+            let e = others[rng.below(others.len() as u64) as usize];
+            let (x, y) = (rng.unit() * 500.0, rng.unit() * 500.0);
+            s.server.world.insert(e, Position { x, y }).unwrap();
+        }
+        s.step();
+        let started = Instant::now();
+        s.server.core.bench_record_tick();
+        took.push(started.elapsed().as_secs_f64());
+        keyframes.push(t.is_multiple_of(600));
+    }
+    let status = s.server.core.replay_status().unwrap();
+    assert!(
+        status.recording && status.dropped_messages == 0,
+        "{status:?}"
+    );
+    let manifest = s.server.core.finish_replay().unwrap().unwrap();
+    assert_eq!(manifest.ticks, ticks);
+    let bytes = file.0.lock().unwrap().clone();
+    (took, keyframes, bytes, manifest, s.server.registry)
+}
+
+#[test]
+fn bench_replay_fixture_smoke() {
+    let (took, keyframes, bytes, manifest, _) = replay_fixture(700, false);
+    assert_eq!(took.len(), 700);
+    assert_eq!(keyframes.iter().filter(|k| **k).count(), 2);
+    assert_eq!(manifest.chunks, 2);
+    assert_eq!(manifest.bytes, bytes.len() as u64);
+    // Every entity is in each keyframe, and the pawns' state in every tick: a `Motion` is 19
+    // bytes whole, and at least 8 as a delta.
+    assert!(manifest.keyframe_raw_bytes > 2 * 150 * 19);
+    assert!(manifest.raw_bytes > 700 * 150 * 8);
+    let (.., heavy, _) = replay_fixture(700, true);
+    assert!(heavy.keyframe_raw_bytes > manifest.keyframe_raw_bytes + 2 * 150 * 8);
+}
+
+/// The module spec's row "Replay log write cost on server": the recorder's time on the tick
+/// thread per tick at 150-player scale, keyframes included (REPL-09, C12). Each sample is the
+/// mean of 60 ticks. The target (0.1 ms) is held by the mean over the session and the hard
+/// limit (0.3 ms) by every tick, the keyframe ticks among them; compression and IO are on the
+/// writer thread and reported apart, with the file's size.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_replay_append() {
+    run_replay_append("bench_replay_append", false);
+}
+
+/// Reported, not gated: the same with a `Bulk0` on every pawn, two of whose fields change every
+/// tick, which makes a file nearly twice the size the spec assumes.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_replay_append_heavy() {
+    run_replay_append("bench_replay_append_heavy", true);
+}
+
+fn run_replay_append(name: &str, heavy: bool) {
+    let samples_wanted = euc_verify_harness::bench::sample_count();
+    let ticks = (samples_wanted as u64 * 60).max(1800) + 120;
+    let (took, keyframes, bytes, manifest, registry) = replay_fixture(ticks, heavy);
+    // The first two seconds warm the buffers; the first keyframe is in them, so the keyframe
+    // ticks measured are the later ones.
+    let (took, keyframes) = (&took[120..], &keyframes[120..]);
+    // The session is the same every run, so what one tick costs is the least it took over
+    // three runs: a tick the machine's scheduler interrupted reads slow in one run only. The
+    // mean and the samples are the first run's, as measured.
+    let mut least = took.to_vec();
+    // Each run's worst tick and how many of its ticks were over the hard limit, as measured.
+    let over = |run: &[f64]| {
+        let worst = run.iter().copied().fold(0.0, f64::max);
+        let count = run.iter().filter(|t| **t > 0.0003).count();
+        format!("{:.3} ms ({count} over 0.3 ms)", worst * 1e3)
+    };
+    let mut runs = vec![over(took)];
+    for _ in 0..2 {
+        let (again, ..) = replay_fixture(ticks, heavy);
+        runs.push(over(&again[120..]));
+        for (l, a) in least.iter_mut().zip(&again[120..]) {
+            *l = l.min(*a);
+        }
+    }
+    let worst_least = least.iter().copied().fold(0.0, f64::max);
+    let samples: Vec<f64> = took
+        .as_chunks::<60>()
+        .0
+        .iter()
+        .take(samples_wanted)
+        .map(|c| c.iter().sum::<f64>() / 60.0)
+        .collect();
+    let mean = took.iter().sum::<f64>() / took.len() as f64;
+    let keys: Vec<String> = took
+        .iter()
+        .zip(keyframes)
+        .filter(|(_, k)| **k)
+        .map(|(t, _)| format!("{:.3}", t * 1e3))
+        .collect();
+    // What the writer thread does, timed here: the same records cut and compressed the same
+    // way.
+    let mut reader = euc_replication::ReplayReader::open(
+        euc_replication::ReplaySource::Bytes(bytes.clone().into()),
+        &registry,
+    )
+    .unwrap();
+    // The ticks timed as keyframes are the file's.
+    let first = reader.first_tick().unwrap();
+    let at: Vec<u64> = reader.keyframes().map(|k| k - first).collect();
+    let flagged: Vec<u64> = (0..ticks).filter(|t| t.is_multiple_of(600)).collect();
+    assert_eq!(at, flagged);
+    let records = reader.records(1 << 30).unwrap();
+    let started = Instant::now();
+    let mut out = Vec::new();
+    for block in records.chunks(euc_replication::BLOCK_BYTES) {
+        out.clear();
+        euc_compress::compress_zstd(block, 3, None, &mut out).unwrap();
+    }
+    let compress = started.elapsed().as_secs_f64();
+    let seconds = ticks as f64 / 60.0;
+    let per_player_minute = |n: u64| n as f64 / 1024.0 / 150.0 / (seconds / 60.0);
+    println!(
+        "{name}: mean {:.4} ms a tick; worst tick {:.3} ms (least of three runs; each run's \
+         worst: {}); keyframe ticks {} ms; writer thread {:.2} ms of compression a second of session; file {:.1} KB/s, \
+         {:.1} KB a player-minute ({:.1} raw), keyframes {:.1}% of the raw records",
+        mean * 1e3,
+        worst_least * 1e3,
+        runs.join(", "),
+        keys.join(", "),
+        compress * 1e3 / seconds,
+        manifest.bytes as f64 / 1024.0 / seconds,
+        per_player_minute(manifest.bytes),
+        per_player_minute(manifest.raw_bytes),
+        100.0 * manifest.keyframe_raw_bytes as f64 / manifest.raw_bytes as f64,
+    );
+    euc_verify_harness::bench::record(
+        &format!("{}::{name}", env!("CARGO_PKG_NAME")),
+        "s",
+        &samples,
+    );
+    if heavy {
+        return;
+    }
+    assert!(mean <= 0.0001, "the mean append is {:.4} ms", mean * 1e3);
+    assert!(
+        worst_least <= 0.0003,
+        "a tick's append took {:.3} ms in each of three runs (keyframe ticks: {} ms)",
+        worst_least * 1e3,
+        keys.join(", ")
+    );
+}
+
+/// Reported for REPL-09's Built note: the file a recording of the 16-client soak scene makes
+/// (2,000 entities, 200 changes a tick, 16 clients connected), by player-minute.
+#[test]
+#[ignore = "a measurement"]
+fn measure_replay_16x60() {
+    use euc_replication::{ReplayDesc, WhenBehind};
+    let (mut s, entities) = fixture(16, 2000);
+    let file = ReplayFile::default();
+    let mut d = ReplayDesc::new(9);
+    d.when_behind = WhenBehind::Wait;
+    s.server
+        .core
+        .start_replay(d, Box::new(file.clone()))
+        .unwrap();
+    let mut rng = Rng(11);
+    let ticks = 3600u64;
+    for _ in 0..ticks {
+        churn(&mut s, &entities, &mut rng, 200);
+        s.step();
+    }
+    let manifest = s.server.core.finish_replay().unwrap().unwrap();
+    assert_eq!(manifest.ticks, ticks);
+    let minutes = ticks as f64 / 3600.0;
+    let per = |n: u64| n as f64 / 1024.0 / 16.0 / minutes;
+    println!(
+        "measure_replay_16x60: {:.1} KB a player-minute ({:.1} raw), {:.1} KB/s; at 150 \
+         players and the same changes a player, 30 minutes is {:.0} MB",
+        per(manifest.bytes),
+        per(manifest.raw_bytes),
+        manifest.bytes as f64 / 1024.0 / (minutes * 60.0),
+        per(manifest.bytes) * 150.0 * 30.0 / 1024.0,
+    );
+}

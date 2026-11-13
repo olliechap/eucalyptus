@@ -53,7 +53,8 @@ enum Core {
 #[non_exhaustive]
 pub struct ReplicationPlugin {
     pub role: NetRole,
-    /// The server reads `ring_ticks` (REPL-04); the rest is held for later WPs.
+    /// The server reads `ring_ticks` (REPL-04) and the relevancy and budget keys; the plugin
+    /// reads `replay_enabled` (REPL-09): see [`crate::ReplayRequest`].
     pub config: ReplicationConfig,
     host: ReplicationHost,
     core: Core,
@@ -184,6 +185,9 @@ impl EnginePlugin for ReplicationPlugin {
                         }
                     },
                 );
+                // REPL-09: the recording starts at the first send, when the setting is on and
+                // the host has inserted a `ReplayRequest`.
+                let mut replay = self.config.replay_enabled.then_some(false);
                 app.frame_loop_mut().add_phase_callback(
                     FramePhase::NetSend,
                     SEND_ORDER,
@@ -200,6 +204,26 @@ impl EnginePlugin for ReplicationPlugin {
                         };
                         if let Some(views) = world.resource::<NetViews>() {
                             core.apply_views(views);
+                        }
+                        if replay.is_some() {
+                            match world.resource::<crate::ReplayRequest>().map(|s| s.take()) {
+                                Some(Some((desc, out))) => {
+                                    replay = None;
+                                    if let Err(e) = core.start_replay(desc, out) {
+                                        tracing::warn!("the replay was not started: {e}");
+                                    }
+                                }
+                                // Taken already, by this plugin or the host.
+                                Some(None) => replay = None,
+                                None if replay == Some(false) => {
+                                    replay = Some(true);
+                                    tracing::info!(
+                                        "repl.replay.enabled is on and the host gave no \
+                                         `ReplayRequest`: nothing is recorded until it does"
+                                    );
+                                }
+                                None => {}
+                            }
                         }
                         if let Err(e) = core.send(&mut world, &mut endpoint, ctx.tick.0) {
                             tracing::warn!("replication send failed: {e}");
