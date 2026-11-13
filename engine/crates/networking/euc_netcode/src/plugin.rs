@@ -27,7 +27,9 @@
 //!   the correction (`PreviousTransform::shift`), and snaps it only past
 //!   `netcode.snap_distance_m`. A remote entity is kept out (`NoTickInterpolation`) from its
 //!   first interpolated draw or its handover from prediction, and let back in when the client
-//!   starts predicting it.
+//!   starts predicting it. The server's entity that takes a predicted copy's place takes its
+//!   previous pose too (`PreviousTransform::hand_over`, NETC-22), so it is drawn where the copy
+//!   would have been on a frame with no tick.
 //!
 //! **Server** ([`NetcodeServerPlugin`]):
 //! - `NetReceive`, after replication: a [`ServerInputBuffer`] per connection; each `input`
@@ -42,12 +44,22 @@
 //!   body, the colliders posed from it after `physics.pose_colliders` and the rewind slot
 //!   `physics.step` records hold the step's pose for the tick (NETC-20). Live queries in the
 //!   step see the world as the last physics step left it, tick N-1; queries after the physics
-//!   step (`SERVER_AFTER`, and after sync out) see tick N. Bodies the step spawns are held out of
-//!   this tick's physics step (`PhysicsWorld::hold_first_step`), so they are first stepped the
-//!   tick after their spawn, as the client that predicts them steps them. Only an entity
-//!   spawned under a key ([`crate::PredictionContext::spawn`]) is held: a prediction system that
-//!   spawns a dynamic body without one has it stepped in its spawn tick, a tick earlier than
-//!   before NETC-20, so spawn bodied entities under a key (NETC-22 owns the one rule).
+//!   step (`SERVER_AFTER`, and after sync out) see tick N.
+//! - The first-step rule (NETC-22), the same on both sides: a dynamic body the step adds (it
+//!   spawned the entity, under a key or not, or gave an entity a `RigidBody`) is made in that
+//!   tick, held out of that tick's physics step (`PhysicsWorld::hold_first_step`: nothing
+//!   collides with it) and first stepped the tick after. In that tick the systems after the
+//!   step see the body at its spawn pose, at rest, and no scene query hits it, as if it were
+//!   made a tick later. The server's sync in makes the body; a client's predicted tick makes
+//!   it itself for every predicted entity that gained a dynamic `RigidBody` in the tick, since
+//!   its world schedule runs after the prediction. A system that gives an existing entity a
+//!   body sets the entity's `WorldTransform` in the same tick, every time the tick is
+//!   simulated: a re-simulation puts the body back there. In a re-simulation of the ticks
+//!   before, the body is still in the world, held (disabled, in no query); read whether the
+//!   entity has a body yet from its predicted state, not from physics. A body's entity is
+//!   spawned under a key ([`crate::PredictionContext::spawn`]) with `SpawnKey` registered with
+//!   replication, or the server's entity never takes its client's copy's place
+//!   ([`crate::SpawnKeyCheck`] counts spawns made without it).
 //!   Netcode cannot name the game's own movement system: `euc_gameplay_net` orders
 //!   `gameplay.movement` before [`SERVER_BEFORE`] through its `publish_rigs`, and a server with
 //!   gameplay and netcode but without it leaves the two unordered.
@@ -389,6 +401,14 @@ impl NetcodeClientPlugin {
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
             check_physics(&world, hz, Some(StepMode::External))?;
+            // Only a client's world lets a predicted copy's body go to the server's entity.
+            if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+                physics.set_allow_rebind(true);
+            }
+            world.insert_resource(crate::SpawnKeyCheck {
+                registered: host.registry().net_id::<crate::SpawnKey>().is_some(),
+                unregistered_spawns: 0,
+            });
             world.insert_resource(InterpolationClock::new(config.interpolation));
             world.insert_resource(ClaimOutbox::default());
             world.insert_resource(PressViews::default());
@@ -969,6 +989,10 @@ impl NetcodeServerPlugin {
                 ..config.lag_compensation
             });
             check_rewind_window(&world, &lag)?;
+            world.insert_resource(crate::SpawnKeyCheck {
+                registered: host.registry().net_id::<crate::SpawnKey>().is_some(),
+                unregistered_spawns: 0,
+            });
             install_server_systems(&mut world, PredictionServer::new(prediction));
             world.insert_resource(lag);
             input
@@ -1079,15 +1103,16 @@ impl NetcodeServer {
     }
 }
 
-/// The entities spawned under a key, sorted.
-fn spawned(world: &mut World) -> Vec<Entity> {
-    let mut out: Vec<Entity> = world
-        .query::<(Entity, &crate::SpawnKey)>()
-        .iter(world)
-        .map(|(e, _)| e)
-        .collect();
+/// The entities holding a `RigidBody`, sorted, into `out`.
+fn bodied(world: &mut World, out: &mut Vec<Entity>) {
+    out.clear();
+    out.extend(
+        world
+            .query::<(Entity, &euc_physics::RigidBody)>()
+            .iter(world)
+            .map(|(e, _)| e),
+    );
     out.sort_unstable_by_key(|e| e.to_bits());
-    out
 }
 
 /// The two prediction systems around the physics systems: the pawn and weapon step before
@@ -1101,6 +1126,8 @@ fn install_server_systems(world: &mut World, server: PredictionServer) {
     }
     let access: &'static [&'static str] = &[PHYSICS_ACCESS, TRANSFORM_ACCESS];
     let before = Arc::clone(&server);
+    // The entities with a `RigidBody` before and after the step, kept so a tick allocates nothing.
+    let (mut had, mut has) = (Vec::<Entity>::new(), Vec::<Entity>::new());
     // The pawn and weapon step runs before physics' sync in, as a client's prediction does
     // (NETC-20): the bodies it moves, and the colliders posed from them after
     // `physics.pose_colliders`, reach physics at this tick's pose, so the step and its rewind
@@ -1119,23 +1146,23 @@ fn install_server_systems(world: &mut World, server: PredictionServer) {
             let Some(inputs) = world.remove_resource::<ServerInputs>() else {
                 return;
             };
-            let before = spawned(world);
+            bodied(world, &mut had);
             server.run_before_physics_with(world, &inputs);
             world.insert_resource(inputs);
-            // What the step spawned gets its body at this tick's sync in, but a client creates
-            // its copy's body after its prediction and first steps it next tick: physics holds
-            // the new bodies out of this tick's step (NETC-20).
-            let new: Vec<Entity> = spawned(world)
-                .into_iter()
-                .filter(|e| {
-                    before
+            // The first-step rule (NETC-22): a body the step adds, by spawning an entity under
+            // a key or not, or by giving an entity a `RigidBody`, is made at this tick's sync
+            // in and held out of this tick's physics step. It is first stepped next tick, as
+            // on the client that predicts it. An entity that already had a body is not held.
+            bodied(world, &mut has);
+            if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+                for &e in &has {
+                    if had
                         .binary_search_by_key(&e.to_bits(), |b| b.to_bits())
                         .is_err()
-                })
-                .collect();
-            if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
-                for e in new {
-                    physics.hold_first_step(e);
+                        && physics.body_of(e).is_none()
+                    {
+                        physics.hold_first_step(e);
+                    }
                 }
             }
         },

@@ -585,6 +585,12 @@ pub struct PhysicsWorld {
     /// step. Both sorted, so the order never depends on the order of the requests.
     hold_requests: BTreeSet<u64>,
     held: BTreeSet<BodyHandle>,
+    /// The bodies held out of the last step, until the next one starts: no scene query hits
+    /// them and no rewind slot records them, so the tick a body is made in ends as it would
+    /// with the body not made yet.
+    rested: BTreeSet<BodyHandle>,
+    /// Whether [`PhysicsWorld::rebind_entity`] may be used ([`PhysicsWorld::set_allow_rebind`]).
+    allow_rebind: bool,
 }
 
 /// What one `step_subset` call swaps and puts back.
@@ -820,6 +826,8 @@ impl PhysicsWorld {
             step_mode: crate::ecs::StepMode::Full,
             hold_requests: BTreeSet::new(),
             held: BTreeSet::new(),
+            rested: BTreeSet::new(),
+            allow_rebind: false,
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
@@ -855,6 +863,10 @@ impl PhysicsWorld {
         buf.begin(st.tick);
         let any_jump = !self.rewind_jumps.is_empty();
         for (h, &(body, kind)) in &st.hit_index {
+            // A body held out of this step is recorded from the next (NETC-22).
+            if self.rested.contains(&body) {
+                continue;
+            }
             let Some(c) = st.colliders.get(raw_collider(*h)) else {
                 continue;
             };
@@ -1635,6 +1647,7 @@ impl PhysicsWorld {
     pub fn step(&mut self, jobs: &JobSystem, dt: f64) {
         let _ = jobs;
         let dt = self.tick_dt(dt);
+        self.rested.clear();
         self.update_swept_ccd(None);
         let collector = self.advance(dt);
         self.release_held();
@@ -1692,6 +1705,7 @@ impl PhysicsWorld {
         let checked = self.check_subset(bodies, &mut scratch.listed);
         if checked.is_ok() {
             let dt = self.tick_dt(dt);
+            self.rested.clear();
             self.choose_proxies(dt, &mut scratch);
             self.swap_in(&mut scratch);
             self.update_swept_ccd(Some(&scratch.listed));
@@ -1707,18 +1721,78 @@ impl PhysicsWorld {
         checked
     }
 
+    /// The bookkeeping of [`PhysicsWorld::rebind_entity`]: `body` and its colliders name `to`
+    /// where they named `from`.
+    pub(crate) fn rebind_body(&mut self, body: BodyHandle, from: Entity, to: Entity) {
+        let st = &mut self.state;
+        if let Some(meta) = st.body_meta.get_mut(&body) {
+            meta.entity = Some(to);
+        }
+        if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
+            rb.user_data = u128::from(to.to_bits());
+        }
+        if st.entity_bodies.get(&from.to_bits()) == Some(&body) {
+            st.entity_bodies.remove(&from.to_bits());
+        }
+        st.entity_bodies.insert(to.to_bits(), body);
+        for meta in st.collider_meta.values_mut() {
+            if meta.body == body && meta.entity == Some(from) {
+                meta.entity = Some(to);
+            }
+        }
+        if self.hold_requests.remove(&from.to_bits()) {
+            self.hold_requests.insert(to.to_bits());
+        }
+        if let Some(buf) = self.rewind.as_mut() {
+            buf.rebind(body, from, to);
+        }
+        self.invalidate(false);
+    }
+
     /// Leaves the dynamic body the ECS sync creates for `entity` out of the step that follows,
     /// as if it were created after that step: it keeps its pose and velocity, and nothing
-    /// collides with it, until the next step. Only a dynamic body is held. A request is used
-    /// once, and one the next step finds unused (the entity got no body) is dropped.
+    /// collides with it, until the next step. Until that next step starts, no scene query hits
+    /// it and no rewind slot records it ([`PhysicsWorld::is_held`]), so the tick ends as it
+    /// would with the body not made yet; its pose and velocity can be read and set. Only a
+    /// dynamic body is held. A request is used once, and one the next step finds unused (the
+    /// entity got no body) is dropped.
     ///
     /// Why it exists: netcode's server runs its pawn and weapon step before `physics.sync_in`
-    /// (NETC-20), so a body that step spawns is created and would be stepped in its spawn
-    /// tick; on the server before NETC-20, and on the client that predicts it, it is first
-    /// stepped the tick after. Netcode asks for the hold to keep that tick. One first-step rule
-    /// for both sides, which keeps or replaces this, is NETC-22's.
+    /// (NETC-20), so a body that step spawns is created in its spawn tick. Netcode's first-step
+    /// rule (NETC-22) holds it out of that tick's step on the server and on the client that
+    /// predicts it, so both first step it the tick after.
     pub fn hold_first_step(&mut self, entity: Entity) {
         self.hold_requests.insert(entity.to_bits());
+    }
+
+    /// Allows [`PhysicsWorld::rebind_entity`] on this world. Off by default, and only netcode's
+    /// client plugin turns it on: a server's bodies and its rewind records are what hit claims
+    /// and the line-of-sight sampler are judged against, so no server world may have a body's
+    /// entity rewritten (NETC-22).
+    pub fn set_allow_rebind(&mut self, allow: bool) {
+        self.allow_rebind = allow;
+    }
+
+    /// Whether [`PhysicsWorld::rebind_entity`] is allowed on this world.
+    pub fn allow_rebind(&self) -> bool {
+        self.allow_rebind
+    }
+
+    /// Holds a dynamic body that already exists out of the step that follows, as
+    /// [`PhysicsWorld::hold_first_step`] holds one the sync creates: the step does not move it
+    /// and nothing collides with it. From now until the step after that one starts, no scene
+    /// query hits it and no rewind slot records it ([`PhysicsWorld::is_held`]); its pose and
+    /// velocity can be read and set. Netcode's client uses it for a body its predicted tick
+    /// makes, and when a re-simulation spawns again an entity whose body is still here
+    /// (NETC-22).
+    pub fn hold_body(&mut self, body: BodyHandle) {
+        if let Some(rb) = self.state.bodies.get_mut(raw_body(body))
+            && rb.is_dynamic()
+        {
+            rb.set_enabled(false);
+            self.held.insert(body);
+            self.invalidate(false);
+        }
     }
 
     /// Called by the ECS sync for a body it created: holds it when its entity asked.
@@ -1731,17 +1805,27 @@ impl PhysicsWorld {
         {
             rb.set_enabled(false);
             self.held.insert(body);
+            self.invalidate(false);
         }
     }
 
     /// After a step: the held bodies take part from the next one, and unused requests go.
+    /// Until that step starts they stay out of scene queries and the rewind slot.
     fn release_held(&mut self) {
-        for body in std::mem::take(&mut self.held) {
-            if let Some(rb) = self.state.bodies.get_mut(raw_body(body)) {
+        for body in &self.held {
+            if let Some(rb) = self.state.bodies.get_mut(raw_body(*body)) {
                 rb.set_enabled(true);
             }
         }
+        std::mem::swap(&mut self.held, &mut self.rested);
+        self.held.clear();
         self.hold_requests.clear();
+    }
+
+    /// Whether `body` is held out of the step that follows, or was held out of the last one
+    /// and no step has started since.
+    pub fn is_held(&self, body: BodyHandle) -> bool {
+        self.held.contains(&body) || self.rested.contains(&body)
     }
 
     fn tick_dt(&self, dt: f64) -> f32 {
@@ -2385,6 +2469,10 @@ impl PhysicsWorld {
                 continue;
             };
             if (body.kind == BodyKind::Static) != statics {
+                continue;
+            }
+            // A held body is in no query until the step after its hold starts (NETC-22).
+            if self.is_held(m.body) {
                 continue;
             }
             let Some(c) = self.state.colliders.get(raw_collider(*h)) else {

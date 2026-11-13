@@ -91,11 +91,56 @@ pub(crate) struct Unspawned;
 
 impl Component for Unspawned {}
 
+/// On a client's predicted entity: the predicted tick a prediction system gave it its dynamic
+/// body at (it spawned the entity, or added a `RigidBody` to it). The first-step rule holds the
+/// body out of that tick's step, and a re-simulation that reaches the tick again puts the body
+/// back as it was made (NETC-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BodyAt {
+    pub(crate) tick: u64,
+}
+
+impl Component for BodyAt {}
+
+/// Whether replication's registry holds [`SpawnKey`], and how often a prediction system spawned
+/// under a key without it. Netcode's plugins insert it; without `SpawnKey` in the registry the
+/// server's entity reaches its client with no key, never matches the client's copy, and is
+/// predicted apart from it (NETC-22).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpawnKeyCheck {
+    /// `SpawnKey` is registered with replication on this side.
+    pub registered: bool,
+    /// Calls to [`PredictionContext::spawn`] made while it was not. The first logs an error.
+    pub unregistered_spawns: u64,
+}
+
+impl Resource for SpawnKeyCheck {}
+
+impl SpawnKeyCheck {
+    /// Counts a keyed spawn; logs an error on the first one made without the registration.
+    fn note(world: &mut World) {
+        if let Some(check) = world.resource_mut::<SpawnKeyCheck>()
+            && !check.registered
+        {
+            if check.unregistered_spawns == 0 {
+                tracing::error!(
+                    "netcode: a prediction system spawned under a key, but `SpawnKey` is not \
+                     registered with replication: no server entity will match its client's copy"
+                );
+            }
+            check.unregistered_spawns += 1;
+        }
+    }
+}
+
 /// The keys a server entity matched on this client, with their spawn ticks, while those ticks
 /// are in the rewind window.
 #[derive(Default, Debug)]
 pub(crate) struct SpawnLedger {
     pub(crate) confirmed: BTreeMap<u32, u64>,
+    /// The entities `PredictionContext::spawn` returned in the tick being predicted: their
+    /// bodies are made in that tick and first stepped in the next (NETC-22).
+    pub(crate) spawned_now: Vec<Entity>,
 }
 
 impl Resource for SpawnLedger {}
@@ -145,6 +190,7 @@ impl PredictionContext<'_> {
     /// under a matched key is gone. The caller sets its components either way, so re-simulation
     /// reproduces them.
     pub fn spawn(&self, world: &mut World, by: Entity, key: u32) -> Option<Entity> {
+        SpawnKeyCheck::note(world);
         if let Inputs::Server { .. } = self.inputs {
             let owner = owner_of(world, by);
             let taken = with::<SpawnKey>(world)
@@ -184,6 +230,7 @@ impl PredictionContext<'_> {
             if !confirmed {
                 ledger(world).confirmed.insert(key, self.tick);
             }
+            ledger(world).spawned_now.push(e);
             return Some(e);
         }
         if confirmed {
@@ -205,6 +252,7 @@ impl PredictionContext<'_> {
                     },
                 );
             }
+            ledger(world).spawned_now.push(e);
             return Some(e);
         }
         let e = world.spawn();
@@ -216,6 +264,7 @@ impl PredictionContext<'_> {
                 tick: self.tick,
             },
         );
+        ledger(world).spawned_now.push(e);
         Some(e)
     }
 
