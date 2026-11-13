@@ -6,7 +6,10 @@ use euc_ecs::World;
 use euc_transport::ConnectionId;
 
 use crate::rpc::{clear_rejected, Buckets};
-use crate::{ReplicationError, ReplicationRegistry, RpcRejectReason};
+use crate::{
+    ReplayReader, ReplaySource, ReplicationChannels, ReplicationClient, ReplicationError,
+    ReplicationRegistry, RpcRejectReason,
+};
 
 /// A client's `Rpc` message on the server, at `tick`, with fresh rate limits: `Err` with the
 /// rejection and whether it is a protocol error.
@@ -49,4 +52,27 @@ fn clear(registry: &ReplicationRegistry, world: &mut World) {
         rpc.deliver.clear(world);
     }
     clear_rejected(world);
+}
+
+/// A replay file (REPL-09), opened and played to its end into a client of its own, which is
+/// then emptied: the ticks it applied, or the first refusal.
+pub fn replay_file(
+    registry: &std::sync::Arc<ReplicationRegistry>,
+    channels: ReplicationChannels,
+    world: &mut World,
+    bytes: &[u8],
+) -> Result<u64, ReplicationError> {
+    let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), registry)?;
+    let mut client = ReplicationClient::new(std::sync::Arc::clone(registry), channels);
+    let mut ticks = 0;
+    let played = loop {
+        match reader.step_into(&mut client, world, 64) {
+            Ok(0) => break Ok(ticks),
+            Ok(n) => ticks += u64::from(n),
+            Err(e) => break Err(e),
+        }
+    };
+    client.playback_clear(world);
+    clear(registry, world);
+    played
 }

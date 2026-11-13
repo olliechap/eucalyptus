@@ -1068,3 +1068,107 @@ fn rpcs_reach_each_tick_once_on_a_frame_loop_faster_than_the_tick() {
     assert_eq!(*chats.lock().unwrap(), sent_chats);
     assert_eq!(*hints.lock().unwrap(), sent_hints);
 }
+
+/// A file a recording's writer thread fills.
+#[derive(Clone, Default)]
+struct ReplayFile(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// REPL-09: the plugin records when `repl.replay.enabled` is on and the host has inserted a
+/// `ReplayRequest`, and in no other case. Returns the recording's ticks and the file.
+fn plugin_recording(enabled: bool, sink: bool, late: bool) -> (Option<u64>, Vec<u8>) {
+    use euc_replication::{ReplayDesc, ReplayRequest, ReplicationConfig, WhenBehind};
+    let net = LoopbackNet::new();
+    let (world, endpoint, events) = host_parts(true, &net, SERVER_PORT);
+    let registry = Arc::new(builder().finish(&mut world.lock().unwrap()).unwrap());
+    let class = registry.class("pawn").unwrap();
+    let host = ReplicationHost::new(
+        Arc::clone(&world),
+        Arc::clone(&endpoint),
+        Arc::clone(&events),
+        registry,
+    )
+    .unwrap();
+    let mut app = App::new(AppDesc {
+        tick_rate: 60,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    let start = NetClock::Simulated { start: START };
+    app.add_plugin(&TransportPlugin::new(endpoint, events, start))
+        .unwrap();
+    let config = ReplicationConfig::from_settings(|key| {
+        (key == "repl.replay.enabled").then_some(euc_reflect::settings::SettingValue::Bool(enabled))
+    });
+    assert_eq!(config.replay_enabled, enabled);
+    let plugin = ReplicationPlugin::new(NetRole::DedicatedServer, host)
+        .unwrap()
+        .with_config(config);
+    app.add_plugin(&plugin).unwrap();
+    let file = ReplayFile::default();
+    let insert = |world: &Arc<Mutex<World>>| {
+        let mut d = ReplayDesc::new(77);
+        d.when_behind = WhenBehind::Wait;
+        world
+            .lock()
+            .unwrap()
+            .insert_resource(ReplayRequest::new(d, file.clone()));
+    };
+    if sink && !late {
+        insert(&world);
+    }
+    {
+        let mut w = world.lock().unwrap();
+        let e = w.spawn();
+        let rep = euc_replication::NetReplicate {
+            class,
+            template: None,
+        };
+        w.insert(e, rep).unwrap();
+        w.insert(e, Position { x: 1.0, y: 2.0 }).unwrap();
+    }
+    app.step_frames(30, 1.0 / 60.0);
+    if sink && late {
+        // A sink the host inserts after the first sends is still taken.
+        assert!(plugin
+            .server()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .replay_status()
+            .is_none());
+        insert(&world);
+    }
+    app.step_frames(30, 1.0 / 60.0);
+    let server = plugin.server().unwrap();
+    let ticks = server
+        .lock()
+        .unwrap()
+        .finish_replay()
+        .map(|m| m.unwrap().ticks);
+    let bytes = file.0.lock().unwrap().clone();
+    (ticks, bytes)
+}
+
+#[test]
+fn the_plugin_records_only_with_the_setting_on_and_a_sink() {
+    let (ticks, bytes) = plugin_recording(true, true, false);
+    assert_eq!(ticks, Some(60));
+    assert_eq!(&bytes[..4], b"MRPL");
+    let (ticks, bytes) = plugin_recording(true, true, true);
+    assert_eq!(ticks, Some(30));
+    assert_eq!(&bytes[..4], b"MRPL");
+    // The setting off: the sink is left alone and nothing is written.
+    assert_eq!(plugin_recording(false, true, false), (None, Vec::new()));
+    // The setting on and no sink: nothing is recorded, and nothing fails.
+    assert_eq!(plugin_recording(true, false, false), (None, Vec::new()));
+}
