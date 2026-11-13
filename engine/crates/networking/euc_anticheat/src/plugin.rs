@@ -35,8 +35,8 @@
 //! ([`AntiCheatHandle::server`]) and the case book alone mutably.
 //!
 //! **Settings.** [`AntiCheatServerConfig::from_values`] reads every key in [`LIVE_SETTING_KEYS`]
-//! once, when the plugin is built; a change applies at the next server start
-//! ([`RESTART_SETTING_KEYS`] are marked so). The match id is the host's, at build and through
+//! once, when the plugin is built; a change applies at the next server start, and every key is
+//! marked `restart` in the catalogue ([`RESTART_SETTING_KEYS`]). The match id is the host's, at build and through
 //! [`AntiCheatHandle::begin_match`]; the plugin never invents one.
 //!
 //! **Internal failure.** A poisoned lock logs an error, counts in
@@ -101,10 +101,11 @@ pub const LIVE_SETTING_KEYS: [&str; 20] = [
     "anticheat.unmatched_window_s",
     "anticheat.unmatched_share",
 ];
-/// The integrity keys: `restart: true`, since the client is sent the interval at connect and
-/// the monitor's window must match it.
-pub const RESTART_SETTING_KEYS: [&str; 2] =
-    ["anticheat.integrity_required", "anticheat.heartbeat_s"];
+/// The keys marked `restart: true`: all of them. Each is read once, when the plugin is built,
+/// so a change applies at the next server start; there is no reload path. For the integrity
+/// keys that is also required: the client is sent the interval at connect and the monitor's
+/// window must match it.
+pub const RESTART_SETTING_KEYS: [&str; 20] = LIVE_SETTING_KEYS;
 
 /// After netcode's receive (20), which is after replication's (10).
 const RECEIVE_ORDER: i32 = 30;
