@@ -2280,6 +2280,15 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
 - **Held means disabled (C5).** `hold_body` disables the body as `hold_first_step` does. A held
   body is in `PhysicsWorld::is_held` from the hold until the step after the held one starts;
   scene queries and the rewind slot leave it out for that time.
+  - **What that means for lag compensation.** A remote client draws the server's state for
+    tick N, which holds the new entity at its spawn pose, while rewind slot N does not have its
+    body. For that one tick (16.7 ms at 60 Hz) a shot at view time N cannot hit a just-spawned
+    dynamic body and is not blocked by it. Only dynamic bodies are held: kinematic and static
+    ones (cover, doors, platforms) are in queries and the slot from their spawn tick. A game
+    that wants a thrown prop shootable in its spawn tick makes it kinematic for that tick.
+  - **Against main.** After NETC-20 a keyed held body was in queries after step N and in slot
+    N; it is now first hit and first blocks a tick later. Before NETC-20 slot N had no body
+    either. A grenade's first contact is in step N+1 on both sides, as on main.
 - **Adoption with bodies (C6).** `PhysicsWorld::rebind_entity(from, to, rigid, shape)` gives the
   copy's body to the server's entity in place: the same handles, order, pose, velocity and
   contacts. It updates the sync's link, the body, each collider's entity, a pending hold and
@@ -2287,6 +2296,11 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
   name `to`. `adopt` and `hand_over` call it after copying `RigidBody`, `Collider`,
   `WorldTransform` and the body's tick. The ring keeps body history by handle, so it carries
   over. `compare_spawn` now compares a copy with a body.
+  - **Drawn between ticks (REND-17, review P1).** `hand_over` also gives the server's entity
+    the copy's previous pose (`PreviousTransform::hand_over`, which lets it back into tick
+    interpolation). Without it, on a frame with no tick the adopted entity was drawn at its
+    current pose, up to a tick's motion ahead of where the copy was drawn (about 33 cm at
+    20 m/s and 60 Hz). It covers both adoption paths and NETC-16's body-less adoption.
   - **Refused, with nothing changed:** the world does not allow it
     (`PhysicsError::RebindNotAllowed`); `from` is `to`; `from` has no synced body; `to` has a
     body or a link; `to`'s `RigidBody` or `Collider` is not what the body was made from.
@@ -2340,6 +2354,11 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
     `a_keyed_spawn_without_spawn_key_registered_is_counted` and
     `only_a_clients_world_lets_a_body_move_to_another_entity` (new calls). NETC-20's
     step-count test is unchanged.
+  - `an_adopted_grenade_is_drawn_between_ticks_where_its_copy_was` (P1): clients at two frames
+    a tick with tick interpolation; on every frame with no tick the grenade is drawn between
+    its last two ticks' poses at the frame's `TickAlpha`, the frames on which the copy was
+    replaced included. `euc_physics/tests/tick_interp.rs`:
+    `a_previous_pose_is_handed_to_the_entity_that_takes_anothers_place`.
   - `euc_physics/tests/physics.rs` (new calls): `an_entitys_body_can_be_made_before_the_sync_and_held`
     (also: a held body is in no query and not in that tick's rewind slot),
     `a_rebind_that_would_break_the_sync_is_refused_with_nothing_changed` (the opt-in and seven
@@ -2368,13 +2387,27 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
   | C6: `rebind_entity` ignores the opt-in | the client-only test |
   | C6: the client plugin does not opt in | 6 |
   | C2: an unregistered keyed spawn is not counted | the count test |
+  | C3: the server holds only entities with a `SpawnKey`, as on main | the no-key test |
+  | P1: the hand-over does not carry `PreviousTransform` | the between-ticks test |
+  | P1: `NoTickInterpolation` is left on the taker | the previous-pose unit test |
+  | the client drops `BodyAt` a tick after it is set | unrepeated spawn |
 
   No mutation separates "the server holds an existing entity given a body" from "the server
-  holds nothing"; the given-body test asserts the first directly (its step count).
-- **Pinned numbers.** Listed in the PR after the full run; none is expected to move.
+  holds nothing": both go through one condition. The given-body test asserts the first
+  directly (its step count); under "`SpawnKey` only" it still passes, because its grenade was
+  spawned under a key.
+- **Pinned numbers.** None moved, and no golden was regenerated (the capture golden passes as
+  it is with `SpawnKey` in the scene's registry). ACHT-02's two-minute soak: rollbacks per
+  client [37, 39, 36, 38, 23, 22, 22, 24], 0 at Review, as under NETC-20 and ACHT-10. BEH-10's
+  fill: pushes 0.151 m over 48 pawn-ticks (largest 0.0149 m), rollbacks [0, 0, 27, 0], the
+  same (`ci-logs/netc22-soaks.log`). The press, hit-registration, projectile, cover, visibility
+  and fire suites pass with their pinned asserts unchanged in the full run on the head
+  (`ci-logs/netc22-r3.log`).
 - **Residuals.**
   - NETC-24 (filed below): a body-state restore fails whole when one of its bodies is gone.
   - The server's "no allocation per tick" is by construction (two reused lists), not measured.
+    The client's list of entities with a body's tick is reused too, and an entity drops its
+    `BodyAt` once the tick has left the history window.
 
 ### NETC-24 A body-state restore survives a body that is gone
 

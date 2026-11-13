@@ -25,7 +25,8 @@ use euc_physics::{
     drawn_transform, BodyDesc, BodyHandle, BodyKind, Collider, ColliderDesc, NoTickInterpolation,
     PhysicsError, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin, PhysicsWorld,
     PhysicsWorldDesc, PreviousTransform, QueryFilter, Ray, RigidBody, ShapeRef, StepMode,
-    TickInterpolationPlugin, VisualOffset, WorldTransform, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
+    TickAlpha, TickInterpolationPlugin, VisualOffset, WorldTransform, POSE_COLLIDERS, STEP,
+    SYNC_IN, SYNC_OUT,
 };
 use euc_reflect::Reflect;
 use euc_replication::{
@@ -2115,6 +2116,81 @@ fn only_a_clients_world_lets_a_body_move_to_another_entity() {
         let w = c.world.lock().unwrap();
         assert!(w.resource::<PhysicsWorld>().unwrap().allow_rebind());
     }
+}
+
+/// NETC-22 with REND-17: the server's entity takes the copy's previous pose with its body.
+/// Each client runs two frames a tick with tick interpolation installed, so every other frame
+/// has no tick and draws about half way between the last two ticks' poses (at the frame's
+/// `TickAlpha`). A falling grenade is drawn
+/// there on every such frame, the frames on which the server's entity took the copy's place
+/// included: it does not jump ahead to its current pose.
+#[test]
+fn an_adopted_grenade_is_drawn_between_ticks_where_its_copy_was() {
+    let mut s = grenade_scene(0.0, 0.0, Throw::default());
+    for c in &mut s.clients {
+        c.app
+            .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&c.world)))
+            .unwrap();
+    }
+    s.connect();
+    s.own();
+    s.frames(120);
+    // (frames with no tick checked, those among them on which the copy was replaced)
+    let mut checked = (0u32, 0u32);
+    let mut last: Option<(u64, u32, bool)> = None;
+    for _ in 0..600 {
+        s.server.step_frames(1, DT);
+        for half in 0..2 {
+            for (i, c) in s.clients.iter_mut().enumerate() {
+                c.app.step_frames(1, DT / 2.0);
+                if i != 0 {
+                    continue;
+                }
+                c.netcode
+                    .inspect(|p, w, _| {
+                        let Some(newest) = p.newest_tick() else {
+                            return;
+                        };
+                        let Some((e, key, copy)) = predicted(w).into_iter().find_map(|e| {
+                            w.get::<Grenade>(e)?;
+                            let copy = w.get::<PredictedSpawn>(e).is_some();
+                            Some((e, grenade_key(w, e)?, copy))
+                        }) else {
+                            last = None;
+                            return;
+                        };
+                        let was = last.replace((newest, key, copy));
+                        // A frame with no tick, on a grenade that has fallen for two ticks.
+                        let Some((before, was_key, was_copy)) = was else {
+                            return;
+                        };
+                        if before != newest || was_key != key || newest < u64::from(key) + 3 {
+                            return;
+                        }
+                        let y = |t: u64| f64::from(p.predicted_at::<Grenade>(e, t).unwrap().y);
+                        // About a half; netcode's clock steering moves it. A frame drawn
+                        // within a tenth of the current pose could not show a jump to it.
+                        let alpha = f64::from(w.resource::<TickAlpha>().unwrap().0);
+                        if alpha > 0.9 {
+                            return;
+                        }
+                        let between = y(newest - 1) + (y(newest) - y(newest - 1)) * alpha;
+                        let drawn = drawn_transform(w, e).unwrap().position.0.y;
+                        let replaced = was_copy && !copy;
+                        assert!(
+                            (drawn - between).abs() < 1e-4,
+                            "half {half}, tick {newest}, key {key}, replaced {replaced}: drawn \
+                             {drawn}, between {between}, current {}",
+                            y(newest)
+                        );
+                        checked.0 += 1;
+                        checked.1 += u32::from(replaced);
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    assert!(checked.0 >= 150 && checked.1 >= 5, "{checked:?}");
 }
 
 /// Kept out of a [`GrenadeRun`]'s debug print.

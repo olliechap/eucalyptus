@@ -279,6 +279,8 @@ pub struct PredictionClient {
     /// The predicted entities holding a `RigidBody` before and after this tick's systems.
     bodied_before: Vec<Entity>,
     bodied_now: Vec<Entity>,
+    /// The entities holding a `BodyAt`, reused tick to tick.
+    body_at: Vec<(Entity, BodyAt)>,
     entities: Vec<Entity>,
     /// Whether the debug check of two pose-carrying components on one entity has warned.
     warned_two_poses: std::sync::atomic::AtomicBool,
@@ -329,6 +331,7 @@ impl PredictionClient {
             fresh: Vec::new(),
             bodied_before: Vec::new(),
             bodied_now: Vec::new(),
+            body_at: Vec::new(),
             entities: Vec::new(),
             warned_two_poses: std::sync::atomic::AtomicBool::new(false),
             only_values: Arc::default(),
@@ -774,8 +777,8 @@ impl PredictionClient {
 
     /// What presentation attached to a predicted spawn's copy goes to the server's entity that
     /// replaces it, before the copy is despawned (which would take its children with it): its
-    /// children, re-parented, and its visual offsets, which netcode owns, so the drawn pose
-    /// does not jump.
+    /// children, re-parented, its visual offsets, which netcode owns, and its previous pose for
+    /// tick interpolation, so the drawn pose does not jump.
     fn hand_over(world: &mut World, copy: Entity, proxy: Entity) {
         Self::move_body(world, copy, proxy);
         if let Some(children) = world.get::<Children>(copy).map(|c| c.0.clone()) {
@@ -789,6 +792,8 @@ impl PredictionClient {
         if let Some(offset) = world.get::<VisualOffset>(copy).copied() {
             let _ = world.insert(proxy, offset);
         }
+        // The pose it is drawn from between ticks goes with it as well (REND-17).
+        euc_physics::PreviousTransform::hand_over(world, copy, proxy);
     }
 
     /// Whether a matched server entity's newest state equals its copy's history at that state's
@@ -879,7 +884,22 @@ impl PredictionClient {
         if let Some(ledger) = world.resource_mut::<spawn::SpawnLedger>() {
             ledger.spawned_now = spawned;
         }
-        for (e, at) in spawn::with::<BodyAt>(world) {
+        let mut marked = std::mem::take(&mut self.body_at);
+        marked.clear();
+        marked.extend(
+            world
+                .query::<(Entity, &BodyAt)>()
+                .iter(world)
+                .map(|(e, at)| (e, *at)),
+        );
+        marked.sort_unstable_by_key(|(e, _)| e.to_bits());
+        let window = self.ring.len() as u64;
+        for &(e, at) in &marked {
+            // Past the history window no re-simulation can reach the tick again.
+            if at.tick + window < tick {
+                let _ = world.remove::<BodyAt>(e);
+                continue;
+            }
             let had = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e));
             let waiting = at.tick > tick || world.get::<Unspawned>(e).is_some();
             let body = if waiting {
@@ -914,6 +934,7 @@ impl PredictionClient {
             physics.hold_body(body);
             self.fresh.push(body);
         }
+        self.body_at = marked;
         self.fresh.sort_unstable();
     }
 

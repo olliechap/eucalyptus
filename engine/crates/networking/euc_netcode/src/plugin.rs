@@ -27,7 +27,9 @@
 //!   the correction (`PreviousTransform::shift`), and snaps it only past
 //!   `netcode.snap_distance_m`. A remote entity is kept out (`NoTickInterpolation`) from its
 //!   first interpolated draw or its handover from prediction, and let back in when the client
-//!   starts predicting it.
+//!   starts predicting it. The server's entity that takes a predicted copy's place takes its
+//!   previous pose too (`PreviousTransform::hand_over`, NETC-22), so it is drawn where the copy
+//!   would have been on a frame with no tick.
 //!
 //! **Server** ([`NetcodeServerPlugin`]):
 //! - `NetReceive`, after replication: a [`ServerInputBuffer`] per connection; each `input`
