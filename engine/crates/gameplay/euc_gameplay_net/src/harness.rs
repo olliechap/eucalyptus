@@ -187,6 +187,14 @@ pub struct Setup {
     /// `TickInterpolationPlugin` (REND-17). Setting `EUC_HARNESS_TICK_INTERPOLATION` in the
     /// environment turns it on for every scene, to run the whole suite with it.
     pub tick_interpolation: bool,
+    /// Whether every client presents its camera each frame (GAME-28): tick interpolation, the
+    /// presentation record as each tick begins, `CameraPresentation::Frame`, a first-person rig
+    /// on the client's own pawn once it predicts one, and `present_cameras` each frame. Each
+    /// frame's follow pose and drawn feet are kept in [`Client::presented`].
+    pub frame_presentation: bool,
+    /// With `frame_presentation`: the rig each client's camera starts as, following its own
+    /// pawn; `None` is a first-person rig with no lag.
+    pub camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
     /// Channels and schemas both ends add after replication's and netcode's (anti-cheat's
     /// `anticheat_channels`, ACHT-10); `None` adds none, and the layout hash is as it was.
     pub channels: Option<fn(ChannelLayoutBuilder) -> ChannelLayoutBuilder>,
@@ -214,6 +222,8 @@ impl Setup {
             press_views: false,
             press_ignored: false,
             tick_interpolation: false,
+            frame_presentation: false,
+            camera: None,
             channels: None,
             server_plugins: None,
             client_plugins: None,
@@ -493,6 +503,88 @@ pub struct Client {
     pub weapons: WeaponRecord,
     pub projectiles: ProjectileRecord,
     pub receipts: Receipts,
+    /// With [`Setup::frame_presentation`]: each frame's follow pose and the drawn feet of the
+    /// pawn it frames.
+    pub presented: Presented,
+    /// The rig's yaw on each of those frames: behind the pose's look while it lags, equal to it
+    /// on a cut.
+    pub presented_yaw: Arc<Mutex<Vec<f32>>>,
+}
+
+/// Each presented frame's camera follow pose and the drawn position of the pawn it frames.
+pub type Presented = Arc<Mutex<Vec<(euc_gameplay::camera::CameraPose, euc_math::WorldPos)>>>;
+
+/// What GAME-29's plugin will do for a windowed client, wired by hand: the presentation
+/// record as each tick begins, before netcode's prediction steps the pawn, and the rigs moved
+/// once a frame after the frame's alpha is published.
+fn present_each_frame(
+    app: &mut App,
+    world: &Arc<Mutex<World>>,
+    presented: &Presented,
+    yaws: &Arc<Mutex<Vec<f32>>>,
+    camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
+    dt: f32,
+) {
+    use euc_gameplay::camera::{CameraMode, CameraRig};
+    world
+        .lock()
+        .unwrap()
+        .insert_resource(euc_gameplay::CameraPresentation::Frame);
+    let w = Arc::clone(world);
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::Tick,
+        euc_gameplay::RECORD_PRESENTATION_ORDER,
+        "test.record_presentation",
+        move |_| euc_gameplay::record_presentation(&mut w.lock().unwrap()),
+    );
+    let (w, presented, yaws) = (Arc::clone(world), Arc::clone(presented), Arc::clone(yaws));
+    let mut rig = None;
+    app.frame_loop_mut().add_phase_callback(
+        FramePhase::LateLatch,
+        100,
+        "test.present_cameras",
+        move |_| {
+            let mut w = w.lock().unwrap();
+            if rig.is_none() {
+                let own = w
+                    .query_filtered::<Entity, (With<euc_netcode::Predicted>, With<NetPawn>)>()
+                    .iter(&w)
+                    .next();
+                let Some(own) = own else {
+                    return;
+                };
+                let e = w.spawn();
+                let start = camera.map_or_else(
+                    || CameraRig {
+                        mode: CameraMode::FirstPerson,
+                        ..CameraRig::default()
+                    },
+                    |camera| camera(),
+                );
+                let _ = w.insert(
+                    e,
+                    CameraRig {
+                        target: Some(own),
+                        ..start
+                    },
+                );
+                rig = Some(e);
+            }
+            euc_gameplay::present_cameras(&mut w, dt, None);
+            let Some(rig) = rig else {
+                return;
+            };
+            let target = w.get::<CameraRig>(rig).and_then(|r| r.target);
+            if let (Some(pose), Some(drawn)) = (
+                euc_gameplay::camera_follow_pose(&w, rig, None),
+                target.and_then(|t| euc_physics::drawn_transform(&w, t)),
+            ) {
+                presented.lock().unwrap().push((pose, drawn.position));
+                let yaw = w.get::<CameraRig>(rig).map_or(0.0, |r| r.yaw);
+                yaws.lock().unwrap().push(yaw);
+            }
+        },
+    );
 }
 
 pub struct Scene {
@@ -620,7 +712,8 @@ impl Scene {
         )
         .unwrap();
         netcode.install(&mut server).unwrap();
-        let tick_interpolation = setup.tick_interpolation || tick_interpolation_forced();
+        let tick_interpolation =
+            setup.tick_interpolation || setup.frame_presentation || tick_interpolation_forced();
         if tick_interpolation {
             server
                 .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&server_world)))
@@ -683,6 +776,18 @@ impl Scene {
             if tick_interpolation {
                 app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
                     .unwrap();
+            }
+            let presented = Presented::default();
+            let presented_yaw: Arc<Mutex<Vec<f32>>> = Arc::default();
+            if setup.frame_presentation {
+                present_each_frame(
+                    &mut app,
+                    &world,
+                    &presented,
+                    &presented_yaw,
+                    setup.camera,
+                    DT as f32 / setup.frames_per_tick.max(1) as f32,
+                );
             }
             let start = ScriptStart::default();
             let script = Arc::clone(&start);
@@ -799,6 +904,8 @@ impl Scene {
                 weapons: records.weapons,
                 projectiles: records.projectiles,
                 receipts,
+                presented,
+                presented_yaw,
             });
         }
         Self {

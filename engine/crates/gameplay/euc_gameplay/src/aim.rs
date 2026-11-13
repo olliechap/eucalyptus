@@ -281,6 +281,21 @@ pub fn shoulder_pose(
     yaw: f32,
     crouched: bool,
 ) -> ShoulderPose {
+    let drop = if crouched { rig.crouch_drop } else { 0.0 };
+    shoulder_pose_dropped(query, filter, rig, stance, feet, yaw, drop)
+}
+
+/// [`shoulder_pose`] with the pivot lowered by `drop` metres instead of by the crouch flag: the
+/// camera blends the drop between two ticks (GAME-28). Simulation uses [`shoulder_pose`].
+pub(crate) fn shoulder_pose_dropped(
+    query: &SceneQuery,
+    filter: &QueryFilter,
+    rig: &AimRig,
+    stance: &AimStance,
+    feet: WorldPos,
+    yaw: f32,
+    drop: f32,
+) -> ShoulderPose {
     let t = if rig.aim.is_some() {
         stance.aim_t()
     } else {
@@ -288,7 +303,6 @@ pub fn shoulder_pose(
     };
     let pose = rig.aim.unwrap_or_default();
     let side = 2.0 * smooth((stance.side.clamp(-1.0, 1.0) + 1.0) * 0.5) - 1.0;
-    let drop = if crouched { rig.crouch_drop } else { 0.0 };
     let pivot_height = lerp(rig.pivot_height, pose.pivot_height, t);
     let pivot = feet.offset(Vec3::UP * (pivot_height - drop));
     let offset = lerp(rig.shoulder_offset, pose.shoulder_offset, t) * side;

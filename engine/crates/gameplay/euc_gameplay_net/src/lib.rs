@@ -56,6 +56,10 @@
 // The harness and the scenarios name this crate by its own name, as its tests do.
 extern crate self as euc_gameplay_net;
 
+// The camera's presentation record (GAME-28) must run before netcode's prediction steps the
+// local pawn, or a client's own pawn would never blend its crouch, aim or shoulder.
+const _: () = assert!(euc_gameplay::RECORD_PRESENTATION_ORDER < euc_netcode::NETCODE_TICK_ORDER);
+
 mod cover;
 #[cfg(feature = "tools")]
 pub mod harness;
