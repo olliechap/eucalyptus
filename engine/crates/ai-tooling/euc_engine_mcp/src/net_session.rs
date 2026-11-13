@@ -8,7 +8,8 @@
 //! every side. No tool takes an address, a port or a host name. Real processes over UDP are a
 //! second form of the same session (MCP-23).
 //!
-//! `netsim_open` opens one (it needs `net.simulate`, which `session_open` cannot ask for);
+//! `netsim_open` opens one (it needs `net.simulate`, which `session_open` cannot ask for) and
+//! `netsim_close` closes one under the same permission;
 //! `session_step`, `session_call_log` and `session_close` work on it as on any session, and
 //! the other `netsim_*` tools read both ends and change the links. A snapshot
 //! has no form here (transport and reliability state, the conditioners' queues), so
@@ -595,7 +596,7 @@ pub(crate) fn open(sessions: &mut Sessions, args: &Args<'_>) -> Result<Value, To
     let (scene_name, setup) = scene_setup(args.str("scene").unwrap_or("course"))?;
     if sessions.net.len() >= MAX_NET_SESSIONS {
         return Err(ToolError::failed(format!(
-            "{MAX_NET_SESSIONS} networked sessions are open; close one with session_close"
+            "{MAX_NET_SESSIONS} networked sessions are open; close one with netsim_close"
         )));
     }
     let id = match args.str("id") {
@@ -817,6 +818,19 @@ impl AgentSurface for NetSimSurface {
                 "additionalProperties": false
             })),
             ToolDesc::new(
+                "netsim_close",
+                "Close a networked session",
+                "Closes a networked session and frees its place in the server's count. It closes only networked sessions, so whoever may open one may close it; `session_close` works too, for a caller with `session.manage`.",
+                Permission::NetSimulate,
+            )
+            .example("Close a session", json!({"session": "n1"}))
+            .input(json!({
+                "type": "object",
+                "properties": { "session": session_arg() },
+                "required": ["session"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
                 "netsim_run_until",
                 "Step until a pawn passes a line",
                 "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash.",
@@ -851,6 +865,13 @@ impl AgentSurface for NetSimSurface {
             return open(&mut sessions, &args).map(Into::into);
         }
         let id = args.required_str("session")?;
+        if tool == "netsim_close" {
+            // Only a networked session: `net.simulate` closes nothing else.
+            if sessions.net.remove(id).is_none() {
+                return Err(not_networked(id));
+            }
+            return Ok(json!({ "closed": id, "open": sessions.open_ids() }).into());
+        }
         let session = sessions.net.get_mut(id).ok_or_else(|| not_networked(id))?;
         let value = match tool {
             "netsim_stats" => session.stats(id),

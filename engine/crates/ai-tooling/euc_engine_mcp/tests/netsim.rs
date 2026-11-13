@@ -442,6 +442,7 @@ fn changing_the_network_needs_net_simulate() {
         ("netsim_link_set", json!({ "session": "n1", "link": {} })),
         ("netsim_disconnect", json!({ "session": "n1", "client": 0 })),
         ("netsim_reconnect", json!({ "session": "n1", "client": 0 })),
+        ("netsim_close", json!({ "session": "n1" })),
         (
             "netsim_run_until",
             json!({ "session": "n1", "player": 0, "axis": "x", "above": 1.0, "max_ticks": 1 }),
@@ -456,4 +457,44 @@ fn changing_the_network_needs_net_simulate() {
     // Reading is world.read, as for any session.
     assert!(allowed.contains(&"netsim_stats"));
     assert!(allowed.contains(&"netsim_observe"));
+}
+
+/// MCP-10 PR review, P2: a caller with `net.simulate` and not `session.manage` can close what
+/// it opened, and nothing else.
+#[test]
+fn net_simulate_alone_opens_and_closes_its_sessions() {
+    let root = project("close");
+    let mut all = engine_registry(&root, Grants::all()).unwrap();
+    let grants = Grants::only([Permission::NetSimulate, Permission::WorldRead]);
+    let mut registry = engine_registry(&root, grants).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let opened = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap();
+        ids.push(opened["session"].as_str().unwrap().to_string());
+    }
+    // At the cap, the error names a tool this caller may call.
+    let full = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap_err();
+    assert!(full.contains("netsim_close"), "{full}");
+    let refused = call(&mut registry, "session_close", json!({ "session": ids[0] })).unwrap_err();
+    assert!(refused.contains("session.manage"), "{refused}");
+    let closed = call(&mut registry, "netsim_close", json!({ "session": ids[0] })).unwrap();
+    assert_eq!(closed["closed"], ids[0].as_str());
+    call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap();
+    // Closed once: a second close finds nothing.
+    assert!(call(&mut registry, "netsim_close", json!({ "session": ids[0] })).is_err());
+    // It closes only networked sessions: a sandbox session stays open.
+    let sandbox = call(&mut all, "session_open", json!({})).unwrap();
+    let sandbox = sandbox["session"].as_str().unwrap().to_string();
+    let err = call(&mut all, "netsim_close", json!({ "session": sandbox })).unwrap_err();
+    assert!(err.contains("netsim_open"), "{err}");
+    call(
+        &mut all,
+        "session_step",
+        json!({ "session": sandbox, "ticks": 1 }),
+    )
+    .unwrap();
+    // And an ecs_* call on a networked session says where to look.
+    let net = call(&mut all, "netsim_open", json!({ "clients": 1 })).unwrap();
+    let err = call(&mut all, "ecs_query", json!({ "session": net["session"] })).unwrap_err();
+    assert!(err.contains("netsim_observe"), "{err}");
 }

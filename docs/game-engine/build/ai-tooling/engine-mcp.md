@@ -264,7 +264,7 @@ for net scenarios and the 16-client soak (VER-05).
   bytes and tick time; `netsim_observe` gives one side's pawns and state hash; `netsim_link_set`
   changes one client's link or all of them; `netsim_disconnect` and `netsim_reconnect` drop a
   client and bring it back with a new token and its pawn; `netsim_run_until` steps until a
-  player's pawn passes a line on the server or on its own client.
+  player's pawn passes a line on the server or on its own client; `netsim_close` closes one.
 - **Replay.** Every result carries a state hash for the server and for each client. The call log
   holds the open arguments, the tool that opens it and each changing call at its tick; a step
   the wall budget cut short is logged with the ticks that ran, and `netsim_run_until` as the
@@ -306,6 +306,19 @@ for net scenarios and the 16-client soak (VER-05).
 - **Found while testing.** A client whose round trip jumps past the transport's loss limit
   (20 ms to 150 ms each way) reports 100% loss from then on and never measures the new round
   trip: TRAN-21.
+- **After the PR review** (`reviews/mcp10-pr418-review.md`).
+  - P1: the cap of 2 is one count in the router for both routes. `netsim_open` with
+    `mode: "in_process"` is refused when the children and this process together hold 2
+    (`a_networked_session_runs_in_a_child_and_replays_in_process` opens two children and then
+    asks for a third by each route).
+  - P2: `netsim_close` (`net.simulate`) closes a networked session and nothing else, and the
+    cap error names it (`net_simulate_alone_opens_and_closes_its_sessions`).
+  - N1: an `ecs_*` call on a networked session says it is one and names `netsim_observe`.
+  - N3: `docs/agents.md` says an in-process run holds the session lock for up to 30 s a call.
+  - N2 is open: `netsim_reconnect` steps up to 1,200 ticks without the wall check. Cutting it
+    short would leave a client half connected with no log entry for the ticks that ran, so it
+    needs a resumable form first.
+  - N5 is open: a game plugin's networked scene, filed when a game's net plugin exists.
 - **Not built.** Real processes over UDP (MCP-23); snapshots (MCP-24).
 - Provisional on: MCP-06, MCP-09, MCP-22, NETC-19, ACHT-10 (review).
 

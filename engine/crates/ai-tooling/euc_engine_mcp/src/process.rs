@@ -239,14 +239,21 @@ impl ProcessSessions {
     /// Opens a networked session (`netsim_open`) in a child. The child checks the arguments;
     /// this side keeps the count, since each child sees only its own session.
     fn open_net(&mut self, args: &Value, store: &SessionStore) -> Result<ToolOutput, ToolError> {
+        self.net_room(store)?;
+        self.open_with("netsim_open", args, store)
+    }
+
+    /// Whether the server has room for one more networked session: the one count for both
+    /// routes, children and this process together (MCP-10 PR review, P1).
+    fn net_room(&self, store: &SessionStore) -> Result<(), ToolError> {
         let open_now = self.live.values().filter(|live| live.net).count() + store.net_count();
         if open_now >= crate::MAX_NET_SESSIONS {
             return Err(ToolError::failed(format!(
-                "{} networked sessions are open; close one with session_close",
+                "{} networked sessions are open; close one with netsim_close",
                 crate::MAX_NET_SESSIONS
             )));
         }
-        self.open_with("netsim_open", args, store)
+        Ok(())
     }
 
     fn open(&mut self, args: &Value, store: &SessionStore) -> Result<ToolOutput, ToolError> {
@@ -360,7 +367,7 @@ impl ProcessSessions {
         let memory_mb = live.key.1;
         match live.child.call(tool, args, live.deadline, memory_mb) {
             Ok(result) => {
-                if tool == "session_close" && result.is_ok() {
+                if matches!(tool, "session_close" | "netsim_close") && result.is_ok() {
                     let live = self.live.remove(id).expect("open");
                     // The warmest child goes to the front; the pool keeps its size.
                     let pool = self.idle.entry(live.key).or_default();
@@ -434,6 +441,12 @@ impl CallRouter for SessionRouter {
             // A networked session runs in a child unless the caller asks for this process.
             if tool == "netsim_open" && args["mode"] != "in_process" {
                 return Some(processes.open_net(args, &self.sessions));
+            }
+            // One in this process counts against the same cap as the children do.
+            if tool == "netsim_open"
+                && let Err(full) = processes.net_room(&self.sessions)
+            {
+                return Some(Err(full));
             }
             if matches!(tool, "session_open" | "netsim_open")
                 && args["id"].as_str().is_some_and(|id| id.starts_with('p'))

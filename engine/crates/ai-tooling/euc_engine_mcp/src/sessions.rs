@@ -519,6 +519,12 @@ impl Sessions {
 
     pub(crate) fn session(&mut self, id: &str) -> Result<&mut Session, ToolError> {
         if !self.open.contains_key(id) {
+            if self.net.contains_key(id) {
+                return Err(ToolError::failed(format!(
+                    "`{id}` is a networked session: read a side with netsim_observe, and see \
+                     the other netsim_* tools"
+                )));
+            }
             let open: Vec<&str> = self.open.keys().map(String::as_str).collect();
             let hint = if open.is_empty() {
                 "No sessions are open; call session_open.".to_string()

@@ -508,6 +508,43 @@ fn a_networked_session_runs_in_a_child_and_replays_in_process() {
     let third = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap_err();
     assert!(third.contains("2 networked sessions are open"), "{third}");
     call(&mut registry, "session_close", json!({ "session": "n1" })).unwrap();
+    // The order the PR review found (P1): two children, then one asked for in this process.
+    // The same count refuses it, by either route.
+    let child_two = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap();
+    let child_two = child_two["session"].as_str().unwrap().to_string();
+    assert!(child_two.starts_with('p'), "{child_two}");
+    for mode in ["in_process", "process"] {
+        let over = call(
+            &mut registry,
+            "netsim_open",
+            json!({ "clients": 1, "mode": mode }),
+        )
+        .unwrap_err();
+        assert!(
+            over.contains("2 networked sessions are open") && over.contains("netsim_close"),
+            "{mode}: {over}"
+        );
+    }
+    // netsim_close frees a child's place as session_close does.
+    let closed = call(
+        &mut registry,
+        "netsim_close",
+        json!({ "session": child_two }),
+    )
+    .unwrap();
+    assert_eq!(closed["closed"], child_two.as_str(), "{closed}");
+    let local = call(
+        &mut registry,
+        "netsim_open",
+        json!({ "clients": 1, "mode": "in_process" }),
+    )
+    .unwrap();
+    call(
+        &mut registry,
+        "netsim_close",
+        json!({ "session": local["session"] }),
+    )
+    .unwrap();
     call(&mut registry, "session_close", json!({ "session": id })).unwrap();
     let again = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap();
     call(
