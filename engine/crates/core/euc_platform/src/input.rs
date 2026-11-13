@@ -5,8 +5,8 @@
 //! agents [`inject`](RawInput::inject) events and simulate hot-plug. On overflow, motion
 //! coalesces, then pad motion samples go, and button events are kept (PLAT-D9).
 //!
-//! Gamepads come from SDL3 on their own thread, `euc-pad-input` (PLAT-10), or from gilrs, the
-//! fallback, polled in `pump`. Only one backend runs at a time.
+//! Gamepads come from SDL3 on their own thread, `euc-pad-input` (PLAT-10), or on macOS from
+//! gilrs, polled in `pump`, until SDL runs there (PLAT-13). Only one backend runs at a time.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use euc_reflect::settings::SettingValue;
 
-#[cfg(feature = "gamepads-gilrs")]
+#[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
 use crate::gamepad::GilrsPads;
 use crate::pad_map::{PadLink, PadMsg};
 use crate::raw_mouse::{MouseBackend, RawMouseThread};
@@ -346,8 +346,9 @@ pub enum GamepadBackend {
     /// SDL3: joystick, HIDAPI and sensor subsystems (the `gamepads` feature), on the pad
     /// thread. Linux and Windows; macOS is PLAT-13.
     Native,
-    /// gilrs, buttons and sticks only, no motion (the `gamepads-gilrs` feature). Removed by
-    /// PLAT-11.
+    /// gilrs, buttons and sticks only, no motion (the `gamepads-gilrs` feature). macOS only
+    /// since PLAT-11, until PLAT-13: on Linux and Windows it runs nothing and
+    /// [`RawInput::backend_error`] says so.
     Gilrs,
 }
 
@@ -422,7 +423,7 @@ pub struct RawInput {
     /// SDL instance ids of the pads the pad thread reported, and back.
     pad_devices: BTreeMap<u32, DeviceId>,
     pad_instances: BTreeMap<DeviceId, u32>,
-    #[cfg(feature = "gamepads-gilrs")]
+    #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
     gilrs: Option<GilrsPads>,
     native_error: Option<String>,
     ime: VecDeque<ImeText>,
@@ -464,7 +465,7 @@ impl RawInput {
         input
     }
 
-    #[cfg(feature = "gamepads-gilrs")]
+    #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
     fn start_gilrs(&mut self) {
         match GilrsPads::new() {
             Ok(gilrs) => {
@@ -475,11 +476,13 @@ impl RawInput {
         }
     }
 
-    #[cfg(not(feature = "gamepads-gilrs"))]
+    #[cfg(not(all(feature = "gamepads-gilrs", target_os = "macos")))]
     fn start_gilrs(&mut self) {
-        self.native_error = Some(
-            "gilrs gamepads: euc_platform was built without the `gamepads-gilrs` feature".into(),
-        );
+        self.native_error = Some(if cfg!(target_os = "macos") {
+            "gilrs gamepads: euc_platform was built without the `gamepads-gilrs` feature".into()
+        } else {
+            "gilrs gamepads are built only on macOS (PLAT-11); this OS uses SDL3".into()
+        });
     }
 
     /// Runs `link` as the pad thread's end (tests drive it with scripted messages).
@@ -527,7 +530,7 @@ impl RawInput {
             pads: None,
             pad_devices: BTreeMap::new(),
             pad_instances: BTreeMap::new(),
-            #[cfg(feature = "gamepads-gilrs")]
+            #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
             gilrs: None,
             native_error: None,
             ime: VecDeque::new(),
@@ -676,7 +679,7 @@ impl RawInput {
     pub fn pump(&mut self) {
         self.pump_raw_mouse();
         self.pump_pads();
-        #[cfg(feature = "gamepads-gilrs")]
+        #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
         if let Some(mut gilrs) = self.gilrs.take() {
             gilrs.poll(self);
             self.gilrs = Some(gilrs);
@@ -940,7 +943,7 @@ impl RawInput {
             link.send_haptics(pad, cmd)
                 .map_err(|_| PlatformError::Gamepad("haptics queue full".into()))?;
         }
-        #[cfg(feature = "gamepads-gilrs")]
+        #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
         if let Some(gilrs) = &mut self.gilrs {
             gilrs.send_haptics(device, &cmd)?;
         }
@@ -1368,7 +1371,7 @@ pub(crate) mod tests {
             native.gamepad_backend(),
             GamepadBackend::Native | GamepadBackend::Headless
         ));
-        #[cfg(feature = "gamepads-gilrs")]
+        #[cfg(all(feature = "gamepads-gilrs", target_os = "macos"))]
         assert!(native.gilrs.is_none());
         drop(native);
         let gilrs = RawInput::new(RawInputDesc {
@@ -1382,7 +1385,12 @@ pub(crate) mod tests {
             GamepadBackend::Gilrs | GamepadBackend::Headless
         ));
         assert!(gilrs.pads.is_none());
-        if !cfg!(feature = "gamepads-gilrs") {
+        // gilrs is built only on macOS (PLAT-11): everywhere else asking for it runs nothing and
+        // says why, whatever features are on.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(gilrs.gamepad_backend(), GamepadBackend::Headless);
+            assert!(gilrs.backend_error().unwrap().contains("only on macOS"));
+        } else if !cfg!(feature = "gamepads-gilrs") {
             assert!(gilrs.backend_error().unwrap().contains("gamepads-gilrs"));
         }
     }

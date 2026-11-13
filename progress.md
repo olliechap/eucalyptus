@@ -317,7 +317,7 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 
 **Done**
 - Window description, winit attributes, keyboard, mouse, timers, dynamic libraries.
-- Gamepads: hot-plug, buttons, sticks, triggers, dual-motor rumble; gilrs first, now the `gamepads-gilrs` fallback.
+- Gamepads: hot-plug, buttons, sticks, triggers, dual-motor rumble; gilrs first, now only on macOS (PLAT-11, review).
 - `RawInput` timestamped ring with device events, injection and `drain_until`.
 - Display settings: monitors, modes, apply to a window.
 - `known_dir`, `read_file`, `write_atomic`.
@@ -327,14 +327,15 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 - Batched UDP (PLAT-06, done): `submit_datagrams` and `poll_datagrams` (`sendmmsg`/`recvmmsg` on Linux, single calls elsewhere); dual stack, buffer sizes and DSCP in `UdpOptions`.
 - For transport's IO threads (TRAN-02, review): `wait_readable` (`poll(2)`, `WSAPoll`), `UdpOptions::reuse_port` (Linux and Android) and `buffer_sizes`.
 - SDL3 gamepads (PLAT-10, review): SDL's joystick, HIDAPI and sensor subsystems on their own thread, `euc-pad-input`, through a lock-free ring; gyro and accelerometer samples as `PadMotion` with device times mapped onto `now_ns`, pad motion dropped before any press on overflow, trigger rumble, Steam Deck handheld detection, one SDL owner per process, gilrs as the fallback. Linux built and tested headless; Windows reviewed by reading; macOS is PLAT-13.
+- gilrs off Linux and Windows (PLAT-11, review): a macOS-only dependency until PLAT-13, no fallback elsewhere, the five gyro rows live. The manual pad check did not run; Ollie decided on 2026-11-13 to assume it is fine.
 
 **To do**
 - **P1 debt:** Windows crash handler, crash hooks for the log tail, clipboard, file dialogs, power events.
-- **P3:** the Windows 1 kHz check of the raw input thread and the pad checks on real pads (Windows and Linux, the Steam Deck), then gilrs removed from Windows and Linux (PLAT-11), macOS IOHID raw mouse, raw keyboard, out-of-process crash dumps, GSO/GRO datagram backends.
+- **P3:** the Windows 1 kHz check of the raw input thread and the pad checks on real pads (Windows and Linux, the Steam Deck), macOS IOHID raw mouse, raw keyboard, out-of-process crash dumps, GSO/GRO datagram backends.
 - **P4:** adaptive trigger effects (PLAT-12), SDL gamepads on macOS (PLAT-13).
 - **P5:** first console backend (`euc_platform_<console>`), Steam Deck profile, native audio devices.
 - **P7 (v3):** every shipping platform on in-house backends.
-- Note: the gilrs fallback needs `libudev` on Linux to build until PLAT-11; SDL3 needs cmake.
+- Note: SDL3 needs cmake, and `libudev` on Linux to find and hot-plug pads.
 
 #### 6. Reflection: `euc_reflect` (L0)
 
