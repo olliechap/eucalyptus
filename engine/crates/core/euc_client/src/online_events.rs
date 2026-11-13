@@ -38,6 +38,7 @@ pub const fn online_call(method: Method) -> OnlineCall {
         Method::JoinSession => OnlineCall::JoinSession,
         Method::GetSession => OnlineCall::GetSession,
         Method::EndSession => OnlineCall::EndSession,
+        Method::ListRegions => OnlineCall::ListRegions,
     }
 }
 

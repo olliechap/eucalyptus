@@ -5,16 +5,17 @@
 //! version byte, a kind byte (0 ping, 1 pong), two zero bytes and a little-endian `u64` nonce.
 //! A beacon answers an exact, valid ping from a source port of 1024 or above with the pong of
 //! the same nonce and the same size, so it can never amplify traffic, and drops everything else.
-//! It keeps no state per sender.
+//! Its only state is a fixed table of rate buckets ([`BeaconResponder::with_limits`]): sources
+//! share buckets under a keyed hash, so its memory does not grow with the senders.
 //!
 //! The client sends [`BEACON_SAMPLES`] pings to each region and takes the median round trip of
 //! those that come back within [`BEACON_TIMEOUT_MS`], in microseconds. Both ends run over
 //! transport's [`DatagramIo`] (`UdpIo` for real sockets, `LoopbackNet` in tests). Nothing here
 //! reads a clock or blocks: the caller passes a [`NetInstant`] and polls.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
-use euc_transport::{DatagramIo, NetInstant, TransportError};
+use euc_transport::{DatagramIo, Key, NetInstant, SourceLimiter, TransportError};
 
 use crate::RegionId;
 
@@ -91,23 +92,137 @@ pub struct BeaconStats {
     /// Datagrams that were not a valid ping or came from a port below 1024, pongs that could
     /// not be sent, and receive errors.
     pub dropped: usize,
+    /// Valid pings left unanswered because their source, or the beacon as a whole, was over
+    /// its reply cap ([`BeaconLimits`]).
+    pub capped: usize,
+}
+
+/// Buckets in a beacon's per-source table. More than transport's handshake limiter has (256),
+/// so fewer real sources share a bucket: a beacon hears from every player picking a region.
+pub const BEACON_LIMITER_BUCKETS: usize = 4096;
+
+/// A beacon's reply caps (ONLN-15): the `online.beacon_reply_rate`, `online.beacon_reply_burst`
+/// and `online.beacon_global_rate` settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeaconLimits {
+    /// Replies a second to one source: an IPv4 address or an IPv6 /64.
+    pub reply_rate: u32,
+    /// Replies one source may get at once after a quiet spell.
+    pub reply_burst: u32,
+    /// Replies a second to every source together.
+    pub global_rate: u32,
+}
+
+impl BeaconLimits {
+    pub const DEFAULT: Self = Self {
+        reply_rate: 10,
+        reply_burst: 20,
+        global_rate: 5_000,
+    };
+
+    /// From the game's resolved settings by key; a key that is missing or out of its range
+    /// keeps the default.
+    pub fn from_settings(get: impl Fn(&str) -> Option<i64>) -> Self {
+        let read = |key: &str, default: u32, max: i64| {
+            get(key)
+                .filter(|v| (1..=max).contains(v))
+                .map_or(default, |v| v as u32)
+        };
+        Self {
+            reply_rate: read("online.beacon_reply_rate", Self::DEFAULT.reply_rate, 1_000),
+            reply_burst: read(
+                "online.beacon_reply_burst",
+                Self::DEFAULT.reply_burst,
+                1_000,
+            ),
+            global_rate: read(
+                "online.beacon_global_rate",
+                Self::DEFAULT.global_rate,
+                1_000_000,
+            ),
+        }
+    }
+}
+
+impl Default for BeaconLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The caps' state: a per-source table and one bucket for everything.
+struct Caps {
+    sources: SourceLimiter,
+    global: SourceLimiter,
+}
+
+impl Caps {
+    fn allow(&mut self, ip: IpAddr, now: NetInstant) -> bool {
+        // The source first: a capped source takes nothing from the global budget.
+        self.sources.allow(ip, now) && self.global.allow(ip, now)
+    }
 }
 
 /// A region's beacon: answers pings on any [`DatagramIo`]. A beacon process calls
 /// `BeaconResponder::new(UdpIo::bind(addr)?)`. A ping from a source port below 1024 is dropped:
 /// clients send from ephemeral ports, so such a ping is spoofed to aim pongs at a service.
-#[derive(Debug)]
+///
+/// A beacon anyone can reach is built with [`Self::with_limits`], which caps replies per
+/// source and in total; [`Self::new`] has no cap and is for tests and loopback.
 pub struct BeaconResponder<I: DatagramIo> {
     io: I,
+    caps: Option<Caps>,
+}
+
+impl<I: DatagramIo> std::fmt::Debug for BeaconResponder<I> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BeaconResponder")
+            .field("local_addr", &self.io.local_addr())
+            .field("capped", &self.caps.is_some())
+            .finish()
+    }
 }
 
 impl<I: DatagramIo> BeaconResponder<I> {
     pub fn new(io: I) -> Self {
-        Self { io }
+        Self { io, caps: None }
+    }
+
+    /// A beacon that answers one source (an IPv4 address or an IPv6 /64) at most
+    /// `limits.reply_rate` times a second after a burst of `limits.reply_burst`, and every
+    /// source together at most `limits.global_rate` times a second. Sources are kept in a
+    /// fixed table of [`BEACON_LIMITER_BUCKETS`] token buckets indexed by a hash under `key`,
+    /// which is random per process ([`Key::random`]), so memory is fixed and a sender cannot
+    /// pick its bucket.
+    pub fn with_limits(io: I, limits: BeaconLimits, key: Key) -> Self {
+        let caps = Caps {
+            sources: SourceLimiter::new(
+                key,
+                BEACON_LIMITER_BUCKETS,
+                f64::from(limits.reply_rate),
+                f64::from(limits.reply_burst),
+            ),
+            // One bucket, so every source shares it; a second of the rate is its burst.
+            global: SourceLimiter::new(
+                key,
+                1,
+                f64::from(limits.global_rate),
+                f64::from(limits.global_rate),
+            ),
+        };
+        Self {
+            io,
+            caps: Some(caps),
+        }
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.io.local_addr()
+    }
+
+    /// The IO, for a test's fake.
+    pub fn io_mut(&mut self) -> &mut I {
+        &mut self.io
     }
 
     /// Handles at most `max` waiting datagrams and returns at once when none is left. A
@@ -123,8 +238,19 @@ impl<I: DatagramIo> BeaconResponder<I> {
         for _ in 0..max {
             match self.io.recv(now, &mut buf) {
                 Ok(Some((n, from))) => match beacon_reply(&buf[..n]) {
-                    Some(pong) if from.port() >= 1024 && self.io.send(now, from, &pong).is_ok() => {
-                        stats.answered += 1
+                    Some(pong) if from.port() >= 1024 => {
+                        // Only a ping that would be answered takes a token.
+                        let allowed = self
+                            .caps
+                            .as_mut()
+                            .is_none_or(|caps| caps.allow(from.ip(), now));
+                        if !allowed {
+                            stats.capped += 1;
+                        } else if self.io.send(now, from, &pong).is_ok() {
+                            stats.answered += 1;
+                        } else {
+                            stats.dropped += 1;
+                        }
                     }
                     _ => stats.dropped += 1,
                 },

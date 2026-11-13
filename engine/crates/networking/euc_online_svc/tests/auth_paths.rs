@@ -49,6 +49,10 @@ const NOT_LOGIN: &[&str] = &[
     "/euc.online.v1.Accounts/",
     "/euc.online.v1.Parties/CreateParty",
     "/euc.online.v1.Ledger/Append",
+    "/euc.online.v1.Sessions/CreatePrivateSession",
+    "/euc.online.v1.Regions/ListRegions",
+    "/euc.online.v1.Regions/ListRegions/",
+    "/euc.online.v1.Regions/listregions",
 ];
 
 /// The services on loopback until the value is dropped, with the store kept for tokens.
