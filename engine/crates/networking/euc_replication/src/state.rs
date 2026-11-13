@@ -240,6 +240,15 @@ pub struct SendReport {
     /// wait their turn (REPL-24, REPL-07), and owned writes past the resend-until-acked list's
     /// cap, which resend only on loss. Both are counted here.
     pub owned_resends_deferred: u32,
+    /// Entities judged to need a send only because they were unsettled: a state newer than the
+    /// acked one may have reached the client (sent to it as the owner, or reported lost, which
+    /// is a guess), and nothing else about them had changed (REPL-32).
+    pub unsettled_candidates: u32,
+    /// Snapshot records written only because their entity was unsettled: an empty delta against
+    /// the acked state, which would otherwise count as covered with no send, or the record of
+    /// an entity counted in `unsettled_candidates`. About one for each loss guess and each move
+    /// away from an owner whose state then equals the acked one; none once settled (REPL-32).
+    pub unsettled_records: u32,
     /// Entities the reliable path (`Despawn`, `Spawn`, `EventState`) looked at, over every
     /// client: with nothing changed, none (REPL-20).
     pub reliable_visits: u32,

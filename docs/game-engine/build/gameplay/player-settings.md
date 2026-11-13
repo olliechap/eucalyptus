@@ -219,6 +219,39 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### SET-11 The client reads a game's saved values for its game rows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ONLN-15 | todo |
+
+**Goal.** A game's saved value of a `Game` row with no player scope reaches the running client
+and the modules it feeds. Today `PlayerSettings` holds only the player's rows: such a row
+cannot be stored (`SettingsError::NotPlayer`) and resolves to its catalogue default, whatever
+the game saved under `engine/games/<game>/config/`. The services read their game's values from
+a file they are given (`--settings`, ONLN-15); the client has no equivalent.
+
+**Scope.**
+- The game's saved values for its `Game` rows travel with its packaged build and resolve
+  under the player's rows: catalogue default, then the game's value, then the player's
+  saved value where the row has a player scope (settings §3, "the game's saved value is
+  what a new player starts with").
+- `PlayerSettings::value` returns the game's value for a row with no player scope; nothing
+  the player does can change it.
+- First use: `online.max_rtt_ms`, read by `euc_client`'s `Client::region_choice()` through
+  `RegionChoice::from_settings`, turns live. Other `Game` rows a client module already reads
+  by key are listed in the Built note and turn live only if their reader is fed.
+
+**Tests.** A game's saved `online.max_rtt_ms` of 90 reaches `Client::region_choice()`; a
+player cannot set it; a game that saves nothing gets the default; a packaged build carries the
+values.
+
+**Done when.** `cargo test -p euc_settings -p euc_client --features euc_client/online`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Filed by the ONLN-15 review recheck (delegated review, 2026-11-13;
+`reviews/onln15-pr421-review.md`), when `online.max_rtt_ms` stayed not live for want of it.
+
 ## Module rules for implementers
 
 1. A bad settings file never stops a boot; safe video always works.

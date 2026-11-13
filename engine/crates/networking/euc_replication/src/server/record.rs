@@ -383,6 +383,7 @@ impl Recorder {
                 body,
                 full: base.is_none(),
                 facts: 0,
+                unsettled: false,
             });
             self.ents[net.index() as usize].base = Some(tick);
         }
