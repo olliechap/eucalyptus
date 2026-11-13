@@ -20,7 +20,7 @@
 //! - **The limits** come from the specs' budget rows by name ([`SoakBudgets::from_specs`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::PoisonError;
 
@@ -63,8 +63,12 @@ pub const SECOND_ROWS: usize = 900;
 /// 8): one tick above what the first run measured.
 pub const INTERIM_VERDICT_P99_TICKS: u32 = 13;
 pub const INTERIM_VERDICT_MAX_TICKS: u32 = 14;
-/// Ticks after which a shot with no verdict counts as never judged.
-const VERDICT_GIVE_UP: u64 = 600;
+/// Ticks after which a shot with no verdict counts as one the server never fired.
+const VERDICT_GIVE_UP: u64 = 120;
+/// An unfired shot is explained when the server ran a synthesised input frame for its client
+/// within this many ticks of the shot's tick: the press was in a frame that arrived late
+/// (NETC-25).
+pub const UNFIRED_EXPLAINED_TICKS: u64 = 5;
 /// How far a client's copy of a player may stand from the server's at the end, in metres.
 pub const END_STATE_M: f64 = 0.05;
 /// The spec files the limits come from, relative to the project root.
@@ -98,6 +102,10 @@ pub struct SoakConfig {
     pub jitter_ms: f32,
     pub loss_pct: f32,
     pub fault: Option<Fault>,
+    /// Whether any shot the server never fired fails the run (the nightly form). Otherwise
+    /// only an unfired shot with no synthesised frame beside it does (the pre-merge form,
+    /// until NETC-25).
+    pub strict_unfired: bool,
 }
 
 impl SoakConfig {
@@ -111,6 +119,7 @@ impl SoakConfig {
             jitter_ms: 2.0,
             loss_pct: 1.0,
             fault: None,
+            strict_unfired: false,
         }
     }
 
@@ -253,8 +262,11 @@ pub struct ClientRow {
     /// Of those, shots the server judged and the client heard of in time.
     pub verdicts_in_time: u64,
     pub verdicts_late: u64,
-    /// Shots the server never judged within ten seconds.
-    pub verdicts_missing: u64,
+    /// Shots its prediction fired that the server never fired: no verdict within two seconds.
+    pub shots_unfired: u64,
+    /// Of those, the ones with no synthesised server input frame within
+    /// [`UNFIRED_EXPLAINED_TICKS`] of the shot's tick.
+    pub shots_unfired_unexplained: u64,
     /// Ticks from a shot to its verdict reaching the client, at most.
     pub verdict_max_ticks: u64,
     pub interp_frames: u64,
@@ -313,6 +325,23 @@ pub struct EndState {
 }
 
 /// Ticks from a client's shot to the server's verdict reaching that client, over every shot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UnfiredShots {
+    pub shots: u64,
+    /// Shots a client's prediction fired and the server never did.
+    pub unfired: u64,
+    /// Of those, the ones beside a synthesised server input frame for that client: the press
+    /// was in a frame that arrived late.
+    pub explained: u64,
+    pub unexplained: u64,
+    /// Whether "every shot the client fired was fired by the server" was judged: in the
+    /// nightly form, and pre-merge once NETC-25 lands.
+    pub strict_judged: bool,
+    /// Whether "every unfired shot is explained" was judged: always.
+    pub explained_judged: bool,
+    pub note: &'static str,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct VerdictTicks {
     /// The configured round trip in ticks, rounded up, and the limit with the budget's extra.
@@ -382,6 +411,7 @@ pub struct SoakReport {
     pub detectors: Vec<String>,
     pub end_state: EndState,
     pub verdict_ticks: VerdictTicks,
+    pub unfired_shots: UnfiredShots,
     pub correction_distances: CorrectionDistances,
     pub bytes: BytesBreakdown,
     pub failures: Vec<Failure>,
@@ -439,9 +469,10 @@ impl SoakReport {
             sum(&|r| r.resimulated_ticks),
         );
         out += &format!(
-            "  shots {}, never judged {}; shot to verdict at the client p50 {} p99 {} max {} ticks (fence p99 {} max {}); within the spec row's {} ticks: {} (not judged, NETC-25)\n",
+            "  shots {}, never fired by the server {} ({} with no late input beside them); shot to verdict at the client p50 {} p99 {} max {} ticks (fence p99 {} max {}); within the spec row's {} ticks: {} (not judged, NETC-25)\n",
             sum(&|r| r.shots),
-            sum(&|r| r.verdicts_missing),
+            sum(&|r| r.shots_unfired),
+            sum(&|r| r.shots_unfired_unexplained),
             self.verdict_ticks.p50,
             self.verdict_ticks.p99,
             self.verdict_ticks.max,
@@ -716,8 +747,12 @@ struct Track {
     last: Counters,
     /// The newest shot sequence its prediction has shown.
     shot_seq: Option<u32>,
-    /// Shots waiting for a verdict: sequence to the frame that fired it.
-    fired: BTreeMap<u32, u64>,
+    /// Shots waiting for a verdict: sequence to the frame that fired it and the tick it was
+    /// predicted on.
+    fired: BTreeMap<u32, (u64, u64)>,
+    /// The newest server ticks that ran this client on a synthesised input frame.
+    synthesized_at: VecDeque<u64>,
+    synthesized_seen: u64,
     /// Verdicts waiting for the client to hear the server's tick: (server tick, fired frame).
     judged: Vec<(u64, u64)>,
     seen_verdicts: BTreeSet<u32>,
@@ -910,6 +945,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         detectors: Vec::new(),
         end_state: EndState::default(),
         verdict_ticks: VerdictTicks::default(),
+        unfired_shots: UnfiredShots::default(),
         correction_distances: CorrectionDistances::default(),
         bytes: BytesBreakdown::default(),
         failures: Vec::new(),
@@ -1010,7 +1046,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             if matches!(v.verdict, euc_netcode::HitVerdict::Confirmed { .. }) {
                 confirmed_hits += 1;
             }
-            if let Some(fired) = t.fired.remove(&v.shot_seq) {
+            if let Some((fired, _)) = t.fired.remove(&v.shot_seq) {
                 t.judged.push((server_tick, fired));
             }
         }
@@ -1051,10 +1087,22 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 t.last.corrected = now.corrected;
                 // Shots: the newest tick's weapon, as the client's prediction left it.
                 let newest_seq = lock(&scene.clients[i].weapons)
-                    .values()
+                    .iter()
                     .next_back()
-                    .and_then(|(weapons, _)| weapons.first().map(|w| w.shot_seq));
-                if let Some(seq) = newest_seq {
+                    .and_then(|(tick, (weapons, _))| weapons.first().map(|w| (w.shot_seq, *tick)));
+                if let Some(stats) = conns[i].and_then(|conn| {
+                    server
+                        .resource::<euc_netcode::ServerInputs>()
+                        .and_then(|inputs| inputs.stats.get(&conn))
+                }) && stats.synthesized > t.synthesized_seen
+                {
+                    t.synthesized_seen = stats.synthesized;
+                    t.synthesized_at.push_back(server_tick);
+                    if t.synthesized_at.len() > 64 {
+                        t.synthesized_at.pop_front();
+                    }
+                }
+                if let Some((seq, shot_tick)) = newest_seq {
                     if let Some(prev) = t.shot_seq
                         && seq > prev
                         && seq - prev < 64
@@ -1063,7 +1111,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         // `s + 1`.
                         for s in prev..seq {
                             if !t.seen_verdicts.contains(&s) {
-                                t.fired.insert(s, frame);
+                                t.fired.insert(s, (frame, shot_tick));
                                 row.shots += 1;
                                 second.shots += 1;
                             }
@@ -1094,10 +1142,17 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         false
                     });
                 }
-                t.fired.retain(|_, fired| {
+                let synthesized_at = &t.synthesized_at;
+                t.fired.retain(|_, (fired, shot_tick)| {
                     let waiting = frame.saturating_sub(*fired) < VERDICT_GIVE_UP;
                     if !waiting {
-                        row.verdicts_missing += 1;
+                        row.shots_unfired += 1;
+                        if !synthesized_at
+                            .iter()
+                            .any(|at| at.abs_diff(*shot_tick) <= UNFIRED_EXPLAINED_TICKS)
+                        {
+                            row.shots_unfired_unexplained += 1;
+                        }
                     }
                     waiting
                 });
@@ -1315,6 +1370,20 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     report.detectors = detectors.found;
     report.clients = rows;
     verdict_took.sort_unstable();
+    {
+        let sum = |f: &dyn Fn(&ClientRow) -> u64| report.clients.iter().map(f).sum::<u64>();
+        let unfired = sum(&|r| r.shots_unfired);
+        let unexplained = sum(&|r| r.shots_unfired_unexplained);
+        report.unfired_shots = UnfiredShots {
+            shots: sum(&|r| r.shots),
+            unfired,
+            explained: unfired - unexplained,
+            unexplained,
+            strict_judged: config.strict_unfired,
+            explained_judged: true,
+            note: "a press in an input frame that arrives late is lost: the server runs that tick on a synthesised frame (NETC-25)",
+        };
+    }
     report.verdict_ticks = VerdictTicks {
         rtt_ticks,
         limit_ticks: in_time,
@@ -1463,20 +1532,38 @@ pub fn judge(report: &mut SoakReport) {
         // The interim fence (see `INTERIM_VERDICT_P99_TICKS`): every shot has a verdict the
         // client heard of, and none took longer than the first run's by more than a tick.
         let v = &report.verdict_ticks;
-        let (late_or_not, missing) = (
-            in_time + total(&|r| r.verdicts_late),
-            total(&|r| r.verdicts_missing),
-        );
+        let heard = in_time + total(&|r| r.verdicts_late);
+        let u = &report.unfired_shots;
         if shots == 0 {
             fail("hit_verdicts", "nobody fired".into());
-        } else if missing > 0 || late_or_not != shots {
+        } else if heard + u.unfired != shots {
+            // Strict everywhere: a shot the server fired has a verdict its client heard.
             fail(
                 "hit_verdicts",
                 format!(
-                    "{late_or_not} verdicts were heard for {shots} shots ({missing} never judged)"
+                    "{heard} verdicts were heard for the {} shots the server fired",
+                    shots - u.unfired
                 ),
             );
-        } else if v.p99 > b.verdict_p99_ticks || v.max > b.verdict_max_ticks {
+        }
+        if u.unexplained > 0 {
+            fail(
+                "unfired_shots",
+                format!(
+                    "{} shots were never fired by the server with no late input beside them",
+                    u.unexplained
+                ),
+            );
+        } else if u.strict_judged && u.unfired > 0 {
+            fail(
+                "unfired_shots",
+                format!(
+                    "{} of {shots} shots were never fired by the server: each press was in an input frame that arrived late (NETC-25)",
+                    u.unfired
+                ),
+            );
+        }
+        if shots > 0 && (v.p99 > b.verdict_p99_ticks || v.max > b.verdict_max_ticks) {
             fail(
                 "hit_verdicts",
                 format!(

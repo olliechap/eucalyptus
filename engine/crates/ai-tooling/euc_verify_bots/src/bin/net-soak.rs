@@ -71,7 +71,11 @@ fn main() -> ExitCode {
         }
     };
     let report = run(
-        &SoakConfig::gate(args.clients, args.seconds, args.seed),
+        &SoakConfig {
+            // The nightly form: any shot the server never fired fails the run.
+            strict_unfired: true,
+            ..SoakConfig::gate(args.clients, args.seconds, args.seed)
+        },
         &budgets,
     );
     print!("{}", report.summary());

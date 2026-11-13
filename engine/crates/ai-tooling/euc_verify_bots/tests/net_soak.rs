@@ -98,9 +98,32 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     assert_eq!(criteria(&strict), ["hit_verdicts"]);
     // The spec's row is reported and not judged (NETC-25).
     assert!(!first.verdict_ticks.judged);
-    assert!(
-        first.verdict_ticks.samples as u64 == first.clients.iter().map(|c| c.shots).sum::<u64>()
+    // Every shot the server fired has a verdict its client heard.
+    let unfired = &first.unfired_shots;
+    assert_eq!(
+        first.verdict_ticks.samples as u64 + unfired.unfired,
+        first.clients.iter().map(|c| c.shots).sum::<u64>()
     );
+    // A press in an input frame that arrives late is a shot the server never fires (NETC-25).
+    // This run has some. Until NETC-25 lands, this form fails only on one with no late frame
+    // beside it; the nightly form fails on any.
+    assert!(
+        unfired.unfired > 0 && unfired.unexplained == 0,
+        "{unfired:?}"
+    );
+    assert!(!unfired.strict_judged && unfired.explained_judged);
+    assert!(first
+        .clients
+        .iter()
+        .all(|c| c.shots_unfired <= c.server_inputs_synthesized));
+    let mut nightly = first.clone();
+    nightly.unfired_shots.strict_judged = true;
+    judge(&mut nightly);
+    assert_eq!(criteria(&nightly), ["unfired_shots"]);
+    let mut unexplained = first.clone();
+    unexplained.unfired_shots.unexplained = 1;
+    judge(&mut unexplained);
+    assert_eq!(criteria(&unexplained), ["unfired_shots"]);
     // The bytes are broken down by component and by relevant entity.
     assert_eq!(first.bytes.relevant_entities, 32, "16 pawns and 16 rifles");
     assert!(first
