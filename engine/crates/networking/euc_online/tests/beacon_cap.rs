@@ -140,7 +140,7 @@ fn every_source_together_is_capped() {
     // Sources that share a bucket and ran it dry are capped by their own bucket first, and
     // take nothing from the global budget; with 4,096 buckets and bursts of 20 none do here.
     assert_eq!((answered, capped), (50, 950));
-    assert!(BEACON_LIMITER_BUCKETS > 256);
+    const { assert!(BEACON_LIMITER_BUCKETS > 256) };
 }
 
 #[test]

@@ -14,6 +14,7 @@ pub mod codec;
 pub mod serve;
 pub mod service;
 pub mod sessions;
+pub mod settings;
 pub mod social;
 pub mod store;
 pub mod wire;
@@ -29,6 +30,7 @@ pub use sessions::{
     load_session_keys, session_host, KeyArgs, RegionsService, SessionConfig, SessionKeys,
     SessionsService,
 };
+pub use settings::{beacon_limits, OnlineSettings, FLEET_REGIONS_KEY, SETTINGS_FILE};
 pub use social::{PartiesConfig, SocialService, PARTY_CAP_KEY, SWEEP_S};
 pub use store::{
     AccountStore, BadRegion, Directory, MemoryStore, PlatformIdentity, SocialStore, StoreError,
