@@ -251,8 +251,9 @@ fn convergence_under_loss() {
     let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
     let cases: Vec<(u64, f32)> = (0..LOSS_SEEDS)
         .flat_map(|seed| [(seed, 0.1), (1000 + seed, 0.3)])
-        .filter(|(seed, _)| only.is_none_or(|o| o == *seed))
         .collect();
+    // `SEED=n` runs one case, in the set or not: under 1000 at 10% loss, from 1000 at 30%.
+    let cases = only.map_or(cases, |o| vec![(o, if o < 1000 { 0.1 } else { 0.3 })]);
     std::thread::scope(|scope| {
         for chunk in cases.chunks(8) {
             scope.spawn(move || {

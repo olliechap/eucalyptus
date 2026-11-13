@@ -911,6 +911,12 @@ impl ReplicationClient {
         self.drop_history(net);
     }
 
+    /// How many snapshot states are held for `net`. A test hook, as [`Self::forget_history`].
+    #[doc(hidden)]
+    pub fn held_states(&self, net: NetEntity) -> usize {
+        self.history.get(&net).map_or(0, |h| h.len())
+    }
+
     /// Removes `net`'s held states, and its place in the buffer if it has one.
     fn drop_history(&mut self, net: NetEntity) {
         if let Some(states) = self.history.remove(&net)
@@ -920,11 +926,22 @@ impl ReplicationClient {
         }
     }
 
-    /// A `Despawn` sent at `tick`: `net`'s held states from before it go. One from `tick` on
-    /// was sent after the `Despawn`, so it belongs to the `Spawn` that follows on `events` (an
-    /// entity that left a client's view and came back keeps its `NetEntity`) and overtook
-    /// both: it stays, buffered, for that `Spawn` to apply. Dropped, the client would end on
-    /// the `Spawn`'s older state while the server counts the newer one acked (REPL-32).
+    /// A `Despawn` sent at `tick`: `net`'s held states up to it go. One after `tick` was sent
+    /// after the `Despawn`, so it belongs to the `Spawn` that follows on `events` (an entity
+    /// that left a client's view and came back keeps its `NetEntity`) and overtook both: it
+    /// stays, buffered, for that `Spawn` to apply. Dropped, the client would end on the
+    /// `Spawn`'s older state while the server counts the newer one acked (REPL-32).
+    ///
+    /// The boundary: in one send the server writes `Despawn`s, then `Spawn`s, then the
+    /// snapshot, and an entity it despawns for a client is out of that client's records before
+    /// the snapshot is planned and is never spawned again in the same send. So a state of the
+    /// stay that ended is older than `tick`, one of the next stay is newer, and none is at
+    /// `tick`. Nothing here depends on that: a kept state is applied only if it is newer than
+    /// the `Spawn`, and a state at `tick` is not kept.
+    ///
+    /// What stays is bounded as any state held without a proxy is: the entity is in the
+    /// buffer, so [`Self::prune`] frees it after a second or past `MAX_BUFFERED` entities,
+    /// whether or not a `Spawn` follows, and one entity holds at most the ring.
     fn despawn_history(&mut self, net: NetEntity, tick: u64) {
         let Some(states) = self.history.get_mut(&net) else {
             return;
@@ -933,12 +950,12 @@ impl ReplicationClient {
             self.history.remove(&net);
             return;
         };
-        if last < tick {
+        if last <= tick {
             self.history.remove(&net);
             self.buffered.remove(&(last, net));
             return;
         }
-        *states = states.split_off(&tick);
+        *states = states.split_off(&(tick + 1));
         self.buffered.insert((last, net));
     }
 
