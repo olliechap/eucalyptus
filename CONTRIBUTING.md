@@ -16,7 +16,7 @@ rules. This page is the short version; the full rules are in the build plan.
 
 ## Setting up
 
-Install [rustup](https://rustup.rs/); `rust-toolchain.toml` pins Rust 1.99 with rustfmt and clippy.
+Install [rustup](https://rustup.rs/); `rust-toolchain.toml` pins Rust 1.99 with rustfmt, clippy and `llvm-tools` (the packer strips shipping binaries with its `llvm-objcopy`).
 On Debian or Ubuntu, the engine also needs:
 
 ```bash

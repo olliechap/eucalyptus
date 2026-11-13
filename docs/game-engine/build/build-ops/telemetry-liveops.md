@@ -128,7 +128,7 @@ rollback; locked cvars stay locked.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PKG-01 | doing |
+| P3b | L | PKG-01 | review |
 
 **Goal.** A crash from a shipped Linux client or dedicated server reads as function names. The
 packer publishes each binary's symbol table to a static store keyed by the binary's own GNU
@@ -174,7 +174,7 @@ known traps.
   manifest records. The manifest's executable entry and the `package_*` tools carry the GNU id.
   `euc-package symbolicate` is a thin command over the lookup.
 - **Profiles.** `client-ship` and `server-ship` change to `strip: false` (protected file; the
-  ruling's R2 approves exactly this) and pass `--build-id=sha1` to the linker.
+  ruling's R2 approves exactly this), and a shipping profile that strips is refused.
 - **Not in this WP.** Minidumps (TELE-18), Windows stack capture (PLAT-15), macOS modules
   (PLAT-16), PDB and dSYM (TELE-19), shared libraries (PLAT-17), file and line (TELE-20), store
   retention (TELE-11) and one run-time release id (PKG-14).
@@ -204,6 +204,58 @@ the profile change moves is listed; the licence line for `rustc-demangle` (`=0.1
 `euc_package` under `tools`) and `llvm-tools` (a build tool, never linked or shipped).
 
 **Spec.** Task slicing step 10; "Data formats" (the symbol index).
+
+**Built.** Provisional on: PKG-01, PLAT-02, PKG-03 (all at `review`; this WP changes the last
+two). As scoped, with these points a reviewer should know:
+
+- **The signal case in the end-to-end test is `abort()`, not a null write.** `euc_package`
+  forbids `unsafe`. Its test (`tests/symbols.rs`) crashes a copy of itself by SIGABRT and by a
+  panic in a `-> !` function called last by its caller, and reads both by name from the report,
+  from a copy stripped with `llvm-objcopy` (same id, same names) and through `CrashUpload` and
+  the loopback ingest. The null write is in `euc_platform/tests/crash.rs`, which checks that the
+  faulting frame minus the module's base is the fixture function's offset in the file.
+- **`-1` is proved by unit tests, not by the panic case.** In an unoptimised test build the
+  compiler puts an instruction after a call that never returns, so the return address stays
+  inside the caller. `symbols::tests::a_return_address_resolves_to_the_caller` has the case
+  where it does not.
+- **No `--build-id` linker flag in the profiles** (the ruling's optional part of R1): a profile
+  has no target, and the flag is GNU ld's. A binary without the note is refused with a message
+  that names the flag.
+- **The packer finds `llvm-objcopy` under rustc's sysroot** and falls back to the `rust-objcopy`
+  rustc itself ships (the same program), or `EUC_OBJCOPY`. `llvm-tools` is in
+  `rust-toolchain.toml`.
+- **The server image's step is in the command,** not in `build_server_image`, which still takes
+  bytes and builds a layout; `euc-package package --target linux-server` publishes, strips and
+  then builds, and needs `--symbols` or `--no-symbols`. The PKG-03 tests are unchanged.
+- **The manifest records the id at manifest level** (`symbols: Published { id }`), not on the
+  file entry; a package has one executable. The field is absent from a dev pack, so no existing
+  manifest's bytes change.
+- **`builds/<id>.json` is merged, not written once:** one release id covers every target CI
+  packs under it.
+- **Reading a store file is in two places** (`euc_telemetry::SymbolIndex` and
+  `euc_package::symbols::read_table`): the two crates are peers at one layer and cannot share
+  it without a `layers.ron` edge. Each is a zstd decode around diagnostics' one decoder.
+- **Property tests:** 10,000 seeded mutations of a synthetic ELF and 10,000 of an encoded
+  table; the real executable gets 200 truncations and 300 header overwrites, not 10,000 (each
+  pass over its symbol table is slow).
+- **Pinned numbers that moved:** the two golden cargo argument strings for `client-ship` and
+  `server-ship` in `euc_build` (`strip=true` to `strip=false`). No binary size or bench baseline
+  is pinned for a shipping profile. New goldens: `euc_package/tests/golden/`
+  (`synthetic.symbols.txt`, `synthetic.symbols.hex`, `release.json`).
+- **A Windows crash report still has no frames** (PLAT-15), and macOS reports have no modules
+  (PLAT-16), so only Linux crashes are named.
+
+Mutations that each fail a test: the bias subtraction dropped, the store written under another
+key, `<=` to `<` in the search, the `- 1` dropped, the size check dropped, `strip: true` in a
+shipping profile, the stripped-binary check dropped.
+
+Still open:
+
+- Person check: `engine/ci/profiles.ron` (protected) changes `strip` for the two shipping
+  profiles; approved in advance in reviews/tele06-plan-review.md, R2 (delegated, Decision Maker,
+  2026-11-13), to be confirmed on the PR.
+- Person check: the new goldens and the `rustc-demangle` and `llvm-tools` licence lines
+  (delegated, Decision Maker, 2026-11-13, R10 and R11), to be confirmed on the PR.
 
 ### TELE-07 Alerts and regression tasks
 
