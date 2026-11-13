@@ -291,8 +291,14 @@ impl NetSession {
 
     fn with_world<R>(&self, side: Side, f: impl FnOnce(&mut World) -> R) -> R {
         match side {
-            Side::Server => f(&mut poisoned(self.scene.server_world.lock())),
-            Side::Client(i) => f(&mut poisoned(self.scene.clients[i].world.lock())),
+            Side::Server => {
+                let mut world = poisoned(self.scene.server_world.lock());
+                f(&mut world)
+            }
+            Side::Client(i) => {
+                let mut world = poisoned(self.scene.clients[i].world.lock());
+                f(&mut world)
+            }
         }
     }
 

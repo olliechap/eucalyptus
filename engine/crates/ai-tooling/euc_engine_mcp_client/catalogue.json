@@ -4041,6 +4041,393 @@
       ]
     },
     {
+      "name": "netsim",
+      "summary": "Networked sessions: a server and its clients on a simulated network. Read each side's pawns and net stats, change a link, drop and reconnect a client. No tool takes an address or a port.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "client": 1,
+                "session": "n1"
+              },
+              "title": "Drop client 1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "A client's index, from 0.",
+                "maximum": 31,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "client"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_disconnect",
+          "permission": "net.simulate",
+          "summary": "Closes one client's connection, as a player leaving does. Its pawn stays in the server's world without an owner.",
+          "title": "Disconnect a client",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "client": 2,
+                "link": {
+                  "latency_ms": 150,
+                  "loss_pct": 5
+                },
+                "session": "n1"
+              },
+              "title": "A bad link for client 2"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "A client's index, from 0.",
+                "maximum": 31,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "link": {
+                "additionalProperties": false,
+                "description": "A simulated link, in numbers only: no address, port or host.",
+                "properties": {
+                  "jitter_ms": {
+                    "description": "Jitter (sigma), at most latency_ms. Default 2.",
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "latency_ms": {
+                    "description": "Latency each way; the round trip is about twice this. Default 30.",
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "loss_pct": {
+                    "description": "Datagrams lost, per cent. Default 0.",
+                    "maximum": 50,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "reorder_pct": {
+                    "description": "Datagrams held back past later ones, per cent. Default 0.",
+                    "maximum": 50,
+                    "minimum": 0,
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "link"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_link_set",
+          "permission": "net.simulate",
+          "summary": "Sets the simulated link of one client, or of every client when `client` is left out: latency each way, jitter, loss and reorder. Datagrams already in flight keep their schedule. The change is in the call log.",
+          "title": "Change a client's link",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "n1",
+                "side": "client:0"
+              },
+              "title": "What client 0 sees"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "side": {
+                "default": "server",
+                "description": "Whose world: `server`, or `client:<i>`.",
+                "pattern": "^(server|client:[0-9]{1,2})$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_observe",
+          "permission": "world.read",
+          "summary": "The pawns in the server's world or one client's, with each one's position and whether that side predicts it, and that side's state hash. A client draws other players behind the server, so the sides differ while pawns move and agree at rest.",
+          "title": "Read one side's pawns",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "clients": 4,
+                "link": {
+                  "latency_ms": 50,
+                  "loss_pct": 1
+                },
+                "seed": 7
+              },
+              "title": "Four clients on a 100 ms round trip with 1% loss"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "clients": {
+                "maximum": 32,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "id": {
+                "description": "Open under this id instead of the next `n<k>`.",
+                "pattern": "^[a-z][a-z0-9]{0,15}$",
+                "type": "string"
+              },
+              "link": {
+                "additionalProperties": false,
+                "description": "A simulated link, in numbers only: no address, port or host.",
+                "properties": {
+                  "jitter_ms": {
+                    "description": "Jitter (sigma), at most latency_ms. Default 2.",
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "latency_ms": {
+                    "description": "Latency each way; the round trip is about twice this. Default 30.",
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "loss_pct": {
+                    "description": "Datagrams lost, per cent. Default 0.",
+                    "maximum": 50,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "reorder_pct": {
+                    "description": "Datagrams held back past later ones, per cent. Default 0.",
+                    "maximum": 50,
+                    "minimum": 0,
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "memory_mb": {
+                "description": "Process mode: memory past which the child is stopped.",
+                "maximum": 131072,
+                "minimum": 256,
+                "type": "integer"
+              },
+              "mode": {
+                "description": "Where the session runs. Default: a child process where the server runs them, else this server.",
+                "enum": [
+                  "in_process",
+                  "process"
+                ]
+              },
+              "scene": {
+                "default": "course",
+                "description": "The test scene: pawns walking a course, or shooter and target pairs.",
+                "enum": [
+                  "course",
+                  "hitreg"
+                ]
+              },
+              "seed": {
+                "description": "Seeds every link's loss and jitter. Default 1.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tick_hz": {
+                "default": 60,
+                "enum": [
+                  60
+                ]
+              },
+              "wall_s": {
+                "description": "Process mode: wall time after which the session is closed.",
+                "maximum": 86400,
+                "minimum": 10,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "clients"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_open",
+          "permission": "net.simulate",
+          "summary": "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`.",
+          "title": "Open a networked session",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "client": 1,
+                "session": "n1"
+              },
+              "title": "Bring client 1 back"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "client": {
+                "description": "A client's index, from 0.",
+                "maximum": 31,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "client"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_reconnect",
+          "permission": "net.simulate",
+          "summary": "Connects a disconnected client again, steps the session until the server has it and it predicts its pawn again (at most 1,200 ticks), and returns the ticks that took.",
+          "title": "Reconnect a client",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "above": 5.0,
+                "axis": "x",
+                "max_ticks": 600,
+                "player": 0,
+                "session": "n1"
+              },
+              "title": "Until the server has player 0 past x = 5"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "above": {
+                "type": "number"
+              },
+              "axis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ]
+              },
+              "below": {
+                "type": "number"
+              },
+              "max_ticks": {
+                "maximum": 36000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "player": {
+                "description": "The player, by client index.",
+                "maximum": 31,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "side": {
+                "default": "server",
+                "description": "The server's pawn for the player, or the one the player's own client predicts.",
+                "enum": [
+                  "server",
+                  "client"
+                ]
+              }
+            },
+            "required": [
+              "session",
+              "player",
+              "axis",
+              "max_ticks"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_run_until",
+          "permission": "net.simulate",
+          "summary": "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash.",
+          "title": "Step until a pawn passes a line",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "n1"
+              },
+              "title": "A session's stats"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "netsim_stats",
+          "permission": "world.read",
+          "summary": "For each client: whether it is connected, synced and predicting its pawn, its link, round-trip time, jitter, loss, bytes up and down (a second's rate and the total), rollbacks, re-simulated ticks, resyncs, and its interpolation delay and starved frames. For the server: connections, bytes a second, and its own tick time (p50, p95, p99 in µs: wall time on this host, reported and never judged).",
+          "title": "Read a networked session's net stats",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "package",
       "summary": "Sideload packs of a built game, signed with a dev key made per server run, and checks of a packed image or archive.",
       "tools": [
