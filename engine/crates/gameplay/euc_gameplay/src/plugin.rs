@@ -348,6 +348,9 @@ fn respawn(world: &mut World) {
                 rotation: Quat::from_axis_angle(Vec3::UP, point.yaw),
             },
         );
+        // A respawn is a cut, not a move: nothing draws the pawn or its camera on the way
+        // (REND-17, GAME-28). It does nothing where the pawn is not drawn between ticks.
+        euc_physics::PreviousTransform::snap(world, pawn);
         world.send_event(Respawned {
             pawn,
             checkpoint: point.checkpoint,
@@ -377,8 +380,14 @@ fn camera(world: &mut World) {
 
 /// Moves the rig on `e` by `dt` seconds and writes its [`CameraView`]. `look` replaces the
 /// followed pawn's tick view (yaw, pitch) when given. Reads the pawn's state, framed at its
-/// drawn pose; writes only the rig and the view, both cosmetic. The rig's shakes are drawn at the
-/// [`CameraClock`](crate::CameraClock)'s time.
+/// drawn pose; writes only the rig, the view and the rig's last target, all cosmetic. The rig's
+/// shakes are drawn at the [`CameraClock`](crate::CameraClock)'s time.
+///
+/// Between ticks (a [`TickAlpha`](euc_physics::TickAlpha) below 1) the follow target's crouch
+/// drop, aim blend and shoulder side are blended from the values recorded as the tick began
+/// ([`record_presentation`](crate::record_presentation)), and its position is the drawn one, so
+/// the camera and the mesh share one blend (GAME-28). At alpha 1, or with no `TickAlpha`, the
+/// pose is the tick's, exactly as before.
 pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, dt: f32) {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return;
@@ -387,13 +396,46 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     let Some(mut rig) = world.get::<CameraRig>(e).cloned() else {
         return;
     };
+    let Some(follow) = follow_pose(world, &query, &rig, e, look) else {
+        return;
+    };
+    if follow.cut {
+        rig.started = false;
+    }
+    let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
+    let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
+    let _ = world.insert(e, rig);
+    let _ = world.insert(e, view);
+    if follow.interpolating {
+        crate::present::remember_target(world, e, follow.target);
+    }
+}
+
+/// What a rig frames this frame.
+pub(crate) struct FollowPose {
+    pub target: Entity,
+    pub pose: CameraPose,
+    pub filter: QueryFilter,
+    /// The target teleported this tick or is not the one the rig framed last: the rig cuts.
+    pub cut: bool,
+    /// The world draws between ticks (it has a `TickAlpha`).
+    pub interpolating: bool,
+}
+
+/// The pose the rig on `e` frames: its target's shoulder and eye at the drawn position, the
+/// look, and the aim fraction. Reads only.
+pub(crate) fn follow_pose(
+    world: &World,
+    query: &SceneQuery,
+    rig: &CameraRig,
+    e: Entity,
+    look: Option<(f32, f32)>,
+) -> Option<FollowPose> {
     let target = rig
         .target
         .or_else(|| world.get::<PlayerController>(e).and_then(|c| c.pawn))
         .unwrap_or(e);
-    let Some(t) = world.get::<WorldTransform>(target) else {
-        return;
-    };
+    let t = world.get::<WorldTransform>(target)?;
     let intent = world
         .get::<PawnInput>(target)
         .map(|i| i.0)
@@ -413,39 +455,81 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     // the default one, which never aims in.
     let aim_rig = world.get::<AimRig>(target).copied().unwrap_or_default();
     let stance = world.get::<AimStance>(target).copied().unwrap_or_default();
-    let pose = shoulder_pose(
-        &query, &filter, &aim_rig, &stance, t.position, yaw, crouched,
-    );
-    // A pawn looks from its one eye, the one its shots leave; anything else from the rig's.
-    let eye = if world.get::<Pawn>(target).is_some() {
-        eye_of(world, target)
-    } else {
-        None
+    // Between ticks: only with a `TickAlpha` in the world, which a tick sets to 1.
+    let alpha = world.resource::<euc_physics::TickAlpha>().map(|a| a.0);
+    let interpolating = alpha.is_some();
+    let cut = interpolating
+        && (world
+            .get::<euc_physics::PreviousTransform>(target)
+            .is_some_and(|p| p.teleport)
+            || crate::present::last_target(world, e).is_some_and(|last| last != target));
+    let previous = match alpha {
+        Some(alpha) if alpha < 1.0 && !cut => world
+            .get::<crate::present::PreviousAimPose>(target)
+            .map(|previous| (*previous, alpha.max(0.0))),
+        _ => None,
     };
-    let eye = eye.unwrap_or_else(|| {
-        let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
-        t.position.offset(Vec3::UP * (rig.params.eye_height - drop))
-    });
-    // The camera frames the pawn where it is drawn (NETC-15): netcode's smoothing offset moves
-    // the shoulder and eye with the drawn pawn, so a correction moves both by the same amount.
-    // Shots still leave from the simulated eye (`eye_of`).
+    let (pose, eye, aim) = match previous {
+        // The tick's own values: today's path.
+        None => {
+            let pose = shoulder_pose(query, &filter, &aim_rig, &stance, t.position, yaw, crouched);
+            // A pawn looks from its one eye, the one its shots leave; anything else from the
+            // rig's.
+            let eye = if world.get::<Pawn>(target).is_some() {
+                eye_of(world, target)
+            } else {
+                None
+            };
+            let eye = eye.unwrap_or_else(|| {
+                let drop = if crouched { aim_rig.crouch_drop } else { 0.0 };
+                t.position.offset(Vec3::UP * (rig.params.eye_height - drop))
+            });
+            (pose, eye, stance.aim_t())
+        }
+        // Between the tick that began with `previous` and this one.
+        Some((previous, alpha)) => {
+            let now = crate::present::PreviousAimPose::of(&aim_rig, &stance, crouched);
+            let blend = |a: f32, b: f32| a + (b - a) * alpha;
+            let drop = blend(previous.drop_m, now.drop_m);
+            let between = AimStance {
+                aim_blend: blend(previous.aim_blend, now.aim_blend),
+                side: blend(previous.side, now.side),
+                ..stance
+            };
+            let pose = crate::aim::shoulder_pose_dropped(
+                query, &filter, &aim_rig, &between, t.position, yaw, drop,
+            );
+            let height = if world.get::<Pawn>(target).is_some() {
+                world
+                    .get::<PawnEye>(target)
+                    .copied()
+                    .unwrap_or_default()
+                    .eye_height_m
+            } else {
+                rig.params.eye_height
+            };
+            let eye = t.position.offset(Vec3::UP * (height - drop));
+            (pose, eye, between.aim_t())
+        }
+    };
+    // The camera frames the pawn where it is drawn (NETC-15, REND-17): netcode's smoothing
+    // offset and the blend between ticks move the shoulder and eye with the drawn pawn. Shots
+    // still leave from the simulated eye (`eye_of`).
     let drawn = euc_physics::drawn_transform(world, target)
         .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
-    let pose = CameraPose {
-        shoulder: pose.shoulder.offset(drawn),
-        eye: eye.offset(drawn),
-        yaw,
-        pitch,
-        aim: if aim_rig.aim.is_some() {
-            stance.aim_t()
-        } else {
-            0.0
+    Some(FollowPose {
+        target,
+        pose: CameraPose {
+            shoulder: pose.shoulder.offset(drawn),
+            eye: eye.offset(drawn),
+            yaw,
+            pitch,
+            aim: if aim_rig.aim.is_some() { aim } else { 0.0 },
         },
-    };
-    let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
-    let view = rig.update_shaken(&query, &filter, &pose, dt, &shake);
-    let _ = world.insert(e, rig);
-    let _ = world.insert(e, view);
+        filter,
+        cut,
+        interpolating,
+    })
 }
 
 fn saves(world: &mut World) {
