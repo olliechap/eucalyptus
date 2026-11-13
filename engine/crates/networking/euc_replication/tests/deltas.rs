@@ -242,7 +242,7 @@ fn lossy_run(seed: u64, loss: f32) -> Vec<ApplyReport> {
 
 /// Seeds of each loss rate in `convergence_under_loss`. 32 did not reach REPL-32's two cases;
 /// 160 reaches the first, and both are pinned by name below.
-const LOSS_SEEDS: u64 = 160;
+const LOSS_SEEDS: u64 = 640;
 
 #[test]
 fn convergence_under_loss() {
@@ -457,6 +457,62 @@ fn a_nacked_entity_left_with_nothing_still_gets_its_state() {
     assert!(nacks > 0, "the delta was not nacked");
     s.check_complete().unwrap();
     assert!(s.clients[0].world.get::<Position>(proxy).is_none());
+}
+
+/// REPL-32, case 2 with nothing changed: a client owns an entity for a few ticks and gets the
+/// owner-only `Ammo`, but its acks are lost, so the server never counts those states acked.
+/// Ownership moves away, and to every client but the owner the entity is as it was acked: no
+/// change, the same facts. It is unsettled, so it is a candidate anyway (`judge`) and its state
+/// goes, and the former owner drops `Ammo`.
+#[test]
+fn an_unchanged_entity_whose_owner_acks_were_lost_is_corrected() {
+    let mut caught = 0;
+    for held in [2, 4, 8] {
+        for dark in [30, 60, 120] {
+            let mut s = Session::with(1, |_| Some(clean(4)), |_| {});
+            s.connect_all();
+            let e = s.spawn();
+            let w = &mut s.server.world;
+            w.insert(e, Position { x: 1.0, y: 2.0 }).unwrap();
+            w.insert(e, Ammo { rounds: 7 }).unwrap();
+            s.run(30);
+            s.check_complete().unwrap();
+            let proxy = s.proxy(0, e).unwrap();
+            // The client's acks stop; what the server sends still arrives.
+            let mut acks_lost = clean(5);
+            acks_lost.upstream.loss = LossModel::Random { p: 1.0 };
+            assert!(s.clients[0].endpoint.set_conditioner(&acks_lost));
+            let ammo = s.clients[0].registry.net_id::<Ammo>().unwrap();
+            let holds_ammo = |s: &Session| {
+                let c = &s.clients[0];
+                c.core
+                    .state(&c.world)
+                    .iter()
+                    .any(|(_, l)| l.iter().any(|(id, _)| *id == ammo))
+            };
+            s.own(e, 0);
+            let mut seen = false;
+            for _ in 0..held {
+                s.step();
+                seen |= holds_ammo(&s);
+            }
+            s.server.world.remove::<Owner>(e).unwrap();
+            for _ in 0..dark {
+                s.step();
+                seen |= holds_ammo(&s);
+            }
+            assert!(s.clients[0].endpoint.set_conditioner(&clean(6)));
+            s.run(60);
+            if s.server_conn(0).is_none() {
+                continue;
+            }
+            caught += u32::from(seen);
+            s.check_complete()
+                .unwrap_or_else(|err| panic!("held {held}, dark {dark}: {err}"));
+            assert!(s.clients[0].world.get::<Ammo>(proxy).is_none());
+        }
+    }
+    assert!(caught > 0, "no case delivered the owner's state");
 }
 
 #[test]
