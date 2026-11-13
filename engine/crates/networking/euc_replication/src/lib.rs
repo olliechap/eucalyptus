@@ -143,6 +143,7 @@ mod priority;
 mod records;
 mod registry;
 mod relevancy;
+pub mod replay;
 mod rpc;
 mod server;
 mod sink;
@@ -179,12 +180,18 @@ pub use relevancy::{
     RelevancyExplanation, RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts,
     ViewPoint, CELL_SIZE_M, MAX_PARENT_DEPTH,
 };
+pub use replay::{
+    reads_as_personal, ReplayDesc, ReplayHeader, ReplayManifest, ReplayOut, ReplayReader,
+    ReplayRequest, ReplaySource, WhenBehind, BLOCK_BYTES, KEYFRAME_SECONDS, MAX_BLOCK_BYTES,
+    MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
+    PERSONAL_WORDS, REPLAY_FORMAT_VERSION,
+};
 pub use rpc::{
     Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
     RpcRejectionTotals, RpcRejections, RpcStats, RpcValidator, MAX_QUEUED_RPCS,
     MAX_RECORDED_REJECTIONS, MAX_RPC_BYTES, SERVER_BURST_SECONDS,
 };
-pub use server::{EncodedComponent, ReplicationServer, SendMode, Snapshot};
+pub use server::{EncodedComponent, ReplayStatus, ReplicationServer, SendMode, Snapshot};
 pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{
     ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState, SendReport,
@@ -225,6 +232,37 @@ pub enum ReplicationError {
     Send(#[from] SendError),
     #[error("replay io: {0}")]
     ReplayIo(String),
+    /// A replay file a reader refuses: cut, damaged or hostile (REPL-09).
+    #[error("replay file: {0}")]
+    ReplayFormat(String),
+    /// A replay file of another container version (`what` is "container") or replication wire
+    /// version ("wire").
+    #[error("replay {what} version mismatch (local {local}, file {found})")]
+    ReplayVersion {
+        what: &'static str,
+        local: u32,
+        found: u32,
+    },
+    /// A replay file recorded with another registry or class table.
+    #[error("replay {what} mismatch (local {local:#x}, file {found:#x})")]
+    ReplaySchema {
+        what: &'static str,
+        local: u64,
+        found: u64,
+    },
+    /// A recording that cannot start: see [`ReplicationServer::start_replay`].
+    #[error("replay recording cannot start: {0}")]
+    ReplayStart(&'static str),
+    /// [`ReplayDesc::exclude`] entries that name no registered component or RPC.
+    #[error("the replay exclude list names nothing registered: {0:?}")]
+    ReplayExclude(Vec<String>),
+    /// Public components or multicast RPCs whose names read as personal data and are in
+    /// neither [`ReplayDesc::exclude`] nor [`ReplayDesc::public`].
+    #[error("replay recording would hold what reads as personal data: {0:?}; list each in `exclude` or `public`")]
+    ReplayPrivacy(Vec<String>),
+    /// A seek to a tick before the file's first, or in a file with no chunk.
+    #[error("the replay holds no tick at or before {tick}")]
+    ReplaySeek { tick: u64 },
     /// The world refused a decoded component, such as an insert on a dead entity.
     #[error("world: {0}")]
     World(#[from] euc_ecs::EcsError),

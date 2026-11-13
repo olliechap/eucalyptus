@@ -474,6 +474,79 @@ impl ReplicationClient {
         Ok(report)
     }
 
+    /// Starts playing a replay (REPL-09): despawns every proxy, forgets the connection and
+    /// takes `hello`, built from the file's header, as a server's.
+    pub(crate) fn playback_start(
+        &mut self,
+        world: &mut World,
+        hello: &Hello,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        self.registry.check_world(world)?;
+        self.sinks.closed = true;
+        self.reset(world, report);
+        self.connection = None;
+        self.slot.clear();
+        self.on_event(world, &hello.encode(), report)
+    }
+
+    /// Applies one recorded message through the functions [`Self::receive`] uses. `channel` is
+    /// the replay tag's channel. Unlike a live link, a file loses nothing, so what `receive`
+    /// counts and recovers from is an error here: a `SnapshotMsg` that does not decode, a delta
+    /// whose baseline the client does not hold, an owner slot. An `Ownership` message is
+    /// refused: a log holds none.
+    pub(crate) fn playback_message(
+        &mut self,
+        world: &mut World,
+        channel: u8,
+        bytes: &[u8],
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        use crate::replay::{CH_EVENTS, CH_RPC_UNRELIABLE};
+        if !self.hello_ok {
+            return Err(protocol("a replay message before the header"));
+        }
+        // A recorded RPC comes from no connection.
+        let from = ConnectionId(0);
+        match channel {
+            CH_EVENTS => match bytes.first() {
+                Some(&KIND_RPC) => self.on_rpc(world, from, true, bytes),
+                Some(&wire::KIND_OWNERSHIP) => Err(protocol("an `Ownership` in a replay")),
+                _ => self.on_event(world, bytes, report),
+            },
+            CH_RPC_UNRELIABLE => self.on_rpc(world, from, false, bytes),
+            _ => {
+                let mut slot = std::mem::take(&mut self.slot_in);
+                let decoded = self.decode_snapshot(bytes, &mut slot);
+                let has_slot = !slot.is_empty();
+                self.slot_in = slot;
+                let (tick, staged) = decoded?;
+                if has_slot {
+                    return Err(protocol("an owner slot in a replay"));
+                }
+                let mut nacks = Vec::new();
+                self.apply_snapshot(world, tick, staged, &mut nacks, report)?;
+                if nacks.is_empty() {
+                    Ok(())
+                } else {
+                    Err(protocol("a replay delta without its baseline"))
+                }
+            }
+        }
+    }
+
+    /// Despawns every proxy a playback left.
+    pub(crate) fn playback_clear(&mut self, world: &mut World) {
+        let mut report = ApplyReport::default();
+        self.reset(world, &mut report);
+    }
+
+    /// Ends a replayed tick: what [`Self::receive`] does after its messages.
+    pub(crate) fn playback_end_tick(&mut self, world: &mut World, report: &mut ApplyReport) {
+        self.unmap_despawned(world, report);
+        self.prune(report);
+    }
+
     /// Whether this client owns the proxy for `net`, and any change the server announced for
     /// it. `None` when the client holds no such proxy.
     pub fn ownership(&self, net: NetEntity) -> Option<OwnershipState> {
