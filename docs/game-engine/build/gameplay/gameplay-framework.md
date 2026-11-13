@@ -1391,8 +1391,9 @@ still gets tick views; the determinism double run is unchanged. The driver insta
 **Built.** Plan and ruling: `reviews/game28-29-plan.md`, `reviews/game28-29-plan-review.md` (G6 to
 G11).
 - **Placement (G6).** `FramePresentationPlugin` and the per-frame function `present_frame` are in
-  `euc_gameplay` (`frame_plugin.rs`). `euc_client` is unchanged and no crate gains a dependency
-  or a feature. The client's frame is still the window's redraw (runtime-kernel "Still to do"):
+  `euc_gameplay` (`frame_plugin.rs`). `euc_client` is unchanged and no crate gains a normal
+  dependency or a feature. `euc_gameplay` gains a dev-dependency on `euc_memory` and a test
+  target without libtest's harness (`present_record_alloc`), for the allocation count. The client's frame is still the window's redraw (runtime-kernel "Still to do"):
   when `euc_client` runs the kernel's `FrameLoop`, the window installs the plugin; until then a
   client with a frame loop of its own calls `present_frame` once a frame, after input's late
   latch. A server never installs it.
@@ -1433,13 +1434,31 @@ G11).
   (the world `gameplay_run_scenario` steps), `frame_mode_with_no_presenter_warns_once_after_a_second`,
   `a_presenting_client_never_warns`. `euc_engine_mcp`:
   `a_session_world_is_on_tick_presentation`. The determinism double run is unchanged.
-- **Mutations that fail a test.** The present's clear of the count removed; the latched look
-  dropped; `Frame` not set; the warning at two seconds. The recorder collecting its rigs into
-  a new list each tick fails `present_record_alloc` (600 allocations).
+- **Mutations, each run, with the tests that fail** (`euc_gameplay`'s `frame_plugin` and
+  `present_between_ticks`, and `euc_gameplay_net`'s `frame_present`, run under each):
+  - the present's clear of the count removed: `frame_mode_with_no_presenter_warns_once_after_a_second`,
+    `a_presenting_client_never_warns`;
+  - the latched look dropped: `the_plugin_alone_presents_every_frame_with_the_latched_look`;
+  - `Frame` not set: `the_plugin_alone_presents_every_frame_with_the_latched_look`,
+    `a_correction_past_the_snap_distance_cuts_the_camera`;
+  - the warning at two seconds: `frame_mode_with_no_presenter_warns_once_after_a_second`;
+  - the plugin not registering the record (#422 review, R3):
+    `a_game_that_already_has_tick_interpolation_records_once`,
+    `a_predicted_pawns_crouch_and_aim_move_on_every_frame`;
+  - the recorder collecting its rigs into a new list each tick: `present_record_alloc`
+    (600 allocations).
 - **Deviation.** G8 asks for a test that the determinism double run's world has no `Frame`.
   That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
   gameplay harness world and an agent session world instead.
-- Provisional on: GAME-24, GAME-28, REND-17 (review).
+- Provisional on: GAME-24, GAME-28, REND-17, KERN-07 (review).
+- **Still open.**
+  - KERN-07's person check carries here: in the studio, Play a game in Standalone; Pause
+    stops its fixed ticks while the window keeps drawing and responding, Step advances
+    exactly one step, Resume carries on, and Stop closes the window.
+  - Per-frame allocations (#422 review, optional): `PresentWatch` boxes a new value each tick
+    it counts, and `look_rig` and `present_cameras` collect into new lists each frame. They
+    are small and bounded by the rig count; a cached query and scratch, as the record has,
+    removes them.
 
 ### GAME-30 Camera shake as a frame-rate cosmetic layer
 
