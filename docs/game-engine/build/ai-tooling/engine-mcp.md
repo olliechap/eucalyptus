@@ -243,12 +243,71 @@ argument, `Registry::export_catalogue` and `eucalyptus-mcp catalogue`; `tests/co
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-06, KERN-10, REPL-03 | todo |
+| P3b | L | MCP-06, KERN-10, REPL-03 | review |
 
 **Scope.** A session that runs a server and N headless clients over loopback with a link conditioner,
 for net scenarios and the 16-client soak (VER-05).
 
 **Spec.** Module spec Sessions (`Networked`).
+
+**Built.** Plan and ruling: `reviews/mcp10-ver05-plan.md`, `reviews/mcp10-ver05-plan-review.md`
+(C1 to C4 and C13 are this WP's; C5 to C12 are VER-05's).
+- **The session.** `netsim_open` builds `euc_gameplay_net`'s harness scene (`tools`): the
+  production transport, replication, netcode and gameplay-net plugins, one server and 1 to 32
+  clients on `LoopbackNet`, each client behind its own `NetConditioner` seeded from the session's
+  seed and its index, all on one simulated clock at 60 Hz. Every client is connected, synced and
+  predicting its pawn before the call returns, paused at tick 0. The result names the scene
+  (`harness:course` or `harness:hitreg`), so its numbers are never read as a game's (C3).
+- **Tools.** `session_step`, `session_call_log` and `session_close` work on a networked session
+  as on any other. `netsim_stats` gives each client's link, round trip, jitter, loss, bytes,
+  rollbacks, re-simulated ticks, resyncs and interpolation delay, and the server's connections,
+  bytes and tick time; `netsim_observe` gives one side's pawns and state hash; `netsim_link_set`
+  changes one client's link or all of them; `netsim_disconnect` and `netsim_reconnect` drop a
+  client and bring it back with a new token and its pawn; `netsim_run_until` steps until a
+  player's pawn passes a line on the server or on its own client.
+- **Replay.** Every result carries a state hash for the server and for each client. The call log
+  holds the open arguments, the tool that opens it and each changing call at its tick; a step
+  the wall budget cut short is logged with the ticks that ran, and `netsim_run_until` as the
+  step it was. `replay_calls` reaches the same hash on every side, in the same process, in a
+  fresh one, and from a child's log in the host.
+- **Snapshots (C4).** `session_snapshot` and `session_restore` are refused with an error that
+  names MCP-24 and says to replay the call log instead.
+- **Safety (C13).** The tools that open or change a networked session need `net.simulate`; the
+  two reads need `world.read`. No argument is an address, a port or a host, and unknown
+  arguments are refused by the schema. Bounds are checked before anything is built: clients 1
+  to 32, latency 0 to 1,000 ms each way, jitter at most the latency, loss and reorder 0 to 50%,
+  60 Hz only, 2 networked sessions a server (counted across children), 36,000 ticks a call. A
+  stepping call stops after 30 s of wall time and says `truncated`. On a server that runs
+  process sessions a networked session runs in a child unless `mode` is `in_process`, under the
+  child's memory and wall limits.
+- **Tick time (C9).** The server `App`'s frame alone is timed (never the clients' frames in the
+  same process), p50, p95 and p99 over the newest 3,600 ticks, marked `judged: false`.
+- **Tests.** `tests/netsim.rs`: `every_side_connects_and_plays`,
+  `a_link_change_shows_in_the_stats`, `a_client_drops_and_comes_back`,
+  `the_call_log_replays_to_the_same_hash_on_every_side` (one tick fewer, a link change left
+  out, and another seed each give a different hash), `snapshots_are_refused_with_the_way_out`,
+  `arguments_are_bounded_and_take_no_address`, `changing_the_network_needs_net_simulate`;
+  `tests/process.rs`: `a_networked_session_runs_in_a_child_and_replays_in_process`; unit tests
+  for the wall budget, the link seeds and the tick-time ranks. `catalogue.json` is regenerated.
+- **Deviations from the plan.**
+  - The tools are `netsim_*`, not `net_*`: `net` is the transport's namespace and already has
+    `net_stats`.
+  - Opening is `netsim_open`, not `session_open` with a `net` object. A tool has one
+    permission and it is checked before the handler runs, so `session_open` cannot ask for
+    `net.simulate` only when `net` is present. `netsim_open`, `netsim_link_set`,
+    `netsim_disconnect`, `netsim_reconnect` and `netsim_run_until` need `net.simulate` alone,
+    not `session.manage` as well; `session_step` and `session_close` still need
+    `session.manage`.
+  - No `side` argument on the `ecs_*` tools: they know the sandbox's components, not the
+    harness scene's. `netsim_observe` reads a side instead, and `ecs_*` on a networked session
+    says the session is not found.
+  - No `bots`: the harness library has no bot fill to call. VER-05 brings its clients' scripts.
+  - No game plugin and no `Session` settings: a networked session runs the harness scene only.
+- **Found while testing.** A client whose round trip jumps past the transport's loss limit
+  (20 ms to 150 ms each way) reports 100% loss from then on and never measures the new round
+  trip: TRAN-20.
+- **Not built.** Real processes over UDP (MCP-23); snapshots (MCP-24).
+- Provisional on: MCP-06, MCP-09, MCP-22, NETC-19, ACHT-10 (review).
 
 ### MCP-11 `ProcessGpu` sessions
 
@@ -651,6 +710,40 @@ there. When the root has no engine modules, sessions should check against the en
 settings, embedded at build time as `euc_settings::ENGINE_SETTINGS` is, plus the project's own
 modules. File it as a WP when the first game repository runs the server. Also: print the
 catalogue's load problems to stderr once, when the registry is built.
+
+### MCP-23 Networked sessions over real UDP processes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | MCP-10, TRAN-19 | todo |
+
+**Goal.** The second form of a networked session, filed by the MCP-10 plan review (C2,
+2026-11-13): a server and N clients as separate `eucalyptus-session` children over UDP on
+`127.0.0.1`, with the real IO backend. The host picks the ports from the ephemeral range; no
+tool argument names one. The conditioner is applied at each client's endpoint. It has the same
+session shape and the same tools as MCP-10's, and `xtask soak net --transport udp` runs it.
+
+**Tests.** One 16-client run at 100 ms and 1% loss for 10 wall minutes, judged on the same
+budgets as VER-05's (not on state hashes: real sockets are not deterministic), with its report
+recorded. The P3b to P4 gate needs this run as well as VER-05's deterministic one.
+
+**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+### MCP-24 Networked session snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | MCP-10 | todo |
+
+**Goal.** `session_snapshot` and `session_restore` on a networked session, filed by the MCP-10
+plan review (C4, 2026-11-13): every endpoint's transport and reliability state, the
+conditioners' queues and random streams, and each world, restored so that the session continues
+to the same hash on every side as one that was never restored. Until then both tools refuse a
+networked session and point at call-log replay.
+
+**Tests.** Snapshot, step, restore, step again: the same hashes as the first pass, on every side.
+
+**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 

@@ -274,6 +274,8 @@ p99, downstream/upstream bytes per client, hit-verdict latency (RTT + 1 tick for
 misprediction correction magnitude (< 5 cm for ≥ 99%), reconnects. Results become a soak report
 plus findings for every budget miss.
 
+Resolution (delegated review, 2026-11-13): `Networked` runs one server and N clients on `LoopbackNet` in one process (the MCP host's, or one child under `mode: "process"`), each client behind its own `NetConditioner`, on one simulated clock, so a networked session is deterministic and replays from its call log. Real processes over UDP are a second form of the same session (MCP-23), for the gate's real-network run; they are not deterministic and are judged on budgets, not state hashes.
+
 ### Visual-bug detection
 
 Frames captured during bot runs (one per second plus on events) are checked by cheap rules first:
