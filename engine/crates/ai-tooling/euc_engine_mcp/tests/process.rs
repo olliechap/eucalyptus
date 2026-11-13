@@ -458,3 +458,69 @@ fn a_process_session_receives_its_settings() {
     assert_eq!(next["process"]["warm"], false);
     assert_eq!(next["settings"], json!({}));
 }
+
+#[test]
+fn a_networked_session_runs_in_a_child_and_replays_in_process() {
+    let root = project("netsim");
+    let mut registry = server(&root, 0);
+    // No mode: a server that runs process sessions puts a networked one in a child.
+    let open = json!({ "clients": 2, "seed": 5, "link": { "latency_ms": 30, "loss_pct": 2 } });
+    let opened = call(&mut registry, "netsim_open", open.clone()).unwrap();
+    let id = opened["session"].as_str().unwrap().to_string();
+    assert!(id.starts_with('p'), "{opened}");
+    let pid = opened["process"]["pid"].as_u64().unwrap();
+    assert!(alive(pid));
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 90 }),
+    )
+    .unwrap();
+    call(
+        &mut registry,
+        "netsim_link_set",
+        json!({ "session": id, "client": 0, "link": { "latency_ms": 60 } }),
+    )
+    .unwrap();
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 90 }),
+    )
+    .unwrap();
+    let stats = call(&mut registry, "netsim_stats", json!({ "session": id })).unwrap();
+    assert_eq!(stats["server"]["connections"], 2, "{stats}");
+    let log = call(&mut registry, "session_call_log", json!({ "session": id })).unwrap();
+    assert_eq!(log["calls"].as_array().unwrap().len(), 3, "{log}");
+    assert_eq!(
+        log["open"], open,
+        "the log's open arguments are the scene's alone"
+    );
+
+    // The count is the server's, across children and this process.
+    let second = call(
+        &mut registry,
+        "netsim_open",
+        json!({ "clients": 1, "mode": "in_process" }),
+    )
+    .unwrap();
+    assert_eq!(second["session"], "n1", "{second}");
+    let third = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap_err();
+    assert!(third.contains("2 networked sessions are open"), "{third}");
+    call(&mut registry, "session_close", json!({ "session": "n1" })).unwrap();
+    call(&mut registry, "session_close", json!({ "session": id })).unwrap();
+    let again = call(&mut registry, "netsim_open", json!({ "clients": 1 })).unwrap();
+    call(
+        &mut registry,
+        "session_close",
+        json!({ "session": again["session"] }),
+    )
+    .unwrap();
+
+    // The child's log replays in a plain in-process server to the same hash on every side.
+    let local_root = project("netsim_local");
+    let mut local = engine_registry(&local_root, Grants::all()).unwrap();
+    let report = replay_calls(&mut local, &log, &log["open"]).unwrap();
+    assert_eq!(report["same_hash"], true, "{report}");
+    assert_eq!(report["same_ticks"], true, "{report}");
+}
