@@ -192,6 +192,7 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             press_ignored: false,
             tick_interpolation: false,
             frame_presentation: false,
+            camera: None,
             channels: None,
             server_plugins: None,
             client_plugins: None,

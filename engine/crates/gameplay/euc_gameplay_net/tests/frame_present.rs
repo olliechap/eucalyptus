@@ -153,8 +153,7 @@ fn a_correction_past_the_snap_distance_cuts_the_camera() {
         .find(|&k| x(k) - x(k - 1) > f64::from(WARP) / 2.0)
         .expect("the correction reached the client");
     // No frame lies between the two places: the pawn and its eye are at one or the other.
-    for k in before..presented.len() {
-        let (pose, feet) = &presented[k];
+    for (k, (pose, feet)) in presented.iter().enumerate().skip(before) {
         let near = |v: f64| (v + 15.0).abs() < 1.0 || (v - 15.0).abs() < 1.0;
         assert!(near(feet.0.x), "frame {k}: the drawn pawn is at {feet:?}");
         assert!(
