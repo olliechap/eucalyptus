@@ -1,0 +1,590 @@
+//! The replay recorder (REPL-09): the server's side of `crate::replay`.
+//!
+//! Each send, after the gather, the recorder writes what a viewer that owns nothing, has no team
+//! and sees every entity would be sent, in the live wire format: `Despawn`, `Spawn`,
+//! `EventState`, multicast `Rpc` and `SnapshotMsg`. It reads the state history and the send's
+//! change lists and writes into its own buffers, so recording changes nothing a client is sent.
+//! Its baselines are its own (a file loses nothing), so the log does not depend on which
+//! clients are connected, what they acknowledged or what they lost.
+//!
+//! A chunk starts with a keyframe: a `Spawn` for every entity and a full body for each. In the
+//! keyframe's tick the messages are tagged: `Spawn`s of entities the log already held are for a
+//! reader starting at the chunk, `Despawn`s and `EventState`s for one continuing from the tick
+//! before, and the rest for both. Every baseline is forgotten at a keyframe, so no delta in a
+//! chunk reaches back before it.
+
+use super::*;
+use crate::replay::container::{ChunkWriter, ReplayHeader, ReplayManifest};
+use crate::replay::{
+    ReplayDesc, ReplayOut, WhenBehind, CH_EVENTS, CH_RPC_UNRELIABLE, CH_SNAPSHOT, TAG_ALWAYS,
+    TAG_KEYFRAME, TAG_SEQUENTIAL,
+};
+
+/// The bytes the recorder fills a `SnapshotMsg` to, as a live one fills a packet. An entity
+/// whose body is larger goes alone in a message of its own.
+const SNAPSHOT_BYTES: usize = 1200;
+
+/// What the log holds of one entity.
+#[derive(Debug, Default)]
+struct RecEnt {
+    net: Option<NetEntity>,
+    /// The tick of its last recorded snapshot state in this chunk.
+    base: Option<u64>,
+    /// Its event-stream values as last recorded.
+    events: StateBuf,
+}
+
+pub(super) struct Recorder {
+    /// Until the first recorded tick, which the header names.
+    pending: Option<(ReplayHeader, ReplayOut, bool)>,
+    writer: Option<ChunkWriter>,
+    /// Why the recording could not start writing.
+    failed: Option<String>,
+    chunk_ticks: u32,
+    /// Per component: not recorded (its condition, or the exclude list).
+    skip: Vec<bool>,
+    skip_rpc: Vec<bool>,
+    ents: Vec<RecEnt>,
+    plan: Vec<Planned>,
+    arena: Vec<u8>,
+    parts: Vec<(u16, u32)>,
+    base: StateBuf,
+    target: StateBuf,
+    current: StateBuf,
+    msg: Vec<u8>,
+    nets: Vec<NetEntity>,
+    /// Messages that could not be written: over the message limit, or an encode failure.
+    dropped: u64,
+    /// A benchmark records each tick itself ([`ReplicationServer::bench_record_tick`]).
+    held: bool,
+}
+
+impl std::fmt::Debug for Recorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recorder")
+            .field("writer", &self.writer)
+            .field("dropped", &self.dropped)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A `Spawn` of `state` into `buf`, as [`wire::spawn`] writes it with `owned` false; its length.
+fn write_spawn(
+    buf: &mut Vec<u8>,
+    tick: u64,
+    net: NetEntity,
+    class: NetClass,
+    template: Option<AssetId>,
+    state: &StateBuf,
+) -> Option<usize> {
+    let mut bits = 8 + 64 + 32 + 16 + 1 + 128 + 1 + varuint_bits(state.len() as u64);
+    for (id, b, _) in state.iter() {
+        bits += varuint_bits(u64::from(id.index())) + u64::from(b);
+    }
+    write_msg(buf, bits, |w| {
+        w.write_bits(u64::from(wire::KIND_SPAWN), 8)?;
+        w.write_bits(tick, 64)?;
+        w.write_bits(u64::from(net.to_bits()), 32)?;
+        w.write_bits(u64::from(class.index()), 16)?;
+        w.write_bool(template.is_some())?;
+        if let Some(AssetId(id)) = template {
+            w.write_bits(id as u64, 64)?;
+            w.write_bits((id >> 64) as u64, 64)?;
+        }
+        w.write_bool(false)?;
+        w.write_varuint(state.len() as u64)?;
+        for (id, b, bytes) in state.iter() {
+            w.write_varuint(u64::from(id.index()))?;
+            wire::write_raw(w, bytes, b)?;
+        }
+        Ok(())
+    })
+}
+
+/// An `EventState` into `buf`, as [`wire::event_state`] writes it; its length.
+fn write_event_state(
+    buf: &mut Vec<u8>,
+    tick: u64,
+    net: NetEntity,
+    id: ComponentNetId,
+    value: Option<(u32, &[u8])>,
+) -> Option<usize> {
+    let bits = 8
+        + 64
+        + 32
+        + varuint_bits(u64::from(id.index()))
+        + 1
+        + value.map_or(0, |(b, _)| u64::from(b));
+    write_msg(buf, bits, |w| {
+        w.write_bits(u64::from(wire::KIND_EVENT_STATE), 8)?;
+        w.write_bits(tick, 64)?;
+        w.write_bits(u64::from(net.to_bits()), 32)?;
+        w.write_varuint(u64::from(id.index()))?;
+        w.write_bool(value.is_some())?;
+        match value {
+            Some((b, bytes)) => wire::write_raw(w, bytes, b),
+            None => Ok(()),
+        }
+    })
+}
+
+/// A `Despawn` into `buf`; its length.
+fn write_despawn(buf: &mut Vec<u8>, tick: u64, net: NetEntity) -> Option<usize> {
+    write_msg(buf, 8 + 64 + 32, |w| {
+        w.write_bits(u64::from(wire::KIND_DESPAWN), 8)?;
+        w.write_bits(tick, 64)?;
+        w.write_bits(u64::from(net.to_bits()), 32)
+    })
+}
+
+impl Recorder {
+    fn holds(&self, net: NetEntity) -> bool {
+        self.ents
+            .get(net.index() as usize)
+            .is_some_and(|e| e.net == Some(net))
+    }
+
+    fn put(&mut self, tag: u8, len: Option<usize>, keyframe: bool) -> bool {
+        let Some(writer) = &mut self.writer else {
+            return false;
+        };
+        let written = len.is_some_and(|len| writer.message(tag, &self.msg[..len], keyframe));
+        if !written {
+            self.dropped += 1;
+        }
+        written
+    }
+
+    /// Records `tick` from the server's state after its gather.
+    fn tick(&mut self, s: &ReplicationServer, tick: u64) {
+        if let Some((mut header, sink, wait)) = self.pending.take() {
+            header.start_tick = tick;
+            header.tick_rate = s.tick_rate;
+            if self.chunk_ticks == 0 {
+                self.chunk_ticks = u32::from(s.tick_rate) * crate::replay::KEYFRAME_SECONDS;
+            }
+            header.chunk_ticks = self.chunk_ticks;
+            match ChunkWriter::start(&header, sink, wait) {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => {
+                    tracing::error!(error = %e, "replication could not start recording the replay");
+                    self.failed = Some(e.to_string());
+                }
+            }
+        }
+        let Some(writer) = &mut self.writer else {
+            return;
+        };
+        if !writer.check() {
+            return;
+        }
+        let key = writer
+            .chunk_first()
+            .is_none_or(|first| tick - first >= u64::from(self.chunk_ticks));
+        if key {
+            writer.end_chunk();
+        }
+        writer.begin_tick(tick);
+        if self.ents.len() < s.generations.len() {
+            self.ents.resize_with(s.generations.len(), RecEnt::default);
+        }
+        let resync = s.gatherer.changes.resync;
+        let every = key || resync;
+        // In the keyframe's tick, what only a reader continuing from the tick before applies.
+        let seq = if key { TAG_SEQUENTIAL } else { TAG_ALWAYS };
+
+        // 1. Despawns.
+        for &net in &s.retired_now {
+            if !self.holds(net) {
+                continue;
+            }
+            let len = write_despawn(&mut self.msg, tick, net);
+            self.put(seq | CH_EVENTS, len, false);
+            let e = &mut self.ents[net.index() as usize];
+            e.net = None;
+            e.base = None;
+            e.events.clear();
+        }
+        if key {
+            for e in &mut self.ents {
+                e.base = None;
+            }
+        }
+
+        // 2. Spawns and event-stream values, in NetEntity order: every entity at a keyframe or
+        // a resync, else this send's new entities and the ones an event-stream value changed on.
+        let mut nets = std::mem::take(&mut self.nets);
+        nets.clear();
+        if every {
+            nets.extend(s.table.keys().copied());
+        } else {
+            nets.extend(s.new.iter().map(|(n, _)| *n));
+            nets.extend_from_slice(&s.gatherer.event_changed);
+            nets.sort_unstable();
+            nets.dedup();
+        }
+        for &net in &nets {
+            let Some(rec) = s.table.get(&net) else {
+                continue;
+            };
+            if s.history.born(net).is_none() {
+                continue;
+            }
+            let held = self.holds(net);
+            // The event-stream values now.
+            self.current.clear();
+            self.target.clear();
+            for (id, bits, bytes) in s.history.latest_all(net) {
+                let i = usize::from(id.index());
+                if self.skip.get(i).copied().unwrap_or(true) {
+                    continue;
+                }
+                self.target.push(id, bits, bytes);
+                if s.meta[i].0 == StreamKind::Event {
+                    self.current.push(id, bits, bytes);
+                }
+            }
+            if held {
+                // Changed and added values, then removed ones.
+                let mut current = std::mem::take(&mut self.current);
+                let mut events = std::mem::take(&mut self.ents[net.index() as usize].events);
+                for (id, bits, bytes) in current.iter() {
+                    if events.get(id) != Some((bits, bytes)) {
+                        let len =
+                            write_event_state(&mut self.msg, tick, net, id, Some((bits, bytes)));
+                        self.put(seq | CH_EVENTS, len, false);
+                    }
+                }
+                for (id, _, _) in events.iter() {
+                    if current.get(id).is_none() {
+                        let len = write_event_state(&mut self.msg, tick, net, id, None);
+                        self.put(seq | CH_EVENTS, len, false);
+                    }
+                }
+                std::mem::swap(&mut current, &mut events);
+                self.ents[net.index() as usize].events = events;
+                self.current = current;
+            }
+            if !held || key {
+                let len = write_spawn(
+                    &mut self.msg,
+                    tick,
+                    net,
+                    rec.class,
+                    rec.template,
+                    &self.target,
+                );
+                let tag = if held { TAG_KEYFRAME } else { TAG_ALWAYS };
+                if !self.put(tag | CH_EVENTS, len, key) {
+                    // Not in the log: tried again at the next keyframe.
+                    continue;
+                }
+            }
+            if !held {
+                let mut current = std::mem::take(&mut self.current);
+                let e = &mut self.ents[net.index() as usize];
+                e.net = Some(net);
+                e.base = None;
+                std::mem::swap(&mut e.events, &mut current);
+                self.current = current;
+            }
+        }
+
+        // 3. Multicast RPCs about entities the log holds: reliable ones in `events` order, then
+        // the unreliable ones.
+        for reliable in [true, false] {
+            for m in &s.rpc_multicast {
+                if m.reliable != reliable
+                    || self
+                        .skip_rpc
+                        .get(usize::from(m.id))
+                        .copied()
+                        .unwrap_or(true)
+                    || !self.holds(m.about)
+                {
+                    continue;
+                }
+                let channel = if reliable {
+                    CH_EVENTS
+                } else {
+                    CH_RPC_UNRELIABLE
+                };
+                let written = self
+                    .writer
+                    .as_mut()
+                    .is_some_and(|w| w.message(TAG_ALWAYS | channel, &m.bytes, false));
+                if !written {
+                    self.dropped += 1;
+                }
+            }
+        }
+
+        // 4. Snapshot state: every entity in full at a keyframe; else what changed, as a delta
+        // against the entity's last recorded state while the ring still holds it.
+        if every {
+            nets.clear();
+            nets.extend(s.table.keys().copied());
+        } else {
+            nets.clear();
+            nets.extend_from_slice(&s.changes);
+        }
+        self.plan.clear();
+        self.arena.clear();
+        self.parts.clear();
+        let ring = u64::from(s.ring_ticks);
+        for &net in &nets {
+            if !self.holds(net) {
+                continue;
+            }
+            let skip = &self.skip;
+            let recorded =
+                |id: ComponentNetId| !skip.get(usize::from(id.index())).copied().unwrap_or(true);
+            self.target.clear();
+            for (id, bits, bytes) in s.history.components_at(net, tick) {
+                if recorded(id) {
+                    self.target.push(id, bits, bytes);
+                }
+            }
+            let base = self.ents[net.index() as usize]
+                .base
+                .filter(|b| tick - b < ring && s.history.born(net).is_some_and(|born| *b >= born));
+            let body = match base {
+                None => write_full_body(&mut self.arena, &mut self.parts, &self.target),
+                Some(b) => {
+                    self.base.clear();
+                    for (id, bits, bytes) in s.history.components_at(net, b) {
+                        if recorded(id) {
+                            self.base.push(id, bits, bytes);
+                        }
+                    }
+                    let start = self.arena.len();
+                    let body = write_delta_body(
+                        &mut self.arena,
+                        &mut self.parts,
+                        &s.registry,
+                        &self.base,
+                        &self.target,
+                    );
+                    if body.is_some_and(|b| b.empty) {
+                        // Nothing the log records changed.
+                        self.arena.truncate(start);
+                        continue;
+                    }
+                    body
+                }
+            };
+            let Some(body) = body else {
+                self.dropped += 1;
+                continue;
+            };
+            self.plan.push(Planned {
+                offset: base.map_or(0, |b| tick - b),
+                net,
+                body,
+                full: base.is_none(),
+                facts: 0,
+            });
+            self.ents[net.index() as usize].base = Some(tick);
+        }
+        self.nets = nets;
+        order_plan(&mut self.plan);
+        let limit = (SNAPSHOT_BYTES * 8) as u64;
+        let mut k = 0;
+        while k < self.plan.len() {
+            // Entities while they fit; at least one.
+            let mut bits = wire::SNAPSHOT_FIXED_BITS;
+            let mut end = k;
+            while end < self.plan.len() {
+                // Its group's offset and count, its index, generation and length, at most.
+                let own = u64::from(self.plan[end].body.bits) + 2 * 80 + 40 + 10 + 40;
+                if end > k && bits + own > limit {
+                    break;
+                }
+                bits += own;
+                end += 1;
+            }
+            let len = write_snapshot(
+                &mut self.msg,
+                &self.arena,
+                tick,
+                &[],
+                &self.plan[k..end],
+                bits,
+            );
+            self.put(TAG_ALWAYS | CH_SNAPSHOT, len, key);
+            k = end;
+        }
+        if let Some(writer) = &mut self.writer {
+            writer.end_tick();
+        }
+    }
+}
+
+/// What a recording is doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplayStatus {
+    /// Still writing ticks.
+    pub recording: bool,
+    /// Why it stopped, when it did: the writer failed or fell behind.
+    pub error: Option<String>,
+    /// Messages left out: over the message limit, or an encode failure.
+    pub dropped_messages: u64,
+    /// Buffers and chunk ends handed to the writer thread that it has not finished: 0 when it
+    /// has caught up.
+    pub pending: u64,
+}
+
+impl ReplicationServer {
+    /// Starts recording a replay log to `sink`, from the next [`Self::send`] on (REPL-09). The
+    /// log is the message stream of a viewer that owns nothing, has no team and sees every
+    /// entity: see `crate::replay` for what it holds and the rule on who may be sent it.
+    ///
+    /// Refused: in [`SendMode::FullState`], which keeps no history, and while a recording runs
+    /// (`ReplayStart`); a `chunk_ticks` of zero or over [`crate::MAX_CHUNK_TICKS`], or a build id
+    /// over 64 bytes (`ReplayStart`); an `exclude` entry that names nothing registered
+    /// (`ReplayExclude`); and any public component or multicast RPC whose name reads as personal
+    /// data and is in neither `exclude` nor `public` (`ReplayPrivacy`).
+    ///
+    /// The tick thread only encodes. A writer thread compresses and writes; when it fails or
+    /// falls behind, the recording stops, which [`Self::replay_status`] and
+    /// [`Self::finish_replay`] report.
+    pub fn start_replay(
+        &mut self,
+        desc: ReplayDesc,
+        sink: ReplayOut,
+    ) -> Result<(), ReplicationError> {
+        if self.mode != SendMode::Delta {
+            return Err(ReplicationError::ReplayStart(
+                "recording needs `SendMode::Delta`",
+            ));
+        }
+        if self.recorder.is_some() {
+            return Err(ReplicationError::ReplayStart(
+                "a replay is already being recorded",
+            ));
+        }
+        if desc
+            .chunk_ticks
+            .is_some_and(|t| t == 0 || t > crate::MAX_CHUNK_TICKS)
+        {
+            return Err(ReplicationError::ReplayStart(
+                "a keyframe interval of zero or over 2400 ticks",
+            ));
+        }
+        if desc.build_id.len() > crate::MAX_BUILD_ID_BYTES {
+            return Err(ReplicationError::ReplayStart("a build id over 64 bytes"));
+        }
+        let (mut skip, skip_rpc) = crate::replay::filter(&self.registry, &desc)?;
+        for (i, (_, condition)) in self.meta.iter().enumerate() {
+            // The recorder owns nothing and has no team.
+            if !passes(*condition, 0) {
+                skip[i] = true;
+            }
+        }
+        let header = ReplayHeader {
+            wire_version: WIRE_VERSION,
+            registry_schema_hash: self.registry.schema_hash(),
+            class_table_hash: self.registry.class_table_hash(),
+            tick_rate: self.tick_rate,
+            ring_ticks: self.ring_ticks,
+            chunk_ticks: desc.chunk_ticks.unwrap_or(0),
+            map: desc.map.map_or(0, |AssetId(id)| id),
+            start_tick: 0,
+            replay_id: desc.replay_id,
+            build_id: desc.build_id,
+        };
+        self.recorder = Some(Box::new(Recorder {
+            pending: Some((header, sink, desc.when_behind == WhenBehind::Wait)),
+            writer: None,
+            failed: None,
+            chunk_ticks: desc.chunk_ticks.unwrap_or(0),
+            skip,
+            skip_rpc,
+            ents: Vec::new(),
+            plan: Vec::new(),
+            arena: Vec::new(),
+            parts: Vec::new(),
+            base: StateBuf::default(),
+            target: StateBuf::default(),
+            current: StateBuf::default(),
+            msg: Vec::new(),
+            nets: Vec::new(),
+            dropped: 0,
+            held: false,
+        }));
+        Ok(())
+    }
+
+    /// The recording's state; `None` when none was started.
+    pub fn replay_status(&self) -> Option<ReplayStatus> {
+        let r = self.recorder.as_ref()?;
+        let error = r.failed.clone().or_else(|| {
+            r.writer
+                .as_ref()
+                .and_then(|w| w.stopped().map(str::to_string))
+        });
+        Some(ReplayStatus {
+            recording: error.is_none(),
+            error,
+            dropped_messages: r.dropped,
+            pending: r.writer.as_ref().map_or(0, ChunkWriter::pending),
+        })
+    }
+
+    /// Ends the recording: closes the last chunk, writes the index and waits for the writer
+    /// thread. `None` when none was started. `Err` (`ReplayIo`) when the recording stopped early
+    /// or the writer failed; the file then holds the chunks written before that and no index,
+    /// and still opens.
+    pub fn finish_replay(&mut self) -> Option<Result<ReplayManifest, ReplicationError>> {
+        let mut r = self.recorder.take()?;
+        if let Some(why) = r.failed.take() {
+            return Some(Err(ReplicationError::ReplayIo(why)));
+        }
+        Some(match r.writer.take() {
+            Some(w) => w.finish(),
+            // No tick was sent: the header alone.
+            None => match r.pending.take() {
+                Some((mut header, sink, wait)) => {
+                    header.tick_rate = self.tick_rate;
+                    if header.chunk_ticks == 0 {
+                        header.chunk_ticks =
+                            u32::from(self.tick_rate) * crate::replay::KEYFRAME_SECONDS;
+                    }
+                    ChunkWriter::start(&header, sink, wait).and_then(ChunkWriter::finish)
+                }
+                None => Err(ReplicationError::ReplayIo("nothing was recorded".into())),
+            },
+        })
+    }
+
+    /// Records `tick`, when a recording runs. Called by `send` after the gather and before the
+    /// multicast queue is flushed.
+    pub(super) fn record_tick(&mut self, tick: u64) {
+        if self.recorder.as_ref().is_some_and(|r| r.held) {
+            return;
+        }
+        if let Some(mut r) = self.recorder.take() {
+            r.tick(self, tick);
+            self.recorder = Some(r);
+        }
+    }
+
+    /// For benchmarks: with `hold` set, `send` leaves the tick to [`Self::bench_record_tick`],
+    /// so the recorder's cost can be timed alone.
+    #[doc(hidden)]
+    pub fn bench_hold_replay(&mut self, hold: bool) {
+        if let Some(r) = &mut self.recorder {
+            r.held = hold;
+        }
+    }
+
+    /// For benchmarks: records the tick the last `send` gathered, once, after that `send`. Any
+    /// multicast of the tick is not recorded: `send` has flushed them.
+    #[doc(hidden)]
+    pub fn bench_record_tick(&mut self) {
+        if let (Some(tick), Some(mut r)) = (self.last_sent, self.recorder.take()) {
+            r.tick(self, tick);
+            self.recorder = Some(r);
+        }
+    }
+}

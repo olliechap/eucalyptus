@@ -65,6 +65,122 @@ fn main() {
     println!("a_spatial_send_with_moving_views_allocates_nothing ... ok");
     a_saturated_budgeted_send_with_moving_views_allocates_nothing();
     println!("a_saturated_budgeted_send_with_moving_views_allocates_nothing ... ok");
+    damaged_replay_files_allocate_no_more_than_a_block_and_a_message();
+    println!("damaged_replay_files_allocate_no_more_than_a_block_and_a_message ... ok");
+}
+
+/// A sink for a recording.
+#[derive(Clone, Default)]
+struct ReplayFile(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// REPL-09 (C8), the spec's fuzz row for the replay decoders: every single-byte change to a
+/// small replay file, and 20,000 seeded inputs of random bytes after a good header, are read
+/// without a panic and without one allocation over a block (64 KB) and 64 KB more. A block's
+/// stated size is checked against the cap and against its frame before its output is
+/// allocated, so a file cannot make the reader allocate what it does not hold.
+fn damaged_replay_files_allocate_no_more_than_a_block_and_a_message() {
+    use euc_replication::{fuzz, ReplayDesc, WhenBehind, MAX_BLOCK_BYTES};
+    let builder = common::rpcs::rpc_builder();
+    let bytes = {
+        let mut s = Session::with_builder(0, |_| None, &builder);
+        let file = ReplayFile::default();
+        let mut d = ReplayDesc::new(3);
+        d.chunk_ticks = Some(10);
+        d.when_behind = WhenBehind::Wait;
+        s.server
+            .core
+            .start_replay(d, Box::new(file.clone()))
+            .unwrap();
+        let entities: Vec<_> = (0..6)
+            .map(|k| {
+                let e = s.spawn();
+                s.server.world.insert(e, Label(k)).unwrap();
+                e
+            })
+            .collect();
+        for t in 0..30 {
+            for (k, e) in entities.iter().enumerate() {
+                let p = Position {
+                    x: t as f32,
+                    y: k as f32,
+                };
+                s.server.world.insert(*e, p).unwrap();
+            }
+            s.step();
+        }
+        s.server.core.finish_replay().unwrap().unwrap();
+        // The guard is dropped before the block's value is used.
+        let guard = file.0.lock().unwrap();
+        guard.clone()
+    };
+    let (mut world, registry) = world_with(&builder);
+    let channels = euc_replication::ReplicationChannels::from_layout(&layout()).unwrap();
+    let limit = (MAX_BLOCK_BYTES as u64) + MAX_ALLOCATION;
+    assert_eq!(
+        fuzz::replay_file(&registry, channels, &mut world, &bytes).unwrap(),
+        30
+    );
+    let mut input = bytes.clone();
+    let (mut played, mut refused) = (0u32, 0u32);
+    let check = |input: &[u8], what: &str, world: &mut World| {
+        GLOBAL.reset_largest();
+        let ok = fuzz::replay_file(&registry, channels, world, input).is_ok();
+        let largest = GLOBAL.largest_allocation();
+        assert!(largest <= limit, "{what}: {largest} bytes");
+        // The spawn and despawn events the proxies left: a frame's schedule clears them.
+        world.run_schedule();
+        ok
+    };
+    for at in 0..bytes.len() {
+        for mask in [0x01u8, 0x10, 0x80, 0xff] {
+            input.copy_from_slice(&bytes);
+            input[at] ^= mask;
+            if check(&input, "a changed byte", &mut world) {
+                played += 1;
+            } else {
+                refused += 1;
+            }
+        }
+    }
+    assert!(played > 0 && refused > 0, "{played} {refused}");
+    // Random bytes after a good header: sometimes a chunk header, sometimes a block header
+    // that states a size, so the block checks run.
+    let header = 73 + bytes[72] as usize;
+    let mut rng = Rng(0x09);
+    let mut input = Vec::with_capacity(4096);
+    for _ in 0..20_000 {
+        input.clear();
+        input.extend_from_slice(&bytes[..header]);
+        if rng.chance(70) {
+            input.extend_from_slice(b"MRCK");
+            input.extend_from_slice(&1u64.to_le_bytes());
+            input.extend_from_slice(&(1 + rng.below(3) as u32).to_le_bytes());
+            input.extend_from_slice(&(rng.below(400) as u32).to_le_bytes());
+            if rng.chance(50) {
+                // A block that states up to 4 GB.
+                let stated = [16, 65_536, 65_537, 1 << 24, u32::MAX][rng.below(5) as usize];
+                input.extend_from_slice(&stated.to_le_bytes());
+                input.extend_from_slice(&(rng.below(300) as u32).to_le_bytes());
+                if rng.chance(50) {
+                    input.extend_from_slice(&0xFD2F_B528u32.to_le_bytes());
+                }
+            }
+        }
+        for _ in 0..rng.below(400) {
+            input.push(rng.next() as u8);
+        }
+        check(&input, "random bytes", &mut world);
+    }
 }
 
 /// REPL-07 review, R6: the same with state changing and a byte budget that holds most of it

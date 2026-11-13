@@ -1,0 +1,532 @@
+//! The replay log (REPL-09): the server records the replicated stream to a `.mreplay` file, and
+//! a [`ReplayReader`] plays it into a [`ReplicationClient`] through the same functions that
+//! apply a live server's messages.
+//!
+//! **What a log holds.** The messages a viewer that owns nothing, has no team and sees every
+//! entity would be sent, in the live wire format ([`crate::WIRE_VERSION`]): public replicated
+//! state (`All` and `SkipOwner` components) and multicast RPCs. It never holds `OwnerOnly` or
+//! `TeamOnly` state, owner slots, `Ownership` messages, client inputs, any `ToServer` RPC, a
+//! `ToClient` RPC to one connection, connection ids or addresses. The header's `replay_id` is
+//! the host's and opaque.
+//!
+//! **Personal data.** State a game replicates publicly is in the log, as it is on every
+//! client's wire, but the file outlives the session. So recording refuses to start while any
+//! public component or multicast RPC has a name that reads as personal data
+//! ([`PERSONAL_WORDS`]), until the game lists it in [`ReplayDesc::exclude`] (left out of the
+//! log) or [`ReplayDesc::public`] (recorded on purpose).
+//!
+//! **A log is full information.** The recorder ignores relevancy, visibility policies and
+//! distance. No part of a server's log, and nothing derived from it, may be sent to a client of
+//! a match while that match is running. The replication spec's Replay log section has the rule.
+//!
+//! The file format is `container`'s; the recorder is `server::record`.
+
+pub(crate) mod container;
+
+use std::sync::Arc;
+
+use euc_asset_db::AssetId;
+use euc_compress::BlockDecoder;
+use euc_ecs::World;
+
+use crate::state::ApplyReport;
+use crate::wire::Hello;
+use crate::{ReplicationClient, ReplicationError, ReplicationRegistry, RpcDirection};
+use crate::{ReplicationCondition, WIRE_VERSION};
+use container::{ChunkAt, Cursor, Layout};
+
+pub use container::{
+    ReplayHeader, ReplayManifest, BLOCK_BYTES, MAX_BLOCK_BYTES, MAX_BUILD_ID_BYTES,
+    MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES, REPLAY_FORMAT_VERSION,
+};
+
+/// Seconds between keyframes unless [`ReplayDesc::chunk_ticks`] says otherwise.
+pub const KEYFRAME_SECONDS: u32 = 10;
+
+// A recorded message's tag: who applies it, and the channel it would have come on.
+pub(crate) const TAG_ALWAYS: u8 = 0;
+/// Only a reader starting at this chunk.
+pub(crate) const TAG_KEYFRAME: u8 = 1;
+/// Only a reader continuing from the tick before.
+pub(crate) const TAG_SEQUENTIAL: u8 = 2;
+pub(crate) const CH_EVENTS: u8 = 0 << 2;
+pub(crate) const CH_SNAPSHOT: u8 = 1 << 2;
+pub(crate) const CH_RPC_UNRELIABLE: u8 = 2 << 2;
+
+/// Words that read as personal data in a component's or RPC's name. Mirrors `euc_telemetry`'s
+/// `PII_NAMES` (a change to one list is a change to the other), with the words a replicated
+/// type is more likely to carry: an account, a user, chat.
+pub const PERSONAL_WORDS: [&str; 19] = [
+    "email", "mail", "ip", "ipv4", "ipv6", "token", "password", "phone", "address", "name",
+    "steamid", "ticket", "account", "user", "username", "nickname", "chat", "message", "voice",
+];
+
+/// Whether a type name has a word of [`PERSONAL_WORDS`]. Words are split at anything that is
+/// not a letter or digit and at each capital after a lower-case letter or digit, so
+/// `game::PlayerName` has the words `game`, `player` and `name`.
+pub fn reads_as_personal(name: &str) -> bool {
+    let mut word = String::new();
+    let mut prev_lower = false;
+    let mut hit = false;
+    let mut end = |word: &mut String| {
+        if PERSONAL_WORDS.contains(&word.as_str()) {
+            hit = true;
+        }
+        word.clear();
+    };
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            end(&mut word);
+            prev_lower = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower {
+            end(&mut word);
+        }
+        word.push(c.to_ascii_lowercase());
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+    }
+    end(&mut word);
+    hit
+}
+
+/// What the recorder does when its writer thread has fallen behind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WhenBehind {
+    /// Stop recording and report it. The tick never waits. For a live server.
+    #[default]
+    Stop,
+    /// Wait for the writer. For a headless run faster than real time, and tests.
+    Wait,
+}
+
+/// Where a recording's bytes go: a file, or anything else that takes them in order.
+pub type ReplayOut = Box<dyn std::io::Write + Send>;
+
+/// The world resource a server's host inserts to have [`crate::ReplicationPlugin`] record the
+/// session: the description and where the bytes go. The plugin takes both at its first send,
+/// and only when `repl.replay.enabled` is on; with the setting on and no `ReplayRequest`, it logs
+/// once and records nothing. The host ends the recording with
+/// [`crate::ReplicationServer::finish_replay`].
+pub struct ReplayRequest(std::sync::Mutex<Option<(ReplayDesc, ReplayOut)>>);
+
+impl ReplayRequest {
+    pub fn new(desc: ReplayDesc, out: impl std::io::Write + Send + 'static) -> Self {
+        Self(std::sync::Mutex::new(Some((desc, Box::new(out)))))
+    }
+
+    /// The description and the output, once.
+    pub(crate) fn take(&self) -> Option<(ReplayDesc, ReplayOut)> {
+        self.0.lock().ok()?.take()
+    }
+}
+
+impl std::fmt::Debug for ReplayRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplayRequest").finish_non_exhaustive()
+    }
+}
+
+impl euc_ecs::Resource for ReplayRequest {}
+
+/// A recording to start: [`crate::ReplicationServer::start_replay`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReplayDesc {
+    /// Opaque. Generate it; never derive it from an account id, a session id or an address.
+    pub replay_id: u128,
+    pub map: Option<AssetId>,
+    /// At most 64 bytes.
+    pub build_id: String,
+    /// Ticks between keyframes; `None` is [`KEYFRAME_SECONDS`] at the server's tick rate.
+    pub chunk_ticks: Option<u32>,
+    /// Names ([`crate::Replicated::NAME`], [`crate::Rpc::NAME`]) of components and multicast RPCs
+    /// left out of the log. A name nothing registered has is refused, so a typo cannot record
+    /// what the list meant to leave out.
+    pub exclude: Vec<String>,
+    /// Names whose words read as personal data and which the game records on purpose.
+    pub public: Vec<String>,
+    pub when_behind: WhenBehind,
+}
+
+impl ReplayDesc {
+    pub fn new(replay_id: u128) -> Self {
+        Self {
+            replay_id,
+            ..Self::default()
+        }
+    }
+}
+
+/// Per component and per RPC id, whether `desc` leaves it out of the log. `ReplayExclude` for
+/// `exclude` entries that name nothing; `ReplayPrivacy` for public components and multicast
+/// RPCs whose names read as personal data and are in neither list.
+pub(crate) fn filter(
+    registry: &ReplicationRegistry,
+    desc: &ReplayDesc,
+) -> Result<(Vec<bool>, Vec<bool>), ReplicationError> {
+    let listed = |list: &[String], name: &str| list.iter().any(|n| n == name);
+    let unknown: Vec<String> = desc
+        .exclude
+        .iter()
+        .filter(|n| {
+            !registry.components().any(|c| c.name == n.as_str())
+                && !registry.rpcs().any(|r| r.name == n.as_str())
+        })
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        return Err(ReplicationError::ReplayExclude(unknown));
+    }
+    let mut personal: Vec<String> = Vec::new();
+    let mut check = |name: &str, public: bool| {
+        let excluded = listed(&desc.exclude, name);
+        if public && !excluded && !listed(&desc.public, name) && reads_as_personal(name) {
+            personal.push(name.to_string());
+        }
+        excluded
+    };
+    let skip = registry
+        .components()
+        .map(|c| {
+            let public = matches!(
+                c.desc.condition,
+                ReplicationCondition::All | ReplicationCondition::SkipOwner
+            );
+            check(c.name, public)
+        })
+        .collect();
+    let mut skip_rpc = Vec::new();
+    for r in registry.rpcs() {
+        let i = usize::from(r.id);
+        if skip_rpc.len() <= i {
+            skip_rpc.resize(i + 1, true);
+        }
+        skip_rpc[i] = check(r.name, r.direction == RpcDirection::Multicast);
+    }
+    if !personal.is_empty() {
+        personal.sort();
+        return Err(ReplicationError::ReplayPrivacy(personal));
+    }
+    Ok((skip, skip_rpc))
+}
+
+/// A replay file to open.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum ReplaySource {
+    Bytes(Arc<[u8]>),
+}
+
+/// Plays a replay file into a client world.
+///
+/// A file is untrusted, like a server: every refusal is an error and nothing panics. The
+/// messages go through the client's own checks, and the container's limits are
+/// [`MAX_BLOCK_BYTES`], [`MAX_REPLAY_MESSAGE_BYTES`], [`MAX_TICK_MESSAGES`] and
+/// [`MAX_CHUNK_TICKS`].
+pub struct ReplayReader {
+    file: Arc<[u8]>,
+    layout: Layout,
+    decoder: BlockDecoder,
+    cursor: Cursor,
+    /// The chunk the cursor is in.
+    chunk: Option<usize>,
+    /// A tick whose record is open and not applied yet, and whether it starts from its
+    /// chunk's keyframe.
+    open: Option<(u64, bool)>,
+    /// The last tick applied.
+    at: Option<u64>,
+    started: bool,
+}
+
+impl std::fmt::Debug for ReplayReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplayReader")
+            .field("header", &self.layout.header)
+            .field("chunks", &self.layout.chunks.len())
+            .field("recovered", &self.layout.recovered)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReplayReader {
+    /// Opens a file for `registry`. Refused before anything is spawned: a file that is not a
+    /// replay or whose header is cut (`ReplayFormat`), a container version other than
+    /// [`REPLAY_FORMAT_VERSION`] or a wire version other than [`WIRE_VERSION`]
+    /// (`ReplayVersion`), and a registry or class table other than the local one
+    /// (`ReplaySchema`; migration of old replays is not built).
+    ///
+    /// A file without its index, or whose index does not match its chunks, still opens: the
+    /// complete chunks are found by scanning and [`Self::recovered`] is true.
+    pub fn open(
+        source: ReplaySource,
+        registry: &ReplicationRegistry,
+    ) -> Result<Self, ReplicationError> {
+        let ReplaySource::Bytes(file) = source;
+        let layout = container::layout(&file)?;
+        let h = &layout.header;
+        if h.wire_version != WIRE_VERSION {
+            return Err(ReplicationError::ReplayVersion {
+                what: "wire",
+                local: u32::from(WIRE_VERSION),
+                found: u32::from(h.wire_version),
+            });
+        }
+        if h.registry_schema_hash != registry.schema_hash() {
+            return Err(ReplicationError::ReplaySchema {
+                what: "registry",
+                local: registry.schema_hash(),
+                found: h.registry_schema_hash,
+            });
+        }
+        if h.class_table_hash != registry.class_table_hash() {
+            return Err(ReplicationError::ReplaySchema {
+                what: "class table",
+                local: registry.class_table_hash(),
+                found: h.class_table_hash,
+            });
+        }
+        let decoder = BlockDecoder::new()
+            .map_err(|e| ReplicationError::ReplayIo(format!("no zstd decoder: {e}")))?;
+        Ok(Self {
+            file,
+            layout,
+            decoder,
+            cursor: Cursor::default(),
+            chunk: None,
+            open: None,
+            at: None,
+            started: false,
+        })
+    }
+
+    pub fn header(&self) -> &ReplayHeader {
+        &self.layout.header
+    }
+
+    /// The file had no usable index (it was cut, as by a crash, or damaged) and holds the
+    /// complete chunks before that point.
+    pub fn recovered(&self) -> bool {
+        self.layout.recovered
+    }
+
+    /// Tick records in the file.
+    pub fn duration_ticks(&self) -> u64 {
+        self.layout.chunks.iter().map(|c| u64::from(c.ticks)).sum()
+    }
+
+    /// The tick of each keyframe, in order.
+    pub fn keyframes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.layout.chunks.iter().map(|c| c.first_tick)
+    }
+
+    /// The first recorded tick; `None` for a file with no chunk.
+    pub fn first_tick(&self) -> Option<u64> {
+        self.layout.chunks.first().map(|c| c.first_tick)
+    }
+
+    /// The last tick applied to the client.
+    pub fn tick(&self) -> Option<u64> {
+        self.at
+    }
+
+    /// Every chunk's decompressed tick records, one after another, for tools and tests: what
+    /// the golden hashes. Refuses to pass `limit` bytes.
+    pub fn records(&mut self, limit: usize) -> Result<Vec<u8>, ReplicationError> {
+        let mut out = Vec::new();
+        let mut cursor = Cursor::default();
+        for chunk in &self.layout.chunks {
+            cursor.open(chunk);
+            while let Some(tick) = cursor.next_tick(&self.file, &mut self.decoder)? {
+                let at = out.len();
+                out.extend_from_slice(&tick.to_le_bytes());
+                out.extend_from_slice(&[0; 4]);
+                let mut count = 0u32;
+                while let Some((tag, range)) = cursor.next_message(&self.file, &mut self.decoder)? {
+                    let bytes = cursor.bytes(range);
+                    if out.len() + 5 + bytes.len() > limit {
+                        return Err(ReplicationError::ReplayFormat(
+                            "more records than the limit given".into(),
+                        ));
+                    }
+                    out.push(tag);
+                    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                    out.extend_from_slice(bytes);
+                    count += 1;
+                }
+                out[at + 8..at + 12].copy_from_slice(&count.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
+
+    fn open_chunk(&mut self, index: usize) -> Result<(), ReplicationError> {
+        let chunk: ChunkAt = self.layout.chunks[index];
+        self.cursor.open(&chunk);
+        self.chunk = Some(index);
+        let tick = self
+            .cursor
+            .next_tick(&self.file, &mut self.decoder)?
+            .ok_or_else(|| ReplicationError::ReplayFormat("a chunk without ticks".into()))?;
+        self.open = Some((tick, true));
+        Ok(())
+    }
+
+    /// Opens the next tick's record: in this chunk, or the next one's first.
+    fn advance(&mut self) -> Result<(), ReplicationError> {
+        if self.open.is_some() {
+            return Ok(());
+        }
+        let Some(index) = self.chunk else {
+            return Ok(());
+        };
+        if let Some(tick) = self.cursor.next_tick(&self.file, &mut self.decoder)? {
+            self.open = Some((tick, false));
+        } else if index + 1 < self.layout.chunks.len() {
+            self.open_chunk(index + 1)?;
+            // Reached by playing on, not by seeking: the keyframe's own messages are skipped.
+            if let Some(open) = &mut self.open {
+                open.1 = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the open tick's messages to the client.
+    fn apply(
+        &mut self,
+        client: &mut ReplicationClient,
+        world: &mut World,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        let Some((tick, from_keyframe)) = self.open.take() else {
+            return Ok(());
+        };
+        while let Some((tag, range)) = self.cursor.next_message(&self.file, &mut self.decoder)? {
+            let (who, channel) = (tag & 3, tag & !3);
+            if who == 3 || !matches!(channel, CH_EVENTS | CH_SNAPSHOT | CH_RPC_UNRELIABLE) {
+                return Err(ReplicationError::ReplayFormat(
+                    "a message with an unknown tag".into(),
+                ));
+            }
+            if (who == TAG_KEYFRAME && !from_keyframe) || (who == TAG_SEQUENTIAL && from_keyframe) {
+                continue;
+            }
+            client.playback_message(world, channel, self.cursor.bytes(range), report)?;
+        }
+        client.playback_end_tick(world, report);
+        self.at = Some(tick);
+        Ok(())
+    }
+
+    /// Puts the client at `tick`: resets it (despawning every proxy it holds), plays the
+    /// keyframe of the chunk holding `tick`, then every tick up to and including `tick`.
+    /// Returns the tick reached, the last recorded tick at or before `tick`. `ReplaySeek` for a
+    /// tick before the first recorded one or a file with no chunk. Works backwards as well as
+    /// forwards.
+    ///
+    /// After an error the client holds whatever was applied before it; seek again to reset.
+    pub fn seek(
+        &mut self,
+        client: &mut ReplicationClient,
+        world: &mut World,
+        tick: u64,
+    ) -> Result<u64, ReplicationError> {
+        let index = self
+            .layout
+            .chunks
+            .partition_point(|c| c.first_tick <= tick)
+            .checked_sub(1)
+            .ok_or(ReplicationError::ReplaySeek { tick })?;
+        let h = &self.layout.header;
+        let hello = Hello {
+            version: h.wire_version,
+            schema_hash: h.registry_schema_hash,
+            class_table_hash: h.class_table_hash,
+            tick_rate: h.tick_rate,
+            server_tick: self.layout.chunks[index].first_tick,
+            ring_ticks: h.ring_ticks,
+        };
+        let mut report = ApplyReport::default();
+        self.open = None;
+        self.at = None;
+        self.started = true;
+        client.playback_start(world, &hello, &mut report)?;
+        self.open_chunk(index)?;
+        while self.open.is_some_and(|(t, _)| t <= tick) {
+            self.apply(client, world, &mut report)?;
+            self.advance()?;
+            if self.chunk != Some(index) {
+                // The next chunk starts after `tick`.
+                break;
+            }
+        }
+        self.at.ok_or(ReplicationError::ReplaySeek { tick })
+    }
+
+    /// Applies the next `ticks` tick records to the client through its normal apply path and
+    /// returns how many it applied: fewer at the end of the file. The first call without a
+    /// [`Self::seek`] starts at the first recorded tick, resetting the client as `seek` does.
+    pub fn step_into(
+        &mut self,
+        client: &mut ReplicationClient,
+        world: &mut World,
+        ticks: u32,
+    ) -> Result<u32, ReplicationError> {
+        let mut applied = 0;
+        if ticks == 0 {
+            return Ok(0);
+        }
+        if !self.started {
+            let Some(first) = self.first_tick() else {
+                return Ok(0);
+            };
+            self.seek(client, world, first)?;
+            applied = 1;
+        }
+        let mut report = ApplyReport::default();
+        while applied < ticks {
+            self.advance()?;
+            if self.open.is_none() {
+                break;
+            }
+            self.apply(client, world, &mut report)?;
+            applied += 1;
+        }
+        Ok(applied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_split_into_words() {
+        for name in [
+            "game::PlayerName",
+            "ChatLine",
+            "player_name",
+            "net.AccountId",
+            "UserTag",
+            "IpAddress",
+            "Nickname",
+            "steamid",
+        ] {
+            assert!(reads_as_personal(name), "{name}");
+        }
+        for name in [
+            "Position",
+            "Health",
+            "Tournament",
+            "Shipment",
+            "Renamed",
+            "Usher",
+            "game::Chatter",
+        ] {
+            assert!(!reads_as_personal(name), "{name}");
+        }
+    }
+}

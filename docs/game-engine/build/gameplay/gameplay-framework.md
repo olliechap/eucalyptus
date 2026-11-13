@@ -1294,8 +1294,10 @@ G5, G10, G11).
   and a `PreviousAimPose` on the target it blends the crouch drop, `AimStance::aim_blend` and
   `AimStance::side` linearly from the recorded values to the tick's and builds the shoulder and
   eye from them (`shoulder_pose_dropped`); the position is REND-17's `drawn_transform`, so the
-  camera and the mesh share one blend. At alpha 1 or above, with no `TickAlpha`, or with no
-  record, it takes the path it took before, unchanged (G1).
+  camera and the mesh share one blend. At alpha 1 or above, or with no record, the pose is
+  the tick's, bit for bit; with no `TickAlpha` nothing differs from before. Wherever a
+  `TickAlpha` exists, a teleport or a target change cuts the rig at any alpha, alpha 1
+  included, and the rig keeps its last target (`CameraLastTarget`) (G1).
 - **The record (G2).** `record_presentation` keeps `PreviousAimPose { drop_m, aim_blend, side }`
   on every pawn a rig follows. It is not a schedule system: it runs from a kernel `Tick`
   callback at `RECORD_PRESENTATION_ORDER` (`RECORD_PREVIOUS_ORDER + 1`, -99), before netcode's
@@ -1303,12 +1305,17 @@ G5, G10, G11).
   time. A world stepped by hand calls it right after `TickRecorder::record`. GAME-29's plugin
   registers the callback.
 - **Cosmetic storage (G3).** `PreviousAimPose` and the rig's private last target are sparse,
-  never reflected and never replicated: in no snapshot and no state hash. Only `frame_rig` and
-  the reticle read them.
+  never reflected and never replicated: in no snapshot and no state hash. Only the camera
+  reads them (`frame_rig` and `camera_follow_pose`); the reticle reads neither.
 - **Discontinuities (G4).** `gameplay.respawn` now calls `PreviousTransform::snap` after it
   moves the pawn. While the target's `PreviousTransform::teleport` is set, or the rig's target
   is not the one it framed last, `frame_rig` uses the tick's values and cuts
-  (`started = false`); both only in a world that draws between ticks.
+  (`started = false`); both only in a world that draws between ticks. After a change of
+  target the rig frames the tick's values until the next record, since the new target's
+  `PreviousAimPose` may be from the last time a rig followed it (a spectator switching back);
+  the lag is reset on the frame of the change only (#420 review, R2). On a client a respawn
+  arrives as a correction past `netcode.snap_distance_m`, which netcode marks with
+  `PreviousTransform::shift(.., teleport)`; the same flag cuts the camera (R1).
 - **Reticle (G5).** `reticle(world, rig, latched)` solves the aim from the pawn's simulated eye
   along the latched look. It is a pure read. Shots and claims still use `eye_of`, `PawnInput`
   and the simulated world. Its tolerance: the camera follows the drawn pawn, up to a tick of
@@ -1324,15 +1331,40 @@ G5, G10, G11).
   `the_records_never_reach_simulation_or_a_snapshot`. `euc_gameplay_net/tests/frame_present.rs`:
   `a_predicted_pawns_crouch_and_aim_move_on_every_frame` (a networked client at four frames a
   tick). `tests/tick_interp.rs`: `a_lossy_run_is_the_same_with_tick_interpolation` now also runs
-  with every client presenting each frame and gets the same verdicts, states and rollbacks.
+  with every client presenting each frame, at one frame a tick, and gets the same verdicts,
+  states and rollbacks. After the #420 review: `at_alpha_one_the_blend_is_not_entered` (200
+  value pairs whose blend at alpha 1 does not round back),
+  `a_switch_back_to_an_earlier_target_frames_what_it_has_now` (R2), and in `frame_present.rs`
+  `a_correction_past_the_snap_distance_cuts_the_camera` (R1: a 30 m server warp of a predicted
+  pawn under a turning, lagged rig at four frames a tick; no frame's pawn, eye or shoulder
+  lies between the two places, and the rig's yaw equals the look on the correction's frames
+  and trails it before and after).
   `presentation_never_feeds_back_into_simulation` is unchanged and passes.
-- **Mutations that fail a test.** The blend skipped; the blend from the wrong end; the
-  teleport ignored; the target change ignored; the respawn's snap removed; the record order
-  raised above netcode's (the compile-time assertion, and the networked test with it removed).
-- **Deviation.** G1 asks for golden values taken on main for the alpha 1 view. The test
-  instead runs a second world with none of the records or alpha beside it and compares every
-  frame bit for bit, which also covers the scripts' crouch, aim and turns; no golden file is
-  added.
+- **Mutations, each with the test that failed.**
+  - The blend skipped: `at_alpha_zero_the_pose_is_the_previous_ticks`,
+    `crouch_aim_and_shoulder_move_on_every_frame`.
+  - The blend from the wrong end: the same two, and
+    `a_switch_back_to_an_earlier_target_frames_what_it_has_now`.
+  - G1's guard, the blend entered at alpha 1 (`alpha <= 1.0`): it survived the first test
+    set, as the review expected; `at_alpha_one_the_blend_is_not_entered` was added and fails
+    under it.
+  - The teleport ignored: `a_teleport_and_a_new_target_cut`, and on a client
+    `a_correction_past_the_snap_distance_cuts_the_camera`.
+  - The target change ignored: `a_teleport_and_a_new_target_cut`.
+  - The changed-target flag ignored (R2): `a_switch_back_to_an_earlier_target_frames_what_it_has_now`.
+  - The respawn's snap removed: `a_respawn_is_drawn_at_once`.
+  - The record after prediction (callback order -5, with the compile-time assertion's
+    constant left alone): `a_predicted_pawns_crouch_and_aim_move_on_every_frame`.
+  - G2's, the record moved into the world's schedule: the same test (the whole 0.700 m drop
+    lands in one frame).
+- **Deviations, accepted in the #420 review.**
+  - G1 asks for golden values taken on main for the alpha 1 view. The test instead runs a
+    second world with none of the records or alpha beside it and compares every frame bit for
+    bit, which also covers the scripts' crouch, aim and turns; no golden file is added.
+  - The plan said the aim fraction and side are blended after easing. They are blended
+    before it, as raw `aim_blend` and `side` passed through `aim_t` and `smooth`, which
+    samples the eased curve at sub-tick times.
+- **Follow-up.** A discontinuity on a remote, interpolated pawn is not marked: NETC-26.
 - Provisional on: GAME-24, REND-17 (review).
 
 ### GAME-29 Engine-driven frame presentation for windowed clients

@@ -191,6 +191,9 @@ pub struct Setup {
     /// (GAME-29) and a first-person rig on the client's own pawn once it predicts one. Each
     /// frame's follow pose and drawn feet are kept in [`Client::presented`].
     pub frame_presentation: bool,
+    /// With `frame_presentation`: the rig each client's camera starts as, following its own
+    /// pawn; `None` is a first-person rig with no lag.
+    pub camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
     /// Channels and schemas both ends add after replication's and netcode's (anti-cheat's
     /// `anticheat_channels`, ACHT-10); `None` adds none, and the layout hash is as it was.
     pub channels: Option<fn(ChannelLayoutBuilder) -> ChannelLayoutBuilder>,
@@ -219,6 +222,7 @@ impl Setup {
             press_ignored: false,
             tick_interpolation: false,
             frame_presentation: false,
+            camera: None,
             channels: None,
             server_plugins: None,
             client_plugins: None,
@@ -425,14 +429,21 @@ pub fn addr(port: u16) -> std::net::SocketAddr {
 }
 
 pub fn token_for(client: u64) -> ConnectToken {
+    token_at(client, START, 0)
+}
+
+/// A token for `client` made at `now`, the `nth` it has had: a client that connects again
+/// later in a scene needs one that has not expired and has not been used.
+pub fn token_at(client: u64, now: NetInstant, nth: u64) -> ConnectToken {
     let mut nonce = [0u8; 24];
     nonce[..8].copy_from_slice(&client.to_le_bytes());
+    nonce[8..16].copy_from_slice(&nth.to_le_bytes());
     TokenMinter::new(PROTOCOL, server_key())
         .mint(TokenParams {
             client_id: ClientId(client),
             server_addrs: vec![addr(SERVER_PORT)],
-            created: START.as_secs(),
-            expires: START.as_secs() + 30,
+            created: now.as_secs(),
+            expires: now.as_secs() + 30,
             timeout_s: 0,
             user_data: [client as u8; USER_DATA_BYTES],
             client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
@@ -494,6 +505,9 @@ pub struct Client {
     /// With [`Setup::frame_presentation`]: each frame's follow pose and the drawn feet of the
     /// pawn it frames.
     pub presented: Presented,
+    /// The rig's yaw on each of those frames: behind the pose's look while it lags, equal to it
+    /// on a cut.
+    pub presented_yaw: Arc<Mutex<Vec<f32>>>,
 }
 
 /// Each presented frame's camera follow pose and the drawn position of the pawn it frames.
@@ -501,8 +515,15 @@ pub type Presented = Arc<Mutex<Vec<(euc_gameplay::camera::CameraPose, euc_math::
 
 /// A presenting client with no game code for it: `FramePresentationPlugin` (GAME-29) alone
 /// records as each tick begins and moves the rigs once a frame. The harness only gives the
-/// client's own pawn a first-person rig once it predicts one, and keeps what each frame showed.
-fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Presented) {
+/// client's own pawn a rig once it predicts one (`camera`, or a first-person rig with no
+/// lag), and keeps what each frame showed.
+fn present_each_frame(
+    app: &mut App,
+    world: &Arc<Mutex<World>>,
+    presented: &Presented,
+    yaws: &Arc<Mutex<Vec<f32>>>,
+    camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
+) {
     use euc_gameplay::camera::{CameraMode, CameraRig};
     app.add_plugin(&euc_gameplay::FramePresentationPlugin::new(
         Arc::clone(world),
@@ -529,18 +550,24 @@ fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Pres
                 return;
             };
             let e = w.spawn();
+            let start = camera.map_or_else(
+                || CameraRig {
+                    mode: CameraMode::FirstPerson,
+                    ..CameraRig::default()
+                },
+                |camera| camera(),
+            );
             let _ = w.insert(
                 e,
                 CameraRig {
-                    mode: CameraMode::FirstPerson,
                     target: Some(own),
-                    ..CameraRig::default()
+                    ..start
                 },
             );
             *made = Some(e);
         },
     );
-    let (w, presented) = (Arc::clone(world), Arc::clone(presented));
+    let (w, presented, yaws) = (Arc::clone(world), Arc::clone(presented), Arc::clone(yaws));
     app.frame_loop_mut().add_phase_callback(
         FramePhase::LateLatch,
         euc_gameplay::PRESENT_ORDER + 1,
@@ -556,6 +583,8 @@ fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Pres
                 target.and_then(|t| euc_physics::drawn_transform(&w, t)),
             ) {
                 presented.lock().unwrap().push((pose, drawn.position));
+                let yaw = w.get::<CameraRig>(rig).map_or(0.0, |r| r.yaw);
+                yaws.lock().unwrap().push(yaw);
             }
         },
     );
@@ -572,6 +601,8 @@ pub struct Scene {
     pub clients: Vec<Client>,
     pub pawns: Vec<Entity>,
     pub frames_per_tick: u32,
+    /// Frames run since the scene was built; [`now`] is the simulated time they add up to.
+    pub frames_run: u64,
     /// The server's replication core, for relevancy checks.
     pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
 }
@@ -750,8 +781,9 @@ impl Scene {
                     .unwrap();
             }
             let presented = Presented::default();
+            let presented_yaw: Arc<Mutex<Vec<f32>>> = Arc::default();
             if setup.frame_presentation {
-                present_each_frame(&mut app, &world, &presented);
+                present_each_frame(&mut app, &world, &presented, &presented_yaw, setup.camera);
             }
             let start = ScriptStart::default();
             let script = Arc::clone(&start);
@@ -869,6 +901,7 @@ impl Scene {
                 projectiles: records.projectiles,
                 receipts,
                 presented,
+                presented_yaw,
             });
         }
         Self {
@@ -882,6 +915,7 @@ impl Scene {
             clients: out,
             pawns,
             frames_per_tick: setup.frames_per_tick,
+            frames_run: 0,
             replication: replication_server,
         }
     }
@@ -894,6 +928,7 @@ impl Scene {
                 c.app.step_frames(1, DT / f64::from(n));
             }
         }
+        self.frames_run += 1;
     }
 
     pub fn frames(&mut self, n: u64) {
@@ -1036,6 +1071,11 @@ pub type PawnRow = (NetPawn, Option<NetPawnMotion>, NetAimStance);
 pub fn run_script(scene: &mut Scene) {
     scene.connect_and_own();
     scene.frames(SCRIPT + 60);
+}
+
+/// The scene's simulated time: [`START`] and a tick for every frame run.
+pub fn now(scene: &Scene) -> NetInstant {
+    START.add_micros(scene.frames_run * 1_000_000 / u64::from(HZ))
 }
 
 /// The server's newest simulated tick.

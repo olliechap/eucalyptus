@@ -127,7 +127,7 @@ pub use plugin::{
 };
 pub use present::{
     camera_follow_pose, present_cameras, record_presentation, reticle, CameraPresentation,
-    PreviousAimPose, RECORD_PRESENTATION_ORDER,
+    PresentationRecorder, PreviousAimPose, RECORD_PRESENTATION_ORDER,
 };
 pub use save::{
     apply_tombstones, capture_save, destroy, engine_migrations, persist, persist_unidentified,

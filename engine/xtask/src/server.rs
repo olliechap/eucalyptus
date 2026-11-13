@@ -1180,6 +1180,32 @@ mod tests {
         assert_eq!(lean, LEAN.len());
     }
 
+    /// PLAT-11: gilrs is a macOS-only dependency of `euc_platform` and of nothing else, so a
+    /// Linux or Windows build of anything links none. The metadata reports the edge's target.
+    #[test]
+    fn gilrs_is_a_macos_only_dependency_of_platform() {
+        let json = metadata(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mut edges = Vec::new();
+        for package in json["packages"].as_array().unwrap() {
+            let name = package["name"].as_str().unwrap();
+            if !name.starts_with("euc_") && name != "xtask" {
+                continue;
+            }
+            for dep in package["dependencies"].as_array().unwrap() {
+                if dep["name"] == "gilrs" {
+                    edges.push((name.to_string(), dep["target"].as_str().map(String::from)));
+                }
+            }
+        }
+        assert_eq!(
+            edges,
+            [(
+                "euc_platform".to_string(),
+                Some("cfg(target_os = \"macos\")".to_string())
+            )]
+        );
+    }
+
     /// A client whose 3D features are optional behind a default `world` feature.
     fn client_workspace(world_default: bool) -> Value {
         let mut fixture = Fixture::new();

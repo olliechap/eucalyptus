@@ -324,8 +324,11 @@ impl Session {
 pub struct Sessions {
     components: Arc<[ComponentType]>,
     systems: Vec<SessionSystem>,
-    open: BTreeMap<String, Session>,
+    pub(crate) open: BTreeMap<String, Session>,
     next_id: u32,
+    /// Networked sessions (MCP-10), beside the plain ones and under their own ids.
+    pub(crate) net: crate::net_session::NetSessions,
+    pub(crate) next_net_id: u32,
     /// A game plugin library every new session's world registers (process sessions).
     plugin: Option<PathBuf>,
     /// Deterministic workers each new session's world runs its jobs on; 0 is the calling thread.
@@ -333,6 +336,18 @@ pub struct Sessions {
     /// The settings catalogue `Session` values are checked against; `None` until a registry is
     /// built over the store, which loads the project's (or a test sets its own).
     catalogue: Option<Arc<Catalogue>>,
+}
+
+impl Sessions {
+    /// Whether `id` names an open session of either kind.
+    pub(crate) fn is_open(&self, id: &str) -> bool {
+        self.open.contains_key(id) || self.net.contains_key(id)
+    }
+
+    /// Every open session's id, plain ones first.
+    pub(crate) fn open_ids(&self) -> Vec<&String> {
+        self.open.keys().chain(self.net.keys()).collect()
+    }
 }
 
 pub type SharedSessions = Arc<SessionStore>;
@@ -365,6 +380,16 @@ impl SessionStore {
     pub(crate) fn check_settings(&self, settings: Option<&Value>) -> Result<(), ToolError> {
         let catalogue = lock_store(self).catalogue();
         session_values(&catalogue, settings).map(|_| ())
+    }
+
+    /// Whether `id` names a session open in this process, plain or networked.
+    pub(crate) fn is_open(&self, id: &str) -> bool {
+        lock_store(self).is_open(id)
+    }
+
+    /// Networked sessions open in this process.
+    pub(crate) fn net_count(&self) -> usize {
+        lock_store(self).net.len()
     }
 
     /// The tick of the open in-process session `id`.
@@ -404,6 +429,8 @@ impl Sessions {
             systems,
             open: BTreeMap::new(),
             next_id: 1,
+            net: BTreeMap::new(),
+            next_net_id: 1,
             plugin: None,
             workers: 0,
             catalogue: None,
@@ -492,6 +519,12 @@ impl Sessions {
 
     pub(crate) fn session(&mut self, id: &str) -> Result<&mut Session, ToolError> {
         if !self.open.contains_key(id) {
+            if self.net.contains_key(id) {
+                return Err(ToolError::failed(format!(
+                    "`{id}` is a networked session: read a side with netsim_observe, and see \
+                     the other netsim_* tools"
+                )));
+            }
             let open: Vec<&str> = self.open.keys().map(String::as_str).collect();
             let hint = if open.is_empty() {
                 "No sessions are open; call session_open.".to_string()
@@ -843,6 +876,9 @@ impl AgentSurface for SessionSurface {
         _: &CallContext,
     ) -> Result<ToolOutput, ToolError> {
         let mut sessions = lock(&self.0);
+        if let Some(result) = crate::net_session::session_tool(&mut sessions, tool, &args) {
+            return result.map(Into::into);
+        }
         let value = match tool {
             "session_open" => {
                 if args.str("mode") == Some("process") {
@@ -865,7 +901,7 @@ impl AgentSurface for SessionSurface {
                     )));
                 }
                 let id = match args.str("id") {
-                    Some(id) if sessions.open.contains_key(id) => {
+                    Some(id) if sessions.is_open(id) => {
                         return Err(ToolError::invalid("/id", format!("session `{id}` is open")));
                     }
                     Some(id) => id.to_string(),
@@ -873,7 +909,7 @@ impl AgentSurface for SessionSurface {
                     None => loop {
                         let id = format!("s{}", sessions.next_id);
                         sessions.next_id += 1;
-                        if !sessions.open.contains_key(&id) {
+                        if !sessions.is_open(&id) {
                             break id;
                         }
                     },
@@ -1075,7 +1111,7 @@ impl AgentSurface for SessionSurface {
                 let id = args.required_str("session")?;
                 sessions.session(id)?;
                 sessions.open.remove(id);
-                let open: Vec<&String> = sessions.open.keys().collect();
+                let open = sessions.open_ids();
                 json!({ "closed": id, "open": open })
             }
             _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),

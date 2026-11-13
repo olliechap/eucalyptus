@@ -6,7 +6,7 @@
 //!
 //! - physics' tick interpolation ([`euc_physics::TickInterpolationPlugin`]), unless the app
 //!   already has it, so there is one record of the previous poses a tick and never two;
-//! - [`record_presentation`] as each tick begins, at [`RECORD_PRESENTATION_ORDER`], before
+//! - [`record_presentation`](crate::record_presentation) as each tick begins, at [`RECORD_PRESENTATION_ORDER`], before
 //!   netcode's prediction steps the local pawn;
 //! - [`present_frame`] in `LateLatch` at [`PRESENT_ORDER`], after `input.late_latch` (0) has
 //!   latched the look and physics has published the frame's alpha (-100), and before `Extract`.
@@ -36,7 +36,7 @@ use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::camera::CameraRig;
 use crate::present::{
-    present_cameras, record_presentation, CameraPresentation, RECORD_PRESENTATION_ORDER,
+    present_cameras, CameraPresentation, PresentationRecorder, RECORD_PRESENTATION_ORDER,
 };
 use crate::{ControllerKind, PlayerController};
 
@@ -160,13 +160,14 @@ impl EnginePlugin for FramePresentationPlugin {
             world.insert_resource(PresentWatch::default());
         }
         let world = Arc::clone(&self.world);
+        let mut recorder = PresentationRecorder::new();
         app.frame_loop_mut().add_phase_callback(
             FramePhase::Tick,
             RECORD_PRESENTATION_ORDER,
             "gameplay.record_presentation",
             move |_| {
                 if let Ok(mut world) = world.lock() {
-                    record_presentation(&mut world);
+                    recorder.record(&mut world);
                 }
             },
         );
