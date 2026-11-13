@@ -7,6 +7,12 @@
 //! `#[reflect(skip)]` field is not sent and decodes to `Default`. `encode_delta` writes one
 //! changed bit per sent field, then each changed field in full (a struct with one sent field
 //! delegates to that field's delta).
+//!
+//! TRAN-22: where every sent field is a fixed number of bits whose equality is the value's
+//! equality, the derive also writes `encode_delta_bits`, the same delta computed from two
+//! encodings without decoding them, and sets `DELTA_BITS`. A field qualifies when it is keyed
+//! as an integer, keyed as a float within `euc_transport_attrs::float_delta_bits`' bound, or
+//! unkeyed with a type that is one word (`NetCodec::WORD`). A fieldless enum is one word.
 
 #![forbid(unsafe_code)]
 
@@ -56,6 +62,8 @@ enum Written {
 struct Field {
     member: syn::Member,
     ty: syn::Type,
+    /// Its name, for messages.
+    name: String,
     /// The binding a pattern gives it.
     bind: syn::Ident,
     skip: bool,
@@ -386,6 +394,7 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
                 .map_err(|e| key_error(&e, &args, fallback, &name))?;
         out.push(Field {
             member,
+            name,
             ty: field.ty.clone(),
             bind: format_ident!("__f{}", index),
             skip,
@@ -502,6 +511,63 @@ fn changed(field: &Field, a: &syn::Ident, b: &syn::Ident) -> TokenStream {
             }
         }
         _ => quote!(#a != #b),
+    }
+}
+
+/// Whether the field's bits can stand for its value in a delta, as a constant expression, and
+/// why not when it is false.
+fn field_delta_bits(field: &Field) -> (TokenStream, String) {
+    let ty = &field.ty;
+    match field.codec {
+        FieldCodec::Inner => (
+            quote!(::euc_transport::__derive::is_word::<#ty>()),
+            "its type is not one fixed-width word (bool, u8 to u64, i8, i16 or a derived \
+             fieldless enum)"
+                .to_string(),
+        ),
+        FieldCodec::IntRange { .. } | FieldCodec::UintBits { .. } => (quote!(true), String::new()),
+        FieldCodec::FloatRange { min, max, bits } => {
+            let ok = euc_transport_attrs::float_delta_bits(min, max, bits);
+            (
+                quote!(#ok),
+                format!(
+                    "a quantised value of `{min:?}..={max:?}` at {bits} bits does not survive the \
+                     round trip through `f32`; use fewer bits or a narrower range"
+                ),
+            )
+        }
+    }
+}
+
+/// An expression reading the field's word from the reader `r`, with `decode`'s checks.
+fn read_field_bits(field: &Field, r: &syn::Ident) -> TokenStream {
+    let ty = &field.ty;
+    match field.codec {
+        FieldCodec::Inner => quote!(::euc_transport::__derive::read_word::<#ty>(#r)?),
+        FieldCodec::IntRange { min, max, bits } => {
+            let span = proc_macro2::Literal::u128_suffixed((max - min) as u128);
+            quote! {{
+                let raw = #r.read_bits(#bits)?;
+                if u128::from(raw) > #span {
+                    return ::core::result::Result::Err(::euc_transport::BitError::OutOfRange);
+                }
+                raw
+            }}
+        }
+        FieldCodec::UintBits { bits } | FieldCodec::FloatRange { bits, .. } => {
+            quote!(#r.read_bits(#bits)?)
+        }
+    }
+}
+
+/// A statement writing the word bound to `v`.
+fn write_field_bits(field: &Field, v: &syn::Ident) -> TokenStream {
+    let ty = &field.ty;
+    match field.codec {
+        FieldCodec::Inner => quote!(::euc_transport::__derive::write_word::<#ty>(w, #v)?;),
+        FieldCodec::IntRange { bits, .. }
+        | FieldCodec::UintBits { bits }
+        | FieldCodec::FloatRange { bits, .. } => quote!(w.write_bits(#v, #bits)?;),
     }
 }
 
@@ -673,6 +739,74 @@ impl Shape<'_> {
         }
     }
 
+    /// `DELTA_BITS` and `DELTA_BITS_WHY` for a struct of this shape named `ident`.
+    fn delta_bits(&self, ident: &syn::Ident) -> (TokenStream, TokenStream) {
+        let sent: Vec<&Field> = self.sent().collect();
+        let why = |f: &Field, reason: &str| {
+            format!(
+                "`{ident}` has no bitwise delta: field `{}`: {reason}",
+                f.name
+            )
+        };
+        match sent.as_slice() {
+            [] => (quote!(true), quote!("")),
+            [one] if one.codec == FieldCodec::Inner => {
+                let ty = &one.ty;
+                let text = why(one, "its type has no bitwise delta");
+                (
+                    quote!(<#ty as ::euc_transport::NetCodec>::DELTA_BITS),
+                    quote!(if <#ty as ::euc_transport::NetCodec>::DELTA_BITS { "" } else { #text }),
+                )
+            }
+            many => {
+                let parts: Vec<(TokenStream, String)> = many
+                    .iter()
+                    .map(|f| {
+                        let (ok, reason) = field_delta_bits(f);
+                        (ok, why(f, &reason))
+                    })
+                    .collect();
+                let oks = parts.iter().map(|p| &p.0);
+                let all = quote!((true #(&& #oks)*));
+                let chain = parts.iter().rev().fold(
+                    quote!(""),
+                    |rest, (ok, text)| quote!(if !#ok { #text } else { #rest }),
+                );
+                (all, chain)
+            }
+        }
+    }
+
+    /// The body of `encode_delta_bits`: `encode_delta` from the readers `base` and `target`.
+    /// Every field of `base` is read, then every field of `target`, with `decode`'s checks,
+    /// before anything is written.
+    fn encode_delta_bits(&self) -> TokenStream {
+        let sent: Vec<&Field> = self.sent().collect();
+        let (base, target) = (format_ident!("base"), format_ident!("target"));
+        match sent.as_slice() {
+            [] => quote!(),
+            [one] if one.codec == FieldCodec::Inner => {
+                let ty = &one.ty;
+                quote!(<#ty as ::euc_transport::NetCodec>::encode_delta_bits(base, target, w)?;)
+            }
+            many => {
+                let b: Vec<syn::Ident> =
+                    many.iter().map(|f| format_ident!("b_{}", f.bind)).collect();
+                let t: Vec<syn::Ident> =
+                    many.iter().map(|f| format_ident!("t_{}", f.bind)).collect();
+                let read_b = many.iter().map(|f| read_field_bits(f, &base));
+                let read_t = many.iter().map(|f| read_field_bits(f, &target));
+                let writes = many.iter().zip(&t).map(|(f, v)| write_field_bits(f, v));
+                quote! {
+                    #(let #b: u64 = #read_b;)*
+                    #(let #t: u64 = #read_t;)*
+                    #(w.write_bool(#t != #b)?;)*
+                    #(if #t != #b { #writes })*
+                }
+            }
+        }
+    }
+
     /// An expression building `path` (`Self` or `Self::Variant`) from a delta against fields
     /// bound with `b_`.
     fn decode_delta(&self, path: TokenStream) -> TokenStream {
@@ -745,9 +879,26 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let encode_delta = shape.encode_delta();
             let decode_delta = shape.decode_delta(quote!(Self));
             let plan = shape.plan();
+            let (delta_bits, delta_bits_why) = shape.delta_bits(ident);
+            let encode_delta_bits = shape.encode_delta_bits();
             quote! {
                 const MAX_BITS: u32 = #max_bits;
                 const MAX_DELTA_BITS: u32 = #max_delta;
+                const DELTA_BITS: bool = #delta_bits;
+                const DELTA_BITS_WHY: &'static str = #delta_bits_why;
+
+                fn encode_delta_bits(
+                    base: &mut ::euc_transport::BitReader<'_>,
+                    target: &mut ::euc_transport::BitReader<'_>,
+                    w: &mut ::euc_transport::BitWriter<'_>,
+                ) -> ::core::result::Result<(), ::euc_transport::BitError> {
+                    if !<Self as ::euc_transport::NetCodec>::DELTA_BITS {
+                        return ::core::result::Result::Err(::euc_transport::BitError::OutOfRange);
+                    }
+                    #encode_delta_bits
+                    ::core::result::Result::Ok(())
+                }
+
                 const NET_PLAN: ::core::option::Option<&'static ::euc_transport::NetPlan> =
                     ::core::option::Option::Some(&::euc_transport::NetPlan {
                         is_enum: false,
@@ -861,7 +1012,33 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let variant_bits = shapes.iter().map(|s| s.max_bits());
             let variant_delta_bits = shapes.iter().map(|s| s.max_delta_bits());
             let plans = shapes.iter().map(|s| s.plan());
+            // A fieldless enum is one word, its index: equal values are equal indices, and
+            // `decode` refuses an index of `n` or more.
+            let word = if parsed.iter().all(Vec::is_empty) {
+                let limit = (n - 1) as u64;
+                quote! {
+                    const WORD: ::core::option::Option<::euc_transport::NetWord> =
+                        ::core::option::Option::Some(::euc_transport::NetWord {
+                            bits: #index_bits,
+                            limit: #limit,
+                        });
+                    const DELTA_BITS: bool = true;
+                    const DELTA_BITS_WHY: &'static str = "";
+
+                    fn encode_delta_bits(
+                        base: &mut ::euc_transport::BitReader<'_>,
+                        target: &mut ::euc_transport::BitReader<'_>,
+                        w: &mut ::euc_transport::BitWriter<'_>,
+                    ) -> ::core::result::Result<(), ::euc_transport::BitError> {
+                        ::euc_transport::__derive::unit_enum_delta::<Self>(base, target, w)
+                    }
+                }
+            } else {
+                let text = format!("`{ident}` has no bitwise delta: it is an enum with fields");
+                quote!(const DELTA_BITS_WHY: &'static str = #text;)
+            };
             quote! {
+                #word
                 const MAX_BITS: u32 = #index_bits
                     + { let m = 0u32; #(let m = ::euc_transport::__derive::max(m, #variant_bits);)* m };
                 const MAX_DELTA_BITS: u32 = 1u32 + ::euc_transport::__derive::max(

@@ -101,6 +101,9 @@ pub struct NetProjectile {
 
 impl Component for NetProjectile {}
 
+// See `NetPawn` (TRAN-22).
+euc_transport::assert_delta_bits!(NetProjectile);
+
 /// Which shot a networked projectile is, for everyone: its weapon's def, the weapon as a
 /// `NetEntity`, and the shot's sequence number. Set at spawn.
 #[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq)]

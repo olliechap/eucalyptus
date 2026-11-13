@@ -171,6 +171,9 @@ pub use ids::{
     NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId,
 };
 pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub use registry::value_deltas;
 pub use registry::{
     RegisteredComponent, RegisteredRpc, RegistryError, ReplicationRegistry,
     ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,

@@ -169,6 +169,9 @@ pub struct RegisteredComponent {
     pub desc: ReplicatedDesc,
     pub max_bits: u32,
     pub max_delta_bits: u32,
+    /// Whether its deltas are written from two encodings without decoding them (TRAN-22).
+    /// Not part of the schema: it changes no byte on the wire.
+    pub delta_bits: bool,
     /// The plan read from reflection, which `register` checked against the derived one.
     pub(crate) plan: OwnedNetPlan,
     /// Writes the entity's value; `Ok(false)` when the entity has none.
@@ -183,8 +186,10 @@ pub struct RegisteredComponent {
     /// Decodes a value and inserts it only when the entity holds none, or one that encodes
     /// differently; `Ok(true)` when it inserted. The `Vec` is scratch space.
     pub(crate) apply: ApplyFn,
-    /// Writes `target`'s delta against `base`, both encodings of the value (REPL-04). Decodes
-    /// both and calls `NetCodec::encode_delta`.
+    /// Writes `target`'s delta against `base`, both encodings of the value (REPL-04): from
+    /// the encodings' bits when the type has `NetCodec::DELTA_BITS` (TRAN-22), else by decoding
+    /// both and calling `NetCodec::encode_delta`. The two give the same bits or the same
+    /// refusal for any input. Today's callers pass the server's own encodings.
     pub(crate) delta_encode: DeltaEncodeFn,
     /// Reads a delta against the encoding `base` and appends the new value's encoding to the
     /// arena, zero-padded to whole bytes; returns its bits. Untrusted input: errors, never panics,
@@ -276,6 +281,7 @@ impl ReplicationRegistryBuilder {
                 desc: T::DESC,
                 max_bits: T::MAX_BITS,
                 max_delta_bits: T::MAX_DELTA_BITS,
+                delta_bits: T::DELTA_BITS,
                 plan,
                 encode: encode::<T>,
                 decode_insert: decode_insert::<T>,
@@ -791,10 +797,50 @@ fn delta_encode<T: Replicated>(
     target: &[u8],
     w: &mut BitWriter<'_>,
 ) -> Result<(), ReplicationError> {
+    // TRAN-22: a type whose fields are fixed-width words writes its delta from the two
+    // encodings, with no decode and no float work. The branch is a constant per component.
+    if T::DELTA_BITS {
+        #[cfg(feature = "test-faults")]
+        if value_deltas::forced() {
+            return delta_encode_value::<T>(base, target, w);
+        }
+        T::encode_delta_bits(&mut BitReader::new(base), &mut BitReader::new(target), w)?;
+        return Ok(());
+    }
+    delta_encode_value::<T>(base, target, w)
+}
+
+/// The delta by value: decode both encodings, then `NetCodec::encode_delta`. What every
+/// component used before TRAN-22, and what one without a bitwise delta still uses.
+fn delta_encode_value<T: Replicated>(
+    base: &[u8],
+    target: &[u8],
+    w: &mut BitWriter<'_>,
+) -> Result<(), ReplicationError> {
     let base = T::decode(&mut BitReader::new(base))?;
     let target = T::decode(&mut BitReader::new(target))?;
     target.encode_delta(&base, w)?;
     Ok(())
+}
+
+/// A test-only switch (TRAN-22): makes every component write its deltas by value on this
+/// thread, so a test can compare a whole send against the bitwise path's.
+#[cfg(feature = "test-faults")]
+pub mod value_deltas {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FORCED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Turns the value path on or off for this thread.
+    pub fn force(on: bool) {
+        FORCED.with(|f| f.set(on));
+    }
+
+    pub(crate) fn forced() -> bool {
+        FORCED.with(Cell::get)
+    }
 }
 
 fn delta_decode<T: Replicated>(
