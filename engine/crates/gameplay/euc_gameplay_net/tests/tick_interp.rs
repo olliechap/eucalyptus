@@ -133,6 +133,23 @@ fn a_lossy_run_is_the_same_with_tick_interpolation() {
         with.resolved.len()
     );
     assert_eq!(with, without);
+    // GAME-28: the same with every client presenting its camera each frame (the records, a
+    // rig on its own pawn, frame presentation): nothing the simulation produces differs.
+    let mut scene = Scene::with(
+        4,
+        link(),
+        false,
+        Setup {
+            frame_presentation: true,
+            ..setup()
+        },
+    );
+    let presenting = outcome(&mut scene);
+    assert!(interpolating(&scene));
+    for c in &scene.clients {
+        assert!(c.presented.lock().unwrap().len() >= 600, "every frame was presented");
+    }
+    assert_eq!(presenting, without);
 }
 
 /// Four frames a tick, so most frames fall between two ticks: a remote pawn is drawn bit for
