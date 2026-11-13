@@ -1759,6 +1759,20 @@ unless it is the same entity.
     - no re-parenting, or no offset moved, fails the attachment test;
     - adopting with a component unsent fails the second-component test.
 
+### NETC-23 Hand back from the interpolated drawn pose
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-17 | todo |
+
+**Scope.** When a predicted entity is handed back to interpolation (`HandBack`), the blend to the remote
+timeline starts from the pose the entity was last drawn at (`drawn_transform`, tick interpolation
+included), not from its simulated pose, so the handover frame does not step by up to a tick of
+motion. Test: the drawn position across a handover at a 60 Hz tick and 240 Hz frames has no step
+larger than one frame of motion.
+
+**Spec.** This module's spec, Implementation status (REND-17); physics spec `drawn_transform`.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.

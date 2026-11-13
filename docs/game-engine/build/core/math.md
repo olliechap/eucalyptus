@@ -291,6 +291,19 @@ eight seeds; same seed, same bits, with the count and first three points pinned;
 disc on a 0.1 probe grid; and each error and empty case.
 
 
+### MATH-11 One quaternion slerp
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Scope.** `Quat::slerp` in `euc_math`, on the deterministic `det::` functions, in place of the four copies
+(physics' `rewind.rs`, which tick interpolation reuses, and the others the WP lists when it
+starts). Each caller's results stay bit for bit, or its goldens are listed and reviewed. Tests:
+endpoints exact, the short arc, a small-angle pair, and each caller's existing tests unchanged.
+
+**Spec.** This module's spec; physics spec (REND-17's note on the shared slerp).
+
 ## Module rules for implementers
 
 1. Right-handed, Y-up, −Z forward, metres, radians.
