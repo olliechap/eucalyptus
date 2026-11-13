@@ -341,6 +341,7 @@ fn beacon_drops_low_source_ports() {
             BeaconStats {
                 answered: usize::from(answered),
                 dropped: usize::from(!answered),
+                capped: 0,
             },
             "port {port}"
         );

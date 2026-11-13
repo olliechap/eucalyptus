@@ -15,8 +15,9 @@ use crate::social::{Social, SocialError, BAD_ID, BAD_PRESENCE};
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
     wire, AccountId, ImageDigest, MatchRequest, MatchTicket, ModeId, OnlineError, PartyId,
-    PlatformLink, PlayerProfile, Presence, ProfileBytes, RegionId, ResourceClass, ServerAllocation,
-    SessionId, SessionRecord, SkillRating, TicketId, TicketState, PLATFORMS, PROFILE_BYTES_MAX,
+    PlatformLink, PlayerProfile, Presence, ProfileBytes, Region, RegionId, RegionTable,
+    ResourceClass, ServerAllocation, SessionId, SessionRecord, SkillRating, TicketId, TicketState,
+    PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// What the fake's matchmaker and fleet hand out.
@@ -28,7 +29,11 @@ pub struct FakeConfig {
     pub token_key: Key,
     /// The one dedicated server every allocation names.
     pub server_addr: SocketAddr,
+    /// The one server's fleet region, when `regions` is empty.
     pub region: RegionId,
+    /// The fleet's regions and their beacons (ONLN-15). Not empty: the first is the default
+    /// and replaces `region`. Empty: `ListRegions` lists none and only `region` is accepted.
+    pub regions: Vec<Region>,
     pub resource_class: ResourceClass,
     pub image: ImageDigest,
     /// Unix seconds the fake's clock reads: tickets' queue times and tokens' creation.
@@ -55,6 +60,7 @@ impl FakeConfig {
             token_key,
             server_addr,
             region: RegionId("local".into()),
+            regions: Vec::new(),
             resource_class: ResourceClass("standard".into()),
             image: ImageDigest([0; 32]),
             now_s: 1_700_000_000,
@@ -71,7 +77,7 @@ impl FakeConfig {
 
     /// What a mint names, from this configuration.
     fn host(&self) -> SessionHost {
-        SessionHost::new(
+        let host = SessionHost::new(
             self.protocol_id,
             self.token_key,
             self.join_key.clone(),
@@ -79,7 +85,11 @@ impl FakeConfig {
             self.region.clone(),
             self.token_lifetime_s,
             self.token_timeout_s,
-        )
+        );
+        match RegionTable::new(self.regions.clone()) {
+            Ok(regions) => host.with_regions(regions),
+            Err(_) => host,
+        }
     }
 }
 
@@ -599,6 +609,11 @@ impl FakeOnline {
             Method::CreatePrivateSession => {
                 let request =
                     wire::CreatePrivateSessionRequest::decode(request).map_err(invalid)?;
+                let region = self
+                    .config
+                    .host()
+                    .pick_region(&request.region)
+                    .map_err(session_status)?;
                 let id = SessionId(self.fresh_id());
                 let session = self
                     .social
@@ -606,7 +621,7 @@ impl FakeOnline {
                         caller.expect("needs login"),
                         id,
                         ModeId(request.mode),
-                        self.config.region.clone(),
+                        region,
                         self.config.now_s,
                     )
                     .map_err(session_status)?;
@@ -619,10 +634,12 @@ impl FakeOnline {
                 let request = wire::JoinSessionRequest::decode(request).map_err(invalid)?;
                 let id = SessionId(id_arg(&request.session, "session")?);
                 let caller = caller.expect("needs login");
-                self.social
+                let session = self
+                    .social
                     .joinable_session(caller, id, self.config.now_s)
                     .map_err(session_status)?;
-                let allocation = self.mint(caller, id)?;
+                let mut allocation = self.mint(caller, id)?;
+                allocation.region = session.region;
                 self.social.add_player(caller, id);
                 wire::ServerAllocation::from(&allocation).encode_to_vec()
             }
@@ -636,6 +653,10 @@ impl FakeOnline {
                         .map(Into::into),
                 }
                 .encode_to_vec()
+            }
+            Method::ListRegions => {
+                wire::ListRegionsRequest::decode(request).map_err(invalid)?;
+                self.config.host().list_regions().encode_to_vec()
             }
             Method::EndSession => {
                 wire::EndSessionRequest::decode(request).map_err(invalid)?;

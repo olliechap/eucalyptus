@@ -71,6 +71,7 @@ mod connection;
 mod crypto;
 mod endpoint;
 mod io;
+mod limiter;
 pub mod metrics;
 mod packet_log;
 mod plugin;
@@ -443,6 +444,7 @@ pub mod __derive {
     }
 }
 pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, SocketInfo, UdpIo};
+pub use limiter::SourceLimiter;
 pub use packet_log::{
     dissect, logged_messages, LoggedMessage, PacketDir, PacketLog, PacketLogDump, PacketLogEntry,
     PacketLogError, PacketLogMode, CLOSED_LOGS_KEPT, PACKET_LOG_BYTES, PACKET_LOG_MAGIC,

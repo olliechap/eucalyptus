@@ -1595,6 +1595,7 @@ dependencies = [
  "axum",
  "blake3",
  "euc_online",
+ "euc_reflect",
  "euc_telemetry",
  "euc_transport",
  "getrandom 0.4.3",

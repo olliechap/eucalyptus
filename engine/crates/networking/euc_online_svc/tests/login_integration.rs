@@ -18,8 +18,8 @@ use euc_online::dev::{sign_in_token, DevKey};
 use euc_online::join::{JoinKey, JOIN_KEY_ID};
 use euc_online::{
     grpc_web, CallPoll, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, GrpcWebTransport, Method,
-    MintConfig, OnlineClient, OnlineError, OnlineTransport, PlatformToken, RegionId, SessionHost,
-    StatusCode,
+    MintConfig, OnlineClient, OnlineError, OnlineTransport, PlatformToken, Region, RegionId,
+    RegionTable, SessionHost, StatusCode,
 };
 use euc_online_svc::{
     serve_grpc, Clock, DevAuth, ManualClock, MemoryStore, Platforms, SocialStore,
@@ -142,6 +142,10 @@ impl Harness for Real {
     fn session_server(&mut self) -> (SocketAddr, String) {
         (session_server(), "local".into())
     }
+
+    fn regions(&mut self) -> Vec<Region> {
+        session_regions()
+    }
 }
 
 /// The protocol id, server and region the service's private sessions name.
@@ -160,6 +164,15 @@ fn session_host() -> SessionHost {
         30,
         10,
     )
+    .with_regions(RegionTable::new(session_regions()).unwrap())
+}
+
+/// The two regions the service is configured with; the first is the session server's.
+fn session_regions() -> Vec<Region> {
+    vec![
+        Region::parse("local=127.0.0.1:40001").unwrap(),
+        Region::parse("far-2=[::1]:40002").unwrap(),
+    ]
 }
 
 fn real() -> Real {

@@ -164,6 +164,7 @@ pub enum OnlineService {
     Social,
     Matchmaker,
     Sessions,
+    Regions,
 }
 
 impl OnlineService {
@@ -174,6 +175,7 @@ impl OnlineService {
             OnlineService::Social => "social",
             OnlineService::Matchmaker => "matchmaker",
             OnlineService::Sessions => "sessions",
+            OnlineService::Regions => "regions",
         }
     }
 }
@@ -206,10 +208,11 @@ pub enum OnlineCall {
     JoinSession,
     GetSession,
     EndSession,
+    ListRegions,
 }
 
 impl OnlineCall {
-    pub const ALL: [OnlineCall; 25] = [
+    pub const ALL: [OnlineCall; 26] = [
         OnlineCall::Login,
         OnlineCall::GetProfile,
         OnlineCall::GetProfileBytes,
@@ -235,6 +238,7 @@ impl OnlineCall {
         OnlineCall::JoinSession,
         OnlineCall::GetSession,
         OnlineCall::EndSession,
+        OnlineCall::ListRegions,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -264,6 +268,7 @@ impl OnlineCall {
             OnlineCall::JoinSession => "join_session",
             OnlineCall::GetSession => "get_session",
             OnlineCall::EndSession => "end_session",
+            OnlineCall::ListRegions => "list_regions",
         }
     }
 
@@ -294,6 +299,7 @@ impl OnlineCall {
             | OnlineCall::JoinSession
             | OnlineCall::GetSession
             | OnlineCall::EndSession => OnlineService::Sessions,
+            OnlineCall::ListRegions => OnlineService::Regions,
         }
     }
 }

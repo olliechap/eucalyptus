@@ -48,6 +48,7 @@ message euc.online.v1.ConnectToken 8 server_to_client_key TYPE_BYTES
 message euc.online.v1.ConnectToken 9 private_sealed TYPE_BYTES
 message euc.online.v1.CreatePartyResponse 1 party TYPE_BYTES
 message euc.online.v1.CreatePrivateSessionRequest 1 mode TYPE_UINT32
+message euc.online.v1.CreatePrivateSessionRequest 2 region TYPE_STRING
 message euc.online.v1.CreatePrivateSessionResponse 1 session euc.online.v1.Session
 message euc.online.v1.DeclineInviteRequest 1 party TYPE_BYTES
 message euc.online.v1.DeleteAccountRequest 1 confirm_account TYPE_BYTES
@@ -71,6 +72,7 @@ message euc.online.v1.LedgerEntry 5 idempotency_key TYPE_BYTES
 message euc.online.v1.LedgerEntry 6 schema_hash TYPE_FIXED64
 message euc.online.v1.ListBlockedResponse 1 blocked repeated euc.online.v1.BlockedAccount
 message euc.online.v1.ListInvitesResponse 1 invites repeated euc.online.v1.PartyInvite
+message euc.online.v1.ListRegionsResponse 1 regions repeated euc.online.v1.Region
 message euc.online.v1.LoginRequest 1 platform TYPE_STRING
 message euc.online.v1.LoginRequest 2 token TYPE_BYTES
 message euc.online.v1.LoginResponse 1 profile euc.online.v1.PlayerProfile
@@ -129,6 +131,8 @@ message euc.online.v1.ProfileBytes 3 stamp_ms TYPE_UINT64
 message euc.online.v1.PutProfileBytesRequest 1 data TYPE_BYTES
 message euc.online.v1.PutProfileBytesRequest 2 expected_revision TYPE_UINT64
 message euc.online.v1.PutProfileBytesResponse 1 profile_bytes euc.online.v1.ProfileBytes
+message euc.online.v1.Region 1 id TYPE_STRING
+message euc.online.v1.Region 2 beacon TYPE_STRING
 message euc.online.v1.Sanction 1 kind euc.online.v1.SanctionKind
 message euc.online.v1.Sanction 2 until_s TYPE_UINT64
 message euc.online.v1.Sanction 3 reason TYPE_STRING

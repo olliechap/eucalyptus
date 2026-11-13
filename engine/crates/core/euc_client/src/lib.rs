@@ -59,6 +59,8 @@ mod online_events;
 mod overlay;
 mod play;
 #[cfg(feature = "online")]
+mod region;
+#[cfg(feature = "online")]
 mod roaming;
 mod run;
 #[cfg(feature = "gameplay-vfx")]
@@ -83,6 +85,8 @@ pub use lobby::{lobby_members, session_id, session_key, session_row};
 #[cfg(feature = "online")]
 pub use online_events::{online_call, online_failure, report_online_error};
 pub use overlay::OVERLAY_NODE_ID;
+#[cfg(feature = "online")]
+pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
 pub use run::{frame, run, start_game, Game};

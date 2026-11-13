@@ -30,7 +30,10 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   list, a join token under a per-session key in the connect token's `user_data`, `JoinGate` for
   dedicated servers, and per-account and per-server mint limits held within half of a server's
   used-token cache.
-- **Missing:** everything from ONLN-05 on, and friends (ONLN-14).
+- The beacon's reply caps, the `online-beacon` process, the `Regions` service and the first live
+  `online.*` settings (ONLN-15, review).
+- **Missing:** fleet allocation (ONLN-05), read and connection limits (ONLN-16), everything
+  from ONLN-07 on, and friends (ONLN-14).
 
 ## Work packages
 
@@ -127,7 +130,7 @@ each listed method is `Unimplemented`; N7, a stale reply never logs out a newer 
 (`tests/login_integration.rs`); `a_stale_reply_never_clears_a_newer_session`
 (`euc_online/tests/contract.rs`). Left for later WPs: N8 (open the key file with `O_NOFOLLOW`,
 `fstat`, read at most 33 bytes) with the next change to `euc_online::dev`; N9 (connection limits,
-timeouts and age on the tonic server) with ONLN-05; N10's `fields.lock` for RPCs and indexing
+timeouts and age on the tonic server) with ONLN-16; N10's `fields.lock` for RPCs and indexing
 tokens by expiry, with persistence; N10's generated `Ledger`, `Matchmaker`, `Parties` and `Voice`
 server traits, unused until their WPs (harmless; each WP either serves its trait or the generator
 stops emitting it). The N1 residual (reviews/onln02fu-pr302-review.md): framing faults that tonic
@@ -196,14 +199,14 @@ What is stored, for how long, and where it goes on export and deletion: the tabl
 
 Not here: friends (ONLN-14); platform friend import and platform block lists; lobbies and the
 ready check; party voice; the shared ticket; cross-play on the party; read rate limits and
-connection limits (ONLN-05); server streaming (ONLN-08); persistence; the agent surface.
+connection limits (ONLN-16); server streaming (ONLN-08); persistence; the agent surface.
 
 **Tests.** The contract suite (`euc_online::contract`) against `FakeOnline` and the service through
 `GrpcWebTransport`: the review's list (Tests). Store unit tests for the caps, eviction, sweeps,
 concurrent accepts and writes racing a deletion; `debug_redacts_names` with canaries.
 
 **Settings.** None added. `online.party_cap` is read by key and stays without `live: true` until
-ONLN-05.
+ONLN-15, which hands the services the game's saved values.
 
 **Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo test -p euc_online -p euc_online_svc --features euc_online/tools,euc_online_svc/tools`; `cargo run -p xtask -- proto --check`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
@@ -270,7 +273,7 @@ Person check: the key derivation, the tag and the gate against reviews/onln04-ex
 **Still open.**
 - Two join keys valid at once for rotation (the key id is in place), and the connect-token key's 24 h rotation, which needs transport's two-key acceptance.
 - Handing a server its session key at allocation (ONLN-05).
-- One minting authority per server when the services run more than one replica (ONLN-05, ONLN-08).
+- One minting authority per server when the services run more than one replica (ONLN-05, which keeps one mint bucket per allocated server; ONLN-08).
 - Per-server connect-token keys (transport, Risks).
 
 **Built.** `euc_online::join` and `euc_online::session` (the rules inside `Social`, shared by the
@@ -285,30 +288,35 @@ the burst at twice the rate, R4's bound allows at most 108 tokens a second at a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-04, PKG-03 | todo |
+| P3b | L | ONLN-04, PKG-03, ONLN-15 | todo |
 
-**Goal.** Dedicated servers allocated on a local Agones cluster (`Ready` to `Allocated`) from the
-server container image, in two regions for the closed playtest. Each region runs a ping beacon
-(`euc_online::BeaconResponder`) and the services publish its endpoint per region to clients. The
-beacon process caps replies per source, keyed by IPv4 address and IPv6 /64, with a token bucket in a
-fixed table indexed by a per-process keyed hash (transport's keyed hash), plus a global cap. The
-cap's rate and burst are a new setting in `online-services.settings.ron`, live in this WP. The
-dedicated server reaches the Agones sidecar's REST port with `euc_online`'s HTTP/1.1 reader
-(ONLN-11), never a third one. If the sidecar client cannot live in `euc_online`, this WP moves that
-reader into a new shared crate `euc_http` (L0, its own `layers.ron` row and review) and files the
-telemetry WP that moves `HttpsTransport` onto it (reviews/onln11-expansion-review.md, Q1).
+Resolution (delegated review, 2026-11-13; reviews/onln05-expansion-review.md): the outline row
+was about 2.5 L and is split in three. The beacon's reply cap, the region list and the live
+`online.*` settings are ONLN-15, which lands first; the read limits and N9 are ONLN-16. This row
+keeps allocation.
 
-**Tests.** Allocation integration on a local cluster; a beacon caps replies to one source and keeps
-answering others.
+**Goal.** A private session's first join allocates a dedicated server on a local Agones cluster
+(`Ready` to `Allocated`) from the PKG-03 server image, run unmodified and pinned by digest, in
+two regions for the closed playtest, each with ONLN-15's capped beacon deployed. `Fleet` in
+`euc_online_svc::fleet` (`StaticFleet`, and `AgonesFleet` over the Kubernetes API with
+`euc_online`'s `http1`, plain HTTP only to a loopback URL in a `tools` build). The store's lock
+is never held across an allocation; there is one mint bucket per allocated server, a per-account
+allocation limit, and every end path releases the server. The server's side is
+`euc_online::agones`: the sidecar client on `http1` and a `FleetAgent` whose poll never blocks
+the server's loop. The session's join key reaches the server in the allocation's annotations
+and the server reads only its own (ruling R1). The cluster files live in
+`euc_online_svc/cluster/`, pinned and hashed, with keys made at run time and none in the
+repository. Conditions: reviews/onln05-expansion-review.md, R1 to R5 and R9 to R11.
 
-**Done when.** `cargo test -p euc_online_svc`; the local cluster script runs; `cargo run -p xtask -- ci`.
+**Tests.** A faked Kubernetes API and a faked sidecar in `xtask ci`; allocation integration and
+the beacon's cap on the local cluster, `#[ignore]`d and run by the cluster script, failing when
+the cluster is down, with the log in the Built note; the ruling's mutations (R10).
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; the local cluster script runs;
+`cargo run -p xtask -- ci`.
 
 **Review.** Deploying outside a local cluster is a person's step. No beacon is reachable outside a
-local cluster until the per-source cap is in.
-
-The services gain per-account rate limits on the `Parties` and `Social` reads beside N9's
-connection limits, and read the game's resolved `online.*` settings by key, which turns
-`online.party_cap` live (reviews/onln03-expansion-review.md, Q4).
+local cluster until the per-source cap is in. The PR gets its own key-handling review against R1.
 
 ### ONLN-06 Region ping beacons
 
@@ -337,13 +345,13 @@ best one (What to build items 3 and 16; the budget row of 5 samples before queue
 4. `PingVector::pick(max_rtt_ms, preferred)`: the first preferred region at or under the limit, or
    none; with no preference the lowest median at or under it, ties by region id.
    `online.max_rtt_ms` and `online.region` both stay not live until the WP that reads them
-   (ONLN-05 or ONLN-08).
+   (ONLN-15).
 
 Not here: where the beacon list comes from and the client's region pick for private sessions
-(ONLN-05, which publishes each region's beacon endpoint and is the first to read `online.region`
-and `online.max_rtt_ms`); sending the vector with the ticket (ONLN-08); running a beacon process
-(ONLN-05); the per-source reply cap (ONLN-05, before any beacon is reachable outside a local
-cluster).
+(ONLN-15, which publishes each region's beacon endpoint and is the first to read `online.region`
+and `online.max_rtt_ms`); sending the vector with the ticket (ONLN-08); the beacon process and
+the per-source reply cap (ONLN-15, before any beacon is reachable outside a local cluster);
+deploying beacons on the local cluster (ONLN-05).
 
 **Tests.** `beacon_answers_only_pings` (every other length, every changed header byte, random
 packets), `beacon_first_byte_is_not_mnp_quic_or_stun`, `beacon_drops_low_source_ports`; the
@@ -581,6 +589,139 @@ stays behind the spec's privacy review, and platform block lists join `blocked_b
 platform bridges land. Rulings: reviews/onln03-expansion-review.md.
 
 **Spec.** What to build 9 and 11; Known traps; Human review required.
+
+### ONLN-15 Beacon cap, region list and live online settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ONLN-04, ONLN-06 | review |
+
+Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q5, Q6,
+R6 to R8).
+
+**Goal.** A region's beacon caps its replies per source and in total before any beacon process
+exists anywhere; the services tell clients each region's beacon endpoint; a session runs in the
+region its leader picks; and the services and the beacon read the game's saved `online.*`
+settings by key, which is what lets any of them be live.
+
+**Done when.** `cargo test -p euc_transport -p euc_online -p euc_online_svc -p euc_client
+--features euc_client/online`; `cargo run -p xtask -- proto --check`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Binding a beacon beyond loopback, or deploying one, is a person's step.
+
+**Built.**
+- **The limiter (R6).** `euc_transport::SourceLimiter` (`limiter.rs`, re-exported):
+  `new(key, buckets, rate, burst)` and `allow(ip, now)`, keyed by `limiter_source` exactly as
+  before (an IPv4 address, an IPv6 /64, IPv4-mapped as IPv4). `keyed_hash64` stays
+  `pub(crate)` and the limiter exposes no hash. `Endpoint` builds it with 256, 20.0 and 40.0; a
+  pure move. TRAN-14's tests are unedited; `the_handshake_limiter_admits_forty_then_twenty_a_second`
+  pins 40, 20 and 256 as literals. No handshake behaviour, number or hash changed.
+- **The cap.** `BeaconResponder::with_limits(io, BeaconLimits, key)`: a `SourceLimiter` of
+  `BEACON_LIMITER_BUCKETS` (4,096) buckets and one global bucket whose burst is a second of its
+  rate. Only a ping that would be answered takes a token; the source is checked first, so a
+  capped source takes nothing from the global budget. `BeaconStats::capped` counts the pings
+  left unanswered. `BeaconResponder::new` stays uncapped, for tests and loopback.
+- **The process.** `online-beacon` in `euc_online_svc`: one thread, a plain UDP loop, no async
+  runtime, the caps always on, a random key per process that is never printed or stored, and
+  a count line a minute that names no source.
+- **Regions (R8).** `region.proto`: `Regions.ListRegions` returns each region's id and beacon
+  `ip:port`, behind the same `Authenticator` (no open path;
+  `only_the_exact_login_path_is_open` lists it). `CreatePrivateSessionRequest.region` (field 2):
+  an id the services list; empty takes the first; anything else is `InvalidArgument` "unknown
+  region", checked before any party rule so the answer is the same for every caller. A join's
+  `ServerAllocation.region` is the session's. `euc_online::RegionTable` holds the rule for the
+  fake and the service alike. `fields.lock` holds the new fields; `proto --check` passes.
+- **The client.** `OnlineClient::list_regions`, `create_private_session_in`, and
+  `RegionChoice`: `from_settings` reads `online.region` and `online.max_rtt_ms` by key,
+  `pinger` builds a `RegionPinger` from the listed beacons, `pick` applies ONLN-06's rule.
+  `euc_client` (feature `online`) feeds it: `Client::region_choice()` and
+  `euc_client::region_choice(&PlayerSettings)` build it from the client's resolved settings,
+  read when called.
+- **Region ids (review C3).** `valid_region_id` is 1 to 16 bytes of `[a-z0-9-]`, starting
+  with a letter or digit: no looser than telemetry's `valid_region`, so a session in any
+  region can be reported in `online.session`. A cloud zone with a longer name, such as
+  `germanywestcentral`, gets a short fleet id of its own.
+- **One session server until ONLN-05.** Every region's session is served by the one
+  `--session-server`, whatever region it names: the region is checked and carried in the
+  allocation, and nothing yet places a server in it.
+- **Settings (R7).** `OnlineSettings` reads the game's saved values
+  (`config/online-services.ron`) named by `--settings`; a flag overrides the file. New rows,
+  live: `online.beacon_reply_rate` (10), `online.beacon_reply_burst` (20),
+  `online.beacon_global_rate` (5,000). Turned live because a binary or the client now reads
+  them by key: `online.party_cap`, `online.mint_per_account`, `online.mint_per_server_s`,
+  `online.region` (a profile row the client reads through `Client::region_choice`), and
+  `online.fleet_regions` (when it is not empty every `--region` id must be one it names, or the
+  services refuse to start). `online.allocation_timeout_s` is ONLN-05's.
+- **`online.max_rtt_ms` stays not live (review C1).** It is a game row with no player scope,
+  and the client has no source for a game's saved value of such a row: `PlayerSettings` holds
+  the player's rows and resolves this one to its default (150). `RegionChoice` reads it by key,
+  so it turns live with the WP that gives the client the game's saved values; the matchmaking
+  service will also read it (ONLN-08).
+- **The services binary.** `--region <id>=<beacon ip:port>` once per region and `--settings`.
+  With no `--region` it lists none and sessions run in `--session-region`, as before.
+- **Tests.** `euc_transport`: `limiter.rs` unit tests and the pinned handshake test.
+  `euc_online/tests/beacon_cap.rs` (eight: one source capped and another answered, a new port
+  and an IPv6 /64 are the same source, the global cap, a capped source takes no global token,
+  invalid packets take none, the settings reader). `tests/region.rs` (five). The contract
+  suite gains `regions_are_listed_and_a_session_runs_in_the_one_it_names`, run against the fake
+  and the service. `euc_online_svc/tests/beacon_bin.rs` (the real process: one source capped
+  while `127.0.0.2` is still answered, caps from the settings file, a flag over the file, bad
+  arguments), `tests/region_args.rs`, and the `settings.rs` unit tests. `euc_client`
+  (`src/region.rs`, with `online`): `the_profiles_region_reaches_the_choice` (a saved profile
+  `online.region` reaches the choice, a game that hides the row leaves it unset, and the ping
+  limit is the default) and `every_region_id_is_a_region_telemetry_reports`.
+- **Mutations that fail a test.** The per-source cap ignored; the global cap ignored; an unknown
+  region accepted; the allocation naming the host's region; `ListRegions` open without a token;
+  a region id allowed to start with `-` (`every_region_id_is_a_region_telemetry_reports`).
+- **Earlier WPs' tests this changes.** None is weakened (`reviews/onln15-pr421-review.md`):
+  - `beacon_drops_low_source_ports` (ONLN-06) adds `capped: 0` to an exact comparison;
+  - `euc_online/tests/join_keys.rs` (ONLN-04) names the new request field, empty;
+  - `euc_online_svc/tests/auth_paths.rs`: `NOT_LOGIN` gains `Sessions/CreatePrivateSession`
+    and three `Regions` paths;
+  - `euc_online_svc/tests/login_integration.rs`: the real harness runs with two regions, the
+    first `local`, the old one;
+  - `euc_online/tests/contract.rs`: the fake's regions and the method path list;
+  - `euc_telemetry/tests/net_events.rs` (TELE-04): the append-only guard gains the two new
+    values, and the call count goes from 25 to 26;
+  - xtask's proto test counts 8 files, not 7.
+- **Telemetry's vocabulary (TELE-04).** `online.error` gains the call `list_regions` and the
+  service `regions` (`OnlineCall::ListRegions`, `OnlineService::Regions`), since the client's
+  map from SDK methods to telemetry names has no wildcard. Both are appended values of closed
+  lists; the registry golden `engine_events.json` is regenerated with them and nothing else
+  in it changes.
+- Provisional on: ONLN-04, ONLN-06 (review).
+
+Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated review,
+2026-11-13), which records the person check on new crates.
+
+**Still open.**
+- The beacon's wall clock is the IO edge's (`NetInstant::now`), which can step; a step back
+  refills nothing and a step forward refills at most one burst.
+- A spoofed flood over `online.beacon_global_rate` makes a beacon leave real pings
+  unanswered. That is availability, not amplification: a client then finds no region under
+  its limit and an empty region falls back to the first. The per-minute counts show it.
+- `Regions.ListRegions` is in ONLN-16's per-account read limits.
+- `online.max_rtt_ms` turns live when the client reads the game's saved values (above).
+
+### ONLN-16 Service read limits and connection limits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ONLN-03 | todo |
+
+Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q6).
+
+**Goal.** Per-account rate limits on the `Parties` and `Social` reads
+(reviews/onln03-expansion-review.md, Q4) and on `Regions.ListRegions` (ONLN-15 review), and
+ONLN-02's N9: connection limits, timeouts and a
+maximum connection age on the tonic server.
+
+**Tests.** A caller over a read limit gets `ResourceExhausted` while another account is served;
+a connection past its age or idle timeout is closed; more connections than the limit are
+refused.
+
+**Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 
