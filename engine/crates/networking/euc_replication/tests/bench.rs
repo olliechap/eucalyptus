@@ -522,8 +522,11 @@ fn replay_fixture(
         })
         .collect();
     let file = ReplayFile::default();
+    // `WhenBehind::Stop`, a live server's mode: the tick never waits for the writer thread, so
+    // no measured tick holds a wait. A writer that fell behind would stop the recording, which
+    // the check after the loop would fail on.
     let mut d = ReplayDesc::new(9);
-    d.when_behind = WhenBehind::Wait;
+    d.when_behind = WhenBehind::Stop;
     s.server
         .core
         .start_replay(d, Box::new(file.clone()))
@@ -618,8 +621,16 @@ fn run_replay_append(name: &str, heavy: bool) {
     // three runs: a tick the machine's scheduler interrupted reads slow in one run only. The
     // mean and the samples are the first run's, as measured.
     let mut least = took.to_vec();
+    // Each run's worst tick and how many of its ticks were over the hard limit, as measured.
+    let over = |run: &[f64]| {
+        let worst = run.iter().copied().fold(0.0, f64::max);
+        let count = run.iter().filter(|t| **t > 0.0003).count();
+        format!("{:.3} ms ({count} over 0.3 ms)", worst * 1e3)
+    };
+    let mut runs = vec![over(took)];
     for _ in 0..2 {
         let (again, ..) = replay_fixture(ticks, heavy);
+        runs.push(over(&again[120..]));
         for (l, a) in least.iter_mut().zip(&again[120..]) {
             *l = l.min(*a);
         }
@@ -633,13 +644,6 @@ fn run_replay_append(name: &str, heavy: bool) {
         .map(|c| c.iter().sum::<f64>() / 60.0)
         .collect();
     let mean = took.iter().sum::<f64>() / took.len() as f64;
-    let worst = |key: bool| {
-        took.iter()
-            .zip(keyframes)
-            .filter(|(_, k)| **k == key)
-            .map(|(t, _)| *t)
-            .fold(0.0, f64::max)
-    };
     let keys: Vec<String> = took
         .iter()
         .zip(keyframes)
@@ -669,12 +673,12 @@ fn run_replay_append(name: &str, heavy: bool) {
     let seconds = ticks as f64 / 60.0;
     let per_player_minute = |n: u64| n as f64 / 1024.0 / 150.0 / (seconds / 60.0);
     println!(
-        "{name}: mean {:.4} ms a tick; worst tick {:.3} ms (least of three runs; {:.3} ms in \
-         the first alone); keyframe ticks {} ms; writer thread {:.2} ms of compression a second of session; file {:.1} KB/s, \
+        "{name}: mean {:.4} ms a tick; worst tick {:.3} ms (least of three runs; each run's \
+         worst: {}); keyframe ticks {} ms; writer thread {:.2} ms of compression a second of session; file {:.1} KB/s, \
          {:.1} KB a player-minute ({:.1} raw), keyframes {:.1}% of the raw records",
         mean * 1e3,
         worst_least * 1e3,
-        worst(true).max(worst(false)) * 1e3,
+        runs.join(", "),
         keys.join(", "),
         compress * 1e3 / seconds,
         manifest.bytes as f64 / 1024.0 / seconds,

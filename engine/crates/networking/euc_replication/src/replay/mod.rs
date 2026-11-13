@@ -106,12 +106,12 @@ pub type ReplayOut = Box<dyn std::io::Write + Send>;
 
 /// The world resource a server's host inserts to have [`crate::ReplicationPlugin`] record the
 /// session: the description and where the bytes go. The plugin takes both at its first send,
-/// and only when `repl.replay.enabled` is on; with the setting on and no `ReplaySink`, it logs
+/// and only when `repl.replay.enabled` is on; with the setting on and no `ReplayRequest`, it logs
 /// once and records nothing. The host ends the recording with
 /// [`crate::ReplicationServer::finish_replay`].
-pub struct ReplaySink(std::sync::Mutex<Option<(ReplayDesc, ReplayOut)>>);
+pub struct ReplayRequest(std::sync::Mutex<Option<(ReplayDesc, ReplayOut)>>);
 
-impl ReplaySink {
+impl ReplayRequest {
     pub fn new(desc: ReplayDesc, out: impl std::io::Write + Send + 'static) -> Self {
         Self(std::sync::Mutex::new(Some((desc, Box::new(out)))))
     }
@@ -122,13 +122,13 @@ impl ReplaySink {
     }
 }
 
-impl std::fmt::Debug for ReplaySink {
+impl std::fmt::Debug for ReplayRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReplaySink").finish_non_exhaustive()
+        f.debug_struct("ReplayRequest").finish_non_exhaustive()
     }
 }
 
-impl euc_ecs::Resource for ReplaySink {}
+impl euc_ecs::Resource for ReplayRequest {}
 
 /// A recording to start: [`crate::ReplicationServer::start_replay`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

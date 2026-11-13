@@ -1084,9 +1084,9 @@ impl std::io::Write for ReplayFile {
 }
 
 /// REPL-09: the plugin records when `repl.replay.enabled` is on and the host has inserted a
-/// `ReplaySink`, and in no other case. Returns the recording's ticks and the file.
+/// `ReplayRequest`, and in no other case. Returns the recording's ticks and the file.
 fn plugin_recording(enabled: bool, sink: bool, late: bool) -> (Option<u64>, Vec<u8>) {
-    use euc_replication::{ReplayDesc, ReplaySink, ReplicationConfig, WhenBehind};
+    use euc_replication::{ReplayDesc, ReplayRequest, ReplicationConfig, WhenBehind};
     let net = LoopbackNet::new();
     let (world, endpoint, events) = host_parts(true, &net, SERVER_PORT);
     let registry = Arc::new(builder().finish(&mut world.lock().unwrap()).unwrap());
@@ -1121,7 +1121,7 @@ fn plugin_recording(enabled: bool, sink: bool, late: bool) -> (Option<u64>, Vec<
         world
             .lock()
             .unwrap()
-            .insert_resource(ReplaySink::new(d, file.clone()));
+            .insert_resource(ReplayRequest::new(d, file.clone()));
     };
     if sink && !late {
         insert(&world);

@@ -182,7 +182,7 @@ pub use relevancy::{
 };
 pub use replay::{
     reads_as_personal, ReplayDesc, ReplayHeader, ReplayManifest, ReplayOut, ReplayReader,
-    ReplaySink, ReplaySource, WhenBehind, BLOCK_BYTES, KEYFRAME_SECONDS, MAX_BLOCK_BYTES,
+    ReplayRequest, ReplaySource, WhenBehind, BLOCK_BYTES, KEYFRAME_SECONDS, MAX_BLOCK_BYTES,
     MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
     PERSONAL_WORDS, REPLAY_FORMAT_VERSION,
 };
