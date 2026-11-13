@@ -1078,6 +1078,36 @@ Before any external playtest relies on the batched backend or ACHT-04's rotating
 
 **Resolution.** Open. If the loss reproduces on quiet hardware, it blocks TRAN-19.
 
+### TRAN-20 Find the malformed packet every honest connection counts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** An investigation. In the `cross_continent` soaks (`euc_gameplay_net`'s
+`tests/anticheat.rs`, 8 bots), every honest connection's `malformed_packets` counter grows by
+one at about server tick 488, eight seconds in, and never again. Anti-cheat files it as an
+`Info` event, code 9 (ACHT-10, M5): `ci-logs/acht10-two-minute.log` and
+`ci-logs/netc22-soaks.log` show it. Find which datagram it is and why an honest client's
+connection counts it: the conditioner, a stale handshake datagram, a keep-alive or probe, or a
+fault in the endpoint's accounting.
+
+**Scope.**
+- Name the datagram and the branch in `endpoint.rs` that counts it.
+- If it is a fault, fix it here when the fix is small, or file the fix. If it is expected, say
+  what an honest connection can count and how often.
+- No change to the handshake, AEAD, keys, replay window or packet formats without a plan and a
+  person's review (module rule 3).
+
+**Tests.** A test that reproduces the count on one loopback connection with the soak's link,
+and asserts the cause.
+
+**Done when.** The result is written here and in ACHT-10's Built note, and ACHT-07 has it
+before code 9 (`MALFORMED_PACKETS`) is used as evidence. `cargo test -p euc_transport`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Filed by the ACHT-10 PR review (N1, 2026-11-13).
+
 ### TRAN-21 The round trip recovers after a step up in latency
 
 | Milestone | Size | Depends on | Status |
