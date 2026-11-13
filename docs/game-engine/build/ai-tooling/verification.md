@@ -213,7 +213,10 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
     The report marks which rule was judged. The strict rule turns on pre-merge when NETC-25
     lands.
 
-  The report gives the server's synthesised and late input counts per client.
+  The report gives the server's synthesised and late input counts per client. A shot is dated by
+  the first tick in its frame's prediction whose counter passed it, so a shot that a rollback
+  re-simulates keeps the tick it was fired on (dated by the newest tick instead, 7 of the 43
+  sat 9 or 10 ticks from their late frame).
 - **Report-only.** Server tick time (p50, p95, p99 of the server `App`'s tick only,
   `judged: false`; the verdict is a person check on reference hardware with MCP-23's real-UDP
   run and TRAN-19), interpolation starvation, re-simulated tick share, upstream bytes, bytes
@@ -222,16 +225,29 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
   link, seed 1, 10 simulated seconds, run twice and equal apart from wall-time fields. 30 s
   did not fit the wall cap in debug: a 30 s run took 203 s and a 10 s run 81 to 86 s on the
-  build VM (4 cores) while a full CI ran beside it. SOAK_SHORT_WALL It writes no file.
+  build VM (4 cores) while a full CI ran beside it. The test binary took 171 s for its five tests, the short soak's two 16-client runs among them, also beside a full CI. It writes no file.
 - **The full form** (C6): `cargo run --release -p xtask -- soak net --minutes 10 --clients 16
   --seed 1` (the `net-soak` binary of `euc_verify_bots`), and exactly the approved
   `gate.net_soak` entry in `verify/gates/engine.ron`. The report is
   `engine/target/soak/net_soak.json`, overwritten each run and at most 1 MB (per-second rows in
   a ring of 900). No `engine/ci` change.
-- **First numbers** (`ci-logs/SOAK_REPORT_FILE`, 10 simulated minutes, release, this build
-  VM): SOAK_NUMBERS
-- **Disk and time** (C8): the release build reuses `target/release` and added SOAK_DISK; the
-  full run took SOAK_WALL of the gate's 3,600 s.
+- **First numbers** (`ci-logs/ver05-soak-final.txt`, 10 simulated minutes, release, this build
+  VM): the run fails on two criteria (below) and meets every other:
+  - downstream per client (UDP payload): worst average 22,715 B/s against 24,000, worst
+    second 24,870 B against 48,000; with IP and UDP headers 24,395 B/s. Upstream 6,224 B/s;
+  - snapshots: 20,447 B/s over 32 relevant entities (639 B/s each); `NetPawn` 10,152 B/s,
+    `NetWeapon` 971, `NetPawnMotion` 911, the rest under 20;
+  - corrections: 79,142, 0 visible snaps; distance p50 0.031 m, p99 0.455 m, largest
+    1.600 m against a 2.0 m snap distance; 706,572 re-simulated ticks;
+  - hit verdicts: 26,881 shots, 23,869 confirmed hits; shot to verdict at the client p50 10,
+    p99 12, largest 13 ticks (fence 13 and 14); 0 within the spec row's 7 ticks (reported);
+  - interpolation: 64 starved frames of 576,000;
+  - server tick (wall time, not judged): p50 967 µs, p95 1,361 µs, p99 1,651 µs;
+  - the end state: every client's copies within 0.000 m of the server's.
+
+  Two runs of the same head give the same report apart from wall time.
+- **Disk and time** (C8): the release build reuses `target/release` and added about 540 MB (1,171 MB to 1,710 MB; the first build took 10 min 30 s); the
+  full run took 456 s on 4 cores, beside a full CI, of the gate's 3,600 s.
 - **Netcode.** `ReconcileReport::max_drawn_snap_m`, the largest drawn correction of a
   reconcile. Report-only: nothing reads it but the soak. Not on the agent surface, so the
   catalogue is unchanged.
@@ -243,9 +259,9 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   rule and with one unfired shot unexplained, and expects `unfired_shots` to fail each time.
 - **The gate is red, as it should be.** The first 10 minute run failed two criteria, and each
   is an engine defect with its own WP on the P3b → P4 gate. No criterion was loosened.
-  - `unfired_shots`: SOAK_UNFIRED. A press in an input frame that arrives a tick late is
+  - `unfired_shots`: 43 of 26,881 shots (about 1 in 600), every one within a tick of a synthesised server input frame for its client. A press in an input frame that arrives a tick late is
     lost; cause and figures are in NETC-25's scope.
-  - `anticheat`: SOAK_AC movement `Review` findings on honest clients walking against another
+  - `anticheat`: 6 movement `Review` findings on honest clients walking against another
     pawn (the first at 4.38 m/s against 4.2). ACHT-12, filed in the anti-cheat build spec.
     This is the ACHT-10 ruling's M10 at 16 clients.
 
