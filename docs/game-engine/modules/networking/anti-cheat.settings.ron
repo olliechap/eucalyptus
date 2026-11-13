@@ -15,6 +15,7 @@
             default: 1.05,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -27,6 +28,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -41,6 +43,7 @@
             scope: Game,
             cost: [Cpu],
             phase: 3,
+            live: true,
             spec: "What runs on the tick",
         ),
         (
@@ -113,6 +116,7 @@
             default: 0.97,
             scope: Game,
             phase: 6,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -123,19 +127,23 @@
             kind: Toggle,
             default: false,
             scope: Game,
+            restart: true,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
             key: "anticheat.heartbeat_s",
             name: "Integrity heartbeat",
-            help: "How often the client's integrity provider reports in. With integrity required, the server disconnects a client after twice this with no report; client and server use the same value.",
+            help: "How often the client's integrity provider reports in. With integrity required, the server disconnects a client after twice this with no report; the server sends its value to each client at connect; a change applies at the next server start.",
             section: "Integrity",
             kind: Int(min: 5, max: 120),
             default: 30,
             unit: "s",
             scope: Game,
+            restart: true,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -147,6 +155,7 @@
             default: true,
             scope: Game,
             phase: 6,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -159,6 +168,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -171,6 +181,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -182,6 +193,7 @@
             default: 3,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -193,6 +205,7 @@
             default: 0.02,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -204,6 +217,7 @@
             default: 10,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -215,6 +229,7 @@
             default: 10,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -226,6 +241,7 @@
             default: 32,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -237,6 +253,7 @@
             default: 0.25,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -249,6 +266,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -261,6 +279,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -272,6 +291,7 @@
             default: 5,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -284,6 +304,7 @@
             unit: "s",
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -295,6 +316,7 @@
             default: 0.3,
             scope: Game,
             phase: 3,
+            live: true,
             spec: "Data formats and schemas",
         ),
     ],

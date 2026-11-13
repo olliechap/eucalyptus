@@ -18,6 +18,17 @@
 //! [`IntegrityProvider::attest`] then only returns the cached digests. No vendor SDK is linked
 //! and there is no `VendorPlugin` (anti-cheat spec, AC-D5: a later task with a person's review).
 //! The crate is `side = "client"`, so no dedicated-server build links it.
+//!
+//! On the wire (ACHT-10), [`IntegrityClientPlugin`] holds the provider, hashes a
+//! [`SignedBuild`] on a background job at app start, attests once after replication's `Hello`
+//! passes and heartbeats at the interval the server sends.
+
+mod plugin;
+
+pub use plugin::{
+    IntegrityClient, IntegrityClientCounts, IntegrityClientPlugin, IntegrityPluginError,
+    ProviderSource, HEARTBEAT_S_RANGE, INTEGRITY_CLIENT_PLUGIN,
+};
 
 use std::fs::File;
 use std::io;

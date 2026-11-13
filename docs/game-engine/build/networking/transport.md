@@ -860,7 +860,7 @@ does not spend the victim's budget.
 **Done when.** `cargo test -p euc_transport`; ACHT-04's flood bench on the batched UDP path in
 release, reported in the Built note; `cargo run -p xtask -- ci`. (Changed from
 `-p euc_transport -p euc_anticheat` by the plan ruling: wiring the counters into anti-cheat's
-validators is ACHT-10's.)
+validators is ACHT-10's, now built.)
 
 **Review.** Ruled in `reviews/acht04-pr382-review.md` (Resolution, delegated review,
 2026-11-09). Planned in `expansions/tran17-plan.md` and ruled in `reviews/tran17-plan-review.md`.
@@ -922,7 +922,8 @@ validators is ACHT-10's.)
     but every source gets a fresh bucket, the inbox fills (3.62 million inbox drops) and **the
     honest peers on that thread are starved: 0 of 4,000 inputs on time** in those ticks. The
     weakness exists on main without TRAN-17; TRAN-18 owns it.
-- **Not done here.** Wiring the counters into anti-cheat's validators is ACHT-10's.
+- **Not done here.** Wiring the counters into anti-cheat's validators was ACHT-10's (review):
+  `Info` once per `anticheat.event_interval_s`, no threshold.
 
 ### TRAN-18 Bound a port-rotating flooder on the IO threads
 

@@ -1,6 +1,8 @@
 //! ACHT-02 on a networked session: the server's motion record and fire buckets read by
-//! anti-cheat's movement, fire-bucket and unmatched-claim validators, ticked with netcode's
-//! `ServerInputs::tick` after the world schedule, as a game host runs them.
+//! anti-cheat's validators, run by `AntiCheatServerPlugin` in the server loop with the integrity
+//! monitor (ACHT-10): every engine validator, ticked with netcode's `ServerInputs::tick` after
+//! the world schedule, on a dev server that requires integrity and accepts the clients'
+//! `DevNull` attestation.
 //!
 //! - The soak: 8 bots on `cross_continent`, predicting and rolling back, run the course (sprint,
 //!   jump, crouch, slide, ladder, mantle, fall) and fire every weapon, with respawns, warps and
@@ -25,12 +27,12 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
+use common::ac::{installed, with_anticheat, HEARTBEAT_S};
 use common::*;
 use euc_anticheat::{
-    AntiCheatServer, AntiCheatSettings, CaseBook, CheckCounters, FireRateValidator, LosSampler,
-    LosStats, MatchId, MovementValidator, Severity, UnmatchedClaimValidator, UnmatchedThresholds,
-    ViolationEvent, ViolationKind,
+    AntiCheatHandle, CheckCounters, LosStats, Severity, ViolationEvent, ViolationKind,
 };
+use euc_anticheat_integrity::IntegrityClient;
 use euc_ecs::{Entity, World};
 use euc_gameplay::{CharacterMovement, MovementMode, CAMERA, LOUDNESS, RESPAWN};
 use euc_gameplay::{CombatPlugin, MovementParams, RespawnRequest, TagRegistry, TagTable};
@@ -45,7 +47,7 @@ use euc_kernel::FramePhase;
 use euc_netcode::{FireBucket, LagCompensator, ServerInputs, ServerMotion, ServerRecord};
 use euc_physics::{PhysicsWorld, WorldTransform, SYNC_OUT};
 use euc_replication::ReplicationRegistry;
-use euc_transport::{ConnectionId, NetConditioner};
+use euc_transport::NetConditioner;
 
 const AUTO: &str = r#"(
     name: "ac_auto",
@@ -161,60 +163,28 @@ struct Watch {
     counters: Arc<CheckCounters>,
     events: Arc<Mutex<Vec<ViolationEvent>>>,
     los: Arc<Mutex<LosStats>>,
+    server: AntiCheatHandle,
+    clients: Vec<IntegrityClient>,
 }
 
 impl Watch {
+    /// The scene's anti-cheat plugin (`common::ac`): the events it files each server tick.
     fn attach(scene: &mut Scene) -> Self {
-        let counters = Arc::new(CheckCounters::default());
-        let mut ac = AntiCheatServer::new(MatchId(2), HZ, 1.0, CaseBook::default());
-        ac.register_validator(Box::new(MovementValidator::new(
-            1.05,
-            Arc::clone(&counters),
-        )));
-        ac.register_validator(Box::new(FireRateValidator::new(Arc::clone(&counters))));
-        ac.register_validator(Box::new(UnmatchedClaimValidator::new(
-            UnmatchedThresholds::default(),
-            Arc::clone(&counters),
-        )));
-        let settings = AntiCheatSettings::default();
-        let los = LosSampler::new(settings.los_sample_n, settings.los_max_per_tick);
-        let los_stats = los.stats_handle();
-        ac.register_validator(Box::new(los));
+        let installed = installed().expect("a scene built with `with_anticheat`");
         let events: Arc<Mutex<Vec<ViolationEvent>>> = Arc::default();
-        let (world, endpoint, out) = (
-            Arc::clone(&scene.server_world),
-            Arc::clone(&scene.server_endpoint),
-            Arc::clone(&events),
-        );
-        let mut last = None;
+        let (handle, out) = (installed.server.clone(), Arc::clone(&events));
         scene.server.frame_loop_mut().add_phase_callback(
-            FramePhase::Tick,
-            10,
+            FramePhase::NetSend,
+            50,
             "test.anticheat",
-            move |_| {
-                let w = world.lock().unwrap();
-                let Some(tick) = w.resource::<ServerInputs>().map(|i| i.tick) else {
-                    return;
-                };
-                if last == Some(tick) {
-                    return;
-                }
-                last = Some(tick);
-                let conns: Vec<ConnectionId> = endpoint
-                    .lock()
-                    .unwrap()
-                    .connections()
-                    .filter(|c| c.is_connected())
-                    .map(|c| c.id())
-                    .collect();
-                ac.tick(&w, tick, &conns);
-                out.lock().unwrap().extend(ac.take_events());
-            },
+            move |_| out.lock().unwrap().extend(handle.take_events()),
         );
         Self {
-            counters,
+            counters: installed.checks.counters,
             events,
-            los: los_stats,
+            los: installed.checks.los,
+            server: installed.server,
+            clients: installed.clients,
         }
     }
 
@@ -316,13 +286,13 @@ fn soak_scene(clients: usize) -> Scene {
         clients,
         |_| NetConditioner::profile("cross_continent").unwrap(),
         false,
-        Setup {
+        with_anticheat(Setup {
             server: soak_server,
             client: soak_client,
             script_for: Some(soak_script),
             place: Some(soak_place),
             ..Setup::pawn()
-        },
+        }),
     );
     scene.connect_and_own();
     scene
@@ -477,6 +447,43 @@ fn assert_clean(watch: &Watch, ticks: u64, hz: u32, bots: usize) {
         watch.summary()
     );
     assert_eq!(watch.restricts(), 0);
+    // ACHT-10: the whole engine set ran through the plugin (input, RPC, movement, fire rate,
+    // unmatched claims, line of sight) with the integrity monitor, and no honest client has a
+    // `Review` of any kind, a case, a notice or a kick.
+    let reviews: Vec<ViolationEvent> = watch
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.severity >= Severity::Review)
+        .cloned()
+        .collect();
+    assert!(reviews.is_empty(), "{reviews:?}");
+    let validators = watch
+        .server
+        .server(|ac| (ac.validators().count(), ac.cases().cases().count()))
+        .unwrap();
+    assert_eq!(validators, (6, 0));
+    let wire = watch.server.wire_counts();
+    println!(
+        "integrity: {wire:?}; monitor {:?}; client heartbeats {:?}",
+        watch.server.integrity_counts(),
+        watch
+            .clients
+            .iter()
+            .map(|c| c.counts().heartbeats_sent)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(wire.policies_sent, bots as u64);
+    assert_eq!((wire.notices_sent, wire.kicks), (0, 0));
+    assert_eq!(watch.server.integrity_counts().connections, bots as u32);
+    assert_eq!(watch.server.internal_errors(), 0);
+    // Every client attested as a dev build and kept its heartbeat through the run.
+    let beats = (ticks / u64::from(hz) / u64::from(HEARTBEAT_S)).saturating_sub(2);
+    for c in &watch.clients {
+        assert!(c.attested());
+        assert!(c.counts().heartbeats_sent >= beats, "{:?}", c.counts());
+    }
 }
 
 #[test]
@@ -498,9 +505,14 @@ fn a_two_minute_soak_of_eight_bots_is_clean() {
 /// blocked.
 #[test]
 fn honest_hits_are_retraced_in_their_view_and_clear() {
-    use euc_gameplay_net::hitreg::{hitreg, run};
+    use euc_gameplay_net::hitreg::run;
     use euc_netcode::HitVerdict;
-    let mut scene = hitreg(4, CLEAN);
+    let mut scene = Scene::with(
+        4,
+        CLEAN,
+        false,
+        with_anticheat(euc_gameplay_net::hitreg::setup()),
+    );
     let watch = Watch::attach(&mut scene);
     let resolved = run(&mut scene);
     let judged = resolved
@@ -558,12 +570,12 @@ fn one_bot(client: fn(&mut World), script: fn(u64) -> &'static [&'static str]) -
         1,
         CLEAN,
         false,
-        Setup {
+        with_anticheat(Setup {
             script,
             server: arm_server,
             client,
             ..Setup::pawn()
-        },
+        }),
     );
     scene.connect_and_own();
     let watch = Watch::attach(&mut scene);
@@ -1010,12 +1022,12 @@ fn an_honest_client_on_cross_continent_stays_below_review() {
         1,
         |_| NetConditioner::profile("cross_continent").unwrap(),
         false,
-        Setup {
+        with_anticheat(Setup {
             script: spray,
             server: arm_server,
             client: arm_client,
             ..Setup::pawn()
-        },
+        }),
     );
     scene.connect_and_own();
     let watch = Watch::attach(&mut scene);
@@ -1066,13 +1078,13 @@ fn pawns_pushing_pawns_are_clean() {
         6,
         CLEAN,
         false,
-        Setup {
+        with_anticheat(Setup {
             server: arm_server,
             client: arm_client,
             place: Some(push_place),
             script_for: Some(push_script),
             ..Setup::pawn()
-        },
+        }),
     );
     scene.connect_and_own();
     let watch = Watch::attach(&mut scene);

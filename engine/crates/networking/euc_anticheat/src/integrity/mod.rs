@@ -15,10 +15,22 @@
 //! No path leaves the client: the attestation, the heartbeat and every event carry only the
 //! subject, digests the server already knows, and reason codes. This crate does no file IO;
 //! the client crate `euc_anticheat_integrity` hashes files.
+//!
+//! On the wire (ACHT-10), the messages travel on anti-cheat's own `anticheat` channel after
+//! replication's `Hello` passes ([`anticheat_channels`], [`IntegrityMessage`]); the server's
+//! [`crate::AntiCheatServerPlugin`] runs the monitor and the client's
+//! `euc_anticheat_integrity::IntegrityClientPlugin` attests and heartbeats.
 
+mod channel;
 mod manifest;
 mod monitor;
 mod wire;
+
+pub use channel::{
+    anticheat_channels, IntegrityChannels, IntegrityLayoutError, IntegrityMessage, IntegrityNotice,
+    MessageError, ANTICHEAT_CHANNEL, INTEGRITY_SCHEMA_NAME, INTEGRITY_SCHEMA_VERSION, KIND_ATTEST,
+    KIND_HEARTBEAT, KIND_NOTICE, KIND_POLICY, MAX_INTEGRITY_MESSAGE,
+};
 
 pub use manifest::{
     module_set_digest, BuildDigest, BuildManifest, ManifestError, BUILD_MANIFEST_VERSION,

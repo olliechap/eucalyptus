@@ -259,12 +259,7 @@ pub fn setup() -> Setup {
         place: Some(place),
         script_for: Some(script_for),
         aim: Some(aim_chest),
-        server_netcode: None,
-        client_netcode: None,
-        frames_per_tick: 1,
-        press_views: false,
-        press_ignored: false,
-        tick_interpolation: false,
+        ..Setup::pawn()
     }
 }
 

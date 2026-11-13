@@ -94,6 +94,10 @@ impl RpcRejectionCounter {
         }
     }
 
+    pub fn thresholds(&self) -> &RpcThresholds {
+        &self.thresholds
+    }
+
     /// Connections it keeps state for.
     pub fn connections(&self) -> usize {
         self.conns.len()

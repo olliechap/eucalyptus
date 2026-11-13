@@ -33,9 +33,9 @@ use euc_replication::{
     SinkRemoval, SinkValue,
 };
 use euc_transport::{
-    ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
-    LinkModel, LoopbackNet, LossModel, NetClock, NetConditioner, NetInstant, TokenMinter,
-    TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
+    ChannelLayout, ChannelLayoutBuilder, ClientId, ConnectToken, ConnectionId, Endpoint,
+    EndpointDesc, JitterModel, Key, LinkModel, LoopbackNet, LossModel, NetClock, NetConditioner,
+    NetInstant, TokenMinter, TokenParams, TransportEvents, TransportPlugin, USER_DATA_BYTES,
 };
 
 pub const PROTOCOL: u64 = 0x4555_435f_4741_4d45;
@@ -187,7 +187,17 @@ pub struct Setup {
     /// `TickInterpolationPlugin` (REND-17). Setting `EUC_HARNESS_TICK_INTERPOLATION` in the
     /// environment turns it on for every scene, to run the whole suite with it.
     pub tick_interpolation: bool,
+    /// Channels and schemas both ends add after replication's and netcode's (anti-cheat's
+    /// `anticheat_channels`, ACHT-10); `None` adds none, and the layout hash is as it was.
+    pub channels: Option<fn(ChannelLayoutBuilder) -> ChannelLayoutBuilder>,
+    /// Plugins the server adds after netcode's, beside replication and transport.
+    pub server_plugins: Option<PluginsFn>,
+    /// Plugins each client adds after netcode's.
+    pub client_plugins: Option<PluginsFn>,
 }
+
+/// Adds plugins to an app that already has transport, replication and netcode.
+pub type PluginsFn = fn(&mut App, &ReplicationPlugin, &TransportPlugin);
 
 impl Setup {
     pub fn pawn() -> Self {
@@ -204,6 +214,9 @@ impl Setup {
             press_views: false,
             press_ignored: false,
             tick_interpolation: false,
+            channels: None,
+            server_plugins: None,
+            client_plugins: None,
         }
     }
 }
@@ -381,10 +394,21 @@ pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
 }
 
 pub fn layout() -> ChannelLayout {
+    layout_with(None)
+}
+
+/// [`layout`], then the channels `extra` adds.
+pub fn layout_with(
+    extra: Option<fn(ChannelLayoutBuilder) -> ChannelLayoutBuilder>,
+) -> ChannelLayout {
     let schema = intent().layout.schema().clone();
-    replication_channels(netcode_channels(ChannelLayout::builder(), &schema))
-        .build()
-        .unwrap()
+    let base = replication_channels(netcode_channels(ChannelLayout::builder(), &schema));
+    match extra {
+        Some(extra) => extra(base),
+        None => base,
+    }
+    .build()
+    .unwrap()
 }
 
 pub fn server_key() -> Key {
@@ -519,7 +543,7 @@ impl Scene {
     ) -> Self {
         let net = LoopbackNet::new();
         // Server.
-        let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        let mut desc = EndpointDesc::server(PROTOCOL, layout_with(setup.channels), server_key());
         desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
         desc.server_info = 60;
         let endpoint = Arc::new(Mutex::new(
@@ -593,13 +617,16 @@ impl Scene {
                 .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&server_world)))
                 .unwrap();
         }
+        if let Some(plugins) = setup.server_plugins {
+            plugins(&mut server, &replication, &transport);
+        }
         run_schedule(&mut server, &server_world);
 
         // Clients.
         let mut out = Vec::new();
         for i in 0..clients {
             let id = i as u64 + 1;
-            let mut desc = EndpointDesc::client(PROTOCOL, layout());
+            let mut desc = EndpointDesc::client(PROTOCOL, layout_with(setup.channels));
             desc.conditioner = Some(conditioner(i));
             let mut endpoint = Endpoint::loopback(desc, &net, addr(43_000 + i as u16)).unwrap();
             endpoint.connect(START, token_for(id)).unwrap();
@@ -749,6 +776,9 @@ impl Scene {
             )
             .unwrap();
             netcode.install(&mut app).unwrap();
+            if let Some(plugins) = setup.client_plugins {
+                plugins(&mut app, &replication, &transport);
+            }
             run_schedule(&mut app, &world);
             out.push(Client {
                 app,

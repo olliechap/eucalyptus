@@ -196,6 +196,7 @@ impl AntiCheatSettings {
             max_synth_ratio: self.max_synth_ratio,
             synth_window_s: self.synth_window_s,
             warmup_s: self.warmup_s,
+            event_interval_s: self.event_interval_s,
         }
     }
 

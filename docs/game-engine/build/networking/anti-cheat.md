@@ -19,8 +19,11 @@
   (ACHT-06, review).
 - `euc_anticheat_integrity` (client): `IntegrityProvider`, `DevNull` and `SignedBuild` (ACHT-06,
   review).
-- **Missing:** validators, the visibility policy, line of sight, integrity on the wire (ACHT-10),
-  detection, the agent surface. Settings: 7 keys, none live.
+- Integrity on the wire and the server loop (ACHT-10, review): the `anticheat` channel and its
+  four messages, `AntiCheatServerPlugin` (the validators, the monitor, the notice and the kick)
+  and the client's `IntegrityClientPlugin`.
+- **Missing:** detection, the agent surface, the case log on disk, the accepted manifests from
+  packaging (PKG-13). Settings: 25 keys, 20 live (the five visibility keys are not).
 
 ## Work packages
 
@@ -176,7 +179,9 @@ the policy judges every candidate at its first send. Netcode gains `MovementEnve
 gains its `source` and `origin` behind constructors; `euc_gameplay_net` gains `NetViewKind`, so a
 third-person pawn's view is its camera boom's centre, widened by the shoulder on both sides, and `NetProjectileClass`, so projectiles are judged as `projectile`. Three new settings (`anticheat.visibility_hearing_m`,
 `_rejudge_ticks`, `_max_rays`) join `anticheat.visibility_hysteresis_ms`; `install_visibility`
-reads all four, and none is live, since no server loop installs the policy yet (ACHT-10).
+reads all four, and none is live, since no server loop installs the policy yet. (ACHT-10 put
+the validators in the server loop; installing the policy there is still the game's call, and
+the visibility keys stay not live.)
 
 **Margins against pop-in** (`euc_gameplay_net/tests/visibility.rs`, over real replication with
 prediction and interpolation). The client lead is the time between client 0 first holding the
@@ -243,8 +248,8 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   limit holds one event per (subject, kind, code) per `anticheat.event_interval_s`; a more severe
   event always passes, and the next event carries the held count in
   `ViolationDetail::suppressed` (`#[serde(default)]`, so older case files still read).
-  `AntiCheatServer` is not a plugin yet: ACHT-10 moves it into the server loop, and until then
-  the game calls `tick` from a `Tick` system after netcode has filled `ServerInputs`.
+  `AntiCheatServer` was not a plugin here: the game called `tick` from a `Tick` system after
+  netcode had filled `ServerInputs`. ACHT-10's `AntiCheatServerPlugin` does that now.
 - **Input validator.** Stick pairs over 1 plus the slack, view speed, synthesised share and
   netcode's counters, with the ruled false-positive guards:
   - `VIEW_SPEED` reaches `Review` only for a gamepad stick view against
@@ -354,8 +359,8 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   validators stay under a fifth of the row. A P3 match at 40 shots a second averages under one
   check a tick.
 - **Setting.** `anticheat.los_max_per_tick` (16, 1 to 1024) declared in
-  `anti-cheat.settings.ron` and read by `AntiCheatSettings`, with no `live` flag until
-  `AntiCheatServer` is in the server loop (ACHT-10).
+  `anti-cheat.settings.ron` and read by `AntiCheatSettings`; ACHT-10 made it live with the
+  server loop.
 
 ### ACHT-06 Signed build attestation
 
@@ -382,9 +387,8 @@ is `euc_anticheat::integrity` (no file IO); the client side is the new `euc_anti
 neither setting goes live (ACHT-10). Tests: `euc_anticheat/tests/integrity.rs` (27, plus 2 with
 `tools`) and `euc_anticheat_integrity/tests/signed_build.rs` (11). `xtask check-deps` passes the
 layer and side checks, and `xtask check-server` passes, so no shared or server closure reaches the
-client crate. Still to do: carrying the bytes (ACHT-10); packaging writing `integrity.ron` from
-`PackageManifest` and PKG-03 placing the accepted manifests in the server image, which the
-packaging build spec does not list yet.
+client crate. Still to do: packaging writing `integrity.ron` from `PackageManifest` and the
+server image carrying the accepted manifests (PKG-13). ACHT-10 carries the bytes.
 
 ### ACHT-07 Feature rows and the model walker
 
@@ -435,7 +439,7 @@ C2) and online services can purge sanction holds for it (ONLN-12).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-06, REPL-03, ACHT-11, NETC-20 | todo |
+| P3b | M | ACHT-06, REPL-03, ACHT-11, NETC-20 | review |
 
 **Scope.** Send the attestation and heartbeats as anti-cheat messages on a reliable channel
 after replication's `Hello` passes. The server calls `connect` there, runs the monitor in its
@@ -452,6 +456,125 @@ restriction or a ban (`reviews/tran17-plan-review.md`). `TransportStats::malform
 that fail to open (`reviews/tran17-pr384-review.md`, N1).
 
 **Spec.** How it works, Integrity; task slicing step 6.
+
+**Built.** Planned and ruled in `reviews/acht10-plan.md` and `reviews/acht10-plan-review.md`
+(M1 to M10). Provisional on: ACHT-06, ACHT-11, NETC-20, REPL-03 (all `review`).
+
+- **Channel and messages** (`euc_anticheat::integrity::channel`). Both ends add
+  `anticheat_channels` to their layout: the channel `anticheat` (Reliable ordered, priority 0)
+  and the schema `euc.anticheat.integrity` = 1, so a build without them fails at connect with
+  the existing `LayoutMismatch`. A message is one kind byte and a body: `Attest` (1 + 98 bytes)
+  and `Heartbeat` (1 + 5), ACHT-06's bytes unchanged, from the client; `Policy` (1 + 3: version,
+  `heartbeat_s` u16) and `Notice` (1 + 3: version, coarse reason u16) from the server. Decoders
+  read kind, version, then length and never panic. Nothing in transport or replication changed:
+  no packet, header, handshake, `DisconnectReason` or `Hello` change.
+- **Server** (`AntiCheatServerPlugin`, `euc.anticheat`, after replication). It owns the
+  `AntiCheatServer` and the `IntegrityMonitor`, so there is one case book.
+  - `NetReceive` (order 30): transport disconnects leave the monitor; a connection whose `Hello`
+    passed is connected to the monitor and sent `Policy`; `Attest` is judged at once and
+    heartbeats queue for the step; a message in the wrong direction, before `Hello`, malformed
+    or from a connection under notice is counted and dropped. Time is transport's poll time;
+    the crate still reads no clock.
+  - `Tick` (order 10): the validators on `ServerInputs::tick`, then the monitor's step.
+  - `NetSend` (order -30): each verdict's event goes through `AntiCheatServer::file` (the same
+    rate limit, seat tally and case book as a validator's). With `disconnect` set the server
+    sends `Notice`, then disconnects with `Kicked` once the notice is acked or after
+    `clamp(4 × srtt, 250 ms, 2 s)`.
+  - `register_engine_validators(schema, limits)` adds the six engine validators (input, RPC,
+    movement, fire rate, unmatched claims, line of sight) from the resolved settings.
+  - The plugin refuses a replication plugin that is not a server, a layout without the channel,
+    and `integrity_required` with no accepted manifest and no `accept_dev`.
+  - `MatchId` comes from the host (`AntiCheatHandle::begin_match`, M7).
+  - A poisoned lock logs an error, counts in `anticheat.integrity.internal_errors` and stops
+    the plugin acting for that phase; it never kicks on its own fault. The gauges
+    (`anticheat.integrity.connections`, `notices_sent`, `kicks`, `dropped_messages`,
+    `internal_errors`) name no address.
+- **Notice (M2).** The client is told one of four coarse reasons: `BuildMismatch`, `DevRefused`,
+  `NotAttested`, `HeartbeatStopped`. Which digest failed (unknown manifest, executable or
+  modules) stays in the server's case, so a tamperer gets no oracle.
+- **Client** (`IntegrityClientPlugin` in `euc_anticheat_integrity`). `ProviderSource::Ready`
+  takes a provider (`DevNull` for editor, PIE and dev clients); `ProviderSource::SignedBuild`
+  hashes the install on a `Background` job (`euc.anticheat.hash`) started when the app is built.
+  After `Hello`, a `Policy` and a ready provider it attests once, then heartbeats at the
+  server's interval on the transport poll time. It clamps `heartbeat_s` to 5 to 120 and ignores
+  a `Policy` or `Notice` at an unknown version (M3). `IntegrityClient::notice()` keeps the
+  reason for the game's "verify or repair the install" message until the next connect. A failed
+  hash logs the local path and attests nothing, so the server reports `NotAttested`.
+- **PIE (M4, `tools` builds only).** A connection the server stamped `Dev` under `accept_dev` is
+  not disconnected for `HeartbeatStopped` (a session paused in a debugger); the event is still
+  filed. `NotAttested` still disconnects, and no other build has the rule.
+- **Seats (M8).** The server's own seats never connect to the monitor and are never filed for
+  integrity. The bot fill soak asserts it.
+- **Transport evidence (M5).** The plugin copies each connection's
+  `TransportStats::rate_limited_drops` and `malformed_packets` into `ConnectionTransportStats`.
+  The input validator reports each one's growth once per `anticheat.event_interval_s` as `Info`
+  (`TRANSPORT_FLOOD` 8, `MALFORMED_PACKETS` 9; `observed` is the growth), with no threshold and
+  no strikes. Both are unauthenticated: an on-path spoofer can raise them for another player's
+  address, so they never reach `Review`, a restriction or a ban, and they are not a model
+  feature until ACHT-07 decides. `EndpointCounters::flood_drops` has no subject and stays
+  transport's gauge: each drop it counts is also in that connection's `rate_limited_drops`.
+- **Settings live (M1, M6).** Twenty keys, each with a test that a changed value reaches what
+  reads it (`every_live_key_reaches_what_reads_it`, and `LIVE_SETTING_KEYS` must equal the
+  file's live rows): `anticheat.movement_slack`, `los_sample_n`, `los_max_per_tick`,
+  `model_threshold`, `integrity_required`, `heartbeat_s`, `auto_restrict`, `event_interval_s`,
+  `strike_window_s`, `view_strikes`, `stick_slack`, `stick_count`, `ahead_count`,
+  `flood_allowance`, `max_synth_ratio`, `synth_window_s`, `warmup_s`, `rpc_rate_strikes`,
+  `unmatched_window_s`, `unmatched_share`. `integrity_required` and `heartbeat_s` are also
+  `restart: true`: the plugin reads them once when it is built, so the client's interval and
+  the server's window cannot drift. The five `anticheat.visibility_*` keys stay not live.
+- **What the check proves.** A client that reports the digests of an unmodified install passes.
+  A modified client can send honest digests by design: there is no nonce, no signature and no
+  kernel component. The check is a tripwire for naive tampering and for stale or broken
+  installs, and the source of the `dev` or `signed` session stamp. It is not proof of an
+  unmodified client; the validators and the visibility policy do not rely on it.
+- **Accepted manifests by hand until PKG-13.** Nothing writes a client package's
+  `integrity.ron` or places the accepted set in the server image yet. Until PKG-13, a
+  competitive dedicated server must be given its `AcceptedManifests` by hand
+  (`AntiCheatServerConfig::accepted`); `euc_anticheat` still does no file IO.
+- **Hash time.** `SignedBuild::from_files` over a 256 MiB executable and four 64 MiB modules
+  (512 MiB) takes 247 ms median (225 to 276 ms, five runs, release, 4 cores, files in the page
+  cache): about 2 GiB/s, so a cold disk's read speed is the bound, not blake3
+  (`hash_time_of_a_large_package`, ignored). The job has from app start to the first connect.
+- **Unmeasured.** A human's mouse view speed is still unmeasured on real devices: the soaks'
+  clients are bots. ACHT-07's labelled set should include real mouse and gamepad sessions
+  before any view-speed evidence feeds the model.
+- **Tests.**
+  - `euc_anticheat_integrity/tests/wire.rs` (16, loopback with transport, replication and both
+    plugins). The spec's integrity row: a tampered executable, a tampered module and an unknown
+    manifest each get `Notice(BuildMismatch)` then `Kicked` with the detailed code in a
+    `Review` case; a client that stops heartbeating, and one that never attests, are noticed and
+    kicked after twice `heartbeat_s`; `a_competitive_mode_turns_integrity_on_through_the_settings_rule` runs the
+    tampered row with `gameplay.competitive` on through the settings rule; with the check not
+    required the events are filed and nobody is disconnected; a PIE client that stops
+    heartbeating stays, and one that never attests is kicked. Also: an honest signed build
+    through five windows, a shipping server refusing `DevNull`, the server's interval of 7 s
+    reaching a client, a stalled server flagging nobody, the kick without an ack, messages
+    before `Hello`, twice, in the wrong direction and malformed, the client's clamp and unknown
+    versions, and the plugins' refusals.
+  - Mutations: a server that never sends the notice fails 7 of the 16; one that never kicks
+    fails 8.
+  - `euc_anticheat/tests/server_loop.rs` (12): the layout, the message bytes pinned and every
+    truncation and kind byte, `file`, `begin_match`, the seat tally, the transport codes
+    (`Info` whatever the count, never auto-restrictable), the PIE rule, and the live keys.
+  - Soaks through the plugin with all six engine validators and integrity required (M10):
+    ACHT-02's two-minute soak and BEH-10's bot fill minute run in CI; the ten-minute soaks are
+    ignored release tests. Each asserts 0 `Review` for clients, an empty case book, every
+    client attested and heartbeating, and no notice or kick. Rollbacks per client are the
+    same as `main` at `d1c4fad`: [37, 39, 36, 38, 23, 22, 22, 24] in the two-minute soak and
+    [0, 0, 27, 0] in the bot fill, whose seat tally is also unchanged (205 `Info`, 0 `Review`).
+- **Harness.** `euc_gameplay_net::harness::Setup` gained `channels`, `server_plugins` and
+  `client_plugins` hooks so a test adds plugins beside netcode's; no shipped behaviour changed.
+- **Pinned numbers changed.** None. New pins: the four kind bytes, the four notice codes, the
+  message lengths (99, 6, 4, 4), schema version 1, codes 8 and 9.
+- **Checks.** `euc_anticheat` now depends on `euc_kernel` (it was a dev-dependency); `xtask
+  check-deps` and `check-server` pass with no `layers.ron` change.
+
+**Definition of done line.** "A competitive client with a mismatched manifest is disconnected.
+PIE is not." is covered by `wire.rs`: `a_tampered_executable_is_told_why_then_disconnected`,
+`a_tampered_module_and_an_unknown_manifest_get_the_same_coarse_notice`,
+`a_competitive_mode_turns_integrity_on_through_the_settings_rule` and
+`pie_accepts_a_dev_build_and_never_kicks_it_for_a_paused_heartbeat`. The box is
+a person's to tick.
 
 ### ACHT-11 Pawn pushes in the motion record
 
