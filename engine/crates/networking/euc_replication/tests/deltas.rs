@@ -370,6 +370,59 @@ fn an_owner_s_states_in_flight_when_ownership_moves_are_corrected() {
     lossy_run(1317, 0.3);
 }
 
+/// REPL-32, case 2 with no loss at all: a client owns an entity for a few ticks on a slow link,
+/// so the states it got as the owner (with `Ammo`, which only an owner sees) are still in
+/// flight when ownership moves away, and what a non-owner sees equals what it acked before.
+/// It must get that state again, as one record, and then nothing more.
+#[test]
+fn an_ownership_move_at_no_loss_takes_back_what_the_owner_saw() {
+    for held in 1..=6 {
+        // 100 ms each way and nothing else: an ack is a dozen ticks behind its send.
+        let slow = |i: usize| {
+            Some(NetConditioner::symmetric(
+                LinkModel {
+                    latency_ms: 100.0,
+                    ..LinkModel::default()
+                },
+                50 + i as u64,
+            ))
+        };
+        let mut s = Session::with(2, slow, |_| {});
+        s.connect_all();
+        let e = s.spawn();
+        let w = &mut s.server.world;
+        w.insert(e, Position { x: 1.0, y: 2.0 }).unwrap();
+        w.insert(e, Ammo { rounds: 7 }).unwrap();
+        s.run(60);
+        s.check_complete().unwrap();
+        let proxy = s.proxy(0, e).unwrap();
+        assert!(s.clients[0].world.get::<Ammo>(proxy).is_none());
+
+        s.own(e, 0);
+        s.run(held);
+        s.server.world.remove::<Owner>(e).unwrap();
+        let mut added = 0;
+        let mut seen = false;
+        for _ in 0..90 {
+            s.step();
+            added += s.last_send.unsettled_records;
+            seen |= s.clients[0].world.get::<Ammo>(proxy).is_some();
+        }
+        assert!(seen, "held {held}: the owner's state never arrived");
+        s.check_complete()
+            .unwrap_or_else(|e| panic!("held {held}: {e}"));
+        assert!(s.clients[0].world.get::<Ammo>(proxy).is_none());
+        // Settled: nothing is unsettled, and a quiet tick sends no record.
+        s.run(30);
+        s.step();
+        let last = &s.last_send;
+        assert_eq!(last.deltas + last.full_states, 0, "held {held}: {last:?}");
+        assert_eq!(last.unsettled_candidates, 0, "held {held}");
+        println!("held {held}: {added} unsettled records");
+        assert!(added <= 1, "held {held}: {added} unsettled records");
+    }
+}
+
 #[test]
 fn late_loss_notice_converges() {
     // 150 ms each way: `lost` arrives several sends after the loss.
@@ -1010,11 +1063,17 @@ fn every_payload_sent_is_pinned() {
 /// then by weight × age, replaces the round robin, so which message carries which entity
 /// changes, and the byte budget held back 47 candidates in the spawn waves of these runs. The
 /// full-state digest is unchanged.
+/// REPL-32 changed the two delta-mode digests on purpose: an entity that is unsettled (a state
+/// newer than the acked one was sent to it as the owner, or was reported lost) gets its state
+/// as a record where the send used to count it covered with none. That is 4 records of 5,186
+/// in the first run and 6 of 4,232 in the third (`SendReport::unsettled_records`); the runs
+/// are over a lossy link, so every later byte differs too. The full-state digest is unchanged.
 const PINNED: [u64; 3] = [
-    0x1559_9b5a_6797_c6bd,
+    0xa6a5_9b26_e2b4_9d3d,
     0x5698_1fa0_6e7b_8098,
-    0x666b_780d_9cc0_3c75,
+    0x3d26_6de6_a175_ecb6,
 ];
+// Before REPL-32: [0x1559_9b5a_6797_c6bd, 0x5698_1fa0_6e7b_8098, 0x666b_780d_9cc0_3c75].
 // Before REPL-07: [0x719b_48da_5675_2f0d, 0x5698_1fa0_6e7b_8098, 0x4434_a5ed_e62b_4cba].
 // Before REPL-05: [0xb49b_6ccb_fd01_122f, 0x09bc_197a_4a8a_5cc6, 0x5704_5eb6_827f_4d0c].
 // Before REPL-24: [0x56a1_d313_b2c0_6bc3, 0x09bc_197a_4a8a_5cc6, 0xb901_efcf_82b2_19c3].

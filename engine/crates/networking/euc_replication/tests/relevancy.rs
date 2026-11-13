@@ -1637,26 +1637,64 @@ fn a_parent_and_child_spawned_together_reach_a_client_together() {
 /// `Despawn`, an ownership note and a relevance leave go on `events`, which transport resends;
 /// snapshot-stream values and removals, and the owner-only, skip-owner and team-only components
 /// that an ownership or team change adds and removes, go in snapshots, where a loss is a guess
-/// (the hole REPL-32 closed). Twelve entities move in and out of two clients' range, change
-/// owner and team, lose and regain components and die, over a link with 30% loss, with values
-/// from small sets so that a state often returns to the one a client acked. After a clean
-/// second every client holds exactly its view.
-#[test]
-fn leaves_owners_teams_and_removals_converge_under_heavy_loss() {
+/// that a late datagram proves wrong. Twelve entities over a link with 30% loss change value
+/// and lose and regain components, with values from small sets so that a state often returns
+/// to the one a client acked, and take the routes in `routes`. After a clean second every
+/// client holds exactly its view. 48 seeds each.
+fn heavy_loss(routes: u32) {
     let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
     let cases: Vec<u64> = (0..48).filter(|s| only.is_none_or(|o| o == *s)).collect();
     std::thread::scope(|scope| {
         for chunk in cases.chunks(12) {
             scope.spawn(move || {
                 for &seed in chunk {
-                    heavy_loss_run(seed);
+                    heavy_loss_run(seed, routes);
                 }
             });
         }
     });
 }
 
-fn heavy_loss_run(seed: u64) {
+/// Entities die, and their indices are reused.
+const DIE: u32 = 1;
+/// Ownership moves between the two clients and nobody.
+const OWN: u32 = 1 << 1;
+/// Entities leave both clients' range and come back.
+const LEAVE: u32 = 1 << 2;
+/// Entities change team, and with it who sees their team-only state.
+const TEAM: u32 = 1 << 3;
+
+#[test]
+fn values_and_removals_converge_under_heavy_loss() {
+    heavy_loss(0);
+}
+
+#[test]
+fn despawns_converge_under_heavy_loss() {
+    heavy_loss(DIE);
+}
+
+#[test]
+fn ownership_changes_converge_under_heavy_loss() {
+    heavy_loss(OWN);
+}
+
+#[test]
+fn leaves_and_re_enters_converge_under_heavy_loss() {
+    heavy_loss(LEAVE);
+}
+
+#[test]
+fn team_changes_converge_under_heavy_loss() {
+    heavy_loss(TEAM);
+}
+
+#[test]
+fn every_route_at_once_converges_under_heavy_loss() {
+    heavy_loss(DIE | OWN | LEAVE | TEAM);
+}
+
+fn heavy_loss_run(seed: u64, routes: u32) {
     use euc_replication::Owner;
     let mut rng = Rng(seed + 1);
     let link = |i: usize| {
@@ -1689,7 +1727,17 @@ fn heavy_loss_run(seed: u64) {
             let e = live[rng.below(live.len() as u64) as usize];
             let v = rng.below(2) as u8;
             let w = &mut s.server.world;
-            match rng.below(14) {
+            let pick = rng.below(14);
+            let off = match pick {
+                0 | 1 => routes & LEAVE == 0,
+                4 | 5 => routes & OWN == 0,
+                6 | 7 => routes & TEAM == 0,
+                _ => false,
+            };
+            if off {
+                continue;
+            }
+            match pick {
                 0 => w.insert(e, NetOrigin(near)).unwrap(),
                 1 => w.insert(e, NetOrigin(far)).unwrap(),
                 2 | 3 => w
@@ -1720,7 +1768,7 @@ fn heavy_loss_run(seed: u64) {
                 _ => w.remove::<Pose>(e).unwrap(),
             }
         }
-        if rng.below(100) < 6 {
+        if routes & DIE != 0 && rng.below(100) < 6 {
             let at = rng.below(live.len() as u64) as usize;
             let e = live.swap_remove(at);
             s.server.world.despawn(e).unwrap();
@@ -1734,5 +1782,6 @@ fn heavy_loss_run(seed: u64) {
         )));
     }
     s.run(90);
-    s.check_all().unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+    s.check_all()
+        .unwrap_or_else(|e| panic!("routes {routes:#06b}, seed {seed}: {e}"));
 }
