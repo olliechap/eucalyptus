@@ -307,7 +307,7 @@ pub use seats::{bots_to_fill, LocalSeats, MAX_LOCAL_SEATS};
 pub use smooth::{
     decay_visual_offsets, NetVisualOffset, NoVisualSmoothing, SmoothingConfig, VisualDecay,
 };
-pub use spawn::{PredictedDespawn, PredictedSpawn, SpawnKey};
+pub use spawn::{PredictedDespawn, PredictedSpawn, SpawnKey, SpawnKeyCheck};
 #[cfg(feature = "tools")]
 pub use surface::{
     HitregError, HitregReport, HitregRequest, HitregRunner, NetcodeSurface, HITREG_128HZ_PLAYERS,

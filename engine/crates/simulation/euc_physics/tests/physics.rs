@@ -1587,3 +1587,309 @@ fn a_held_body_is_left_out_of_its_first_step_only() {
     // The held body is one step behind the free one.
     assert_eq!(y(&ecs, held), free_after_two);
 }
+
+/// NETC-22: `sync_in_entity` makes an entity's body at once, as the next `physics.sync_in`
+/// would, and that sync then keeps it; `hold_body` leaves an existing dynamic body out of one
+/// step. Until the step after that one starts, no scene query hits the body and no rewind slot
+/// records it.
+#[test]
+fn an_entitys_body_can_be_made_before_the_sync_and_held() {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    let bare = ecs.spawn();
+    assert_eq!(sync_in_entity(&mut ecs, bare), None);
+    ecs.insert(bare, WorldTransform::at(wp(9.0, 10.0, 0.0)))
+        .unwrap();
+    assert_eq!(sync_in_entity(&mut ecs, bare), None, "no body or collider");
+    let e = ecs.spawn();
+    ecs.insert(e, WorldTransform::at(wp(0.0, 10.0, 0.0)))
+        .unwrap();
+    ecs.insert(e, RigidBody::dynamic()).unwrap();
+    let shape = Collider {
+        hit_relevant: true,
+        ..Collider::new(ShapeRef::sphere(0.2))
+    };
+    ecs.insert(e, shape).unwrap();
+    let body = sync_in_entity(&mut ecs, e).expect("made now");
+    assert_eq!(
+        ecs.resource::<PhysicsWorld>().unwrap().body_of(e),
+        Some(body)
+    );
+    assert_eq!(
+        sync_in_entity(&mut ecs, e),
+        Some(body),
+        "the same body again"
+    );
+    let down = Ray::new(wp(0.0, 20.0, 0.0), Vec3::new(0.0, -1.0, 0.0), 30.0);
+    let hit = |ecs: &World| {
+        let physics = ecs.resource::<PhysicsWorld>().unwrap();
+        let hit = physics.query().raycast(&down, &QueryFilter::default());
+        hit.is_some_and(|h| h.entity == Some(e))
+    };
+    // Whether the rewind slot of `tick` holds the body.
+    let recorded = |ecs: &World, tick: u64| {
+        let physics = ecs.resource::<PhysicsWorld>().unwrap();
+        let view = physics
+            .rewind()
+            .unwrap()
+            .view_at(&physics.query(), euc_kernel::TickTime::new(tick, 0.0))
+            .unwrap();
+        view.raycast(&down, &QueryFilter::default())
+            .is_some_and(|h| h.entity == Some(e))
+    };
+    assert!(hit(&ecs), "a body that is not held is hit");
+    let physics = ecs.resource_mut::<PhysicsWorld>().unwrap();
+    assert!(!physics.is_held(body));
+    physics.hold_body(body);
+    assert!(physics.is_held(body));
+    assert!(!hit(&ecs), "held: in no query");
+    let y = |ecs: &World| ecs.get::<WorldTransform>(e).unwrap().position.0.y;
+    ecs.run_schedule();
+    let physics = ecs.resource::<PhysicsWorld>().unwrap();
+    let first = physics.tick();
+    assert_eq!(physics.body_of(e), Some(body), "the sync kept it");
+    assert_eq!(physics.bodies().len(), 1);
+    assert_eq!(y(&ecs), 10.0, "held out of that step");
+    assert!(physics.is_held(body), "and until the next step starts");
+    assert!(!hit(&ecs));
+    assert!(!recorded(&ecs, first), "nor in that tick's rewind slot");
+    ecs.run_schedule();
+    assert!(y(&ecs) < 10.0, "and stepped from the next");
+    assert!(!ecs.resource::<PhysicsWorld>().unwrap().is_held(body));
+    assert!(hit(&ecs));
+    assert!(recorded(&ecs, first + 1));
+    assert!(!recorded(&ecs, first));
+}
+
+/// What `rebind_scene` leaves: the world, the entity that gave its body, the one that took it,
+/// a third with a body of its own, the body, and its pose and velocity at the rebind.
+struct Rebound {
+    ecs: World,
+    copy: Entity,
+    proxy: Entity,
+    other: Entity,
+    body: BodyHandle,
+    pose: (WorldPos, Quat),
+    velocity: (Vec3, Vec3),
+    before: PhysicsSnapshot,
+}
+
+fn ball() -> Collider {
+    Collider {
+        hit_relevant: true,
+        ..Collider::new(ShapeRef::sphere(0.2))
+    }
+}
+
+/// A ground, a ball two ticks into its fall on `copy`, another on `other`, and a bare `proxy`
+/// that takes `copy`'s body as netcode's adoption does.
+fn rebind_scene() -> Rebound {
+    let mut ecs = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc()).install(&mut ecs).unwrap();
+    ecs.resource_mut::<PhysicsWorld>()
+        .unwrap()
+        .set_allow_rebind(true);
+    let ground = ecs.spawn();
+    ecs.insert(ground, WorldTransform::at(wp(0.0, -0.5, 0.0)))
+        .unwrap();
+    ecs.insert(
+        ground,
+        Collider::new(ShapeRef::cuboid(Vec3::new(20.0, 0.5, 20.0))),
+    )
+    .unwrap();
+    let parts = |ecs: &mut World, e: Entity, x: f64| {
+        ecs.insert(e, WorldTransform::at(wp(x, 1.0, 0.0))).unwrap();
+        ecs.insert(e, RigidBody::dynamic()).unwrap();
+        ecs.insert(e, ball()).unwrap();
+    };
+    let copy = ecs.spawn();
+    parts(&mut ecs, copy, 0.0);
+    ecs.run_schedule();
+    ecs.run_schedule();
+    let other = ecs.spawn();
+    parts(&mut ecs, other, 5.0);
+    ecs.run_schedule();
+    let proxy = ecs.spawn();
+    let physics = ecs.resource_mut::<PhysicsWorld>().unwrap();
+    let body = physics.body_of(copy).unwrap();
+    let before = physics
+        .snapshot_filtered(&PhysicsSnapshotFilter::only([body]))
+        .unwrap();
+    let pose = physics.body_pose(body).unwrap();
+    let velocity = physics.body_velocity(body).unwrap();
+    Rebound {
+        ecs,
+        copy,
+        proxy,
+        other,
+        body,
+        pose,
+        velocity,
+        before,
+    }
+}
+
+/// Gives `copy`'s body to `proxy` the way netcode does: the components first, then the body,
+/// then the copy goes.
+fn rebind(r: &mut Rebound) {
+    let transform = *r.ecs.get::<WorldTransform>(r.copy).unwrap();
+    r.ecs.insert(r.proxy, transform).unwrap();
+    r.ecs.insert(r.proxy, RigidBody::dynamic()).unwrap();
+    r.ecs.insert(r.proxy, ball()).unwrap();
+    let physics = r.ecs.resource_mut::<PhysicsWorld>().unwrap();
+    let got = physics
+        .rebind_entity(r.copy, r.proxy, Some(&RigidBody::dynamic()), Some(&ball()))
+        .unwrap();
+    assert_eq!(got, r.body);
+    r.ecs.despawn(r.copy).unwrap();
+}
+
+/// NETC-22: `rebind_entity` refuses, and changes nothing, when the world does not allow it (the
+/// default), the two entities are one, the
+/// giver has no synced body, the taker already has one, or the taker's `RigidBody` or
+/// `Collider` is not what the body was made from.
+#[test]
+fn a_rebind_that_would_break_the_sync_is_refused_with_nothing_changed() {
+    let mut r = rebind_scene();
+    let (copy, proxy, other, body) = (r.copy, r.proxy, r.other, r.body);
+    let physics = r.ecs.resource_mut::<PhysicsWorld>().unwrap();
+    let hash = physics.state_hash();
+    let (rigid, shape) = (RigidBody::dynamic(), ball());
+    let (rigid, shape) = (Some(&rigid), Some(&shape));
+    // A world is made not allowing it, and says so with an error of its own.
+    physics.set_allow_rebind(false);
+    assert!(!PhysicsWorld::new(desc()).unwrap().allow_rebind());
+    assert!(matches!(
+        physics.rebind_entity(copy, proxy, rigid, shape),
+        Err(PhysicsError::RebindNotAllowed)
+    ));
+    assert_eq!(physics.body_of(copy), Some(body));
+    physics.set_allow_rebind(true);
+    let heavy = RigidBody {
+        gravity_scale: 0.5,
+        ..RigidBody::dynamic()
+    };
+    let wide = Collider::new(ShapeRef::sphere(0.3));
+    let refused = [
+        (
+            "the same entity",
+            physics.rebind_entity(copy, copy, rigid, shape),
+        ),
+        (
+            "no body to give",
+            physics.rebind_entity(proxy, copy, rigid, shape),
+        ),
+        (
+            "the taker has a body",
+            physics.rebind_entity(copy, other, rigid, shape),
+        ),
+        (
+            "another RigidBody",
+            physics.rebind_entity(copy, proxy, Some(&heavy), shape),
+        ),
+        (
+            "no RigidBody",
+            physics.rebind_entity(copy, proxy, None, shape),
+        ),
+        (
+            "another Collider",
+            physics.rebind_entity(copy, proxy, rigid, Some(&wide)),
+        ),
+        (
+            "no Collider",
+            physics.rebind_entity(copy, proxy, rigid, None),
+        ),
+    ];
+    for (why, result) in refused {
+        assert!(result.is_err(), "{why}");
+    }
+    assert_eq!(physics.body_of(copy), Some(body));
+    assert_eq!(physics.body_entity(body), Some(copy));
+    assert_eq!(physics.body_of(proxy), None);
+    assert_eq!(physics.state_hash(), hash);
+    // The sync still finds the body under its first entity and keeps it.
+    r.ecs.run_schedule();
+    let physics = r.ecs.resource::<PhysicsWorld>().unwrap();
+    assert_eq!(physics.body_of(copy), Some(body));
+    assert_eq!(physics.bodies().len(), 3);
+}
+
+/// NETC-22: `rebind_entity` gives one entity's synced body to another in place. The handles,
+/// the pose and the velocity stay; `body_of`, a query hit, a rewound query hit and a contact
+/// event name the new entity; a snapshot taken before still restores the body; and after the
+/// giver is despawned the next sync keeps exactly the one body.
+#[test]
+fn a_synced_body_moves_to_another_entity_in_place() {
+    let mut r = rebind_scene();
+    assert!(r.velocity.0.y < 0.0);
+    rebind(&mut r);
+    let (copy, proxy, body) = (r.copy, r.proxy, r.body);
+    let down = Ray::new(wp(0.0, 20.0, 0.0), Vec3::new(0.0, -1.0, 0.0), 30.0);
+    let physics = r.ecs.resource_mut::<PhysicsWorld>().unwrap();
+    assert_eq!(physics.body_of(copy), None);
+    assert_eq!(physics.body_of(proxy), Some(body));
+    assert_eq!(physics.body_entity(body), Some(proxy));
+    assert_eq!(physics.body_pose(body).unwrap(), r.pose);
+    assert_eq!(physics.body_velocity(body).unwrap(), r.velocity);
+    let live = physics.query();
+    let hit = live
+        .raycast(&down, &QueryFilter::default())
+        .expect("the ball");
+    assert_eq!(hit.entity, Some(proxy));
+    // A query rewound to a tick recorded before the rebind names the taker too.
+    let tick = physics.tick();
+    let view = physics
+        .rewind()
+        .expect("on by default")
+        .view_at(&live, euc_kernel::TickTime::new(tick - 1, 0.0))
+        .unwrap();
+    let hit = view
+        .raycast(&down, &QueryFilter::default())
+        .expect("the ball, a tick ago");
+    assert_eq!(hit.entity, Some(proxy));
+
+    r.ecs.run_schedule();
+    let physics = r.ecs.resource_mut::<PhysicsWorld>().unwrap();
+    assert_eq!(physics.body_of(proxy), Some(body), "the sync kept the body");
+    assert_eq!(physics.bodies().len(), 3, "and made no other");
+    let stepped = physics.body_pose(body).unwrap();
+    assert!(
+        stepped.0 .0.y < r.pose.0 .0.y,
+        "it went on falling from where it was"
+    );
+    physics.restore(&r.before).unwrap();
+    assert_eq!(physics.body_pose(body).unwrap(), r.pose);
+    assert_eq!(physics.body_velocity(body).unwrap(), r.velocity);
+
+    // It lands: the contact names the taker, never the entity that is gone.
+    let mut landed = false;
+    for _ in 0..60 {
+        r.ecs.run_schedule();
+        for event in r.ecs.read_events::<CollisionEvent>().iter() {
+            if let CollisionEvent::ContactBegin { a, b } = *event {
+                assert!(a != copy && b != copy, "{event:?}");
+                landed |= a == proxy || b == proxy;
+            }
+        }
+    }
+    assert!(landed);
+    let physics = r.ecs.resource::<PhysicsWorld>().unwrap();
+    assert_eq!(physics.bodies().len(), 3);
+}
+
+/// NETC-22: a run with a rebind is a pure function of its inputs: two of them agree on the
+/// state hash every tick.
+#[test]
+fn two_runs_with_a_rebind_have_the_same_state() {
+    let run = || {
+        let mut r = rebind_scene();
+        rebind(&mut r);
+        let mut hashes = Vec::new();
+        for _ in 0..60 {
+            r.ecs.run_schedule();
+            hashes.push(r.ecs.resource::<PhysicsWorld>().unwrap().state_hash());
+        }
+        hashes
+    };
+    assert_eq!(run(), run());
+}

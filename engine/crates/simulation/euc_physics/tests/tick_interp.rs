@@ -650,3 +650,49 @@ fn a_shift_moves_the_whole_segment() {
     PreviousTransform::shift(&mut world, e, Vec3::ZERO, Quat::IDENTITY, true);
     assert_eq!(drawn_x(&world, e), 1.0);
 }
+
+/// NETC-22: `PreviousTransform::hand_over` lets one entity take another's place on screen. The
+/// taker is let back into tick interpolation and gets the giver's previous pose, its teleport
+/// mark included, so with the giver's `WorldTransform` it is drawn where the giver was. From a
+/// giver that is not tracked, the taker loses its own previous pose.
+#[test]
+fn a_previous_pose_is_handed_to_the_entity_that_takes_anothers_place() {
+    let mut world = world();
+    let (from, to) = (
+        WorldTransform::at(wp(1.0, 2.0, 3.0)),
+        WorldTransform::at(wp(2.0, 2.0, 3.0)),
+    );
+    let giver = tracked(&mut world, from, to);
+    alpha(&mut world, 0.5);
+    let drawn = drawn_transform(&world, giver).unwrap();
+    assert!((drawn.position.0.x - 1.5).abs() < 1e-9);
+    // The taker was drawn as a remote entity: kept out, at another pose.
+    let taker = world.spawn();
+    world.insert(taker, to).unwrap();
+    PreviousTransform::exclude(&mut world, taker);
+    assert_eq!(drawn_transform(&world, taker).unwrap(), to);
+    PreviousTransform::hand_over(&mut world, giver, taker);
+    assert!(world.get::<NoTickInterpolation>(taker).is_none());
+    assert_eq!(
+        world.get::<PreviousTransform>(taker),
+        world.get::<PreviousTransform>(giver)
+    );
+    assert_eq!(drawn_transform(&world, taker).unwrap(), drawn);
+    // And it is tracked on from the next record, like any other.
+    world.despawn(giver).unwrap();
+    record_previous(&mut world);
+    assert_eq!(world.get::<PreviousTransform>(taker).unwrap().pose, to);
+
+    // A teleport mark goes too.
+    let snapped = tracked(&mut world, from, to);
+    PreviousTransform::snap(&mut world, snapped);
+    let other = world.spawn();
+    world.insert(other, to).unwrap();
+    PreviousTransform::hand_over(&mut world, snapped, other);
+    assert!(world.get::<PreviousTransform>(other).unwrap().teleport);
+    // From an entity that is not tracked, the taker's own previous pose goes.
+    let untracked = world.spawn();
+    world.insert(untracked, to).unwrap();
+    PreviousTransform::hand_over(&mut world, untracked, other);
+    assert!(world.get::<PreviousTransform>(other).is_none());
+}
