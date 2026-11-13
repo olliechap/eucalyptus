@@ -1418,7 +1418,13 @@ G11).
   life. No wall clock.
 - **The networked harness.** `Setup::frame_presentation` now installs the plugin and nothing
   else for presentation; GAME-28's networked test and the lossy tick-interpolation run pass
-  through it unchanged.
+  through it unchanged, as does GAME-28's snap-distance correction test with its lagged rig
+  (`Setup::camera`).
+- **The record allocates nothing (O1 of the #420 review).** `PresentationRecorder` keeps the
+  rig query and its scratch across ticks; the plugin owns one. `record_presentation(world)`
+  stays for a caller without a recorder and builds one each call.
+  `tests/present_record_alloc.rs` (its own binary, counting allocator): 120 records over 64
+  rigs, with a pawn's aim changing each tick, allocate nothing.
 - **Tests.** `euc_gameplay/tests/frame_plugin.rs`:
   `the_plugin_alone_presents_every_frame_with_the_latched_look` (an app's frames with no game
   code; the pawn's view is untouched), `without_an_input_runtime_the_rigs_follow_the_tick_view`,
@@ -1428,7 +1434,8 @@ G11).
   `a_presenting_client_never_warns`. `euc_engine_mcp`:
   `a_session_world_is_on_tick_presentation`. The determinism double run is unchanged.
 - **Mutations that fail a test.** The present's clear of the count removed; the latched look
-  dropped; `Frame` not set; the warning at two seconds.
+  dropped; `Frame` not set; the warning at two seconds. The recorder collecting its rigs into
+  a new list each tick fails `present_record_alloc` (600 allocations).
 - **Deviation.** G8 asks for a test that the determinism double run's world has no `Frame`.
   That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
   gameplay harness world and an agent session world instead.
