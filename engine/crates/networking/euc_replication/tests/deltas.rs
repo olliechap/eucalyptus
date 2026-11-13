@@ -423,6 +423,41 @@ fn an_ownership_move_at_no_loss_takes_back_what_the_owner_saw() {
     }
 }
 
+/// REPL-32: a nack drops an entity's baselines, so its next state is a full one. When the
+/// entity has no snapshot-stream component left that full state is empty, and it still has to
+/// go: the client holds whatever it applied last.
+#[test]
+fn a_nacked_entity_left_with_nothing_still_gets_its_state() {
+    let mut s = Session::with(1, |_| Some(clean(3)), |_| {});
+    s.connect_all();
+    let e = s.spawn();
+    s.server
+        .world
+        .insert(e, Position { x: 1.0, y: 2.0 })
+        .unwrap();
+    s.run(10);
+    s.check_complete().unwrap();
+    let net = s.server.core.net_entity(e).unwrap();
+    let proxy = s.proxy(0, e).unwrap();
+    // The client loses what it held, so the next delta is nacked; by the time the nack
+    // arrives the entity has nothing.
+    s.clients[0].core.forget_history(net);
+    s.server
+        .world
+        .insert(e, Position { x: 5.0, y: 2.0 })
+        .unwrap();
+    s.step();
+    s.server.world.remove::<Position>(e).unwrap();
+    let mut nacks = 0;
+    for _ in 0..30 {
+        s.step();
+        nacks += s.last_send.nacks;
+    }
+    assert!(nacks > 0, "the delta was not nacked");
+    s.check_complete().unwrap();
+    assert!(s.clients[0].world.get::<Position>(proxy).is_none());
+}
+
 #[test]
 fn late_loss_notice_converges() {
     // 150 ms each way: `lost` arrives several sends after the loss.

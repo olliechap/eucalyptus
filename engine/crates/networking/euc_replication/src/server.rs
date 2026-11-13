@@ -2723,6 +2723,15 @@ fn send_client(
             Put::Sent(_) => {
                 view.spawned.remove(net);
                 set_owned(&mut view.owned, net, false);
+                // The client drops what it holds for the entity at its `Despawn`. If the
+                // entity comes back into view it keeps its NetEntity, and a snapshot of this
+                // stay acked after that would make a baseline the client no longer has
+                // (REPL-32).
+                for m in view.members.iter_mut() {
+                    if m.net == net {
+                        m.dropped = true;
+                    }
+                }
             }
             Put::Blocked => {
                 view.pending_despawn.extend_from_slice(&nets[k..]);

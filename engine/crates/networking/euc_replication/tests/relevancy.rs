@@ -1643,7 +1643,7 @@ fn a_parent_and_child_spawned_together_reach_a_client_together() {
 /// client holds exactly its view. 48 seeds each.
 fn heavy_loss(routes: u32) {
     let only: Option<u64> = std::env::var("SEED").ok().map(|v| v.parse().unwrap());
-    let cases: Vec<u64> = (0..48).filter(|s| only.is_none_or(|o| o == *s)).collect();
+    let cases: Vec<u64> = only.map_or((0..48).collect(), |o| vec![o]);
     std::thread::scope(|scope| {
         for chunk in cases.chunks(12) {
             scope.spawn(move || {
