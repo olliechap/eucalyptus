@@ -1,0 +1,837 @@
+//! The `.mreplay` container, version 1 (REPL-09): a header, chunks of zstd blocks, and a trailing
+//! index. It names no server or client type, so it can move to a crate of its own if a tool
+//! ever needs the container without the runtime.
+//!
+//! ```text
+//! file    = header chunk* [index]
+//! header  = "MRPL" version:u16 wire_version:u16 registry_schema_hash:u64 class_table_hash:u64
+//!           tick_rate:u16 ring_ticks:u16 chunk_ticks:u32 map:u128 start_tick:u64 replay_id:u128
+//!           build_len:u8 build_id:[u8; build_len]
+//! chunk   = "MRCK" first_tick:u64 tick_count:u32 byte_len:u32 block*      (byte_len of the blocks)
+//! block   = raw_len:u32 comp_len:u32 frame:[u8; comp_len]                 (one zstd frame)
+//! index   = "MRIX" count:u32 (first_tick:u64 offset:u64)* index_offset:u64 "MRND"
+//! ```
+//!
+//! Every integer is little-endian. A chunk's blocks decompress to one stream of tick records,
+//! cut every [`BLOCK_BYTES`] wherever that falls:
+//!
+//! ```text
+//! tick    = tick:u64 count:u32 message*
+//! message = tag:u8 len:u32 bytes:[u8; len]
+//! ```
+//!
+//! A chunk is written whole, after its last tick, so a file cut anywhere holds complete chunks
+//! and at most one partial one: [`layout`] finds them by scanning when the index is missing or
+//! wrong, and says so.
+//!
+//! **Writing.** The tick thread only appends bytes to a buffer and hands full buffers to a writer
+//! thread, which cuts the blocks, compresses them and writes. The cut points depend only on the
+//! stream, so the file's bytes do not depend on when buffers are handed over.
+//!
+//! **Reading.** [`Cursor`] decompresses one block at a time into a rolling buffer that holds at
+//! most one message, so a small hostile file cannot make it allocate more than a block and a
+//! message it really contains. A block's stated size is checked against [`MAX_BLOCK_BYTES`] and
+//! against its zstd frame's header before the output is allocated.
+
+use std::io::Write;
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use euc_compress::{compress_zstd, zstd_frame_content_size, BlockDecoder};
+
+use crate::ReplicationError;
+
+pub(crate) const MAGIC: [u8; 4] = *b"MRPL";
+pub(crate) const CHUNK_MAGIC: [u8; 4] = *b"MRCK";
+pub(crate) const INDEX_MAGIC: [u8; 4] = *b"MRIX";
+pub(crate) const END_MAGIC: [u8; 4] = *b"MRND";
+
+/// The container's version. A reader refuses any other.
+pub const REPLAY_FORMAT_VERSION: u16 = 1;
+/// Where the writer cuts a chunk's stream into blocks.
+pub const BLOCK_BYTES: usize = 32 * 1024;
+/// The largest block a reader accepts, decompressed.
+pub const MAX_BLOCK_BYTES: usize = 64 * 1024;
+/// The longest `build_id`, in bytes.
+pub const MAX_BUILD_ID_BYTES: usize = 64;
+/// The most ticks a chunk holds: ten seconds at 240 Hz.
+pub const MAX_CHUNK_TICKS: u32 = 2400;
+/// The most messages a tick record holds: a keyframe's `Spawn` for every entity and their
+/// snapshots, with room.
+pub const MAX_TICK_MESSAGES: u32 = 1 << 22;
+/// The longest recorded message: the live channels' limit, which the apply path was written for.
+pub const MAX_REPLAY_MESSAGE_BYTES: usize = euc_transport::MAX_MESSAGE_BYTES;
+/// zstd level of a live recording.
+pub(crate) const LEVEL: u8 = 3;
+/// Buffers the tick thread and the writer pass between them. With all of them at the writer,
+/// the writer has fallen behind.
+const POOL: usize = 8;
+
+const CHUNK_HEADER: usize = 20;
+const HEADER_FIXED: usize = 4 + 2 + 2 + 8 + 8 + 2 + 2 + 4 + 16 + 8 + 16 + 1;
+
+fn format(what: &str) -> ReplicationError {
+    ReplicationError::ReplayFormat(what.to_string())
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    let mut v = [0u8; 8];
+    v.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(v)
+}
+
+fn u128_at(b: &[u8], at: usize) -> u128 {
+    let mut v = [0u8; 16];
+    v.copy_from_slice(&b[at..at + 16]);
+    u128::from_le_bytes(v)
+}
+
+/// A replay file's header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayHeader {
+    /// The replication wire version of the recorded messages.
+    pub wire_version: u16,
+    pub registry_schema_hash: u64,
+    pub class_table_hash: u64,
+    pub tick_rate: u16,
+    /// The server's `repl.ring_ticks`: how far back a delta's baseline may be.
+    pub ring_ticks: u16,
+    /// Ticks between keyframes.
+    pub chunk_ticks: u32,
+    /// The map's asset id, as its 128 bits.
+    pub map: u128,
+    pub start_tick: u64,
+    /// Given by the host; opaque. Never derived from an account, a session or an address.
+    pub replay_id: u128,
+    pub build_id: String,
+}
+
+impl ReplayHeader {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), ReplicationError> {
+        let build = self.build_id.as_bytes();
+        if build.len() > MAX_BUILD_ID_BYTES {
+            return Err(format("a build id over 64 bytes"));
+        }
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&REPLAY_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.wire_version.to_le_bytes());
+        out.extend_from_slice(&self.registry_schema_hash.to_le_bytes());
+        out.extend_from_slice(&self.class_table_hash.to_le_bytes());
+        out.extend_from_slice(&self.tick_rate.to_le_bytes());
+        out.extend_from_slice(&self.ring_ticks.to_le_bytes());
+        out.extend_from_slice(&self.chunk_ticks.to_le_bytes());
+        out.extend_from_slice(&self.map.to_le_bytes());
+        out.extend_from_slice(&self.start_tick.to_le_bytes());
+        out.extend_from_slice(&self.replay_id.to_le_bytes());
+        out.push(build.len() as u8);
+        out.extend_from_slice(build);
+        Ok(())
+    }
+
+    /// The header and its length. Refuses a wrong magic, a version other than
+    /// [`REPLAY_FORMAT_VERSION`] (`ReplayVersion`), a cut header, a chunk length of zero or over
+    /// [`MAX_CHUNK_TICKS`], and a build id that is too long or not UTF-8.
+    pub(crate) fn decode(b: &[u8]) -> Result<(Self, usize), ReplicationError> {
+        if b.len() < 6 || b[..4] != MAGIC {
+            return Err(format("not a replay file"));
+        }
+        let version = u16_at(b, 4);
+        if version != REPLAY_FORMAT_VERSION {
+            return Err(ReplicationError::ReplayVersion {
+                what: "container",
+                local: u32::from(REPLAY_FORMAT_VERSION),
+                found: u32::from(version),
+            });
+        }
+        if b.len() < HEADER_FIXED {
+            return Err(format("a cut header"));
+        }
+        let build_len = usize::from(b[HEADER_FIXED - 1]);
+        if build_len > MAX_BUILD_ID_BYTES {
+            return Err(format("a build id over 64 bytes"));
+        }
+        let Some(build) = b.get(HEADER_FIXED..HEADER_FIXED + build_len) else {
+            return Err(format("a cut header"));
+        };
+        let build_id = std::str::from_utf8(build)
+            .map_err(|_| format("a build id that is not UTF-8"))?
+            .to_string();
+        let header = ReplayHeader {
+            wire_version: u16_at(b, 6),
+            registry_schema_hash: u64_at(b, 8),
+            class_table_hash: u64_at(b, 16),
+            tick_rate: u16_at(b, 24),
+            ring_ticks: u16_at(b, 26),
+            chunk_ticks: u32_at(b, 28),
+            map: u128_at(b, 32),
+            start_tick: u64_at(b, 48),
+            replay_id: u128_at(b, 56),
+            build_id,
+        };
+        if header.chunk_ticks == 0 || header.chunk_ticks > MAX_CHUNK_TICKS {
+            return Err(format("a chunk length of zero or over 2400 ticks"));
+        }
+        Ok((header, HEADER_FIXED + build_len))
+    }
+}
+
+/// What a finished recording wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplayManifest {
+    pub replay_id: u128,
+    pub start_tick: u64,
+    /// From the first recorded tick to the last, inclusive; 0 when nothing was recorded.
+    pub duration_ticks: u64,
+    /// Tick records written.
+    pub ticks: u64,
+    pub chunks: u32,
+    /// The file's length.
+    pub bytes: u64,
+    /// The tick records before compression, and the share of them that is keyframe messages.
+    pub raw_bytes: u64,
+    pub keyframe_raw_bytes: u64,
+}
+
+enum Job {
+    Data(Vec<u8>),
+    EndChunk { first_tick: u64, ticks: u32 },
+    Finish,
+}
+
+#[derive(Default)]
+struct Shared {
+    failed: AtomicBool,
+    error: Mutex<Option<String>>,
+    /// Jobs the writer has finished.
+    done: AtomicU64,
+}
+
+impl Shared {
+    fn fail(&self, why: String) {
+        if let Ok(mut e) = self.error.lock()
+            && e.is_none()
+        {
+            *e = Some(why);
+        }
+        self.failed.store(true, Ordering::Release);
+    }
+
+    fn error(&self) -> Option<String> {
+        self.error.lock().ok().and_then(|e| e.clone())
+    }
+}
+
+struct Totals {
+    chunks: u32,
+    bytes: u64,
+}
+
+/// The tick thread's side of a recording: appends tick records and hands them to the writer
+/// thread. Nothing here compresses or does IO.
+pub(crate) struct ChunkWriter {
+    buf: Vec<u8>,
+    count_at: usize,
+    count: u32,
+    in_tick: bool,
+    tx: Option<SyncSender<Job>>,
+    pool: Receiver<Vec<u8>>,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<Totals>>,
+    wait: bool,
+    stopped: Option<String>,
+    /// Jobs handed to the writer.
+    sent: u64,
+    chunk_first: Option<u64>,
+    chunk_ticks: u32,
+    replay_id: u128,
+    start_tick: u64,
+    last_tick: Option<u64>,
+    first_tick: Option<u64>,
+    ticks: u64,
+    raw_bytes: u64,
+    keyframe_raw_bytes: u64,
+}
+
+impl std::fmt::Debug for ChunkWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChunkWriter")
+            .field("ticks", &self.ticks)
+            .field("stopped", &self.stopped)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ChunkWriter {
+    /// Starts the writer thread, which writes the header first. `wait` makes a hand-over wait
+    /// for the writer when it has fallen behind (a headless run faster than real time);
+    /// otherwise the recording stops.
+    pub fn start(
+        header: &ReplayHeader,
+        mut out: Box<dyn Write + Send>,
+        wait: bool,
+    ) -> Result<Self, ReplicationError> {
+        let mut head = Vec::new();
+        header.encode(&mut head)?;
+        let (tx, rx) = sync_channel::<Job>(2 * POOL + 2);
+        let (pool_tx, pool) = sync_channel::<Vec<u8>>(POOL);
+        for _ in 0..POOL {
+            let _ = pool_tx.try_send(Vec::with_capacity(2 * BLOCK_BYTES));
+        }
+        let shared = Arc::new(Shared::default());
+        let theirs = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("euc-replay-writer".into())
+            .spawn(move || {
+                let mut totals = Totals {
+                    chunks: 0,
+                    bytes: 0,
+                };
+                let mut write = |bytes: &[u8], totals: &mut Totals| {
+                    if theirs.failed.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match out.write_all(bytes) {
+                        Ok(()) => totals.bytes += bytes.len() as u64,
+                        Err(e) => theirs.fail(format!("write: {e}")),
+                    }
+                };
+                write(&head, &mut totals);
+                // The chunk's stream not yet cut, its finished blocks, and the index.
+                let mut pending: Vec<u8> = Vec::with_capacity(2 * BLOCK_BYTES);
+                let mut blocks: Vec<u8> = Vec::new();
+                let mut index: Vec<(u64, u64)> = Vec::new();
+                let mut high = 2 * BLOCK_BYTES;
+                let block = |raw: &[u8], blocks: &mut Vec<u8>| {
+                    let at = blocks.len();
+                    blocks.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+                    blocks.extend_from_slice(&[0; 4]);
+                    if let Err(e) = compress_zstd(raw, LEVEL, None, blocks) {
+                        theirs.fail(format!("compress: {e}"));
+                    }
+                    let comp = (blocks.len() - at - 8) as u32;
+                    blocks[at + 4..at + 8].copy_from_slice(&comp.to_le_bytes());
+                };
+                let mut finished = false;
+                while let Ok(job) = rx.recv() {
+                    let last = matches!(job, Job::Finish);
+                    match job {
+                        Job::Data(mut data) => {
+                            pending.extend_from_slice(&data);
+                            let mut cut = 0;
+                            while pending.len() - cut >= BLOCK_BYTES {
+                                block(&pending[cut..cut + BLOCK_BYTES], &mut blocks);
+                                cut += BLOCK_BYTES;
+                            }
+                            pending.drain(..cut);
+                            // Returned at least as large as the largest seen, so the tick
+                            // thread stops growing buffers once the pool has turned over.
+                            high = high.max(data.capacity());
+                            data.clear();
+                            data.reserve(high);
+                            let _ = pool_tx.try_send(data);
+                        }
+                        Job::EndChunk { first_tick, ticks } => {
+                            if !pending.is_empty() {
+                                block(&pending, &mut blocks);
+                                pending.clear();
+                            }
+                            let Ok(len) = u32::try_from(blocks.len()) else {
+                                theirs.fail("a chunk over 4 GB".into());
+                                blocks.clear();
+                                theirs.done.fetch_add(1, Ordering::Release);
+                                continue;
+                            };
+                            index.push((first_tick, totals.bytes));
+                            let mut head = [0u8; CHUNK_HEADER];
+                            head[..4].copy_from_slice(&CHUNK_MAGIC);
+                            head[4..12].copy_from_slice(&first_tick.to_le_bytes());
+                            head[12..16].copy_from_slice(&ticks.to_le_bytes());
+                            head[16..20].copy_from_slice(&len.to_le_bytes());
+                            write(&head, &mut totals);
+                            write(&blocks, &mut totals);
+                            blocks.clear();
+                            totals.chunks += 1;
+                        }
+                        Job::Finish => {
+                            let at = totals.bytes;
+                            let mut tail = Vec::with_capacity(16 * index.len() + 20);
+                            tail.extend_from_slice(&INDEX_MAGIC);
+                            tail.extend_from_slice(&(index.len() as u32).to_le_bytes());
+                            for (tick, offset) in &index {
+                                tail.extend_from_slice(&tick.to_le_bytes());
+                                tail.extend_from_slice(&offset.to_le_bytes());
+                            }
+                            tail.extend_from_slice(&at.to_le_bytes());
+                            tail.extend_from_slice(&END_MAGIC);
+                            write(&tail, &mut totals);
+                            finished = true;
+                        }
+                    }
+                    theirs.done.fetch_add(1, Ordering::Release);
+                    if last {
+                        break;
+                    }
+                }
+                if finished
+                    && !theirs.failed.load(Ordering::Acquire)
+                    && let Err(e) = out.flush()
+                {
+                    theirs.fail(format!("flush: {e}"));
+                }
+                totals
+            })
+            .map_err(|e| ReplicationError::ReplayIo(format!("no writer thread: {e}")))?;
+        Ok(Self {
+            buf: Vec::with_capacity(2 * BLOCK_BYTES),
+            count_at: 0,
+            count: 0,
+            in_tick: false,
+            tx: Some(tx),
+            pool,
+            shared,
+            thread: Some(thread),
+            wait,
+            stopped: None,
+            sent: 0,
+            chunk_first: None,
+            chunk_ticks: 0,
+            replay_id: header.replay_id,
+            start_tick: header.start_tick,
+            last_tick: None,
+            first_tick: None,
+            ticks: 0,
+            raw_bytes: 0,
+            keyframe_raw_bytes: 0,
+        })
+    }
+
+    /// Why the recording stopped, if it has: the writer failed or fell behind.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
+    }
+
+    /// The tick the open chunk started at.
+    pub fn chunk_first(&self) -> Option<u64> {
+        self.chunk_first
+    }
+
+    fn stop(&mut self, why: String) {
+        if self.stopped.is_none() {
+            tracing::error!(error = %why, "replication stopped recording the replay");
+            self.stopped = Some(why);
+        }
+        // The thread drains what it has and ends; `finish` joins it.
+        self.tx = None;
+    }
+
+    /// Whether the recording is still running, noticing a writer failure.
+    pub fn check(&mut self) -> bool {
+        if self.stopped.is_none() && self.shared.failed.load(Ordering::Acquire) {
+            let why = self
+                .shared
+                .error()
+                .unwrap_or_else(|| "the writer failed".into());
+            self.stop(why);
+        }
+        self.stopped.is_none()
+    }
+
+    /// Starts `tick`'s record; a chunk is opened if none is.
+    pub fn begin_tick(&mut self, tick: u64) {
+        if self.chunk_first.is_none() {
+            self.chunk_first = Some(tick);
+            self.chunk_ticks = 0;
+        }
+        self.first_tick.get_or_insert(tick);
+        self.last_tick = Some(tick);
+        self.buf.extend_from_slice(&tick.to_le_bytes());
+        self.count_at = self.buf.len();
+        self.buf.extend_from_slice(&[0; 4]);
+        self.count = 0;
+        self.in_tick = true;
+    }
+
+    /// Appends one message to the open tick. `false`, and nothing written, for a message over
+    /// [`MAX_REPLAY_MESSAGE_BYTES`] or past [`MAX_TICK_MESSAGES`].
+    pub fn message(&mut self, tag: u8, bytes: &[u8], keyframe: bool) -> bool {
+        if !self.in_tick
+            || bytes.len() > MAX_REPLAY_MESSAGE_BYTES
+            || self.count >= MAX_TICK_MESSAGES
+        {
+            return false;
+        }
+        self.buf.push(tag);
+        self.buf
+            .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        self.buf.extend_from_slice(bytes);
+        self.count += 1;
+        if keyframe {
+            self.keyframe_raw_bytes += 5 + bytes.len() as u64;
+        }
+        true
+    }
+
+    /// Ends the tick, and hands the buffer over once it holds a block.
+    pub fn end_tick(&mut self) {
+        if !self.in_tick {
+            return;
+        }
+        self.in_tick = false;
+        let at = self.count_at;
+        self.buf[at..at + 4].copy_from_slice(&self.count.to_le_bytes());
+        self.ticks += 1;
+        self.chunk_ticks += 1;
+        if self.buf.len() >= BLOCK_BYTES {
+            self.hand_over();
+        }
+    }
+
+    fn hand_over(&mut self) {
+        if self.buf.is_empty() || self.tx.is_none() {
+            self.buf.clear();
+            return;
+        }
+        let next = match self.pool.try_recv() {
+            Ok(v) => Some(v),
+            Err(TryRecvError::Empty) if self.wait => self.pool.recv().ok(),
+            Err(_) => None,
+        };
+        let Some(next) = next else {
+            self.buf.clear();
+            let why = match self.shared.error() {
+                Some(e) => e,
+                None => "the writer fell behind".into(),
+            };
+            self.stop(why);
+            return;
+        };
+        self.raw_bytes += self.buf.len() as u64;
+        let full = std::mem::replace(&mut self.buf, next);
+        self.send(Job::Data(full));
+    }
+
+    fn send(&mut self, job: Job) {
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        if tx.try_send(job).is_ok() {
+            self.sent += 1;
+        } else {
+            self.stop("the writer is gone".into());
+        }
+    }
+
+    /// Jobs handed to the writer that it has not finished: 0 when it is idle.
+    pub fn pending(&self) -> u64 {
+        self.sent
+            .saturating_sub(self.shared.done.load(Ordering::Acquire))
+    }
+
+    /// Closes the open chunk, if any tick is in it.
+    pub fn end_chunk(&mut self) {
+        let Some(first_tick) = self.chunk_first.take() else {
+            return;
+        };
+        self.hand_over();
+        self.send(Job::EndChunk {
+            first_tick,
+            ticks: self.chunk_ticks,
+        });
+        self.chunk_ticks = 0;
+    }
+
+    /// Closes the last chunk, writes the index and joins the writer. `Err` with the first
+    /// failure when the recording stopped early or the writer failed: the file then holds the
+    /// chunks written before it and no index.
+    pub fn finish(mut self) -> Result<ReplayManifest, ReplicationError> {
+        self.check();
+        self.end_chunk();
+        if let Some(tx) = self.tx.take() {
+            // Room is kept for this: the queue holds two jobs per buffer and two more.
+            let _ = tx.send(Job::Finish);
+        }
+        let totals = self
+            .thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .ok_or_else(|| ReplicationError::ReplayIo("the writer thread panicked".into()))?;
+        if let Some(why) = self.stopped.take().or_else(|| self.shared.error()) {
+            return Err(ReplicationError::ReplayIo(why));
+        }
+        Ok(ReplayManifest {
+            replay_id: self.replay_id,
+            start_tick: self.start_tick,
+            duration_ticks: match (self.first_tick, self.last_tick) {
+                (Some(a), Some(b)) => b - a + 1,
+                _ => 0,
+            },
+            ticks: self.ticks,
+            chunks: totals.chunks,
+            bytes: totals.bytes,
+            raw_bytes: self.raw_bytes,
+            keyframe_raw_bytes: self.keyframe_raw_bytes,
+        })
+    }
+}
+
+/// One chunk's place in a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChunkAt {
+    pub first_tick: u64,
+    pub ticks: u32,
+    /// Its blocks.
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A file's header and chunks.
+#[derive(Clone, Debug)]
+pub(crate) struct Layout {
+    pub header: ReplayHeader,
+    pub chunks: Vec<ChunkAt>,
+    /// The index was missing or wrong and the chunks were found by scanning: the file was cut
+    /// (a crash) or damaged, and holds the complete chunks before that point.
+    pub recovered: bool,
+}
+
+/// The chunk header at `at`, if one is there and its blocks end at or before `limit`.
+fn chunk_at(b: &[u8], at: usize, limit: usize) -> Option<(ChunkAt, usize)> {
+    let head = b.get(at..at.checked_add(CHUNK_HEADER)?)?;
+    if head[..4] != CHUNK_MAGIC {
+        return None;
+    }
+    let ticks = u32_at(head, 12);
+    let len = u32_at(head, 16) as usize;
+    let start = at + CHUNK_HEADER;
+    let end = start.checked_add(len)?;
+    if ticks == 0 || ticks > MAX_CHUNK_TICKS || end > limit {
+        return None;
+    }
+    Some((
+        ChunkAt {
+            first_tick: u64_at(head, 4),
+            ticks,
+            start,
+            end,
+        },
+        end,
+    ))
+}
+
+/// The chunks the index names, when the trailer and every entry check out against the chunk
+/// headers: entries in tick order, each at the end of the one before, the last ending at the
+/// index.
+fn indexed(b: &[u8], body: usize) -> Option<Vec<ChunkAt>> {
+    let tail = b.len().checked_sub(12)?;
+    if b[tail + 8..] != END_MAGIC {
+        return None;
+    }
+    let at = usize::try_from(u64_at(b, tail)).ok()?;
+    if at < body || at.checked_add(8)? > tail || b[at..at + 4] != INDEX_MAGIC {
+        return None;
+    }
+    let count = u32_at(b, at + 4) as usize;
+    if count.checked_mul(16)? != tail - at - 8 {
+        return None;
+    }
+    let mut chunks = Vec::with_capacity(count);
+    let mut expect = body;
+    let mut last: Option<u64> = None;
+    for k in 0..count {
+        let e = at + 8 + 16 * k;
+        let tick = u64_at(b, e);
+        let offset = usize::try_from(u64_at(b, e + 8)).ok()?;
+        if offset != expect {
+            return None;
+        }
+        let (chunk, end) = chunk_at(b, offset, at)?;
+        if chunk.first_tick != tick || last.is_some_and(|l| tick <= l) {
+            return None;
+        }
+        last = Some(tick + u64::from(chunk.ticks) - 1);
+        expect = end;
+        chunks.push(chunk);
+    }
+    (expect == at).then_some(chunks)
+}
+
+/// The complete chunks from `body` on, in tick order, stopping at the first thing that is not
+/// one. Bounded by the file's length: every step passes at least a chunk header.
+fn scanned(b: &[u8], body: usize) -> Vec<ChunkAt> {
+    let mut chunks = Vec::new();
+    let mut at = body;
+    let mut last: Option<u64> = None;
+    while let Some((chunk, end)) = chunk_at(b, at, b.len()) {
+        if last.is_some_and(|l| chunk.first_tick <= l) {
+            break;
+        }
+        last = Some(chunk.first_tick.saturating_add(u64::from(chunk.ticks) - 1));
+        chunks.push(chunk);
+        at = end;
+    }
+    chunks
+}
+
+/// Reads a file's header and finds its chunks: by the index, or by scanning when the index is
+/// missing or does not match the chunks.
+pub(crate) fn layout(b: &[u8]) -> Result<Layout, ReplicationError> {
+    let (header, body) = ReplayHeader::decode(b)?;
+    Ok(match indexed(b, body) {
+        Some(chunks) => Layout {
+            header,
+            chunks,
+            recovered: false,
+        },
+        None => Layout {
+            header,
+            chunks: scanned(b, body),
+            recovered: true,
+        },
+    })
+}
+
+/// A read position in one chunk's stream.
+#[derive(Debug, Default)]
+pub(crate) struct Cursor {
+    /// The blocks not yet read.
+    pos: usize,
+    end: usize,
+    /// Decompressed bytes; `at` is the read position.
+    buf: Vec<u8>,
+    at: usize,
+    first_tick: u64,
+    ticks_left: u32,
+    msgs_left: u32,
+    last_tick: Option<u64>,
+}
+
+impl Cursor {
+    pub fn open(&mut self, chunk: &ChunkAt) {
+        self.pos = chunk.start;
+        self.end = chunk.end;
+        self.buf.clear();
+        self.at = 0;
+        self.first_tick = chunk.first_tick;
+        self.ticks_left = chunk.ticks;
+        self.msgs_left = 0;
+        self.last_tick = None;
+    }
+
+    /// Makes `need` bytes readable at `at`, decompressing blocks as needed.
+    fn fill(
+        &mut self,
+        file: &[u8],
+        decoder: &mut BlockDecoder,
+        need: usize,
+    ) -> Result<(), ReplicationError> {
+        while self.buf.len() - self.at < need {
+            if self.at > 0 {
+                self.buf.drain(..self.at);
+                self.at = 0;
+            }
+            if self.end - self.pos < 8 {
+                return Err(format("a chunk that ends inside a record"));
+            }
+            let raw = u32_at(file, self.pos) as usize;
+            let comp = u32_at(file, self.pos + 4) as usize;
+            if raw == 0 || raw > MAX_BLOCK_BYTES {
+                return Err(format("a block of zero bytes or over 64 KB"));
+            }
+            if comp > self.end - self.pos - 8 {
+                return Err(format("a block longer than its chunk"));
+            }
+            let frame = &file[self.pos + 8..self.pos + 8 + comp];
+            // The frame's own header must state the same size, before anything is allocated.
+            let stated = zstd_frame_content_size(frame)
+                .map_err(|e| ReplicationError::ReplayFormat(format!("a bad block: {e}")))?;
+            if stated != raw as u64 {
+                return Err(format("a block whose frame states another size"));
+            }
+            let old = self.buf.len();
+            self.buf.resize(old + raw, 0);
+            if let Err(e) = decoder.decompress_zstd(frame, &mut self.buf[old..], None) {
+                self.buf.truncate(old);
+                return Err(ReplicationError::ReplayFormat(format!("a bad block: {e}")));
+            }
+            self.pos += 8 + comp;
+        }
+        Ok(())
+    }
+
+    /// The next tick record's tick, or `None` at the chunk's end. The record's messages must be
+    /// read (or skipped) with [`Self::next_message`] before the next call. Refuses a first tick
+    /// other than the chunk's, ticks out of order, more than [`MAX_TICK_MESSAGES`] messages, and
+    /// bytes after the last tick.
+    pub fn next_tick(
+        &mut self,
+        file: &[u8],
+        decoder: &mut BlockDecoder,
+    ) -> Result<Option<u64>, ReplicationError> {
+        while self.msgs_left > 0 {
+            self.next_message(file, decoder)?;
+        }
+        if self.ticks_left == 0 {
+            if self.pos != self.end || self.at != self.buf.len() {
+                return Err(format("bytes after a chunk's last tick"));
+            }
+            return Ok(None);
+        }
+        self.fill(file, decoder, 12)?;
+        let tick = u64_at(&self.buf, self.at);
+        let count = u32_at(&self.buf, self.at + 8);
+        self.at += 12;
+        let in_order = match self.last_tick {
+            None => tick == self.first_tick,
+            Some(last) => tick > last,
+        };
+        if !in_order {
+            return Err(format("ticks out of order"));
+        }
+        if count > MAX_TICK_MESSAGES {
+            return Err(format("a tick with too many messages"));
+        }
+        self.last_tick = Some(tick);
+        self.ticks_left -= 1;
+        self.msgs_left = count;
+        Ok(Some(tick))
+    }
+
+    /// The open tick's next message: its tag and its bytes in [`Self::bytes`]. `None` when the
+    /// tick has no more. Refuses a message over [`MAX_REPLAY_MESSAGE_BYTES`].
+    pub fn next_message(
+        &mut self,
+        file: &[u8],
+        decoder: &mut BlockDecoder,
+    ) -> Result<Option<(u8, Range<usize>)>, ReplicationError> {
+        if self.msgs_left == 0 {
+            return Ok(None);
+        }
+        self.fill(file, decoder, 5)?;
+        let tag = self.buf[self.at];
+        let len = u32_at(&self.buf, self.at + 1) as usize;
+        if len > MAX_REPLAY_MESSAGE_BYTES {
+            return Err(format("a message over the live limit"));
+        }
+        self.fill(file, decoder, 5 + len)?;
+        let start = self.at + 5;
+        self.at = start + len;
+        self.msgs_left -= 1;
+        Ok(Some((tag, start..start + len)))
+    }
+
+    /// The buffer [`Self::next_message`]'s range is into.
+    pub fn bytes(&self, range: Range<usize>) -> &[u8] {
+        &self.buf[range]
+    }
+}

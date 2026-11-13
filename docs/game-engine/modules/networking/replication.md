@@ -437,13 +437,25 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
   `tests/golden/bandwidth_components.txt`; a rise past 10% fails, naming the component, until
   `EUC_BLESS=1` approves it.
 - **Not built.** `force_relevant`, `desync_report`, `encode_preview` and the replay commands
-  (REPL-09), and `by_entity_top20`, which would need a per-entity count on every send.
+  (REPL-09 built the recorder and the reader, not the commands), and `by_entity_top20`, which would need a per-entity count on every send.
 
 **Done (hiding with the parent, REPL-26, review).** `NetRelevancyParent(Entity)` on a server entity makes it relevant to a client exactly when its root is (the parent, followed up to `MAX_PARENT_DEPTH`, 4, levels), under every policy. A parented entity is never a candidate, spatial or in grace, so no policy judges it; after the next set is built each root's children join it with the root's weight, so they enter, take grace and leave with it in the same send. The owned and forced paths still add a child, so an owner always holds its own carried weapon. A parent beats a global class: a game that wants a carried objective seen by everyone does not parent it, or replicates a global marker. The server resolves roots when entities, origins or parents change, or a parent is pending, and stores them on the placement, so the pass never walks a chain. A parent that is alive and replicated but has no NetEntity yet is pending: the child reaches only its owner and forced clients, for at most the despawn grace, then counts as missing. A missing parent, a cycle or a chain past depth 4 falls back to the ordinary rules and warns once. A chain whose parent is live but an ancestor further up is gone stops at the last live entity found, which becomes its root. `RelevancyExplanation` gains `root` and `parent_pending`. `euc_gameplay_net` sets the component on each replicated weapon at `make_networked_weapon` and keeps it on `Weapon::owner` in `publish_interest`, so it goes in the tick the weapon changes hands. Tests: 7 in `tests/relevancy.rs` and `euc_gameplay_net`'s `tests/relevancy_parent.rs`.
 
 **Done (policy inputs for visibility, ACHT-03, review).** A `RelevancyCandidate` carries its server `source` entity and its `origin` as well as its class, distance and view test, so a policy can read the world about it; the type is `#[non_exhaustive]` and built with `RelevancyCandidate::new`, and `ClientView::new` and `RelevancyVerdicts::new` let a plugin's tests drive a policy directly. Anti-cheat's `VisibilityPolicy` is the first policy outside this crate.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay log (REPL-09), join in progress (REPL-10), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (replay log, REPL-09, review).** The server records the replicated stream to a `.mreplay` file and a reader plays it into a `ReplicationClient` through the functions that apply a live server's messages (REPL-D9). Ruled in `reviews/repl09-plan-review.md` (C1 to C14).
+- **What is recorded.** `ReplicationServer::start_replay(desc, out)` starts a recording; every `send` in `SendMode::Delta` then appends the tick (`record_tick`) and `finish_replay` returns a `ReplayManifest`. The log is the message stream of a viewer that owns nothing, has no team and sees every entity, in wire version 4: `Spawn`, `Despawn`, `EventState`, snapshot chunks (full or delta) and multicast RPCs. It never holds `OwnerOnly` or `TeamOnly` state, owner slots, `Ownership` messages, client inputs, a `ToServer` RPC, a `ToClient` RPC to one connection, connection ids or addresses. Recording changes no byte any client is sent, and the file does not depend on the clients or the network.
+- **Keyframes and deltas.** A chunk is 10 s of ticks (`ReplayDesc::chunk_ticks`, at most `MAX_CHUNK_TICKS`, 2,400) and starts with a keyframe: a `Spawn` and a full body for every entity. Between keyframes a changed entity is a delta against its last recorded tick, taken from the server's state history while the ring holds it, else a full body. No delta refers to a tick before its chunk's keyframe or outside the ring.
+- **Privacy, deny by default.** `start_replay` refuses (`ReplayPrivacy(names)`) while any public component or multicast RPC has a name that reads as personal data (`PERSONAL_WORDS`, which starts with telemetry's `PII_NAMES`), until the game lists it in `ReplayDesc::exclude` (left out of the log, by name) or `ReplayDesc::public` (recorded on purpose). An `exclude` entry that names nothing registered is `ReplayExclude`. `replay_id` is the host's and opaque.
+- **The tick never waits.** The tick thread only encodes, into recycled buffers, and allocates nothing once warm; a writer thread cuts 32 KB blocks, compresses them (zstd level 3, through `euc_compress`) and writes each chunk whole. When the writer fails or falls behind (`WhenBehind::Stop`, the default), the recording stops, `ReplayStatus` says why once, and `finish_replay` returns the error; `WhenBehind::Wait` is for headless runs faster than real time.
+- **The file.** Format version 1: see Data formats. Every count and length has a named cap (`MAX_BLOCK_BYTES`, `MAX_REPLAY_MESSAGE_BYTES`, `MAX_TICK_MESSAGES`, `MAX_CHUNK_TICKS`, `MAX_BUILD_ID_BYTES`) checked before anything is allocated. A file with no index (a crash) or a damaged one is opened by scanning its chunks: every complete chunk plays and `ReplayReader::recovered` is true.
+- **Playback.** `ReplayReader::open(source, &registry)` refuses another format version (`ReplayVersion`), wire version, registry schema or class table (`ReplaySchema`); there is no migration yet. `step_into(client, world, ticks)` applies ticks through the client's own apply path and `seek(client, world, tick)` resets what the client spawned and replays from the keyframe at or before the tick. A delta whose baseline the client does not hold is refused, never applied. The plugin still refuses `NetRole::ReplayPlayback` (REPL-27); a host builds a `ReplicationClient` with no endpoint and drives the reader.
+- **The plugin and the setting.** `repl.replay.enabled` is live (read when the plugin is built, so a change needs a restart). The server plugin records only when it is on and the host has inserted a `ReplayRequest` resource (a description and an output); with the setting on and no sink it logs once and records nothing.
+- **Measured.** `bench_replay_append` at 150-player scale (150 pawns whose position, facing and velocity change every tick, 200 other entities with 100 changes a tick, keyframe every 10 s): mean 0.08 ms a tick (target 0.1), no tick over 0.1 ms taking each tick's least over three runs of the same session, recorded in the live mode in which the tick cannot wait for the writer (hard limit 0.3; the bench prints each run's own worst tick), keyframe ticks 0.06 to 0.08 ms, so the keyframe is not spread over ticks. The fixture's pawn changes about what the engine's real `NetPawn` does (17 to 22 bytes a tick), and the cost scales with the bytes that change. The writer thread spends about 1 ms compressing per second of session. The file is 66 KB a player-minute (80 KB before compression): 290 MB for 30 minutes at 150 players, inside the 150 to 300 MB this spec assumes but at its top. The 16-client soak scene (2,000 entities, 200 random position changes a tick) gives 318 KB a player-minute, at 12.5 random changes a player a tick, 5.4 times this spec's model, so it predicts nothing about a 150-player match; real churn is measured at P6 (REPL-13).
+- **Tests.** `tests/replay.rs` (17): two seeded runs give the same file and the golden (`tests/golden/replay.txt`: header bytes, the hash of the decompressed records, the state hash at each keyframe; compressed bytes are compared across runs, not pinned); the file is the same with no clients, three, or lossy ones; playback equals a live spectator at every tick; seeks; chunk and ring bounds of every delta; nothing private in the log; the privacy refusals; every cap, every truncation and a sweep of damaged files. `tests/replay_alloc.rs`: a recorded send allocates nothing once warm. `tests/alloc.rs`: a damaged file makes the reader allocate no more than a block and a message. `fuzz::replay_file` is the entry a fuzz target calls (REPL-28: the nightly target).
+- **Not built.** The playback role in the plugin (REPL-27), the nightly fuzz target (REPL-28), field names in the privacy check, which reads type names only (REPL-29), client-side recording of a received stream (item 16's second half), inputs referenced from netcode's log, schema migration on playback, level 19 archival re-compression, upload, and the `repl_replay_*` agent tools.
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay playback role (REPL-27), join in progress (REPL-10), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -792,10 +804,44 @@ for each sent e: acc[c][e] = 0
   (full-precision profile), events and RPC summaries; keyframes (full state of all replicated
   entities) every 10 s. Inputs are referenced, not duplicated, from netcode's input log when
   needed for anti-cheat review.
+- Changed by REPL-09's ruling (`reviews/repl09-plan-review.md`): the recorder is inside
+  `ReplicationServer` and writes the live wire format, the messages a viewer that owns nothing,
+  has no team and sees every entity would be sent. There is no separate `ReplayLog` type and no
+  second decoder.
 - A 30-minute 150-participant session ≈ 150–300 MB compressed with zstd; uploaded to object storage by
   online-services for review, kill-cams and gameplay-framework's replay viewer.
 - Playback feeds the log through the same client apply path, so replay correctness is tested by
   the same code that runs live.
+
+**A server log is a full-information record.** The recorder sees every replicated entity,
+regardless of relevancy, of anti-cheat's `VisibilityPolicy` and of distance. On the server's disk
+that is fine. The rule (REPL-09's ruling, C2):
+
+1. **No server log to a live match's players.** No part of a server replay log, and nothing
+   derived from it, may be sent to any client of a match while that match is running. This
+   includes kill-cams, "watch your death" views and spectator feeds sent to participants.
+   "Running" means until the match ends, not the round.
+2. **Kill-cams during a match.** They are built from what that client was itself sent: its own
+   received stream, recorded client-side (What to build, item 16). If they are served from the
+   server, they must come from a per-viewer stream that applies the same relevancy and
+   visibility policies, for that viewer, as live. The GAME kill-cam WPs must state which they
+   use.
+3. **Live spectators (Open).** They are a separate connection type. Showing full information to
+   a spectator who could relay it to a participant needs a broadcast delay. That delay is a
+   policy and product decision and stays Open; REPL-09 does not build or decide it.
+4. **After a match (Open).** Whether a full-information replay is offered to its players, and
+   when, is a product and policy decision and stays Open. The engine imposes no rule beyond (1).
+
+A log holds public replicated state, multicast RPCs and its header. It never holds addresses or
+connection ids, owner slots, client inputs, `ToServer` RPCs, `ToClient` RPCs to one connection,
+`Ownership` messages, or `OwnerOnly` and `TeamOnly` components. State a game replicates publicly
+is in the file, which outlives the session, so recording is refused while a public component or
+multicast RPC has a name that reads as personal data, until the game excludes it or lists it as
+public on purpose. Retention stays a person's policy call.
+
+A teamless log cannot show what one player was able to see; anti-cheat review of that needs the
+per-client sent-entity logs, which are not built (noted, undecided, in the anti-cheat build
+spec).
 
 ## Public API sketch
 
@@ -1064,22 +1110,57 @@ pub trait ShardMap: Send + Sync + 'static {
 }
 
 // ---------- Replay ----------
-pub struct ReplayLog { /* keyframes + per-tick deltas + events, chunked */ }
+// Changed by REPL-09's ruling (reviews/repl09-plan-review.md): `ReplayLog::create`,
+// `append_tick` and `finish` became `ReplicationServer::start_replay`, `record_tick` (private,
+// run by `send`) and `finish_replay`; `step_into` and `seek` take the `ReplicationClient`.
+pub struct ReplayDesc {
+    /// Opaque. Never derived from an account id, a session id or an address.
+    pub replay_id: u128,
+    pub map: Option<AssetId>,
+    pub build_id: String,               // at most 64 bytes
+    pub chunk_ticks: Option<u32>,       // None: 10 s of ticks
+    pub exclude: Vec<String>,           // component and RPC names left out
+    pub public: Vec<String>,            // names that read as personal, recorded on purpose
+    pub when_behind: WhenBehind,        // Stop (default) or Wait
+}
+pub type ReplayOut = Box<dyn std::io::Write + Send>;
+/// The world resource a host inserts for the plugin to record with.
+pub struct ReplayRequest { /* a ReplayDesc and a ReplayOut, taken once */ }
+pub struct ReplayManifest { pub replay_id: u128, pub start_tick: u64, pub duration_ticks: u64,
+    pub ticks: u64, pub chunks: u32, pub bytes: u64, pub raw_bytes: u64,
+    pub keyframe_raw_bytes: u64 }
+pub struct ReplayStatus { pub recording: bool, pub error: Option<String>,
+    pub dropped_messages: u64, pub pending: u64 }
 
-impl ReplayLog {
-    pub fn create(desc: ReplayDesc) -> Result<ReplayLog, ReplicationError>;
-    pub fn append_tick(&mut self, tick: u64, states: &Snapshot, events: &[EncodedEvent]);
-    pub fn finish(self) -> Result<ReplayManifest, ReplicationError>;
-    pub fn open(source: ReplaySource) -> Result<ReplayReader, ReplicationError>;
+impl ReplicationServer {
+    /// Refused in `SendMode::FullState`, while one runs, for a bad `chunk_ticks` or build id
+    /// (`ReplayStart`), an unknown `exclude` name (`ReplayExclude`), or a public name that reads
+    /// as personal data and is not listed (`ReplayPrivacy`).
+    pub fn start_replay(&mut self, desc: ReplayDesc, out: ReplayOut)
+        -> Result<(), ReplicationError>;
+    pub fn replay_status(&self) -> Option<ReplayStatus>;
+    pub fn finish_replay(&mut self) -> Option<Result<ReplayManifest, ReplicationError>>;
 }
 
+pub enum ReplaySource { Bytes(Arc<[u8]>) }
 pub struct ReplayReader { /* ... */ }
 
 impl ReplayReader {
+    /// Refuses another format or wire version (`ReplayVersion`) and another registry schema or
+    /// class table (`ReplaySchema`).
+    pub fn open(source: ReplaySource, registry: &ReplicationRegistry)
+        -> Result<ReplayReader, ReplicationError>;
+    pub fn header(&self) -> &ReplayHeader;
+    /// The index was missing or damaged and the chunks were found by scanning.
+    pub fn recovered(&self) -> bool;
     pub fn duration_ticks(&self) -> u64;
-    pub fn seek(&mut self, tick: u64) -> Result<(), ReplicationError>;
-    /// Feeds the client world through the normal apply path.
-    pub fn step_into(&mut self, world: &mut World, ticks: u32) -> Result<u64, ReplicationError>;
+    pub fn keyframes(&self) -> impl Iterator<Item = u64> + '_;
+    /// Resets what the client spawned and replays from the keyframe at or before `tick`.
+    pub fn seek(&mut self, client: &mut ReplicationClient, world: &mut World, tick: u64)
+        -> Result<u64, ReplicationError>;
+    /// Feeds the client world through the normal apply path. Returns the ticks applied.
+    pub fn step_into(&mut self, client: &mut ReplicationClient, world: &mut World, ticks: u32)
+        -> Result<u32, ReplicationError>;
 }
 
 // ---------- Hosting, the oracle and the plugin (REPL-03) ----------
@@ -1205,6 +1286,9 @@ pub enum ReplicationError {
     Send(#[from] SendError),
     #[error("replay io: {0}")]
     ReplayIo(String),
+    // REPL-09: `ReplayFormat(String)`, `ReplayVersion { what, local, found }`,
+    // `ReplaySchema { what, local, found }`, `ReplayStart(&'static str)`,
+    // `ReplayExclude(Vec<String>)`, `ReplayPrivacy(Vec<String>)` and `ReplaySeek { tick }`.
     /// The world refused a decoded component, such as an insert on a dead entity (REPL-02).
     #[error("world: {0}")]
     World(#[from] EcsError),
@@ -1338,6 +1422,28 @@ SnapshotMsg {
   Snapshot, ticks: [delta Snapshot + events], index}` each zstd-compressed (level 3 live, level 19
   on archival re-compress). A trailing index maps tick → chunk offset for seeking. Schema hash
   mismatch on playback triggers `euc_reflect` migration or refusal.
+
+> **`.mreplay` format version 1 (REPL-09), changed by REPL-09's ruling
+> (`reviews/repl09-plan-review.md`).** The header gains `wire_version`, `class_table_hash`,
+> `ring_ticks`, `chunk_ticks` and `replay_id`, and the chunks are self-delimiting, so a file cut
+> by a crash still plays its complete chunks. All integers are little-endian.
+> - Header: `"MRPL", version u16 (1), wire_version u16, registry_schema_hash u64,
+>   class_table_hash u64, tick_rate u16, ring_ticks u16, chunk_ticks u32, map u128,
+>   start_tick u64, replay_id u128, build_len u8, build_id` (at most 64 bytes).
+> - Chunk: `"MRCK", first_tick u64, tick_count u32, byte_len u32`, then blocks:
+>   `raw_len u32, comp_len u32, zstd frame`. A block holds at most 64 KB of records
+>   (the writer cuts at 32 KB) and its frame must state exactly `raw_len`.
+> - The records of a chunk, once decompressed, are tick records: `tick u64, count u32`, then
+>   `count` messages `tag u8, len u32, bytes`. A message is a live wire message; the tag gives
+>   its channel (`events`, `snapshot` or `rpc_unreliable`) and, in a keyframe's tick, whether a
+>   reader applies it when seeking to the keyframe, when continuing from the tick before, or
+>   both.
+> - A chunk's first tick is its keyframe: a `Spawn` and a full body for every entity. No delta
+>   refers to a tick before it.
+> - Index: `"MRIX", count u32, (first_tick u64, offset u64)*, index_offset u64, "MRND"`. A
+>   reader that finds no index, or one that does not match the chunks, scans for chunks.
+> - Refused on open: another format version, wire version, registry schema hash or class table
+>   hash. Migration is not built. Level 19 archival re-compression is not built.
 - **Class and profile data**: `NetClassDesc` and quantisation profiles as RON assets
   (`net_classes.ron`), validated against the registry at cook time.
 

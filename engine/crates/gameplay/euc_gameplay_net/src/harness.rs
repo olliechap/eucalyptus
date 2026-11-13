@@ -426,14 +426,21 @@ pub fn addr(port: u16) -> std::net::SocketAddr {
 }
 
 pub fn token_for(client: u64) -> ConnectToken {
+    token_at(client, START, 0)
+}
+
+/// A token for `client` made at `now`, the `nth` it has had: a client that connects again
+/// later in a scene needs one that has not expired and has not been used.
+pub fn token_at(client: u64, now: NetInstant, nth: u64) -> ConnectToken {
     let mut nonce = [0u8; 24];
     nonce[..8].copy_from_slice(&client.to_le_bytes());
+    nonce[8..16].copy_from_slice(&nth.to_le_bytes());
     TokenMinter::new(PROTOCOL, server_key())
         .mint(TokenParams {
             client_id: ClientId(client),
             server_addrs: vec![addr(SERVER_PORT)],
-            created: START.as_secs(),
-            expires: START.as_secs() + 30,
+            created: now.as_secs(),
+            expires: now.as_secs() + 30,
             timeout_s: 0,
             user_data: [client as u8; USER_DATA_BYTES],
             client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
@@ -569,6 +576,8 @@ pub struct Scene {
     pub clients: Vec<Client>,
     pub pawns: Vec<Entity>,
     pub frames_per_tick: u32,
+    /// Frames run since the scene was built; [`now`] is the simulated time they add up to.
+    pub frames_run: u64,
     /// The server's replication core, for relevancy checks.
     pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
 }
@@ -884,6 +893,7 @@ impl Scene {
             clients: out,
             pawns,
             frames_per_tick: setup.frames_per_tick,
+            frames_run: 0,
             replication: replication_server,
         }
     }
@@ -896,6 +906,7 @@ impl Scene {
                 c.app.step_frames(1, DT / f64::from(n));
             }
         }
+        self.frames_run += 1;
     }
 
     pub fn frames(&mut self, n: u64) {
@@ -1038,6 +1049,11 @@ pub type PawnRow = (NetPawn, Option<NetPawnMotion>, NetAimStance);
 pub fn run_script(scene: &mut Scene) {
     scene.connect_and_own();
     scene.frames(SCRIPT + 60);
+}
+
+/// The scene's simulated time: [`START`] and a tick for every frame run.
+pub fn now(scene: &Scene) -> NetInstant {
+    START.add_micros(scene.frames_run * 1_000_000 / u64::from(HZ))
 }
 
 /// The server's newest simulated tick.

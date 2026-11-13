@@ -211,6 +211,8 @@ struct Live {
     child: Child,
     key: PoolKey,
     deadline: Instant,
+    /// A networked session (`netsim_open`), for the server-wide count.
+    net: bool,
 }
 
 /// The server's process sessions and its pool of warm children.
@@ -234,7 +236,37 @@ impl ProcessSessions {
         }
     }
 
+    /// Opens a networked session (`netsim_open`) in a child. The child checks the arguments;
+    /// this side keeps the count, since each child sees only its own session.
+    fn open_net(&mut self, args: &Value, store: &SessionStore) -> Result<ToolOutput, ToolError> {
+        self.net_room(store)?;
+        self.open_with("netsim_open", args, store)
+    }
+
+    /// Whether the server has room for one more networked session: the one count for both
+    /// routes, children and this process together (MCP-10 PR review, P1).
+    fn net_room(&self, store: &SessionStore) -> Result<(), ToolError> {
+        let open_now = self.live.values().filter(|live| live.net).count() + store.net_count();
+        if open_now >= crate::MAX_NET_SESSIONS {
+            return Err(ToolError::failed(format!(
+                "{} networked sessions are open; close one with netsim_close",
+                crate::MAX_NET_SESSIONS
+            )));
+        }
+        Ok(())
+    }
+
     fn open(&mut self, args: &Value, store: &SessionStore) -> Result<ToolOutput, ToolError> {
+        self.open_with("session_open", args, store)
+    }
+
+    fn open_with(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        store: &SessionStore,
+    ) -> Result<ToolOutput, ToolError> {
+        let net = tool == "netsim_open";
         let plugin = args["plugin"].as_str().map(|path| {
             let path = Path::new(path);
             if path.is_absolute() {
@@ -265,7 +297,7 @@ impl ProcessSessions {
         let id = loop {
             let id = format!("p{}", self.next_id);
             self.next_id += 1;
-            if store.tick_of(&id).is_none() {
+            if !store.is_open(&id) {
                 break id;
             }
         };
@@ -274,8 +306,17 @@ impl ProcessSessions {
         if let Some(settings) = args.get("settings") {
             open["settings"] = settings.clone();
         }
+        if net {
+            // The scene's own arguments go to the child as they came; where it runs does not.
+            open = args.clone();
+            for key in ["memory_mb", "wall_s"] {
+                open.as_object_mut().map(|o| o.remove(key));
+            }
+            open["id"] = id.clone().into();
+            open["mode"] = "in_process".into();
+        }
         let opened = child
-            .call("session_open", &open, deadline, memory_mb)
+            .call(tool, &open, deadline, memory_mb)
             .map_err(|why| ToolError::failed(format!("the process session did not open: {why}")))?;
         let mut output = match opened {
             Ok(output) => output,
@@ -296,6 +337,7 @@ impl ProcessSessions {
                 child,
                 key: key.clone(),
                 deadline,
+                net,
             },
         );
         self.fill(&key);
@@ -325,7 +367,7 @@ impl ProcessSessions {
         let memory_mb = live.key.1;
         match live.child.call(tool, args, live.deadline, memory_mb) {
             Ok(result) => {
-                if tool == "session_close" && result.is_ok() {
+                if matches!(tool, "session_close" | "netsim_close") && result.is_ok() {
                     let live = self.live.remove(id).expect("open");
                     // The warmest child goes to the front; the pool keeps its size.
                     let pool = self.idle.entry(live.key).or_default();
@@ -396,7 +438,19 @@ impl CallRouter for SessionRouter {
             if tool == "session_open" && args["mode"] == "process" {
                 return Some(processes.open(args, &self.sessions));
             }
-            if tool == "session_open" && args["id"].as_str().is_some_and(|id| id.starts_with('p')) {
+            // A networked session runs in a child unless the caller asks for this process.
+            if tool == "netsim_open" && args["mode"] != "in_process" {
+                return Some(processes.open_net(args, &self.sessions));
+            }
+            // One in this process counts against the same cap as the children do.
+            if tool == "netsim_open"
+                && let Err(full) = processes.net_room(&self.sessions)
+            {
+                return Some(Err(full));
+            }
+            if matches!(tool, "session_open" | "netsim_open")
+                && args["id"].as_str().is_some_and(|id| id.starts_with('p'))
+            {
                 return Some(Err(ToolError::invalid(
                     "/id",
                     "ids starting with `p` name process sessions on this server",
@@ -457,8 +511,10 @@ pub fn replay_calls(registry: &mut Registry, log: &Value, open: &Value) -> Resul
     let ctx = CallContext::new("replay");
     let calls: Vec<RecordedCall> = serde_json::from_value(log["calls"].clone())
         .map_err(|err| format!("a call log has `calls`: {err}"))?;
+    // A networked session's log names the tool that opens it.
+    let open_tool = log["open_tool"].as_str().unwrap_or("session_open");
     let opened = registry
-        .call("session_open", open, &ctx)
+        .call(open_tool, open, &ctx)
         .map_err(|err| err.to_string())?;
     let session = opened.value["session"].clone();
     for (index, call) in calls.iter().enumerate() {
@@ -493,7 +549,8 @@ pub fn replay_calls(registry: &mut Registry, log: &Value, open: &Value) -> Resul
         "tick": replayed["tick"],
         "hash": replayed["hash"],
         "same_ticks": ticks(&replayed) == ticks(log) && replayed["tick"] == log["tick"],
-        "same_hash": replayed["hash"] == log["hash"],
+        // A networked session has a hash for every side (`hashes`); all of them must match.
+        "same_hash": replayed["hash"] == log["hash"] && replayed["hashes"] == log["hashes"],
     }))
 }
 

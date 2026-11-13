@@ -1753,6 +1753,7 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_asset_db",
+ "euc_compress",
  "euc_ecs",
  "euc_kernel",
  "euc_math",

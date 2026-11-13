@@ -423,6 +423,13 @@ flips often is a feature here. Aim-assist eligibility by device kind is gameplay
 reference, so a person can overturn any restriction or ban (`reviews/acht01-pr276-review.md`,
 C2) and online services can purge sanction holds for it (ONLN-12).
 
+**From REPL-09 (noted, undecided).** The server replay log is the stream of a viewer with no team
+that sees everything (`reviews/repl09-plan-review.md`), so it cannot show what one player was
+able to see. A review that asks "could this player see that target" needs a per-player view:
+replication's per-client sent-entity logs, or the relevancy and visibility policies re-run over
+the replay for that player. Neither is built or planned in a WP, and which one this WP uses is
+not decided.
+
 **Spec.** Task slicing steps 8 and 9.
 
 ### ACHT-09 v3: mesh-wide cases
