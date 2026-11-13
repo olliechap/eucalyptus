@@ -656,7 +656,7 @@ settings by key, which is what lets any of them be live.
 - **`online.max_rtt_ms` stays not live (review C1).** It is a game row with no player scope,
   and the client has no source for a game's saved value of such a row: `PlayerSettings` holds
   the player's rows and resolves this one to its default (150). `RegionChoice` reads it by key,
-  so it turns live with the WP that gives the client the game's saved values; the matchmaking
+  so it turns live with the WP that gives the client the game's saved values (SET-11); the matchmaking
   service will also read it (ONLN-08).
 - **The services binary.** `--region <id>=<beacon ip:port>` once per region and `--settings`.
   With no `--region` it lists none and sessions run in `--session-region`, as before.
