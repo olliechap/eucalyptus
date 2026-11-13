@@ -732,6 +732,41 @@ returned. Exported from the crate root beside `known_dir` and `write_atomic`.
 
 Test (`storage.rs`): `a_save_that_does_not_parse_is_set_aside`.
 
+### PLAT-15 Windows stack capture and modules
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PLAT-02 | todo |
+
+**Scope.** A Windows crash report has no frames: `stack()` returns an empty list off Unix, so a
+Windows playtest crash cannot be read. Capture the stack in the Windows handler and write the
+executable's module entry (file name, id, size) as the Linux hook does
+(reviews/tele06-plan-review.md, question 6).
+
+**Spec.** Module spec, crash handling.
+
+### PLAT-16 macOS modules in crash reports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-02 | todo |
+
+**Scope.** The macOS crash hook writes `modules: []`. Fill it from the dyld image list (the
+Mach-O UUID as the id), so macOS frames can be rebased and symbolicated (TELE-19).
+
+**Spec.** Module spec, crash handling.
+
+### PLAT-17 Shared libraries in crash report modules
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-02 | todo |
+
+**Scope.** A crash report lists only the executable. List every loaded shared library that has a
+build id, by file name only, so frames inside a game plugin or a system library are rebased too.
+
+**Spec.** Module spec, crash handling.
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.

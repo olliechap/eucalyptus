@@ -297,6 +297,22 @@ a one-byte change to the executable or a module does not.
 
 **Spec.** Anti-cheat's module spec, Integrity; this module's spec, the manifest.
 
+### PKG-14 One release id at run time
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PKG-01 | todo |
+
+**Scope.** Three ids name a build today: packaging's `BuildId(u128)`, the compile-time
+`EUC_BUILD_ID` stamp and telemetry's `BuildId(u64)`. Bring the run-time id to the release id
+(packaging, diagnostics, telemetry). The recommended direction from
+reviews/tele06-plan-review.md (R12): the running game reads its release id from its installed
+manifest, passes it to `set_crash_identity` and to `TelemetryClient`; telemetry's id widens to
+128 bits with ingest accepting both widths during the change; the compile-time stamp is retired,
+and a dev build reports `dev` and its GNU id. A person may revisit the direction.
+
+**Spec.** Module spec, the manifest; the diagnostics and telemetry specs' build id notes.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

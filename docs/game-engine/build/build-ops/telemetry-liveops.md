@@ -128,13 +128,82 @@ rollback; locked cvars stay locked.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PKG-01 | todo |
+| P3b | L | PKG-01 | doing |
 
-**Scope.** A debuginfod-style symbol store keyed by build id, published by the packaging step, used
-by ingest to symbolicate crash uploads; platform minidumps where the platform crash handler makes
-them (PLAT-02).
+**Goal.** A crash from a shipped Linux client or dedicated server reads as function names. The
+packer publishes each binary's symbol table to a static store keyed by the binary's own GNU
+build-id, strips the binary after that, and ingest and a command line turn a report's frames into
+names. Plan and ruling: reviews/tele06-plan.md and reviews/tele06-plan-review.md (R1 to R13).
 
-**Spec.** Task slicing step 10. A person records the licence check for any new dependency.
+**Read first.** `euc_platform/src/crash.rs` (the head built at install, what the handler may
+call) and `tests/crash.rs`; `euc_diagnostics/src/crash.rs` (`CrashReport`); `euc_telemetry`'s
+`crash.rs` (`CrashUpload`, `minimal`, `is_minimal`, `SymbolIndex`) and `ingest.rs`;
+`euc_package`'s `pack.rs`, `manifest.rs` and `server_image.rs` (`elf_info`);
+`engine/ci/profiles.ron` and `euc_build/src/profile.rs`; the module spec's "Data formats" and
+known traps.
+
+**Scope.**
+
+- **Report format (diagnostics, platform).** `CrashReport` gains `modules` (`serde(default)`):
+  for the executable, its file name (never a path), its GNU build-id read from the loaded
+  image's `PT_NOTE`, its load bias (`dlpi_addr`) and the range of its executable `PT_LOAD`
+  segments. `euc_platform` gathers this at install and builds it into the report head, so the
+  signal handler gains no work. macOS and Windows write `modules: []`.
+- **Table format and lookup (`euc_diagnostics::symbols`).** The versioned symbol table (magic,
+  version, the module id it belongs to), the store paths, the lookup and the rebasing of a
+  report's or an upload's frames. No ELF code and no compression: a store file is one zstd frame
+  that the writer and the reader apply through `euc_compress`. A return address is looked up at
+  `addr - 1` and resolves only inside a row's `[offset, offset + size)`.
+- **Upload (telemetry).** `CrashUpload` gains typed `modules` (id as validated hex of 8 to 64
+  bytes, size) and frames rebased on the device to a module index and an offset; a frame outside
+  every module stays as it is today. The load base never leaves the device. `minimal()` keeps
+  the ids and offsets, `is_minimal` and ingest's `unasked` check accept them, and ingest refuses
+  a malformed module. Old-format reports and uploads still parse and pass through
+  unsymbolicated. `SymbolIndex` becomes a store-backed wrapper over the shared lookup.
+- **ELF reader (`euc_package::elf`, under `tools`).** `elf_info` moves here and grows section
+  headers, `.symtab` and `.strtab`, and the build-id note; `server_image.rs` uses it. Every
+  offset and count is checked; no panic on any input.
+- **Publish and strip (`euc_package`, under `tools`).** `publish_symbols` writes
+  `buildid/<gnu id>/symbols` (function rows sorted by offset, demangled with `rustc-demangle`,
+  aliases resolved to the lexically smallest name) and `builds/<package build id>.json`; with
+  `--debuginfo` it also stores the unstripped file. It is idempotent and refuses different bytes
+  for an id. `pack` and `build_server_image` then: read the id from the unstripped output,
+  publish, strip with `llvm-objcopy --strip-all` from the toolchain's `llvm-tools`, check the
+  stripped file has the same id and no `.symtab` or `.debug_*`, and only then hash and sign. A
+  shipping pack of an ELF target is refused without a store unless `--no-symbols`, which the
+  manifest records. The manifest's executable entry and the `package_*` tools carry the GNU id.
+  `euc-package symbolicate` is a thin command over the lookup.
+- **Profiles.** `client-ship` and `server-ship` change to `strip: false` (protected file; the
+  ruling's R2 approves exactly this) and pass `--build-id=sha1` to the linker.
+- **Not in this WP.** Minidumps (TELE-18), Windows stack capture (PLAT-15), macOS modules
+  (PLAT-16), PDB and dSYM (TELE-19), shared libraries (PLAT-17), file and line (TELE-20), store
+  retention (TELE-11) and one run-time release id (PKG-14).
+
+**Tests.** End to end on Linux in `euc_package`: the test binary re-runs itself as a crashing
+child (a null write in an `#[inline(never)]` fixture, and a panic in a `-> !` function),
+publishes its own symbols to a temp store and asserts the first frame inside the module names
+the fixture, from the report, after `llvm-objcopy --strip-all` of a copy (same id, same names),
+and through `CrashUpload` and loopback ingest; two runs symbolicate the same. A binary stripped
+at link time gets a different id and is refused. Privacy: the module name has no `/` under a
+folder named like a user, no upload holds a load base or an absolute in-module address, the id
+survives `minimal()`, and TELE-14's tests pass. A seeded property test of at least 10,000
+mutations, truncations and header overwrites on the ELF reader and on the table decoder: no
+panic. Goldens (new, `EUC_BLESS=1`): the table of a synthetic ELF built byte by byte, as bytes
+and a text dump, and the `builds/<id>.json` of a fixture pack. Mutations that must each fail a
+test: the bias subtraction dropped, the store keyed by the package id, an off-by-one in the
+search, the `- 1` dropped, the size check dropped, strip at link time, the stripped-binary check
+dropped. The PKG-03 tests pass unchanged.
+
+**Done when.** `cargo run -p xtask -- ci` ends `ci ok`; `check-server` and the `LEAN` rows show
+no client or server crate links ELF parsing or `rustc-demangle`; `cargo deny check licenses`
+reads `rustc-demangle`'s `MIT/Apache-2.0` as MIT OR Apache-2.0.
+
+**Review.** The handler's signal path is unchanged; nothing personal is added to a report or an
+upload (a file name, an id every player of a build shares, a size, offsets); every pinned number
+the profile change moves is listed; the licence line for `rustc-demangle` (`=0.1.28`, only
+`euc_package` under `tools`) and `llvm-tools` (a build tool, never linked or shipped).
+
+**Spec.** Task slicing step 10; "Data formats" (the symbol index).
 
 ### TELE-07 Alerts and regression tasks
 
@@ -285,7 +354,7 @@ Still open:
 **Scope.** `euc_telemetry_svc`: the ingest service with regional residency, monitoring 60 Hz at 150
 players and 128 Hz for small modes. It applies the ceiling rule in Ingest and privacy; partitions
 the store by game and then region; runs `expire` on a schedule; gives clients an endpoint per
-residency region; moves the local ingest out of shipping builds. When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
+residency region; moves the local ingest out of shipping builds. It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
 
@@ -447,6 +516,44 @@ function in `upload.rs`, written with `Consent`'s methods (`allows_every_class`,
 
 Still open: none for the engine. The person-only review of this consent change was ruled under
 Ollie's delegation in reviews/tele15-expansion-review.md.
+
+### TELE-18 Platform minidumps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | TELE-06, PLAT-15 | todo |
+
+**Scope.** `CrashUpload` carries a platform minidump where the platform crash handler makes one,
+and ingest reads it. PLAT-02's handler makes none today, so this starts with the handler
+(reviews/tele06-plan-review.md, question 6).
+
+**Spec.** Task slicing step 10. A person reviews what a minidump may contain before it leaves a
+device.
+
+### TELE-19 Symbols for Windows and macOS
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | TELE-06, PLAT-15, PLAT-16 | todo |
+
+**Scope.** The publish step reads PE with PDB and Mach-O with dSYM, and a shipping pack for those
+targets is refused without symbols as an ELF one is. Until then their manifests record that
+symbols are not supported for the target. The expected reader is `object`, pinned with minimal
+features, replacing the one shared ELF module; a person records the licence check.
+
+**Spec.** Task slicing step 10.
+
+### TELE-20 File and line in symbolicated crashes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TELE-06 | todo |
+
+**Scope.** Line tables in the shipping profiles, read from the stored `debuginfo` file, so a
+frame resolves to a file and line as well as a function; source paths remapped so the build
+machine's paths do not leave a device in a panic message.
+
+**Spec.** Task slicing step 10.
 
 ## Module rules for implementers
 
