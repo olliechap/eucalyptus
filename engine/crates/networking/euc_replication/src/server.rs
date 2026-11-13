@@ -147,6 +147,8 @@ struct ClientState {
     /// [`ReplicationServer::client_stats`].
     sends: u64,
     saturated: u64,
+    /// Entities `judge` added this send only because they were unsettled.
+    unsettled_judged: Vec<NetEntity>,
     bytes: u64,
     sent_entities: u64,
     /// Snapshot messages in flight, oldest first, by `MessageId`.
@@ -266,6 +268,8 @@ struct Planned {
     body: Body,
     full: bool,
     facts: Facts,
+    /// Written only because the entity was unsettled (`SendReport::unsettled_records`).
+    unsettled: bool,
 }
 
 /// Scratch reused across ticks, so a steady send allocates nothing.
@@ -3172,6 +3176,7 @@ fn send_full_states(
             body,
             full: true,
             facts,
+            unsettled: false,
         });
     }
     // Pack, in index order: a group lists its entities by increasing index.
@@ -3481,6 +3486,7 @@ fn send_deltas(
     limit_bits: u64,
 ) {
     let tick = cx.tick;
+    view.unsettled_judged.clear();
     // Cached weights carry the epoch's low byte: forget them all before it can repeat.
     let epoch = view.rel.epoch();
     if epoch >> 8 != view.seen_epoch >> 8 {
@@ -3705,6 +3711,8 @@ fn send_deltas(
     for &slot in &slots {
         view.spawned.unmark(slot as usize);
     }
+    view.unsettled_judged.sort_unstable();
+    report.unsettled_candidates += view.unsettled_judged.len() as u32;
     let max_age = cands.iter().map(|c| c.age).max().unwrap_or(0);
     report.candidates += u32::try_from(cands.len()).unwrap_or(u32::MAX);
     report.max_age_ticks = report
@@ -3775,13 +3783,21 @@ fn send_deltas(
             report.encode_errors += 1;
             return None;
         };
+        let mut unsettled = view.unsettled_judged.binary_search(&net).is_ok();
         if body.empty {
-            // Nothing the client lacks. With nothing newer in flight it is covered as it is;
-            // otherwise it goes, so the client ends on this tick's state.
+            // Nothing the client lacks. With nothing newer than `acked` in flight it is
+            // covered as it is. Otherwise it goes, so the client ends on this tick's state:
+            // never covered without a send while a state newer than `acked` may be in flight
+            // (REPL-32). `covered == acked` alone does not say so: an owner's sends leave it
+            // that way, and so does a loss, which is transport's guess.
             let sp = view.spawned.hot_mut(slot);
-            if facts & OWNS == 0 && sp.covered_is_acked() && !sp.unsettled() {
-                sp.set_covered(Some(Base { tick, facts }));
-                return None;
+            if facts & OWNS == 0 && sp.covered_is_acked() {
+                if !sp.unsettled() {
+                    sp.set_covered(Some(Base { tick, facts }));
+                    return None;
+                }
+                // The send after an owned send went before REPL-32 too.
+                unsettled |= !resent.contains(&net);
             }
         }
         let offset = base.map_or(0, |b| tick - b.tick);
@@ -3796,6 +3812,7 @@ fn send_deltas(
             body,
             full: base.is_none(),
             facts,
+            unsettled,
         });
         Some(wire::snapshot_entity_bits(u64::from(body.bits)) + group)
     });
@@ -3924,13 +3941,17 @@ fn judge(cx: &SendCtx<'_>, view: &mut ClientState, net: NetEntity, slot: usize) 
     );
     let facts = facts_of(rec.owner, rec.team, cx.id, cx.team);
     let covered = sp.covered(tick);
-    let needs = match covered {
+    let mut needs = match covered {
         None => true,
         Some(c) => latest > c.tick || c.facts != facts,
     };
     let owned = facts & OWNS != 0;
-    // Unsettled: the client may hold a state the server does not count, so it gets this one.
-    let needs = needs || (!owned && sp.unsettled());
+    // The invariant (REPL-32): never covered without a send while a state newer than `acked`
+    // may be in flight. An unsettled entity is a candidate until a send to a non-owner goes.
+    if !owned && !needs && sp.unsettled() {
+        view.unsettled_judged.push(net);
+        needs = true;
+    }
     if !owned && !needs {
         return Judged::Drop;
     }
@@ -4008,6 +4029,7 @@ fn flush_plan(
             view.slot_set = false;
             let start = view.member_base + view.members.len() as u64;
             for p in plan.iter() {
+                report.unsettled_records += u32::from(p.unsettled);
                 if p.full {
                     report.full_states += 1;
                 } else {

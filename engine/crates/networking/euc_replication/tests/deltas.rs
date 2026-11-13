@@ -922,17 +922,68 @@ fn payload_digest(s: &Session) -> u64 {
     h
 }
 
-fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
-    let mut s = Session::with(3, |k| Some(link(seed + k as u64, 0.1, 30.0)), |_| {});
+/// What the server sent over a run: messages, snapshot records, payload bytes, and the records
+/// and candidates REPL-32 adds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sent {
+    messages: u64,
+    records: u64,
+    bytes: u64,
+    unsettled_records: u64,
+    unsettled_candidates: u64,
+}
+
+impl Sent {
+    fn add(&mut self, r: &euc_replication::SendReport) {
+        self.messages += u64::from(r.messages);
+        self.records += u64::from(r.deltas + r.full_states);
+        self.bytes += r.bytes;
+        self.unsettled_records += u64::from(r.unsettled_records);
+        self.unsettled_candidates += u64::from(r.unsettled_candidates);
+    }
+}
+
+/// The pinned session: three clients, the seeded churn for 400 ticks over `loss`.
+fn churn_run(mode: euc_replication::SendMode, seed: u64, loss: f32) -> (u64, Sent) {
+    let mut s = Session::with(3, |k| Some(link(seed + k as u64, loss, 30.0)), |_| {});
     s.set_mode(mode);
     s.record = true;
     s.connect_all();
     let mut churn = Churn::new(seed);
+    let mut sent = Sent::default();
     for _ in 0..400 {
         churn.tick(&mut s);
         s.step();
+        sent.add(&s.last_send);
     }
-    payload_digest(&s)
+    (payload_digest(&s), sent)
+}
+
+fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
+    let (digest, sent) = churn_run(mode, seed, 0.1);
+    println!("pinned run {mode:?} seed {seed}: {sent:?}");
+    digest
+}
+
+/// REPL-32's cost: the records it adds are a small share of what a churning session sends at
+/// any loss rate, and the table of bytes a client the build spec quotes. An entity is unsettled
+/// after a loss guess or a move away from its owner, and costs a record only when its state
+/// then equals the acked one, so at 0% loss the only added records follow ownership moves.
+#[test]
+fn unsettled_records_are_a_small_share() {
+    for loss in [0.0, 0.01, 0.3] {
+        for seed in [21, 7] {
+            let (_, sent) = churn_run(euc_replication::SendMode::Delta, seed, loss);
+            println!(
+                "loss {loss}, seed {seed}: {sent:?}; {} bytes a client",
+                sent.bytes / 3
+            );
+            assert!(
+                sent.unsettled_records * 50 <= sent.records,
+                "loss {loss}, seed {seed}: {sent:?}"
+            );
+        }
+    }
 }
 
 /// REPL-21: every byte sent is pinned, in both modes, under loss, with spawns, despawns, index
