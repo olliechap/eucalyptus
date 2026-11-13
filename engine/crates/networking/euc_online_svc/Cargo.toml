@@ -22,6 +22,8 @@ tools = ["euc_online/tools"]
 euc_online = { workspace = true }
 # Connect tokens for private sessions (ONLN-04): `Key` and, through euc_online, `TokenMinter`.
 euc_transport = { workspace = true }
+# The game's saved `online.*` values, in the settings format (ONLN-15).
+euc_reflect = { workspace = true }
 axum = { workspace = true }
 blake3 = { workspace = true }
 getrandom = { workspace = true }

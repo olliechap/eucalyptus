@@ -120,7 +120,10 @@ pub use plugin::{
     GameplayPlugin, CAMERA, CAMERA_SHAKE, CHECKPOINTS, CONTROLLERS, GAMEPLAY_ACCESS, LOUDNESS,
     MOVEMENT, RESPAWN, SAVES,
 };
-pub use present::{present_cameras, CameraPresentation};
+pub use present::{
+    camera_follow_pose, present_cameras, record_presentation, reticle, CameraPresentation,
+    PreviousAimPose, RECORD_PRESENTATION_ORDER,
+};
 pub use save::{
     apply_tombstones, capture_save, destroy, engine_migrations, persist, persist_unidentified,
     restore_save, CellDelta, DirSaveStorage, GlobalSave, MemorySaveStorage, Migration, PawnSave,

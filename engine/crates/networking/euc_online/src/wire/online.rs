@@ -685,9 +685,35 @@ pub mod parties {
     pub const KICK_MEMBER: &str = "/euc.online.v1.Parties/KickMember";
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListRegionsRequest {}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListRegionsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub regions: ::prost::alloc::vec::Vec<Region>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Region {
+    /// The region id, as Session.region and ServerAllocation name it.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// The beacon's UDP endpoint as `ip:port` (IPv6 as `\[ip\]:port`); never a host name, so a
+    /// client does no lookup before it pings.
+    #[prost(string, tag = "2")]
+    pub beacon: ::prost::alloc::string::String,
+}
+/// gRPC paths of the `Regions` service.
+pub mod regions {
+    /// `ListRegions`.
+    pub const LIST_REGIONS: &str = "/euc.online.v1.Regions/ListRegions";
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CreatePrivateSessionRequest {
     #[prost(uint32, tag = "1")]
     pub mode: u32,
+    /// The fleet region to run in: an id ListRegions returned. Empty takes the services' first
+    /// configured region. INVALID_ARGUMENT "unknown region" for any other id (ONLN-15).
+    #[prost(string, tag = "2")]
+    pub region: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CreatePrivateSessionResponse {

@@ -9,7 +9,8 @@ package euc.online.v1;
 import "online/match.proto";
 
 service Sessions {
-  // The leader makes the party's private session, or gets the one it has. FAILED_PRECONDITION
+  // The leader makes the party's private session, or gets the one it has (its region is then
+  // the one it was made with, whatever this request names). FAILED_PRECONDITION
   // "not in a party" without a party; PERMISSION_DENIED from a member who does not lead.
   rpc CreatePrivateSession(CreatePrivateSessionRequest) returns (CreatePrivateSessionResponse);
   // A current member of the session's party gets a connect token for the server it names, with
@@ -24,6 +25,9 @@ service Sessions {
 
 message CreatePrivateSessionRequest {
   uint32 mode = 1;
+  // The fleet region to run in: an id ListRegions returned. Empty takes the services' first
+  // configured region. INVALID_ARGUMENT "unknown region" for any other id (ONLN-15).
+  string region = 2;
 }
 
 message CreatePrivateSessionResponse {

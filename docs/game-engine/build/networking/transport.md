@@ -1140,6 +1140,49 @@ converges; a real 100% loss still times the connection out.
 steps up reads as 100% loss for good, and the false round trip also feeds lag compensation and
 the visibility margins.
 
+### TRAN-22 Bitwise deltas from two encodings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** `#[derive(NetCodec)]` gains a delta that works on two encodings directly: it compares
+and copies bit ranges, with no decode and no second quantisation. Replication's registry uses it
+when a type's sent fields are all fixed-width and every ranged float passes a compile-time bound
+that proves `quantize(dequantize(q)) == q`; every other type keeps today's path. It is on the
+P3b → P4 gate. Filed by the REPL-09 bench ruling (2026-11-13): the replay recorder's mean meets
+its 0.1 ms target on the build machine and is marginal on a second one, and this is the fix for
+margin.
+
+**The profile** (`bench_replay_append` at `866c521c`, callgrind and section timers). About 70% of
+the recorder's tick is `write_delta_body`, and inside it the registry's `delta_encode`, which
+decodes the base and the target from their encodings and then `encode_delta` quantises both
+again: for a pawn's eight ranged floats, 16 `dequantize_f32` and 16 to 24 `quantize_f32` calls,
+each an `f64` divide, per pawn per tick. The two history walks are about 20% and the sort and
+the message writes 15%. The live send path pays the same codec cost for every delta it writes.
+REPL-09's follow-up took what could be had without a codec change (one quantisation per changed
+field, one merge walk, no library call to round), about 6%.
+
+**Scope.**
+- A derived method on `NetCodec`, or a trait beside it, and a constant that says whether the
+  type has it. The derive refuses nothing new: a type that does not qualify keeps the value path.
+- The bound for a ranged float, checked at compile time from `min`, `max` and `bits`, with its
+  proof in the doc comment.
+- `euc_replication`'s registry picks the bitwise path per component.
+- No wire change, no codec plan or schema hash change, no golden change.
+
+**Tests.** A property test that the bitwise path and the value path give identical bytes for
+every derived type in the workspace's test registries and for generated types at the bound's
+edge; a ranged float just past the bound keeps the value path; replication's delta round-trip
+property and both replay goldens unchanged.
+
+**Done when.** `cargo test -p euc_transport -p euc_replication`; `cargo run -p xtask -- ci`;
+`bench_replay_append`'s mean at or under 0.06 ms on the build machine and on the dashboard
+thread's machine; the live send path's cost before and after (`bench_repl_16x60`) reported.
+
+**Review.** A plan ruling before code, as a transport change. Both paths give identical bytes
+for every type that takes the bitwise one.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

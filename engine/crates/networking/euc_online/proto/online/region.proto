@@ -1,0 +1,26 @@
+// Fleet regions and their ping beacons (online services spec, What to build 3 and 16; ONLN-15).
+// Field numbers are never reused (see account.proto). The RPC carries the auth token as
+// account.proto says.
+syntax = "proto3";
+
+package euc.online.v1;
+
+service Regions {
+  // The regions this environment's fleet runs in, each with its ping beacon's endpoint, in the
+  // services' configured order. A client pings them (beacon protocol: ONLN-06) and picks one.
+  rpc ListRegions(ListRegionsRequest) returns (ListRegionsResponse);
+}
+
+message ListRegionsRequest {}
+
+message ListRegionsResponse {
+  repeated Region regions = 1;
+}
+
+message Region {
+  // The region id, as Session.region and ServerAllocation name it.
+  string id = 1;
+  // The beacon's UDP endpoint as `ip:port` (IPv6 as `[ip]:port`); never a host name, so a
+  // client does no lookup before it pings.
+  string beacon = 2;
+}

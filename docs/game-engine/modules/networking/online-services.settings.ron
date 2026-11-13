@@ -68,6 +68,7 @@
             scope: Game,
             phase: 3,
             spec: "What to build",
+            live: true,
         ),
         (
             key: "online.token_ttl_s",
@@ -92,6 +93,7 @@
             scope: Game,
             phase: 3,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "online.mint_per_server_s",
@@ -104,6 +106,7 @@
             scope: Game,
             phase: 3,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "online.voice_speakers",
@@ -181,6 +184,7 @@
             player: Profile,
             phase: 3,
             spec: "What to build",
+            live: true,
         ),
         (
             // The spec names a development, a staging and a live fleet. A list is Text until the
@@ -196,6 +200,47 @@
             spec: "Fleet",
         ),
         (
+            // ONLN-15. The spec names no numbers: 10 a second covers a client's 5 samples to
+            // each region several times over, and a home behind one address.
+            key: "online.beacon_reply_rate",
+            name: "Beacon replies per source",
+            help: "Ping replies a region's beacon sends one source each second: one IPv4 address, or one IPv6 /64. Pings over it get no reply.",
+            section: "Fleet",
+            kind: Int(min: 1, max: 1000),
+            default: 10,
+            unit: "replies/s",
+            scope: Game,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
+        (
+            key: "online.beacon_reply_burst",
+            name: "Beacon reply burst",
+            help: "Ping replies one source may get at once after a quiet spell, before the per-source rate applies.",
+            section: "Fleet",
+            kind: Int(min: 1, max: 1000),
+            default: 20,
+            unit: "replies",
+            scope: Game,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
+        (
+            key: "online.beacon_global_rate",
+            name: "Beacon replies in all",
+            help: "Ping replies a region's beacon sends every source together each second, so a flood from many addresses cannot make it a traffic source.",
+            section: "Fleet",
+            kind: Int(min: 1, max: 1000000),
+            default: 5000,
+            unit: "replies/s",
+            scope: Game,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
+        (
             // The spec names no regions. Empty is the chosen default until a project has a fleet.
             key: "online.fleet_regions",
             name: "Fleet regions",
@@ -206,6 +251,7 @@
             scope: Project,
             phase: 3,
             spec: "Fleet",
+            live: true,
         ),
     ],
     rules: [
