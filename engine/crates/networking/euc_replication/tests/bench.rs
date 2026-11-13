@@ -636,6 +636,9 @@ fn run_replay_append(name: &str, heavy: bool) {
         }
     }
     let worst_least = least.iter().copied().fold(0.0, f64::max);
+    // Reported: the mean with each tick at its least over the three runs, which leaves out
+    // what the machine's scheduler added. The gate is on the first run's mean, as measured.
+    let mean_least = least.iter().sum::<f64>() / least.len() as f64;
     let samples: Vec<f64> = took
         .as_chunks::<60>()
         .0
@@ -673,10 +676,12 @@ fn run_replay_append(name: &str, heavy: bool) {
     let seconds = ticks as f64 / 60.0;
     let per_player_minute = |n: u64| n as f64 / 1024.0 / 150.0 / (seconds / 60.0);
     println!(
-        "{name}: mean {:.4} ms a tick; worst tick {:.3} ms (least of three runs; each run's \
+        "{name}: mean {:.4} ms a tick ({:.4} ms with each tick at its least of three runs); \
+         worst tick {:.3} ms (least of three runs; each run's \
          worst: {}); keyframe ticks {} ms; writer thread {:.2} ms of compression a second of session; file {:.1} KB/s, \
          {:.1} KB a player-minute ({:.1} raw), keyframes {:.1}% of the raw records",
         mean * 1e3,
+        mean_least * 1e3,
         worst_least * 1e3,
         runs.join(", "),
         keys.join(", "),
