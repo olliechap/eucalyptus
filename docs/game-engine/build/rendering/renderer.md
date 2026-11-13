@@ -379,7 +379,7 @@ sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct dra
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-07 | todo |
+| P3b | M | KERN-07 | review |
 
 **Scope.** Extraction draws moving render instances between their last two tick transforms at
 `TickClock::alpha()` (the spec's `FrameContext::tick_alpha`): position lerped, rotation slerped,
@@ -392,6 +392,40 @@ alpha 0 and 1 give the previous and current transforms bit for bit; a teleport d
 frame; the determinism double run is unchanged.
 
 **Spec.** Renderer spec (`FrameContext`, Kernel integration point); runtime-kernel `TickClock`.
+
+**Built.** The blend is inside `euc_physics::drawn_transform` (`euc_physics/src/tick_interp.rs`),
+below the renderer, so every reader of the drawn pose gets it and `euc_char_render`'s extraction
+now calls it. `PreviousTransform` (sparse, not reflected) and `TickAlpha` are the published state;
+`TickRecorder::record` runs as a tick begins and sets the alpha to 1, so nothing inside a tick
+sees a frame's alpha, and `publish_tick_alpha` sets it before the frame is extracted.
+`TickInterpolationPlugin` wires both under the frame loop (`Tick` at -100, `LateLatch` at -100);
+a world stepped by hand calls the two functions, and a frame that ran fewer ticks than were due
+holds the alpha at 1 until a tick runs again. Root entities with a dynamic or kinematic body are
+tracked by default from their pose at the first record; `track`, `snap`, `shift`, `exclude` and
+`include` on `PreviousTransform` are the rest of the surface, and `NoTickInterpolation` keeps an
+entity out. Netcode shifts the previous pose on a correction, snaps only past
+`netcode.snap_distance_m`, and keeps remote entities out; `gameplay_net.follow_pawns` tracks a
+client's predicted pawn, which has no body component. Nothing installs the plugin yet: GAME-29's
+driver does, with `Frame` presentation (GAME-28 blends the camera's follow target from the same
+state). Tests: `euc_physics/tests/tick_interp.rs` (ten, among them
+`a_body_at_constant_speed_is_drawn_evenly_spaced` at 60 ticks and 240 frames a second,
+`the_endpoints_are_exact_and_halfway_is_on_the_short_arc`,
+`a_teleport_draws_no_in_between_frame`, `the_record_runs_first_and_a_tick_sees_todays_pose`,
+`a_child_moves_rigidly_with_its_interpolated_and_offset_parent` and
+`a_paused_game_draws_its_newest_tick_and_holds_still`), `tests/tick_interp_alloc.rs` (no
+allocation in a steady record or drawn pose; it prints the cost), netcode's
+`a_correction_between_ticks_is_drawn_as_without_tick_interpolation`,
+`a_correction_past_the_snap_distance_draws_no_in_between_frame` and
+`a_remote_pawn_is_never_tick_interpolated`, `euc_char_render`'s
+`extraction_draws_between_ticks`, and `euc_gameplay_net/tests/tick_interp.rs`: a lossy run with
+server shoves has the same verdicts, per-tick states on every side and rollback counts with the
+plugin on the server and every client, and NETC-20's leading-edge control still confirms every
+press in the head. `EUC_HARNESS_TICK_INTERPOLATION=1` runs the whole `euc_gameplay_net` suite
+with the plugin in every scene. Cost on the 4-vCPU cloud VM, release: the record 34 ns an
+entity, a blended drawn pose 53 ns against 24 ns at alpha 1. A tracked moving instance changes
+every frame instead of every tick. Left for other WPs: `GpuScene::teleport` on a snap (motion
+vectors), animation pose rows between ticks, 2D entities, one `Quat::slerp` in `euc_math` in
+place of the four copies, and starting netcode's `HandBack` from the interpolated drawn pose.
 
 ### REND-18 Canvas at its own resolution and quad transforms
 

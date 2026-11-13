@@ -593,6 +593,9 @@ impl PredictionClient {
             } else if !owned && has {
                 let _ = world.remove::<Predicted>(entity);
                 let _ = world.remove::<Unspawned>(entity);
+                // A remote entity is drawn in the past by interpolation (NETC-05), never
+                // between ticks as well (REND-17).
+                euc_physics::PreviousTransform::exclude(world, entity);
                 // An interpolated entity is drawn from where it was last drawn, and eases to its
                 // interpolated pose from its first sample (NETC-05). Until then it keeps the
                 // drawn offset it had, without the decay.
@@ -1207,6 +1210,17 @@ impl PredictionClient {
             let error = self.visual_error(world, e);
             report.max_position_error_m =
                 report.max_position_error_m.max(error.translation.length());
+            // The correction moved the simulated pose outside a tick, so the pose the entity is
+            // drawn from this tick moves with it (REND-17): the drawn pose then changes by the
+            // correction and the offset, as it does without tick interpolation. Only a
+            // correction past the snap distance is a discontinuity.
+            euc_physics::PreviousTransform::shift(
+                world,
+                e,
+                error.translation,
+                error.rotation,
+                error.translation.length() > self.config.smoothing.snap_distance_m,
+            );
             smooth(world, e, &error, &self.config.smoothing);
         }
         self.keep_server_states(world);

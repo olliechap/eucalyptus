@@ -27,7 +27,8 @@ pub const SYNC_IN: &str = "physics.sync_in";
 /// volume attached to a pawn) is added with `add_system_between(POSE_COLLIDERS, SYNC_IN, ..)`,
 /// on every side, networked or not; whatever moves the entities it follows (gameplay's movement,
 /// netcode's server step) runs before it (NETC-20). Posing systems run in no set order among
-/// themselves: one that reads what another posed anchors on it by name.
+/// themselves: one that reads what another posed anchors on it by name. A posing system poses
+/// from `WorldTransform`, never from [`drawn_transform`], which is presentation (REND-17).
 pub const POSE_COLLIDERS: &str = "physics.pose_colliders";
 pub const STEP: &str = "physics.step";
 pub const SYNC_OUT: &str = "physics.sync_out";
@@ -107,7 +108,7 @@ impl Component for VisualOffset {}
 
 /// The most `ChildOf` links [`drawn_transform`] climbs to find an offset. ECS refuses cycles, so
 /// this only bounds the walk; past it a failed check is recorded (`euc_diagnostics`).
-const DRAWN_DEPTH: usize = 16;
+pub(crate) const DRAWN_DEPTH: usize = 16;
 
 /// The pose drawn for `entity`: its [`WorldTransform`] with the [`VisualOffset`] of the nearest
 /// of itself and its `ChildOf` ancestors that has one (NETC-15). An ancestor's offset moves the
@@ -116,8 +117,19 @@ const DRAWN_DEPTH: usize = 16;
 /// (the camera rig's target, the audio listener and emitters, lights and cosmetic effects);
 /// movement, AI, physics, hit registration and anything that shows gameplay state (occluding
 /// smoke, hit volumes) read `WorldTransform`.
+///
+/// Tick interpolation (REND-17). When the frame's `TickAlpha` is below 1, the pose is first
+/// blended between the tick's two poses: the nearest of the entity and its ancestors that
+/// carries a `PreviousTransform` is drawn between its previous and current pose, and carries
+/// an untracked descendant rigidly with it; the offset is then applied about its holder's
+/// interpolated pose. At alpha 1, with no `TickAlpha`, and so for everything that runs inside
+/// a tick, none of that is entered and the result is the pose above, bit for bit. A system
+/// that poses colliders (`POSE_COLLIDERS`) reads `WorldTransform`, never this.
 pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> {
     let t = world.get::<WorldTransform>(entity)?;
+    if let Some(alpha) = crate::tick_interp::blend_alpha(world) {
+        return Some(crate::tick_interp::drawn_blended(world, entity, t, alpha));
+    }
     let mut at = entity;
     for _ in 0..DRAWN_DEPTH {
         if let Some(offset) = world.get::<VisualOffset>(at) {
@@ -147,7 +159,7 @@ pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> 
     Some(*t)
 }
 
-fn quat_mul_normalized(a: Quat, b: Quat) -> Quat {
+pub(crate) fn quat_mul_normalized(a: Quat, b: Quat) -> Quat {
     let q = Quat {
         w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
         x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,

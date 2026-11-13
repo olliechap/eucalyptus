@@ -21,6 +21,13 @@
 //!   ([`VisualDecay`]), with no allocation and nothing inserted or removed; then remote
 //!   entities are drawn at the clock's render time ([`PredictionClient::interpolate`]), which
 //!   inserts a `VisualOffset` on an entity's first draw.
+//! - Tick interpolation (REND-17, `euc_physics::TickInterpolationPlugin` on a windowed client):
+//!   its record runs in `Tick` below [`NETCODE_TICK_ORDER`], so a predicted entity's previous
+//!   pose is the one before its step. A reconcile shifts a corrected entity's previous pose by
+//!   the correction (`PreviousTransform::shift`), and snaps it only past
+//!   `netcode.snap_distance_m`. A remote entity is kept out (`NoTickInterpolation`) from its
+//!   first interpolated draw or its handover from prediction, and let back in when the client
+//!   starts predicting it.
 //!
 //! **Server** ([`NetcodeServerPlugin`]):
 //! - `NetReceive`, after replication: a [`ServerInputBuffer`] per connection; each `input`
@@ -84,6 +91,8 @@ pub const NETCODE_PLUGIN: &str = "euc.netcode";
 /// Netcode's `Tick` callback runs before the world schedule, which games run at order 0, so
 /// `physics.sync_out` publishes the tick's predicted pose in the same frame.
 pub const NETCODE_TICK_ORDER: i32 = -10;
+// Tick interpolation records each tracked entity's pose before prediction moves it (REND-17).
+const _: () = assert!(euc_physics::RECORD_PREVIOUS_ORDER < NETCODE_TICK_ORDER);
 
 /// The server's prediction systems in the world schedule.
 pub const SERVER_BEFORE: &str = "netcode.server.before";

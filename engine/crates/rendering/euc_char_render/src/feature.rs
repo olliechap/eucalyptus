@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use euc_ecs::{Entity, QueryState, World};
 use euc_geometry::{MorphTargets, SkinSource, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
-use euc_physics::{VisualOffset, WorldTransform};
+use euc_physics::{drawn_transform, WorldTransform};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, model_word, ready_pipeline, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{GBUFFER_WGSL, SCENE_WGSL, VIEW_WGSL};
@@ -1341,28 +1341,27 @@ impl RenderFeature for CharacterFeature {
             Entity,
             &SkinnedCharacter,
             &WorldTransform,
-            Option<&VisualOffset>,
             Option<&CharacterPose>,
             Option<&CharacterMorphWeights>,
             Option<&CharacterSkin>,
         )>::new(world);
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
-            .map(
-                |(entity, character, transform, offset, pose, morphs, skin)| {
-                    // The drawn pose: the simulated one plus any render-only offset (NETC-13).
-                    let drawn = transform.drawn(offset);
-                    ExtractedCharacter {
-                        entity: entity.to_bits(),
-                        character: *character,
-                        position: drawn.position,
-                        rotation: drawn.rotation,
-                        rows: pose.map(|p| p.rows.clone()),
-                        morph_weights: morphs.map(|m| m.0.clone()),
-                        skin: skin.map(|s| s.0),
-                    }
-                },
-            )
+            .map(|(entity, character, transform, pose, morphs, skin)| {
+                // The drawn pose, as every presentation reader takes it: between the
+                // tick's two poses at the frame's alpha (REND-17), plus the render-only
+                // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
+                let drawn = drawn_transform(world, entity).unwrap_or(*transform);
+                ExtractedCharacter {
+                    entity: entity.to_bits(),
+                    character: *character,
+                    position: drawn.position,
+                    rotation: drawn.rotation,
+                    rows: pose.map(|p| p.rows.clone()),
+                    morph_weights: morphs.map(|m| m.0.clone()),
+                    skin: skin.map(|s| s.0),
+                }
+            })
             .collect();
         characters.sort_by_key(|c| c.entity);
         out.insert(CharacterExtract { characters });
@@ -1708,7 +1707,7 @@ mod tests {
         world.insert(smoothed, character).unwrap();
         world.insert(smoothed, WorldTransform::at(at(5.0))).unwrap();
         let turn = Quat::from_axis_angle(Vec3::Y, 0.25);
-        let offset = VisualOffset {
+        let offset = euc_physics::VisualOffset {
             translation: Vec3::new(-0.25, 0.0, 0.0),
             rotation: turn,
         };
@@ -1725,6 +1724,44 @@ mod tests {
         assert_eq!(find(smoothed).position, drawn.position);
         assert_eq!(find(smoothed).rotation, drawn.rotation);
         assert!((find(smoothed).rotation.y - turn.y).abs() < 1e-6);
+    }
+
+    /// Extraction draws a tracked character between its tick's two poses at the frame's alpha
+    /// (REND-17), and a part hung under it moves with it.
+    #[test]
+    fn extraction_draws_between_ticks() {
+        use euc_ecs::{ChildOf, WorldDesc};
+        use euc_math::DVec3;
+        use euc_physics::{publish_tick_alpha, record_previous, PreviousTransform};
+        let mut world = World::new(WorldDesc::default());
+        let at = |x: f64| WorldPos(DVec3::new(x, 1.0, 0.0));
+        let character = SkinnedCharacter::new(CharacterMeshId(0), MaterialId(0));
+        let pawn = world.spawn();
+        world.insert(pawn, character).unwrap();
+        world.insert(pawn, WorldTransform::at(at(2.0))).unwrap();
+        let held = world.spawn();
+        world.insert(held, character).unwrap();
+        world.insert(held, WorldTransform::at(at(2.5))).unwrap();
+        world.insert(held, ChildOf(pawn)).unwrap();
+        assert!(PreviousTransform::track(&mut world, pawn));
+        // One tick: the record, then the pawn and what it holds move a metre.
+        record_previous(&mut world);
+        world.get_mut::<WorldTransform>(pawn).unwrap().position = at(3.0);
+        world.get_mut::<WorldTransform>(held).unwrap().position = at(3.5);
+        let extract = |world: &World| {
+            let mut out = RenderWorld::new();
+            CharacterFeature::new().extract(world, &mut out);
+            let got = out.get::<CharacterExtract>().unwrap().characters.clone();
+            let x = |e: Entity| {
+                let c = got.iter().find(|c| c.entity == e.to_bits()).unwrap();
+                c.position.0.x
+            };
+            (x(pawn), x(held))
+        };
+        publish_tick_alpha(&mut world, 0.25, 1, 1);
+        assert_eq!(extract(&world), (2.25, 2.75));
+        publish_tick_alpha(&mut world, 1.0, 1, 1);
+        assert_eq!(extract(&world), (3.0, 3.5));
     }
 
     #[test]

@@ -960,7 +960,7 @@ fn interpolate(a: &SlotEntry, b: Option<&SlotEntry>, f: f32) -> Pose {
 
 /// Shortest-arc slerp from `euc_math`'s deterministic functions, falling back to a normalised
 /// lerp below a small angle.
-fn slerp(a: [f32; 4], b: [f32; 4], f: f32) -> [f32; 4] {
+pub(crate) fn slerp(a: [f32; 4], b: [f32; 4], f: f32) -> [f32; 4] {
     let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     let mut b = b;
     if dot < 0.0 {

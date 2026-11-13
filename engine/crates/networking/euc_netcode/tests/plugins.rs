@@ -22,9 +22,10 @@ use euc_netcode::{
     SERVER_BEFORE,
 };
 use euc_physics::{
-    drawn_transform, BodyDesc, BodyHandle, BodyKind, Collider, ColliderDesc, PhysicsPlugin,
-    PhysicsWorld, PhysicsWorldDesc, RigidBody, ShapeRef, StepMode, VisualOffset, WorldTransform,
-    POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
+    drawn_transform, BodyDesc, BodyHandle, BodyKind, Collider, ColliderDesc, NoTickInterpolation,
+    PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, PreviousTransform, RigidBody, ShapeRef,
+    StepMode, TickInterpolationPlugin, VisualOffset, WorldTransform, POSE_COLLIDERS, STEP, SYNC_IN,
+    SYNC_OUT,
 };
 use euc_reflect::Reflect;
 use euc_replication::{
@@ -2352,4 +2353,73 @@ fn a_build_without_tools_keeps_no_hit_log() {
     let mut s = duel();
     s.frames(10);
     assert!(s.server_netcode.connections().len() == 2);
+}
+
+/// REND-17 (R3): a remote pawn is drawn in the past by interpolation and never between ticks
+/// as well. With tick interpolation installed on a client, and a game that asks to track every
+/// pawn, a remote pawn is drawn bit for bit as without it and carries no previous pose; a pawn
+/// the client takes over is tracked while it predicts it, and kept out again once it is given
+/// back.
+#[test]
+fn a_remote_pawn_is_never_tick_interpolated() {
+    // Each frame on client 0: the other pawn's drawn pose, and its own pawn's
+    // (predicted, tracked, kept out).
+    let run = |installed: bool| {
+        let mut s = Scene::new(0.0, [None, None], true);
+        if installed {
+            for c in &mut s.clients {
+                c.app
+                    .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&c.world)))
+                    .unwrap();
+            }
+        }
+        s.connect();
+        s.frames(60);
+        let (own, other) = (s.proxy(0, 0).unwrap(), s.proxy(0, 1).unwrap());
+        let mut drawn = Vec::new();
+        let mut states = Vec::new();
+        for f in 0..420 {
+            if f == 60 {
+                s.own();
+            }
+            if f == 240 {
+                let mut w = s.server_world.lock().unwrap();
+                w.remove::<Owner>(s.pawns[0]).unwrap();
+            }
+            s.frame(&mut |i, w| {
+                if i != 0 {
+                    return;
+                }
+                drawn.push(drawn_transform(w, other).unwrap());
+                assert!(w.get::<PreviousTransform>(other).is_none(), "frame {f}");
+                states.push((
+                    w.get::<Predicted>(own).is_some(),
+                    w.get::<PreviousTransform>(own).is_some(),
+                    w.get::<NoTickInterpolation>(own).is_some(),
+                ));
+                if installed {
+                    PreviousTransform::track(w, own);
+                    PreviousTransform::track(w, other);
+                }
+            });
+        }
+        (drawn, states)
+    };
+    let (plain, _) = run(false);
+    let (drawn, states) = run(true);
+    assert_eq!(drawn, plain);
+    let took = states.iter().position(|s| s.0).expect("it took its pawn");
+    let gave = took
+        + states[took..]
+            .iter()
+            .position(|s| !s.0)
+            .expect("it gave it back");
+    assert!(states[took..].len() > 100 && gave < states.len() - 30);
+    for (f, &(predicted, tracked, out)) in states.iter().enumerate() {
+        if !predicted {
+            assert!(!tracked && out, "remote on frame {f}: {tracked} {out}");
+        } else if f > took {
+            assert!(tracked && !out, "predicted on frame {f}: {tracked} {out}");
+        }
+    }
 }

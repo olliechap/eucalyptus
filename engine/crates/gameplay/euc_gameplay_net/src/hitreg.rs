@@ -264,6 +264,7 @@ pub fn setup() -> Setup {
         frames_per_tick: 1,
         press_views: false,
         press_ignored: false,
+        tick_interpolation: false,
     }
 }
 

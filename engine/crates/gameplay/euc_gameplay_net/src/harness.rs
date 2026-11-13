@@ -26,7 +26,7 @@ use euc_netcode::{
     netcode_channels, InputRequest, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
     NetcodeServerPlugin, Predicted, PredictedSpawn, Prediction, PredictionContext, SpawnKey,
 };
-use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
+use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode, TickInterpolationPlugin};
 use euc_replication::{
     replication_channels, ComponentNetId, NetClassDesc, NetRole, Owner, RegisteredComponent,
     Replicated, ReplicationHost, ReplicationPlugin, ReplicationRegistry, ReplicationSink,
@@ -183,6 +183,10 @@ pub struct Setup {
     /// With `press_views`: the presses are stamped and the look sent is the press's, but netcode
     /// is not told the fire button (the mutation: the frame keeps the view at its build).
     pub press_ignored: bool,
+    /// Whether the server (as a listen host would) and every client install
+    /// `TickInterpolationPlugin` (REND-17). Setting `EUC_HARNESS_TICK_INTERPOLATION` in the
+    /// environment turns it on for every scene, to run the whole suite with it.
+    pub tick_interpolation: bool,
 }
 
 impl Setup {
@@ -199,6 +203,7 @@ impl Setup {
             frames_per_tick: 1,
             press_views: false,
             press_ignored: false,
+            tick_interpolation: false,
         }
     }
 }
@@ -474,6 +479,12 @@ pub struct Scene {
     pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
 }
 
+/// Whether `EUC_HARNESS_TICK_INTERPOLATION` is set: every scene installs
+/// `TickInterpolationPlugin`, whatever its [`Setup`] says.
+pub fn tick_interpolation_forced() -> bool {
+    std::env::var_os("EUC_HARNESS_TICK_INTERPOLATION").is_some()
+}
+
 pub struct Link {
     pub latency_ms: f32,
     pub loss: f32,
@@ -576,6 +587,12 @@ impl Scene {
         )
         .unwrap();
         netcode.install(&mut server).unwrap();
+        let tick_interpolation = setup.tick_interpolation || tick_interpolation_forced();
+        if tick_interpolation {
+            server
+                .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&server_world)))
+                .unwrap();
+        }
         run_schedule(&mut server, &server_world);
 
         // Clients.
@@ -627,6 +644,10 @@ impl Scene {
                 .add_sink(Box::new(ReceiptSink(Arc::clone(&receipts))))
                 .unwrap();
             app.add_plugin(&replication).unwrap();
+            if tick_interpolation {
+                app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
+                    .unwrap();
+            }
             let start = ScriptStart::default();
             let script = Arc::clone(&start);
             let layout = intent().layout;

@@ -12,8 +12,8 @@ use euc_input::InputFrameAssembler;
 use euc_math::Vec3;
 use euc_netcode::{HostOwned, Predicted, Prediction, PredictionContext};
 use euc_physics::{
-    PhysicsWorld, QueryFilter, Ray, RigidBody, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS,
-    SYNC_OUT, TRANSFORM_ACCESS,
+    PhysicsWorld, PreviousTransform, QueryFilter, Ray, RigidBody, TickAlpha, WorldTransform,
+    PHYSICS_ACCESS, POSE_COLLIDERS, SYNC_OUT, TRANSFORM_ACCESS,
 };
 use euc_replication::{NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder};
 
@@ -595,6 +595,11 @@ fn follow_pawns(world: &mut World) {
             continue;
         }
         if world.get::<Predicted>(e).is_some() {
+            // A client's pawn has no `RigidBody` for tick interpolation to find it by, so it
+            // is tracked here, when the world interpolates at all (REND-17). Drawn only.
+            if world.resource::<TickAlpha>().is_some() {
+                PreviousTransform::track(world, e);
+            }
             continue;
         }
         let own = world.get::<MovementParams>(e).cloned();
