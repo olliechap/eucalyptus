@@ -611,5 +611,32 @@ pub fn field_codec<'a>(
     resolve(&spec, ScalarKind::from_type_name(type_name), type_name)
 }
 
+/// Whether a float quantised over `min..=max` at `bits` bits can be compared and copied as its
+/// bits in a delta (TRAN-22): whether `quantize(dequantize(q)) == q` for every `q` the width
+/// holds, so that the value path's test and write equal "bits differ, copy bits".
+///
+/// `dequantize_f32` rounds its `f64` result to `f32` once, moving it by at most half an `f32`
+/// ulp: `2^-24 * max(|v|, 2^-126)`, the second term being the fixed ulp of subnormal values.
+/// `quantize_f32` turns that into at most `2^-24 * max(M, 2^-126) * steps / range` of a step,
+/// with `M = max(|min|, |max|)`, and the value rounds back to `q` while the shift (plus the
+/// `f64` operations' own error, below about `2^-28` of a step at these widths) stays under
+/// half a step. The bound asks for an eighth: `max(M, 2^-126) * steps <= 2^21 * range`. It
+/// admits at most 22 bits. `M * steps` can carry 56 bits, so rounding it to `f64` is a relative
+/// error of `2^-53`, which the margin absorbs; a build host cannot change the answer.
+pub fn float_delta_bits(min: f32, max: f32, bits: u32) -> bool {
+    if !(1..=32).contains(&bits) || !min.is_finite() || !max.is_finite() || min >= max {
+        return false;
+    }
+    /// 2^-126: below it an `f32`'s ulp no longer shrinks with the value.
+    const FLOOR: f64 = f64::from_bits((1023 - 126) << 52);
+    /// 2^21: `2^24` over the eighth of a step.
+    const MARGIN: f64 = 2_097_152.0;
+    let steps = ((1u64 << bits) - 1) as f64;
+    let (lo, hi) = (f64::from(min), f64::from(max));
+    let range = hi - lo;
+    let m = lo.abs().max(hi.abs()).max(FLOOR);
+    m * steps <= MARGIN * range
+}
+
 #[cfg(test)]
 mod tests;
