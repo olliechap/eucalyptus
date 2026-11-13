@@ -651,6 +651,11 @@ settings by key, which is what lets any of them be live.
   region accepted; the allocation naming the host's region; `ListRegions` open without a token.
 - **Changed in an earlier WP's test.** `beacon_drops_low_source_ports` (ONLN-06) names the new
   `capped: 0` field; `tests/join_keys.rs` names the new request field. Nothing else.
+- **Telemetry's vocabulary (TELE-04).** `online.error` gains the call `list_regions` and the
+  service `regions` (`OnlineCall::ListRegions`, `OnlineService::Regions`), since the client's
+  map from SDK methods to telemetry names has no wildcard. Both are appended values of closed
+  lists; the registry golden `engine_events.json` is regenerated with them and nothing else
+  in it changes.
 - Provisional on: ONLN-04, ONLN-06 (review).
 
 Person check (delegated, Decision Maker, 2026-11-13): no new crate; `deny.toml` is unchanged.

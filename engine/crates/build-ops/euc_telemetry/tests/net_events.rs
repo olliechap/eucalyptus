@@ -276,7 +276,7 @@ fn shipped_events_only_ever_grow_at_the_end() {
             values: &[
                 (
                     "service",
-                    &["accounts", "parties", "social", "matchmaker", "sessions"],
+                    &["accounts", "parties", "social", "matchmaker", "sessions", "regions"],
                 ),
                 (
                     "call",
@@ -306,6 +306,7 @@ fn shipped_events_only_ever_grow_at_the_end() {
                         "join_session",
                         "get_session",
                         "end_session",
+                        "list_regions",
                     ],
                 ),
                 (
@@ -408,7 +409,7 @@ fn the_closed_vocabularies_are_the_reporters_enums() {
     );
     assert_eq!(
         allowed("online.error", "call").len(),
-        25,
+        26,
         "no two calls share a name"
     );
     assert_eq!(

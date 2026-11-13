@@ -392,7 +392,8 @@
           "parties",
           "social",
           "matchmaker",
-          "sessions"
+          "sessions",
+          "regions"
         ]
       ],
       [
@@ -422,7 +423,8 @@
           "create_private_session",
           "join_session",
           "get_session",
-          "end_session"
+          "end_session",
+          "list_regions"
         ]
       ],
       [
