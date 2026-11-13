@@ -18,7 +18,17 @@ pub fn quantize_f32(v: f32, min: f32, max: f32, bits: u32) -> u32 {
         return 0;
     }
     let t = ((f64::from(v) - min) / range).clamp(0.0, 1.0);
-    (t * steps as f64).round() as u32
+    round_step(t * steps as f64) as u32
+}
+
+/// `x.round()` for `0 <= x <= 2^32`, without the library call `round` is on targets with no
+/// rounding instruction. Exact: `x` has at most 32 integer bits, so its fraction is computed
+/// without error, and half rounds away from zero as `round` does.
+#[inline]
+fn round_step(x: f64) -> u64 {
+    // Through `i64`: one instruction each way, where `u64` takes a branch.
+    let whole = x as i64;
+    (whole + i64::from(x - whole as f64 >= 0.5)) as u64
 }
 
 /// The inverse of [`quantize_f32`]. Values above the top step clamp to `max`.
@@ -302,6 +312,132 @@ pub fn quat_angle_degrees(a: Quat, b: Quat) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// `quantize_f32` as it was before `round_step`: the reference the function must equal.
+    fn quantize_f32_with_round(v: f32, min: f32, max: f32, bits: u32) -> u32 {
+        let steps = super::steps(bits);
+        let (min, max) = (f64::from(min), f64::from(max));
+        let range = max - min;
+        if range.is_nan() || range <= 0.0 || v.is_nan() {
+            return 0;
+        }
+        let t = ((f64::from(v) - min) / range).clamp(0.0, 1.0);
+        (t * steps as f64).round() as u32
+    }
+
+    /// `quantize_f32` gives what it gave with `f64::round`, at every width, over everything it
+    /// accepts: any bit pattern (negatives, infinities, NaNs, subnormals), values at and past
+    /// both ends of the range, every kind of range (reversed, empty, infinite, NaN), and the
+    /// values at and one step of `f32` either side of each step and each half-way point.
+    #[test]
+    fn quantize_f32_is_what_it_was_with_round() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let ranges: [(f32, f32); 14] = [
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-2048.0, 2048.0),
+            (-64.0, 64.0),
+            (-3.2, 3.2),
+            (-1.6, 1.6),
+            (1.0e-3, 2.0e-3),
+            (-1.0e30, 1.0e30),
+            (f32::MIN, f32::MAX),
+            (5.0, 5.0),
+            (7.0, -7.0),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (0.0, f32::NAN),
+            (-0.0, f32::MIN_POSITIVE),
+        ];
+        let specials = [
+            0.0,
+            -0.0,
+            f32::NAN,
+            -f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::EPSILON,
+        ];
+        let step = |x: f32, by: i32| f32::from_bits(x.to_bits().wrapping_add_signed(by));
+        for bits in 0..=34u32 {
+            for &(min, max) in &ranges {
+                let check = |v: f32| {
+                    assert_eq!(
+                        quantize_f32(v, min, max, bits).to_be_bytes(),
+                        quantize_f32_with_round(v, min, max, bits).to_be_bytes(),
+                        "{v:?} ({:#x}) in {min:?}..={max:?} at {bits} bits",
+                        v.to_bits()
+                    );
+                };
+                for v in specials {
+                    check(v);
+                }
+                for end in [min, max] {
+                    for by in -3..=3 {
+                        check(step(end, by));
+                    }
+                    check(end * 2.0);
+                    check(end - 1.0);
+                    check(end + 1.0);
+                }
+                let top = super::steps(bits);
+                for _ in 0..3_000 {
+                    // Any bit pattern.
+                    check(f32::from_bits(next() as u32));
+                    // A step, and the half-way point above it, each with its neighbours.
+                    let q = next() % (top + 1);
+                    for half in [0.0, 0.5] {
+                        let t = (q as f64 + half) / top as f64;
+                        let v = (f64::from(min) + (f64::from(max) - f64::from(min)) * t) as f32;
+                        for by in -2..=2 {
+                            check(step(v, by));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `round_step` is `f64::round` on every value `quantize_f32` gives it: each step, the
+    /// values just below, at and just above each half, and a spread of others, at every width.
+    #[test]
+    fn round_step_is_round() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for bits in 1..=32u32 {
+            let top = super::steps(bits) as f64;
+            let check = |x: f64| {
+                if (0.0..=top).contains(&x) {
+                    assert_eq!(super::round_step(x), x.round() as u64, "{x} at {bits} bits");
+                }
+            };
+            for _ in 0..20_000 {
+                let whole = (next() % (super::steps(bits) + 1)) as f64;
+                for x in [whole, whole + 0.5, whole + 0.25, whole + 0.75] {
+                    check(x);
+                    check(f64::from_bits(x.to_bits().wrapping_sub(1)));
+                    check(f64::from_bits(x.to_bits() + 1));
+                }
+                check((next() >> 11) as f64 / (1u64 << 53) as f64 * top);
+            }
+            check(0.0);
+            check(top);
+        }
+    }
+
     use super::*;
     use crate::{Rng, StreamId};
 

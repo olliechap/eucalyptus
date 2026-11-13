@@ -622,12 +622,50 @@ impl Shape<'_> {
             many => {
                 let flags: Vec<syn::Ident> =
                     many.iter().map(|f| format_ident!("c_{}", f.bind)).collect();
-                let tests = many.iter().map(|f| changed(f, &s(f), &b(f)));
-                let writes = many.iter().zip(&flags).map(|(f, c)| {
-                    let enc = encode_field(f, &s(f));
-                    quote!(if #c { #enc })
+                // A ranged float is quantised once for its test and its write: `q_` holds
+                // what `write_quantized_f32` would compute again.
+                let tests = many.iter().map(|f| match f.codec {
+                    FieldCodec::FloatRange { min, max, bits } => {
+                        let (min, max) = (f32_tokens(min), f32_tokens(max));
+                        let (q, sv, bv) = (format_ident!("q_{}", f.bind), s(f), b(f));
+                        quote! {{
+                            #q = ::euc_transport::__derive::quantize_f32(*#sv, #min, #max, #bits);
+                            #q != ::euc_transport::__derive::quantize_f32(*#bv, #min, #max, #bits)
+                        }}
+                    }
+                    _ => changed(f, &s(f), &b(f)),
+                });
+                let decls = many.iter().filter_map(|f| match f.codec {
+                    FieldCodec::FloatRange { .. } => {
+                        let q = format_ident!("q_{}", f.bind);
+                        Some(quote!(let #q: u32;))
+                    }
+                    _ => None,
+                });
+                let writes = many.iter().zip(&flags).map(|(f, c)| match f.codec {
+                    FieldCodec::FloatRange { bits, .. } => {
+                        let q = format_ident!("q_{}", f.bind);
+                        if bits == 0 || bits > 32 {
+                            // The refusal `write_quantized_f32` makes.
+                            quote! {
+                                if #c {
+                                    let _ = #q;
+                                    return ::core::result::Result::Err(
+                                        ::euc_transport::BitError::OutOfRange,
+                                    );
+                                }
+                            }
+                        } else {
+                            quote!(if #c { w.write_bits(u64::from(#q), #bits)?; })
+                        }
+                    }
+                    _ => {
+                        let enc = encode_field(f, &s(f));
+                        quote!(if #c { #enc })
+                    }
                 });
                 quote! {
+                    #(#decls)*
                     #(let #flags: bool = #tests; w.write_bool(#flags)?;)*
                     #(#writes)*
                 }
