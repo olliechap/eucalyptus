@@ -18,13 +18,15 @@ use euc_netcode::{
     drawn_or, hermite, netcode_channels, Drawn, InputRequest, Interpolated, InterpolatedPose,
     InterpolationBuffer, InterpolationClock, NetVisualOffset, NetcodeClient, NetcodeClientPlugin,
     NetcodeConfig, NetcodeServer, NetcodeServerPlugin, Predicted, PredictedComponent,
-    PredictedPose, Prediction, PredictionContext, SpawnKey, VisualError, SERVER_AFTER,
-    SERVER_BEFORE,
+    PredictedPose, PredictedSpawn, Prediction, PredictionContext, ServerStateOutcome,
+    ServerStateTick, SpawnKey, SpawnKeyCheck, VisualError, SERVER_AFTER, SERVER_BEFORE,
 };
 use euc_physics::{
-    drawn_transform, BodyDesc, BodyHandle, BodyKind, Collider, ColliderDesc, PhysicsPlugin,
-    PhysicsWorld, PhysicsWorldDesc, RigidBody, ShapeRef, StepMode, VisualOffset, WorldTransform,
-    POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
+    drawn_transform, BodyDesc, BodyHandle, BodyKind, Collider, ColliderDesc, NoTickInterpolation,
+    PhysicsError, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin, PhysicsWorld,
+    PhysicsWorldDesc, PreviousTransform, QueryFilter, Ray, RigidBody, ShapeRef, StepMode,
+    TickAlpha, TickInterpolationPlugin, VisualOffset, WorldTransform, POSE_COLLIDERS, STEP,
+    SYNC_IN, SYNC_OUT,
 };
 use euc_reflect::Reflect;
 use euc_replication::{
@@ -154,9 +156,10 @@ impl PredictedPose for Grenade {
     }
 }
 
-/// On the server: the class its grenades replicate with.
+/// On the server: the class its grenades replicate with, and how far above the client's it
+/// spawns them (0, but for the test that makes every predicted spawn wrong).
 #[derive(Clone, Copy)]
-struct GrenadeClass(NetClass);
+struct GrenadeClass(NetClass, f32);
 impl Resource for GrenadeClass {}
 
 /// Ticks between throws, and a grenade's life in ticks.
@@ -348,15 +351,103 @@ fn systems(p: &mut Prediction) {
     );
 }
 
+/// How the grenade scene throws (NETC-22). A world without it throws the plain grenade: from
+/// rest, above its thrower, with its body, living `GRENADE_LIFE` ticks.
+#[derive(Clone, Copy, Debug)]
+struct Throw {
+    /// Nobody throws.
+    none: bool,
+    /// A downward speed set on the body in the tick it is made, after the step, while it is
+    /// held; the grenade and the platform under it are bouncy.
+    down: f32,
+    /// The grenade gets its body this many ticks after its spawn, not with it.
+    arm_after: Option<u64>,
+    /// It spawns inside its thrower's body, not above it.
+    at_pawn: bool,
+    /// Nobody throws before this tick.
+    from: u64,
+    life: u64,
+}
+impl Resource for Throw {}
+
+impl Default for Throw {
+    fn default() -> Self {
+        Self {
+            none: false,
+            down: 0.0,
+            arm_after: None,
+            at_pawn: false,
+            from: 0,
+            life: GRENADE_LIFE,
+        }
+    }
+}
+
+fn throw_of(world: &World) -> Throw {
+    world.resource::<Throw>().copied().unwrap_or_default()
+}
+
+/// What the system after the physics step saw of a grenade's body in the tick it was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BodySeen {
+    key: u32,
+    tick: u64,
+    /// A ray down through the body hit it.
+    hit: bool,
+    at: [f64; 3],
+    linear: Vec3,
+    angular: Vec3,
+}
+
+/// In a world that has it: every [`BodySeen`], re-simulations included, and every grenade
+/// body's height after each predicted step as (tick, key, height).
+#[derive(Default)]
+struct BodyLog {
+    made: Vec<BodySeen>,
+    heights: Vec<(u64, u32, f64)>,
+}
+impl Resource for BodyLog {}
+
+/// The key a grenade was spawned under: the server's entity's or the client's copy's.
+fn grenade_key(world: &World, e: Entity) -> Option<u32> {
+    world
+        .get::<SpawnKey>(e)
+        .map(|k| k.key)
+        .or(world.get::<PredictedSpawn>(e).map(|k| k.key))
+}
+
+/// The bouncy material of [`physics_desc`] when a scene asks for it.
+const BOUNCY: PhysicsMaterialId = PhysicsMaterialId(1);
+/// The top of the platform a thrown grenade bounces on.
+const PLATFORM_Y: f64 = 18.0;
+
+fn grenade_parts(t: Throw) -> (RigidBody, Collider) {
+    (
+        RigidBody {
+            can_sleep: false,
+            ..RigidBody::dynamic()
+        },
+        Collider {
+            material: if t.down == 0.0 {
+                PhysicsMaterialId::DEFAULT
+            } else {
+                BOUNCY
+            },
+            ..Collider::new(ShapeRef::sphere(0.1))
+        },
+    )
+}
+
 /// [`prediction`], and each predicted pawn throws a grenade every `THROW_EVERY` ticks: spawned
-/// under the tick as its key, with a dynamic body the world's sync in creates, read back after
-/// the step and despawned at `GRENADE_LIFE` ticks old. A world with [`GrenadeClass`] (the
-/// server's) replicates it.
+/// under the tick as its key, with a dynamic body, read back after the step and despawned at
+/// its life's end. A world with [`GrenadeClass`] (the server's) replicates it, and a world's
+/// [`Throw`] says how.
 fn grenades() -> Prediction {
     let mut p = prediction();
     p.register::<Grenade>();
     p.add_system("throw", |world: &mut World, cx: &PredictionContext<'_>| {
-        if !cx.tick.is_multiple_of(THROW_EVERY) {
+        let t = throw_of(world);
+        if t.none || cx.tick < t.from || !cx.tick.is_multiple_of(THROW_EVERY) {
             return;
         }
         for e in predicted(world) {
@@ -366,27 +457,30 @@ fn grenades() -> Prediction {
             let Some(g) = cx.spawn(world, e, cx.tick as u32) else {
                 continue;
             };
-            let state = Grenade {
-                x: s.x,
-                y: GRENADE_UP,
-                z: s.z + 2.0,
-                vy: 0.0,
+            let lift = world.resource::<GrenadeClass>().map_or(0.0, |c| c.1);
+            let state = if t.at_pawn {
+                Grenade {
+                    x: s.x + 0.3,
+                    y: 0.0,
+                    z: s.z,
+                    vy: 0.0,
+                }
+            } else {
+                Grenade {
+                    x: s.x,
+                    y: GRENADE_UP + lift,
+                    z: s.z + 2.0,
+                    vy: 0.0,
+                }
             };
             world.insert(g, state).unwrap();
             world.insert(g, WorldTransform::at(state.at())).unwrap();
-            world
-                .insert(
-                    g,
-                    RigidBody {
-                        can_sleep: false,
-                        ..RigidBody::dynamic()
-                    },
-                )
-                .unwrap();
-            world
-                .insert(g, Collider::new(ShapeRef::sphere(0.1)))
-                .unwrap();
-            if let Some(GrenadeClass(class)) = world.resource::<GrenadeClass>().copied() {
+            if t.arm_after.is_none() {
+                let (rigid, shape) = grenade_parts(t);
+                world.insert(g, rigid).unwrap();
+                world.insert(g, shape).unwrap();
+            }
+            if let Some(GrenadeClass(class, _)) = world.resource::<GrenadeClass>().copied() {
                 world
                     .insert(
                         g,
@@ -399,26 +493,100 @@ fn grenades() -> Prediction {
             }
         }
     });
+    // A grenade thrown with no body is given one `arm_after` ticks later, where its state says
+    // it is: an existing entity given a body by a prediction system.
+    p.add_system("arm", |world: &mut World, cx: &PredictionContext<'_>| {
+        let t = throw_of(world);
+        let Some(after) = t.arm_after else { return };
+        for e in predicted(world) {
+            let (Some(g), Some(key)) = (world.get::<Grenade>(e).copied(), grenade_key(world, e))
+            else {
+                continue;
+            };
+            if cx.tick != u64::from(key) + after {
+                continue;
+            }
+            world.insert(e, WorldTransform::at(g.at())).unwrap();
+            if world.get::<RigidBody>(e).is_none() {
+                let (rigid, shape) = grenade_parts(t);
+                world.insert(e, rigid).unwrap();
+                world.insert(e, shape).unwrap();
+            }
+        }
+    });
     p.add_system("fuse", |world: &mut World, cx: &PredictionContext<'_>| {
+        let life = throw_of(world).life;
         let live: Vec<(Entity, u32)> = world
             .query_filtered::<(Entity, &SpawnKey), With<Grenade>>()
             .iter(world)
             .map(|(e, k)| (e, k.key))
             .collect();
         for (e, key) in live {
-            if world.get::<Predicted>(e).is_some() && cx.tick >= u64::from(key) + GRENADE_LIFE {
+            if world.get::<Predicted>(e).is_some() && cx.tick >= u64::from(key) + life {
                 cx.despawn(world, e);
             }
         }
     });
     p.add_after_physics(
         "grenade_back",
-        |world: &mut World, _cx: &PredictionContext<'_>| {
+        |world: &mut World, cx: &PredictionContext<'_>| {
+            let t = throw_of(world);
+            // Every grenade body, predicted now or not, for the tests that watch a body a
+            // rollback has taken out of prediction.
+            if world.resource::<BodyLog>().is_some() {
+                let all: Vec<Entity> = world
+                    .query_filtered::<Entity, With<Grenade>>()
+                    .iter(world)
+                    .collect();
+                for e in all {
+                    let (Some(b), Some(key)) = (body(world, e), grenade_key(world, e)) else {
+                        continue;
+                    };
+                    let y = world
+                        .resource::<PhysicsWorld>()
+                        .unwrap()
+                        .body_pose(b)
+                        .unwrap()
+                        .0
+                         .0
+                        .y;
+                    let log = world.resource_mut::<BodyLog>().unwrap();
+                    log.heights.push((cx.tick, key, y));
+                }
+            }
             for e in predicted(world) {
                 if world.get::<Grenade>(e).is_none() {
                     continue;
                 }
                 let Some(b) = body(world, e) else { continue };
+                let key = grenade_key(world, e);
+                let made = key.is_some_and(|k| cx.tick == u64::from(k) + t.arm_after.unwrap_or(0));
+                if made {
+                    let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+                    let (at, _) = physics.body_pose(b).unwrap();
+                    let (linear, angular) = physics.body_velocity(b).unwrap();
+                    let above = WorldPos(DVec3::new(at.0.x, at.0.y + 5.0, at.0.z));
+                    let ray = Ray::new(above, Vec3::new(0.0, -1.0, 0.0), 10.0);
+                    let hit = physics
+                        .query()
+                        .raycast(&ray, &QueryFilter::default())
+                        .is_some_and(|h| h.entity == Some(e));
+                    if t.down != 0.0 {
+                        physics
+                            .set_velocity(b, Vec3::new(0.0, -t.down, 0.0), Vec3::ZERO)
+                            .unwrap();
+                    }
+                    if let Some(log) = world.resource_mut::<BodyLog>() {
+                        log.made.push(BodySeen {
+                            key: key.unwrap(),
+                            tick: cx.tick,
+                            hit,
+                            at: [at.0.x, at.0.y, at.0.z],
+                            linear,
+                            angular,
+                        });
+                    }
+                }
                 let physics = world.resource::<PhysicsWorld>().unwrap();
                 let (at, _) = physics.body_pose(b).unwrap();
                 let (lin, _) = physics.body_velocity(b).unwrap();
@@ -435,12 +603,31 @@ fn grenades() -> Prediction {
     p
 }
 
+std::thread_local! {
+    /// For the scene a test builds next on this thread: leave `SpawnKey` out of the registry,
+    /// and give physics the bouncy material.
+    static NO_SPAWN_KEY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BOUNCY_WORLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn physics_desc(deterministic: bool) -> PhysicsWorldDesc {
-    PhysicsWorldDesc {
+    let mut desc = PhysicsWorldDesc {
         deterministic,
         tick_hz: HZ,
         ..PhysicsWorldDesc::default()
+    };
+    if BOUNCY_WORLD.get() {
+        let id = desc
+            .materials
+            .add(PhysicsMaterial {
+                name: "bouncy".to_string(),
+                restitution: 0.8,
+                ..PhysicsMaterial::default()
+            })
+            .unwrap();
+        assert_eq!(id, BOUNCY);
     }
+    desc
 }
 
 fn add_pawn_body(world: &mut World, e: Entity, dynamic: bool) {
@@ -472,6 +659,10 @@ fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     b.register::<Npc>().unwrap();
     b.register::<Gait>().unwrap();
     b.register::<Grenade>().unwrap();
+    // Without it no server grenade matches its client's copy (NETC-22).
+    if !NO_SPAWN_KEY.get() {
+        b.register::<SpawnKey>().unwrap();
+    }
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
 }
@@ -1250,7 +1441,7 @@ fn a_predicted_spawn_with_a_dynamic_body_is_first_stepped_the_tick_after() {
     {
         let mut w = s.server_world.lock().unwrap();
         let class = w.get::<NetReplicate>(s.pawns[0]).unwrap().class;
-        w.insert_resource(GrenadeClass(class));
+        w.insert_resource(GrenadeClass(class, 0.0));
     }
     s.connect();
     s.own();
@@ -1280,6 +1471,918 @@ fn a_predicted_spawn_with_a_dynamic_body_is_first_stepped_the_tick_after() {
         "(tick, key, steps): {:?}",
         &wrong[..wrong.len().min(6)]
     );
+}
+
+/// A crate the server's step drops with no key (NETC-22), with the tick it was dropped at.
+#[derive(Clone, Copy)]
+struct Dropped(u64);
+impl Component for Dropped {}
+
+/// On the server: what the after-physics system saw of each crate, as (age in ticks, its body's
+/// height and fall speed, or `None` with no body).
+#[derive(Default)]
+struct DropLog(Vec<(u64, Option<(f64, f32)>)>);
+impl Resource for DropLog {}
+
+/// [`prediction`], and the server (the world with a [`DropLog`]) drops a crate every
+/// `THROW_EVERY` ticks: a dynamic body spawned in the step under no key.
+fn drops() -> Prediction {
+    let mut p = prediction();
+    p.add_system("drop", |world: &mut World, cx: &PredictionContext<'_>| {
+        if world.resource::<DropLog>().is_none() || !cx.tick.is_multiple_of(THROW_EVERY) {
+            return;
+        }
+        let e = world.spawn();
+        world.insert(e, Dropped(cx.tick)).unwrap();
+        let at = WorldPos(DVec3::new(40.0, f64::from(GRENADE_UP), 40.0));
+        world.insert(e, WorldTransform::at(at)).unwrap();
+        world
+            .insert(
+                e,
+                RigidBody {
+                    can_sleep: false,
+                    ..RigidBody::dynamic()
+                },
+            )
+            .unwrap();
+        world
+            .insert(e, Collider::new(ShapeRef::sphere(0.1)))
+            .unwrap();
+    });
+    p.add_after_physics(
+        "drop_log",
+        |world: &mut World, cx: &PredictionContext<'_>| {
+            let crates: Vec<(Entity, u64)> = world
+                .query::<(Entity, &Dropped)>()
+                .iter(world)
+                .map(|(e, d)| (e, d.0))
+                .collect();
+            for (e, at) in crates {
+                let seen = body(world, e).map(|b| {
+                    let physics = world.resource::<PhysicsWorld>().unwrap();
+                    let y = physics.body_pose(b).unwrap().0 .0.y;
+                    (y, physics.body_velocity(b).unwrap().0.y)
+                });
+                world
+                    .resource_mut::<DropLog>()
+                    .unwrap()
+                    .0
+                    .push((cx.tick - at, seen));
+                if cx.tick >= at + GRENADE_LIFE {
+                    world.despawn(e).unwrap();
+                }
+            }
+        },
+    );
+    p
+}
+
+/// NETC-22, the first-step rule on the server: a dynamic body the step spawns is made at that
+/// tick's sync in and first stepped the tick after, whether or not it was spawned under a key.
+/// In its spawn tick the systems after the physics step see it at its spawn pose, at rest.
+#[test]
+fn a_body_the_server_step_spawns_with_no_key_is_first_stepped_the_tick_after() {
+    let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &drops);
+    s.server_world
+        .lock()
+        .unwrap()
+        .insert_resource(DropLog::default());
+    s.connect();
+    s.own();
+    s.frames(200);
+    let log = std::mem::take(
+        &mut s
+            .server_world
+            .lock()
+            .unwrap()
+            .resource_mut::<DropLog>()
+            .unwrap()
+            .0,
+    );
+    let g = 9.81_f32 * DT as f32;
+    assert!(
+        log.iter().filter(|(age, _)| *age == 0).count() >= 3,
+        "{}",
+        log.len()
+    );
+    for (age, seen) in log {
+        let (y, vy) = seen.unwrap_or_else(|| panic!("no body at age {age}"));
+        assert_eq!(
+            (-vy / g).round() as u64,
+            age,
+            "fall speed {vy} at age {age}"
+        );
+        if age == 0 {
+            assert_eq!((y, vy), (f64::from(GRENADE_UP), 0.0));
+        }
+    }
+}
+
+/// The grenade scene (NETC-20) on a link with `loss`: every world has `throw` and a
+/// [`BodyLog`], and the server spawns each grenade `lift` metres above where its client
+/// predicts it. A scene that throws downwards has a bouncy platform under the grenades.
+fn grenade_scene(loss: f32, lift: f32, throw: Throw) -> Scene {
+    BOUNCY_WORLD.set(throw.down != 0.0);
+    let s = Scene::with_prediction(&|i| link(i as u64 + 7, loss), [None, None], true, &grenades);
+    BOUNCY_WORLD.set(false);
+    let worlds = std::iter::once(&s.server_world).chain(s.clients.iter().map(|c| &c.world));
+    for world in worlds {
+        let mut w = world.lock().unwrap();
+        w.insert_resource(throw);
+        w.insert_resource(BodyLog::default());
+        if throw.down != 0.0 {
+            let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+            let at = WorldPos(DVec3::new(0.0, PLATFORM_Y - 0.25, 0.0));
+            let platform = physics.create_body(&BodyDesc::fixed(at)).unwrap();
+            physics
+                .attach_collider(
+                    platform,
+                    &ColliderDesc {
+                        material: BOUNCY,
+                        ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(200.0, 0.25, 200.0)))
+                    },
+                )
+                .unwrap();
+        }
+    }
+    {
+        let mut w = s.server_world.lock().unwrap();
+        let class = w.get::<NetReplicate>(s.pawns[0]).unwrap().class;
+        w.insert_resource(GrenadeClass(class, lift));
+    }
+    s
+}
+
+/// A world's [`BodyLog`], taken.
+fn take_log(world: &Arc<Mutex<World>>) -> BodyLog {
+    std::mem::take(world.lock().unwrap().resource_mut::<BodyLog>().unwrap())
+}
+
+/// Every body the after-step system saw in the tick it was made was at rest where it was
+/// spawned, and a ray through it did not hit it: a held body is in no step and no query.
+fn assert_made_at_rest(made: &[BodySeen], y: f64, after: u64) {
+    for seen in made {
+        assert_eq!(seen.tick, u64::from(seen.key) + after, "{seen:?}");
+        assert_eq!(seen.at[1], y, "{seen:?}");
+        assert_eq!((seen.linear, seen.angular), (Vec3::ZERO, Vec3::ZERO));
+        assert!(!seen.hit, "{seen:?}");
+    }
+}
+
+/// Each body a client saw made, the server saw made at the same tick with the same state.
+fn assert_made_alike(r: &GrenadeRun) {
+    assert!(r.made_server.0.len() >= 18, "{}", r.made_server.0.len());
+    for (i, made) in r.made_clients.0.iter().enumerate() {
+        assert!(made.len() >= 9, "client {i}: {}", made.len());
+        for seen in made {
+            let same = r.made_server.0.iter().any(|s| {
+                (s.at[0] - seen.at[0]).abs() < 0.002
+                    && (s.at[2] - seen.at[2]).abs() < 0.002
+                    && (s.key, s.tick, s.hit, s.at[1], s.linear, s.angular)
+                        == (
+                            seen.key,
+                            seen.tick,
+                            seen.hit,
+                            seen.at[1],
+                            seen.linear,
+                            seen.angular,
+                        )
+            });
+            assert!(same, "client {i}: {seen:?}");
+        }
+    }
+}
+
+/// NETC-22: a grenade thrown under a key on both sides is simulated alike by the server and the
+/// client that predicts it. Each client's prediction of every grenade at each tick is what the
+/// server simulated at that tick, no grenade's server state comes back `Corrected`, and the
+/// server's entity takes the copy's place without a rollback. In the spawn tick both sides'
+/// systems after the step see the body at its spawn pose, at rest, and a ray does not hit it.
+#[test]
+fn a_predicted_grenade_agrees_with_the_server() {
+    let r = grenade_run(0.0, 0.0, Throw::default());
+    println!("{r:?}");
+    assert!(r.first.0 >= 400 && r.history.0 >= 400, "{r:?}");
+    assert_eq!((r.first.1, r.history.1, r.corrected), (0, 0, 0), "{r:?}");
+    assert_eq!(r.rollbacks, [0, 0], "{r:?}");
+    assert_eq!(r.confirmed, r.adopted, "{r:?}");
+    assert!(r.adopted.iter().all(|n| *n >= 9), "{r:?}");
+    assert_eq!(r.expired, [0, 0], "{r:?}");
+    assert_eq!(r.extra_bodies, 0, "{r:?}");
+    assert!(r.states >= 300 && r.worst.is_empty(), "{r:?}");
+    assert_made_at_rest(&r.made_server.0, f64::from(GRENADE_UP), 0);
+    assert_made_alike(&r);
+}
+
+/// NETC-22 with contacts and a velocity set during the hold: each grenade is thrown downwards
+/// at 6 m/s, set on its body in its spawn tick by the system after the step, and bounces on a
+/// platform. The client's prediction is the server's through the bounce.
+#[test]
+fn a_thrown_grenade_that_bounces_agrees_with_the_server() {
+    let throw = Throw {
+        down: 6.0,
+        ..Throw::default()
+    };
+    let r = grenade_run(0.0, 0.0, throw);
+    println!("{r:?}");
+    assert!(r.first.0 >= 400 && r.history.0 >= 400, "{r:?}");
+    assert_eq!((r.first.1, r.history.1, r.corrected), (0, 0, 0), "{r:?}");
+    assert_eq!(r.rollbacks, [0, 0], "{r:?}");
+    assert_eq!(r.confirmed, r.adopted, "{r:?}");
+    assert!(r.adopted.iter().all(|n| *n >= 9), "{r:?}");
+    assert_eq!((r.expired.as_slice(), r.extra_bodies), (&[0, 0][..], 0));
+    assert!(r.bounced >= 18, "{r:?}");
+    let g = 9.81_f32 * DT as f32;
+    for ((_, key, tick), gr) in &r.server.0 {
+        // The throw is the state of the spawn tick, and gravity acts from the tick after.
+        match tick - u64::from(*key) {
+            0 => assert_eq!((gr.y, gr.vy), (GRENADE_UP, -6.0)),
+            1 => assert!((gr.vy + 6.0 + g).abs() < 1e-4, "{gr:?}"),
+            _ => {}
+        }
+    }
+    assert_made_at_rest(&r.made_server.0, f64::from(GRENADE_UP), 0);
+    assert_made_alike(&r);
+}
+
+/// NETC-22, the rule's reach: a prediction system gives a body to a grenade that has existed
+/// for eight ticks (by then the server's entity has taken the copy's place). On the server and
+/// on the client the body is made in that tick, held out of its step and first stepped the
+/// tick after, and the two agree for the thirty ticks and more it then falls.
+#[test]
+fn a_body_given_to_an_existing_entity_is_first_stepped_the_tick_after_on_both_sides() {
+    const ARM: u64 = 8;
+    let throw = Throw {
+        arm_after: Some(ARM),
+        life: ARM + 32,
+        ..Throw::default()
+    };
+    let r = grenade_run(0.0, 0.0, throw);
+    println!("{r:?}");
+    assert!(r.first.0 >= 500 && r.history.0 >= 500, "{r:?}");
+    assert_eq!((r.first.1, r.history.1, r.corrected), (0, 0, 0), "{r:?}");
+    assert_eq!(r.rollbacks, [0, 0], "{r:?}");
+    assert_eq!(r.confirmed, r.adopted, "{r:?}");
+    assert!(r.adopted.iter().all(|n| *n >= 9), "{r:?}");
+    assert_eq!((r.expired.as_slice(), r.extra_bodies), (&[0, 0][..], 0));
+    // The server: no step before the body, none in the tick it is made, one a tick after.
+    let g = 9.81_f32 * DT as f32;
+    let mut oldest = 0;
+    for ((_, key, tick), gr) in &r.server.0 {
+        let age = tick - u64::from(*key);
+        oldest = oldest.max(age);
+        let steps = (-gr.vy / g).round() as u64;
+        assert_eq!(steps, age.saturating_sub(ARM), "age {age}: {gr:?}");
+    }
+    assert!(oldest >= ARM + 30, "{oldest}");
+    assert_made_at_rest(&r.made_server.0, f64::from(GRENADE_UP), ARM);
+    assert_made_alike(&r);
+}
+
+/// NETC-22 when the prediction is wrong: the server spawns every grenade a metre above its
+/// client's copy, so each spawn is re-simulated with the server's entity in the copy's place and
+/// its state written at its tick. The body goes with the server's entity: no client ever holds a
+/// second body for a grenade or one with no entity, and from the correction on its history is
+/// what the server simulated.
+#[test]
+fn a_wrong_predicted_grenade_is_corrected_with_one_body() {
+    let r = grenade_run(0.0, 1.0, Throw::default());
+    println!("{r:?}");
+    assert!(r.first.1 > 100, "{r:?}");
+    assert!(r.late.0 >= 150, "{r:?}");
+    assert_eq!(r.late.1, 0, "{r:?}");
+    // One rollback a grenade: the re-simulation that puts the server's entity in.
+    assert_eq!(r.rollbacks, r.confirmed, "{r:?}");
+    assert_eq!(r.adopted, [0, 0], "{r:?}");
+    assert!(r.confirmed.iter().all(|n| *n >= 9), "{r:?}");
+    assert_eq!(r.extra_bodies, 0, "{r:?}");
+    assert_eq!(r.expired, [0, 0], "{r:?}");
+}
+
+/// NETC-22 on a link that loses one packet in five: spawns are adopted or re-simulated as the
+/// server's states arrive. Each grenade has one body, no body is without its entity, and a
+/// client rolls back at most once for each grenade it could not adopt in place.
+#[test]
+fn a_predicted_grenade_keeps_one_body_on_a_lossy_link() {
+    let r = grenade_run(0.2, 0.0, Throw::default());
+    println!("{r:?}");
+    assert!(r.history.0 >= 400, "{r:?}");
+    assert_eq!((r.history.1, r.extra_bodies), (0, 0), "{r:?}");
+    assert_eq!(r.expired, [0, 0], "{r:?}");
+    assert!(r.confirmed.iter().all(|n| *n >= 9), "{r:?}");
+    for i in 0..2 {
+        assert!(r.rollbacks[i] <= r.confirmed[i] - r.adopted[i], "{r:?}");
+    }
+}
+
+/// NETC-22: re-simulating from before a grenade's spawn replays it exactly, while it is the
+/// client's own copy and after the server's entity has taken its place. The spawn finds the
+/// body still here and puts it back at its spawn pose, at rest, held out of the spawn tick's
+/// step: what the system after the step sees of it in the spawn tick is what it saw of the new
+/// body, and the replay leaves the history and every predicted body's pose and velocity as they
+/// were.
+#[test]
+fn a_replay_from_before_a_grenades_spawn_is_identical() {
+    let mut s = grenade_scene(0.0, 0.0, Throw::default());
+    s.connect();
+    s.own();
+    s.frames(240);
+    let mut replayed = [0u32; 2];
+    for _ in 0..400 {
+        s.frames(1);
+        s.clients[0]
+            .netcode
+            .inspect(|p, w, inputs| {
+                let Some(newest) = p.newest_tick() else {
+                    return;
+                };
+                let Some((e, key, copy)) = predicted(w).into_iter().find_map(|e| {
+                    w.get::<Grenade>(e)?;
+                    match (w.get::<PredictedSpawn>(e), w.get::<SpawnKey>(e)) {
+                        (Some(k), _) => Some((e, k.key, true)),
+                        (None, Some(k)) => Some((e, k.key, false)),
+                        (None, None) => None,
+                    }
+                }) else {
+                    return;
+                };
+                // Once as the copy, five ticks old, and once as the server's entity, at twelve.
+                if newest != u64::from(key) + if copy { 5 } else { 12 } {
+                    return;
+                }
+                let made = |w: &World| -> Vec<BodySeen> {
+                    let log = w.resource::<BodyLog>().unwrap();
+                    log.made.iter().filter(|m| m.key == key).copied().collect()
+                };
+                let first = made(w);
+                assert_eq!(first.len(), 1, "made once so far: {first:?}");
+                let key = u64::from(key);
+                let history = |p: &euc_netcode::PredictionClient| -> Vec<Option<Grenade>> {
+                    (key..=newest)
+                        .map(|t| p.predicted_at::<Grenade>(e, t))
+                        .collect()
+                };
+                // Every predicted body's pose and velocity.
+                let hash = |w: &World| {
+                    let physics = w.resource::<PhysicsWorld>().unwrap();
+                    let bodies = physics.bodies();
+                    bodies
+                        .into_iter()
+                        .filter(|b| {
+                            let e = physics.body_entity(*b).unwrap();
+                            w.get::<Predicted>(e).is_some()
+                        })
+                        .map(|b| {
+                            (
+                                physics.body_pose(b).unwrap(),
+                                physics.body_velocity(b).unwrap(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let before = (history(p), *w.get::<Grenade>(e).unwrap(), hash(w));
+                assert!(before.0.iter().all(Option::is_some), "{before:?}");
+                assert!(before.1.vy < -0.5, "{before:?}");
+                assert_eq!(
+                    p.resimulate(w, inputs, key - 1),
+                    Some((newest - key + 1) as u32)
+                );
+                let after = (history(p), *w.get::<Grenade>(e).unwrap(), hash(w));
+                assert_eq!(after, before, "copy {copy}, key {key}");
+                // The body put back for the replay was seen as the new one was.
+                let again = made(w);
+                assert_eq!(again, [first[0], first[0]], "copy {copy}, key {key}");
+                w.resource_mut::<BodyLog>().unwrap().made.pop();
+                replayed[usize::from(copy)] += 1;
+            })
+            .unwrap();
+    }
+    assert!(replayed[0] >= 3 && replayed[1] >= 3, "{replayed:?}");
+}
+
+/// The first `ticks` frames after the pawns are owned: the server's state of client 0's pawn
+/// at each tick, what client 0's history first held for it at each tick, and the tick of the
+/// first throw.
+fn pawn_run(
+    throw: Throw,
+    ticks: u32,
+) -> (
+    std::collections::BTreeMap<u64, PawnState>,
+    std::collections::BTreeMap<u64, PawnState>,
+    Option<u64>,
+) {
+    let mut s = grenade_scene(0.0, 0.0, throw);
+    s.connect();
+    s.own();
+    let (mut server, mut client) = (
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+    );
+    let mut thrown: Option<u64> = None;
+    for _ in 0..ticks {
+        s.frames(1);
+        let tick = s.server.clock().tick().0;
+        {
+            let mut w = s.server_world.lock().unwrap();
+            server.insert(tick, *w.get::<PawnState>(s.pawns[0]).unwrap());
+            let first = w
+                .query::<&SpawnKey>()
+                .iter(&w)
+                .map(|k| u64::from(k.key))
+                .min();
+            thrown = thrown.or(first);
+        }
+        s.clients[0]
+            .netcode
+            .inspect(|p, w, _| {
+                let Some(newest) = p.newest_tick() else {
+                    return;
+                };
+                // A frame can predict more than one tick: the history's first word on each.
+                for e in predicted(w) {
+                    if w.get::<PawnState>(e).is_none() {
+                        continue;
+                    }
+                    for tick in newest.saturating_sub(3)..=newest {
+                        if let Some(state) = p.predicted_at::<PawnState>(e, tick) {
+                            client.entry(tick).or_insert(state);
+                        }
+                    }
+                }
+            })
+            .unwrap();
+    }
+    (server, client, thrown)
+}
+
+/// NETC-22, held means disabled: a grenade is spawned inside its thrower's body. In the spawn
+/// tick the thrower's state, on the server and in its client's prediction, is exactly what it
+/// is in a run where nobody throws: nothing collides with a held body. From the tick after,
+/// the two bodies push each other apart.
+#[test]
+fn a_held_grenade_does_not_touch_a_body_at_its_spawn_point() {
+    // By tick 180 every client predicts its pawn and the server simulates it from its input.
+    let inside = Throw {
+        at_pawn: true,
+        from: 180,
+        ..Throw::default()
+    };
+    let nobody = Throw {
+        none: true,
+        ..Throw::default()
+    };
+    let (server, client, thrown) = pawn_run(inside, 260);
+    let (server_alone, client_alone, none) = pawn_run(nobody, 260);
+    assert_eq!(none, None);
+    let at = thrown.expect("a throw");
+    for (name, with, alone) in [
+        ("server", &server, &server_alone),
+        ("client", &client, &client_alone),
+    ] {
+        let mut same = 0;
+        for tick in at - 20..=at {
+            assert_eq!(with.get(&tick), alone.get(&tick), "{name}, tick {tick}");
+            same += u32::from(with.contains_key(&tick));
+        }
+        assert_eq!(same, 21, "{name}");
+        let pushed = (at + 1..=at + 10).any(|tick| with[&tick] != alone[&tick]);
+        assert!(pushed, "{name}: the grenade is solid from the tick after");
+    }
+}
+
+/// NETC-22, a spawn the re-simulation does not repeat: client 0 throws a grenade the server
+/// never does, inside its own pawn, then replays from before the throw without it. The copy
+/// takes part in no step of the replay: its body neither moves nor is made again, and the pawn
+/// is replayed as the server simulated it, with nothing in its way. The copy goes with the
+/// replay and its body at the next sync. Client 1's copy waits and expires. Both clients are
+/// left with the bodies they had, each with its entity.
+#[test]
+fn a_spawn_a_replay_does_not_repeat_leaves_no_body() {
+    // By tick 180 every client predicts its pawn and the server simulates it from its input.
+    let inside = Throw {
+        at_pawn: true,
+        from: 180,
+        ..Throw::default()
+    };
+    let nobody = Throw {
+        none: true,
+        ..Throw::default()
+    };
+    let mut s = grenade_scene(0.0, 0.0, inside);
+    s.server_world.lock().unwrap().insert_resource(nobody);
+    s.connect();
+    s.own();
+    let count = |s: &Scene, i: usize| {
+        let mut w = s.clients[i].world.lock().unwrap();
+        let grenades = w.query_filtered::<Entity, With<Grenade>>().iter(&w).count();
+        let physics = w.resource::<PhysicsWorld>().unwrap();
+        let bodies = physics.bodies();
+        for b in &bodies {
+            let e = physics.body_entity(*b).expect("a body with no entity");
+            assert!(w.get::<PawnState>(e).is_some() || w.get::<Grenade>(e).is_some());
+        }
+        (bodies.len(), grenades)
+    };
+    let base = [count(&s, 0), count(&s, 1)];
+    assert_eq!((base[0].1, base[1].1), (0, 0));
+    let mut server_pawn = std::collections::BTreeMap::new();
+    let mut replayed: Option<(u64, Vec<PawnState>)> = None;
+    for _ in 0..400 {
+        s.frames(1);
+        let tick = s.server.clock().tick().0;
+        let pawn = *s
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<PawnState>(s.pawns[0])
+            .unwrap();
+        server_pawn.insert(tick, pawn);
+        if replayed.is_some() {
+            continue;
+        }
+        replayed = s.clients[0]
+            .netcode
+            .inspect(|p, w, inputs| {
+                let newest = p.newest_tick()?;
+                let (copy, key) = predicted(w).into_iter().find_map(|e| {
+                    w.get::<Grenade>(e)?;
+                    Some((e, u64::from(w.get::<PredictedSpawn>(e)?.key)))
+                })?;
+                if newest != key + 5 {
+                    return None;
+                }
+                let pawn = predicted(w)
+                    .into_iter()
+                    .find(|e| w.get::<PawnState>(*e).is_some())
+                    .unwrap();
+                let body = body(w, copy).expect("the copy's body");
+                let y = |w: &World| {
+                    let physics = w.resource::<PhysicsWorld>().unwrap();
+                    physics.body_pose(body).unwrap().0 .0.y
+                };
+                let was = y(w);
+                assert!(was < 0.0, "it had fallen: {was}");
+                let log = w.resource_mut::<BodyLog>().unwrap();
+                log.made.clear();
+                log.heights.clear();
+                w.insert_resource(nobody);
+                assert_eq!(p.resimulate(w, inputs, key - 1), Some(6));
+                // In no step: where it was after every replayed tick, and not made again.
+                let log = w.resource::<BodyLog>().unwrap();
+                assert!(log.made.is_empty(), "{:?}", log.made);
+                let heights: Vec<(u64, f64)> = log.heights.iter().map(|h| (h.0, h.2)).collect();
+                let held: Vec<(u64, f64)> = (key..=newest).map(|t| (t, was)).collect();
+                assert_eq!(heights, held);
+                assert_eq!(y(w), was);
+                // The copy went with the replay.
+                assert!(w.get::<Grenade>(copy).is_none());
+                let history = (key..=newest)
+                    .map(|t| p.predicted_at::<PawnState>(pawn, t).unwrap())
+                    .collect();
+                Some((key, history))
+            })
+            .unwrap();
+        if replayed.is_some() {
+            // Client 1 throws no more either; the copy it has waits for a server entity.
+            s.clients[1].world.lock().unwrap().insert_resource(nobody);
+            assert_eq!(count(&s, 1), (base[1].0 + 1, 1));
+        }
+    }
+    let (key, history) = replayed.expect("a replay");
+    // The pawn, replayed with the copy out of prediction, went where the server's went.
+    for (i, mine) in history.iter().enumerate() {
+        let theirs = server_pawn[&(key + i as u64)];
+        assert!(
+            (mine.x - theirs.x).abs() < 0.002 && (mine.z - theirs.z).abs() < 0.002,
+            "tick {}: {mine:?} {theirs:?}",
+            key + i as u64
+        );
+    }
+    assert_eq!([count(&s, 0), count(&s, 1)], base);
+    let expired = |i: usize| {
+        s.clients[i]
+            .netcode
+            .inspect(|p, _, _| p.stats().spawns_expired)
+            .unwrap()
+    };
+    assert_eq!((expired(0), expired(1)), (0, 1));
+}
+
+/// NETC-22: a keyed spawn made while `SpawnKey` is not registered with replication is counted
+/// (and an error is logged at the first), on the server and on the client. With it registered
+/// the count stays 0.
+#[test]
+fn a_keyed_spawn_without_spawn_key_registered_is_counted() {
+    let run = |unregistered: bool| {
+        NO_SPAWN_KEY.set(unregistered);
+        let mut s = grenade_scene(0.0, 0.0, Throw::default());
+        NO_SPAWN_KEY.set(false);
+        s.connect();
+        s.own();
+        s.frames(200);
+        let check = |w: &Arc<Mutex<World>>| *w.lock().unwrap().resource::<SpawnKeyCheck>().unwrap();
+        (check(&s.server_world), check(&s.clients[0].world))
+    };
+    let (server, client) = run(false);
+    assert!(server.registered && client.registered);
+    assert_eq!(
+        (server.unregistered_spawns, client.unregistered_spawns),
+        (0, 0)
+    );
+    let (server, client) = run(true);
+    assert!(!server.registered && !client.registered);
+    assert!(server.unregistered_spawns >= 2, "{server:?}");
+    assert!(client.unregistered_spawns >= 1, "{client:?}");
+}
+
+/// NETC-22: only a client's world lets a body move to another entity. The server plugin leaves
+/// its world refusing, so no server body or rewind record is ever rewritten.
+#[test]
+fn only_a_clients_world_lets_a_body_move_to_another_entity() {
+    let s = Scene::new(0.0, [None, None], true);
+    let mut w = s.server_world.lock().unwrap();
+    let spare = w.spawn();
+    let physics = w.resource_mut::<PhysicsWorld>().unwrap();
+    assert!(!physics.allow_rebind());
+    assert!(matches!(
+        physics.rebind_entity(s.pawns[0], spare, None, None),
+        Err(PhysicsError::RebindNotAllowed)
+    ));
+    assert_eq!(
+        physics.body_entity(physics.body_of(s.pawns[0]).unwrap()),
+        Some(s.pawns[0])
+    );
+    for c in &s.clients {
+        let w = c.world.lock().unwrap();
+        assert!(w.resource::<PhysicsWorld>().unwrap().allow_rebind());
+    }
+}
+
+/// NETC-22 with REND-17: the server's entity takes the copy's previous pose with its body.
+/// Each client runs two frames a tick with tick interpolation installed, so every other frame
+/// has no tick and draws about half way between the last two ticks' poses (at the frame's
+/// `TickAlpha`). A falling grenade is drawn
+/// there on every such frame, the frames on which the server's entity took the copy's place
+/// included: it does not jump ahead to its current pose.
+#[test]
+fn an_adopted_grenade_is_drawn_between_ticks_where_its_copy_was() {
+    let mut s = grenade_scene(0.0, 0.0, Throw::default());
+    for c in &mut s.clients {
+        c.app
+            .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&c.world)))
+            .unwrap();
+    }
+    s.connect();
+    s.own();
+    s.frames(120);
+    // (frames with no tick checked, those among them on which the copy was replaced)
+    let mut checked = (0u32, 0u32);
+    let mut last: Option<(u64, u32, bool)> = None;
+    for _ in 0..600 {
+        s.server.step_frames(1, DT);
+        for half in 0..2 {
+            for (i, c) in s.clients.iter_mut().enumerate() {
+                c.app.step_frames(1, DT / 2.0);
+                if i != 0 {
+                    continue;
+                }
+                c.netcode
+                    .inspect(|p, w, _| {
+                        let Some(newest) = p.newest_tick() else {
+                            return;
+                        };
+                        let Some((e, key, copy)) = predicted(w).into_iter().find_map(|e| {
+                            w.get::<Grenade>(e)?;
+                            let copy = w.get::<PredictedSpawn>(e).is_some();
+                            Some((e, grenade_key(w, e)?, copy))
+                        }) else {
+                            last = None;
+                            return;
+                        };
+                        let was = last.replace((newest, key, copy));
+                        // A frame with no tick, on a grenade that has fallen for two ticks.
+                        let Some((before, was_key, was_copy)) = was else {
+                            return;
+                        };
+                        if before != newest || was_key != key || newest < u64::from(key) + 3 {
+                            return;
+                        }
+                        let y = |t: u64| f64::from(p.predicted_at::<Grenade>(e, t).unwrap().y);
+                        // About a half; netcode's clock steering moves it. A frame drawn
+                        // within a tenth of the current pose could not show a jump to it.
+                        let alpha = f64::from(w.resource::<TickAlpha>().unwrap().0);
+                        if alpha > 0.9 {
+                            return;
+                        }
+                        let between = y(newest - 1) + (y(newest) - y(newest - 1)) * alpha;
+                        let drawn = drawn_transform(w, e).unwrap().position.0.y;
+                        let replaced = was_copy && !copy;
+                        assert!(
+                            (drawn - between).abs() < 1e-4,
+                            "half {half}, tick {newest}, key {key}, replaced {replaced}: drawn \
+                             {drawn}, between {between}, current {}",
+                            y(newest)
+                        );
+                        checked.0 += 1;
+                        checked.1 += u32::from(replaced);
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    assert!(checked.0 >= 150 && checked.1 >= 5, "{checked:?}");
+}
+
+/// Kept out of a [`GrenadeRun`]'s debug print.
+struct Quiet<T>(T);
+
+impl<T> std::fmt::Debug for Quiet<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
+/// What [`grenade_run`] measured over 600 ticks.
+#[derive(Debug)]
+struct GrenadeRun {
+    /// (compared, different): each client's first prediction of a grenade at a tick against the
+    /// server's grenade at that tick.
+    first: (u32, usize),
+    /// The same for what the client's history last held for the tick.
+    history: (u32, usize),
+    /// The history again, for the last ten ticks of each grenade's life only.
+    late: (u32, usize),
+    /// Grenade server states the clients compared, and those that came back `Corrected`.
+    states: usize,
+    corrected: usize,
+    rollbacks: Vec<u64>,
+    adopted: Vec<u64>,
+    confirmed: Vec<u64>,
+    expired: Vec<u64>,
+    /// Bodies, summed over frames, with no pawn or grenade behind them, or second for a key.
+    extra_bodies: u32,
+    /// Grenades the server saw moving upwards.
+    bounced: usize,
+    worst: Vec<((usize, u32, u64), f32, f32)>,
+    /// The server's grenades by (client, key, tick).
+    server: Quiet<std::collections::BTreeMap<(usize, u32, u64), Grenade>>,
+    /// What each side's system after the step saw of each body in the tick it was made.
+    made_server: Quiet<Vec<BodySeen>>,
+    made_clients: Quiet<Vec<Vec<BodySeen>>>,
+}
+
+/// The grenade scene (NETC-20) on a link with `loss`, measured. The server spawns each grenade
+/// `lift` metres above where its client predicts it.
+fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
+    use std::collections::BTreeMap;
+    let mut s = grenade_scene(loss, lift, throw);
+    s.connect();
+    s.own();
+    s.frames(240);
+    take_log(&s.server_world);
+    for c in &s.clients {
+        take_log(&c.world);
+    }
+    let stats = |s: &Scene, i: usize| {
+        s.clients[i]
+            .netcode
+            .inspect(|p, _, _| p.stats().clone())
+            .unwrap()
+    };
+    let before: Vec<_> = (0..2).map(|i| stats(&s, i)).collect();
+    // (client, key, tick): the server's grenade, the client's first prediction of that tick, and
+    // what its history last held for it.
+    let mut server: BTreeMap<(usize, u32, u64), Grenade> = BTreeMap::new();
+    let mut first: BTreeMap<(usize, u32, u64), Grenade> = BTreeMap::new();
+    let mut last: BTreeMap<(usize, u32, u64), Grenade> = BTreeMap::new();
+    let mut outcomes: BTreeMap<(usize, u32, u64), ServerStateOutcome> = BTreeMap::new();
+    let mut extra_bodies = 0u32;
+    let conns: Vec<_> = (0..2).map(|i| s.conn(i).unwrap()).collect();
+    for _ in 0..600 {
+        s.frames(1);
+        let tick = s.server.clock().tick().0;
+        {
+            let mut w = s.server_world.lock().unwrap();
+            let live: Vec<(u32, Owner, Grenade)> = w
+                .query::<(&SpawnKey, &Owner, &Grenade)>()
+                .iter(&w)
+                .map(|(k, o, g)| (k.key, *o, *g))
+                .collect();
+            for (key, owner, g) in live {
+                let i = conns.iter().position(|c| *c == owner.0).unwrap();
+                server.insert((i, key, tick), g);
+            }
+        }
+        for (i, c) in s.clients.iter().enumerate() {
+            c.netcode
+                .inspect(|p, w, _| {
+                    let Some(newest) = p.newest_tick() else {
+                        return;
+                    };
+                    // A body with no pawn or grenade behind it, or two bodies for one key. The
+                    // platform is the scene's.
+                    let physics = w.resource::<PhysicsWorld>().unwrap();
+                    let owners: Vec<Option<Entity>> = physics
+                        .bodies()
+                        .into_iter()
+                        .filter(|b| physics.body_kind(*b) != Some(BodyKind::Static))
+                        .map(|b| physics.body_entity(b))
+                        .collect();
+                    let mut keys = Vec::new();
+                    for e in owners {
+                        let Some(e) = e else {
+                            extra_bodies += 1;
+                            continue;
+                        };
+                        let key = grenade_key(w, e);
+                        match (w.get::<Grenade>(e), key) {
+                            (Some(_), Some(key)) if keys.contains(&key) => extra_bodies += 1,
+                            (Some(_), Some(key)) => keys.push(key),
+                            (Some(_), None) => extra_bodies += 1,
+                            (None, _) if w.get::<PawnState>(e).is_none() => extra_bodies += 1,
+                            (None, _) => {}
+                        }
+                    }
+                    for e in predicted(w) {
+                        let Some(g) = w.get::<Grenade>(e).copied() else {
+                            continue;
+                        };
+                        let Some(key) = grenade_key(w, e) else {
+                            continue;
+                        };
+                        first.entry((i, key, newest)).or_insert(g);
+                        for t in u64::from(key)..=newest {
+                            if let Some(g) = p.predicted_at::<Grenade>(e, t) {
+                                last.insert((i, key, t), g);
+                            }
+                        }
+                        if let Some(st) = w.get::<ServerStateTick>(e).copied() {
+                            outcomes.insert((i, key, st.tick), st.outcome);
+                        }
+                    }
+                })
+                .unwrap();
+        }
+    }
+    let differs = |a: &Grenade, b: &Grenade| {
+        (a.x - b.x).abs() > 0.002
+            || (a.y - b.y).abs() > 0.002
+            || (a.z - b.z).abs() > 0.002
+            || (a.vy - b.vy).abs() > 0.02
+    };
+    let mut worst = Vec::new();
+    let mut judge = |mine: &BTreeMap<(usize, u32, u64), Grenade>, from: u64| {
+        let mut compared = 0u32;
+        let mut wrong = 0usize;
+        for (k, sg) in &server {
+            if k.2 < u64::from(k.1) + from {
+                continue;
+            }
+            if let Some(cg) = mine.get(k) {
+                compared += 1;
+                if differs(sg, cg) {
+                    wrong += 1;
+                    if worst.len() < 6 {
+                        worst.push((*k, sg.y, cg.y));
+                    }
+                }
+            }
+        }
+        (compared, wrong)
+    };
+    let first = judge(&first, 0);
+    let history = judge(&last, 0);
+    let late = judge(&last, throw.life - 10);
+    let after: Vec<_> = (0..2).map(|i| stats(&s, i)).collect();
+    let d = |f: fn(&euc_netcode::PredictionStats) -> u64| -> Vec<u64> {
+        (0..2).map(|i| f(&after[i]) - f(&before[i])).collect()
+    };
+    let mut up: Vec<(usize, u32)> = server
+        .iter()
+        .filter(|(_, g)| g.vy > 0.5)
+        .map(|(k, _)| (k.0, k.1))
+        .collect();
+    up.dedup();
+    GrenadeRun {
+        first,
+        history,
+        late,
+        states: outcomes.len(),
+        corrected: outcomes
+            .values()
+            .filter(|o| **o == ServerStateOutcome::Corrected)
+            .count(),
+        rollbacks: d(|s| s.rollbacks),
+        adopted: d(|s| s.spawns_adopted),
+        confirmed: d(|s| s.spawns_confirmed),
+        expired: d(|s| s.spawns_expired),
+        extra_bodies,
+        bounced: up.len(),
+        worst,
+        server: Quiet(server),
+        made_server: Quiet(take_log(&s.server_world).made),
+        made_clients: Quiet(s.clients.iter().map(|c| take_log(&c.world).made).collect()),
+    }
 }
 
 /// Install refuses a client world whose physics steps itself, and rates that differ.
@@ -2352,4 +3455,73 @@ fn a_build_without_tools_keeps_no_hit_log() {
     let mut s = duel();
     s.frames(10);
     assert!(s.server_netcode.connections().len() == 2);
+}
+
+/// REND-17 (R3): a remote pawn is drawn in the past by interpolation and never between ticks
+/// as well. With tick interpolation installed on a client, and a game that asks to track every
+/// pawn, a remote pawn is drawn bit for bit as without it and carries no previous pose; a pawn
+/// the client takes over is tracked while it predicts it, and kept out again once it is given
+/// back.
+#[test]
+fn a_remote_pawn_is_never_tick_interpolated() {
+    // Each frame on client 0: the other pawn's drawn pose, and its own pawn's
+    // (predicted, tracked, kept out).
+    let run = |installed: bool| {
+        let mut s = Scene::new(0.0, [None, None], true);
+        if installed {
+            for c in &mut s.clients {
+                c.app
+                    .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&c.world)))
+                    .unwrap();
+            }
+        }
+        s.connect();
+        s.frames(60);
+        let (own, other) = (s.proxy(0, 0).unwrap(), s.proxy(0, 1).unwrap());
+        let mut drawn = Vec::new();
+        let mut states = Vec::new();
+        for f in 0..420 {
+            if f == 60 {
+                s.own();
+            }
+            if f == 240 {
+                let mut w = s.server_world.lock().unwrap();
+                w.remove::<Owner>(s.pawns[0]).unwrap();
+            }
+            s.frame(&mut |i, w| {
+                if i != 0 {
+                    return;
+                }
+                drawn.push(drawn_transform(w, other).unwrap());
+                assert!(w.get::<PreviousTransform>(other).is_none(), "frame {f}");
+                states.push((
+                    w.get::<Predicted>(own).is_some(),
+                    w.get::<PreviousTransform>(own).is_some(),
+                    w.get::<NoTickInterpolation>(own).is_some(),
+                ));
+                if installed {
+                    PreviousTransform::track(w, own);
+                    PreviousTransform::track(w, other);
+                }
+            });
+        }
+        (drawn, states)
+    };
+    let (plain, _) = run(false);
+    let (drawn, states) = run(true);
+    assert_eq!(drawn, plain);
+    let took = states.iter().position(|s| s.0).expect("it took its pawn");
+    let gave = took
+        + states[took..]
+            .iter()
+            .position(|s| !s.0)
+            .expect("it gave it back");
+    assert!(states[took..].len() > 100 && gave < states.len() - 30);
+    for (f, &(predicted, tracked, out)) in states.iter().enumerate() {
+        if !predicted {
+            assert!(!tracked && out, "remote on frame {f}: {tracked} {out}");
+        } else if f > took {
+            assert!(tracked && !out, "predicted on frame {f}: {tracked} {out}");
+        }
+    }
 }

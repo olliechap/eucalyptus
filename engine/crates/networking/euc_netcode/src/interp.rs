@@ -786,6 +786,8 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         }
         for &(e, offset) in &self.insert {
             let _ = world.insert(e, offset);
+            // Drawn in the past from here on, so never between ticks as well (REND-17).
+            euc_physics::PreviousTransform::exclude(world, e);
         }
         for &(e, net) in &self.nets {
             let _ = world.insert(e, net);
@@ -845,6 +847,8 @@ fn remote_offset(
 /// takes it from there to the predicted pose and decays, so the drawn pose eases instead of
 /// jumping ahead.
 fn leave(world: &mut World, e: Entity, drawn: (WorldPos, Quat), smoothing: &SmoothingConfig) {
+    // Predicted from now on: tick interpolation may track it again (REND-17).
+    euc_physics::PreviousTransform::include(world, e);
     let Some(wt) = world.get::<WorldTransform>(e).copied() else {
         return;
     };

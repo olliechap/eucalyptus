@@ -1759,6 +1759,20 @@ unless it is the same entity.
     - no re-parenting, or no offset moved, fails the attachment test;
     - adopting with a component unsent fails the second-component test.
 
+### NETC-23 Hand back from the interpolated drawn pose
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-17 | todo |
+
+**Scope.** When a predicted entity is handed back to interpolation (`HandBack`), the blend to the remote
+timeline starts from the pose the entity was last drawn at (`drawn_transform`, tick interpolation
+included), not from its simulated pose, so the handover frame does not step by up to a tick of
+motion. Test: the drawn position across a handover at a 60 Hz tick and 240 Hz frames has no step
+larger than one frame of motion.
+
+**Spec.** This module's spec, Implementation status (REND-17); physics spec `drawn_transform`.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
@@ -2135,6 +2149,17 @@ its addendum on T4): option A.
   never adopted in place (`compare_spawn` skips bodies). Without the hold the move put the server
   one step further ahead; with it the server's first step is at the spawn's next tick, as on
   main.
+  - **Correction (NETC-22, 2026-11-13). The figures in this bullet are superseded.** The
+    grenade scene's `registry()` did not register `SpawnKey` with replication, so no server
+    grenade ever matched its client's copy: every copy expired and the server's entity was
+    predicted apart from it, with no body. "435 compared, 435 different, 393 `Corrected`, about
+    185 rollbacks" and "two physics steps behind" measured that fault in the test scene, not
+    the engine; `euc_gameplay_net` registers `SpawnKey`, so games were not affected. With
+    `SpawnKey` registered, main (d608c2b) over the same 600 ticks: 587 first predictions
+    compared and 25 different, 20 server states `Corrected`, 20 rollbacks a client (two a
+    grenade), 0 of 10 adopted, 0 expired (`ci-logs/netc22-main-red.log`). The copy agreed with
+    the server while it was a copy; the fault was at the hand-over (NETC-22's Built note). The
+    hold itself and its step-count test stand.
 - **Numbers.** The same before and after: the hit-registration suite (all 45 of 45 per shooter
   at agreement 1.0, the 16-player run 360 claims at 1.0000 on each link), the press scene (45 of
   45 in the head at 60 and 150 ms), the projectile, cover, visibility and fire suites, ACHT-02's
@@ -2163,6 +2188,11 @@ its addendum on T4): option A.
   spawns a dynamic body without one has it stepped in its spawn tick, a tick earlier than on
   main; no engine system does, and the netcode plugin doc says to spawn bodied entities under a
   key. `gameplay_net.follow_sight_blockers` also moved before the marker on a client.
+  - **Superseded (NETC-22, 2026-11-13).** The exception is gone: the hold covers every dynamic
+    body the step adds, under a key or not. That is main's timing before NETC-20 for every
+    such body (the step ran after `sync_in`, so a body it added was created by the next tick's
+    sync and first stepped then); "a tick earlier than on main" for an unkeyed body was the
+    only behaviour NETC-20 moved, and it moves back.
 - **Mutations.** `ignoring_the_press_loses_the_head` still finds 10 of 45 in the head, and with
   `begin_press_view` skipped `a_press_between_frames_is_traced_at_the_frame_on_screen` fails
   at 10 of 45 (`netc20-press-mutation.log`). The pose test fails on main.
@@ -2181,14 +2211,16 @@ its addendum on T4): option A.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-20 | todo |
+| P3b | M | NETC-20 | review |
 
 **Goal.** A predicted spawn with a dynamic body (a grenade, a thrown prop), spawned under a key on
 both sides, is simulated alike by the server and the client that predicts it, and its server
-entity takes the client's copy's place. NETC-20 measured it (its Built note): on main and after
-it, the client's prediction runs two physics steps behind the server's, every server state
-corrects it, and a body is never adopted in place, because `compare_spawn` skips copies with a
-body (the ring keeps a body's history by body, not by entity).
+entity takes the client's copy's place. On main the copy agrees with the server while it is a
+copy, but a body is never adopted in place: `compare_spawn` skips copies with a body, the
+re-simulation puts the server's entity in with no body until the next sync, and the next server
+state corrects it, two rollbacks a grenade. (NETC-20's Built note first gave a different
+diagnosis, "two physics steps behind"; that measured a fault in the test scene and is corrected
+there.)
 
 **Scope.**
 - One first-step rule for both sides, which keeps or replaces NETC-20's
@@ -2199,12 +2231,206 @@ body (the ring keeps a body's history by body, not by entity).
   prediction callback, re-simulation from before the spawn, and the copy's body after the swap.
 - Adoption with bodies: the ring's body history moved to the server's entity.
 
-**Tests.** NETC-20's grenade scene, with the agreement check: each client's prediction of every
-grenade at the server's tick is what the server simulated, no grenade's server state is
-`Corrected`, and the copy is adopted without a rollback. The baseline is NETC-20's: 435
-compared, 435 different, 393 `Corrected`, about 185 rollbacks per client in 600 ticks.
+**Tests.** NETC-20's grenade scene, with `SpawnKey` registered and the agreement check: each
+client's prediction of every grenade at the server's tick is what the server simulated, no
+grenade's server state is `Corrected`, and the copy is adopted without a rollback. The baseline
+is main with the scene fixed (`ci-logs/netc22-main-red.log`, d608c2b): over 600 ticks, 587 first
+predictions compared and 25 different, 20 `Corrected`, 20 rollbacks a client, 0 of 10 adopted.
 
 **Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** The server stays authoritative throughout; this is the client's view. It does not
 block ACHT-10.
+
+**Built.** Planned in `reviews/netc22-plan.md`; ruled in `reviews/netc22-plan-review.md` (go,
+with C1 to C11 and an addendum on C6). Provisional on: NETC-20, NETC-16 (both `review`). No
+wire, codec, `Hello`, channel or schema change, and no protected area.
+
+- **The baseline was partly a test fault (C1).** The grenade scene's `registry()`
+  (`euc_netcode/tests/plugins.rs`) never registered `SpawnKey` with replication, so no server
+  grenade matched its client's copy. It registers it now, and NETC-20's Built note carries a
+  dated correction. The corrected main numbers are in Tests above.
+- **It cannot happen silently again (C2).** Netcode's plugins put a `SpawnKeyCheck` resource in
+  the world: whether `SpawnKey` is registered with replication on that side, and how many keyed
+  spawns were made while it was not. The first logs an error.
+- **One first-step rule.** A dynamic body the prediction step adds is made in that tick, held
+  out of that tick's physics step and first stepped the tick after. In that tick the systems
+  after the step see it at its spawn pose, at rest; nothing collides with it; no scene query
+  hits it and no rewind slot records it, on either side, as if it were made a tick later
+  (which is when main made it before NETC-20). Its pose and velocity can be read and set: a
+  velocity set after the step in the spawn tick is the body's from its first step.
+  - **Server (C3).** The hold covers every entity that had no `RigidBody` when
+    `netcode.server.before` began, gained one during it, and has no body yet: spawned under a
+    key, spawned with none, or an existing entity given a body. The two lists are sorted and
+    reused, so there is no allocation per tick after warm-up; each hold is used once and an
+    unused one is dropped. NETC-20's "keyed spawns only" exception is gone (noted there).
+    Kinematic and static bodies are never held.
+  - **Client (C4).** The world schedule runs after the prediction callback, so the predicted
+    tick makes the body itself (`euc_physics::sync_in_entity`) and holds it
+    (`PhysicsWorld::hold_body`), for every predicted entity that gained a `RigidBody` in the
+    tick and every entity `PredictionContext::spawn` returned with one. The entity keeps the
+    tick (`BodyAt`, private). A re-simulation that reaches the tick finds the body still here
+    and puts it back at the entity's `WorldTransform`, at rest and awake, held. In the ticks
+    before it, and while a rollback has the entity out of prediction (`Unspawned`), the body
+    is held: disabled, in no step and no query.
+  - **For games.** A system that gives an existing entity a body sets its `WorldTransform` in
+    the same tick, each time the tick is simulated. In a re-simulation of earlier ticks the
+    body is in the world, held; read whether the entity has a body yet from its predicted
+    state, not from physics (the netcode plugin's doc says so).
+- **Held means disabled (C5).** `hold_body` disables the body as `hold_first_step` does. A held
+  body is in `PhysicsWorld::is_held` from the hold until the step after the held one starts;
+  scene queries and the rewind slot leave it out for that time.
+  - **What that means for lag compensation.** A remote client draws the server's state for
+    tick N, which holds the new entity at its spawn pose, while rewind slot N does not have its
+    body. For that one tick (16.7 ms at 60 Hz) a shot at view time N cannot hit a just-spawned
+    dynamic body and is not blocked by it. Only dynamic bodies are held: kinematic and static
+    ones (cover, doors, platforms) are in queries and the slot from their spawn tick. A game
+    that wants a thrown prop shootable in its spawn tick makes it kinematic for that tick.
+  - **Against main.** After NETC-20 a keyed held body was in queries after step N and in slot
+    N; it is now first hit and first blocks a tick later. Before NETC-20 slot N had no body
+    either. A grenade's first contact is in step N+1 on both sides, as on main.
+- **Adoption with bodies (C6).** `PhysicsWorld::rebind_entity(from, to, rigid, shape)` gives the
+  copy's body to the server's entity in place: the same handles, order, pose, velocity and
+  contacts. It updates the sync's link, the body, each collider's entity, a pending hold and
+  the rewind buffer's records of the body, so a live hit, a rewound hit and a contact event
+  name `to`. `adopt` and `hand_over` call it after copying `RigidBody`, `Collider`,
+  `WorldTransform` and the body's tick. The ring keeps body history by handle, so it carries
+  over. `compare_spawn` now compares a copy with a body.
+  - **Drawn between ticks (REND-17, review P1).** `hand_over` also gives the server's entity
+    the copy's previous pose (`PreviousTransform::hand_over`, which lets it back into tick
+    interpolation). Without it, on a frame with no tick the adopted entity was drawn at its
+    current pose, up to a tick's motion ahead of where the copy was drawn (about 33 cm at
+    20 m/s and 60 Hz). It covers both adoption paths and NETC-16's body-less adoption.
+  - **Refused, with nothing changed:** the world does not allow it
+    (`PhysicsError::RebindNotAllowed`); `from` is `to`; `from` has no synced body; `to` has a
+    body or a link; `to`'s `RigidBody` or `Collider` is not what the body was made from.
+  - **The server never rebinds, structurally.** `PhysicsWorld::set_allow_rebind` is off by
+    default and only netcode's client plugin turns it on. The ruling first asked for a refusal
+    on a world with a rewind buffer; every world has one by default
+    (`physics.rewind_ticks` = 48), clients included, so the addendum replaced it with this
+    opt-in and accepted updating the rewind records. A server's rewind records, which hit
+    claims and the line-of-sight sampler are judged against, are never rewritten.
+- **Numbers**, 600 ticks, 10 grenades a client, against main with the scene fixed:
+
+  | Run | First predictions different | `Corrected` | Rollbacks a client | Adopted |
+  |---|---|---|---|---|
+  | main | 25 of 587 | 20 of 330 | 20, 20 | 0, 0 |
+  | now | 0 of 587 | 0 of 350 | 0, 0 | 10, 10 |
+  | main, thrown down at 6 m/s onto a bouncy platform | 213 of 587 | 20 | 20, 20 | 0, 0 |
+  | now, the same | 0 of 587 | 0 of 350 | 0, 0 | 10, 10 |
+  | main, body given 8 ticks after the spawn | 160 of 787 | 20 | 19, 20 | 1, 0 |
+  | now, the same | 0 of 787 | 0 of 516 | 0, 0 | 10, 10 |
+  | main, server 1 m higher (forced mismatch) | 213 of 587 | 20 | 20, 20 | 0, 0 |
+  | now, the same | 188 of 587 | 20 | 10, 10 (one a grenade) | 0, 0 |
+  | main, 20 % loss | 68 of 598 | 20 | 17, 23 | 0, 0 |
+  | now, the same | 0 of 598 | 0 of 244 | 0, 1 | 8, 9 |
+
+  In the forced mismatch the last ten ticks of every life agree on both. On the lossy link
+  the history of every tick agrees now (82 of 600 differed on main).
+- **Tests.** `euc_netcode/tests/plugins.rs`, with main's result in `netc22-main-red.log`:
+  - `a_predicted_grenade_agrees_with_the_server` (red on main): the WP's test, and both sides'
+    systems after the step see each new body at its spawn pose, at rest, not hit by a ray.
+  - `a_thrown_grenade_that_bounces_agrees_with_the_server` (red, C8): a velocity set during
+    the hold, and a bounce; 22 bounces seen.
+  - `a_body_given_to_an_existing_entity_is_first_stepped_the_tick_after_on_both_sides` (red,
+    C3 and C4): the server's step count is the body's age less one, and the client agrees for
+    the 32 ticks it falls.
+  - `a_wrong_predicted_grenade_is_corrected_with_one_body` (red: exactly one rollback a
+    grenade, main has two).
+  - `a_predicted_grenade_keeps_one_body_on_a_lossy_link` (red): one body a grenade, none
+    without its entity, at most one rollback for each grenade not adopted.
+  - `a_replay_from_before_a_grenades_spawn_is_identical` (red, C7a): as the copy and as the
+    server's entity; the history, every predicted body's pose and velocity, and what the
+    after-step system sees of the body put back are what they were with the new body.
+  - `a_spawn_a_replay_does_not_repeat_leaves_no_body` (red, C7b and C7c): a copy the server
+    never spawns, inside its thrower; the replay without it leaves its body where it was after
+    every tick, the pawn goes where the server's went, the copy and its body go, and a second
+    client's copy expires; both clients end with the bodies they had.
+  - `a_held_grenade_does_not_touch_a_body_at_its_spawn_point` (C5; passes on main, where the
+    client has no body in the spawn tick and the server holds a keyed one; it is the test that
+    kills "held but not disabled"): the thrower's state in the spawn tick is exactly a run's
+    with no throw, on the server and in the client's history, and differs from the tick after.
+  - `a_body_the_server_step_spawns_with_no_key_is_first_stepped_the_tick_after` (red),
+    `a_keyed_spawn_without_spawn_key_registered_is_counted` and
+    `only_a_clients_world_lets_a_body_move_to_another_entity` (new calls). NETC-20's
+    step-count test is unchanged.
+  - `an_adopted_grenade_is_drawn_between_ticks_where_its_copy_was` (P1): clients at two frames
+    a tick with tick interpolation; on every frame with no tick the grenade is drawn between
+    its last two ticks' poses at the frame's `TickAlpha`, the frames on which the copy was
+    replaced included. `euc_physics/tests/tick_interp.rs`:
+    `a_previous_pose_is_handed_to_the_entity_that_takes_anothers_place`.
+  - `euc_physics/tests/physics.rs` (new calls): `an_entitys_body_can_be_made_before_the_sync_and_held`
+    (also: a held body is in no query and not in that tick's rewind slot),
+    `a_rebind_that_would_break_the_sync_is_refused_with_nothing_changed` (the opt-in and seven
+    refused calls, state hash unchanged), `a_synced_body_moves_to_another_entity_in_place`
+    (live hit, rewound hit from before the rebind and `ContactBegin` name `to`; one body after
+    `despawn(from)` and the next sync; a snapshot from before restores),
+    `two_runs_with_a_rebind_have_the_same_state`.
+- **Mutations** (`ci-logs/netc22-mutations.log`; none survives):
+
+  | Mutation | Tests that fail |
+  |---|---|
+  | `move_body` does nothing | 5: agreement, bounce, given body, lossy, replay |
+  | the client makes and holds no body in the predicted tick | 6 |
+  | a body still here when a replay reaches its tick is not reset | replay |
+  | C4: the client marks only what `spawn` returned | given body |
+  | C7: an `Unspawned` copy's body is not held | unrepeated spawn |
+  | C5: the client's held body is not disabled | spawn point, unrepeated spawn |
+  | C5: the server's held body is not disabled | 8 |
+  | C5: a scene query hits a held body | agreement, bounce, given body |
+  | a rewind slot records a held body | the physics hold test |
+  | C3: the server holds nothing | 8 |
+  | C6: the colliders keep the old entity | the physics move test |
+  | C6: the rewind records keep the old entity | the physics move test |
+  | C6: the taker's components are not checked | the physics refusal test |
+  | C6: a taker with a body is accepted | the physics refusal test |
+  | C6: `rebind_entity` ignores the opt-in | the client-only test |
+  | C6: the client plugin does not opt in | 6 |
+  | C2: an unregistered keyed spawn is not counted | the count test |
+  | C3: the server holds only entities with a `SpawnKey`, as on main | the no-key test |
+  | P1: the hand-over does not carry `PreviousTransform` | the between-ticks test |
+  | P1: `NoTickInterpolation` is left on the taker | the previous-pose unit test |
+  | the client drops `BodyAt` a tick after it is set | unrepeated spawn |
+
+  No mutation separates "the server holds an existing entity given a body" from "the server
+  holds nothing": both go through one condition. The given-body test asserts the first
+  directly (its step count); under "`SpawnKey` only" it still passes, because its grenade was
+  spawned under a key.
+- **Pinned numbers.** None moved, and no golden was regenerated (the capture golden passes as
+  it is with `SpawnKey` in the scene's registry). ACHT-02's two-minute soak: rollbacks per
+  client [37, 39, 36, 38, 23, 22, 22, 24], 0 at Review, as under NETC-20 and ACHT-10. BEH-10's
+  fill: pushes 0.151 m over 48 pawn-ticks (largest 0.0149 m), rollbacks [0, 0, 27, 0], the
+  same (`ci-logs/netc22-soaks.log`). The press, hit-registration, projectile, cover, visibility
+  and fire suites pass with their pinned asserts unchanged in the full run on the head
+  (`ci-logs/netc22-r3.log`).
+- **Residuals.**
+  - NETC-24 (filed below): a body-state restore fails whole when one of its bodies is gone.
+  - The server's "no allocation per tick" is by construction (two reused lists), not measured.
+    The client's list of entities with a body's tick is reused too, and an entity drops its
+    `BodyAt` once the tick has left the history window.
+
+### NETC-24 A body-state restore survives a body that is gone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | NETC-22 | todo |
+
+**Goal.** A rollback restores the predicted bodies that still exist when one of the bodies in the
+slot is gone. Today the restore fails whole (`PhysicsError::SnapshotMismatch`), so every
+predicted body is left unrestored, not only the missing one. The trigger is a server despawn of
+a predicted bodied entity inside the rollback window, followed by a rollback to a tick before
+it. NETC-22 made adopted server entities keep a predicted body, so more entities can reach it.
+
+**Scope.**
+- Netcode's restore of a slot's body states restores the bodies that exist and drops the
+  missing ones, counted in the prediction stats.
+- Whether that is a new physics call or a filter in netcode is the implementer's plan to make.
+
+**Tests.** The server despawns a predicted bodied entity inside the window; a rollback to a tick
+before the despawn follows; every other predicted body is restored to its state at that tick,
+and the re-simulation matches a run that never held the despawned body.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** Filed by NETC-22's ruling (C10, which called it NETC-23; that number went to
+REND-17's follow-up). NETC-21 was named and deliberately not filed; the number is not reused.

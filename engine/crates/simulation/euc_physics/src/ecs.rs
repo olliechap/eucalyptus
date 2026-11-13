@@ -27,7 +27,8 @@ pub const SYNC_IN: &str = "physics.sync_in";
 /// volume attached to a pawn) is added with `add_system_between(POSE_COLLIDERS, SYNC_IN, ..)`,
 /// on every side, networked or not; whatever moves the entities it follows (gameplay's movement,
 /// netcode's server step) runs before it (NETC-20). Posing systems run in no set order among
-/// themselves: one that reads what another posed anchors on it by name.
+/// themselves: one that reads what another posed anchors on it by name. A posing system poses
+/// from `WorldTransform`, never from [`drawn_transform`], which is presentation (REND-17).
 pub const POSE_COLLIDERS: &str = "physics.pose_colliders";
 pub const STEP: &str = "physics.step";
 pub const SYNC_OUT: &str = "physics.sync_out";
@@ -107,7 +108,7 @@ impl Component for VisualOffset {}
 
 /// The most `ChildOf` links [`drawn_transform`] climbs to find an offset. ECS refuses cycles, so
 /// this only bounds the walk; past it a failed check is recorded (`euc_diagnostics`).
-const DRAWN_DEPTH: usize = 16;
+pub(crate) const DRAWN_DEPTH: usize = 16;
 
 /// The pose drawn for `entity`: its [`WorldTransform`] with the [`VisualOffset`] of the nearest
 /// of itself and its `ChildOf` ancestors that has one (NETC-15). An ancestor's offset moves the
@@ -116,8 +117,19 @@ const DRAWN_DEPTH: usize = 16;
 /// (the camera rig's target, the audio listener and emitters, lights and cosmetic effects);
 /// movement, AI, physics, hit registration and anything that shows gameplay state (occluding
 /// smoke, hit volumes) read `WorldTransform`.
+///
+/// Tick interpolation (REND-17). When the frame's `TickAlpha` is below 1, the pose is first
+/// blended between the tick's two poses: the nearest of the entity and its ancestors that
+/// carries a `PreviousTransform` is drawn between its previous and current pose, and carries
+/// an untracked descendant rigidly with it; the offset is then applied about its holder's
+/// interpolated pose. At alpha 1, with no `TickAlpha`, and so for everything that runs inside
+/// a tick, none of that is entered and the result is the pose above, bit for bit. A system
+/// that poses colliders (`POSE_COLLIDERS`) reads `WorldTransform`, never this.
 pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> {
     let t = world.get::<WorldTransform>(entity)?;
+    if let Some(alpha) = crate::tick_interp::blend_alpha(world) {
+        return Some(crate::tick_interp::drawn_blended(world, entity, t, alpha));
+    }
     let mut at = entity;
     for _ in 0..DRAWN_DEPTH {
         if let Some(offset) = world.get::<VisualOffset>(at) {
@@ -147,7 +159,7 @@ pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> 
     Some(*t)
 }
 
-fn quat_mul_normalized(a: Quat, b: Quat) -> Quat {
+pub(crate) fn quat_mul_normalized(a: Quat, b: Quat) -> Quat {
     let q = Quat {
         w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
         x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
@@ -579,31 +591,127 @@ impl PhysicsWorld {
         }
         self.links_mut().errors.retain(|k, _| alive.contains(k));
         for &(entity, rigid, shape, transform) in inputs {
-            let key = entity.to_bits();
-            let existing = self.links().bodies.get(&key).cloned();
-            let result = match existing {
-                None => self.create_for(entity, rigid, shape, transform),
-                Some(link) if link.rigid.as_ref() != rigid => {
-                    let _ = self.destroy_body(link.body);
-                    self.create_for(entity, rigid, shape, transform)
-                }
-                Some(mut link) => self
-                    .update_link(entity, &mut link, shape, transform)
-                    .map(|_| link),
-            };
-            match result {
-                Ok(link) => {
-                    self.links_mut().errors.remove(&key);
-                    self.links_mut().bodies.insert(key, link);
-                }
-                Err(err) => {
-                    self.links_mut().bodies.remove(&key);
-                    self.links_mut().errors.insert(key, err);
-                }
+            self.sync_one(entity, rigid, shape, transform);
+        }
+    }
+
+    /// One entity's part of the sync: its body is created, replaced when its `RigidBody`
+    /// changed, or updated.
+    fn sync_one(
+        &mut self,
+        entity: Entity,
+        rigid: Option<&RigidBody>,
+        shape: Option<&Collider>,
+        transform: WorldTransform,
+    ) {
+        let key = entity.to_bits();
+        let existing = self.links().bodies.get(&key).cloned();
+        let result = match existing {
+            None => self.create_for(entity, rigid, shape, transform),
+            Some(link) if link.rigid.as_ref() != rigid => {
+                let _ = self.destroy_body(link.body);
+                self.create_for(entity, rigid, shape, transform)
+            }
+            Some(mut link) => self
+                .update_link(entity, &mut link, shape, transform)
+                .map(|_| link),
+        };
+        match result {
+            Ok(link) => {
+                self.links_mut().errors.remove(&key);
+                self.links_mut().bodies.insert(key, link);
+            }
+            Err(err) => {
+                self.links_mut().bodies.remove(&key);
+                self.links_mut().errors.insert(key, err);
             }
         }
     }
 
+    /// Gives the body the ECS sync made for `from` to `to`, in place: the same body and
+    /// collider handles, the same order among the bodies, pose, velocity and contacts, so a
+    /// body-state snapshot taken before still restores it. `rigid` and `shape` are the
+    /// `RigidBody` and `Collider` that `to` carries; they must equal the ones the body was made
+    /// from, so the next sync keeps the body instead of making another. Give `to` the
+    /// `WorldTransform` of `from` as well, or that sync moves the body to `to`'s.
+    ///
+    /// It has one purpose: netcode puts the server's entity in the place of a client's
+    /// predicted copy (NETC-22), and the copy's body, with its history, goes with it. Nothing
+    /// else should call it.
+    ///
+    /// Everything that names the entity is updated: the sync's link, the body, each of its
+    /// colliders (so query hits and contact events name `to`), a pending
+    /// [`PhysicsWorld::hold_first_step`], and the rewind buffer's record of each collider, so a
+    /// rewound query inside the window names `to` as well. `from` keeps its components; unless
+    /// it is despawned or loses them, the next sync makes it a new body.
+    ///
+    /// Refused, with nothing changed: the world does not allow it
+    /// ([`PhysicsWorld::set_allow_rebind`], off by default; only netcode's client plugin turns
+    /// it on, so a server never rebinds and its rewind records are never rewritten), with
+    /// [`PhysicsError::RebindNotAllowed`]; `from` is `to`; `from` has no synced body; `to`
+    /// already has a body or a link; or `rigid` or `shape` differs from what the body was made
+    /// from.
+    pub fn rebind_entity(
+        &mut self,
+        from: Entity,
+        to: Entity,
+        rigid: Option<&RigidBody>,
+        shape: Option<&Collider>,
+    ) -> Result<BodyHandle, PhysicsError> {
+        let (from_key, to_key) = (from.to_bits(), to.to_bits());
+        let refuse = |why: &str| {
+            Err(PhysicsError::InvalidValue(format!(
+                "rebind {from_key:#x} to {to_key:#x}: {why}"
+            )))
+        };
+        if !self.allow_rebind() {
+            return Err(PhysicsError::RebindNotAllowed);
+        }
+        if from == to {
+            return refuse("the same entity");
+        }
+        if self.links().bodies.contains_key(&to_key) || self.body_of(to).is_some() {
+            return refuse("the taker already has a body");
+        }
+        let Some(link) = self.links().bodies.get(&from_key) else {
+            return Err(PhysicsError::StaleHandle(from_key));
+        };
+        if link.rigid.as_ref() != rigid || link.shape.as_ref() != shape {
+            return refuse("the taker's RigidBody or Collider differs");
+        }
+        let link = self
+            .links_mut()
+            .bodies
+            .remove(&from_key)
+            .expect("found above");
+        let body = link.body;
+        self.links_mut().bodies.insert(to_key, link);
+        self.links_mut().errors.remove(&to_key);
+        self.rebind_body(body, from, to);
+        Ok(body)
+    }
+}
+
+/// Runs the body part of `physics.sync_in` for one entity, now: its body is created from its
+/// `RigidBody`, `Collider` and `WorldTransform` (or updated, as the sync would), without
+/// waiting for the world schedule. An entity with no `WorldTransform`, or neither a `RigidBody`
+/// nor a `Collider`, is left alone. Returns the entity's body.
+///
+/// Why it exists: a client's netcode creates a predicted spawn's body inside the predicted
+/// tick that spawns it, where the server's sync creates it (NETC-22).
+pub fn sync_in_entity(world: &mut World, entity: Entity) -> Option<BodyHandle> {
+    let rigid = world.get::<RigidBody>(entity).copied();
+    let shape = world.get::<Collider>(entity).cloned();
+    let transform = *world.get::<WorldTransform>(entity)?;
+    if rigid.is_none() && shape.is_none() {
+        return None;
+    }
+    let physics = world.resource_mut::<PhysicsWorld>()?;
+    physics.sync_one(entity, rigid.as_ref(), shape.as_ref(), transform);
+    physics.body_of(entity)
+}
+
+impl PhysicsWorld {
     fn update_link(
         &mut self,
         entity: Entity,
