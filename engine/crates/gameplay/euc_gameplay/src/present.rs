@@ -34,8 +34,9 @@
 //! calls) and a change of the rig's target cut the rig instead of blending.
 //!
 //! [`PreviousAimPose`] and the rig's last target are sparse, never reflected and never
-//! replicated: they are in no snapshot and no state hash, and only the camera and
-//! [`reticle`] read them. Shots, hit claims and lag compensation use `eye_of`, `PawnInput` and
+//! replicated: they are in no snapshot and no state hash, and only the camera reads them
+//! (`frame_rig` and [`camera_follow_pose`]); [`reticle`] reads neither. After a change of
+//! target the rig frames the tick's values until the next record. Shots, hit claims and lag compensation use `eye_of`, `PawnInput` and
 //! the simulated world, never anything here.
 
 use euc_ecs::{Component, Entity, Resource, World};
@@ -80,9 +81,14 @@ impl PreviousAimPose {
     }
 }
 
-/// On a rig: the entity it framed on its last frame, to cut when that changes.
+/// On a rig: the entity it framed on its last frame, to cut when that changes, and whether it
+/// changed since the tick's record: the new target's [`PreviousAimPose`] may be as old as the
+/// last time a rig followed it, so the rig frames the tick's values until the next record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CameraLastTarget(Entity);
+struct CameraLastTarget {
+    target: Entity,
+    changed: bool,
+}
 
 impl Component for CameraLastTarget {}
 
@@ -93,14 +99,21 @@ fn register_presentation(world: &mut World) {
     world.register_component::<CameraLastTarget>(LAST_TARGET_NAME, true);
 }
 
-pub(crate) fn last_target(world: &World, rig: Entity) -> Option<Entity> {
-    world.get::<CameraLastTarget>(rig).map(|last| last.0)
+/// The entity the rig framed on its last frame, and whether that was a change of target since
+/// the tick's record.
+pub(crate) fn last_target(world: &World, rig: Entity) -> Option<(Entity, bool)> {
+    world
+        .get::<CameraLastTarget>(rig)
+        .map(|last| (last.target, last.changed))
 }
 
 pub(crate) fn remember_target(world: &mut World, rig: Entity, target: Entity) {
-    if last_target(world, rig) != Some(target) {
+    let last = last_target(world, rig);
+    if last.map(|(last, _)| last) != Some(target) {
         register_presentation(world);
-        let _ = world.insert(rig, CameraLastTarget(target));
+        // A rig's first target is not a change.
+        let changed = last.is_some();
+        let _ = world.insert(rig, CameraLastTarget { target, changed });
     }
 }
 
@@ -141,6 +154,18 @@ pub fn record_presentation(world: &mut World) {
         let now = PreviousAimPose::of(&aim_rig, &stance, crouched);
         if world.get::<PreviousAimPose>(target) != Some(&now) {
             let _ = world.insert(target, now);
+        }
+        // The record is fresh for whatever the rig follows now: it may blend again.
+        if let Some(last) = world.get::<CameraLastTarget>(rig).copied()
+            && last.changed
+        {
+            let _ = world.insert(
+                rig,
+                CameraLastTarget {
+                    changed: false,
+                    ..last
+                },
+            );
         }
     }
 }

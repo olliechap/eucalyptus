@@ -458,13 +458,18 @@ pub(crate) fn follow_pose(
     // Between ticks: only with a `TickAlpha` in the world, which a tick sets to 1.
     let alpha = world.resource::<euc_physics::TickAlpha>().map(|a| a.0);
     let interpolating = alpha.is_some();
+    let last = crate::present::last_target(world, e);
     let cut = interpolating
         && (world
             .get::<euc_physics::PreviousTransform>(target)
             .is_some_and(|p| p.teleport)
-            || crate::present::last_target(world, e).is_some_and(|last| last != target));
+            || last.is_some_and(|(last, _)| last != target));
+    // After a change of target the rig frames the tick's values until the next record: the
+    // new target's record may be from the last time a rig followed it. The lag is reset on
+    // the frame of the change only (`cut`).
+    let stale = last.is_some_and(|(last, changed)| last == target && changed);
     let previous = match alpha {
-        Some(alpha) if alpha < 1.0 && !cut => world
+        Some(alpha) if alpha < 1.0 && !cut && !stale => world
             .get::<crate::present::PreviousAimPose>(target)
             .map(|previous| (*previous, alpha.max(0.0))),
         _ => None,

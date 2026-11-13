@@ -192,6 +192,9 @@ pub struct Setup {
     /// on the client's own pawn once it predicts one, and `present_cameras` each frame. Each
     /// frame's follow pose and drawn feet are kept in [`Client::presented`].
     pub frame_presentation: bool,
+    /// With `frame_presentation`: the rig each client's camera starts as, following its own
+    /// pawn; `None` is a first-person rig with no lag.
+    pub camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
     /// Channels and schemas both ends add after replication's and netcode's (anti-cheat's
     /// `anticheat_channels`, ACHT-10); `None` adds none, and the layout hash is as it was.
     pub channels: Option<fn(ChannelLayoutBuilder) -> ChannelLayoutBuilder>,
@@ -220,6 +223,7 @@ impl Setup {
             press_ignored: false,
             tick_interpolation: false,
             frame_presentation: false,
+            camera: None,
             channels: None,
             server_plugins: None,
             client_plugins: None,
@@ -502,6 +506,9 @@ pub struct Client {
     /// With [`Setup::frame_presentation`]: each frame's follow pose and the drawn feet of the
     /// pawn it frames.
     pub presented: Presented,
+    /// The rig's yaw on each of those frames: behind the pose's look while it lags, equal to it
+    /// on a cut.
+    pub presented_yaw: Arc<Mutex<Vec<f32>>>,
 }
 
 /// Each presented frame's camera follow pose and the drawn position of the pawn it frames.
@@ -510,7 +517,14 @@ pub type Presented = Arc<Mutex<Vec<(euc_gameplay::camera::CameraPose, euc_math::
 /// What GAME-29's plugin will do for a windowed client, wired by hand: the presentation
 /// record as each tick begins, before netcode's prediction steps the pawn, and the rigs moved
 /// once a frame after the frame's alpha is published.
-fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Presented, dt: f32) {
+fn present_each_frame(
+    app: &mut App,
+    world: &Arc<Mutex<World>>,
+    presented: &Presented,
+    yaws: &Arc<Mutex<Vec<f32>>>,
+    camera: Option<fn() -> euc_gameplay::camera::CameraRig>,
+    dt: f32,
+) {
     use euc_gameplay::camera::{CameraMode, CameraRig};
     world
         .lock()
@@ -523,7 +537,7 @@ fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Pres
         "test.record_presentation",
         move |_| euc_gameplay::record_presentation(&mut w.lock().unwrap()),
     );
-    let (w, presented) = (Arc::clone(world), Arc::clone(presented));
+    let (w, presented, yaws) = (Arc::clone(world), Arc::clone(presented), Arc::clone(yaws));
     let mut rig = None;
     app.frame_loop_mut().add_phase_callback(
         FramePhase::LateLatch,
@@ -540,12 +554,18 @@ fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Pres
                     return;
                 };
                 let e = w.spawn();
+                let start = camera.map_or_else(
+                    || CameraRig {
+                        mode: CameraMode::FirstPerson,
+                        ..CameraRig::default()
+                    },
+                    |camera| camera(),
+                );
                 let _ = w.insert(
                     e,
                     CameraRig {
-                        mode: CameraMode::FirstPerson,
                         target: Some(own),
-                        ..CameraRig::default()
+                        ..start
                     },
                 );
                 rig = Some(e);
@@ -560,6 +580,8 @@ fn present_each_frame(app: &mut App, world: &Arc<Mutex<World>>, presented: &Pres
                 target.and_then(|t| euc_physics::drawn_transform(&w, t)),
             ) {
                 presented.lock().unwrap().push((pose, drawn.position));
+                let yaw = w.get::<CameraRig>(rig).map_or(0.0, |r| r.yaw);
+                yaws.lock().unwrap().push(yaw);
             }
         },
     );
@@ -756,11 +778,14 @@ impl Scene {
                     .unwrap();
             }
             let presented = Presented::default();
+            let presented_yaw: Arc<Mutex<Vec<f32>>> = Arc::default();
             if setup.frame_presentation {
                 present_each_frame(
                     &mut app,
                     &world,
                     &presented,
+                    &presented_yaw,
+                    setup.camera,
                     DT as f32 / setup.frames_per_tick.max(1) as f32,
                 );
             }
@@ -880,6 +905,7 @@ impl Scene {
                 projectiles: records.projectiles,
                 receipts,
                 presented,
+                presented_yaw,
             });
         }
         Self {

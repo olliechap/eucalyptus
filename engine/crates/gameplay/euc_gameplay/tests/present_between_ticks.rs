@@ -132,6 +132,52 @@ fn alpha_one_and_no_alpha_are_the_ticks_view_bit_for_bit() {
 }
 
 /// G1: at alpha 0 the follow pose is built from the values recorded as the tick began.
+/// G1's guard: at alpha 1 the blend is not entered at all, so the pose is the tick's bit for
+/// bit even where `a + (b - a) * 1.0` does not round back to `b`.
+#[test]
+fn at_alpha_one_the_blend_is_not_entered() {
+    let mut h = harness(CameraRig::default(), true);
+    for _ in 0..5 {
+        tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X), true);
+        frames(&mut h, true);
+    }
+    let pawn = h.pawn;
+    let stance = *h.world.get::<AimStance>(pawn).unwrap();
+    let mut differing = 0;
+    for k in 0..200u32 {
+        let (a, b) = (k as f32 / 211.0, (k * 7 % 199) as f32 / 197.0);
+        // The record holds `a`; the tick's value is `b`.
+        let with = |h: &mut TraversalHarness, aim_blend: f32, side: f32| {
+            h.world
+                .insert(
+                    pawn,
+                    AimStance {
+                        aim_blend,
+                        side,
+                        ..stance
+                    },
+                )
+                .unwrap();
+        };
+        with(&mut h, a, 1.0 - a);
+        record_presentation(&mut h.world);
+        with(&mut h, b, 1.0 - b);
+        publish_tick_alpha(&mut h.world, 1.0, 0, 0);
+        let stale_record = pose(&h);
+        // The same frame with a record equal to the tick's values: nothing to blend.
+        record_presentation(&mut h.world);
+        let fresh_record = pose(&h);
+        assert_eq!(stale_record, fresh_record, "aim blend {a} to {b}");
+        if a + (b - a) * 1.0 != b {
+            differing += 1;
+        }
+    }
+    assert!(
+        differing > 0,
+        "some pair must not round back, or this proves nothing"
+    );
+}
+
 #[test]
 fn at_alpha_zero_the_pose_is_the_previous_ticks() {
     let mut h = harness(CameraRig::default(), true);
@@ -354,6 +400,61 @@ fn a_teleport_and_a_new_target_cut() {
     present_cameras(&mut h.world, TICK / FRAMES as f32, None);
     let yaw = h.world.get::<CameraRig>(controller).unwrap().yaw;
     assert!(yaw > look && yaw < look + 1.0, "{yaw}");
+}
+
+/// The #420 review, R2: a rig that goes back to a pawn it followed before must not blend from
+/// that pawn's record, which is as old as the last tick a rig followed it. Until the next
+/// record the rig frames the tick's values.
+#[test]
+fn a_switch_back_to_an_earlier_target_frames_what_it_has_now() {
+    let mut h = harness(first_person(), true);
+    let from = h.position();
+    let (_, other) = h
+        .add_player(
+            2,
+            MovementParams::default(),
+            from.offset(Vec3::new(0.0, 0.0, 30.0)),
+            FACE_PLUS_X,
+        )
+        .unwrap();
+    // The rig follows the standing pawn: its record says "standing".
+    for _ in 0..10 {
+        tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X), true);
+        frames(&mut h, true);
+    }
+    let standing = pose(&h).eye.0.y;
+    // It follows the other pawn while the first crouches all the way down.
+    let controller = h.controller;
+    h.world.get_mut::<CameraRig>(controller).unwrap().target = Some(other);
+    for _ in 0..40 {
+        tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X).with_crouch(), true);
+        frames(&mut h, true);
+    }
+    // Back to the first pawn, in the middle of a tick.
+    tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X).with_crouch(), true);
+    h.world.get_mut::<CameraRig>(controller).unwrap().target = None;
+    let crouched = eye_of(&h.world, h.pawn).unwrap().0.y;
+    assert!(
+        standing - crouched > 0.3,
+        "the pawn crouched: {standing} {crouched}"
+    );
+    for (k, (pose, _)) in frames(&mut h, true).into_iter().enumerate() {
+        assert!(
+            (pose.eye.0.y - crouched).abs() < 1e-4,
+            "frame {k}: the eye is at {}, not the crouched {crouched}",
+            pose.eye.0.y
+        );
+    }
+    // From the next record on it blends again: standing up moves the eye on every frame.
+    tick(&mut h, MoveIntent::idle_at(FACE_PLUS_X), true);
+    let rising: Vec<f64> = frames(&mut h, true)
+        .iter()
+        .map(|(p, _)| p.eye.0.y)
+        .collect();
+    assert!(
+        rising.windows(2).all(|w| w[1] > w[0]) && rising[0] > crouched,
+        "{rising:?} from {crouched}"
+    );
 }
 
 /// G4: `gameplay.respawn` marks the discontinuity itself.
