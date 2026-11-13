@@ -2371,6 +2371,11 @@ bench -- --ignored` with the client receive mean in the Built note; `cargo run -
 
 **Review.** The client gate counts everything; nothing is exempted by category.
 
+**From REPL-33 (its ruling's N5).** A client-side heal, as a defence against a server path that
+breaks REPL-33's rule: when a `Spawn` applies at tick T and the client pruned a buffered state of
+that entity newer than T, it sends a `SnapshotNack` for it (the existing nack path; no format
+change). Not required by REPL-33.
+
 **From REPL-07.** Gather took 62 µs a tick on `bench_repl_16x60` at P3b, for 200 changes: about
 300 ns a change, shared by every client. Its cost sits in the gatherer and change iteration, so it
 is this WP's (arenas and change events), not the budgeter's.
@@ -2602,30 +2607,109 @@ drops every held state; a flight from before a `Despawn` still makes a baseline;
 keeps a state at the `Despawn`'s own tick.
 
 **Not in this WP.** REPL-33: `prune` frees a buffered state after a second, so a `Spawn` held
-up longer than that on `events` ends the same way.
+up longer than that on `events` ends the same way. Built in REPL-33.
 
-### REPL-33 A re-entered entity is never acked ahead of its `Spawn`
+### REPL-33 A snapshot counts only once its entity's `Spawn` is delivered
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-32 | todo |
+| P3b | M | REPL-32 | review |
 
-**Goal.** A re-entered entity's new stay can never be acked by a client that has not applied its
-`Spawn`. Today the client keeps a state that overtook the `Spawn` for one second (`prune`); a
-`Spawn` held up on `events` for longer leaves the client on the `Spawn`'s older state while the
-server counts the newer one acked, for good. Filed by REPL-32's ruling; on the P3b → P4 gate.
+**Goal.** A client can never be counted as holding a state of an entity whose `Spawn` it has not
+applied. Before this, the client kept a state that overtook the `Spawn` for one second
+(`prune`); a `Spawn` held up on `events` for longer left the client on the `Spawn`'s older state
+while the server counted the newer one acked, for good. Not only a re-entry: any `Spawn` behind
+a stalled `events` message. Filed by REPL-32's ruling; on the P3b → P4 gate. Plan
+`reviews/repl10-repl33-plan.md`; ruling: the addendum to `reviews/repl10-plan-review.md` (GO
+with A1 to A10).
 
-**Designs for a plan ruling.** (1) The client holds a new stay's states until its `Spawn`
-however long it takes, bounded per entity and per connection, with a disconnect on overflow.
-(2) The server does not count a re-entered entity's snapshot as covered until its `Spawn` is
-acked, the rule REPL-10's C2 sets for `SpawnBatch`. Plan it with REPL-10: one rule may serve
-both.
+**Built (review).** One rule, in the server: **a snapshot sent while its entity's `Spawn` is
+undelivered makes no baseline.** No wire, handshake, `Hello`, `DisconnectReason`, schema or
+replay change; the client changes nothing.
 
-**Tests.** `events` held for over a second while the entity's snapshots flow; both send modes.
+- **Delivered, not acked (A1).** A client acks an `events` message when it arrives and applies
+  it only after every earlier one. Transport's new `Connection::is_delivered(id)` is `Acked` once
+  the message is acked and no older unit on its channel is unacked; on an unordered or
+  unreliable channel it is `is_acked`. `Unknown` is never taken as delivered.
+- **The list.** A view keeps `undelivered: Vec<(NetEntity, MessageId)>`, sorted by entity: one
+  entry for each spawned entity whose `Spawn` is undelivered, added when the `Spawn` is sent,
+  removed when it is delivered (checked at the top of each send) and when its `Despawn` is sent.
+  It is bounded by the relevant set and allocates nothing in a steady send.
+- **Decided at send (A3).** A snapshot member written while its entity is listed is created
+  dropped; its ack never makes a baseline, whenever it comes back.
+- **No forced sends in the window (A2).** `UNSETTLED` is set at the `Spawn` and `flush_plan`
+  keeps it while the entity is listed; `judge` does not make a listed entity a candidate for it
+  alone. A changing entity sends what it sends today, as full states, since it has no baseline;
+  a quiet one sends nothing in the window. After delivery the flag works as REPL-32 has it, so
+  exactly one record follows (`SendReport::spawns_delivered` counts the deliveries).
+- **One stall rule (A4).** The oldest `events` message a client has not been given, tracked by
+  a probe (the first `events` message sent after the last probe was delivered), older than
+  `RELIABLE_STALL_TIMEOUT_S` (10 s, `net.timeout_s`'s default) ends the connection with
+  `DisconnectReason::Timeout`, logged once and counted in `SendReport::reliable_stalls`.
+  Transport resends a reliable unit at least once a second, so an honest connection does not
+  trip it; REPL-10 adds its unacked `SpawnBatch` to the same rule.
+- **Full-state mode** is untouched: its payloads are byte-identical with the rule on and off
+  under the same stall.
+- **The REPL-32 review's N1.** The `Despawn` member drop walks the flights once a send for every
+  `Despawn` of the send (`forget_gone`), not once for each.
 
-**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+**Tests.** `euc_transport`:
+`an_ordered_message_acked_behind_a_missing_one_is_not_delivered` (a path that drops large
+datagrams). `tests/delivery.rs` holds `events` the same way, behind a large `EventState`, while
+small snapshots and the `Spawn` behind it pass:
+`a_spawn_acked_behind_a_held_message_is_corrected` (1.5 s) and
+`a_held_spawn_three_seconds_long_is_corrected`;
+`without_the_rule_a_held_spawn_leaves_the_client_behind` (the same run with the rule off ends
+behind, so the test shows the defect); `a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered`
+(nothing in the window, an event-stream change included, then exactly one full state);
+`a_mass_enter_during_a_stall_stays_within_the_budget` (200 entities, a 3 s stall, a small
+budget: no record only because unsettled in the window, at most one an entity after, within the
+budget); `an_ownership_change_in_the_window_converges`; `full_state_mode_is_unchanged_by_the_rule`;
+`events_held_past_the_timeout_ends_the_connection` and
+`events_held_three_seconds_then_released_keeps_the_connection`;
+`a_spawn_whose_state_left_transport_s_ring_is_never_taken_as_delivered` (`Unknown`);
+`a_despawn_while_the_spawn_is_held_frees_its_entry`. `tests/relevancy.rs`:
+`a_re_entry_while_events_is_held_converges` (spawn, leave, re-enter, all undelivered) and
+`a_flight_from_before_a_despawn_makes_no_baseline_after_re_entry` (the REPL-32 review's N2:
+REPL-32's M8 now fails a deterministic test). `with_the_delivery_rule_off_the_payloads_are_as_before_it`
+is the pin proof.
 
-**Review.** A plan ruling first: it changes when a baseline counts.
+**Cost.** The pinned churn (three clients, 400 ticks, delta mode), before (`main` after #423)
+and after:
+
+| Loss | Seed | Records | Bytes a client | Spawns delivered |
+|---|---|---|---|---|
+| 10% (pinned) | 21 | 5,186 → 5,306 | 89,150 → 90,006 | 119 |
+| 10% (pinned) | 7 | 4,232 → 4,341 | 99,905 → 100,698 | 126 |
+| 0% | 21 | 5,144 → 5,267 | 88,103 → 88,863 | 123 |
+| 0% | 7 | 4,180 → 4,284 | 98,801 → 99,299 | 127 |
+| 1% | 21 | 5,145 → 5,268 | 87,735 → 88,510 | 122 |
+| 1% | 7 | 4,186 → 4,290 | 98,664 → 99,175 | 127 |
+| 30% | 21 | 5,308 → 5,423 | 94,538 → 96,315 | 111 |
+| 30% | 7 | 4,347 → 4,448 | 102,345 → 103,290 | 124 |
+
+About one record a spawn, as ruled: 0.5% to 1.9% more bytes. The stall test (1.5 s held):
+1,974 bytes to the client with the rule off, 2,090 with it on. An owned entity holds a place in
+`OWNED_RESEND_CAP` for the window, as before its first ack.
+
+**Pins** (delegated qa-lead, A8). The two delta-mode digests of `every_payload_sent_is_pinned`
+and both bandwidth goldens move; with the rule off (`faults::set_delivery_rule_off`, compiled
+only under `test-faults`, no setting or cvar) every one reproduces `main` after #423
+(`ci-logs/repl33-pins.log`). The full-state digest, the replay golden and `repl_schema.json` do
+not move.
+
+**Mutations** (`ci-logs/repl33-mutations.log`), each caught by a named test: `is_delivered`
+ignores order; a member is not dropped while listed; `Unknown` is taken as delivered; the entry
+is cleared at send; the list is keyed on `is_acked`; dropped is decided at ack time; candidacy is
+forced in the window; `flush_plan` clears the flag for a listed entity; the stall timeout never
+fires; a flight from before a `Despawn` still makes a baseline; a `Despawn` keeps the entry. Two
+are caught only by `every_payload_sent_is_pinned`: deciding dropped at ack time differs only
+when a member's ack is processed after the next send's delivery check, which needs a snapshot
+reordered past a later resend; forcing candidacy differs only when the held-back list judges a
+listed entity again, which the churn reaches and the stall fixtures did not.
+
+**Seeds.** `convergence_under_loss` at 640 seeds a rate and the six heavy-loss route tests at 400
+seeds each: `ci-logs/repl33-seeds.log`. Seed 8 at 10% loss passes on its merits.
 
 ## Module rules for implementers
 
