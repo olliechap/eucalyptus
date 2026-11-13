@@ -200,9 +200,20 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   server's input buffer and was never reachable: a shot reaches the server the client's lead
   later (`srtt/2` plus the buffer target, at most 3 ticks) and the verdict takes another
   `srtt/2` and a send interval. The row is reported with `judged: false`. An interim fence is
-  judged so that a regression still fails: p99 ≤ 13 ticks, largest ≤ 14, and every shot has a
-  verdict. NETC-25 (filed in the prediction build spec) breaks the latency down, delivers the
-  verdict to the shooter and amends the criterion; the fence goes when it lands.
+  judged so that a regression still fails: p99 ≤ 13 ticks, largest ≤ 14, and every shot the
+  server fired has a verdict its client heard. NETC-25 (filed in the prediction build spec)
+  breaks the latency down, delivers the verdict to the shooter and amends the criterion; the
+  fence goes when it lands.
+- **Shots the server never fired (ruling on the first run, 2026-11-13).** A shot a client's
+  prediction fired with no verdict after 120 ticks is `shots_unfired`. Two rules:
+  - nightly (`SoakConfig::strict_unfired`, set by the `net-soak` binary): any unfired shot
+    fails. **This fails today** (NETC-25);
+  - pre-merge: every unfired shot must be explained, which means the server ran a synthesised
+    input frame for that client within 5 ticks of the shot's tick; an unexplained one fails.
+    The report marks which rule was judged. The strict rule turns on pre-merge when NETC-25
+    lands.
+
+  The report gives the server's synthesised and late input counts per client.
 - **Report-only.** Server tick time (p50, p95, p99 of the server `App`'s tick only,
   `judged: false`; the verdict is a person check on reference hardware with MCP-23's real-UDP
   run and TRAN-19), interpolation starvation, re-simulated tick share, upstream bytes, bytes
@@ -210,8 +221,8 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
 - **The short form** (C5): `tests/net_soak.rs`,
   `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
   link, seed 1, 10 simulated seconds, run twice and equal apart from wall-time fields. 30 s
-  did not fit the wall cap in debug: a 30 s run took 203 s and a 10 s run 81 s on the build
-  VM while a full CI ran beside it, and SOAK_SHORT_WALL on a quiet machine. It writes no file.
+  did not fit the wall cap in debug: a 30 s run took 203 s and a 10 s run 81 to 86 s on the
+  build VM (4 cores) while a full CI ran beside it. SOAK_SHORT_WALL It writes no file.
 - **The full form** (C6): `cargo run --release -p xtask -- soak net --minutes 10 --clients 16
   --seed 1` (the `net-soak` binary of `euc_verify_bots`), and exactly the approved
   `gate.net_soak` entry in `verify/gates/engine.ron`. The report is
@@ -228,10 +239,22 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   report against half the bandwidth budget and a fence one tick stricter and expects both to
   fail, and checks the bytes breakdown; `another_seed_gives_another_report` (a seed that is
   ignored fails it); `a_moved_copy_fails_as_a_desync`; `a_client_on_another_link_fails` (a
-  conditioner on the wrong client).
+  conditioner on the wrong client). The short soak also re-judges its report under the nightly
+  rule and with one unfired shot unexplained, and expects `unfired_shots` to fail each time.
+- **The gate is red, as it should be.** The first 10 minute run failed two criteria, and each
+  is an engine defect with its own WP on the P3b → P4 gate. No criterion was loosened.
+  - `unfired_shots`: SOAK_UNFIRED. A press in an input frame that arrives a tick late is
+    lost; cause and figures are in NETC-25's scope.
+  - `anticheat`: SOAK_AC movement `Review` findings on honest clients walking against another
+    pawn (the first at 4.38 m/s against 4.2). ACHT-12, filed in the anti-cheat build spec.
+    This is the ACHT-10 ruling's M10 at 16 clients.
+
+  The short form passes: its 10 seconds hold no movement finding, and its unfired shots are
+  explained.
+- **The P3b → P4 gate needs, beside this run passing:** NETC-25 and ACHT-12 (above), MCP-23
+  (the same soak over real UDP processes) and TRAN-21.
 - **Not built.**
-  - The real-network run: `gate.net_soak` is the deterministic half of the P3b → P4 gate.
-    MCP-23 (real-UDP processes) and TRAN-21 carry the other half.
+  - The real-network run: `gate.net_soak` is the deterministic half of the gate.
   - The soak drives the harness library, not an MCP `Networked` session: MCP-10's sessions
     run the same harness, and `net_stats` keeps no history the soak reads.
   - The hit-registration cases as files under `verify/scenarios/`.

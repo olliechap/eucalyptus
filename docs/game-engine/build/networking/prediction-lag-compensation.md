@@ -2463,6 +2463,22 @@ at most about 10 ticks. VER-05 measured p50 11 to 12, p99 12 to 13 and a largest
   Inputs are sent with redundancy (default 6), so one lost datagram's frames arrive a tick later
   in the next one and should not count as late. If redundancy covers the losses and the late
   bump still grows, the bump is a defect: fix it here or file the fix.
+- **A press in a late input frame is a lost shot.** VER-05's first 10 minute run: 43 of
+  26,881 shots that clients predicted were never fired by the server (about 1 in 600), and
+  every one had a synthesised server input frame for that client within 5 ticks of the shot's
+  tick. The server ran the press's tick on a synthesised frame because the real one arrived a
+  tick late, and the press edge was gone when it did arrive. Why frames are late at 1% loss:
+  the server's late bump (at most 2.5 ticks, halving every 600 ticks) decays below one tick
+  about 30 s after a client connects; from then on, a lost datagram's frame, which redundancy
+  delivers in the next datagram one tick later, misses its tick. The soak counts about one
+  late tick a client every 12 s, and one tick in 21 of its script holds a fire press. A lost
+  fire press at 1% loss is a gameplay defect. Either the margin covers one lost datagram
+  while the link is losing any (so redundancy does its job), or a press edge in a frame that
+  arrives late is still applied, or both; the plan says which and what each costs in verdict
+  latency. Repro: `cargo run --release -p xtask -- soak net --seconds 60 --clients 16 --seed 1`
+  (2 unfired shots, on client 9, which connects with no late bump and loses its first press 2 s
+  in); the report gives `shots_unfired`, `server_inputs_synthesized` and `server_inputs_late`
+  per client.
 - **Delivering the verdict.** `HitResolved` (or a compact hit confirm) goes to the shooter in
   the first snapshot or reliable message after the tick that judged it. Today the soak can only
   time when the client hears the server tick that judged. A change to the wire follows the
@@ -2473,12 +2489,14 @@ at most about 10 ticks. VER-05 measured p50 11 to 12, p99 12 to 13 and a largest
   reported `target_ticks`, both read when the shot is fired. The same correction goes to the
   "≈ RTT + 1 tick" text in the module spec (Target outcome, the hit-marker note) and to the
   verification spec's Network soak paragraph.
-- **VER-05's row turns on.** `euc_verify_bots::net_soak` judges the new criterion and its
+- **VER-05's rows turn on.** `euc_verify_bots::net_soak` judges the new criterion and its
   interim fence (`INTERIM_VERDICT_P99_TICKS`, `INTERIM_VERDICT_MAX_TICKS`) is removed, here or
-  in a follow-up of VER-05.
+  in a follow-up of VER-05. "Every shot a client fired was fired by the server" is judged in
+  the nightly form today and fails; the pre-merge form judges only that each unfired shot is
+  explained by a late frame, and turns strict (`SoakConfig::strict_unfired`) with this WP.
 
 **Tests.** A deterministic scenario at 100 ms and 1% loss that meets the new criterion, with
-the breakdown asserted. NETC-19's hit-registration scenarios still pass.
+the breakdown asserted. The soak's 10 minutes at seed 1 with no unfired shot. NETC-19's hit-registration scenarios still pass.
 
 **Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_verify_bots`;
 `cargo run -p xtask -- ci`.
