@@ -91,6 +91,11 @@ pub struct ReconcileReport {
     pub ticks_resimulated: u32,
     /// The largest visual error a correction caused, in metres.
     pub max_position_error_m: f32,
+    /// The largest jump a correction made in a drawn pose, in metres: the correction less what
+    /// the entity's [`NetVisualOffset`](crate::NetVisualOffset) took up. Zero while smoothing
+    /// absorbs every correction; the whole correction (and any offset it cleared) past
+    /// `snap_distance_m`, with smoothing off, or on an entity that is never smoothed (VER-05).
+    pub max_drawn_snap_m: f32,
     pub components_mismatched: Vec<&'static str>,
     /// Server states older than the history ring: the entity snapped to them.
     pub too_old: u32,
@@ -1379,7 +1384,15 @@ impl PredictionClient {
                 error.rotation,
                 error.translation.length() > self.config.smoothing.snap_distance_m,
             );
+            let offset = |world: &World| {
+                world
+                    .get::<crate::NetVisualOffset>(e)
+                    .map_or(euc_math::Vec3::ZERO, |o| o.translation)
+            };
+            let before = offset(world);
             smooth(world, e, &error, &self.config.smoothing);
+            let drawn = error.translation + (offset(world) - before);
+            report.max_drawn_snap_m = report.max_drawn_snap_m.max(drawn.length());
         }
         self.keep_server_states(world);
         for c in lock(&self.shared).iter_mut() {

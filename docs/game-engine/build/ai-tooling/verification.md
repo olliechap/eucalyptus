@@ -30,7 +30,9 @@
   player path, 22 with hand-worked outcomes.
 - VER-12 (review): `budgets-sync` reads budget targets by unit and scales `k`/`M` counts; an
   unread target is a printed note and the hard limit stays enforced.
-- **Missing:** the HUD in the bot observation, the net soak driver, fuzz and mutation workers, hidden variants,
+- VER-05 (review): `euc_verify_bots::net_soak`, the deterministic 16-client soak, as a short test
+  and as the nightly `gate.net_soak` (`xtask soak net`).
+- **Missing:** the HUD in the bot observation, the net soak over real UDP (MCP-23), fuzz and mutation workers, hidden variants,
   a command to lift a quarantine. Settings: 40 keys, 22 live.
 
 ## Work packages
@@ -151,12 +153,149 @@ built: the cases as files under `verify/scenarios/` and the networked run (P3b, 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-10, VER-11 | todo |
+| P3b | L | MCP-10, VER-11, ACHT-10 | review |
 
 **Scope.** A soak driver that runs a server and 16 bot clients on a networked session with 100 ms RTT
 and 1% loss for the roadmap P3 → P4 gate, recording bandwidth, tick and correction metrics.
 
 **Spec.** Task slicing step 9.
+
+**Built.** Plan and rulings: `reviews/mcp10-ver05-plan-review.md` (C5 to C12, and section 8 on
+two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
+
+- **The driver.** `euc_verify_bots::net_soak`: `run(&SoakConfig, &SoakBudgets) -> SoakReport`
+  and `judge`. One server and N predicted network clients on `LoopbackNet` in one process, on
+  one simulated clock, through `euc_gameplay_net`'s harness with the production plugins. Each
+  client is behind its own conditioner: `SoakConfig::gate` gives 50 ms each way, 2 ms jitter
+  and 1% loss. The clients are never server seats.
+- **The scene** (`harness:soak`). A walled yard with the clients placed in pairs. Each client
+  follows a 600-tick script that walks, strafes, turns, aims at the nearest remote pawn it
+  draws, fires a rifle (`hitreg`'s arsenal) and walks into its partner. An idle soak fails:
+  the criteria need shots, corrections and pushes.
+- **Limits come from the specs.** `SoakBudgets::from_specs` reads the budget rows by name:
+  replication's "P3: downstream per client" (24 KB/s average, 48 KB/s peak) and prediction's
+  "Misprediction visible snaps" (5 cm for 99%) and "Hit verdict latency"; the snap distance is
+  `netcode.snap_distance_m`. No row was added and `verify/baselines` is unchanged.
+- **Pass criteria** (C10), each a named entry in the report with its metric, and a failure
+  prints the seed:
+  - stability: every client connected, synced and owning its pawn at every tick after the
+    settle time, with no disconnect, reconnect or hard resync;
+  - stability also fails a run whose players did not play: least travel, least turn, and at
+    least one push;
+  - link: each client's measured round trip and loss, judged against its own link's setting
+    (so a conditioner on the wrong client fails);
+  - desync: the bots stand still at the end and every client's copies of the players are
+    compared with the server's; the short form also runs twice and compares the report's
+    deterministic part;
+  - anti-cheat (C11): `AntiCheatServerPlugin` with the six engine validators and integrity with
+    `DevNull`; any `Review` or `Restrict` about a client, or any case, fails; so does a server
+    that did not run every one of `ENGINE_VALIDATORS` (input, RPC, movement, fire rate,
+    unmatched claims, line of sight), judged by name, and the report lists the names;
+  - bandwidth: per-client downstream, average and every one-second window. **UDP payload is
+    judged**, as the transport spec defines the budget; the figure with IP and UDP headers is
+    reported beside it. Upstream is reported;
+  - corrections: 99% of visible snaps under 5 cm and none past the snap distance; the
+    distribution (p50, p99, largest), rollbacks and re-simulated ticks are reported;
+  - hit verdicts: see below;
+  - detectors: VER-11's soft-lock, stuck, fall-through and out-of-bounds detectors.
+- **Hit verdicts (ruling, section 8).** The spec row "≤ RTT + 1 tick for 99%" leaves out the
+  server's input buffer and was never reachable: a shot reaches the server the client's lead
+  later (`srtt/2` plus the buffer target, at most 3 ticks) and the verdict takes another
+  `srtt/2` and a send interval. The row is reported with `judged: false`. An interim fence is
+  judged so that a regression still fails: p99 ≤ 13 ticks, largest ≤ 14, and every shot the
+  server fired has a verdict its client heard. NETC-25 (filed in the prediction build spec)
+  breaks the latency down, delivers the verdict to the shooter and amends the criterion; the
+  fence goes when it lands.
+- **Shots the server never fired (ruling on the first run, 2026-11-13).** A shot a client's
+  prediction fired with no verdict after 120 ticks is `shots_unfired`. Two rules:
+  - nightly (`SoakConfig::strict_unfired`, set by the `net-soak` binary): any unfired shot
+    fails. **This fails today** (NETC-25);
+  - pre-merge: every unfired shot must be explained, which means the server ran a synthesised
+    input frame for that client within 5 ticks of the shot's tick; an unexplained one fails.
+    The report marks which rule was judged. The strict rule turns on pre-merge when NETC-25
+    lands.
+
+  The report gives the server's synthesised and late input counts per client. A shot is dated by
+  the first tick in its frame's prediction whose counter passed it, so a shot that a rollback
+  re-simulates keeps the tick it was fired on (dated by the newest tick instead, 7 of the 43
+  sat 9 or 10 ticks from their late frame).
+- **Report-only.** Server tick time (p50, p95, p99 of the server `App`'s tick only,
+  `judged: false`; the verdict is a person check on reference hardware with MCP-23's real-UDP
+  run and TRAN-19), interpolation starvation, re-simulated tick share, upstream bytes, bytes
+  by component and by relevant entity (from `ReplicationServer::client_stats`).
+- **The short form** (C5): `tests/net_soak.rs`,
+  `sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same`: 16 clients, the gate's
+  link, seed 1, 10 simulated seconds, run twice and equal apart from wall-time fields. The two
+  runs go on two threads (each run's scene state is thread-local). It writes no file.
+
+  **Deviation from C5's 60 s wall cap.** 30 s did not fit the cap in debug (a 30 s run took
+  203 s), so the form is at C5's 10 s floor. Even there a run takes 81 to 86 s on the build VM
+  (4 cores), beside a full CI or alone, so the test is over the cap. Measured: run one after
+  the other, the two runs took 165 to 171 s of the test binary in a full CI; on two threads
+  the test takes 82 s alone and the binary's five tests 86 s. Nothing the test judges reads
+  wall time, so a slow machine makes it slow, not flaky.
+- **The full form** (C6): `cargo run --release -p xtask -- soak net --minutes 10 --clients 16
+  --seed 1` (the `net-soak` binary of `euc_verify_bots`), and exactly the approved
+  `gate.net_soak` entry in `verify/gates/engine.ron`. The report is
+  `engine/target/soak/net_soak.json`, overwritten each run and at most 1 MB (per-second rows in
+  a ring of 900). No `engine/ci` change.
+- **First numbers** (`ci-logs/ver05-soak-final.txt`, 10 simulated minutes, release, this build
+  VM): the run fails on two criteria (below) and meets every other:
+  - downstream per client (UDP payload): worst average 22,715 B/s against 24,000, worst
+    second 24,870 B against 48,000; with IP and UDP headers 24,395 B/s. Upstream 6,224 B/s;
+  - snapshots: 20,447 B/s over 32 relevant entities (639 B/s each); `NetPawn` 10,152 B/s,
+    `NetWeapon` 971, `NetPawnMotion` 911, the rest under 20;
+  - corrections: 79,142, 0 visible snaps; distance p50 0.031 m, p99 0.455 m, largest
+    1.600 m against a 2.0 m snap distance; 706,572 re-simulated ticks;
+  - hit verdicts: 26,881 shots, 23,869 confirmed hits; shot to verdict at the client p50 10,
+    p99 12, largest 13 ticks (fence 13 and 14); 0 within the spec row's 7 ticks (reported);
+  - interpolation: 64 starved frames of 576,000;
+  - server tick (wall time, not judged): p50 988 µs, p95 1,444 µs, p99 1,779 µs;
+  - the end state: every client's copies within 0.000 m of the server's.
+
+  Two runs of the same head give the same report apart from wall time.
+- **Disk and time** (C8): the release build reuses `target/release` and added about 540 MB (1,171 MB to 1,710 MB; the first build took 10 min 30 s); the
+  full run took 456 to 468 s on 4 cores, beside a full CI, of the gate's 3,600 s.
+- **Netcode.** `ReconcileReport::max_drawn_snap_m`, the largest drawn correction of a
+  reconcile. Report-only: nothing reads it but the soak. Not on the agent surface, so the
+  catalogue is unchanged.
+- **Tests.** `the_limits_are_the_specs_budget_rows`; the short soak, which checks the bytes
+  breakdown and the validator names; `another_seed_gives_another_report` (a seed that is
+  ignored fails it); `a_moved_copy_fails_as_a_desync`; `a_client_on_another_link_fails` (a
+  conditioner on the wrong client).
+- **Every judged row can fail** (C10's "limits off and budget halved", row by row). The short
+  soak re-judges its own report with one field or limit moved past a row, and asserts that
+  exactly that row fails and names the seed:
+  - bandwidth: half the budget average; one client one byte over the peak;
+  - hit verdicts: the fence's max and its p99 a tick stricter; one shot with no verdict heard;
+  - unfired shots: the nightly rule; one shot unexplained;
+  - corrections: visible snaps over 1% of corrections; one correction past the snap distance;
+  - anti-cheat: one `Review`, one `Restrict`, one case, the movement validator missing;
+  - stability: an unstable tick, a resync, too little travel, too little turn, no push;
+  - detectors: one finding.
+
+  Desync and link fail in runs with injected faults (above). Mutation: with the validator
+  check back to "none registered", the test fails on the missing movement validator. The
+  judge's change adds only `validator_names` to the report: a 10 s, 16-client run of seed 1
+  gives the same report before and after apart from wall time
+  (`ci-logs/ver05-short-soak-after-r1r2.txt`).
+- **The gate is red, as it should be.** The first 10 minute run failed two criteria, and each
+  is an engine defect with its own WP on the P3b → P4 gate. No criterion was loosened.
+  - `unfired_shots`: 43 of 26,881 shots (about 1 in 600), every one within a tick of a synthesised server input frame for its client. A press in an input frame that arrives a tick late is
+    lost; cause and figures are in NETC-25's scope.
+  - `anticheat`: 6 movement `Review` findings on honest clients walking against another
+    pawn (the first at 4.38 m/s against 4.2). ACHT-12, filed in the anti-cheat build spec.
+    This is the ACHT-10 ruling's M10 at 16 clients.
+
+  The short form passes: its 10 seconds hold no movement finding, and its unfired shots are
+  explained.
+- **The P3b → P4 gate needs, beside this run passing:** NETC-25 and ACHT-12 (above), MCP-23
+  (the same soak over real UDP processes) and TRAN-21.
+- **Not built.**
+  - The real-network run: `gate.net_soak` is the deterministic half of the gate.
+  - The soak drives the harness library, not an MCP `Networked` session: MCP-10's sessions
+    run the same harness, and `net_stats` keeps no history the soak reads.
+  - The hit-registration cases as files under `verify/scenarios/`.
 
 ### VER-06 Streaming gates
 
