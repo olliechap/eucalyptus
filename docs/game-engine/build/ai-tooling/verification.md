@@ -290,7 +290,8 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   The short form passes: its 10 seconds hold no movement finding, and its unfired shots are
   explained.
 - **The P3b → P4 gate needs, beside this run passing:** NETC-25 and ACHT-12 (above), MCP-23
-  (the same soak over real UDP processes) and TRAN-21.
+  (the same soak over real UDP processes), TRAN-21, and NETC-27 (a shot test whose outcome
+  changed with how its binary was built, filed in the prediction build spec).
 - **Not built.**
   - The real-network run: `gate.net_soak` is the deterministic half of the gate.
   - The soak drives the harness library, not an MCP `Networked` session: MCP-10's sessions
@@ -542,6 +543,41 @@ and its report is unchanged apart from the new fields; the full form's run time 
 
 **Review.** The desync comparison uses each component's own codec tolerance, never a looser
 one; the new fault is test-only and changes nothing in a run without it.
+
+### VER-14 Determinism across builds: a second binary built differently
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VER-01 | todo |
+
+**Goal.** The determinism step catches a result that depends on how the binary was built, not
+only on the run. Today its two runs share one binary, so anything ordered by `TypeId`, by a
+type name or by layout gives the same answer twice. NETC-27 is such a case. Its shot test
+failed for one build of `main` and passed for another with the same source.
+
+**Scope.**
+- The determinism step builds the headless test twice:
+  - once as now;
+  - once with a different but behaviour-neutral feature set (for example `euc_replication`'s
+    `tools`), from a different target directory, so the `TypeId`s and the layout differ.
+- It compares the two binaries' state hashes tick by tick and names the first tick that
+  differs, as the double run does.
+- It also runs one networked scene in both builds and compares their state and sent-byte
+  hashes: a client and a server with prediction, such as NETC-27's shot scene, or the net
+  soak's short form.
+- The step's cost is reported. If a second release build is too slow for every pre-merge
+  run, it moves to the nightly gate, and the PR says which.
+- A fixture proves the step: something ordered by `TypeId` behind the test-only
+  `determinism-fixture` feature, which must make the two builds differ.
+
+**Read first.** `engine/xtask/src/determinism.rs`; `engine/ci/pre-merge.ron` (protected:
+`engine/ci` needs sign-off); NETC-27.
+
+**Done when.** The fixture makes the step fail, naming the first differing tick; the step
+passes on `main`; `cargo run -p xtask -- ci`.
+
+**Review.** Filed with NETC-27 on the reviewer's ruling of 2026-11-14. It touches `engine/ci`,
+a protected area: the plan goes to review first.
 
 ## Module rules for implementers
 
