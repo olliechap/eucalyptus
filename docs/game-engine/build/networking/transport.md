@@ -1159,12 +1159,16 @@ reliability Resolution says:
   that bucket and only while it is in the window (C5). Path MTU discovery keeps the verdict: a
   late non-probe ack does not call `pmtu.on_ack`. A sample is taken only from a packet's newest
   ack and only if `at - sent_at <= timeout_us` (C3).
-- The ring's reuse of a `lost` record ends it silently (C1); its late ack is then ignored.
+- The ring's reuse of a `lost` record ends it silently (C1); its late ack is then ignored. So
+  does a path MTU probe due in its slot: `send_probe` holds back only for a live record that is
+  neither acked nor lost (review F1; main held back for any live unacked record, and under R1 a
+  lost record stays live).
 - `MAX_SUPPORTED_RTT_US` = 800 ms (C6). `Endpoint::run_timeouts` ends a connection with
   `Timeout` when congestion control's least round trip has stayed above it for `timeout_us`
   (C7). **Deviation from C7's wording:** the bound is judged on the least round trip, not on
   `srtt`. At exactly 400 ms each way `srtt` reads 804 to 808 ms (the 4 ms polls and the peer's
-  tick), so an `srtt` rule ended the connection C8 says must hold; `min_rtt` reads 800.
+  tick), so an `srtt` rule ended the connection C8 says must hold; `min_rtt` reads 800. The review
+  accepted it (deviation 1), with the tests moved off the bound (F2).
 - `test-faults` feature: `faults::set_late_ack_off(bool)`, thread-local, restores the old
   verdict (a lost record is ended and its units cleared) for pin proofs. Replication's tests
   enable it as a dev-dependency feature; no build a game ships has it.
@@ -1179,8 +1183,9 @@ Tests (`tests/late_acks.rs`, and six unit tests in `endpoint.rs`):
 | `the_round_trip_follows_a_step_down` (150 → 20 ms) | within 10% of 40 ms after 432 ms |
 | `total_loss_still_times_out` | `Timeout` 10.0 to 10.5 s after the loss starts |
 | `past_the_supported_round_trip_the_connection_times_out` (600 ms each way) | `Timeout` 10,864 ms after connecting |
-| `within_the_supported_round_trip_the_connection_holds` (400 ms each way) | up for 20 s; no spurious loss after warm-up; srtt within 10% of 800; `min_rtt` at most 800 |
-| unit: a probe declared lost is ended and its late ack ignored; late ack settles units, not messages; unit acked late and through its resend settles once; a late ack only in the ack bits gives no sample; an ack older than the timeout gives no sample; a spurious loss is taken back only from its own bucket; a lost record ends silently when the ring wraps | pass |
+| `within_the_supported_round_trip_the_connection_holds` (390 ms each way, no jitter) | up for 20 s; no spurious loss after warm-up; srtt 782 ms; `min_rtt` 782 |
+| `just_past_the_supported_round_trip_the_connection_times_out` (420 ms each way, no jitter) | `Timeout` 10,656 ms after connecting |
+| unit: the supported round trip is judged on the least round trip (samples by hand: 790 ms every fifth, 900 ms otherwise, `srtt` above 800, holds for 25 s; 900 ms always, ends 10 s after the handshake's sample leaves the 10 s window); a probe takes the slot of a lost record; a probe declared lost is ended and its late ack ignored; late ack settles units, not messages; unit acked late and through its resend settles once; a late ack only in the ack bits gives no sample; an ack older than the timeout gives no sample; a spurious loss is taken back only from its own bucket; a lost record ends silently when the ring wraps | pass |
 | `euc_replication` `tests/long_route.rs` (150 ms each way, σ 8 ms, 2% loss, 200 entities, both modes) | first snapshot 53 (delta) and 37 (full state) ticks after connecting; srtt 313 and 312 ms; 0 spurious after a 3 s warm-up |
 
 **Deviations to rule on.**
@@ -1219,6 +1224,10 @@ moved, each with `spurious_losses` > 0 in the run:
 `with_late_acks_ignored_the_payloads_are_as_before_tran_21` turns the switch on and reproduces
 every old value: `BEFORE_TRAN_21` (the old `PINNED`), `BEFORE_REPL_33` with REPL-33's rule off,
 and the by-value runs. REPL-33's R5 and R6 mutations were rerun on the new pins: each is caught by `every_payload_sent_is_pinned`, `deltas_by_value_send_the_pinned_payloads_too` and the new proof (`ci-logs/tran21-repl33-r5r6.log`).
+The digests move through the reliable units on `events` that late acks settle (REPL-33's
+delivered point, fewer `events` resends) and through the new round-trip samples (the resend
+timeout and the available bandwidth). Snapshots are unreliable and keep `Lost`, so REPL-32's
+unsettled path runs as before: unsettled records 106 → 107 (seed 21) and 101 → 100 (seed 7).
 `unsettled_records_are_a_small_share` still holds; its runs now report 24 to 46 spurious losses
 a session, at 0% loss as well, from the link's reordering (5%) and jitter (σ 8 ms) past the
 packet threshold. Log: `ci-logs/tran21-pins.log`.
@@ -1250,7 +1259,11 @@ the start, both clients 335 and 0.
 | C5 taken back from the current bucket | `a_spurious_loss_is_taken_back_only_from_its_own_bucket` |
 | C5 taken back from a bucket out of the window | the same |
 | C7 the bound never ends a connection | `past_the_supported_round_trip_the_connection_times_out` |
-| C7 the bound judged on `srtt` | `within_the_supported_round_trip_the_connection_holds` |
+| C7 the bound judged on `srtt` | `the_supported_round_trip_is_judged_on_the_least_round_trip` |
+| F1 a lost record holds back a probe in its slot | `a_probe_takes_the_slot_of_a_lost_record` |
+
+**NETC-25.** Its soak figures stand provisionally until one re-run of the soak on `main` after
+this merge (plan ruling, addendum).
 
 **C14, NETC-27.** TRAN-21 explains the failure of NETC-27's test on REPL-10's branch (no sample,
 so `Hello` is never acked and the join never starts: `compared: 0`, every counter 0) and why the
@@ -1476,11 +1489,33 @@ of queuing: the ceiling is cut by 15% every three samples down to the floor and 
 a second. Main does this already for steps below the loss limit; TRAN-21 makes it reachable
 above it. A connection that starts on a long route has a correct base and no cuts. Tell a route
 change (the least round trip of recent samples steps and holds, with no loss) from queuing, and
-reset the base on a route change.
+reset the base on a route change. A route step also feeds path MTU discovery's black-hole
+detection with false losses that it does not take back: three are declared about 200 ms after a
+step to 300 ms, before the first late ack (main does the same); take them back, or hold the
+verdict, on a route change.
 
 **Tests.** A step from 20 to 150 ms each way at 0% loss: at most one cut, and the ceiling back
 within 10% of its value before the step within 3 s; a real queue (a bottleneck below the send
 rate) still cuts as today.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** A plan ruling before code.
+
+### TRAN-26 The unit RTO allows for the peer's ack delay
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | TRAN-21 | todo |
+
+**Goal.** Filed by TRAN-21's review (F5, deviation 2). A reliable unit is resent after
+`srtt + 4 × rttvar`, with no allowance for the peer's ack delay (up to one tick), so a few units
+are resent before their ack arrives: 15 in 5 s at a 300 ms round trip in TRAN-21's
+`a_long_route_from_the_start_is_acked`. QUIC (RFC 9002) adds `max_ack_delay` to its probe
+timeout. Add the peer's ack delay, as claimed in its ack headers and bounded, to the unit RTO.
+
+**Tests.** TRAN-21's long-route test with no resend after warm-up at 0% loss; a real loss is
+still resent within one RTO plus the allowance.
 
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 

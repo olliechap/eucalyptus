@@ -1244,11 +1244,14 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
 /// delivered); `with_the_delivery_rule_off_the_payloads_are_as_before_it` reproduces the old
 /// digests with the rule off. The full-state digest is unchanged.
 /// TRAN-21 changed the two delta-mode digests on purpose: a packet declared lost whose ack then
-/// arrives (through a later ack's bits, after the ack carrying it was lost) settles its units
-/// and is taken back as a spurious loss, so those entities are no longer treated as unsettled
-/// and sent again. The runs report `spurious_losses` > 0 (see `Sent`);
-/// `with_late_acks_ignored_the_payloads_are_as_before_tran_21` reproduces the old digests with
-/// late acks ignored. The full-state digest is unchanged.
+/// arrives (through a later ack's bits, after the ack carrying it was lost, or after reordering)
+/// is taken back as a spurious loss. Snapshots are unreliable and keep `Lost`, so REPL-32's
+/// unsettled path runs as before: unsettled records 106 → 107 (seed 21) and 101 → 100 (seed 7).
+/// The digests move through the reliable units on `events` the late ack settles (REPL-33's
+/// delivered point and fewer `events` resends), and through the new round-trip samples, which
+/// change the resend timeout and congestion control's available bandwidth. The runs report
+/// `spurious_losses` > 0 (see `Sent`); `with_late_acks_ignored_the_payloads_are_as_before_tran_21`
+/// reproduces the old digests with late acks ignored. The full-state digest is unchanged.
 const PINNED: [u64; 3] = [
     0x5841_ff42_7f62_819d,
     0x5698_1fa0_6e7b_8098,

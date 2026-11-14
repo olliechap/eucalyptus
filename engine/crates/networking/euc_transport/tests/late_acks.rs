@@ -11,10 +11,18 @@ const INPUT: ChannelId = ChannelId(0);
 const EVENTS: ChannelId = ChannelId(2);
 
 fn link(one_way_ms: f32, loss: f32, seed: u64) -> NetConditioner {
+    link_with(one_way_ms, 4.0, loss, seed)
+}
+
+fn link_with(one_way_ms: f32, sigma_ms: f32, loss: f32, seed: u64) -> NetConditioner {
     NetConditioner::symmetric(
         LinkModel {
             latency_ms: one_way_ms,
-            jitter: JitterModel::Normal { sigma_ms: 4.0 },
+            jitter: if sigma_ms > 0.0 {
+                JitterModel::Normal { sigma_ms }
+            } else {
+                JitterModel::None
+            },
             loss: LossModel::Random { p: loss },
             ..LinkModel::default()
         },
@@ -38,7 +46,11 @@ fn ticks(w: &mut World, ms: u64) {
 }
 
 fn connect(one_way_ms: f32, loss: f32, seed: u64) -> World {
-    let mut w = World::new(1, Some(link(one_way_ms, loss, seed)));
+    connect_on(link(one_way_ms, loss, seed), one_way_ms)
+}
+
+fn connect_on(link: NetConditioner, one_way_ms: f32) -> World {
+    let mut w = World::new(1, Some(link));
     for _ in 0..1_000 {
         if w.all_connected() {
             return w;
@@ -226,21 +238,37 @@ fn past_the_supported_round_trip_the_connection_times_out() {
 
 #[test]
 fn within_the_supported_round_trip_the_connection_holds() {
-    // 400 ms each way: an 800 ms round trip less the margin the bound leaves.
-    let mut w = connect(400.0, 0.0, 10);
+    // 390 ms each way with no jitter: a 780 ms round trip, inside `MAX_SUPPORTED_RTT_US` (800 ms)
+    // with the 4 ms polls and the peer's tick on top (F2: not on the bound itself).
+    let mut w = connect_on(link_with(390.0, 0.0, 0.0, 10), 390.0);
     ticks(&mut w, 3_000);
     let warm = server_stats(&mut w);
     ticks(&mut w, 17_000);
     let s = server_stats(&mut w);
-    println!("800 ms round trip: {s:?}");
+    println!("780 ms round trip: {s:?}");
     assert!(w.all_connected());
     assert!(!timed_out(&w));
     assert_eq!(
         s.spurious_losses, warm.spurious_losses,
         "none after warm-up"
     );
-    // `srtt` sits a few milliseconds over 800 here (the 4 ms polls and the peer's tick); the
-    // bound is judged on the least round trip, which is the path's 800 ms.
-    assert!(within(s.srtt_ms, 800.0, 0.1), "srtt {} ms", s.srtt_ms);
+    assert!(within(s.srtt_ms, 780.0, 0.1), "srtt {} ms", s.srtt_ms);
     assert!(s.min_rtt_ms <= 800.0, "min rtt {} ms", s.min_rtt_ms);
+}
+
+#[test]
+fn just_past_the_supported_round_trip_the_connection_times_out() {
+    // 420 ms each way with no jitter: 840 ms, past the bound by a margin.
+    let mut w = connect_on(link_with(420.0, 0.0, 0.0, 11), 420.0);
+    let mut at = None;
+    for t in 0..(25_000 / 16) {
+        tick(&mut w);
+        if timed_out(&w) {
+            at = Some(t * 16);
+            break;
+        }
+    }
+    let ms = at.expect("Timeout past the supported round trip");
+    println!("840 ms round trip: Timeout {ms} ms after the connection");
+    assert!((10_000..=15_000).contains(&ms), "after {ms} ms");
 }

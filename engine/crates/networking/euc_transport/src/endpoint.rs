@@ -3281,6 +3281,84 @@ mod tests {
         );
     }
 
+    /// Feeds the server's connection one hand-made sample a second for `secs` seconds, each
+    /// `rtt(i)` milliseconds; whether the supported-round-trip rule had ended it at each second.
+    fn judged(rtt: impl Fn(u64) -> u64, secs: u64) -> (Vec<bool>, f64) {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let mut over = Vec::new();
+        for i in 0..secs {
+            let t = t0.add_millis(1_000 * (i + 1));
+            let seq = sent_with_units(&mut server, sid, t, Some((1, &[3; 8])))[0];
+            let at = t.add_millis(rtt(i));
+            let conn = server.connection_mut(sid).unwrap();
+            conn.test_on_ack(at, at, seq, true);
+            over.push(conn.rtt_unsupported(at));
+        }
+        let srtt = server.connection(sid).unwrap().test_srtt_us();
+        (over, srtt)
+    }
+
+    #[test]
+    fn the_supported_round_trip_is_judged_on_the_least_round_trip() {
+        // F2: every fifth sample is 790 ms and the rest 900, so `srtt` stays above 800 ms while
+        // the least round trip in congestion control's 10 s window is 790: the connection holds.
+        let (over, srtt) = judged(|i| if i % 5 == 0 { 790 } else { 900 }, 25);
+        assert!(srtt > 800_000.0, "srtt {srtt} us");
+        assert!(over.iter().all(|o| !o), "{over:?}");
+        // Every sample at 900 ms: the handshake's loopback sample leaves the 10 s window first,
+        // then the least round trip is over 800 ms, and the connection ends once it has been
+        // over for the timeout (10 s), not before.
+        let (over, _) = judged(|_| 900, 25);
+        let first = over.iter().position(|o| *o).expect("ended");
+        assert!((19..=21).contains(&first), "after {first} s: {over:?}");
+        assert!(over[first..].iter().all(|o| *o));
+    }
+
+    #[test]
+    fn a_probe_takes_the_slot_of_a_lost_record() {
+        // F1: a record declared lost has had its timeout, so it does not hold back a probe due
+        // in its slot; it ends silently, as on a wrap.
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        acked(server.connection_mut(sid).unwrap());
+        let r = sent_with_units(&mut server, sid, t0, Some((1, &[8; 20])));
+        let limit = server.connection(sid).unwrap().test_loss_limit_us();
+        let t1 = t0.add_micros(limit + 1_000);
+        server.connection_mut(sid).unwrap().test_scan_losses(t1);
+        assert_eq!(
+            server.connection(sid).unwrap().test_record(r[0]),
+            Some((true, true, false)),
+            "lost and still live"
+        );
+        // Up to the packet whose slot is the lost record's.
+        while server.connection(sid).unwrap().test_next_seq() < r[0] + 1_024 {
+            server
+                .connection_mut(sid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            server.flush(t1).unwrap();
+        }
+        let conn = server.connection_mut(sid).unwrap();
+        assert_eq!(conn.test_next_seq(), r[0] + 1_024);
+        let lost = conn.stats().packets_lost;
+        conn.restart_pmtu();
+        server.flush(t1).unwrap();
+        let conn = server.connection_mut(sid).unwrap();
+        assert_eq!(
+            conn.test_record(r[0] + 1_024),
+            Some((true, false, true)),
+            "the probe went out in the lost record's slot"
+        );
+        assert_eq!(
+            conn.stats().pmtu_probes_sent,
+            1,
+            "the restarted search's first probe"
+        );
+        assert_eq!(conn.stats().packets_lost, lost, "no loss counted twice");
+        conn.test_on_ack(t1, t1, r[0], true);
+        assert_eq!(conn.stats().spurious_losses, 0, "its late ack is ignored");
+    }
+
     #[test]
     fn a_lost_record_ends_silently_when_the_ring_wraps_and_its_late_ack_is_ignored() {
         let (_client, mut server, _cid, sid, t0) = connected_pair();

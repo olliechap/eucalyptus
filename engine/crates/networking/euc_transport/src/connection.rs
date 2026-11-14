@@ -561,6 +561,11 @@ impl Connection {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_srtt_us(&self) -> f64 {
+        self.rtt.srtt_us()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_rto_us(&self) -> u64 {
         self.rtt.rto_us(u64::from(self.config.min_rto_ms) * 1000)
     }
@@ -1558,8 +1563,10 @@ impl Connection {
         }
         let seq = self.next_seq;
         let slot = (seq % SENT_RING as u64) as usize;
-        if self.sent[slot].live && !self.sent[slot].acked {
-            // Leave the ring's oldest packet to its own ack or timeout.
+        if self.sent[slot].live && !self.sent[slot].acked && !self.sent[slot].lost {
+            // Leave the ring's oldest packet to its own ack or timeout. One already declared
+            // lost has had its timeout: the probe takes its slot and it ends silently, as on a
+            // wrap in `build_packet` (TRAN-21 review, F1).
             return;
         }
         let mut body = std::mem::take(&mut self.body);
