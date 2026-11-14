@@ -2795,3 +2795,45 @@ fn an_open_field_makes_no_extra_contact_query() {
     let (new, old) = (count(false, &pq, Vec3::ZERO), count(true, &pq, Vec3::ZERO));
     assert!(new > old && new <= old + 4, "{old} before, {new} now");
 }
+
+#[test]
+fn the_second_pass_takes_back_no_more_than_the_first_pushed() {
+    // A character overlapping by 0.6 m and a wall 0.3 m into the capsule from the other side:
+    // the first pass spends its whole budget on the push out of the character, deeper into the
+    // wall. The second pass's budget is what that push moved (and nothing was left), so it can
+    // take the capsule back to where it started but no further towards the character: a deep
+    // overlap clears over ticks, not in one jump.
+    let r = pinch(&[west(0.6)], &[east_wall(-0.3)], false);
+    assert!(r.displacement.x >= -1e-3, "{r:?}");
+    assert!(r.displacement.x <= 1e-3, "{r:?}");
+}
+
+#[test]
+fn a_wedge_pinch_is_resolved_deepest_wall_first() {
+    // Two walls 50° apart, one 4 cm and one 1 cm into the capsule, and a character pushing into
+    // the wedge. Pushing out of the deeper wall first ends where it is pinned; the shallower
+    // first ends elsewhere (the second pass's order, PHYS-21).
+    let a = 25f32.to_radians();
+    let walls = || {
+        [
+            Wall {
+                normal: Vec3::new(-a.cos(), 0.0, a.sin()),
+                gap: -0.04,
+            },
+            Wall {
+                normal: Vec3::new(-a.cos(), 0.0, -a.sin()),
+                gap: -0.01,
+            },
+        ]
+    };
+    let r = pinch(&[west(0.15)], &walls(), false);
+    for w in walls() {
+        assert!(inside(r.displacement, &w) <= 1e-3, "{r:?}");
+    }
+    let p = r.position.0;
+    assert_eq!(
+        (p.x, p.z),
+        (-0.0654718354344368, 0.06941688060760498),
+        "{r:?}"
+    );
+}
