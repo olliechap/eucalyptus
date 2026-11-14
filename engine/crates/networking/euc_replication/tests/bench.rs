@@ -173,6 +173,7 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
         per_tick(bytes) * 60.0 / 1024.0 / s.clients.len() as f64,
         client * 1e3 / f64::from(ticks * s.clients.len() as u32)
     );
+    println!("{name}: {}", fast_deltas(&s.server.registry));
     if budget.is_none() {
         // The gate measures the backlog path: the default budget must hold entities back.
         assert!(
@@ -465,6 +466,16 @@ pub struct Motion {
 }
 impl euc_ecs::Component for Motion {}
 
+// The append budget rests on a pawn's state writing its deltas from bits (TRAN-22).
+euc_transport::assert_delta_bits!(Motion);
+
+/// How many of a registry's components write their deltas from bits, for a bench's output.
+fn fast_deltas(registry: &euc_replication::ReplicationRegistry) -> String {
+    let all = registry.components().len();
+    let fast = registry.components().filter(|c| c.delta_bits).count();
+    format!("{fast} of {all} registered components write deltas from bits")
+}
+
 /// REPL-09's fixture at the spec's 150-player scale: 150 pawns whose `Motion` and `Pose`
 /// change every tick, and 200 other entities, half of them moving each tick; recorded with a
 /// keyframe every 10 s. With `heavy`, every pawn also carries a `Bulk0`, two of whose
@@ -576,6 +587,29 @@ fn replay_fixture(
     (took, keyframes, bytes, manifest, s.server.registry)
 }
 
+/// TRAN-22: the bench fixture records the same file with every delta written by value as it
+/// does from bits, and its pawn components take the bitwise path.
+#[test]
+fn bench_replay_fixture_is_the_same_by_value() {
+    let (_, _, bits, manifest, registry) = replay_fixture(700, false);
+    for name in ["Motion", "Pose", "Position"] {
+        assert!(
+            registry
+                .components()
+                .any(|c| c.delta_bits && c.name.ends_with(name)),
+            "{name} has no bitwise delta"
+        );
+    }
+    euc_replication::value_deltas::force(true);
+    let (_, _, value, by_value, _) = replay_fixture(700, false);
+    euc_replication::value_deltas::force(false);
+    assert_eq!(manifest.raw_bytes, by_value.raw_bytes);
+    assert!(
+        bits == value,
+        "the two delta paths recorded different files"
+    );
+}
+
 #[test]
 fn bench_replay_fixture_smoke() {
     let (took, keyframes, bytes, manifest, _) = replay_fixture(700, false);
@@ -614,6 +648,7 @@ fn run_replay_append(name: &str, heavy: bool) {
     let samples_wanted = euc_verify_harness::bench::sample_count();
     let ticks = (samples_wanted as u64 * 60).max(1800) + 120;
     let (took, keyframes, bytes, manifest, registry) = replay_fixture(ticks, heavy);
+    println!("{name}: {}", fast_deltas(&registry));
     // The first two seconds warm the buffers; the first keyframe is in them, so the keyframe
     // ticks measured are the later ones.
     let (took, keyframes) = (&took[120..], &keyframes[120..]);

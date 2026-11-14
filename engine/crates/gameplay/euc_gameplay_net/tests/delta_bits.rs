@@ -1,0 +1,134 @@
+//! Which of the module's replicated components write their deltas from two encodings' bits,
+//! without decoding them (TRAN-22). The send path's cost at scale rests on the pawn's; this
+//! list is the record of the rest. Changing a component so that it gains or loses the bitwise
+//! path changes this test.
+
+use euc_ecs::{World, WorldDesc};
+use euc_gameplay_net::GameplayNetPlugin;
+use euc_replication::ReplicationRegistryBuilder;
+
+#[test]
+fn the_registered_components_and_their_delta_paths() {
+    let mut builder = ReplicationRegistryBuilder::default();
+    GameplayNetPlugin::register_replication(&mut builder).unwrap();
+    let mut world = World::new(WorldDesc::default());
+    let registry = builder.finish(&mut world).unwrap();
+    let mut got: Vec<(&str, bool)> = registry
+        .components()
+        .map(|c| (c.name.rsplit("::").next().unwrap_or(c.name), c.delta_bits))
+        .collect();
+    got.sort_unstable();
+    let mut expected = [
+        // Ranged floats, an enum and flags: every tick, for every pawn in view.
+        ("NetPawn", true),
+        // Raw `f32` fields: owner only.
+        ("NetPawnMotion", false),
+        ("NetAimStance", true),
+        // Raw `f32` fields; sent once.
+        ("NetPawnRig", false),
+        ("NetMovementParams", false),
+        // `NetEntity` is not yet one word (TRAN-22 review, N3).
+        ("NetWeaponBinding", false),
+        // A varint.
+        ("NetWeaponSeed", false),
+        // Owner only; its `fired` history is an `i64`, a varint.
+        ("NetWeapon", false),
+        ("NetLoadout", true),
+        ("NetProjectile", true),
+        ("NetProjectileSpec", false),
+        ("SpawnKey", true),
+        // Raw `f32` and varint fields; sent once.
+        ("NetSightBlocker", false),
+    ];
+    expected.sort_unstable();
+    assert_eq!(got, expected);
+}
+
+// ---------- Both paths on the real components (TRAN-22 review, R5) ----------
+
+use euc_math::{Rng, StreamId};
+use euc_transport::{BitError, BitReader, BitWriter, NetCodec};
+
+const CASES: usize = 2_000;
+
+/// What a path wrote, and the bits it left unread in each encoding.
+type Outcome = Result<(Vec<u8>, u64, u64, u64), BitError>;
+
+fn by_value<T: NetCodec>(base: &[u8], target: &[u8]) -> Outcome {
+    let mut buf = vec![0u8; (T::MAX_DELTA_BITS as usize).div_ceil(8) + 8];
+    let (mut rb, mut rt) = (BitReader::new(base), BitReader::new(target));
+    let mut w = BitWriter::new(&mut buf);
+    let b = T::decode(&mut rb)?;
+    let t = T::decode(&mut rt)?;
+    t.encode_delta(&b, &mut w)?;
+    let bits = w.bits_written();
+    buf.truncate((bits as usize).div_ceil(8));
+    Ok((buf, bits, rb.bits_remaining(), rt.bits_remaining()))
+}
+
+fn by_bits<T: NetCodec>(base: &[u8], target: &[u8]) -> Outcome {
+    let mut buf = vec![0u8; (T::MAX_DELTA_BITS as usize).div_ceil(8) + 8];
+    let (mut rb, mut rt) = (BitReader::new(base), BitReader::new(target));
+    let mut w = BitWriter::new(&mut buf);
+    T::encode_delta_bits(&mut rb, &mut rt, &mut w)?;
+    let bits = w.bits_written();
+    buf.truncate((bits as usize).div_ceil(8));
+    Ok((buf, bits, rb.bits_remaining(), rt.bits_remaining()))
+}
+
+fn same<T: NetCodec>(name: &str, base: &[u8], target: &[u8]) -> bool {
+    let (value, bits) = (by_value::<T>(base, target), by_bits::<T>(base, target));
+    assert_eq!(
+        value, bits,
+        "{name}: by value, then from bits, for base {base:02x?} and target {target:02x?}"
+    );
+    value.is_ok()
+}
+
+fn random_bytes(rng: &mut Rng, len: usize) -> Vec<u8> {
+    (0..len).map(|_| rng.next_u32() as u8).collect()
+}
+
+/// Both paths over random bit strings of `MAX_BITS`, valid and invalid, one-bit flips and
+/// encodings cut short: the same bytes, bit counts and unread bits, or the same error.
+fn agree<T: NetCodec>(name: &str) {
+    assert!(T::DELTA_BITS, "{name}: {}", T::DELTA_BITS_WHY);
+    let mut rng = Rng::stream(22, StreamId::from_name(name));
+    let len = (T::MAX_BITS as usize).div_ceil(8);
+    let valid = |rng: &mut Rng| loop {
+        let bytes = random_bytes(rng, len);
+        if T::decode(&mut BitReader::new(&bytes)).is_ok() {
+            return bytes;
+        }
+    };
+    let mut decoded = 0;
+    for case in 0..CASES {
+        let (base, target) = (valid(&mut rng), valid(&mut rng));
+        assert!(same::<T>(name, &base, &target));
+        assert!(same::<T>(name, &base, &base));
+        let mut one = base.clone();
+        let bit = rng.range_u32(0..T::MAX_BITS) as usize;
+        one[bit / 8] ^= 1 << (bit % 8);
+        same::<T>(name, &base, &one);
+        same::<T>(name, &one, &base);
+        let (a, b) = (random_bytes(&mut rng, len), random_bytes(&mut rng, len));
+        decoded += usize::from(same::<T>(name, &a, &b));
+        same::<T>(name, &base, &b);
+        same::<T>(name, &a, &target);
+        if case % 16 == 0 {
+            let cut = rng.range_u32(0..len as u32) as usize;
+            same::<T>(name, &base[..cut], &target);
+            same::<T>(name, &base, &target[..cut]);
+        }
+    }
+    let _ = decoded;
+}
+
+#[test]
+fn the_opted_in_components_write_the_same_bits_by_either_path() {
+    agree::<euc_gameplay_net::NetPawn>("NetPawn");
+    agree::<euc_gameplay_net::NetAimStance>("NetAimStance");
+    agree::<euc_gameplay_net::NetProjectile>("NetProjectile");
+    agree::<euc_gameplay_net::NetLoadout>("NetLoadout");
+    agree::<euc_netcode::SpawnKey>("SpawnKey");
+}

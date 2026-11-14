@@ -401,3 +401,32 @@ fn only_bare_primitive_names_are_scalars() {
         assert_eq!(ScalarKind::from_type_name(name), None, "{name}");
     }
 }
+
+/// TRAN-22's bound: an eighth of a step, with the magnitude floored at 2^-126.
+#[test]
+fn the_float_delta_bound_has_its_margin_and_its_floor() {
+    // Centred: 22 bits at most. One-sided: 21.
+    assert!(float_delta_bits(-1024.0, 1024.0, 22));
+    assert!(!float_delta_bits(-1024.0, 1024.0, 23));
+    assert!(float_delta_bits(0.0, 1.0, 21));
+    assert!(!float_delta_bits(0.0, 1.0, 22));
+    assert!(float_delta_bits(-f32::MAX, f32::MAX, 22));
+    assert!(!float_delta_bits(-f32::MAX, f32::MAX, 23));
+    // The magnitude counts, not the width.
+    assert!(float_delta_bits(1000.0, 1001.0, 11));
+    assert!(!float_delta_bits(1000.0, 1001.0, 12));
+    // A range of half a step's margin would pass 24 bits; an eighth does not.
+    assert!(!float_delta_bits(-1.0, 1.0, 24));
+    assert!(!float_delta_bits(-1.0, 1.0, 23));
+    // Subnormal ranges: `M` alone would pass these.
+    assert!(!float_delta_bits(0.0, 1e-40, 20));
+    assert!(!float_delta_bits(-1e-40, 1e-40, 21));
+    assert!(float_delta_bits(0.0, 1e-30, 20));
+    // Not a range, or not a width.
+    assert!(!float_delta_bits(1.0, 1.0, 8));
+    assert!(!float_delta_bits(2.0, 1.0, 8));
+    assert!(!float_delta_bits(0.0, 1.0, 0));
+    assert!(!float_delta_bits(0.0, 1.0, 33));
+    assert!(!float_delta_bits(f32::NAN, 1.0, 8));
+    assert!(!float_delta_bits(0.0, f32::INFINITY, 8));
+}

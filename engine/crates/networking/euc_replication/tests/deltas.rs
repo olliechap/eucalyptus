@@ -1170,6 +1170,50 @@ const PINNED: [u64; 3] = [
 // Before REPL-05: [0xb49b_6ccb_fd01_122f, 0x09bc_197a_4a8a_5cc6, 0x5704_5eb6_827f_4d0c].
 // Before REPL-24: [0x56a1_d313_b2c0_6bc3, 0x09bc_197a_4a8a_5cc6, 0xb901_efcf_82b2_19c3].
 
+/// Turns the by-value delta path on for this thread until dropped (TRAN-22).
+struct ByValue;
+
+impl ByValue {
+    fn on() -> Self {
+        euc_replication::value_deltas::force(true);
+        ByValue
+    }
+}
+
+impl Drop for ByValue {
+    fn drop(&mut self) {
+        euc_replication::value_deltas::force(false);
+    }
+}
+
+/// TRAN-22: the bitwise deltas change no byte of a send. The pinned sessions' components all
+/// write their deltas from bits, and the same sessions with every delta written by value (decode
+/// both, `encode_delta`) give the same digests: every `write_delta_body` output on the live
+/// path, under loss, spawns, despawns, ownership and oversize entities.
+#[test]
+fn deltas_by_value_send_the_pinned_payloads_too() {
+    let s = Session::new(0);
+    let fast: Vec<&str> = s
+        .server
+        .registry
+        .components()
+        .filter(|c| c.delta_bits)
+        .map(|c| c.name)
+        .collect();
+    for name in ["Position", "Ammo", "Pose", "Plan"] {
+        assert!(
+            fast.iter().any(|n| n.ends_with(name)),
+            "{name} has no bitwise delta: {fast:?}"
+        );
+    }
+    let _by_value = ByValue::on();
+    let got = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    assert_eq!(got, [PINNED[0], PINNED[2]]);
+}
+
 /// REPL-21: a client's records hold ticks as their low 32 bits. An entity sent at t0 that idles
 /// until a jump puts its next change at exactly t0 + 2^32 (or t0 + 2^32 + 5) still reaches every
 /// client.
