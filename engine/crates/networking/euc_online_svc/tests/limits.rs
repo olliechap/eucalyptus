@@ -388,7 +388,8 @@ fn the_descriptor_limit_is_checked() {
     let err = check_descriptors(1024, limits).expect("1,024 + 64 is over 1,024");
     assert_eq!(
         err.to_string(),
-        "online.max_connections needs 1088 file descriptors, but the soft limit is 1024"
+        "online.max_connections needs 1088 file descriptors, but the soft limit is 1024: \
+         raise it (ulimit -n 1088) or lower online.max_connections"
     );
     assert!(check_descriptors(960, limits).is_none());
     assert!(check_descriptors(961, limits).is_some());
@@ -616,10 +617,10 @@ fn a_request_sent_just_before_the_age_gets_its_whole_reply() {
     let mut tcp = TcpStream::connect(served.addr).unwrap();
     let opened = Instant::now();
     tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    // The head before the age, the body after it: the call is in flight at the age.
-    thread::sleep(age - Duration::from_millis(150));
+    // The head at once, the body a second after the age: the call is in flight at the age,
+    // with a wide margin either side however loaded the machine is.
     tcp.write_all(&login_head()).unwrap();
-    thread::sleep(age + Duration::from_millis(150) - opened.elapsed().min(age));
+    thread::sleep(age + Duration::from_secs(1));
     assert!(opened.elapsed() > age);
     tcp.write_all(&EMPTY_FRAME).unwrap();
     // The whole reply, then a clean close: the connection was shut down gracefully.

@@ -362,7 +362,10 @@ impl AsyncWrite for LimitedConn {
 pub enum ServeError {
     #[error("dev sign-in listens only on loopback, but {0} is not")]
     DevNotLoopback(SocketAddr),
-    #[error("online.max_connections needs {need} file descriptors, but the soft limit is {soft}")]
+    #[error(
+        "online.max_connections needs {need} file descriptors, but the soft limit is {soft}: \
+         raise it (ulimit -n {need}) or lower online.max_connections"
+    )]
     Descriptors { need: u64, soft: u64 },
     #[error("{0}")]
     Io(#[from] std::io::Error),

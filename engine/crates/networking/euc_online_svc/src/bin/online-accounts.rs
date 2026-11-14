@@ -33,6 +33,11 @@
 //! overrides the file, for dev runs: `--party-cap` feeds `online.party_cap` (1 to 16, default
 //! 4) to `PartiesConfig::from_settings`.
 //!
+//! On Linux the service refuses to start when its soft open-file limit cannot hold
+//! `online.max_connections` (default 1,024) plus 64. A typical desktop's soft limit is 1,024:
+//! raise it with `ulimit -n 1088` (or more) before starting, or lower `online.max_connections`
+//! in the `--settings` file.
+//!
 //! `--region <id>=<beacon ip:port>`, once per region, names the fleet's regions and their ping
 //! beacons, which `Regions.ListRegions` hands to clients; the first is the default a session
 //! runs in and replaces `--session-region`. When `online.fleet_regions` is not empty, every

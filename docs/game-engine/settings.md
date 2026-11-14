@@ -224,6 +224,24 @@ value in `config/<module>.ron` only when the setting is live; the others wait in
 3. Run `cargo run -p xtask -- check-settings`.
 4. When the code reads it, set `live: true`.
 
+### What stays a constant
+
+Resolution (delegated review, 2026-11-14; reviews/onln16-pr428-review.md, "Settings or
+constants"). Not every number in the code is a setting:
+
+- **A setting** is a value that someone other than the engine's developers is expected to
+  choose: a game designer (party size, mint rates) or an operator, for what depends on the
+  deployment (capacity, timeouts, the proxy in front, a beacon's global rate). It goes in
+  `<module>.settings.ron`, and is live only when the code reads it by key.
+- **A named constant** is a value that is part of a protocol, an SDK contract or a safety rule
+  a review set: wire sizes, the handshake limiter, a bucket that must sit above the SDK's own
+  poll cadence, the invite anti-harassment bucket. Changing it is an engine change that needs
+  review, not a deployment choice. Its doc says why it is not a setting, and a test ties it to
+  what it protects.
+
+"Never in a constant of its own" in AGENTS.md is about tunables; a constant of the second kind
+does not break it.
+
 ## 10. Where the specs disagreed
 
 Writing every module's settings file found places where specs disagreed or said too little. These

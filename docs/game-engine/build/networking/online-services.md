@@ -831,11 +831,12 @@ account is served; `ExportAccount` runs dry on its own bucket; the closed list c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ONLN-05 | todo |
+| P3b | L | ONLN-05 | todo |
 
 Filed from reviews/onln05-expansion-review.md (Q2: in-cluster TLS and service-account sign-in
-are their own WP) and reviews/onln16-pr428-review.md (C6). The milestone is provisional; a
-person sets it.
+are their own WP) and reviews/onln16-pr428-review.md (C6). P3b, on the gate (delegated review,
+2026-11-14; the ONLN-16 recheck): without it, join keys and player tokens cross the pod network
+in plain text, so it gates any deployment beyond a local cluster.
 
 **Scope.** TLS for the services inside the cluster and the services' own sign-in to the
 Kubernetes API with a service account, in place of ONLN-05's plain HTTP through `kubectl proxy`.
