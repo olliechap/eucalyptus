@@ -31,6 +31,8 @@
 //! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
 //!   no threads, by decoding and encoding the same wire messages a service does.
 
+#[cfg(not(target_family = "wasm"))]
+pub mod agones;
 pub mod beacon;
 mod client;
 #[doc(hidden)]
