@@ -289,7 +289,9 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
 
   The short form passes: its 10 seconds hold no movement finding, and its unfired shots are
   explained.
-- **The P3b → P4 gate needs, beside this run passing:** NETC-25 and ACHT-12 (above), MCP-23
+- **The P3b → P4 gate needs, beside this run passing:** NETC-25 and ACHT-12 (above), PHYS-21
+  (depenetration that ends inside a wall, filed by ACHT-12's review), PHYS-22 (capsule-capsule
+  push normals at oblique offsets, filed by ACHT-12 PR A's review), MCP-23
   (the same soak over real UDP processes), TRAN-21, and NETC-27 (a shot test whose outcome
   changed with how its binary was built, filed in the prediction build spec).
 - **Not built.**

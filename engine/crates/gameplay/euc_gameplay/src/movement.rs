@@ -136,7 +136,8 @@ pub struct CharacterMovement {
     /// [`MoveResult::character_push`], summed over the step's moves): another pawn walked into
     /// it. An output of the step, not state; saves leave it out. The server's motion record
     /// subtracts it, so anti-cheat judges the pawn's own motion (ACHT-11). A push out of level
-    /// geometry is not in it: that is the pawn's own move.
+    /// geometry is not in it: that is the pawn's own move. Pressed into a wall by another pawn,
+    /// it is what the pawn kept of the push after the wall pushed back (ACHT-12).
     #[serde(skip)]
     pub pushed_out: Vec3,
     /// The last step pushed the pawn out of a kinematic body that is not a character (a door, a

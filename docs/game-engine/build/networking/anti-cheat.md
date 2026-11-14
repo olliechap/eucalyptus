@@ -722,7 +722,7 @@ such as a pawn walking into a standing one at an angle.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-11, VER-05 | todo |
+| P3b | M | ACHT-11, VER-05 | review |
 
 **Goal.** The 16-client net soak (VER-05) runs 10 simulated minutes with no `Review` finding
 about a client. Its first run gave 6 movement findings on honest clients, about one every 100
@@ -777,6 +777,56 @@ anti-cheat failure; `cargo run -p xtask -- ci`.
 **Review.** Filed by VER-05's first full run (delegated review, 2026-11-13). This is the
 ACHT-10 ruling's M10 at 16 clients: the first evidence at the gate's scale, and it found a
 source that puts honest players into cases.
+
+**Built.** The third body: each finding is a pawn pressed into level geometry by another pawn.
+- **The cause.** `depenetrate` pushes the capsule out of the other pawn (`c`, reported as
+  `character_push`) and out of the wall (`st`, reported nowhere) in the same step, going back
+  and forth between them. The pawn moves by `c + st`, but the validator took off `c`, so the
+  wall's push back counted as the pawn's own speed. At tick 2831, seed 1: `c` = +24.8 mm in x,
+  `st` = −32.4 mm, a net of −7.6 mm. Taking off +24.8 mm where the pawn moved −7.6 mm read
+  32.4 mm a tick (about 1.9 m/s across a 4.0 m/s walk) as the pawn's: 4.38 m/s against 4.2. Its sweep alone matched its input (4.0 m/s,
+  no hit). The grid and a push from a neighbouring tick are ruled out: the push and the feet
+  are from the same step. Each of the six findings' traces, with `c`, `st`, the net and the
+  speed before and after, is in `ci-logs/acht12-six-findings.txt`.
+- **The fix** (reported values only; the plan ruling and its addendum,
+  `reviews/acht12-plan-review.md`). `depenetrate` totals its static pushes, and
+  `kept_character_push` reports, when `st·c < 0`: across, the net's horizontal part less any
+  part back towards the pusher, at most `c`'s horizontal length; upright, the upright part of
+  `ĉ · clamp((c + st)·ĉ, 0, |c|)`. With `|c| < 1e-6` or `st·c ≥ 0`, `c` as before. The
+  capsule's position is untouched, so no position, replay, determinism or replication pin
+  moves. No setting; the cap, slack and envelopes are unchanged.
+- **Why across, not along the push.** The plan's rule credited only the net's part along `ĉ`.
+  That left one finding on seed 1 (tick 12349, 4.24 m/s): a push at a slant into a wall, where
+  the wall takes back the part along its normal and the pawn slides along the wall. That slide
+  is the push's doing. A wall's push back past cancelling `c` (a pop towards the pusher) stays
+  the pawn's own, and nothing upward is credited that `c` did not have, so a pair cannot push
+  a teammate up a steep face unseen.
+- **Not fixed here.** `depenetrate` can end a step on a push out of a pawn, leaving the capsule
+  about 1 cm inside the wall; the next step's push out of the wall has no pawn's push beside
+  it, so it is the pawn's own motion under any crediting rule. It did not occur in the three
+  soaks below, and it is a physics defect: PHYS-21, on the P3b → P4 gate.
+- **Tests.** `euc_physics`: `kept_character_push`'s unit tests (no wall against the push, a
+  wall straight back, a slant, a tiny push, a slope, and a 20,000-case seeded sweep of the
+  invariants `|r_h| ≤ |c_h|`, `r_h·ĉ_h ≥ 0`, `r_h` a part of the net, `|r_y| ≤ |c_y|` with
+  `c_y`'s sign, finite); in `physics.rs`, a push a wall takes back (three gaps), a wall that
+  pushes back past the push, a wall behind the pusher, a slant (13°, 37° and 45°), a slope,
+  two pushers, contact order, and a seeded sweep of pinch scenes. `euc_gameplay_net`:
+  `a_pawn_squeezing_between_pawns_and_a_wall_is_clean` (12 samples over before, 0 after, and
+  the pawn ends where it did) and `a_speed_gain_while_held_against_a_wall_is_still_caught`: a
+  pawn held against a wall by a colluding pawn and moved half again faster than its walk is
+  caught running along the wall, back under the push, diagonally into the wall, and out of a
+  corner. ACHT-11's cases pass unchanged.
+- **Mutations** (`ci-logs/acht12-mutations.log`), each caught by named tests: the rule
+  removed; the full horizontal net credited; the full net vector credited (caught by the slope
+  cases); the horizontal cap dropped (the sweep); the rule applied with the static push along
+  the push; the last static push instead of the total; the tiny-push guard removed; the part
+  back at the pusher kept; the capsule moved by the difference (the squeeze case's end
+  position); the upright clamp dropped.
+- **The soak.** `cargo run --release -p xtask -- soak net --minutes 10 --clients 16`: 0
+  anti-cheat findings on seeds 1, 2 and 3 (`ci-logs/acht12-soak-seed{1,2,3}.txt`, with
+  `net_soak.json` beside each). `unfired_shots` still fails on each seed (NETC-25's).
+- **Sign-off.** This changes what the movement check excuses, so it needs security's approval;
+  the delegated review of the PR records it.
 
 ## Module rules for implementers
 

@@ -125,6 +125,11 @@ pub struct MoveResult {
     /// The part of [`Self::displacement`] that pushed the capsule out of another character's
     /// collider ([`crate::ColliderDesc::character`]) it overlapped at the start, before the
     /// sweep: that character moved into this one. Not this character's own motion (ACHT-11).
+    /// When a push out of a static body works against it in the same depenetration (the
+    /// capsule pressed into a wall by another character), it is the part the capsule kept: the
+    /// net of the two across, less anything back towards the pusher and at most the character
+    /// push's length; upright, the net along the push clamped between nothing and the push
+    /// (ACHT-12). Only this report changes; where the capsule ends does not.
     pub character_push: Vec3,
     /// The part that pushed it out of a kinematic body that is not a character (a door, a
     /// platform the server moves). A push out of a static or dynamic body is in neither: it is
@@ -164,6 +169,45 @@ struct Ctx<'a> {
 struct Pushes {
     character: Vector,
     mover: Vector,
+}
+
+/// What of `c`, one depenetration's pushes out of characters, the step reports as theirs, given
+/// `st`, its pushes out of static bodies (ACHT-12, on the ruling in
+/// `reviews/acht12-plan-review.md`). A pawn pressed into a wall by another moves by the net
+/// `n = c + st`, not by `c`: reporting `c` left the wall's push back in the pawn's own motion.
+/// - With no static push against `c` (`st·c ≥ 0`), `c` itself.
+/// - Horizontally, `n`'s horizontal part, less any part back towards the pusher, at most `c`'s
+///   horizontal length: the slide along a wall a push caused is credited, a wall's push back
+///   past cancelling `c` (a pop towards the pusher) is not.
+/// - Upright, the upright part of `ĉ · clamp(n·ĉ, 0, |c|)`: no climb `c` did not have.
+///
+/// So the credit is never longer than `c` horizontally or vertically, never points back at the
+/// pusher, and is never more than the depenetration moved the pawn.
+pub(crate) fn kept_character_push(c: Vector, st: Vector) -> Vector {
+    let len = c.length();
+    if len < 1e-6 || st.dot(c) >= 0.0 {
+        return c;
+    }
+    let n = c + st;
+    let ch = Vector::new(c.x, 0.0, c.z);
+    let ch_len = ch.length();
+    let mut h = Vector::new(n.x, 0.0, n.z);
+    if ch_len < 1e-6 {
+        h = Vector::ZERO;
+    } else {
+        let dir = ch / ch_len;
+        let back = h.dot(dir);
+        if back < 0.0 {
+            h -= dir * back;
+        }
+        let h_len = h.length();
+        if h_len > ch_len {
+            h *= ch_len / h_len;
+        }
+    }
+    let dir = c / len;
+    let y = dir.y * n.dot(dir).clamp(0.0, len);
+    Vector::new(h.x, y, h.z)
 }
 
 /// A ground probe: the surface below and the gap between it and the capsule.
@@ -214,6 +258,7 @@ impl Ctx<'_> {
         let shrink = self.capsule.radius - inner.radius;
         let want = shrink + self.skin;
         let mut budget = self.capsule.radius + 2.0 * self.skin;
+        let mut statics = Vector::ZERO;
         for _ in 0..4 {
             let contacts = self.query.contacts_local(
                 &inner,
@@ -234,9 +279,10 @@ impl Ctx<'_> {
             match source {
                 PushSource::Character => pushes.character += n * push,
                 PushSource::Mover => pushes.mover += n * push,
-                PushSource::Static => {}
+                PushSource::Static => statics += n * push,
             }
         }
+        pushes.character = kept_character_push(pushes.character, statics);
         (center, pushes)
     }
 
@@ -441,5 +487,104 @@ pub fn move_and_slide(
         hit_steep,
         stepped_up,
         hits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: f32, y: f32, z: f32) -> Vector {
+        Vector::new(x, y, z)
+    }
+
+    fn flat(a: Vector) -> Vector {
+        v(a.x, 0.0, a.z)
+    }
+
+    #[test]
+    fn a_push_no_wall_pushes_against_is_reported_whole() {
+        let c = v(0.03, 0.0, -0.01);
+        assert_eq!(kept_character_push(c, Vector::ZERO), c);
+        assert_eq!(kept_character_push(c, v(0.01, 0.0, 0.0)), c);
+        assert_eq!(kept_character_push(c, v(0.01, 0.0, 0.03)), c, "st·c = 0");
+    }
+
+    #[test]
+    fn a_wall_straight_back_leaves_the_net_and_never_the_pop() {
+        // The soak's first finding: +24.8 mm out of a pawn, 32.4 mm back out of the wall.
+        assert_eq!(
+            kept_character_push(v(0.0248, 0.0, 0.0), v(-0.0324, 0.0, 0.0)),
+            Vector::ZERO
+        );
+        let r = kept_character_push(v(0.0248, 0.0, 0.0), v(-0.0100, 0.0, 0.0));
+        assert!((r.x - 0.0148).abs() < 1e-6, "{r:?}");
+    }
+
+    #[test]
+    fn a_wall_at_a_slant_leaves_the_slide_along_it() {
+        // Tick 12349: the pawn's push along (0.22, -0.98), the wall's along +Z.
+        let c = v(0.0049, 0.0, -0.0219);
+        let st = v(0.0, 0.0, 0.0112);
+        let r = kept_character_push(c, st);
+        assert!((r - (c + st)).length() < 1e-7, "{r:?}");
+    }
+
+    #[test]
+    fn a_tiny_push_is_reported_as_it_is() {
+        let c = v(1e-7, 0.0, -1e-7);
+        assert_eq!(kept_character_push(c, v(-0.03, 0.0, 0.01)), c);
+        // A push straight down with a wall against it: nothing across, the clamp below.
+        let r = kept_character_push(v(0.0, -0.02, 0.0), v(0.0, 0.03, 0.0));
+        assert_eq!(r, Vector::ZERO);
+    }
+
+    #[test]
+    fn a_push_up_a_slope_is_never_more_than_the_push_had() {
+        // Level push into a face leaning away: the face pushes up and back. No climb reported.
+        let r = kept_character_push(v(0.03, 0.0, 0.0), v(-0.02, 0.02, 0.0));
+        assert_eq!(r.y, 0.0);
+        assert!((r.x - 0.01).abs() < 1e-6, "{r:?}");
+    }
+
+    #[test]
+    fn over_a_seeded_sweep_the_push_reported_stays_inside_the_push_and_the_net() {
+        let mut seed = 0x00ac_4712_u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / ((1u64 << 24) as f32) * 2.0 - 1.0
+        };
+        for i in 0..20_000 {
+            let scale = if i % 10 == 0 { 1e-6 } else { 0.05 };
+            let c = v(next() * scale, next() * scale * 0.3, next() * scale);
+            let st = v(next() * 0.06, next() * 0.02, next() * 0.06);
+            let r = kept_character_push(c, st);
+            assert!(r.is_finite(), "{c:?} {st:?}");
+            let n = c + st;
+            let (rh, ch, nh) = (flat(r), flat(c), flat(n));
+            let eps = 1e-6;
+            assert!(
+                rh.length() <= ch.length() + eps,
+                "|r_h| ≤ |c_h|: {c:?} {st:?} {r:?}"
+            );
+            assert!(
+                rh.dot(ch) >= -eps,
+                "never back at the pusher: {c:?} {st:?} {r:?}"
+            );
+            assert!(r.y.abs() <= c.y.abs() + eps, "{c:?} {st:?} {r:?}");
+            assert!(r.y * c.y >= -eps * eps, "{c:?} {st:?} {r:?}");
+            if st.dot(c) < 0.0 && c.length() >= 1e-6 {
+                // A part of the net across: no longer than it, and along it.
+                assert!(rh.length() <= nh.length() + eps, "{c:?} {st:?} {r:?}");
+                assert!(
+                    rh.dot(nh) >= rh.length_squared() - eps,
+                    "{c:?} {st:?} {r:?}"
+                );
+            } else {
+                assert_eq!(r, c);
+            }
+        }
     }
 }

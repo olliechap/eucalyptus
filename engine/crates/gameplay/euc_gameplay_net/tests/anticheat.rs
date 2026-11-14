@@ -1139,3 +1139,213 @@ fn a_pop_out_of_level_geometry_is_the_pawns_own_motion() {
         watch.summary()
     );
 }
+
+/// ACHT-12's scene: a wall along +X whose face looks along +Z, at z = -0.37, a pawn's radius
+/// and skin south of pawn 0's line.
+fn wall_lane(world: &mut World) {
+    let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+    let face = -0.37;
+    euc_gameplay::harness::GreyboxBuilder::new()
+        .block(wp(-16.0, 0.0, face - 1.0), wp(-4.0, 2.5, face), 0)
+        .spawn(world);
+}
+
+fn wall_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    wall_lane(world);
+    arm_server(world, reg, pawns);
+}
+
+fn wall_client(world: &mut World) {
+    wall_lane(world);
+    arm_client(world);
+}
+
+/// Pawn 0 walks +X along the wall from x = -14; the others stand north of its line, each a
+/// little inside it, so pawn 0 squeezes between each and the wall.
+fn wall_place(i: usize) -> (euc_math::WorldPos, f32) {
+    let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
+    let off = 0.69;
+    match i {
+        0 => (wp(-14.0, 0.0), euc_gameplay::harness::FACE_PLUS_X),
+        _ => (
+            wp(-13.0 + 1.5 * i as f64, off),
+            euc_gameplay::harness::FACE_PLUS_X,
+        ),
+    }
+}
+
+fn wall_script(i: usize, t: u64) -> &'static [&'static str] {
+    match (i, t) {
+        (0, 0..160) => &["move_forward"],
+        _ => &[],
+    }
+}
+
+/// ACHT-12: an honest pawn squeezing along a wall past pawns that stand a little inside its
+/// line. The controller pushes it out of each pawn, at a slant, and the wall pushes it back in
+/// the same step; reporting the whole push out of the pawn left the wall's push back, and the
+/// slide along the wall, in its own motion (the 16-client net soak's six findings).
+#[test]
+fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
+    let mut scene = Scene::with(
+        4,
+        CLEAN,
+        false,
+        with_anticheat(Setup {
+            server: wall_server,
+            client: wall_client,
+            place: Some(wall_place),
+            script_for: Some(wall_script),
+            ..Setup::pawn()
+        }),
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    let p = pawn(&scene, 0);
+    scene.frames(240);
+    let end = scene
+        .server_world
+        .lock()
+        .unwrap()
+        .get::<ServerMotion>(p)
+        .copied()
+        .unwrap();
+    // With the whole push reported, 12 samples were over (4.24 m/s against 4.2).
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+    // Only what is reported changed, never where the pawn went (ACHT-12's C1): it squeezed past
+    // all three to the same place as before the change.
+    assert_eq!(
+        (end.feet.0.x, end.feet.0.z),
+        (-3.4248046875, 0.0),
+        "{end:?}"
+    );
+}
+
+/// The abuse cases' geometry (ACHT-12's C4), chosen before a scene is built: 0 to 2 a pawn held
+/// against a wall by a colluding pawn, running along the wall, back towards the pusher's side
+/// along the wall (straight at the pusher it cannot move) and diagonally into the wall; 3 the
+/// pair in a corner, running out along one wall.
+static ABUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn abuse_case() -> usize {
+    ABUSE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The south wall at z = -0.37 and, in the corner case, an east wall at x = -9.63.
+fn abuse_walls(world: &mut World) {
+    let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+    let mut b = euc_gameplay::harness::GreyboxBuilder::new().block(
+        wp(-16.0, 0.0, -1.37),
+        wp(-4.0, 2.5, -0.37),
+        0,
+    );
+    if abuse_case() == 3 {
+        b = b.block(wp(-9.63, 0.0, -1.37), wp(-8.63, 2.5, 4.0), 0);
+    }
+    b.spawn(world);
+}
+
+fn abuse_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    abuse_walls(world);
+    arm_server(world, reg, pawns);
+}
+
+fn abuse_client(world: &mut World) {
+    abuse_walls(world);
+    arm_client(world);
+}
+
+/// The way the held pawn runs in each case.
+fn abuse_dir() -> euc_math::Vec3 {
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    match abuse_case() {
+        0 => euc_math::Vec3::new(1.0, 0.0, 0.0),
+        1 => euc_math::Vec3::new(-1.0, 0.0, 0.0),
+        2 => euc_math::Vec3::new(s, 0.0, -s),
+        _ => euc_math::Vec3::new(-1.0, 0.0, 0.0),
+    }
+}
+
+/// Pawn 0 against the wall (in the corner, against both). Pawn 1 a hair inside it, walking
+/// into it: from the north, or from the north-west at a slant when pawn 0 runs west, back
+/// along the wall under the push, and in the corner.
+///
+/// Pawn 1 is placed on an axis or at 45° from pawn 0 on purpose: capsule-capsule push normals at
+/// other oblique offsets are rotated until PHYS-22, which adds oblique-pusher versions of these
+/// cases. The corner's walls cover the slanted geometry meanwhile.
+fn abuse_place(i: usize) -> (euc_math::WorldPos, f32) {
+    let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
+    let d = abuse_dir();
+    let face = (-d.x).atan2(-d.z);
+    let south_east = -std::f32::consts::FRAC_PI_4;
+    match (abuse_case(), i) {
+        (_, 0) => (wp(-10.0, 0.0), face),
+        (1 | 3, _) => (wp(-10.49, 0.49), south_east),
+        _ => (wp(-10.0, 0.69), 0.0),
+    }
+}
+
+fn abuse_script(_: usize, t: u64) -> &'static [&'static str] {
+    match t {
+        0..200 => &["move_forward"],
+        _ => &[],
+    }
+}
+
+/// ACHT-12's abuse cases: the credit for a push may now point along a wall, so a pawn held
+/// against a wall by a colluding pawn and moved half again faster than its walk (a raw write
+/// on top of its step, the way a server fault or a mod would) is still caught, whichever way
+/// it runs: along the wall, back under the push, diagonally into the wall, and out of a corner.
+#[test]
+fn a_speed_gain_while_held_against_a_wall_is_still_caught() {
+    for case in 0..4 {
+        ABUSE.store(case, std::sync::atomic::Ordering::SeqCst);
+        let mut scene = Scene::with(
+            2,
+            CLEAN,
+            false,
+            with_anticheat(Setup {
+                server: abuse_server,
+                client: abuse_client,
+                place: Some(abuse_place),
+                script_for: Some(abuse_script),
+                ..Setup::pawn()
+            }),
+        );
+        scene.connect_and_own();
+        let watch = Watch::attach(&mut scene);
+        let (p, d) = (pawn(&scene, 0), abuse_dir());
+        // Half the walk again, 2 m/s, on top of each step: 6 m/s against a 4.2 ceiling.
+        let extra = 0.5 * MovementParams::default().walk_speed / 60.0;
+        for _ in 0..180 {
+            scene.frame();
+            let mut w = scene.server_world.lock().unwrap();
+            if let Some(mut n) = w.get::<NetPawn>(p).copied() {
+                n.x += d.x * extra;
+                n.z += d.z * extra;
+                w.insert(p, n).unwrap();
+            }
+            if let Some(mut t) = w.get::<WorldTransform>(p).copied() {
+                t.position.0.x += f64::from(d.x * extra);
+                t.position.0.z += f64::from(d.z * extra);
+                w.insert(p, t).unwrap();
+            }
+        }
+        let pushed = scene
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<ServerMotion>(p)
+            .map(|m| m.pushed);
+        assert!(
+            watch.count(ViolationKind::Movement, Severity::Review) > 0,
+            "case {case}: the gain went unseen (pushed {pushed:?}): {}",
+            watch.summary()
+        );
+    }
+}
