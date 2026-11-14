@@ -1817,7 +1817,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-06 | todo |
+| P3b | M | REPL-06, TRAN-21 | todo |
 
 **Goal.** A client joining mid-session catches up with blob transfer of large state on the `blob`
 channel (`Reliable { ordered: false }`), in messages within the channel's limit (256 KB at most),

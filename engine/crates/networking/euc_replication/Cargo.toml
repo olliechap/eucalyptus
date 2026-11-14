@@ -33,6 +33,8 @@ tools = ["dep:euc_agent_surface"]
 
 [dev-dependencies]
 euc_replication = { path = ".", features = ["test-faults", "tools"] }
+# tests/deltas.rs proves TRAN-21's re-pin with transport's late acks switched off.
+euc_transport = { workspace = true, features = ["test-faults"] }
 euc_agent_surface = { workspace = true, features = ["host"] }
 # tests/alloc.rs counts allocations; tests/bench.rs records through the perf gate.
 euc_memory = { workspace = true }

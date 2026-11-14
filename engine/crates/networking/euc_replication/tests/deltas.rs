@@ -532,6 +532,14 @@ fn late_loss_notice_converges() {
     }
     s.run(90);
     s.check_complete().unwrap();
+    // TRAN-21: on this route the server's connections are acked and the estimate follows it.
+    for c in s.server.endpoint.connections() {
+        let t = c.stats();
+        println!(
+            "late loss notice: srtt {:.1} ms, {} acked, {} declared lost, {} spurious, loss {:.3}",
+            t.srtt_ms, t.packets_acked, t.packets_lost, t.spurious_losses, t.loss_ratio
+        );
+    }
     // Once converged and quiet, nothing is resent but each owned entity's entry to its owner
     // (REPL-24).
     s.run(30);
@@ -1083,6 +1091,7 @@ struct Sent {
     unsettled_records: u64,
     unsettled_candidates: u64,
     spawns_delivered: u64,
+    spurious_losses: u64,
 }
 
 impl Sent {
@@ -1109,6 +1118,13 @@ fn churn_run(mode: euc_replication::SendMode, seed: u64, loss: f32) -> (u64, Sen
         s.step();
         sent.add(&s.last_send);
     }
+    // TRAN-21: verdicts taken back when a late ack arrived, over the three connections.
+    sent.spurious_losses = s
+        .server
+        .endpoint
+        .connections()
+        .map(|c| c.stats().spurious_losses)
+        .sum();
     (payload_digest(&s), sent)
 }
 
@@ -1174,7 +1190,39 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
     ];
     euc_replication::faults::set_delivery_rule_off(false);
     println!("payload digests with the rule off: {got:#018x?}");
-    assert_eq!(got, BEFORE_REPL_33);
+    assert_eq!(got, RULE_OFF);
+}
+
+/// TRAN-21's pin proof: with late acks ignored again (the transport's `test-faults` switch), every
+/// digest is the one `main` had before it: the pinned runs, the runs with REPL-33's rule off, and
+/// the by-value runs.
+#[test]
+fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
+    euc_transport::faults::set_late_ack_off(true);
+    let pinned = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::FullState, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    euc_replication::faults::set_delivery_rule_off(true);
+    let rule_off = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::FullState, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    euc_replication::faults::set_delivery_rule_off(false);
+    let by_value = {
+        let _by_value = ByValue::on();
+        [
+            pinned_run(euc_replication::SendMode::Delta, 21),
+            pinned_run(euc_replication::SendMode::Delta, 7),
+        ]
+    };
+    euc_transport::faults::set_late_ack_off(false);
+    println!("before TRAN-21: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+    assert_eq!(pinned, BEFORE_TRAN_21);
+    assert_eq!(rule_off, BEFORE_REPL_33);
+    assert_eq!(by_value, [BEFORE_TRAN_21[0], BEFORE_TRAN_21[2]]);
 }
 
 /// Generated on `main` at cbcacbc3 (before REPL-21, which kept them). REPL-24 changed the two
@@ -1195,12 +1243,32 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
 /// `Spawn` is delivered. Records 5,186 → 5,306 and 4,232 → 4,341 (119 and 126 spawns
 /// delivered); `with_the_delivery_rule_off_the_payloads_are_as_before_it` reproduces the old
 /// digests with the rule off. The full-state digest is unchanged.
+/// TRAN-21 changed the two delta-mode digests on purpose: a packet declared lost whose ack then
+/// arrives (through a later ack's bits, after the ack carrying it was lost) settles its units
+/// and is taken back as a spurious loss, so those entities are no longer treated as unsettled
+/// and sent again. The runs report `spurious_losses` > 0 (see `Sent`);
+/// `with_late_acks_ignored_the_payloads_are_as_before_tran_21` reproduces the old digests with
+/// late acks ignored. The full-state digest is unchanged.
 const PINNED: [u64; 3] = [
+    0x5841_ff42_7f62_819d,
+    0x5698_1fa0_6e7b_8098,
+    0x3944_e9a6_be87_9a21,
+];
+/// The digests with REPL-33's rule off. They were `BEFORE_REPL_33` until TRAN-21, which moved
+/// the third (seed 7) on purpose, as it moved `PINNED`; seed 21's run with the rule off has no
+/// late ack that changes a send.
+const RULE_OFF: [u64; 3] = [
+    0xa6a5_9b26_e2b4_9d3d,
+    0x5698_1fa0_6e7b_8098,
+    0xdc74_7dd7_db5e_5ee6,
+];
+/// `PINNED` on `main` before TRAN-21.
+const BEFORE_TRAN_21: [u64; 3] = [
     0xee00_edb5_49a3_6834,
     0x5698_1fa0_6e7b_8098,
     0x5d32_f2bc_a724_82bb,
 ];
-/// `PINNED` on `main` before REPL-33.
+/// `PINNED` on `main` before REPL-33 (and before TRAN-21).
 const BEFORE_REPL_33: [u64; 3] = [
     0xa6a5_9b26_e2b4_9d3d,
     0x5698_1fa0_6e7b_8098,

@@ -60,6 +60,8 @@
 
 **Done (delivered, not only acked, REPL-33, review).** `Connection::delivered_below(channel)`: on a reliable ordered channel, the oldest message on it not yet delivered, read from the channel's unit queue (acked units leave its front at once, and reliable messages are split into units when queued), so every message sent on it below that id is acked along with every earlier one, as the peer applies them. `Connection::is_delivered(channel, id)`: on such a channel `Acked` below that id and `Pending` at or above it, for any message ever sent on it, whether or not its state is still in the 16,384-message ring; elsewhere the same as `is_acked`; `Unknown` for an id never sent, an id the ring places on another channel, or an unordered message whose state left the ring. Each message's state records its channel; no wire, handshake or ack-format change.
 
+**Done (late acks and the supported round trip, TRAN-21, review).** A packet declared lost stays live with its units until its ack or the ring's reuse, so a late ack settles them, gives a round-trip sample, and is counted in `TransportStats::spurious_losses` and taken back from the loss window's bucket that counted it (Channels and reliability, Resolution). The estimate now follows a link whose round trip is past the first loss limit (266 ms) from the first packet, and a step up from 40 ms to 300 ms within 0.5 s; before, every packet on such a link read as lost for good and nothing was acked. A round trip above `MAX_SUPPORTED_RTT_US` (800 ms) for `net.timeout_s` ends the connection with `Timeout`. The `test-faults` feature's `faults::set_late_ack_off` restores the old verdict on one thread, for pin proofs. Known gaps, filed as WPs: the estimate is not seeded from the handshake, so the first round trip's packets on a long route are declared lost and taken back (TRAN-24), and congestion control reads a step up as queuing and cuts the ceiling (TRAN-25).
+
 **Still to do.** Sends on the IO threads behind a platform waker, or GSO (before TRAN-08), GRO, `io_uring` and RIO (`net.io_backend` P6 choices), client DSCP marking behind a player setting, the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, `xtask net-dump` (packet log to pcapng) and the Wireshark Lua dissector, dumping the packet log on a desync (replication's call), the stats overlay, conditioner profiles as RON assets, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the rest of the agent surface. `set_conditioner` and `disconnect` need a `net.simulate` grant, which `euc_agent_surface` does not have yet; `load_test` needs that grant and `session.manage`, and the load-test harness (TRAN-08). `encode_preview` and `invariants` are reads under `world.read`: `encode_preview` waits on a way to look up a `NetCodec` type by name, and `invariants` on checks that report the eight invariants at run time. Endpoints are attached to `NetSurface` by the host; `eucalyptus-mcp` attaches none yet, so its headless sessions answer only `net_list_profiles`. Weighted round-robin among equal priorities is a plain rotation for now. `DatagramIo::recv_stamped` returns a `(len, from, received_at)` tuple; when a second field arrives (a kernel timestamp's source, say), it becomes a `#[non_exhaustive]` struct.
 
 ## Purpose and scope
@@ -248,6 +250,17 @@ example replication declares `snapshot` (Sequenced), `events` (Reliable ordered)
   the main reason the per-tick path is our own protocol rather than QUIC streams: QUIC datagrams
   plus streams would work, but we want one congestion model, one sequence space and one ack field
   shared across all channels with tick-aligned flushing.
+- **Resolution (delegated review, 2026-11-14, TRAN-21):** a packet's loss verdict (not acked
+  within `rto + 2 × net.min_rto_ms`) is a guess, not the end of the packet. The record stays live
+  with its reliable units, so a late ack still settles them (each unit once, whether through the
+  original or a resend) and gives a round-trip sample when it is the packet's newest ack and no
+  older than the connection's timeout. The verdict is then counted as a spurious loss and taken
+  back from the loss window's bucket that counted it, if that bucket is still in the window.
+  Unreliable messages keep the verdict they were given (`Lost`), path MTU probes are ended at
+  the verdict, and a record the ring reuses before its late ack ends silently. Transport
+  supports a round trip of up to 800 ms (`MAX_SUPPORTED_RTT_US`): a connection whose least
+  round trip over congestion control's 10 s window stays above it for its timeout ends with
+  `Timeout`. This is a Resolution, not a Decided item.
 
 ### Packet scheduler and bandwidth
 

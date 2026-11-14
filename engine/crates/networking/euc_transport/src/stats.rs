@@ -55,6 +55,9 @@ pub struct TransportStats {
     pub packets_sent: u64,
     pub packets_received: u64,
     pub packets_lost: u64,
+    /// Packets declared lost by their timeout whose ack came after (TRAN-21): counted in
+    /// `packets_lost` too, and taken back out of `loss_ratio`.
+    pub spurious_losses: u64,
     pub packets_acked: u64,
     pub bytes_sent: u64,
     pub bytes_received: u64,
@@ -85,6 +88,12 @@ impl RttEstimator {
             self.srtt = 0.875 * self.srtt + 0.125 * r;
         }
         self.samples += 1;
+    }
+
+    /// Samples taken so far.
+    #[cfg(test)]
+    pub fn samples(&self) -> u64 {
+        self.samples
     }
 
     pub fn srtt_us(&self) -> f64 {
@@ -133,6 +142,25 @@ impl<const N: usize> Window<N> {
         let s = self.slot(now);
         s.1 += a;
         s.2 += b;
+    }
+
+    /// The bucket `now` falls in, for [`Self::take_back`].
+    pub fn bucket(&self, now: NetInstant) -> u64 {
+        now.as_micros() / self.bucket_us
+    }
+
+    /// Takes `b` back from the second count of the bucket `index`, the one it was added to, if
+    /// that bucket is still in the window at `now`; else nothing. Never from another bucket, so
+    /// a later count is never hidden (TRAN-21, C5).
+    pub fn take_back(&mut self, now: NetInstant, index: u64, b: u64) {
+        let current = self.bucket(now);
+        if index > current || current - index >= N as u64 {
+            return;
+        }
+        let slot = &mut self.buckets[(index % N as u64) as usize];
+        if slot.0 == index {
+            slot.2 = slot.2.saturating_sub(b);
+        }
     }
 
     /// Sums over the buckets still inside the window at `now`.

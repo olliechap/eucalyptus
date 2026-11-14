@@ -70,6 +70,9 @@ mod config;
 mod connection;
 mod crypto;
 mod endpoint;
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub mod faults;
 mod io;
 mod limiter;
 pub mod metrics;
