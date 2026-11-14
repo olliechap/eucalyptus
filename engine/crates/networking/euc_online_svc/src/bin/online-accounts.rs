@@ -27,7 +27,9 @@
 //!
 //! `--settings` names the game's saved `online.*` values (`config/online-services.ron` in the
 //! game's repository, ONLN-15): `online.party_cap`, `online.mint_per_account`,
-//! `online.mint_per_server_s` and `online.fleet_regions` are read from it by key. A flag
+//! `online.mint_per_server_s`, `online.fleet_regions` and the connection limits
+//! (`online.max_connections`, `online.idle_timeout_s`, `online.call_timeout_s`,
+//! `online.connection_age_s`, ONLN-16) are read from it by key. A flag
 //! overrides the file, for dev runs: `--party-cap` feeds `online.party_cap` (1 to 16, default
 //! 4) to `PartiesConfig::from_settings`.
 //!
@@ -46,8 +48,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use euc_online_svc::{
-    serve_grpc, serve_health, Clock, MemoryStore, PartiesConfig, Platforms, SocialStore,
-    SystemClock, SWEEP_S,
+    serve_grpc_with, serve_health, Clock, MemoryStore, PartiesConfig, Platforms, ServeLimits,
+    SocialStore, SystemClock, SWEEP_S,
 };
 
 struct Args {
@@ -228,6 +230,14 @@ fn main() {
             Some(table)
         };
         session_config.check()?;
+        // The connection limits are the operator's, from the saved values only.
+        let limits = ServeLimits::from_settings(|key| settings.int(key));
+        // Linux says how many descriptors the process may open; elsewhere there is no check.
+        if let Ok(text) = std::fs::read_to_string("/proc/self/limits")
+            && let Some(err) = euc_online_svc::check_descriptors(limits.max_connections, &text)
+        {
+            return Err(err.to_string());
+        }
         let keys =
             euc_online_svc::load_session_keys(&args.keys, &[args.listen, args.health], dev_dir)?;
         for path in &keys.dev_files {
@@ -287,9 +297,16 @@ fn main() {
                     let _ = swept.sweep(SystemClock.now_s());
                 }
             });
-            serve_grpc(grpc, store, Arc::new(SystemClock), platforms, async {
-                let _ = tokio::signal::ctrl_c().await;
-            })
+            serve_grpc_with(
+                grpc,
+                store,
+                Arc::new(SystemClock),
+                platforms,
+                limits,
+                async {
+                    let _ = tokio::signal::ctrl_c().await;
+                },
+            )
             .await
             .map_err(|e| e.to_string())?;
             let _ = health.await;

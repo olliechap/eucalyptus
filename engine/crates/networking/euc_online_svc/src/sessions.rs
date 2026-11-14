@@ -283,7 +283,13 @@ impl Sessions for SessionsService {
     ) -> Result<Response<wire::GetSessionResponse>, Status> {
         let caller = caller(&request)?;
         let now_s = self.clock.now_s();
-        let session = self.run(caller, |s, _, _| Ok(s.session(caller, now_s)))?;
+        // A read: charged to the caller's read bucket first, under the same lock (ONLN-16).
+        let session = self
+            .run(caller, |s, _, _| {
+                Ok(s.charge_read(caller, now_s)
+                    .map(|()| s.session(caller, now_s)))
+            })?
+            .map_err(|err| Status::new(tonic::Code::from(err.code() as i32), err.message()))?;
         Ok(Response::new(wire::GetSessionResponse {
             session: session.as_ref().map(Into::into),
         }))

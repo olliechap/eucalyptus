@@ -313,6 +313,29 @@ and a dev build reports `dev` and its GNU id. A person may revisit the direction
 
 **Spec.** Module spec, the manifest; the diagnostics and telemetry specs' build id notes.
 
+### PKG-15 Shipped binaries carry no build-machine paths
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TELE-06 | todo |
+
+Filed from reviews/onln16-pr428-review.md (TELE-06 ride-along and Follow-ups). A binary
+stripped by `strip` still holds absolute build-machine paths in `.rodata`: the panic and
+`#[track_caller]` locations of every dependency. The review's stripped test binary held 116
+`/root/.cargo/registry/src/...` strings and one absolute workspace path. On a person's machine
+those carry the home directory, often their user name. No strip removes them, and the
+repository has no `--remap-path-prefix` and no `trim-paths`.
+
+**Scope.** Shipping profiles remap `CARGO_HOME` and the workspace root (`--remap-path-prefix`
+or Cargo's `trim-paths`). `check_stripped`, or a pack check, refuses a binary that contains the
+build machine's home or workspace path, naming the first one found. Before any shipping build.
+
+**Tests.** A fixture compiled the way a shipping profile builds it packs clean; a fixture built
+without the remap is refused by the check; a test packs a fixture and searches its bytes for
+the build machine's home and workspace paths.
+
+**Done when.** `cargo test -p euc_package -p euc_build`; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

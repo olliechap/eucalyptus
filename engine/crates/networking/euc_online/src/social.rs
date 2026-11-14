@@ -36,9 +36,11 @@ pub const MAX_PARTY_INVITES: usize = 16;
 pub const INVITE_BURST: u32 = 10;
 /// The bucket gains one invite every this many seconds, up to [`INVITE_BURST`].
 pub const INVITE_REFILL_S: u64 = 6;
-/// The reads (`GetParty`, `ListInvites`, `GetPresence`, `ListBlocked` and `ListRegions`) an
-/// account may make at once before its read bucket runs dry (ONLN-16). A client that polls its
-/// party, invites and friends' presence every few seconds stays well inside it.
+/// The reads (`GetParty`, `ListInvites`, `GetPresence`, `ListBlocked`, `GetSession` and
+/// `ListRegions`) an account may make at once before its read bucket runs dry (ONLN-16). A
+/// constant, not a setting: it must sit above the SDK's own poll cadence (the party every 2 s,
+/// invites every 5 s, presence every 10 s: 0.8 reads a second against a refill of 1), and a
+/// test in `euc_online_svc` holds it there.
 pub const READ_BURST: u32 = 30;
 /// The read bucket gains one read every this many seconds, up to [`READ_BURST`]: a steady
 /// read a second.
@@ -649,8 +651,11 @@ impl Social {
     }
 
     /// Charges one read to `caller`'s read bucket (ONLN-16): the services call it before every
-    /// `Parties`, `Social` and `Regions` read, so one account cannot hold the store's lock in a
-    /// loop. Another account's bucket is its own. [`SocialError::TooManyReads`] when empty.
+    /// `Parties`, `Social`, `Sessions` and `Regions` read, under the same lock as the read, so
+    /// one account's polling of those reads is bounded to [`READ_BURST`] and then one a
+    /// [`READ_REFILL_S`]. It does not bound the `Accounts` reads or any write, which take the
+    /// same lock uncharged: a per-account budget for every call is ONLN-17. Another account's
+    /// bucket is its own. [`SocialError::TooManyReads`] when empty.
     pub fn charge_read(&mut self, caller: AccountId, now_s: u64) -> Result<(), SocialError> {
         if Bucket::charge(
             &mut self.read_buckets,

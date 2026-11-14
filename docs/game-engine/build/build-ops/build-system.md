@@ -559,6 +559,29 @@ or newer must be installed. The optional `review by` check is a follow-up; `engi
 is unchanged.
 
 
+### BUILD-20 ci runs the debug-sensitive crates with debug info on
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | BUILD-08 | todo |
+
+Filed from reviews/onln16-pr428-review.md (evidence rule, 4). `xtask ci` runs with whatever
+debug setting the environment gives it, and a container that cannot fit a debug-on build runs
+it with debug info off; the TELE-06 `.debug_gdb_scripts` bug passed ci that way.
+
+**Scope.** One `xtask ci` step runs `cargo test` with no `CARGO_PROFILE_*` override, in its own
+target directory that the step deletes afterwards, for the crates whose behaviour depends on
+debug info or the binary's layout: `euc_package`, `euc_diagnostics`, `euc_platform`,
+`euc_telemetry` and `euc_anticheat_integrity`. The ci report's header states the debug setting
+of the main run (`debug: CARGO_PROFILE_DEV_DEBUG=<v> CARGO_PROFILE_TEST_DEBUG=<v>`, or `debug:
+profile defaults`). `engine/ci` is protected: the Decision Maker, as the delegated qa-lead,
+approved adding exactly this one step when this WP brings it.
+
+**Tests.** The step's crate list is the one above; the step removes its target directory on
+success and on failure; the report names the debug setting.
+
+**Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
