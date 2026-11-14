@@ -14,6 +14,7 @@ mod kernel;
 mod metrics;
 mod overlay;
 mod registry;
+pub mod symbols;
 
 use std::sync::Mutex;
 
@@ -44,6 +45,7 @@ pub use registry::{
     is_valid_metric_name, MetricDesc, MetricError, MetricKind, MetricRegistry, MetricRow,
     MAX_METRICS,
 };
+pub use symbols::CrashModule;
 
 static INSTALLED: Mutex<bool> = Mutex::new(false);
 

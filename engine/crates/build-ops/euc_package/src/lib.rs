@@ -29,6 +29,8 @@ pub mod chunk;
 #[cfg(feature = "tools")]
 pub mod codesign;
 #[cfg(feature = "tools")]
+pub mod elf;
+#[cfg(feature = "tools")]
 pub mod notices;
 #[cfg(feature = "tools")]
 pub mod pack;
@@ -43,6 +45,8 @@ pub mod settings;
 #[cfg(feature = "tools")]
 pub mod store;
 #[cfg(feature = "tools")]
+pub mod symbols;
+#[cfg(feature = "tools")]
 mod tool;
 
 #[cfg(feature = "tools")]
@@ -50,7 +54,7 @@ pub use agent_surface::{PackageSurface, PACKAGE_OUT_DIR};
 pub use digest::Digest;
 pub use manifest::{
     BuildId, ChunkParams, ChunkRef, FileRole, MpakEntry, MpakRoot, NoticesRef, PackageManifest,
-    PackagedFile, PsoPayloadRef, MANIFEST_FILE, MANIFEST_FORMAT, SIGNATURE_FILE,
+    PackagedFile, PsoPayloadRef, SymbolsRecord, MANIFEST_FILE, MANIFEST_FORMAT, SIGNATURE_FILE,
 };
 pub use sign::{KeyKind, PublicKey};
 pub use target::{Arch, PcOs, PcStore, PlatformTarget};

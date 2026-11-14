@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::digest::hex_encode;
+pub use crate::elf::{elf_info, elf_machine, ElfInfo, Linkage};
 use crate::{Arch, BuildId, Digest, PackageError};
 
 /// The user and group the server runs as: distroless's `nonroot`, never 0.
@@ -101,15 +102,6 @@ impl BaseImage {
             digest,
         }))
     }
-}
-
-/// How an ELF binary is linked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Linkage {
-    /// No program interpreter and no needed libraries: runs on an empty filesystem.
-    Static,
-    /// A program interpreter, needed shared libraries, or both.
-    Dynamic { interpreter: bool, needed: usize },
 }
 
 /// The engine's server image descriptor (`images/server.json`), which online services'
@@ -241,106 +233,6 @@ pub fn prove_features(
     Ok(FeatureProof {
         editor: false,
         tools: false,
-    })
-}
-
-/// What the packer reads from an ELF executable's header and program headers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ElfInfo {
-    /// `e_type`: 2 an executable, 3 a position-independent executable.
-    pub kind: u16,
-    /// `e_machine`: 62 x86_64, 183 aarch64.
-    pub machine: u16,
-    pub linkage: Linkage,
-}
-
-/// The `e_machine` of an architecture's ELF files.
-pub fn elf_machine(arch: Arch) -> u16 {
-    match arch {
-        Arch::X86_64 => 62,
-        Arch::Aarch64 => 183,
-    }
-}
-
-/// Reads `bytes`, a 64-bit ELF file: its type, machine, `PT_INTERP` program header and the
-/// `DT_NEEDED` entries of its dynamic section. Offsets are checked, so a crafted header is a
-/// "truncated ELF file", never a panic.
-pub fn elf_info(bytes: &[u8]) -> Result<ElfInfo, PackageError> {
-    let bad = |why: &str| PackageError::format("server binary", why);
-    if bytes.len() < 64 || &bytes[..4] != b"\x7fELF" {
-        return Err(bad("not an ELF file"));
-    }
-    if bytes[4] != 2 {
-        return Err(bad("not a 64-bit ELF file"));
-    }
-    let little = match bytes[5] {
-        1 => true,
-        2 => false,
-        _ => return Err(bad("unknown ELF byte order")),
-    };
-    let int = |at: usize, len: usize| -> Result<u64, PackageError> {
-        let slice = at
-            .checked_add(len)
-            .and_then(|end| bytes.get(at..end))
-            .ok_or_else(|| bad("truncated ELF file"))?;
-        let mut out = 0u64;
-        for i in 0..len {
-            let b = if little { slice[len - 1 - i] } else { slice[i] };
-            out = (out << 8) | u64::from(b);
-        }
-        Ok(out)
-    };
-    let usize_of = |v: u64| usize::try_from(v).map_err(|_| bad("truncated ELF file"));
-    let at = |base: usize, step: usize, i: usize| {
-        step.checked_mul(i)
-            .and_then(|o| base.checked_add(o))
-            .ok_or_else(|| bad("truncated ELF file"))
-    };
-    let kind = int(0x10, 2)? as u16;
-    let machine = int(0x12, 2)? as u16;
-    let phoff = usize_of(int(0x20, 8)?)?;
-    let phentsize = usize_of(int(0x36, 2)?)?;
-    let phnum = usize_of(int(0x38, 2)?)?;
-    if phentsize < 56 {
-        return Err(bad("bad program header size"));
-    }
-    let mut interpreter = false;
-    let mut dynamic = None;
-    for i in 0..phnum {
-        let header = at(phoff, phentsize, i)?;
-        match int(header, 4)? {
-            3 => interpreter = true,
-            2 => {
-                dynamic = Some((
-                    usize_of(int(at(header, 1, 8)?, 8)?)?,
-                    usize_of(int(at(header, 1, 32)?, 8)?)?,
-                ))
-            }
-            _ => {}
-        }
-    }
-    let mut needed = 0;
-    if let Some((offset, size)) = dynamic {
-        for entry in 0..size / 16 {
-            match int(at(offset, 16, entry)?, 8)? {
-                0 => break,
-                1 => needed += 1,
-                _ => {}
-            }
-        }
-    }
-    let linkage = if interpreter || needed > 0 {
-        Linkage::Dynamic {
-            interpreter,
-            needed,
-        }
-    } else {
-        Linkage::Static
-    };
-    Ok(ElfInfo {
-        kind,
-        machine,
-        linkage,
     })
 }
 

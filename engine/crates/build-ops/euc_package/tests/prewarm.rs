@@ -67,6 +67,7 @@ fn packed(dir: &std::path::Path) -> std::path::PathBuf {
         pso_dir: Some(pso),
         notices,
         bundle_id: None,
+        symbols: Default::default(),
     };
     let packer = Packager::new(&PackageSettings {
         jobs: 1,

@@ -507,6 +507,42 @@ Still open:
   against step 4.
 
 
+### VER-13 Net soak: desync over every replicated component, and a run-level unfired-shot fault
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VER-05 | todo |
+
+**Goal.** Two gaps the VER-05 PR review left as notes (reviews/ver05-pr424-review.md, N2 and N4)
+close, so that the soak's desync row and its unfired-shot tracker each have a run that fails
+them end to end.
+
+**Scope.**
+- **Desync over every replicated component (N2).** The end-state check compares each client's
+  copies of the players with the server's by pawn position only, within 5 cm. Compare every
+  replicated component of every entity the client holds against the server's, after the bots
+  stand still as the current check does (a remote proxy is interpolated and the local pawn is
+  predicted, so a same-tick comparison would not hold), with each component's codec
+  tolerance, and report the first differing component by name. Keep the position figure in
+  the report. The test that fails before the change: one client's copy of a `NetWeapon`
+  value corrupted while its pawn's position stays right.
+- **A run-level fault for the unfired-shot tracker (N4).** Today the `unfired_shots` row fails
+  only in re-judges of a report. Add a `Fault` that makes the server drop one client's fire
+  press with no synthesised frame beside it, and a test that the run fails on
+  `unfired_shots` as unexplained and names the client.
+
+**Read first.** `euc_verify_bots/src/net_soak.rs` (`EndState`, `Fault`, `Track`, `judge`);
+`tests/net_soak.rs`; the VER-05 Built note above.
+
+**Spec.** The verification module spec's Network soak section and its Resolution
+(reviews/mcp10-ver05-plan-review.md, C10).
+
+**Done when.** Both tests fail before the change and pass after it; the short soak still passes
+and its report is unchanged apart from the new fields; the full form's run time is reported.
+
+**Review.** The desync comparison uses each component's own codec tolerance, never a looser
+one; the new fault is test-only and changes nothing in a run without it.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,

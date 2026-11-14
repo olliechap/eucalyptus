@@ -59,6 +59,7 @@ fn minimal() -> CrashUpload {
         message: String::new(),
         frames: vec!["main".into()],
         recent_spans: vec!["euc.frame".into()],
+        modules: Vec::new(),
     }
 }
 

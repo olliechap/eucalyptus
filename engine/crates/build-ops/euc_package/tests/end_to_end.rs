@@ -119,6 +119,7 @@ fn inputs(dir: &Path) -> PackRequest {
         pso_dir: Some(dir.join("pso")),
         notices,
         bundle_id: None,
+        symbols: Default::default(),
     }
 }
 

@@ -2,7 +2,8 @@
 // (build-system spec, "Profiles that matter"). `euc_build::BuildProfile` reads this file and
 // refuses a shipping profile that turns on `editor` or `tools`, or a `server-ship` build whose
 // crates link a `client` or `tool` crate. `packages` is what a profile builds when the command
-// names none; a game passes its own crate with `-p`.
+// names none; a game passes its own crate with `-p`. A shipping profile does not strip: its
+// output is not a shipping artifact until `euc-package` has published its symbols and stripped it.
 (
     profiles: [
         (
@@ -39,7 +40,8 @@
             lto: Thin,
             codegen_units: 1,
             debug: None,
-            strip: true,
+            // Kept for the packer, which publishes the symbols and then strips (TELE-06).
+            strip: false,
         ),
         (
             name: "server-ship",
@@ -51,7 +53,8 @@
             lto: Thin,
             codegen_units: 16,
             debug: None,
-            strip: true,
+            // Kept for the packer, which publishes the symbols and then strips (TELE-06).
+            strip: false,
         ),
     ],
 )

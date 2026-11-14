@@ -1,5 +1,5 @@
-//! Crash reports: finding the local reports diagnostics writes, the upload record, a
-//! symbolication stub keyed by build id, and the crash-free session figure.
+//! Crash reports: finding the local reports diagnostics writes, the upload record,
+//! symbolication from the symbol store (TELE-06), and the crash-free session figure.
 //!
 //! Diagnostics owns the one crash format (`euc_diagnostics::CrashReport`, JSON in a folder per
 //! session) and its reader; this module only maps a report to an upload. The build id and
@@ -8,16 +8,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use euc_diagnostics::symbols::{self, ModuleId, ModuleRef, SymbolTable};
 use euc_diagnostics::CrashReport;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{looks_personal_value, BuildId, SessionId};
+use crate::event::{looks_personal_value, SessionId};
 use crate::TelemetryError;
 
 /// The longest message an upload carries, in bytes.
 pub const MAX_MESSAGE: usize = 1024;
 /// The recent span names an upload carries at most.
 pub const MAX_SPANS: usize = 50;
+/// The modules an upload names at most.
+pub const MAX_MODULES: usize = 64;
+/// The largest symbol table ingest reads from a store, in bytes, before it is decompressed.
+pub const MAX_SYMBOL_TABLE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Finds every crash report under `dir` (a `crashes` folder, one folder per session), oldest
 /// first, with its path. Files that are not reports are skipped.
@@ -36,12 +41,22 @@ pub struct CrashUpload {
     pub session: Option<u64>,
     pub gpu: String,
     pub message: String,
+    /// Innermost first. A frame inside a module is `m<index>+0x<offset>`: the index into
+    /// `modules` and the offset from that module's link base, worked out on the device, so the
+    /// address the module was loaded at never leaves it. Any other frame is as the report had
+    /// it.
     pub frames: Vec<String>,
     pub recent_spans: Vec<String>,
+    /// The binaries the frames point into, by GNU build-id (TELE-06). A typed field: the id is
+    /// 40 hex digits, which the value lint would take for a token in a string. Absent from
+    /// uploads by older builds, whose frames are then passed through as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModuleRef>,
 }
 
 impl CrashUpload {
     /// The upload for a report, with the GPU name and the recent span names the game kept.
+    /// Frames are rebased here ([`symbols::rebase`]).
     pub fn from_report(report: &CrashReport, gpu: &str, recent_spans: &[&str]) -> CrashUpload {
         let mut message = report.message.clone();
         if message.len() > MAX_MESSAGE {
@@ -52,13 +67,16 @@ impl CrashUpload {
             message.truncate(cut);
         }
         let skip = recent_spans.len().saturating_sub(MAX_SPANS);
+        let known = &report.modules[..report.modules.len().min(MAX_MODULES)];
+        let (modules, frames) = symbols::rebase(&report.frames, known);
         CrashUpload {
             build_id: report.build_id.clone(),
             session: report.session.parse().ok(),
             gpu: gpu.to_string(),
             message,
-            frames: report.frames.clone(),
+            frames,
             recent_spans: recent_spans[skip..].iter().map(|s| s.to_string()).collect(),
+            modules,
         }
     }
 }
@@ -78,7 +96,8 @@ impl CrashUpload {
     }
 
     /// Whether this is a minimal upload: no message, no session, and no frame or span name that
-    /// looks personal. Ingest refuses an `unasked` crash that is not one (400).
+    /// looks personal. Ingest refuses an `unasked` crash that is not one (400). Modules do not
+    /// count against it.
     pub fn is_minimal(&self) -> bool {
         self.message.is_empty()
             && self.session.is_none()
@@ -87,6 +106,19 @@ impl CrashUpload {
                 .iter()
                 .chain(&self.recent_spans)
                 .any(|s| looks_personal_value(s))
+    }
+}
+
+impl CrashUpload {
+    /// Whether the modules and the frames agree: at most [`MAX_MODULES`] modules, and every
+    /// `m<index>+0x<offset>` frame names a module the upload lists. Ingest refuses an upload
+    /// that fails this (400). A module id that is not hex of a valid length never parses.
+    pub fn modules_are_valid(&self) -> bool {
+        self.modules.len() <= MAX_MODULES
+            && self.frames.iter().all(|frame| {
+                symbols::parse_module_frame(frame)
+                    .is_none_or(|(module, _)| module < self.modules.len())
+            })
     }
 }
 
@@ -100,12 +132,15 @@ pub struct SymbolicatedCrash {
     pub symbolicated: bool,
 }
 
-/// A stand-in for the symbol server: per build id, a sorted table of function start addresses
-/// and names. A frame written as an address (`0x1a2b`) resolves to the function that contains
-/// it, written `name+0xoffset`. Packaging publishes one table per shipped build.
+/// The symbols ingest symbolicates with: tables by the binary's GNU build-id, from a symbol
+/// store on disk (the folder packaging publishes into) and from tables added by hand. A
+/// rebased frame resolves to the function that holds it, written `name+0xoffset`; the format
+/// and the lookup are diagnostics' ([`euc_diagnostics::symbols`]). An upload with no modules
+/// (an older build's, or another platform's) is passed through as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SymbolIndex {
-    builds: BTreeMap<BuildId, Vec<(u64, String)>>,
+    tables: BTreeMap<ModuleId, SymbolTable>,
+    store: Option<PathBuf>,
 }
 
 impl SymbolIndex {
@@ -113,60 +148,69 @@ impl SymbolIndex {
         Self::default()
     }
 
-    /// Adds a build's table from text: one `<hex address> <name>` per line.
-    pub fn add_build(&mut self, build: BuildId, table: &str) -> Result<(), TelemetryError> {
-        let mut rows = Vec::new();
-        for (n, line) in table.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let (addr, name) = line.split_once(char::is_whitespace).ok_or_else(|| {
-                TelemetryError::Symbols(format!("line {}: expected `<address> <name>`", n + 1))
-            })?;
-            let addr = parse_addr(addr)
-                .ok_or_else(|| TelemetryError::Symbols(format!("line {}: bad address", n + 1)))?;
-            rows.push((addr, name.trim().to_string()));
+    /// An index over the store at `root`. A table is read when an upload first names its
+    /// module, and again each time: the store is the cache.
+    pub fn from_store(root: impl Into<PathBuf>) -> Self {
+        Self {
+            tables: BTreeMap::new(),
+            store: Some(root.into()),
         }
-        rows.sort_by_key(|r| r.0);
-        self.builds.insert(build, rows);
-        Ok(())
     }
 
-    /// Whether symbols exist for a build.
-    pub fn has(&self, build: BuildId) -> bool {
-        self.builds.contains_key(&build)
+    /// Adds a table, replacing any for the same module.
+    pub fn add_table(&mut self, table: SymbolTable) {
+        self.tables.insert(table.module().clone(), table);
     }
 
-    /// Symbolicates an upload's frames.
+    /// Whether symbols exist for a module.
+    pub fn has(&self, module: &ModuleId) -> bool {
+        self.tables.contains_key(module) || self.read_store(module).is_some()
+    }
+
+    /// The store's table for `module`: one zstd frame around the encoded table. A missing,
+    /// oversized or malformed file, or a table that names another module, is no table.
+    fn read_store(&self, module: &ModuleId) -> Option<SymbolTable> {
+        let path = self
+            .store
+            .as_ref()?
+            .join(symbols::store_symbols_path(module));
+        if std::fs::metadata(&path).ok()?.len() > MAX_SYMBOL_TABLE_BYTES {
+            return None;
+        }
+        let frame = std::fs::read(path).ok()?;
+        let size = euc_compress::zstd_frame_content_size(&frame).ok()?;
+        if size > MAX_SYMBOL_TABLE_BYTES {
+            return None;
+        }
+        let mut bytes = vec![0u8; size as usize];
+        euc_compress::BlockDecoder::new()
+            .ok()?
+            .decompress_zstd(&frame, &mut bytes, None)
+            .ok()?;
+        let table = SymbolTable::decode(&bytes).ok()?;
+        (table.module() == module).then_some(table)
+    }
+
+    /// Symbolicates an upload's frames. `symbolicated` is true when a table was found for at
+    /// least one of the upload's modules.
     pub fn symbolicate(&self, upload: &CrashUpload) -> SymbolicatedCrash {
-        let table = BuildId::parse(&upload.build_id).and_then(|b| self.builds.get(&b));
-        let frames = upload
-            .frames
+        let loaded: Vec<Option<SymbolTable>> = upload
+            .modules
             .iter()
-            .map(|f| match (table, parse_addr(f)) {
-                (Some(t), Some(addr)) => {
-                    let i = t.partition_point(|(start, _)| *start <= addr);
-                    match i.checked_sub(1).and_then(|i| t.get(i)) {
-                        Some((start, name)) => format!("{name}+0x{:x}", addr - start),
-                        None => f.clone(),
-                    }
-                }
-                _ => f.clone(),
+            .take(MAX_MODULES)
+            .map(|module| match self.tables.get(&module.id) {
+                Some(table) => Some(table.clone()),
+                None => self.read_store(&module.id),
             })
             .collect();
+        let (frames, _) =
+            symbols::symbolicate(&upload.frames, |i| loaded.get(i).and_then(Option::as_ref));
         SymbolicatedCrash {
             upload: upload.clone(),
             frames,
-            symbolicated: table.is_some(),
+            symbolicated: loaded.iter().any(Option::is_some),
         }
     }
-}
-
-fn parse_addr(text: &str) -> Option<u64> {
-    let t = text.trim();
-    let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))?;
-    u64::from_str_radix(hex, 16).ok()
 }
 
 /// The share of sessions that did not crash.
@@ -216,43 +260,168 @@ impl CrashFree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BuildId;
+
+    fn module_id(byte: u8) -> ModuleId {
+        ModuleId::from_bytes(&[byte; 20]).unwrap()
+    }
+
+    fn table(byte: u8) -> SymbolTable {
+        let row = |offset, size, name: &str| symbols::SymbolRow {
+            offset,
+            size,
+            name: name.into(),
+        };
+        SymbolTable::new(
+            module_id(byte),
+            vec![
+                row(0x1000, 0x100, "euc_kernel::step"),
+                row(0x2000, 0x100, "game::tick"),
+            ],
+        )
+    }
+
+    fn report_with_module() -> CrashReport {
+        let mut report = CrashReport::new(
+            euc_diagnostics::CrashKind::Signal(11),
+            "SIGSEGV: invalid memory access",
+            vec![
+                "0x555500002010".into(),
+                "0x555500001004".into(),
+                "main".into(),
+                "0x7f0000000010".into(),
+            ],
+        );
+        report.modules = vec![euc_diagnostics::CrashModule {
+            name: "game".into(),
+            id: module_id(0xb1),
+            base: 0x5555_0000_0000,
+            start: 0x1000,
+            size: 0x2000,
+        }];
+        report
+    }
 
     #[test]
-    fn symbolication_resolves_addresses_by_build() {
+    fn symbolication_resolves_rebased_frames_by_module() {
         let mut index = SymbolIndex::new();
-        index
-            .add_build(
-                BuildId(0xb1),
-                "0x1000 euc_kernel::step\n0x2000 game::tick\n",
-            )
-            .unwrap();
-        assert!(index.add_build(BuildId(2), "nonsense").is_err());
-        let upload = CrashUpload {
-            build_id: BuildId(0xb1).to_string(),
-            session: None,
-            gpu: "test".into(),
-            message: "stopped".into(),
-            frames: vec![
-                "0x2010".into(),
-                "0x1004".into(),
-                "main".into(),
-                "0x10".into(),
-            ],
-            recent_spans: vec![],
-        };
+        index.add_table(table(0xb1));
+        assert!(index.has(&module_id(0xb1)));
+        let upload = CrashUpload::from_report(&report_with_module(), "test", &[]);
+        assert_eq!(
+            upload.frames,
+            ["m0+0x2010", "m0+0x1004", "main", "0x7f0000000010"]
+        );
         let s = index.symbolicate(&upload);
         assert!(s.symbolicated);
         assert_eq!(
             s.frames,
-            ["game::tick+0x10", "euc_kernel::step+0x4", "main", "0x10"]
+            [
+                "game::tick+0x10",
+                "euc_kernel::step+0x4",
+                "main",
+                "0x7f0000000010"
+            ]
         );
-        let other = CrashUpload {
-            build_id: BuildId(0xb2).to_string(),
-            ..upload
-        };
+        // Another build of the same game has another id, and its table is not this one.
+        let mut other = upload.clone();
+        other.modules[0].id = module_id(0xb2);
         let s = index.symbolicate(&other);
         assert!(!s.symbolicated);
-        assert_eq!(s.frames[0], "0x2010");
+        assert_eq!(s.frames, other.frames);
+        // An upload from before modules parses and is passed through.
+        let old: CrashUpload = serde_json::from_str(
+            r#"{"build_id":"00000000000000b1","session":null,"gpu":"g","message":"",
+                "frames":["0x2010"],"recent_spans":[]}"#,
+        )
+        .unwrap();
+        assert!(old.modules.is_empty() && old.modules_are_valid());
+        let s = index.symbolicate(&old);
+        assert!(!s.symbolicated);
+        assert_eq!(s.frames, ["0x2010"]);
+    }
+
+    #[test]
+    fn an_upload_carries_no_load_address_and_no_module_name() {
+        let report = report_with_module();
+        for upload in [
+            CrashUpload::from_report(&report, "gpu", &[]),
+            CrashUpload::minimal(&report, "gpu", &[]),
+        ] {
+            let json = serde_json::to_string(&upload).unwrap();
+            assert!(
+                !json.contains("5555"),
+                "no address inside the module: {json}"
+            );
+            assert!(!json.contains("\"base\""), "{json}");
+            assert!(!json.contains("\"name\""), "{json}");
+            assert!(!json.contains("game"), "{json}");
+            // 0x5555_0000_0000 in decimal, in case a number carried it.
+            assert!(!json.contains("93820"), "{json}");
+            assert_eq!(upload.modules.len(), 1);
+            assert_eq!(upload.modules[0].id, module_id(0xb1));
+            assert!(upload.modules_are_valid());
+        }
+        let minimal = CrashUpload::minimal(&report, "gpu", &[]);
+        assert!(
+            minimal.is_minimal(),
+            "the id and the rebased frames are minimal"
+        );
+        assert_eq!(minimal.frames[0], "m0+0x2010", "a rebased frame is kept");
+        // The id as a string would be taken for a token; that is why it is a typed field.
+        assert!(looks_personal_value(&module_id(0xb1).to_string()));
+    }
+
+    #[test]
+    fn frames_must_name_listed_modules() {
+        let mut upload = CrashUpload::from_report(&report_with_module(), "gpu", &[]);
+        upload.frames.push("m1+0x10".into());
+        assert!(!upload.modules_are_valid());
+        upload.frames.pop();
+        upload.modules = vec![upload.modules[0].clone(); MAX_MODULES + 1];
+        assert!(!upload.modules_are_valid());
+        for bad in [
+            r#"[{"id":"zz","size":1}]"#,
+            r#"[{"id":"abcd","size":1}]"#,
+            r#"[{"id":"ABABABABABABABABABAB","size":1}]"#,
+            r#"[{"id":"abababababababababab"}]"#,
+            r#"[{"size":1}]"#,
+        ] {
+            let json = format!(
+                r#"{{"build_id":"dev","session":null,"gpu":"g","message":"","frames":[],"recent_spans":[],"modules":{bad}}}"#
+            );
+            assert!(serde_json::from_str::<CrashUpload>(&json).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_store_on_disk_is_read_and_a_bad_file_is_no_table() {
+        let root = std::env::temp_dir().join(format!("euc_tele_symstore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |id: &ModuleId, bytes: &[u8]| {
+            let path = root.join(symbols::store_symbols_path(id));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut frame = Vec::new();
+            euc_compress::compress_zstd(bytes, 3, None, &mut frame).unwrap();
+            std::fs::write(path, frame).unwrap();
+        };
+        write(&module_id(0xb1), &table(0xb1).encode());
+        // Filed under one id, but the table says another.
+        write(&module_id(0xb3), &table(0xb1).encode());
+        write(&module_id(0xb4), b"not a table");
+        let path = root.join(symbols::store_symbols_path(&module_id(0xb5)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not zstd").unwrap();
+        let index = SymbolIndex::from_store(&root);
+        assert!(index.has(&module_id(0xb1)));
+        for bad in [0xb2, 0xb3, 0xb4, 0xb5] {
+            assert!(!index.has(&module_id(bad)), "{bad:x}");
+        }
+        let upload = CrashUpload::from_report(&report_with_module(), "gpu", &[]);
+        let s = index.symbolicate(&upload);
+        assert!(s.symbolicated);
+        assert_eq!(s.frames[0], "game::tick+0x10");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -273,6 +442,10 @@ mod tests {
         assert_eq!(BuildId::parse(&upload.build_id), Some(BuildId(0xb1)));
         assert_eq!(upload.session, Some(12));
         assert_eq!(upload.frames, ["0x1004"]);
+        assert!(
+            upload.modules.is_empty(),
+            "a report without modules has none"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

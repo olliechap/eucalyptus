@@ -184,6 +184,9 @@ ron = "0.12"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 libloading = "0.9"
+# Exact: published symbol tables hold its output, and a golden pins them (TELE-06; MIT OR Apache-2.0). Used only by
+# euc_package's packer (reviews/tele06-plan-review.md, R10).
+rustc-demangle = "=0.1.28"
 # Unix signal handlers for the crash handler (MIT OR Apache-2.0).
 libc = "0.2"
 # UDP socket options for euc_platform's open_udp: dual stack, buffer sizes, DSCP (MIT OR Apache-2.0).
