@@ -1187,29 +1187,37 @@ fn wall_script(i: usize, t: u64) -> &'static [&'static str] {
 /// slide along the wall, in its own motion (the 16-client net soak's six findings).
 #[test]
 fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
-    let mut scene = Scene::with(
-        4,
-        CLEAN,
-        false,
-        with_anticheat(Setup {
-            server: wall_server,
-            client: wall_client,
-            place: Some(wall_place),
-            script_for: Some(wall_script),
-            ..Setup::pawn()
-        }),
-    );
-    scene.connect_and_own();
-    let watch = Watch::attach(&mut scene);
-    let p = pawn(&scene, 0);
-    scene.frames(240);
-    let end = scene
-        .server_world
-        .lock()
-        .unwrap()
-        .get::<ServerMotion>(p)
-        .copied()
-        .unwrap();
+    let end = |static_last_off: bool, pair_off: bool| {
+        euc_physics::faults::set_static_last_off(static_last_off);
+        euc_physics::faults::set_capsule_pair_off(pair_off);
+        let mut scene = Scene::with(
+            4,
+            CLEAN,
+            false,
+            with_anticheat(Setup {
+                server: wall_server,
+                client: wall_client,
+                place: Some(wall_place),
+                script_for: Some(wall_script),
+                ..Setup::pawn()
+            }),
+        );
+        scene.connect_and_own();
+        let watch = Watch::attach(&mut scene);
+        let p = pawn(&scene, 0);
+        scene.frames(240);
+        euc_physics::faults::set_static_last_off(false);
+        euc_physics::faults::set_capsule_pair_off(false);
+        let end = scene
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<ServerMotion>(p)
+            .copied()
+            .unwrap();
+        (watch, end)
+    };
+    let (watch, now) = end(false, false);
     // With the whole push reported, 12 samples were over (4.24 m/s against 4.2).
     assert_eq!(
         watch.count(ViolationKind::Movement, Severity::Review),
@@ -1217,12 +1225,20 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
         "{}",
         watch.summary()
     );
-    // Only what is reported changed, never where the pawn went (ACHT-12's C1): it squeezed past
-    // all three to the same place as before the change.
+    // ACHT-12 changed only what is reported, never where the pawn went (its C1). PHYS-21 moves
+    // it: the wall is resolved last, so the pawn ends each pinch outside the wall and squeezes
+    // past all three 1.2 cm less far. As main had it before PHYS-21 and PHYS-22 (the pin
+    // proof's switches) it ends where it did.
     assert_eq!(
-        (end.feet.0.x, end.feet.0.z),
+        (now.feet.0.x, now.feet.0.z),
+        (-3.4365234375, 0.0),
+        "{now:?}"
+    );
+    let (_, before) = end(true, true);
+    assert_eq!(
+        (before.feet.0.x, before.feet.0.z),
         (-3.4248046875, 0.0),
-        "{end:?}"
+        "{before:?}"
     );
 }
 

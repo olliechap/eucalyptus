@@ -1113,6 +1113,8 @@ impl SceneQuery {
         prediction: f32,
         filter: &QueryFilter,
     ) -> Vec<(f32, Vector, ColliderHandle, PushSource)> {
+        #[cfg(feature = "test-faults")]
+        crate::faults::count_contact_query();
         let aabb = shape.compute_aabb(at).loosened(prediction);
         let mut out = Vec::new();
         for tree in self.trees() {

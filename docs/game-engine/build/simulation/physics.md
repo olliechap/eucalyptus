@@ -645,7 +645,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** A character controller never ends a step inside static geometry when a position
 outside it exists. `Ctx::depenetrate` takes the first contact under its threshold, at most four
@@ -695,6 +695,26 @@ says a mixed client and server build sees corrections in pinches.
 **Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p
 euc_anticheat`; the 10-minute 16-client net soak with 0 `Review` on seeds 1, 2 and 3;
 `cargo run -p xtask -- ci`.
+
+**Built.** `depenetrate` in `character.rs` runs a second pass over static contacts only
+(`PushSource::Static`), deepest first with ties by collider handle, at most four times, when the
+first pass pushed out of a character or mover or used all four iterations. Its budget is what
+the first pass left plus the length of the first pass's character and mover pushes. ACHT-12's
+rule is unchanged and sees both passes' static pushes. `faults::set_static_last_off` (feature
+`test-faults`, dev-dependencies only) restores the single pass, and `faults::contact_queries`
+counts contact queries. Tests: 576 pinches (one character every 15°, four overlaps, a wall on
+the pusher's line and 0.3 and 0.6 off it, touching and 2 cm in) all end within 1 mm outside the
+wall, where 432 ended inside before, up to 27 cm; the step after a pinch, the pusher gone, moves
+the capsule less than 1 mm; a 10 cm wall is not tunnelled at 30 cm overlap; a narrow static
+pinch is finite, within two budgets and the same whichever order its colliders were added in
+(with equally deep walls the tie goes by collider handle); pinches end bit for bit in the same
+place in either order; an open field makes exactly the queries it made before, a pinch at most
+four more. ACHT-12's pinch tests now assert the push reported is a part of what moved (the wall's
+pop out to the skin is the rest) and keep their old assertions under the switches. The second
+variant's gameplay scene (three pawns turned 0.3, 0.45 and 0.6 rad into a fourth on a wall) gives
+no movement excess with or without PHYS-21 once PHYS-22's pushes are right, so its test is the
+physics one above. Pins it moved: listed with old and new values and attribution in the PR and in
+`ci-logs/phys21-22-pins.md`.
 
 ### PHYS-22 Capsule-capsule push normals at oblique offsets
 
