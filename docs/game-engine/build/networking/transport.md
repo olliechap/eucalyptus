@@ -1050,7 +1050,7 @@ changes, all made).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-18 | todo |
+| P3b | M | TRAN-18 | review |
 
 **Goal.** One IO thread cannot hold 150 clients sending once a frame at the help's 1,000 fps
 bound: about 2,500 datagrams a 60 Hz drain against 960 inbox slots, even with no flood. Filed by
@@ -1077,6 +1077,76 @@ Before any external playtest relies on the batched backend or ACHT-04's rotating
   reject) to tell the bench's 50 ms settle from an IO-thread shortfall.
 
 **Resolution.** Open. If the loss reproduces on quiet hardware, it blocks TRAN-19.
+
+**Built (2026-11-14).**
+- **Choice: inbox slots sized per thread from the connections it serves** (the first option).
+  The thread count is unchanged: `resolve_io_threads` already gives Linux one thread per 64
+  connections, and every other platform runs one thread, which no thread count can help.
+- **Sizing.** `io_slots(config, threads)` (`server_io.rs`, public): a thread's even share of
+  `net.max_connections` (`div_ceil`) times one 60 Hz drain at `net.recv_datagrams_per_s`
+  (`div_ceil(60)`, 34 at the defaults), plus TRAN-18's unconfirmed share of 240, plus the
+  receive batch of 64, clamped to 1,024 to `MAX_IO_SLOTS` (8,192). Each slot is `MAX_DATAGRAM`
+  (1,500 bytes). Memory per thread at the default 150 connections:
+
+  | IO threads | Slots a thread | MB a thread | MB in all |
+  |---|---|---|---|
+  | 1 | 5,404 | 8.1 | 8.1 |
+  | 2 | 2,854 | 4.3 | 8.6 |
+  | 3 | 2,004 | 3.0 | 9.0 |
+  | 4 | 1,596 | 2.4 | 9.6 |
+
+  About 54 KB a connection; at the cap a thread holds 12.3 MB, 49 MB at four.
+  `SocketInfo::io_slots` reports a server's slots a thread (0 for portable IO).
+- **Why the per-connection figure is `net.recv_datagrams_per_s`, not the 1,000 fps bound.** It is
+  what the endpoint would open from a connection, and it is twice the help's bound at the
+  default 2,000, which covers Linux's uneven `SO_REUSEPORT` hash: a thread holds twice its even
+  share of clients at 1,000 fps. A thread given more than that can still drop; the Risks say so.
+- **Flood budgets unchanged.** The added room is for confirmed peers only. TRAN-17's per-source
+  burst (an eighth, 120), TRAN-18's unconfirmed share (a quarter, 240) and its per-IP burst
+  clamp (60) stay fractions of the 960-slot inbox (`BASE_INBOX`), not of the larger one, so a
+  flood reaches the endpoint no faster than before. This keeps TRAN-18's step 3 at 240 slots
+  rather than a quarter of the new inbox; a reviewer may prefer the quarter.
+- **Assumption stated, not enforced.** The sizing assumes the endpoint drains each inbox at
+  least 60 times a second; a 30 Hz server holds half as many connections a thread.
+- **Tests.**
+  - Unit (`server_io.rs`):
+    - `io_slots_scale_with_the_connections_a_thread_serves`: the values above, the floor, the
+      cap, and that the flood budgets are the 960-slot inbox's; prints the memory per thread.
+    - `a_hundred_and_fifty_clients_at_the_bound_never_fill_an_inbox`: 120 drains on the default
+      configuration with 0 inbox and 0 source drops for 150 clients at 1,000 a second on one
+      thread, 100 (twice an even share) on a thread of three, 150 at 2,000 a second on one
+      thread, 50 at 2,000 on a thread of three, and 150 at 1,000 behind a distributed flood
+      that fills the unconfirmed share each drain; the old 960-slot inbox drops 1,590 of one
+      such drain.
+    - `a_default_server_queues_a_drain_from_150_clients_at_the_bound`: real loopback sockets,
+      `ServerUdpIo::bind` with the default configuration (3 threads of 2,004 slots on the
+      4-core test host), 150 confirmed clients send 17 datagrams each, one round at a time:
+      2,550 queued, 0 drops at every stage.
+  - ACHT-04's batched UDP bench (`euc_anticheat/tests/bench.rs`, `bench_server_tick_150_udp`)
+    reports, per kind of tick, the drops at each stage (per-source burst, unconfirmed-IP
+    bucket, unconfirmed share, inbox full, AEAD or parse reject), the settles that ran out at
+    50 ms, and the IO slots a thread.
+- **Bench (TRAN-18 review item).** 10 release runs of `bench_server_tick_150_udp` on a quiet
+  4-core host (the other threads held their runs), one IO thread of 5,404 slots; each run has
+  500 ticks of each kind, so each line has 10 runs. Logs: `ci-logs/tran19-bench/` in the
+  project files. The last 5 also count the OS receive buffer's drops (Linux's UDP
+  `RcvbufErrors`, machine-wide).
+  - **The IO thread never dropped an honest datagram.** 0 inbox drops in every run; the
+    per-source, per-IP and share drops all fell on flood kinds only.
+  - **Cost.** The flood adds 0.155 to 0.177 ms a tick (1.29 to 1.47% of the 12 ms tick, gate
+    2%), the rotating flooder 0.060 to 0.074 ms, the distributed one 0.066 to 0.083 ms. Run back
+    to back with main's build on the same host, main measured the same (0.165 to 0.168, 0.069 to
+    0.072, 0.074 to 0.076 ms), so TRAN-18's 0.044 ms was the other host, not this change.
+  - **The loss reproduces, and it is the OS buffer.** 4 of 10 runs lost one tick's inputs from
+    all 8 honest clients (8 of 4,000) in one rotating or distributed tick; clean and flooded
+    ticks never lost one. Each loss in the runs with the OS counter came with OS receive-buffer
+    drops in that kind of tick (1,528; 286; 2,751) and a settle that ran out at 50 ms. Runs
+    with no OS drops lost nothing. The bench sends its 8,192-datagram flood from 255 or 256
+    sockets faster than one IO thread reads (about 1.5 µs a datagram), the kernel buffer fills,
+    and the honest datagrams behind it go with it. It is not an IO-thread shortfall, so the
+    inbox sizing cannot fix it; main's build lost the same way in the comparison (16 and 8 in
+    one run). The Resolution stays Open for a person.
+- **Settings.** `net.io_threads`'s help states the new sizing; no setting is added.
 
 ### TRAN-20 Find the malformed packet every honest connection counts
 
