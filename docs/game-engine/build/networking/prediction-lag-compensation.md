@@ -1850,7 +1850,21 @@ the failing runs.
 - **Address layout alone.** With ASLR on (`randomize_va_space` 2), a pointer-ordered cause
   would vary from run to run, but each binary gave the same result every time.
 
+**Not ruled out: a stale build artefact** (the reviewer's hypothesis). The failing runs used one
+target directory shared by the checkout and the worktrees, with branches (`main` and REPL-10's
+work in progress) switched under it. Cargo judges a path crate fresh by file modification
+time, so a test binary can link an rlib built from other source. That fits everything above:
+- a binary that fails every time;
+- a different path or feature set passing, because each forces a different artefact;
+- a failure on REPL-10's branch too;
+- `compared: 0` with every counter 0;
+- a clean rebuild passing.
+
+If this is the cause, the fault is in the evidence method, not the engine.
+
 **Scope.**
+- When a failing build is found, first rebuild the same command into an empty target
+  directory and compare: a pass there points to a stale artefact.
 - Get a failing build again. Build the test binary with each of the feature sets above, from
   several checkout paths, and on the hosts the container lands on. Keep each failing binary
   and its cargo command.
