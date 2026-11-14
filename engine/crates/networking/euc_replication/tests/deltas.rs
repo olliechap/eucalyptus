@@ -587,8 +587,11 @@ fn static_entities_are_sent_once() {
         sent += s.last_send.deltas + s.last_send.full_states;
     }
     s.check_complete().unwrap();
-    assert_eq!(sent, n);
-    // One blackout tick while new statics go: each is resent once, after its loss.
+    // REPL-33: once with its `Spawn`, and once after the `Spawn` is delivered, since the first
+    // was sent before the client could hold it.
+    assert_eq!(sent, 2 * n);
+    // One blackout tick while new statics go: each is sent once more, after its `Spawn` is
+    // delivered, which also makes up for its loss.
     for k in 0..n {
         let e = s.spawn();
         s.server
@@ -611,6 +614,7 @@ fn static_entities_are_sent_once() {
         sent += s.last_send.deltas + s.last_send.full_states;
     }
     s.check_complete().unwrap();
+    // The first is lost; the one after delivery is the resend (REPL-33 adds nothing here).
     assert_eq!(sent, 2 * n);
 }
 
@@ -1039,7 +1043,9 @@ fn reused_index_never_reads_the_old_record() {
     let new_net = s.server.core.net_entity(new).unwrap();
     assert_eq!(new_net.index(), old_net.index());
     assert_ne!(new_net.generation(), old_net.generation());
-    assert_eq!((full, deltas), (clients as u32, 0));
+    // Full, never a delta against the old record; twice a client, the second after the new
+    // `Spawn` is delivered (REPL-33).
+    assert_eq!((full, deltas), (2 * clients as u32, 0));
     s.check_complete().unwrap();
 }
 
@@ -1076,6 +1082,7 @@ struct Sent {
     bytes: u64,
     unsettled_records: u64,
     unsettled_candidates: u64,
+    spawns_delivered: u64,
 }
 
 impl Sent {
@@ -1085,6 +1092,7 @@ impl Sent {
         self.bytes += r.bytes;
         self.unsettled_records += u64::from(r.unsettled_records);
         self.unsettled_candidates += u64::from(r.unsettled_candidates);
+        self.spawns_delivered += u64::from(r.spawns_delivered);
     }
 }
 
@@ -1114,6 +1122,7 @@ fn pinned_run(mode: euc_replication::SendMode, seed: u64) -> u64 {
 /// any loss rate, and the table of bytes a client the build spec quotes. An entity is unsettled
 /// after a loss guess or a move away from its owner, and costs a record only when its state
 /// then equals the acked one, so at 0% loss the only added records follow ownership moves.
+/// REPL-33 adds up to one record a spawn, once its `Spawn` is delivered.
 #[test]
 fn unsettled_records_are_a_small_share() {
     for loss in [0.0, 0.01, 0.3] {
@@ -1123,8 +1132,9 @@ fn unsettled_records_are_a_small_share() {
                 "loss {loss}, seed {seed}: {sent:?}; {} bytes a client",
                 sent.bytes / 3
             );
+            // REPL-33 adds at most one record a spawn, once it is delivered.
             assert!(
-                sent.unsettled_records * 50 <= sent.records,
+                sent.unsettled_records * 50 <= sent.records + sent.spawns_delivered * 50,
                 "loss {loss}, seed {seed}: {sent:?}"
             );
         }
@@ -1136,6 +1146,11 @@ fn unsettled_records_are_a_small_share() {
 /// `PINNED` for the deliberate REPL-24 change),
 /// before REPL-21; a rewrite of the send path that changes no behaviour keeps them (REPL-20 and
 /// REPL-07 reuse this pin, and a deliberate change updates it with a note why).
+///
+/// It is also the only guard of two REPL-33 rules no behavioural test can tell apart: a
+/// member's dropped flag is decided at send, not at ack (A3, mutation R5), and no entity is
+/// forced to be a candidate while its `Spawn` is undelivered (A2, mutation R6; the held-back
+/// list reaches it in this churn). Any future re-pin re-runs those two mutations.
 #[test]
 fn every_payload_sent_is_pinned() {
     let got = [
@@ -1145,6 +1160,21 @@ fn every_payload_sent_is_pinned() {
     ];
     println!("payload digests: {got:#018x?}");
     assert_eq!(got, PINNED);
+}
+
+/// REPL-33's pin proof: with its rule turned off (the `test-faults` hook), every digest is the
+/// one `main` had before it.
+#[test]
+fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
+    euc_replication::faults::set_delivery_rule_off(true);
+    let got = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::FullState, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    euc_replication::faults::set_delivery_rule_off(false);
+    println!("payload digests with the rule off: {got:#018x?}");
+    assert_eq!(got, BEFORE_REPL_33);
 }
 
 /// Generated on `main` at cbcacbc3 (before REPL-21, which kept them). REPL-24 changed the two
@@ -1160,7 +1190,18 @@ fn every_payload_sent_is_pinned() {
 /// as a record where the send used to count it covered with none. That is 4 records of 5,186
 /// in the first run and 6 of 4,232 in the third (`SendReport::unsettled_records`); the runs
 /// are over a lossy link, so every later byte differs too. The full-state digest is unchanged.
+/// REPL-33 changed the two delta-mode digests on purpose: a snapshot sent before the client was
+/// given the entity's `Spawn` makes no baseline, and the entity gets one record after its
+/// `Spawn` is delivered. Records 5,186 → 5,306 and 4,232 → 4,341 (119 and 126 spawns
+/// delivered); `with_the_delivery_rule_off_the_payloads_are_as_before_it` reproduces the old
+/// digests with the rule off. The full-state digest is unchanged.
 const PINNED: [u64; 3] = [
+    0xee00_edb5_49a3_6834,
+    0x5698_1fa0_6e7b_8098,
+    0x5d32_f2bc_a724_82bb,
+];
+/// `PINNED` on `main` before REPL-33.
+const BEFORE_REPL_33: [u64; 3] = [
     0xa6a5_9b26_e2b4_9d3d,
     0x5698_1fa0_6e7b_8098,
     0x3d26_6de6_a175_ecb6,

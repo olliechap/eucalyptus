@@ -49,6 +49,14 @@ const DEFAULT_TICK_RATE: u16 = 60;
 /// Owned entities per client per tick that resend every tick until acked; the rest resend on
 /// loss. REPL-07's accumulator replaces the cap.
 const OWNED_RESEND_CAP: usize = 8;
+/// How long an `events` message a client has not been given may wait before the connection
+/// ends with [`DisconnectReason::Timeout`] (REPL-33, A4): `net.timeout_s`'s default. The probe
+/// is one undelivered message, re-armed with the last one sent when it is delivered, so the
+/// oldest undelivered message ends the connection within twice this.
+/// Transport resends a reliable unit at least once a second, so an honest connection does not
+/// stall for this long; a path that drops one size of datagram, or a dead or hostile peer, does,
+/// and every later `Despawn`, `Ownership` and RPC is stuck behind it.
+const RELIABLE_STALL_TIMEOUT_S: u64 = 10;
 
 /// Where a parented entity's chain leads (REPL-26).
 enum Root {
@@ -149,6 +157,18 @@ struct ClientState {
     saturated: u64,
     /// Entities `judge` added this send only because they were unsettled.
     unsettled_judged: Vec<NetEntity>,
+    /// Spawned entities whose `Spawn` the client has not been given yet, with its message,
+    /// sorted by entity (REPL-33). A snapshot sent while an entity is listed makes no baseline:
+    /// the client may have dropped it before the `Spawn` applied.
+    undelivered: Vec<(NetEntity, MessageId)>,
+    /// An `events` message not yet delivered, with its send tick: its age bounds how long
+    /// `events` has stalled (REPL-33, A4).
+    stall_probe: Option<(MessageId, u64)>,
+    /// The last `events` message sent, with its send tick: the next probe when the probe is
+    /// delivered (REPL-33's review F2).
+    last_events: Option<(MessageId, u64)>,
+    /// This send's `Despawn`s, for [`forget_gone`]; empty between sends.
+    gone: Vec<NetEntity>,
     bytes: u64,
     sent_entities: u64,
     /// Snapshot messages in flight, oldest first, by `MessageId`.
@@ -664,6 +684,15 @@ impl ReplicationServer {
     pub fn set_budget_kbps(&mut self, avg: u32, peak: u32) {
         self.budget_avg = avg.saturating_mul(1024);
         self.budget_peak = peak.max(avg).saturating_mul(1024);
+    }
+
+    /// For tests: how many of `connection`'s entities have a `Spawn` not yet delivered
+    /// (REPL-33).
+    #[doc(hidden)]
+    pub fn undelivered_spawns(&self, connection: ConnectionId) -> usize {
+        self.clients
+            .get(&connection)
+            .map_or(0, |v| v.undelivered.len())
     }
 
     /// For tests and goldens: calls `f` with each entity `connection` holds and is relevant
@@ -1409,6 +1438,7 @@ impl ReplicationServer {
         cx.scratch.parts.clear();
         cx.scratch.spawn_msgs.clear();
         cx.scratch.facts_used = 0;
+        let mut stalled = Vec::new();
         for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
                 view.walked = false;
@@ -1425,6 +1455,12 @@ impl ReplicationServer {
             {
                 view.hello_acked = true;
             }
+            let delivered_below = conn.delivered_below(cx.channels.events);
+            if stalled_events(delivered_below, view, tick, cx.tick_rate) {
+                stalled.push(id);
+                continue;
+            }
+            resolve_spawns(delivered_below, view, &mut report);
             report.clients += 1;
             cx.id = id;
             cx.team = view.rel.team;
@@ -1438,6 +1474,16 @@ impl ReplicationServer {
         self.flush_rpcs(endpoint, &mut report);
         for view in self.clients.values_mut() {
             view.slot_set = false;
+        }
+        for id in stalled {
+            tracing::warn!(
+                connection = id.0,
+                timeout_s = RELIABLE_STALL_TIMEOUT_S,
+                "replication ended a client: an `events` message went undelivered too long"
+            );
+            endpoint.disconnect(id, DisconnectReason::Timeout);
+            self.clients.remove(&id);
+            report.reliable_stalls += 1;
         }
         self.free_retired();
         Ok(report)
@@ -1749,6 +1795,7 @@ impl ReplicationServer {
                 self.channels.rpc_unreliable
             }
         };
+        let tick = self.last_sent.unwrap_or(0);
         for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
                 continue;
@@ -1767,7 +1814,12 @@ impl ReplicationServer {
                     continue;
                 }
                 match put(conn, channel(reliable), bytes, report) {
-                    Put::Sent(_) => report.rpcs += 1,
+                    Put::Sent(msg) => {
+                        if reliable {
+                            arm_probe(view, msg, tick);
+                        }
+                        report.rpcs += 1;
+                    }
                     Put::Blocked if reliable => {
                         blocked = true;
                         view.rpc_out.swap(kept, i);
@@ -1788,7 +1840,12 @@ impl ReplicationServer {
                     put(conn, channel(m.reliable), &m.bytes, report)
                 };
                 match put {
-                    Put::Sent(_) => report.rpcs += 1,
+                    Put::Sent(msg) => {
+                        if m.reliable {
+                            arm_probe(view, msg, tick);
+                        }
+                        report.rpcs += 1;
+                    }
                     Put::Blocked if m.reliable => {
                         blocked = true;
                         if view.rpc_out.len() < MAX_QUEUED_RPCS {
@@ -2276,6 +2333,119 @@ fn forget_baselines(view: &mut ClientState, net: NetEntity, all: bool) {
     }
 }
 
+/// After this send's `Despawn`s: the client drops what it holds for each entity at its
+/// `Despawn`. If the entity comes back into view it keeps its NetEntity, and a snapshot of this
+/// stay acked after that would make a baseline the client no longer has (REPL-32), so its
+/// flights' members are dropped, in one walk for every `Despawn` of the send (the REPL-32
+/// review's N1). A next stay's `Spawn` gets its own undelivered entry (REPL-33).
+fn forget_gone(view: &mut ClientState) {
+    if view.gone.is_empty() {
+        return;
+    }
+    view.gone.sort_unstable();
+    let gone = &view.gone;
+    for m in view.members.iter_mut() {
+        if gone.binary_search(&m.net).is_ok() {
+            m.dropped = true;
+        }
+    }
+    if !view.undelivered.is_empty() {
+        view.undelivered
+            .retain(|(net, _)| gone.binary_search(net).is_err());
+    }
+    view.gone.clear();
+}
+
+/// Whether the rule of REPL-33 is on: always, unless a test turned it off to show what it
+/// changes.
+fn delivery_rule() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::delivery_rule_off() {
+        return false;
+    }
+    true
+}
+
+/// Whether `net`'s `Spawn` has not been given to the client yet (REPL-33).
+fn is_undelivered(view: &ClientState, net: NetEntity) -> bool {
+    !view.undelivered.is_empty() && view.undelivered.binary_search_by_key(&net, |e| e.0).is_ok()
+}
+
+fn list_undelivered(view: &mut ClientState, net: NetEntity, id: MessageId) {
+    match view.undelivered.binary_search_by_key(&net, |e| e.0) {
+        Ok(at) => view.undelivered[at].1 = id,
+        Err(at) => view.undelivered.insert(at, (net, id)),
+    }
+}
+
+/// Unlists every entity whose `Spawn` the client has now been given, and queues it: still
+/// unsettled, it gets one send whose ack can make its first baseline (REPL-33). Delivered, not
+/// acked: an ordered message acked behind a missing older one is not applied yet. Every `Spawn`
+/// goes on `events`, whose messages below `delivered_below` (transport's
+/// `Connection::delivered_below`) are delivered; one comparison an entry, in one pass.
+fn resolve_spawns(
+    delivered_below: Option<MessageId>,
+    view: &mut ClientState,
+    report: &mut SendReport,
+) {
+    let Some(below) = delivered_below else {
+        return;
+    };
+    if view.undelivered.is_empty() {
+        return;
+    }
+    let ClientState {
+        undelivered,
+        spawned,
+        queue,
+        ..
+    } = view;
+    undelivered.retain(|&(net, id)| {
+        if id.0 >= below.0 {
+            return true;
+        }
+        report.spawns_delivered += 1;
+        if let Some(sp) = spawned.get_mut(net) {
+            enqueue(queue, sp, net);
+        }
+        false
+    });
+}
+
+/// Notes `id`, an `events` message sent at `tick`: the last one sent, and the stall probe when
+/// there is none.
+fn arm_probe(view: &mut ClientState, id: MessageId, tick: u64) {
+    view.last_events = Some((id, tick));
+    if view.stall_probe.is_none() {
+        view.stall_probe = Some((id, tick));
+    }
+}
+
+/// Whether `events` has gone undelivered for [`RELIABLE_STALL_TIMEOUT_S`] (REPL-33, A4). When
+/// the probe is delivered, so is every older message, and the last message sent becomes the
+/// probe if it is not delivered yet: every undelivered message is then at or before it, and
+/// was sent no earlier than the old probe, which was delivered within the timeout. So the
+/// oldest undelivered message ends the connection within twice the timeout, whether or not
+/// anything more is sent.
+fn stalled_events(
+    delivered_below: Option<MessageId>,
+    view: &mut ClientState,
+    tick: u64,
+    hz: u16,
+) -> bool {
+    let Some(below) = delivered_below else {
+        return false;
+    };
+    let delivered = |probe: Option<(MessageId, u64)>| probe.is_some_and(|(id, _)| id.0 < below.0);
+    if delivered(view.stall_probe) {
+        view.stall_probe = view.last_events.filter(|_| !delivered(view.last_events));
+    }
+    let Some((_, at)) = view.stall_probe else {
+        return false;
+    };
+    tick.saturating_sub(at) > RELIABLE_STALL_TIMEOUT_S * u64::from(hz.max(1))
+}
+
 /// Transport acked (`true`) or lost `msg`: the baselines of its entities move.
 fn settle(view: &mut ClientState, msg: MessageId, acked: bool, now: u64) {
     let Ok(at) = view.flights.binary_search_by_key(&msg.0, |f| f.id.0) else {
@@ -2720,18 +2890,11 @@ fn send_client(
             continue;
         };
         match put(conn, events, &msg, report) {
-            Put::Sent(_) => {
+            Put::Sent(id) => {
+                arm_probe(view, id, tick);
                 view.spawned.remove(net);
                 set_owned(&mut view.owned, net, false);
-                // The client drops what it holds for the entity at its `Despawn`. If the
-                // entity comes back into view it keeps its NetEntity, and a snapshot of this
-                // stay acked after that would make a baseline the client no longer has
-                // (REPL-32).
-                for m in view.members.iter_mut() {
-                    if m.net == net {
-                        m.dropped = true;
-                    }
-                }
+                view.gone.push(net);
             }
             Put::Blocked => {
                 view.pending_despawn.extend_from_slice(&nets[k..]);
@@ -2739,12 +2902,15 @@ fn send_client(
                 break;
             }
             Put::Closed => {
+                forget_gone(view);
                 restore(cx, nets, spawns);
                 return;
             }
             Put::TooBig | Put::Failed => view.pending_despawn.push(net),
         }
     }
+
+    forget_gone(view);
 
     // 2. Spawns, in NetEntity order, each encoded once per facts value for every client. An
     // index is only reused once every view dropped it, so a reused index's `Despawn` always
@@ -2800,13 +2966,18 @@ fn send_client(
                 continue;
             };
             match put(conn, events, msg, report) {
-                Put::Sent(_) => {
+                Put::Sent(id) => {
+                    arm_probe(view, id, tick);
                     let reliable: Reliable = spawn
                         .comps
                         .iter()
                         .map(|(id, enc)| (*id, Some(enc.clone())))
                         .collect();
                     let slot = view.spawned.insert(net, reliable, true);
+                    if delivery_rule() {
+                        list_undelivered(view, net, id);
+                        view.spawned.hot_mut(slot).set_unsettled(true);
+                    }
                     set_owned(&mut view.owned, net, owned);
                     enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
                     view.dirty.push(net);
@@ -2881,7 +3052,10 @@ fn send_client(
                 continue;
             };
             match put(conn, events, &msg, report) {
-                Put::Sent(_) => report.ownership += 1,
+                Put::Sent(id) => {
+                    arm_probe(view, id, tick);
+                    report.ownership += 1;
+                }
                 Put::Blocked => {
                     view.ownership.extend_from_slice(&list[k..]);
                     block(report, &mut reliable);
@@ -3055,7 +3229,8 @@ fn send_client(
                 continue;
             };
             match put(conn, events, &msg, report) {
-                Put::Sent(_) => {
+                Put::Sent(msg_id) => {
+                    arm_probe(view, msg_id, tick);
                     view.spawned.reliable_mut(slot).insert(id, enc);
                 }
                 Put::Blocked => {
@@ -3956,8 +4131,9 @@ fn judge(cx: &SendCtx<'_>, view: &mut ClientState, net: NetEntity, slot: usize) 
     };
     let owned = facts & OWNS != 0;
     // The invariant (REPL-32): never covered without a send while a state newer than `acked`
-    // may be in flight. An unsettled entity is a candidate until a send to a non-owner goes.
-    if !owned && !needs && sp.unsettled() {
+    // may be in flight. An unsettled entity is a candidate until a send to a non-owner goes;
+    // not while its `Spawn` is undelivered, when no send can settle it (REPL-33, A2).
+    if !owned && !needs && sp.unsettled() && !is_undelivered(view, net) {
         view.unsettled_judged.push(net);
         needs = true;
     }
@@ -4039,6 +4215,9 @@ fn flush_plan(
             let start = view.member_base + view.members.len() as u64;
             for p in plan.iter() {
                 report.unsettled_records += u32::from(p.unsettled);
+                // Decided at send (REPL-33, A3): sent before the client was given the `Spawn`,
+                // it may have been dropped there, whenever its ack comes back.
+                let undelivered = is_undelivered(view, p.net);
                 if p.full {
                     report.full_states += 1;
                 } else {
@@ -4050,7 +4229,7 @@ fn flush_plan(
                     net: p.net,
                     full: p.full,
                     facts: p.facts,
-                    dropped: false,
+                    dropped: undelivered,
                 });
                 if let Some(slot) = view.spawned.slot(p.net) {
                     let sp = view.spawned.hot_mut(slot);
@@ -4058,7 +4237,7 @@ fn flush_plan(
                         tick,
                         facts: p.facts,
                     }));
-                    sp.set_unsettled(p.facts & OWNS != 0);
+                    sp.set_unsettled(p.facts & OWNS != 0 || undelivered);
                     // An owned entity resends every tick until acked, up to the cap.
                     if p.facts & OWNS != 0 {
                         if view.resend.len() < OWNED_RESEND_CAP {

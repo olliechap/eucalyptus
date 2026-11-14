@@ -230,6 +230,8 @@ struct SentPacket {
 struct MsgState {
     units_left: u32,
     state: AckState,
+    /// Its channel's index, for [`Connection::is_delivered`].
+    channel: u8,
 }
 
 /// A connection's traffic keys and wire identity.
@@ -557,7 +559,7 @@ impl Connection {
                     flushes: 0,
                     queued_bytes: msg.len(),
                 });
-                self.push_msg_state(1);
+                self.push_msg_state(1, channel.0);
             }
             Channel::Reliable { .. } => {
                 let frag = self.fragment_bytes();
@@ -600,7 +602,7 @@ impl Connection {
                     });
                 }
                 self.pending_reliable += msg.len();
-                self.push_msg_state(count as u32);
+                self.push_msg_state(count as u32, channel.0);
             }
         }
         self.next_msg += 1;
@@ -667,12 +669,58 @@ impl Connection {
             .map_or(AckState::Unknown, |s| s.state)
     }
 
+    /// Whether the peer has been given `id`, a message sent on `channel`. On a reliable ordered
+    /// channel, `Acked` once it and every older message on the channel are acked, since the peer
+    /// applies an ordered message only after every earlier one ([`Self::delivered_below`]);
+    /// `Pending` before, including a message acked behind a missing older one. That answer reads
+    /// the channel's queue, not the ring of message states, so it holds for any message ever sent
+    /// on the channel. Elsewhere the same as [`Self::is_acked`]. `Unknown` for an id never sent,
+    /// an id the ring says went on another channel, or an unordered message whose state left the
+    /// ring: never take it as delivered.
+    pub fn is_delivered(&self, channel: ChannelId, id: MessageId) -> AckState {
+        if id.0 >= self.next_msg {
+            return AckState::Unknown;
+        }
+        let in_ring =
+            id.0.checked_sub(self.msg_base)
+                .and_then(|i| self.msg_states.get(i as usize));
+        if in_ring.is_some_and(|s| s.channel != channel.0) {
+            return AckState::Unknown;
+        }
+        match self.delivered_below(channel) {
+            Some(below) if id.0 < below.0 => AckState::Acked,
+            Some(_) => AckState::Pending,
+            None => self.is_acked(id),
+        }
+    }
+
+    /// On a reliable ordered channel, the oldest message on it not yet delivered: every message
+    /// sent on `channel` with a lower id is acked, and so is every older one on the channel. The
+    /// next id to be sent when nothing on the channel is unacked. `None` for any other channel.
+    /// Acked units leave the front of a channel's queue at once, so its front is the oldest
+    /// unacked unit; reliable messages are split into units when queued.
+    pub fn delivered_below(&self, channel: ChannelId) -> Option<MessageId> {
+        let ordered = self
+            .layout
+            .get(channel)
+            .is_some_and(|d| d.kind == Channel::Reliable { ordered: true });
+        if !ordered {
+            return None;
+        }
+        Some(
+            self.send[usize::from(channel.0)]
+                .units
+                .front()
+                .map_or(MessageId(self.next_msg), |u| u.msg),
+        )
+    }
+
     /// Smoothed RTT in microseconds (0 before the first sample).
     pub fn srtt_us(&self) -> u64 {
         self.rtt.srtt_us() as u64
     }
 
-    fn push_msg_state(&mut self, units: u32) {
+    fn push_msg_state(&mut self, units: u32, channel: u8) {
         // Make room first, so the ring never outgrows the capacity it was made with.
         while self.msg_states.len() >= MESSAGE_STATES {
             self.msg_states.pop_front();
@@ -681,6 +729,7 @@ impl Connection {
         self.msg_states.push_back(MsgState {
             units_left: units,
             state: AckState::Pending,
+            channel,
         });
     }
 
