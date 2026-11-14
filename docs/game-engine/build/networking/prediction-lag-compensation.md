@@ -1890,6 +1890,31 @@ If this is the cause, the fault is in the evidence method, not the engine.
 **Review.** Filed by REPL-10's thread on the reviewer's ruling of 2026-11-14 (the build of
 `main` at c6b08cd5 above). It is on the P3b → P4 gate (verification build spec).
 
+**From TRAN-21 (2026-11-14).**
+- **What TRAN-21 explains.** The failure on REPL-10's branch: on a 320 ms round trip, past
+  transport's first loss limit (266 ms), no ack was ever taken, so replication's `Hello` was never
+  acked, REPL-10's join never started, and the client showed `compared: 0` with every counter 0.
+  Also why the test's lead assertion held on main: the lead was inflated by a 100% loss reading.
+  With the estimate right, the lead at 160 ms each way is 16, equal to the window, so the test
+  rested on the bug. TRAN-21 derives its link from the window instead (one way
+  `(ring + 3 − LEAD) × tick`, 216.7 ms), keeps the lead assertion at `ring + 2` or more, and
+  asserts the transport premise (srtt within 10% of the route, no spurious loss after warm-up).
+- **What it does not explain.** Why the result on main depended on the build. The scene is
+  deterministic (simulated `NetInstant`, seeded conditioner), so a threshold gives the same
+  outcome in every build of the same source; something in the binaries differed. The failing
+  main binaries showed the branch's exact signature, and the target directory was shared with
+  REPL-10's branch, which is what a test binary linking that branch's `euc_replication` rlib
+  would show. The stale-artefact hypothesis fits better than before; it is not proven.
+- **Before this WP closes** (reviewer's ruling, C14):
+  1. TRAN-21 is merged and the derived test passes on its merits in a fresh target directory,
+     with debug info off and on.
+  2. The stale-artefact cause is reproduced on purpose (build REPL-10's branch into a shared
+     target directory, switch back to main with source timestamps older than the artefacts, see
+     the recorded signature, and a clean rebuild passes), or this WP records the cause as
+     unproven with VER-14's fresh-target rule as the guard.
+  3. This WP states which of the two holds, and VER-14's fresh-target and feature-set check is in
+     `xtask ci` or on its board with an owner.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.

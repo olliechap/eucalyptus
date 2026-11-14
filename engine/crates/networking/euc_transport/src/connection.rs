@@ -34,6 +34,20 @@ const SENT_RING: usize = 1024;
 /// receive budget (TRAN-17): an honest peer cannot get 2^15 datagrams ahead within
 /// `net.timeout_s`, and an off-path spoofer lands inside it once in 131,072 tries.
 pub(crate) const MAX_SEQ_AHEAD: u64 = 1 << 15;
+/// The largest round trip transport supports (TRAN-21, a Resolution of the delegated review,
+/// 2026-11-14): with `rto` capped at 1 s the loss limit tops out at about 1.066 s, which leaves
+/// room for 4 × rttvar, the peer's ack delay and jitter. A connection whose least round trip
+/// over congestion control's 10 s window stays above it for its timeout ends with `Timeout`.
+pub const MAX_SUPPORTED_RTT_US: u64 = 800_000;
+/// Whether TRAN-21's late acks are off on this thread (`faults::set_late_ack_off`); always
+/// `false` without the `test-faults` feature.
+fn late_ack_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::late_ack_off() {
+        return true;
+    }
+    false
+}
 /// Message ids whose ack state is remembered.
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
@@ -218,6 +232,10 @@ struct SentPacket {
     live: bool,
     sent_at: NetInstant,
     acked: bool,
+    /// Declared lost by its timeout but still live: a late ack is still taken (TRAN-21).
+    lost: bool,
+    /// The loss window's bucket the verdict was counted in, for a late ack to take it back.
+    lost_bucket: u64,
     /// Datagram bytes, for path MTU discovery.
     size: u16,
     /// A path MTU probe: its loss is not packet loss.
@@ -282,6 +300,8 @@ pub struct Connection {
     send_rate: Window<10>,
     recv_rate: Window<10>,
     loss: Window<20>,
+    /// Since when the least round trip has been above [`MAX_SUPPORTED_RTT_US`] (TRAN-21, C7).
+    rtt_over_since: Option<NetInstant>,
     pub(crate) stats: TransportStats,
     pub(crate) last_recv: NetInstant,
     last_send: Option<NetInstant>,
@@ -421,6 +441,7 @@ impl Connection {
             send_rate: Window::new(100_000),
             recv_rate: Window::new(100_000),
             loss: Window::new(250_000),
+            rtt_over_since: None,
             stats,
             last_recv: init.now,
             last_send: None,
@@ -499,6 +520,70 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn spare_bodies(&mut self) -> &mut FreeList {
         &mut self.bodies
+    }
+
+    /// TRAN-21's tests drive acks and loss scans by hand.
+    #[cfg(test)]
+    pub(crate) fn test_on_ack(&mut self, now: NetInstant, at: NetInstant, seq: u64, newest: bool) {
+        self.on_ack(now, at, seq, newest, 0);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_scan_losses(&mut self, now: NetInstant) {
+        self.scan_losses(now);
+    }
+
+    /// The next packet's sequence number.
+    #[cfg(test)]
+    pub(crate) fn test_next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// A sent record's units, if the ring still holds `seq` and it is live.
+    #[cfg(test)]
+    pub(crate) fn test_units(&self, seq: u64) -> Option<Vec<(u8, u16)>> {
+        let rec = &self.sent[(seq % SENT_RING as u64) as usize];
+        (rec.seq == seq && rec.live).then(|| rec.units.clone())
+    }
+
+    /// A sent record's (live, lost, probe), if the ring still holds `seq`.
+    #[cfg(test)]
+    pub(crate) fn test_record(&self, seq: u64) -> Option<(bool, bool, bool)> {
+        let rec = &self.sent[(seq % SENT_RING as u64) as usize];
+        (rec.seq == seq).then_some((rec.live, rec.lost, rec.probe))
+    }
+
+    /// RTT samples taken, the current RTO, bytes of reliable data unacked, and the loss
+    /// window's (sent, lost) at `now`.
+    #[cfg(test)]
+    pub(crate) fn test_rtt_samples(&self) -> u64 {
+        self.rtt.samples()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_srtt_us(&self) -> f64 {
+        self.rtt.srtt_us()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_rto_us(&self) -> u64 {
+        self.rtt.rto_us(u64::from(self.config.min_rto_ms) * 1000)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_loss_limit_us(&self) -> u64 {
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        self.rtt.rto_us(min_rto) + 2 * min_rto
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_pending_reliable(&self) -> usize {
+        self.pending_reliable
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_loss(&self, now: NetInstant) -> (u64, u64) {
+        self.loss.sum(now)
     }
 
     /// Starts the path MTU search again, so the next flush may probe.
@@ -713,6 +798,13 @@ impl Connection {
                 .front()
                 .map_or(MessageId(self.next_msg), |u| u.msg),
         )
+    }
+
+    /// Whether the least round trip has stayed above [`MAX_SUPPORTED_RTT_US`] for longer than
+    /// the connection's timeout at `now` (TRAN-21, C7).
+    pub(crate) fn rtt_unsupported(&self, now: NetInstant) -> bool {
+        self.rtt_over_since
+            .is_some_and(|t| now.since(t) > self.timeout_us)
     }
 
     /// Smoothed RTT in microseconds (0 before the first sample).
@@ -1239,19 +1331,44 @@ impl Connection {
         }
         rec.acked = true;
         let sent_at = rec.sent_at;
-        let (size, probe) = (rec.size, rec.probe);
-        self.pmtu.on_ack(now, seq, size);
+        let (size, probe, late, bucket) = (rec.size, rec.probe, rec.lost, rec.lost_bucket);
         if probe {
+            // A probe declared lost was ended then, so this is a live probe's ack (C2).
+            self.pmtu.on_ack(now, seq, size);
             return;
+        }
+        if late {
+            // Declared lost by its timeout, yet it arrived (TRAN-21): the verdict was spurious.
+            // Its units settle and it gives a sample, so an estimate below the round trip grows
+            // to it. The loss is taken back from the bucket that counted it, and path MTU
+            // discovery keeps the verdict it was given.
+            self.stats.spurious_losses += 1;
+            self.loss.take_back(now, bucket, 1);
+        } else {
+            self.pmtu.on_ack(now, seq, size);
         }
         let units = std::mem::take(&mut rec.units);
         let msgs = std::mem::take(&mut rec.msgs);
         self.stats.packets_acked += 1;
-        // An arrival before the acked packet left cannot happen on one clock: no sample.
-        if newest && at >= sent_at {
+        // An arrival before the acked packet left cannot happen on one clock: no sample. Only
+        // the newest ack in a packet gives one (Karn: a packet number is sent once), and none
+        // older than the connection's timeout (C3).
+        if newest && at >= sent_at && at.since(sent_at) <= self.timeout_us {
             let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
             self.rtt.sample(rtt);
             self.cc.on_rtt(now, rtt);
+            // Judged on the path's least round trip over congestion control's window, not on
+            // `srtt`: queuing, jitter and the peer's tick lift `srtt` a few milliseconds over
+            // the path, so a link at the bound itself would read past it (TRAN-21, C7).
+            if self
+                .cc
+                .min_rtt_us(now)
+                .is_some_and(|m| m > MAX_SUPPORTED_RTT_US)
+            {
+                self.rtt_over_since.get_or_insert(now);
+            } else {
+                self.rtt_over_since = None;
+            }
         }
         for &(ch, id) in &units {
             let sc = &mut self.send[usize::from(ch)];
@@ -1304,7 +1421,7 @@ impl Connection {
             let seq = self.scan_from;
             let i = (seq % SENT_RING as u64) as usize;
             let rec = &mut self.sent[i];
-            if rec.seq != seq || !rec.live || rec.acked {
+            if rec.seq != seq || !rec.live || rec.acked || rec.lost {
                 self.scan_from += 1;
                 continue;
             }
@@ -1312,14 +1429,24 @@ impl Connection {
                 break;
             }
             self.scan_from += 1;
-            rec.live = false;
             let (size, probe) = (rec.size, rec.probe);
-            self.pmtu.on_lost(seq, size, self.next_seq);
             if probe {
+                rec.live = false;
+                self.pmtu.on_lost(seq, size, self.next_seq);
                 continue;
             }
+            // Lost by its timeout, but its ack may still come (TRAN-21): the record stays live
+            // with its units, so a late ack gives a round-trip sample and settles them. Its
+            // unreliable messages get their one verdict now.
+            self.pmtu.on_lost(seq, size, self.next_seq);
+            if late_ack_off() {
+                rec.live = false;
+                rec.units.clear();
+            } else {
+                rec.lost = true;
+                rec.lost_bucket = self.loss.bucket(now);
+            }
             let msgs = std::mem::take(&mut rec.msgs);
-            rec.units.clear();
             self.stats.packets_lost += 1;
             self.loss.add(now, 0, 1);
             for m in &msgs {
@@ -1436,8 +1563,10 @@ impl Connection {
         }
         let seq = self.next_seq;
         let slot = (seq % SENT_RING as u64) as usize;
-        if self.sent[slot].live && !self.sent[slot].acked {
-            // Leave the ring's oldest packet to its own ack or timeout.
+        if self.sent[slot].live && !self.sent[slot].acked && !self.sent[slot].lost {
+            // Leave the ring's oldest packet to its own ack or timeout. One already declared
+            // lost has had its timeout: the probe takes its slot and it ends silently, as on a
+            // wrap in `build_packet` (TRAN-21 review, F1).
             return;
         }
         let mut body = std::mem::take(&mut self.body);
@@ -1462,6 +1591,7 @@ impl Connection {
         rec.seq = seq;
         rec.live = true;
         rec.acked = false;
+        rec.lost = false;
         rec.sent_at = now;
         rec.size = datagram.len() as u16;
         rec.probe = true;
@@ -1483,7 +1613,11 @@ impl Connection {
         let max_body = usize::from(self.pmtu.current()) - HEADER_BYTES - TAG_BYTES;
         let seq = self.next_seq;
         let slot = (seq % SENT_RING as u64) as usize;
-        if self.sent[slot].live && !self.sent[slot].acked {
+        if self.sent[slot].live && !self.sent[slot].acked && self.sent[slot].lost {
+            // The ring wrapped before a late ack of a packet already declared lost came.
+            self.sent[slot].live = false;
+            self.sent[slot].units.clear();
+        } else if self.sent[slot].live && !self.sent[slot].acked {
             // The ring wrapped before this packet was acked or timed out.
             self.sent[slot].live = false;
             let (old_seq, size) = (self.sent[slot].seq, self.sent[slot].size);
@@ -1605,6 +1739,7 @@ impl Connection {
         rec.seq = seq;
         rec.live = true;
         rec.acked = false;
+        rec.lost = false;
         rec.sent_at = now;
         rec.size = out.len() as u16;
         rec.probe = false;

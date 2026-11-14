@@ -667,7 +667,9 @@ impl Endpoint {
     fn run_timeouts(&mut self, now: NetInstant) {
         let mut expired = Vec::new();
         for c in self.slots.iter().flatten() {
-            if c.is_connected() && now.since(c.last_recv) > c.timeout_us {
+            // Silence, or a round trip past what transport supports for as long (TRAN-21).
+            if c.is_connected() && (now.since(c.last_recv) > c.timeout_us || c.rtt_unsupported(now))
+            {
                 expired.push((c.id, DisconnectReason::Timeout));
             }
         }
@@ -3077,5 +3079,316 @@ mod tests {
         assert_eq!(server.counters().connections_opened, 0);
         assert!(server.limiter.iter().any(|(_, last)| *last == poll_now));
         assert!(server.limiter.iter().all(|(_, last)| *last != stamp));
+    }
+
+    // TRAN-21: late acks. The server's connection is driven by hand after the handshake: the
+    // client is never polled again, so no ack arrives but the ones a test makes.
+
+    /// Sends `msg` on `channel` from the server's connection and flushes at `now`; the
+    /// sequence numbers of the packets that carried reliable units.
+    fn sent_with_units(
+        server: &mut Endpoint,
+        sid: ConnectionId,
+        now: NetInstant,
+        send: Option<(u8, &[u8])>,
+    ) -> Vec<u64> {
+        let before = server.connection(sid).unwrap().test_next_seq();
+        if let Some((ch, msg)) = send {
+            server
+                .connection_mut(sid)
+                .unwrap()
+                .send(ChannelId(ch), msg)
+                .unwrap();
+        }
+        server.flush(now).unwrap();
+        let conn = server.connection(sid).unwrap();
+        (before..conn.test_next_seq())
+            .filter(|&q| conn.test_units(q).is_some_and(|u| !u.is_empty()))
+            .collect()
+    }
+
+    fn acked(conn: &mut Connection) -> Vec<MessageId> {
+        std::mem::take(&mut conn.acked_events)
+    }
+
+    fn lost(conn: &mut Connection) -> Vec<MessageId> {
+        std::mem::take(&mut conn.lost_events)
+    }
+
+    #[test]
+    fn a_late_ack_settles_its_units_and_not_its_messages() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let conn = server.connection_mut(sid).unwrap();
+        acked(conn);
+        lost(conn);
+        let lost_at_start = conn.stats().packets_lost;
+        let reliable = conn.send(ChannelId(1), &[7; 50]).unwrap();
+        let unreliable = conn.send(ChannelId(0), &[9; 10]).unwrap();
+        let before = conn.test_next_seq();
+        server.flush(t0).unwrap();
+        let conn = server.connection_mut(sid).unwrap();
+        let first = before;
+        assert!(conn.test_units(first).is_some_and(|u| u.len() == 1));
+        // Past the loss limit: declared lost, the unreliable message given its verdict.
+        let late = t0.add_micros(conn.test_loss_limit_us() + 1_000);
+        conn.test_scan_losses(late);
+        assert_eq!(lost(conn), vec![unreliable]);
+        // (The handshake's last packets were never acked either.)
+        assert!(conn.stats().packets_lost > lost_at_start);
+        let window_lost = conn.test_loss(late).1;
+        let samples = conn.test_rtt_samples();
+        // The ack comes after all.
+        conn.test_on_ack(late, late, first, true);
+        assert_eq!(acked(conn), vec![reliable], "the reliable message, once");
+        assert!(lost(conn).is_empty());
+        assert_eq!(conn.test_pending_reliable(), 0);
+        assert_eq!(conn.stats().spurious_losses, 1);
+        assert_eq!(
+            conn.test_rtt_samples(),
+            samples + 1,
+            "a late ack gives a sample"
+        );
+        assert_eq!(
+            conn.test_loss(late).1,
+            window_lost - 1,
+            "the verdict is taken back"
+        );
+        // A second ack of it does nothing.
+        conn.test_on_ack(late, late, first, true);
+        assert!(acked(conn).is_empty());
+        assert_eq!(conn.stats().spurious_losses, 1);
+    }
+
+    #[test]
+    fn a_probe_declared_lost_is_ended_and_its_late_ack_ignored() {
+        // C2: path MTU discovery has its own verdict, so a probe is not kept for a late ack.
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let conn = server.connection_mut(sid).unwrap();
+        conn.restart_pmtu();
+        let before = conn.test_next_seq();
+        server.flush(t0).unwrap();
+        let conn = server.connection_mut(sid).unwrap();
+        let probe = (before..conn.test_next_seq())
+            .find(|&q| conn.test_record(q).is_some_and(|r| r.2))
+            .expect("a probe was sent");
+        let late = t0.add_micros(conn.test_loss_limit_us() + 1_000);
+        conn.test_scan_losses(late);
+        assert_eq!(conn.test_record(probe), Some((false, false, true)), "ended");
+        let (spurious, mtu) = (conn.stats().spurious_losses, conn.max_unreliable_bytes());
+        conn.test_on_ack(late, late, probe, true);
+        assert_eq!(conn.stats().spurious_losses, spurious);
+        assert_eq!(
+            conn.max_unreliable_bytes(),
+            mtu,
+            "the late ack raises nothing"
+        );
+    }
+
+    #[test]
+    fn a_unit_acked_late_and_through_its_resend_settles_once() {
+        // R0 is never acked, so R1 stays queued behind it once acked: its original is acked
+        // late and its resend after, and it must settle once.
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        acked(server.connection_mut(sid).unwrap());
+        let rto = server.connection(sid).unwrap().test_rto_us();
+        let limit = server.connection(sid).unwrap().test_loss_limit_us();
+        let r0 = sent_with_units(&mut server, sid, t0, Some((1, &[1; 80])));
+        let t1 = t0.add_micros(rto / 3);
+        let r1 = sent_with_units(&mut server, sid, t1, Some((1, &[2; 30])));
+        let t2 = t0.add_micros(rto + 1);
+        let r0_again = sent_with_units(&mut server, sid, t2, None);
+        let t3 = t1.add_micros(rto + 1);
+        let r1_again = sent_with_units(&mut server, sid, t3, None);
+        assert_eq!(
+            (r0.len(), r1.len(), r0_again.len(), r1_again.len()),
+            (1, 1, 1, 1)
+        );
+        let conn = server.connection_mut(sid).unwrap();
+        assert_eq!(
+            conn.test_units(r1_again[0]),
+            conn.test_units(r1[0]),
+            "the resend carries R1 alone"
+        );
+        let late = t1.add_micros(limit + 1_000);
+        conn.test_scan_losses(late);
+        assert_eq!(conn.test_pending_reliable(), 110);
+        conn.test_on_ack(late, late, r1[0], true);
+        assert_eq!(acked(conn).len(), 1);
+        assert_eq!(conn.test_pending_reliable(), 80, "R1 settled");
+        conn.test_on_ack(late, late, r1_again[0], true);
+        assert!(acked(conn).is_empty(), "no second Acked");
+        assert_eq!(conn.test_pending_reliable(), 80, "and no second settle");
+    }
+
+    #[test]
+    fn a_late_ack_only_in_the_ack_bits_settles_and_gives_no_sample() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        acked(server.connection_mut(sid).unwrap());
+        let r = sent_with_units(&mut server, sid, t0, Some((1, &[3; 20])));
+        let conn = server.connection_mut(sid).unwrap();
+        let late = t0.add_micros(conn.test_loss_limit_us() + 1_000);
+        conn.test_scan_losses(late);
+        let samples = conn.test_rtt_samples();
+        conn.test_on_ack(late, late, r[0], false);
+        assert_eq!(acked(conn).len(), 1);
+        assert_eq!(
+            conn.test_rtt_samples(),
+            samples,
+            "only the newest ack samples"
+        );
+        assert_eq!(conn.stats().spurious_losses, 1);
+    }
+
+    #[test]
+    fn an_ack_older_than_the_timeout_settles_and_gives_no_sample() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        acked(server.connection_mut(sid).unwrap());
+        let r = sent_with_units(&mut server, sid, t0, Some((1, &[4; 20])));
+        let conn = server.connection_mut(sid).unwrap();
+        let old = t0.add_micros(conn.timeout_us + 1_000);
+        conn.test_scan_losses(old);
+        let samples = conn.test_rtt_samples();
+        conn.test_on_ack(old, old, r[0], true);
+        assert_eq!(acked(conn).len(), 1, "the ack proves receipt");
+        assert_eq!(conn.test_rtt_samples(), samples, "but is too old to sample");
+    }
+
+    #[test]
+    fn a_spurious_loss_is_taken_back_only_from_its_own_bucket() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let r = sent_with_units(&mut server, sid, t0, Some((1, &[5; 20])));
+        let limit = server.connection(sid).unwrap().test_loss_limit_us();
+        let lost_at = t0.add_micros(limit + 1_000);
+        server
+            .connection_mut(sid)
+            .unwrap()
+            .test_scan_losses(lost_at);
+        // Six seconds on, past the 5 s window: a real loss, then the first one's late ack.
+        let t1 = lost_at.add_millis(6_000);
+        let x = sent_with_units(&mut server, sid, t1, Some((1, &[6; 20])));
+        assert_eq!(x.len(), 1);
+        let t2 = t1.add_micros(limit + 1_000);
+        let conn = server.connection_mut(sid).unwrap();
+        conn.test_scan_losses(t2);
+        let lost_before = conn.test_loss(t2).1;
+        assert!(lost_before >= 1);
+        conn.test_on_ack(t2, t2, r[0], true);
+        assert_eq!(conn.stats().spurious_losses, 1);
+        assert_eq!(
+            conn.test_loss(t2).1,
+            lost_before,
+            "its bucket left the window: nothing is taken back, and the real loss stays"
+        );
+    }
+
+    /// Feeds the server's connection one hand-made sample a second for `secs` seconds, each
+    /// `rtt(i)` milliseconds; whether the supported-round-trip rule had ended it at each second.
+    fn judged(rtt: impl Fn(u64) -> u64, secs: u64) -> (Vec<bool>, f64) {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let mut over = Vec::new();
+        for i in 0..secs {
+            let t = t0.add_millis(1_000 * (i + 1));
+            let seq = sent_with_units(&mut server, sid, t, Some((1, &[3; 8])))[0];
+            let at = t.add_millis(rtt(i));
+            let conn = server.connection_mut(sid).unwrap();
+            conn.test_on_ack(at, at, seq, true);
+            over.push(conn.rtt_unsupported(at));
+        }
+        let srtt = server.connection(sid).unwrap().test_srtt_us();
+        (over, srtt)
+    }
+
+    #[test]
+    fn the_supported_round_trip_is_judged_on_the_least_round_trip() {
+        // F2: every fifth sample is 790 ms and the rest 900, so `srtt` stays above 800 ms while
+        // the least round trip in congestion control's 10 s window is 790: the connection holds.
+        let (over, srtt) = judged(|i| if i % 5 == 0 { 790 } else { 900 }, 25);
+        assert!(srtt > 800_000.0, "srtt {srtt} us");
+        assert!(over.iter().all(|o| !o), "{over:?}");
+        // Every sample at 900 ms: the handshake's loopback sample leaves the 10 s window first,
+        // then the least round trip is over 800 ms, and the connection ends once it has been
+        // over for the timeout (10 s), not before.
+        let (over, _) = judged(|_| 900, 25);
+        let first = over.iter().position(|o| *o).expect("ended");
+        assert!((19..=21).contains(&first), "after {first} s: {over:?}");
+        assert!(over[first..].iter().all(|o| *o));
+    }
+
+    #[test]
+    fn a_probe_takes_the_slot_of_a_lost_record() {
+        // F1: a record declared lost has had its timeout, so it does not hold back a probe due
+        // in its slot; it ends silently, as on a wrap.
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        acked(server.connection_mut(sid).unwrap());
+        let r = sent_with_units(&mut server, sid, t0, Some((1, &[8; 20])));
+        let limit = server.connection(sid).unwrap().test_loss_limit_us();
+        let t1 = t0.add_micros(limit + 1_000);
+        server.connection_mut(sid).unwrap().test_scan_losses(t1);
+        assert_eq!(
+            server.connection(sid).unwrap().test_record(r[0]),
+            Some((true, true, false)),
+            "lost and still live"
+        );
+        // Up to the packet whose slot is the lost record's.
+        while server.connection(sid).unwrap().test_next_seq() < r[0] + 1_024 {
+            server
+                .connection_mut(sid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            server.flush(t1).unwrap();
+        }
+        let conn = server.connection_mut(sid).unwrap();
+        assert_eq!(conn.test_next_seq(), r[0] + 1_024);
+        let lost = conn.stats().packets_lost;
+        conn.restart_pmtu();
+        server.flush(t1).unwrap();
+        let conn = server.connection_mut(sid).unwrap();
+        assert_eq!(
+            conn.test_record(r[0] + 1_024),
+            Some((true, false, true)),
+            "the probe went out in the lost record's slot"
+        );
+        assert_eq!(
+            conn.stats().pmtu_probes_sent,
+            1,
+            "the restarted search's first probe"
+        );
+        assert_eq!(conn.stats().packets_lost, lost, "no loss counted twice");
+        conn.test_on_ack(t1, t1, r[0], true);
+        assert_eq!(conn.stats().spurious_losses, 0, "its late ack is ignored");
+    }
+
+    #[test]
+    fn a_lost_record_ends_silently_when_the_ring_wraps_and_its_late_ack_is_ignored() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        acked(server.connection_mut(sid).unwrap());
+        let r = sent_with_units(&mut server, sid, t0, Some((1, &[8; 20])));
+        // Everything sent so far is declared lost.
+        let limit = server.connection(sid).unwrap().test_loss_limit_us();
+        let t1 = t0.add_micros(limit + 1_000);
+        server.connection_mut(sid).unwrap().test_scan_losses(t1);
+        let lost_before = server.connection(sid).unwrap().stats().packets_lost;
+        // A ring's worth of packets at one instant, so none of them is declared lost: each
+        // wraps over an older record, the lost ones among them not to be counted again.
+        let start = server.connection(sid).unwrap().test_next_seq();
+        while server.connection(sid).unwrap().test_next_seq() < start + 1_024 {
+            server
+                .connection_mut(sid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            server.flush(t1).unwrap();
+        }
+        let conn = server.connection_mut(sid).unwrap();
+        assert_eq!(conn.test_next_seq(), start + 1_024, "the ring wrapped once");
+        assert_eq!(
+            conn.stats().packets_lost,
+            lost_before,
+            "no loss counted twice"
+        );
+        conn.test_on_ack(t1, t1, r[0], true);
+        assert!(acked(conn).is_empty(), "its slot holds another packet now");
+        assert_eq!(conn.stats().spurious_losses, 0);
     }
 }

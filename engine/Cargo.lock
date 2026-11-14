@@ -1897,6 +1897,7 @@ dependencies = [
  "euc_platform",
  "euc_reflect",
  "euc_tls",
+ "euc_transport",
  "euc_transport_attrs",
  "euc_transport_macros",
  "euc_verify_harness",

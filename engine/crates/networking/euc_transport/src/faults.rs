@@ -1,0 +1,20 @@
+//! Test-only fault switches (TRAN-21). Compiled only with the `test-faults` feature, which no
+//! shipped build turns on.
+
+use std::cell::Cell;
+
+thread_local! {
+    static LATE_ACK_OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
+/// a packet declared lost by its timeout is ended then, its units cleared, so a late ack of it
+/// is ignored and takes nothing back from the loss ratio. Only for the pin proofs that show
+/// what TRAN-21 moved, and the tests that show what it fixed.
+pub fn set_late_ack_off(off: bool) {
+    LATE_ACK_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn late_ack_off() -> bool {
+    LATE_ACK_OFF.with(Cell::get)
+}

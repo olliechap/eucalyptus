@@ -1953,24 +1953,61 @@ fn a_predicted_shot_is_confirmed_by_its_key() {
     }
 }
 
-/// NETC-07: at a 320 ms round trip, past the 21-tick prediction window, a shot's server entity
-/// arrives after the window has passed its tick. Expiry waits for the server to be heard past
-/// it, so the shot is confirmed by its key, never expired and spawned again.
+/// NETC-07: past the prediction window, a shot's server entity arrives after the window has
+/// passed its tick. Expiry waits for the server to be heard past it, so the shot is confirmed by
+/// its key, never expired and spawned again.
+///
+/// The link is derived, not chosen: a client predicts `LEAD` ticks ahead of the server and hears
+/// it one way later, so its lead is `LEAD` plus the one-way delay in ticks. One way is set to
+/// the window plus 3 ticks less `LEAD`, so the lead clears the window with margin (TRAN-21: the
+/// lead used to be inflated by a round-trip estimate that never followed a long route).
 #[test]
 fn a_shot_at_a_long_round_trip_is_confirmed_not_expired() {
+    let ring = PredictionConfig::default().ring_ticks() as u64;
+    let one_way_ms = ((ring + 3 - LEAD) * TICK_US) as f32 / 1_000.0;
     let mut s = Scene::new(
-        |seed| link(seed as u64, 0.0, 160.0),
+        move |seed| link(seed as u64, 0.0, one_way_ms),
         PredictionConfig::default(),
     );
     s.shots(true, true);
-    s.run(300);
-    let ring = s.clients[0].predict.config().ring_ticks() as u64;
+    s.run(100);
+    // The first round trip's packets are declared lost before the first sample and taken back
+    // when their acks arrive (N1 seeds the estimate from the handshake); none after that.
+    let warm: Vec<u64> = (0..2)
+        .map(|i| {
+            let conn = s.conn(i).expect("connected");
+            let t = s.server_endpoint.connection(conn).unwrap().stats();
+            t.spurious_losses
+        })
+        .collect();
+    s.run(200);
     for (i, c) in s.clients.iter().enumerate() {
         let lead = c.predict.newest_tick().unwrap() - c.core.server_tick().unwrap();
-        assert!(lead > ring, "client {i}: lead {lead}, window {ring}");
+        assert!(
+            lead >= ring + 2,
+            "client {i}: lead {lead}, window {ring}, {one_way_ms} ms each way"
+        );
         let stats = c.predict.stats();
         assert!(stats.spawns_confirmed >= 2, "client {i}: {stats:?}");
         assert_eq!(stats.spawns_expired, 0, "client {i}: {stats:?}");
+        // The transport's estimate follows the route, and nothing it heard late counted as lost.
+        let conn = s.conn(i).expect("connected");
+        let t = s.server_endpoint.connection(conn).unwrap().stats();
+        let rtt = 2.0 * one_way_ms;
+        assert!(
+            (t.srtt_ms - rtt).abs() <= rtt * 0.1,
+            "client {i}: srtt {} ms on a {rtt} ms route",
+            t.srtt_ms
+        );
+        assert_eq!(
+            t.spurious_losses, warm[i],
+            "client {i}: none after warm-up, {t:?}"
+        );
+        println!(
+            "client {i}: {one_way_ms} ms each way, lead {lead}, window {ring}, srtt {} ms, \
+             {} spurious in warm-up",
+            t.srtt_ms, warm[i]
+        );
     }
 }
 

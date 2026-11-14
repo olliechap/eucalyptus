@@ -16,6 +16,10 @@ default = []
 # dev connect tokens (TRAN-04; never read from settings), and the `net_*` agent surface (TRAN-06),
 # which `euc_engine_mcp` registers.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# Test-only fault switches (TRAN-21): `faults::set_late_ack_off` restores the behaviour before
+# TRAN-21 for pin proofs. Never in a shipped build; replication and netcode turn it on only in
+# their dev-dependencies.
+test-faults = []
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -37,6 +41,8 @@ serde_json = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The pin proofs and late-ack tests use the fault switch.
+euc_transport = { path = ".", features = ["test-faults"] }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_input = { workspace = true }
