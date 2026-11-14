@@ -1601,6 +1601,7 @@ dependencies = [
  "euc_transport",
  "getrandom 0.4.3",
  "prost",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tonic",

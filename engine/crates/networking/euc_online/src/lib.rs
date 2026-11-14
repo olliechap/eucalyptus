@@ -40,7 +40,7 @@ pub mod dev;
 mod fake;
 pub mod grpc_web;
 mod grpc_web_transport;
-mod http1;
+pub mod http1;
 pub mod join;
 mod region;
 pub mod session;

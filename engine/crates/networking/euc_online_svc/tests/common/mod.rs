@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod fake_api;
+
 use std::sync::Arc;
 
 use euc_online::{wire, AccountId};

@@ -7,13 +7,15 @@
 //! account runs under the store's one lock, so a write racing a deletion cannot bring data back.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use euc_online::social::{Social, SocialExport};
 use euc_online::{
     AccountId, MintConfig, MintLimits, PlatformLink, PlayerProfile, ProfileBytes, SessionHost,
-    SessionRecord, PROFILE_BYTES_MAX,
+    SessionId, SessionRecord, PROFILE_BYTES_MAX,
 };
+
+use crate::fleet::{Fleet, FleetServer, Placements, StaticFleet};
 
 /// How long an auth token lasts.
 pub const AUTH_TOKEN_LIFE_S: u64 = 60 * 60;
@@ -101,6 +103,26 @@ pub trait SocialStore: Send + Sync + 'static {
         caller: AccountId,
         op: &mut dyn FnMut(&mut Social, &SessionHost, &mut MintLimits),
     ) -> Result<(), StoreError>;
+    /// [`SocialStore::sessions`] with the sessions' placements too (ONLN-05), under the same
+    /// lock.
+    fn placements(
+        &self,
+        caller: AccountId,
+        op: &mut dyn FnMut(&mut Social, &SessionHost, &mut MintLimits, &mut Placements),
+    ) -> Result<(), StoreError>;
+    /// Stores what allocation `ticket` for `session` gave (`None`: it failed), under the lock,
+    /// whoever's call started it. Returns a server to release now, outside the lock: one for a
+    /// session that ended while it was allocated.
+    fn finish_allocation(
+        &self,
+        session: SessionId,
+        ticket: u64,
+        server: Option<FleetServer>,
+    ) -> Result<Option<FleetServer>, StoreError>;
+    /// The servers of ended sessions, each once, to release outside the lock.
+    fn take_released(&self) -> Vec<FleetServer>;
+    /// Where sessions run; `None` when sessions are not configured.
+    fn fleet(&self) -> Option<Arc<dyn Fleet>>;
 }
 
 /// Where accounts live. Every call takes the time from the caller's clock.
@@ -156,6 +178,26 @@ struct State {
     residency_region: String,
     /// What private sessions name and the mint buckets (ONLN-04); none when not configured.
     sessions: Option<(SessionHost, MintLimits)>,
+    /// Where sessions run, and each live session's server (ONLN-05).
+    fleet: Option<Arc<dyn Fleet>>,
+    placements: Placements,
+}
+
+impl State {
+    /// Ends the placements of the sessions that ended in the last operation: their servers are
+    /// queued for release, and a released server's mint bucket goes with it.
+    fn settle(&mut self) {
+        let ended = self.social.take_ended();
+        if ended.is_empty() {
+            return;
+        }
+        let freed = self.placements.end(&ended);
+        if let Some((_, limits)) = self.sessions.as_mut() {
+            for server in freed {
+                limits.remove_server(server);
+            }
+        }
+    }
 }
 
 /// A residency region that is not a region id ([`euc_online::valid_residency_region`]).
@@ -226,10 +268,37 @@ impl MemoryStore {
     /// Turns private sessions on: they name `host`, and minting is limited by `mint`.
     pub fn with_sessions(self, host: SessionHost, mint: MintConfig) -> Self {
         let mut state = self.state.into_inner().unwrap_or_else(|p| p.into_inner());
+        let fleet: Arc<dyn Fleet> = Arc::new(StaticFleet::new(host.server));
         state.sessions = Some((host, MintLimits::new(mint)));
+        state.placements.shared_server = fleet.is_static();
+        state.fleet = Some(fleet);
         Self {
             state: Mutex::new(state),
         }
+    }
+
+    /// Sessions run where `fleet` allocates them (ONLN-05), in place of the session host's one
+    /// server. Call after [`MemoryStore::with_sessions`].
+    pub fn with_fleet(self, fleet: Arc<dyn Fleet>) -> Self {
+        let mut state = self.state.into_inner().unwrap_or_else(|p| p.into_inner());
+        state.placements.shared_server = fleet.is_static();
+        state.fleet = Some(fleet);
+        Self {
+            state: Mutex::new(state),
+        }
+    }
+
+    /// Live placements, for tests.
+    pub fn placements_len(&self) -> usize {
+        self.lock().map(|s| s.placements.len()).unwrap_or(0)
+    }
+
+    /// Server mint buckets held, for tests.
+    pub fn server_buckets(&self) -> usize {
+        self.lock()
+            .ok()
+            .and_then(|s| s.sessions.as_ref().map(|(_, l)| l.server_buckets()))
+            .unwrap_or(0)
     }
 
     /// Sets the mint limits, with fresh buckets (tests and dev runs).
@@ -464,6 +533,7 @@ impl AccountStore for MemoryStore {
         }
         state.tombstones.insert(account, now_s);
         state.social.remove_account(account);
+        state.settle();
         Ok(())
     }
 }
@@ -482,6 +552,7 @@ impl SocialStore for MemoryStore {
             accounts, social, ..
         } = &mut *state;
         op(social, &Accounts(accounts));
+        state.settle();
         Ok(())
     }
 
@@ -491,6 +562,8 @@ impl SocialStore for MemoryStore {
         if let Some((_, limits)) = state.sessions.as_mut() {
             limits.sweep(now_s.saturating_mul(1000));
         }
+        state.placements.sweep(now_s);
+        state.settle();
         Ok(())
     }
 
@@ -513,7 +586,50 @@ impl SocialStore for MemoryStore {
         } = &mut *state;
         let (host, limits) = sessions.as_mut().ok_or(StoreError::SessionsOff)?;
         op(social, host, limits);
+        state.settle();
         Ok(())
+    }
+
+    fn placements(
+        &self,
+        caller: AccountId,
+        op: &mut dyn FnMut(&mut Social, &SessionHost, &mut MintLimits, &mut Placements),
+    ) -> Result<(), StoreError> {
+        let mut state = self.lock()?;
+        if !state.accounts.contains_key(&caller) {
+            return Err(StoreError::Unauthenticated);
+        }
+        let State {
+            social,
+            sessions,
+            placements,
+            ..
+        } = &mut *state;
+        let (host, limits) = sessions.as_mut().ok_or(StoreError::SessionsOff)?;
+        op(social, host, limits, placements);
+        state.settle();
+        Ok(())
+    }
+
+    fn finish_allocation(
+        &self,
+        session: SessionId,
+        ticket: u64,
+        server: Option<FleetServer>,
+    ) -> Result<Option<FleetServer>, StoreError> {
+        let mut state = self.lock()?;
+        let live = state.social.session_live(session);
+        Ok(state.placements.finish(session, ticket, server, live))
+    }
+
+    fn take_released(&self) -> Vec<FleetServer> {
+        self.lock()
+            .map(|mut s| s.placements.take_released())
+            .unwrap_or_default()
+    }
+
+    fn fleet(&self) -> Option<Arc<dyn Fleet>> {
+        self.lock().ok().and_then(|s| s.fleet.clone())
     }
 }
 

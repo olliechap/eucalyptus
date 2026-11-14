@@ -23,9 +23,7 @@ use std::net::SocketAddr;
 
 use euc_transport::{ClientId, ConnectToken, Key, TokenMinter};
 
-#[cfg(any(test, feature = "tools"))]
-use crate::join::SessionJoinKey;
-use crate::join::{JoinKey, JoinToken};
+use crate::join::{JoinKey, JoinToken, SessionJoinKey};
 use crate::social::Social;
 use crate::{
     wire, AccountId, ModeId, PartyId, RegionId, RegionTable, Session, SessionId, StatusCode,
@@ -112,6 +110,9 @@ impl SessionError {
 pub struct Sessions {
     by_party: BTreeMap<PartyId, Session>,
     party_of: BTreeMap<SessionId, PartyId>,
+    /// Sessions ended since the last [`Social::take_ended`], so the services can release each
+    /// one's server outside the lock (ONLN-05).
+    ended: Vec<SessionId>,
 }
 
 impl Sessions {
@@ -119,6 +120,7 @@ impl Sessions {
     pub(crate) fn end(&mut self, party: PartyId) -> Option<Session> {
         let session = self.by_party.remove(&party)?;
         self.party_of.remove(&session.id);
+        self.ended.push(session.id);
         Some(session)
     }
 
@@ -254,6 +256,17 @@ impl Social {
     pub fn session_export(&mut self, account: AccountId, now_s: u64) -> Option<Session> {
         let party = self.live_party_of(account, now_s)?;
         self.sessions.by_party.get(&party).cloned()
+    }
+
+    /// The sessions that ended since the last call, each once, in the order they ended: by
+    /// `EndSession`, the party's end, a deletion or an idle sweep.
+    pub fn take_ended(&mut self) -> Vec<SessionId> {
+        std::mem::take(&mut self.sessions.ended)
+    }
+
+    /// Whether session `id` is live.
+    pub fn session_live(&self, id: SessionId) -> bool {
+        self.sessions.party_of.contains_key(&id)
     }
 
     /// The sessions held, for tests.
@@ -446,9 +459,8 @@ impl SessionHost {
         }
     }
 
-    /// The key the server hosting `session` checks join tokens with. ONLN-05 hands it over at
-    /// allocation; until then only tests and dev tools read it.
-    #[cfg(any(test, feature = "tools"))]
+    /// The key the server hosting `session` checks join tokens with, which the fleet hands it
+    /// at allocation (ONLN-05). The master join key never leaves the host.
     pub fn session_join_key(&self, session: SessionId) -> SessionJoinKey {
         self.join_key.session_key(session)
     }
@@ -512,7 +524,21 @@ impl MintLimits {
         client: ClientId,
         now_ms: u64,
     ) -> Result<ConnectToken, MintError> {
-        self.charge(account, host.server, now_ms)?;
+        self.mint_for(host, host.server, account, session, client, now_ms)
+    }
+
+    /// [`MintLimits::mint`] for a token naming `server`, the server the fleet allocated to
+    /// `session` (ONLN-05), charged to that server's own bucket.
+    pub fn mint_for(
+        &mut self,
+        host: &SessionHost,
+        server: SocketAddr,
+        account: AccountId,
+        session: SessionId,
+        client: ClientId,
+        now_ms: u64,
+    ) -> Result<ConnectToken, MintError> {
+        self.charge(account, server, now_ms)?;
         let created = now_ms / 1000;
         let expires = created.saturating_add(host.token_lifetime_s);
         let user_data = JoinToken::seal(
@@ -524,7 +550,7 @@ impl MintLimits {
         host.minter
             .mint_random(
                 client,
-                &[host.server],
+                &[server],
                 created,
                 host.token_lifetime_s,
                 host.token_timeout_s,
@@ -608,6 +634,17 @@ impl MintLimits {
             rate.refill(b, now_ms);
             b.units < rate.full()
         });
+    }
+
+    /// Drops `server`'s bucket, when the fleet released it (ONLN-05): an address a later
+    /// server reuses starts with a fresh bucket, and the map holds only live servers.
+    pub fn remove_server(&mut self, server: SocketAddr) {
+        self.servers.remove(&server);
+    }
+
+    /// Server buckets held.
+    pub fn server_buckets(&self) -> usize {
+        self.servers.len()
     }
 
     /// Account buckets held.
