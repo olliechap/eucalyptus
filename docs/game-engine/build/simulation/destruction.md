@@ -106,6 +106,11 @@ bench; dormant objects cost nothing.
 **Scope.** `DestructionLog` with replay, compaction and late join; relevance classes. Gate: runtime
 determinism and late-join tests.
 
+**From REPL-10.** Replication's join sends replicated entities on `blob` as `SpawnBatch` (kind
+9). No generic `blob` catch-up API exists: this WP, or a REPL WP filed with it, adds one as a new
+kind on `blob`, under the joiner's budget with the same ack rule
+(`reviews/repl10-plan-review.md`, C12).
+
 **Spec.** Task slicing step 11.
 
 ### DEST-10 Rewind integration

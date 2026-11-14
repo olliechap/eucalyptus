@@ -1147,6 +1147,18 @@ fn a_block_or_record_past_a_limit_is_refused() {
         &records(&tick_bytes(&[(1, vec![(0, ownership)])]), 1),
         "`Ownership` in a replay",
     );
+    // REPL-10: a record never carries a `SpawnBatch` (kind 9), and no tag names `blob`.
+    let batch = message(|w| {
+        w.write_bits(9, 8).unwrap();
+        w.write_bits(1, 64).unwrap();
+        w.write_bits(0, 32).unwrap();
+        w.write_bits(0, 32).unwrap();
+        w.write_bits(0, 16).unwrap();
+    });
+    refused(
+        &records(&tick_bytes(&[(1, vec![(0, batch)])]), 1),
+        "`SpawnBatch`",
+    );
     let slot = message(|w| {
         w.write_bits(5, 8).unwrap();
         w.write_bits(1, 64).unwrap();

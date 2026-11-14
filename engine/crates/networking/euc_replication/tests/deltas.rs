@@ -1178,8 +1178,10 @@ fn every_payload_sent_is_pinned() {
     assert_eq!(got, PINNED);
 }
 
-/// REPL-33's pin proof: with its rule turned off (the `test-faults` hook), every digest is the
-/// one `main` had before it.
+/// REPL-33's pin proof: with its rule turned off (the `test-faults` hook), every digest was the
+/// one `main` had before it. TRAN-21 and REPL-10 moved them since; with late acks ignored and
+/// REPL-10's burst hook (`EUC_REPL10_BURST_JOIN=1`) they are `BEFORE_REPL_33` again
+/// (`ci-logs/repl10-pins.log`).
 #[test]
 fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
     euc_replication::faults::set_delivery_rule_off(true);
@@ -1194,8 +1196,10 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
 }
 
 /// TRAN-21's pin proof: with late acks ignored again (the transport's `test-faults` switch), every
-/// digest is the one `main` had before it: the pinned runs, the runs with REPL-33's rule off, and
-/// the by-value runs.
+/// digest is the one this build had before it: the pinned runs, the runs with REPL-33's rule off,
+/// and the by-value runs. REPL-10 merged after TRAN-21, so "before" here is REPL-10's digests as
+/// first pinned on a tree without TRAN-21; with REPL-10's burst hook as well
+/// (`EUC_REPL10_BURST_JOIN=1`) they are `main`'s before both (`ci-logs/repl10-pins.log`).
 #[test]
 fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
     euc_transport::faults::set_late_ack_off(true);
@@ -1221,7 +1225,7 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
     euc_transport::faults::set_late_ack_off(false);
     println!("before TRAN-21: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_21);
-    assert_eq!(rule_off, BEFORE_REPL_33);
+    assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_21);
     assert_eq!(by_value, [BEFORE_TRAN_21[0], BEFORE_TRAN_21[2]]);
 }
 
@@ -1243,40 +1247,49 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
 /// `Spawn` is delivered. Records 5,186 → 5,306 and 4,232 → 4,341 (119 and 126 spawns
 /// delivered); `with_the_delivery_rule_off_the_payloads_are_as_before_it` reproduces the old
 /// digests with the rule off. The full-state digest is unchanged.
-/// TRAN-21 changed the two delta-mode digests on purpose: a packet declared lost whose ack then
-/// arrives (through a later ack's bits, after the ack carrying it was lost, or after reordering)
-/// is taken back as a spurious loss. Snapshots are unreliable and keep `Lost`, so REPL-32's
-/// unsettled path runs as before: unsettled records 106 → 107 (seed 21) and 101 → 100 (seed 7).
-/// The digests move through the reliable units on `events` the late ack settles (REPL-33's
-/// delivered point and fewer `events` resends), and through the new round-trip samples, which
-/// change the resend timeout and congestion control's available bandwidth. The runs report
-/// `spurious_losses` > 0 (see `Sent`); `with_late_acks_ignored_the_payloads_are_as_before_tran_21`
-/// reproduces the old digests with late acks ignored. The full-state digest is unchanged.
+/// REPL-10 changed all three on purpose, through the join path and the `Hello`'s version byte
+/// only: the scene's entities exist before the first send, so they reach the client as
+/// `SpawnBatch`es on `blob` instead of `Spawn`s on `events`, and every later byte differs. With
+/// the burst hook (`EUC_REPL10_BURST_JOIN=1`: the catch-up set as one burst on `events`, version
+/// 4 in the `Hello`) the digests before it reproduce (`ci-logs/repl10-pins.log`).
+///
+/// TRAN-21 (merged before REPL-10) changed the two delta-mode digests on purpose: a packet
+/// declared lost whose ack then arrives is taken back as a spurious loss. Snapshots are
+/// unreliable and keep `Lost`, so REPL-32's unsettled path runs much as before. The digests move
+/// through the reliable units on `events` the late ack settles (REPL-33's delivered point and
+/// fewer `events` resends), and through the new round-trip samples, which change the resend
+/// timeout and congestion control's available bandwidth. The runs report `spurious_losses` > 0
+/// (see `Sent`); `with_late_acks_ignored_the_payloads_are_as_before_tran_21` reproduces the
+/// digests before it with late acks ignored.
 const PINNED: [u64; 3] = [
-    0x5841_ff42_7f62_819d,
-    0x5698_1fa0_6e7b_8098,
-    0x3944_e9a6_be87_9a21,
+    0xbba7_d785_f270_3014,
+    0x62df_53be_b4c9_61d6,
+    0x3be4_0fd1_9c4f_a46d,
 ];
-/// The digests with REPL-33's rule off. They were `BEFORE_REPL_33` until TRAN-21, which moved
-/// the third (seed 7) on purpose, as it moved `PINNED`; seed 21's run with the rule off has no
-/// late ack that changes a send.
+/// The digests with REPL-33's rule off.
 const RULE_OFF: [u64; 3] = [
-    0xa6a5_9b26_e2b4_9d3d,
-    0x5698_1fa0_6e7b_8098,
-    0xdc74_7dd7_db5e_5ee6,
+    0xba07_fb47_7ce0_4f3e,
+    0x62df_53be_b4c9_61d6,
+    0xcb40_738e_668f_b8d0,
 ];
-/// `PINNED` on `main` before TRAN-21.
+/// `PINNED` and `RULE_OFF` before TRAN-21 (REPL-10's first pins).
 const BEFORE_TRAN_21: [u64; 3] = [
-    0xee00_edb5_49a3_6834,
-    0x5698_1fa0_6e7b_8098,
-    0x5d32_f2bc_a724_82bb,
+    0x392b_26a0_f44f_726b,
+    0x62df_53be_b4c9_61d6,
+    0xa266_c4da_89e8_8a53,
 ];
-/// `PINNED` on `main` before REPL-33 (and before TRAN-21).
-const BEFORE_REPL_33: [u64; 3] = [
-    0xa6a5_9b26_e2b4_9d3d,
-    0x5698_1fa0_6e7b_8098,
-    0x3d26_6de6_a175_ecb6,
+const RULE_OFF_BEFORE_TRAN_21: [u64; 3] = [
+    0xba07_fb47_7ce0_4f3e,
+    0x62df_53be_b4c9_61d6,
+    0x7ca2_7327_bc08_afc8,
 ];
+// Before REPL-10 (TRAN-21's pins): [0x5841_ff42_7f62_819d, 0x5698_1fa0_6e7b_8098,
+// 0x3944_e9a6_be87_9a21]; with the rule off [0xa6a5_9b26_e2b4_9d3d, 0x5698_1fa0_6e7b_8098,
+// 0xdc74_7dd7_db5e_5ee6].
+// Before TRAN-21 and REPL-10: [0xee00_edb5_49a3_6834, 0x5698_1fa0_6e7b_8098,
+// 0x5d32_f2bc_a724_82bb]; with the rule off, `BEFORE_REPL_33`.
+// `BEFORE_REPL_33`, `PINNED` before REPL-33: [0xa6a5_9b26_e2b4_9d3d, 0x5698_1fa0_6e7b_8098,
+// 0x3d26_6de6_a175_ecb6].
 // Before REPL-32: [0x1559_9b5a_6797_c6bd, 0x5698_1fa0_6e7b_8098, 0x666b_780d_9cc0_3c75].
 // Before REPL-07: [0x719b_48da_5675_2f0d, 0x5698_1fa0_6e7b_8098, 0x4434_a5ed_e62b_4cba].
 // Before REPL-05: [0xb49b_6ccb_fd01_122f, 0x09bc_197a_4a8a_5cc6, 0x5704_5eb6_827f_4d0c].

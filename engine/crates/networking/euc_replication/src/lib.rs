@@ -197,7 +197,8 @@ pub use rpc::{
 pub use server::{EncodedComponent, ReplayStatus, ReplicationServer, SendMode, Snapshot};
 pub use sink::{ReplicationSink, SinkId, SinkRemoval, SinkValue};
 pub use state::{
-    ApplyReport, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState, SendReport,
+    ApplyReport, JoinStatus, NetDespawned, NetEntityMap, NetOwnership, NetSpawned, ReplicatedState,
+    SendReport,
 };
 #[cfg(feature = "tools")]
 pub use surface::ReplSurface;

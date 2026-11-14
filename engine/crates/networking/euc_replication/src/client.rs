@@ -18,7 +18,8 @@ use crate::state::{
 use crate::wire::{
     self, check_padding, protocol, read_component_count, read_component_id, read_net_entity, Hello,
     DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE, KIND_HELLO, KIND_OWNERSHIP, KIND_RPC,
-    KIND_SPAWN, MAX_NACK, RING_TICKS, RPC_ABOUT_BITS, RPC_HEADER_BITS, WIRE_VERSION,
+    KIND_SPAWN, KIND_SPAWN_BATCH, MAX_NACK, RING_TICKS, RPC_ABOUT_BITS, RPC_HEADER_BITS,
+    WIRE_VERSION,
 };
 use crate::{
     ComponentNetId, NetClass, NetEntity, NetId, NetReplicate, Owner, RegisteredComponent,
@@ -131,6 +132,78 @@ pub struct ReplicationClient {
     rpc_filled: Vec<u16>,
     /// Whether `receive` leaves the inboxes for [`Self::clear_rpc_inboxes`] (the plugin).
     rpc_hold: bool,
+    // The join (REPL-10).
+    join: JoinProgress,
+}
+
+/// The most a `SpawnBatch`'s `seq` may run ahead of the lowest one not yet received. A server
+/// keeps at most 32 KB of batches unacked, under two thousand of them; past this a batch is
+/// refused, so the set of batches received out of order stays small.
+const MAX_BATCH_LEAD: u32 = 1 << 16;
+
+/// Which of the join's `SpawnBatch`es have arrived. `blob` is unordered, so the batch that
+/// says `remaining` 0 can come before an earlier one: the join is over when every `seq` up to
+/// that batch's has arrived.
+#[derive(Debug, Default)]
+struct JoinProgress {
+    /// The lowest `seq` not received.
+    next: u32,
+    /// The ones received above it.
+    ahead: BTreeSet<u32>,
+    /// The `seq` of the batch that said `remaining` 0.
+    last: Option<u32>,
+    /// The newest batch received, and its `remaining`.
+    newest: Option<(u32, u32)>,
+    done: bool,
+}
+
+impl JoinProgress {
+    /// Whether a batch of `seq` and `remaining` can follow what has arrived.
+    fn check(&self, seq: u32, remaining: u32) -> Result<(), ReplicationError> {
+        if self.done {
+            return Err(protocol("a `SpawnBatch` after the join's last"));
+        }
+        if seq < self.next || self.ahead.contains(&seq) {
+            return Err(protocol("a `SpawnBatch` sequence number twice"));
+        }
+        if seq - self.next > MAX_BATCH_LEAD {
+            return Err(protocol("a `SpawnBatch` far ahead of the ones before it"));
+        }
+        if self.last.is_some_and(|k| seq > k) {
+            return Err(protocol("a `SpawnBatch` after the join's last"));
+        }
+        if remaining == 0 {
+            if self.last.is_some() {
+                return Err(protocol("two last `SpawnBatch`es"));
+            }
+            if self.newest.is_some_and(|(n, _)| n > seq) {
+                return Err(protocol("a last `SpawnBatch` before a later one"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Records a checked batch.
+    fn take(&mut self, seq: u32, remaining: u32) {
+        if remaining == 0 {
+            self.last = Some(seq);
+        }
+        if self.newest.is_none_or(|(n, _)| seq > n) {
+            self.newest = Some((seq, remaining));
+        }
+        if seq == self.next {
+            self.next += 1;
+            while self.ahead.remove(&self.next) {
+                self.next += 1;
+            }
+        } else {
+            self.ahead.insert(seq);
+        }
+        if self.last.is_some_and(|k| self.next > k) {
+            self.done = true;
+            self.ahead.clear();
+        }
+    }
 }
 
 impl std::fmt::Debug for ReplicationClient {
@@ -186,7 +259,25 @@ impl ReplicationClient {
             buckets: Buckets::default(),
             rpc_filled: Vec::new(),
             rpc_hold: false,
+            join: JoinProgress::default(),
         }
+    }
+
+    /// Whether the join is still in progress (REPL-10): `Some(n)` from the connection until
+    /// every catch-up batch has arrived, with `n` the number of entities the newest batch said
+    /// were still to come (`u32::MAX` before the first batch), then `None`. For a loading
+    /// screen only: nothing should gate on the number. Entities too large to send are not
+    /// counted, and ones that enter the client's view after its first send are ordinary
+    /// spawns, in neither. `None` while playing a replay.
+    pub fn catching_up(&self) -> Option<u32> {
+        if self.join.done {
+            return None;
+        }
+        Some(
+            self.join
+                .newest
+                .map_or(u32::MAX, |(_, remaining)| remaining),
+        )
     }
 
     /// Queues a `ToServer` RPC for the next [`Self::send`], with the newest server tick heard.
@@ -322,8 +413,12 @@ impl ReplicationClient {
         self.sinks.add(registry.components(), sink)
     }
 
-    /// Sends the `Hello` once connected; applies `events` messages in order, then `rpc_unreliable`
-    /// ones, then each `SnapshotMsg`. RPCs go into their [`crate::RpcInbox`]es, which the call
+    /// Sends the `Hello` once connected; takes the server's `Hello`, then every `SpawnBatch` on
+    /// `blob`, then the rest of `events` in order, then `rpc_unreliable` messages, then each
+    /// `SnapshotMsg`. A batch goes first because the server sends nothing about a batch's
+    /// entity before the batch is acked: whatever `events` holds about one, its batch is here.
+    /// A `SpawnBatch` before the `Hello` or on another channel, or anything else on `blob`,
+    /// disconnects. RPCs go into their [`crate::RpcInbox`]es, which the call
     /// first empties of the previous call's (under the plugin, only once a tick has run since),
     /// so gameplay reads them during the next tick; any fault
     /// in a server RPC is a protocol error. A refused server `Hello` or a malformed `events` message disconnects and
@@ -388,8 +483,38 @@ impl ReplicationClient {
         }
         self.unmap_despawned(world, &mut report);
         self.restore_owners(world, id, &mut report);
+        let refuse = |endpoint: &mut Endpoint, e: ReplicationError| {
+            tracing::warn!(error = %e, "replication refused the server; disconnecting");
+            endpoint.disconnect(id, DisconnectReason::ProtocolError);
+            e
+        };
+        // The server's `Hello`: the first `events` message.
+        let mut hello_at = None;
+        if !self.hello_ok {
+            let first = events
+                .messages
+                .iter()
+                .position(|m| m.connection == id && m.channel == self.channels.events);
+            if let Some(at) = first {
+                self.on_event(world, &events.messages[at].payload, &mut report)
+                    .map_err(|e| refuse(endpoint, e))?;
+                hello_at = Some(at);
+            }
+        }
+        // Then every batch, before the rest of `events`.
         for m in &events.messages {
-            if m.connection != id || m.channel != self.channels.events {
+            if m.connection != id || m.channel != self.channels.blob {
+                continue;
+            }
+            let applied = if self.hello_ok {
+                self.on_batch(world, &m.payload, &mut report)
+            } else {
+                Err(protocol("a message on `blob` before the `Hello`"))
+            };
+            applied.map_err(|e| refuse(endpoint, e))?;
+        }
+        for (at, m) in events.messages.iter().enumerate() {
+            if m.connection != id || m.channel != self.channels.events || hello_at == Some(at) {
                 continue;
             }
             let applied = if self.hello_ok && m.payload.first() == Some(&KIND_RPC) {
@@ -397,21 +522,14 @@ impl ReplicationClient {
             } else {
                 self.on_event(world, &m.payload, &mut report)
             };
-            if let Err(e) = applied {
-                tracing::warn!(error = %e, "replication refused the server; disconnecting");
-                endpoint.disconnect(id, DisconnectReason::ProtocolError);
-                return Err(e);
-            }
+            applied.map_err(|e| refuse(endpoint, e))?;
         }
         for m in &events.messages {
             if m.connection != id || m.channel != self.channels.rpc_unreliable || !self.hello_ok {
                 continue;
             }
-            if let Err(e) = self.on_rpc(world, id, false, &m.payload) {
-                tracing::warn!(error = %e, "replication refused the server; disconnecting");
-                endpoint.disconnect(id, DisconnectReason::ProtocolError);
-                return Err(e);
-            }
+            self.on_rpc(world, id, false, &m.payload)
+                .map_err(|e| refuse(endpoint, e))?;
         }
         let mut nacks = Vec::new();
         if !self.requests.is_empty() {
@@ -436,6 +554,13 @@ impl ReplicationClient {
         for m in &events.messages {
             if m.connection != id || m.channel != self.channels.snapshot || !self.hello_ok {
                 continue;
+            }
+            if m.payload.first() == Some(&KIND_SPAWN_BATCH) {
+                self.slot_in = slot;
+                return Err(refuse(
+                    endpoint,
+                    protocol("a `SpawnBatch` on a channel that is not `blob`"),
+                ));
             }
             match self.decode_snapshot(&m.payload, &mut slot) {
                 Ok((tick, staged)) => {
@@ -487,7 +612,10 @@ impl ReplicationClient {
         self.reset(world, report);
         self.connection = None;
         self.slot.clear();
-        self.on_event(world, &hello.encode(), report)
+        self.on_event(world, &hello.encode(), report)?;
+        // A replay has no join: a log holds no `SpawnBatch`.
+        self.join.done = true;
+        Ok(())
     }
 
     /// Applies one recorded message through the functions [`Self::receive`] uses. `channel` is
@@ -1029,6 +1157,7 @@ impl ReplicationClient {
         self.slot_handed = None;
         self.rpc_out.clear();
         self.buckets = Buckets::default();
+        self.join = JoinProgress::default();
     }
 
     /// Unmaps proxies client code despawned.
@@ -1104,29 +1233,113 @@ impl ReplicationClient {
         Ok(())
     }
 
+    /// Checks a `Spawn` from its NetEntity on, in a message or a batch entry; returns the
+    /// entity.
+    fn validate_spawn(&self, r: &mut BitReader<'_>) -> Result<NetEntity, ReplicationError> {
+        let net = read_net_entity(r, None)?;
+        if net.index() >= DYNAMIC_INDEX_LIMIT {
+            return Err(protocol("a `Spawn` index at or above 2^21"));
+        }
+        if self.map.contains(net) || self.gone.contains(&net) {
+            return Err(protocol("a `Spawn` of an entity the client holds"));
+        }
+        let class = NetClass::new(r.read_bits(16)? as u16);
+        if self.registry.class_desc(class).is_none() {
+            return Err(protocol("a `Spawn` of an unknown class"));
+        }
+        if r.read_bool()? {
+            r.read_bits(64)?;
+            r.read_bits(64)?;
+        }
+        r.read_bool()?;
+        self.skip_components(r).map(|()| net)
+    }
+
+    /// [`Self::on_batch`] for `fuzz::client_batch`.
+    pub(crate) fn fuzz_batch(
+        &mut self,
+        world: &mut World,
+        bytes: &[u8],
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        self.on_batch(world, bytes, report)
+    }
+
+    /// A `SpawnBatch` (REPL-10): checked whole, then each entry applied as a `Spawn` at the
+    /// batch's tick. Nothing is applied from a batch with any fault: a kind that is not a
+    /// batch's, a `seq` that cannot follow, a count or a length the bytes cannot hold, an
+    /// entry that fails a `Spawn`'s checks or does not fill its length, an entity the client
+    /// holds or that is in the batch twice, set padding. Nothing is sized from `count` or
+    /// `remaining`.
+    fn on_batch(
+        &mut self,
+        world: &mut World,
+        bytes: &[u8],
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        let malformed = |e: ReplicationError| match e {
+            ReplicationError::Protocol { .. } => e,
+            _ => protocol("a malformed `blob` message"),
+        };
+        let (seq, remaining) = self.validate_batch(bytes).map_err(malformed)?;
+        let mut r = BitReader::new(bytes);
+        r.read_bits(8)?;
+        let (tick, _, _, count) = wire::read_batch_head(&mut r)?;
+        self.heard(tick);
+        for _ in 0..count {
+            let len = r.read_varuint()?;
+            let end = r.bits_remaining().saturating_sub(len);
+            let net = NetEntity::from_bits(r.read_bits(32)? as u32);
+            self.apply_spawn(world, &mut r, tick, net, report)?;
+            // A sink that despawned the proxy stops its entry early: the next starts here.
+            let left = r.bits_remaining();
+            if left > end {
+                wire::skip_bits(&mut r, left - end)?;
+            }
+        }
+        self.join.take(seq, remaining);
+        Ok(())
+    }
+
+    /// Checks a whole `SpawnBatch`; returns its `seq` and `remaining`.
+    fn validate_batch(&self, bytes: &[u8]) -> Result<(u32, u32), ReplicationError> {
+        let mut r = BitReader::new(bytes);
+        if r.read_bits(8)? as u8 != KIND_SPAWN_BATCH {
+            return Err(protocol("a message on `blob` that is not a `SpawnBatch`"));
+        }
+        let (_, seq, remaining, count) = wire::read_batch_head(&mut r)?;
+        self.join.check(seq, remaining)?;
+        // Grown an entry at a time, as entries are read: never from the count.
+        let mut nets: Vec<NetEntity> = Vec::new();
+        for _ in 0..count {
+            let len = r.read_varuint()?;
+            let before = r.bits_remaining();
+            if len > before {
+                return Err(protocol("an entry longer than the message"));
+            }
+            nets.push(self.validate_spawn(&mut r)?);
+            if before - r.bits_remaining() != len {
+                return Err(protocol("an entry that does not fill its length"));
+            }
+        }
+        nets.sort_unstable();
+        if nets.windows(2).any(|w| w[0] == w[1]) {
+            return Err(protocol("an entity twice in a `SpawnBatch`"));
+        }
+        check_padding(&mut r)?;
+        Ok((seq, remaining))
+    }
+
     fn validate_event(&self, bytes: &[u8]) -> Result<(), ReplicationError> {
         let mut r = BitReader::new(bytes);
         let kind = r.read_bits(8)? as u8;
         match kind {
             KIND_SPAWN => {
                 r.read_bits(64)?;
-                let net = read_net_entity(&mut r, None)?;
-                if net.index() >= DYNAMIC_INDEX_LIMIT {
-                    return Err(protocol("a `Spawn` index at or above 2^21"));
-                }
-                if self.map.contains(net) || self.gone.contains(&net) {
-                    return Err(protocol("a `Spawn` of an entity the client holds"));
-                }
-                let class = NetClass::new(r.read_bits(16)? as u16);
-                if self.registry.class_desc(class).is_none() {
-                    return Err(protocol("a `Spawn` of an unknown class"));
-                }
-                if r.read_bool()? {
-                    r.read_bits(64)?;
-                    r.read_bits(64)?;
-                }
-                r.read_bool()?;
-                self.skip_components(&mut r)?;
+                self.validate_spawn(&mut r)?;
+            }
+            KIND_SPAWN_BATCH => {
+                return Err(protocol("a `SpawnBatch` on a channel that is not `blob`"))
             }
             KIND_DESPAWN => {
                 r.read_bits(64)?;
@@ -1164,6 +1377,107 @@ impl ReplicationClient {
         check_padding(&mut r)
     }
 
+    /// Applies a validated `Spawn` from after its NetEntity, from a message or a batch entry,
+    /// at `tick`: the proxy, its components (through the sinks where they track one), its
+    /// ownership and any snapshot state that came first.
+    fn apply_spawn(
+        &mut self,
+        world: &mut World,
+        r: &mut BitReader<'_>,
+        tick: u64,
+        net: NetEntity,
+        report: &mut ApplyReport,
+    ) -> Result<(), ReplicationError> {
+        let class = NetClass::new(r.read_bits(16)? as u16);
+        let template = if r.read_bool()? {
+            let lo = u128::from(r.read_bits(64)?);
+            let hi = u128::from(r.read_bits(64)?);
+            Some(AssetId(hi << 64 | lo))
+        } else {
+            None
+        };
+        let owned = r.read_bool()?;
+        let conn = self.connection;
+        // Mapped before anything is inserted, so a world error leaves no unmapped proxy:
+        // the proxy is despawned and unmapped again (N4).
+        let entity = world.spawn();
+        self.map.insert(net, entity, tick);
+        let inserted = (|| -> Result<(), ReplicationError> {
+            world.insert(entity, NetId(net))?;
+            world.insert(entity, NetReplicate { class, template })?;
+            if owned && let Some(c) = conn {
+                world.insert(entity, Owner(c))?;
+            }
+            let n = r.read_varuint()?;
+            let registry = Arc::clone(&self.registry);
+            for _ in 0..n {
+                let id = ComponentNetId::new(r.read_varuint()? as u16);
+                let c = registry
+                    .component(id)
+                    .ok_or(protocol("an unknown component id"))?;
+                if !world.is_alive(entity) {
+                    // A sink despawned it: unmapped on the next receive.
+                    break;
+                }
+                if self.sinks.tracked(id) {
+                    let mut buf = std::mem::take(&mut self.value_buf);
+                    buf.clear();
+                    let delivered = (c.read_value)(r, &mut buf).and_then(|bits| {
+                        self.deliver(world, net, entity, tick, c, bits, &buf, owned, report)
+                    });
+                    self.value_buf = buf;
+                    delivered?;
+                } else {
+                    (c.apply)(world, entity, r, &mut self.scratch)?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = inserted {
+            self.sinks.despawned(world, net, entity, tick);
+            self.map.remove(net);
+            let _ = world.despawn(entity);
+            return Err(e);
+        }
+        world.send_event(NetSpawned { entity, net });
+        report.spawned += 1;
+        if owned {
+            self.ownership.insert(
+                net,
+                Ownership {
+                    state: OwnershipState {
+                        owned: true,
+                        pending: None,
+                    },
+                    tick,
+                },
+            );
+            world.send_event(NetOwnership {
+                entity,
+                net,
+                owned: true,
+                at_tick: tick,
+            });
+        }
+        // Snapshot state that arrived before the `Spawn` leaves the buffer, and is
+        // applied if newer.
+        let held = self
+            .history
+            .get(&net)
+            .and_then(|h| h.last_key_value())
+            .map(|(at, _)| *at);
+        if let Some(at) = held {
+            self.buffered.remove(&(at, net));
+        }
+        let newer = held
+            .filter(|at| *at > tick)
+            .and_then(|at| Some((at, self.history.get(&net)?.get(&at)?.clone())));
+        if let Some((at, state)) = newer {
+            self.apply_state(world, net, entity, at, &state, report)?;
+        }
+        Ok(())
+    }
+
     /// Applies a validated `events` message.
     fn apply_event(
         &mut self,
@@ -1179,95 +1493,7 @@ impl ReplicationClient {
         self.events_tick = Some(self.events_tick.map_or(tick, |t| t.max(tick)));
         let net = NetEntity::from_bits(r.read_bits(32)? as u32);
         match kind {
-            KIND_SPAWN => {
-                let class = NetClass::new(r.read_bits(16)? as u16);
-                let template = if r.read_bool()? {
-                    let lo = u128::from(r.read_bits(64)?);
-                    let hi = u128::from(r.read_bits(64)?);
-                    Some(AssetId(hi << 64 | lo))
-                } else {
-                    None
-                };
-                let owned = r.read_bool()?;
-                let conn = self.connection;
-                // Mapped before anything is inserted, so a world error leaves no unmapped proxy:
-                // the proxy is despawned and unmapped again (N4).
-                let entity = world.spawn();
-                self.map.insert(net, entity, tick);
-                let inserted = (|| -> Result<(), ReplicationError> {
-                    world.insert(entity, NetId(net))?;
-                    world.insert(entity, NetReplicate { class, template })?;
-                    if owned && let Some(c) = conn {
-                        world.insert(entity, Owner(c))?;
-                    }
-                    let n = r.read_varuint()?;
-                    let registry = Arc::clone(&self.registry);
-                    for _ in 0..n {
-                        let id = ComponentNetId::new(r.read_varuint()? as u16);
-                        let c = registry
-                            .component(id)
-                            .ok_or(protocol("an unknown component id"))?;
-                        if !world.is_alive(entity) {
-                            // A sink despawned it: unmapped on the next receive.
-                            break;
-                        }
-                        if self.sinks.tracked(id) {
-                            let mut buf = std::mem::take(&mut self.value_buf);
-                            buf.clear();
-                            let delivered = (c.read_value)(&mut r, &mut buf).and_then(|bits| {
-                                self.deliver(world, net, entity, tick, c, bits, &buf, owned, report)
-                            });
-                            self.value_buf = buf;
-                            delivered?;
-                        } else {
-                            (c.apply)(world, entity, &mut r, &mut self.scratch)?;
-                        }
-                    }
-                    Ok(())
-                })();
-                if let Err(e) = inserted {
-                    self.sinks.despawned(world, net, entity, tick);
-                    self.map.remove(net);
-                    let _ = world.despawn(entity);
-                    return Err(e);
-                }
-                world.send_event(NetSpawned { entity, net });
-                report.spawned += 1;
-                if owned {
-                    self.ownership.insert(
-                        net,
-                        Ownership {
-                            state: OwnershipState {
-                                owned: true,
-                                pending: None,
-                            },
-                            tick,
-                        },
-                    );
-                    world.send_event(NetOwnership {
-                        entity,
-                        net,
-                        owned: true,
-                        at_tick: tick,
-                    });
-                }
-                // Snapshot state that arrived before the `Spawn` leaves the buffer, and is
-                // applied if newer.
-                let held = self
-                    .history
-                    .get(&net)
-                    .and_then(|h| h.last_key_value())
-                    .map(|(at, _)| *at);
-                if let Some(at) = held {
-                    self.buffered.remove(&(at, net));
-                }
-                let newer = held
-                    .filter(|at| *at > tick)
-                    .and_then(|at| Some((at, self.history.get(&net)?.get(&at)?.clone())));
-                if let Some((at, state)) = newer {
-                    self.apply_state(world, net, entity, at, &state, report)?;
-                }
-            }
+            KIND_SPAWN => self.apply_spawn(world, &mut r, tick, net, report)?,
             KIND_OWNERSHIP => {
                 let owned = r.read_bool()?;
                 let at_tick = r.read_bits(64)?;
@@ -1507,7 +1733,10 @@ impl ReplicationClient {
                 continue;
             }
             // Unmapped with `events` past this tick: its `Spawn` (sent at or before the tick)
-            // came, and its `Despawn` overtook this message. Neither applied nor buffered.
+            // came, and its `Despawn` overtook this message. Neither applied nor buffered. A
+            // `SpawnBatch` on `blob` can still come for an unmapped entity, but not for one a
+            // `SnapshotMsg` names: the server sends nothing about a batch's entity before the
+            // batch is acked, so by then the client holds it (REPL-10).
             if !self.map.contains(s.net) && self.events_tick.is_some_and(|t| t > tick) {
                 report.dropped_unknown += 1;
                 continue;

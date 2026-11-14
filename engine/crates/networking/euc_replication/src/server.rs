@@ -29,11 +29,11 @@ use crate::rpc::{
     clear_rejected, count_rejected, prune_rejection_totals, push_rejected, Buckets,
     MAX_RECORDED_REJECTIONS,
 };
-use crate::state::{ReplicatedState, SendReport};
+use crate::state::{JoinStatus, ReplicatedState, SendReport};
 use crate::wire::{
     self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE,
-    KIND_HELLO, KIND_NACK, KIND_OWNERSHIP, KIND_RPC, KIND_SNAPSHOT, KIND_SPAWN, MAX_NACK,
-    MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
+    KIND_HELLO, KIND_NACK, KIND_OWNERSHIP, KIND_RPC, KIND_SNAPSHOT, KIND_SPAWN, KIND_SPAWN_BATCH,
+    MAX_NACK, MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
     ByteCount, ClientReplicationStats, ClientView, ComponentNetId, NetClass, NetEntity, NetId,
@@ -57,6 +57,89 @@ const OWNED_RESEND_CAP: usize = 8;
 /// stall for this long; a path that drops one size of datagram, or a dead or hostile peer, does,
 /// and every later `Despawn`, `Ownership` and RPC is stuck behind it.
 const RELIABLE_STALL_TIMEOUT_S: u64 = 10;
+
+/// The share of a joining client's available budget its catch-up batches may spend in one send
+/// (REPL-10): three quarters. The rest stays for the snapshots of what the client already
+/// holds, so a join does not freeze what is on screen. A constant, not a setting: REPL-13 needs
+/// a join rate above the steady budget and decides the knob's shape then.
+const JOIN_SHARE: (u64, u64) = (3, 4);
+
+/// The most bytes of a client's catch-up batches that may be unacked at once: half of
+/// transport's default unacked cap (`net.reliable_unacked_cap_kb`, 64), so `events` is never
+/// refused behind a join, and what a client that acks nothing can hold on the server.
+const JOIN_IN_FLIGHT_BYTES: usize = 32 * 1024;
+
+/// Seconds a catch-up batch may stay unacked before the join is given up and the client
+/// disconnected: `net.timeout_s`'s default. It bounds how long a client that acks nothing
+/// holds its batches and the indices of entities that despawned in flight.
+const JOIN_ACK_TIMEOUT_S: u64 = 10;
+
+/// One entity a catch-up batch carried, until the batch is acked.
+#[derive(Debug)]
+struct JoinEntry {
+    net: NetEntity,
+    /// The `owned` bit the entry carried.
+    owned: bool,
+    /// The values the entry carried: the view's stored ones once the batch is acked, so the
+    /// next `EventState` walk sends exactly what changed in flight.
+    reliable: Reliable,
+}
+
+/// A catch-up batch in flight.
+#[derive(Debug)]
+struct JoinFlight {
+    id: MessageId,
+    tick: u64,
+    bytes: usize,
+    entries: Vec<JoinEntry>,
+}
+
+/// A client's join in progress (REPL-10). The entities relevant at its first send are queued
+/// here and go in `SpawnBatch`es on `blob`, under a share of its budget; each counts as spawned
+/// when its batch is acked. For one view an entity is in exactly one state: queued, in flight,
+/// spawned, or none of them.
+#[derive(Debug, Default)]
+struct Join {
+    /// Whether the first walk has queued the catch-up set. Later enters are `Spawn`s on
+    /// `events`.
+    started: bool,
+    /// The queue, in send order: owned first, then by weight, then by NetEntity. An entry
+    /// whose state is no longer queued is skipped when it is reached.
+    queue: VecDeque<NetEntity>,
+    /// Queued entities (`None`) and ones in flight (their batch's `seq`).
+    state: BTreeMap<NetEntity, Option<u32>>,
+    /// How many are queued.
+    queued: u32,
+    flights: VecDeque<JoinFlight>,
+    in_flight_bytes: usize,
+    /// The next batch's `seq`.
+    seq: u32,
+    /// Whether the batch with `remaining` 0 has gone: the join's last.
+    closed: bool,
+    /// The ticks of the first walk and of the last batch's ack.
+    began: Option<u64>,
+    done: Option<u64>,
+    batches: u32,
+    entries: u32,
+    bytes: u64,
+    overdrafts: u32,
+    /// The least the budget held after a send's batches, none an overdraft, in bits (C6).
+    least_budget_bits: Option<i64>,
+}
+
+impl Join {
+    fn in_flight(&self, net: NetEntity) -> bool {
+        matches!(self.state.get(&net), Some(Some(_)))
+    }
+
+    /// Takes a queued entity out of the queue's count; its queue entry is skipped later.
+    fn unqueue(&mut self, net: NetEntity) {
+        if self.state.get(&net) == Some(&None) {
+            self.state.remove(&net);
+            self.queued -= 1;
+        }
+    }
+}
 
 /// Where a parented entity's chain leads (REPL-26).
 enum Root {
@@ -190,6 +273,11 @@ struct ClientState {
     pending_despawn: Vec<NetEntity>,
     /// `Spawn`s a refused or failed write held back, sorted.
     pending_spawn: Vec<NetEntity>,
+    /// Entities whose `Spawn` fits no message (REPL-10): counted, logged once and not encoded
+    /// again until their state, facts or owner change, or they come back into view. Sorted.
+    parked: Vec<NetEntity>,
+    /// The join in progress, and its counts after it.
+    join: Join,
     /// Owned entities sent last tick whose `covered` went back to `acked`: candidates again
     /// until acked (at most [`OWNED_RESEND_CAP`]).
     resend: Vec<NetEntity>,
@@ -329,6 +417,11 @@ struct Scratch {
     owned: Vec<NetEntity>,
     /// The view's resent owned entities, during its send.
     resent: Vec<NetEntity>,
+    /// Clients whose join timed out this send (REPL-10): disconnected after the sends.
+    timed_out: Vec<ConnectionId>,
+    /// The entries of the catch-up batch being built: the entity, its `spawn_msgs` slot and
+    /// its `owned` bit.
+    picked: Vec<(NetEntity, u32, bool)>,
     /// By NetEntity index: its position in this tick's change list, when `tick` is this one.
     change_pos: Vec<ChangePos>,
     /// This tick's `Spawn`s, encoded once per (NetEntity, facts) and shared by every client
@@ -383,6 +476,8 @@ fn facts_set(at: &mut Vec<FactsAt>, tick: u64, net: NetEntity, facts: Facts, slo
 struct SpawnMsg {
     /// `None` when the entity has no state this tick or the message failed to encode.
     msg: Option<Vec<u8>>,
+    /// The bits of the message after its kind and tick: a `SpawnBatch` entry's body.
+    body_bits: u32,
     comps: Vec<(ComponentNetId, Enc)>,
 }
 
@@ -513,6 +608,8 @@ pub struct ReplicationServer {
     ent_prio: Vec<EntInfo>,
     /// The replay recording, while one runs (REPL-09).
     recorder: Option<Box<record::Recorder>>,
+    /// Joins given up because a catch-up batch was never acked (REPL-10).
+    join_timeouts: u64,
 }
 
 /// One entity's facts for priorities and the reliable step, as of its last change (REPL-07).
@@ -640,6 +737,7 @@ impl ReplicationServer {
             comp_prio: Vec::new(),
             ent_prio: Vec::new(),
             recorder: None,
+            join_timeouts: 0,
         }
         .with_times()
     }
@@ -1059,6 +1157,12 @@ impl ReplicationServer {
                 self.dropped_messages += 1;
                 continue;
             };
+            if m.channel == self.channels.blob {
+                // A client sends nothing on `blob` (REPL-10).
+                self.dropped_messages += 1;
+                refused.push((m.connection, wire::protocol("a client message on `blob`")));
+                continue;
+            }
             if view.hello_ok {
                 let kind = m.payload.first().copied();
                 if m.channel == self.channels.events && kind == Some(KIND_HELLO) {
@@ -1116,7 +1220,13 @@ impl ReplicationServer {
                 } else if m.channel == self.channels.events
                     && matches!(
                         kind,
-                        Some(KIND_SPAWN | KIND_DESPAWN | KIND_EVENT_STATE | KIND_OWNERSHIP)
+                        Some(
+                            KIND_SPAWN
+                                | KIND_DESPAWN
+                                | KIND_EVENT_STATE
+                                | KIND_OWNERSHIP
+                                | KIND_SPAWN_BATCH
+                        )
                     )
                 {
                     refused.push((
@@ -1439,6 +1549,7 @@ impl ReplicationServer {
         cx.scratch.spawn_msgs.clear();
         cx.scratch.facts_used = 0;
         let mut stalled = Vec::new();
+        cx.scratch.timed_out.clear();
         for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
                 view.walked = false;
@@ -1465,6 +1576,19 @@ impl ReplicationServer {
             cx.id = id;
             cx.team = view.rel.team;
             send_client(&mut cx, conn, view, &mut report);
+        }
+        // A join whose batch was never acked ends with the connection (REPL-10).
+        for i in 0..self.scratch.timed_out.len() {
+            let id = self.scratch.timed_out[i];
+            tracing::warn!(
+                connection = id.0,
+                "replication: a join's catch-up batch was not acked in {JOIN_ACK_TIMEOUT_S} s; \
+                 disconnecting"
+            );
+            endpoint.disconnect(id, DisconnectReason::Timeout);
+            self.clients.remove(&id);
+            self.join_timeouts += 1;
+            report.join_timeouts += 1;
         }
         // The replay log (REPL-09): after every client's send, so recording cannot change one,
         // and before the multicast queue is emptied.
@@ -1905,6 +2029,53 @@ impl ReplicationServer {
         Some(state)
     }
 
+    /// A client's join in progress (REPL-10), or how it went: what is still queued and in
+    /// flight, and what it has cost. `None` for an unknown connection.
+    pub fn join_status(&self, connection: ConnectionId) -> Option<JoinStatus> {
+        let view = self.clients.get(&connection)?;
+        let j = &view.join;
+        Some(JoinStatus {
+            queued: j.queued,
+            in_flight: j.flights.iter().map(|f| f.entries.len() as u32).sum(),
+            in_flight_bytes: j.in_flight_bytes as u32,
+            parked: view.parked.len() as u32,
+            batches: j.batches,
+            entries: j.entries,
+            bytes: j.bytes,
+            overdrafts: j.overdrafts,
+            least_budget_bits: j.least_budget_bits,
+            began_tick: j.began,
+            done_tick: j.done,
+        })
+    }
+
+    /// Joins given up because a catch-up batch was never acked: each disconnected its client
+    /// with `Timeout` (REPL-10).
+    pub fn join_timeouts(&self) -> u64 {
+        self.join_timeouts
+    }
+
+    /// For tests: the entities queued for, and in flight to, `connection` in its join, the ones
+    /// it holds as spawned and the ones parked, each sorted. An entity is in at most one
+    /// (REPL-10 review F2).
+    #[doc(hidden)]
+    pub fn join_states(&self, connection: ConnectionId) -> [Vec<NetEntity>; 4] {
+        let Some(view) = self.clients.get(&connection) else {
+            return Default::default();
+        };
+        let of = |flying: bool| {
+            view.join
+                .state
+                .iter()
+                .filter(|(_, s)| s.is_some() == flying)
+                .map(|(n, _)| *n)
+                .collect()
+        };
+        let mut spawned: Vec<NetEntity> = view.spawned.iter().map(Hot::net).collect();
+        spawned.sort_unstable();
+        [of(false), of(true), spawned, view.parked.clone()]
+    }
+
     /// Client messages dropped undecoded: after a client's `Hello`, those of an unknown kind or
     /// on a channel that does not take their kind, and anything on another channel before it.
     pub fn dropped_client_messages(&self) -> u64 {
@@ -2218,7 +2389,11 @@ impl ReplicationServer {
         let clients = &self.clients;
         let free = &mut self.free;
         self.retired.retain(|net| {
-            let held = clients.values().any(|v| v.spawned.contains(*net));
+            // An entity in flight to a joining client is held too: its `Despawn` follows the
+            // batch's ack, and its index is not reused before that (REPL-10).
+            let held = clients
+                .values()
+                .any(|v| v.spawned.contains(*net) || v.join.in_flight(*net));
             if !held {
                 free.insert(net.index());
             }
@@ -2783,6 +2958,329 @@ fn write_msg(
     Some(w.finish())
 }
 
+/// Makes this tick's `Spawn` for (`net`, `facts`), unless it is made: encoded once for every
+/// client with those facts, as a message and as a `SpawnBatch` entry (REPL-20, REPL-10).
+fn spawn_msg(cx: &mut SendCtx<'_>, net: NetEntity, facts: Facts, report: &mut SendReport) {
+    let tick = cx.tick;
+    if facts_get(&cx.scratch.spawn_at, tick, net, facts).is_some() {
+        return;
+    }
+    let Some(rec) = cx.table.get(&net) else {
+        return;
+    };
+    let owned = facts & OWNS != 0;
+    let mut comps: Vec<(ComponentNetId, Enc)> = Vec::new();
+    let meta = cx.meta;
+    let present = cx.source.each(net, |id, bits, bytes| {
+        if passes(meta[usize::from(id.index())].1, facts) {
+            comps.push((
+                id,
+                Enc {
+                    bits,
+                    bytes: bytes[..(bits as usize).div_ceil(8)].to_vec(),
+                },
+            ));
+        }
+    });
+    let mut body_bits = 0;
+    let msg = if present {
+        let refs: Vec<(ComponentNetId, &Enc)> = comps.iter().map(|(i, e)| (*i, e)).collect();
+        body_bits = u32::try_from(wire::spawn_bits(rec.template, &refs) - wire::SPAWN_HEAD_BITS)
+            .unwrap_or(u32::MAX);
+        match wire::spawn(tick, net, rec.class, rec.template, owned, &refs) {
+            Ok(msg) => Some(msg),
+            Err(_) => {
+                report.encode_errors += 1;
+                cx.log_once(net, "a `Spawn` failed to encode");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let slot = cx.scratch.spawn_msgs.len() as u32;
+    cx.scratch.spawn_msgs.push(SpawnMsg {
+        msg,
+        body_bits,
+        comps,
+    });
+    facts_set(&mut cx.scratch.spawn_at, tick, net, facts, slot);
+}
+
+/// Queues the first walk's spawn list as the join's catch-up set and empties it: the client's
+/// own entities first, then by REPL-07's weight (relevancy's and the components'), then by
+/// NetEntity. Computed once; an entity that becomes the client's later is moved up as it does.
+fn join_queue(cx: &mut SendCtx<'_>, view: &mut ClientState, spawns: &mut Vec<NetEntity>) {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::burst_join() {
+        // REPL-10's pin proof: the join as it was, one burst of `Spawn`s on `events`.
+        view.join.closed = true;
+        return;
+    }
+    let me = Some(cx.id);
+    let mut order: Vec<(bool, std::cmp::Reverse<u8>, NetEntity)> = spawns
+        .drain(..)
+        .map(|net| {
+            let q = cx
+                .ent_prio
+                .get(net.index() as usize)
+                .filter(|e| e.net == Some(net))
+                .map_or(priority::UNIT, |e| e.q);
+            let weight = priority::combine(view.rel.weight(net).unwrap_or(priority::UNIT), q);
+            (cx.owner(net) != me, std::cmp::Reverse(weight), net)
+        })
+        .collect();
+    order.sort_unstable();
+    view.join.queue.extend(order.iter().map(|o| o.2));
+    for (.., net) in order {
+        view.join.state.insert(net, None);
+    }
+    view.join.queued = view.join.state.len() as u32;
+}
+
+/// Settles the join's batches with transport. An acked batch's entities enter the view as a
+/// sent `Spawn`'s do, with the values the batch carried as the view's stored ones; ownership
+/// is told again where it changed in flight; and one that died or left meanwhile gets its
+/// `Despawn` in this send. `false` when a batch can no longer be acked: transport forgot it
+/// (`Unknown` is never taken as acked), or it has waited [`JOIN_ACK_TIMEOUT_S`].
+fn join_acks(cx: &mut SendCtx<'_>, conn: &Connection, view: &mut ClientState) -> bool {
+    let tick = cx.tick;
+    let timeout = JOIN_ACK_TIMEOUT_S * u64::from(cx.tick_rate.max(1));
+    let mut k = 0;
+    while k < view.join.flights.len() {
+        let (id, sent) = (view.join.flights[k].id, view.join.flights[k].tick);
+        #[cfg(feature = "test-faults")]
+        let state = if crate::faults::join_acks_forgotten() {
+            AckState::Unknown
+        } else {
+            conn.is_acked(id)
+        };
+        #[cfg(not(feature = "test-faults"))]
+        let state = conn.is_acked(id);
+        match state {
+            AckState::Acked => {}
+            AckState::Pending if tick.saturating_sub(sent) <= timeout => {
+                k += 1;
+                continue;
+            }
+            _ => return false,
+        }
+        let Some(flight) = view.join.flights.remove(k) else {
+            break;
+        };
+        view.join.in_flight_bytes -= flight.bytes;
+        view.spawned.reserve(flight.entries.len());
+        for entry in flight.entries {
+            let net = entry.net;
+            view.join.state.remove(&net);
+            let slot = view.spawned.insert(net, entry.reliable, true);
+            if cx.table.get(&net).is_none() || !view.rel.is_relevant(net) {
+                // Its `Despawn` goes in this send; nothing else about it ever does.
+                view.pending_despawn.push(net);
+                continue;
+            }
+            set_owned(&mut view.owned, net, cx.owner(net) == Some(cx.id));
+            enqueue(&mut view.queue, view.spawned.hot_mut(slot), net);
+            view.dirty.push(net);
+            if cx.ownership(net).is_some_and(|(o, _)| o != entry.owned) {
+                view.ownership.push(net);
+            }
+        }
+    }
+    if view.join.closed && view.join.flights.is_empty() && view.join.done.is_none() {
+        view.join.done = Some(tick);
+    }
+    true
+}
+
+/// Sends what the join may this send: batches cut to one datagram, up to [`JOIN_SHARE`] of the
+/// budget's available bits and [`JOIN_IN_FLIGHT_BYTES`] unacked. The budget is never taken
+/// below zero, except that when it is not in debt one entry larger than the share goes alone
+/// (counted in `join_overdrafts`), so a small budget cannot stall a join for ever. `put_bits`
+/// is what this send has already put and not yet charged (its `Despawn`s and steady `Spawn`s):
+/// the share is of what is left after them. The last batch says `remaining` 0; an empty one
+/// says it when the queue drained without one. `false` when the connection is closed.
+fn join_send(
+    cx: &mut SendCtx<'_>,
+    conn: &mut Connection,
+    view: &mut ClientState,
+    report: &mut SendReport,
+    put_bits: u64,
+) -> bool {
+    let tick = cx.tick;
+    let blob = cx.channels.blob;
+    let datagram = conn.max_unreliable_bytes() as u64 * 8;
+    // `send_full_states` sends every entity every tick whatever the budget, so the budget is
+    // always spent there; a full-state join is paced by the in-flight cap alone, as its burst
+    // on `events` was by transport's unacked cap before REPL-10.
+    let (avail, share) = if matches!(cx.source, Source::Full(_)) {
+        (u64::MAX, u64::MAX)
+    } else {
+        // REPL-10 review F1: this send's writes on `events` are charged after the join's.
+        let avail = view
+            .budget
+            .available_bits(cx.tick_rate)
+            .saturating_sub(put_bits);
+        (avail, avail * JOIN_SHARE.0 / JOIN_SHARE.1)
+    };
+    let mut spent = 0u64;
+    let mut overdrew = false;
+    let mut picked = std::mem::take(&mut cx.scratch.picked);
+    let mut open = true;
+    let mut connected = true;
+    while open {
+        // One batch: entries while they fit the datagram, the share and the in-flight cap.
+        picked.clear();
+        let mut bits = wire::BATCH_HEAD_BITS;
+        let mut overdraft = false;
+        while let Some(&net) = view.join.queue.front() {
+            if view.join.state.get(&net) != Some(&None) {
+                view.join.queue.pop_front();
+                continue;
+            }
+            if cx.table.get(&net).is_none() || !view.rel.is_relevant(net) {
+                // Dropped when reached: it died or left before its turn.
+                view.join.queue.pop_front();
+                view.join.unqueue(net);
+                continue;
+            }
+            let facts = cx.facts(net);
+            spawn_msg(cx, net, facts, report);
+            let made = facts_get(&cx.scratch.spawn_at, tick, net, facts)
+                .filter(|slot| cx.scratch.spawn_msgs[*slot as usize].msg.is_some());
+            let Some(slot) = made else {
+                // No state this tick, or no encoding: the steady path tries it again.
+                view.join.queue.pop_front();
+                view.join.unqueue(net);
+                view.pending_spawn.push(net);
+                continue;
+            };
+            let entry =
+                wire::batch_entry_bits(u64::from(cx.scratch.spawn_msgs[slot as usize].body_bits));
+            let with = (bits + entry).div_ceil(8) * 8;
+            let capped = view.join.in_flight_bytes + (with / 8) as usize > JOIN_IN_FLIGHT_BYTES;
+            if picked.is_empty() {
+                if capped && view.join.in_flight_bytes > 0 {
+                    open = false;
+                    break;
+                }
+                if spent + with > share {
+                    if spent > 0 || avail == 0 {
+                        open = false;
+                        break;
+                    }
+                    overdraft = true;
+                }
+            } else if with > datagram || spent + with > share || capped {
+                break;
+            }
+            // In flight from here, so a second queue entry for it (an owned entity moved up)
+            // is skipped; a refused write puts it back.
+            view.join.queue.pop_front();
+            view.join.state.insert(net, Some(view.join.seq));
+            view.join.queued -= 1;
+            picked.push((net, slot, facts & OWNS != 0));
+            bits += entry;
+            if overdraft || bits.div_ceil(8) * 8 >= datagram {
+                break;
+            }
+        }
+        // The entries still to come after this batch: the last batch says 0. The count is of
+        // entities, so a second queue entry for one already taken does not hold the join open.
+        let remaining = view.join.queued;
+        let last = remaining == 0;
+        if picked.is_empty() && !(last && open) {
+            break;
+        }
+        let seq = view.join.seq;
+        let msgs = &cx.scratch.spawn_msgs;
+        let len = write_msg(&mut cx.scratch.msg, bits, |w| {
+            wire::write_batch_head(w, tick, seq, remaining, picked.len() as u16)?;
+            for &(_, slot, _) in &picked {
+                let m = &msgs[slot as usize];
+                wire::write_batch_entry(w, m.msg.as_deref().unwrap_or(&[]), m.body_bits)?;
+            }
+            Ok(())
+        });
+        let sent = match len {
+            Some(len) => put(conn, blob, &cx.scratch.msg[..len], report),
+            None => {
+                report.encode_errors += 1;
+                Put::Failed
+            }
+        };
+        match sent {
+            Put::Sent(id) => {
+                let bytes = len.unwrap_or(0);
+                let entries: Vec<JoinEntry> = picked
+                    .iter()
+                    .map(|&(net, slot, owned)| JoinEntry {
+                        net,
+                        owned,
+                        reliable: msgs[slot as usize]
+                            .comps
+                            .iter()
+                            .map(|(id, enc)| (*id, Some(enc.clone())))
+                            .collect(),
+                    })
+                    .collect();
+                view.join.seq += 1;
+                view.join.batches += 1;
+                view.join.entries += entries.len() as u32;
+                view.join.bytes += bytes as u64;
+                view.join.in_flight_bytes += bytes;
+                view.join.overdrafts += u32::from(overdraft);
+                report.join_batches += 1;
+                report.join_entries += entries.len() as u32;
+                report.join_bytes += bytes as u64;
+                report.join_overdrafts += u32::from(overdraft);
+                view.join.flights.push_back(JoinFlight {
+                    id,
+                    tick,
+                    bytes,
+                    entries,
+                });
+                spent += bytes as u64 * 8;
+                if last {
+                    view.join.closed = true;
+                    open = false;
+                }
+                if overdraft {
+                    overdrew = true;
+                    open = false;
+                }
+            }
+            Put::TooBig if picked.len() == 1 => {
+                // It fits no message: parked, and left out of the join.
+                let net = picked[0].0;
+                view.join.state.remove(&net);
+                if let Err(at) = view.parked.binary_search(&net) {
+                    view.parked.insert(at, net);
+                }
+                cx.log_once(net, "a `Spawn` larger than a message can be; parked");
+            }
+            other => {
+                // Refused or failed: the entries go back to the front for the next send.
+                for &(net, ..) in picked.iter().rev() {
+                    view.join.queue.push_front(net);
+                    view.join.state.insert(net, None);
+                    view.join.queued += 1;
+                }
+                connected = !matches!(other, Put::Closed);
+                open = false;
+            }
+        }
+    }
+    cx.scratch.picked = picked;
+    if spent > 0 && !overdrew && !matches!(cx.source, Source::Full(_)) {
+        // What the budget will hold once this send's writes so far are charged.
+        let left = view.budget.level_bits(cx.tick_rate) - (put_bits + spent) as i64;
+        let least = view.join.least_budget_bits.get_or_insert(left);
+        *least = (*least).min(left);
+    }
+    connected
+}
+
 /// One client's send: `Despawn`s, `Spawn`s, `EventState`s, then snapshot state.
 fn send_client(
     cx: &mut SendCtx<'_>,
@@ -2824,6 +3322,13 @@ fn send_client(
         pop_done(view);
     }
 
+    // 0. A join's batches (REPL-10): the acked ones' entities count as spawned from here; a
+    // batch transport no longer knows, or one unacked for too long, ends the join.
+    if !view.join.flights.is_empty() && !join_acks(cx, conn, view) {
+        cx.scratch.timed_out.push(cx.id);
+        return;
+    }
+
     // What to despawn and what to spawn, each in NetEntity order. The first send walks the
     // relevant set; after that only this send's retired entities, relevancy's enters and
     // leaves, and what a refused or failed write held back (REPL-20). Every list is checked
@@ -2839,6 +3344,32 @@ fn send_client(
         nets.extend_from_slice(&view.rel.left);
         spawns.append(&mut view.pending_spawn);
         spawns.extend_from_slice(&view.rel.entered);
+        // A parked entity is tried again when something about it changed, or it came back
+        // into view; one that died or left is forgotten.
+        if !view.parked.is_empty() {
+            let every = full_mode || cx.resync;
+            let (rel, entered) = (&view.rel, &view.rel.entered);
+            view.parked.retain(|n| {
+                if cx.table.get(n).is_none() || !rel.is_relevant(*n) {
+                    return false;
+                }
+                let changed = every
+                    || cx.changes.binary_search(n).is_ok()
+                    || cx.event_changes.binary_search(n).is_ok()
+                    || cx.owner_changes.binary_search(n).is_ok()
+                    || entered.contains(n);
+                if changed {
+                    spawns.push(*n);
+                }
+                !changed
+            });
+        }
+        // A queued entity that left and came back is a steady-state enter now.
+        if view.join.queued > 0 {
+            for i in 0..view.rel.entered.len() {
+                view.join.unqueue(view.rel.entered[i]);
+            }
+        }
         report.reliable_visits += (nets.len() + spawns.len()) as u32;
         nets.sort_unstable();
         nets.dedup();
@@ -2847,8 +3378,14 @@ fn send_client(
         });
         spawns.sort_unstable();
         spawns.dedup();
+        // One state per entity: a queued or in-flight one is not spawned a second way, and a
+        // parked one waits for its change.
         spawns.retain(|n| {
-            cx.table.get(n).is_some() && !view.spawned.contains(*n) && view.rel.is_relevant(*n)
+            cx.table.get(n).is_some()
+                && !view.spawned.contains(*n)
+                && view.rel.is_relevant(*n)
+                && !view.join.state.contains_key(n)
+                && view.parked.binary_search(n).is_err()
         });
         // Back in view before its `Despawn` went: nothing about it was sent meanwhile, so its
         // event-stream values are checked again and its snapshot state starts over in full.
@@ -2867,14 +3404,30 @@ fn send_client(
                 .filter(|n| cx.table.get(n).is_none() || !view.rel.is_relevant(*n)),
         );
         nets.sort_unstable();
-        spawns.extend(
-            view.rel
-                .relevant
-                .iter()
-                .filter(|n| cx.table.get(n).is_some() && !view.spawned.contains(**n)),
-        );
+        spawns.extend(view.rel.relevant.iter().filter(|n| {
+            cx.table.get(n).is_some()
+                && !view.spawned.contains(**n)
+                && !view.join.state.contains_key(n)
+                && view.parked.binary_search(n).is_err()
+        }));
         report.reliable_visits += (view.spawned.len() + view.rel.relevant.len()) as u32;
         view.walked = true;
+        // The first walk's spawn list is the join's catch-up set (REPL-10): queued for
+        // `SpawnBatch`es, owned entities first, then by weight, then by NetEntity. A later
+        // walk's are steady-state `Spawn`s.
+        if !view.join.started {
+            view.join.started = true;
+            view.join.began = Some(tick);
+            join_queue(cx, view, &mut spawns);
+        }
+    }
+    // An entity that became this client's while queued moves to the front, at every send.
+    if view.join.queued > 0 {
+        for &net in cx.owner_changes.iter().rev() {
+            if cx.owner(net) == Some(cx.id) && view.join.state.get(&net) == Some(&None) {
+                view.join.queue.push_front(net);
+            }
+        }
     }
     let restore = |cx: &mut SendCtx<'_>, nets, spawns| {
         cx.scratch.nets = nets;
@@ -2918,44 +3471,12 @@ fn send_client(
     if reliable {
         view.spawned.reserve(spawns.len());
         for (k, &net) in spawns.iter().enumerate() {
-            let Some(rec) = cx.table.get(&net) else {
+            if cx.table.get(&net).is_none() {
                 continue;
-            };
+            }
             let facts = cx.facts(net);
             let owned = facts & OWNS != 0;
-            let made = facts_get(&cx.scratch.spawn_at, tick, net, facts);
-            if made.is_none() {
-                let mut comps: Vec<(ComponentNetId, Enc)> = Vec::new();
-                let meta = cx.meta;
-                let present = cx.source.each(net, |id, bits, bytes| {
-                    if passes(meta[usize::from(id.index())].1, facts) {
-                        comps.push((
-                            id,
-                            Enc {
-                                bits,
-                                bytes: bytes[..(bits as usize).div_ceil(8)].to_vec(),
-                            },
-                        ));
-                    }
-                });
-                let msg = if present {
-                    let refs: Vec<(ComponentNetId, &Enc)> =
-                        comps.iter().map(|(i, e)| (*i, e)).collect();
-                    match wire::spawn(tick, net, rec.class, rec.template, owned, &refs) {
-                        Ok(msg) => Some(msg),
-                        Err(_) => {
-                            report.encode_errors += 1;
-                            cx.log_once(net, "a `Spawn` failed to encode");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                let slot = cx.scratch.spawn_msgs.len() as u32;
-                cx.scratch.spawn_msgs.push(SpawnMsg { msg, comps });
-                facts_set(&mut cx.scratch.spawn_at, tick, net, facts, slot);
-            }
+            spawn_msg(cx, net, facts, report);
             let Some(spawn) = facts_get(&cx.scratch.spawn_at, tick, net, facts)
                 .and_then(|slot| cx.scratch.spawn_msgs.get(slot as usize))
             else {
@@ -2996,8 +3517,11 @@ fn send_client(
                     return;
                 }
                 Put::TooBig => {
-                    view.pending_spawn.push(net);
-                    cx.log_once(net, "a `Spawn` larger than the `events` limit");
+                    // It fits no message: parked until something about it changes.
+                    if let Err(at) = view.parked.binary_search(&net) {
+                        view.parked.insert(at, net);
+                    }
+                    cx.log_once(net, "a `Spawn` larger than a message can be; parked");
                 }
                 Put::Failed => {
                     view.pending_spawn.push(net);
@@ -3008,6 +3532,17 @@ fn send_client(
     } else {
         view.pending_spawn.extend_from_slice(&spawns);
     }
+
+    // 2a. The join's catch-up batches, on `blob`, once the client has the server's `Hello`.
+    if view.join.started
+        && !view.join.closed
+        && view.hello_acked
+        && !join_send(cx, conn, view, report, (report.bytes - bytes_at_start) * 8)
+    {
+        restore(cx, nets, spawns);
+        return;
+    }
+    report.parked += view.parked.len() as u32;
 
     // Which spawned entities the client owns, as of this send's owner changes (REPL-24).
     for &net in cx.owner_changes {

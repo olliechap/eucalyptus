@@ -443,6 +443,11 @@ impl Budget {
         self.last = Some(tick);
     }
 
+    /// The bits the budget holds now, below 0 in debt.
+    pub fn level_bits(&self, tick_rate: u16) -> i64 {
+        self.scaled / i64::from(tick_rate.max(1))
+    }
+
     /// The bits available to spend now, 0 in debt.
     pub fn available_bits(&self, tick_rate: u16) -> u64 {
         (self.scaled.max(0) / i64::from(tick_rate.max(1))) as u64

@@ -1817,11 +1817,13 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-06, TRAN-21 | todo |
+| P3b | M | REPL-06, TRAN-21 | review |
 
 **Goal.** A client joining mid-session catches up with blob transfer of large state on the `blob`
 channel (`Reliable { ordered: false }`), in messages within the channel's limit (256 KB at most),
 under the joining client's send budget. QUIC is not used (reviews/tran05-phase-decision.md).
+Resolution (delegated review, 2026-11-13): catch-up of replicated entities goes on `blob` as
+`SpawnBatch`; other modules' large state is not built (`reviews/repl10-plan-review.md`).
 
 **Tests.** The JIP budget test at 16 clients.
 
@@ -1832,6 +1834,8 @@ under the joining client's send budget. QUIC is not used (reviews/tran05-phase-d
 A new client's first snapshot of each entity is full state, a second copy of
 what `Spawn` carried. REPL-19 decides whether the `Spawn` becomes a baseline. Budget the join
 with that.
+Resolution (delegated review, 2026-11-13): REPL-10 sends the spawn cache's and the history's
+encodings and does not add `Snapshot::decode_into` (`reviews/repl10-plan-review.md`).
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -1845,12 +1849,104 @@ pinned set, at seed 8 at 10% loss; that seed is not re-pinned and must pass on i
 delivered, not acked, since a client applies an `events` message only after every earlier one
 (transport's `Connection::delivered_below` and `is_delivered`). One stall rule,
 `RELIABLE_STALL_TIMEOUT_S` (10 s) with a probe re-armed from the last `events` message sent,
-ends a connection with `Timeout`; REPL-10's unacked `SpawnBatch` joins that rule. A batch
+ends a connection with `Timeout`. REPL-10's unacked `SpawnBatch` has its own rule instead,
+`JOIN_ACK_TIMEOUT_S` (10 s), with its own stat (`join_timeouts`) and test, since a batch on
+`blob` is not on `events` (the ruling's C3). A batch
 entity enters `spawned` on the batch's ack with **no** undelivered entry, because `blob` is
 unordered and its ack is its delivery (the addendum's Q6 and A9). Seed 8 at 10% loss passed on
 its merits in REPL-33's sweep.
 
 **Review.** Catch-up does not starve other clients' budgets.
+
+**Built (review).** Wire version 5; ruling `reviews/repl10-plan-review.md` (GO with C1 to C13).
+What it does is in the spec's Implementation status; the figures are here.
+
+- **Join time.** `tests/jip.rs`: 15 settled clients, 2,000 entities, 200 position changes a tick
+  and a birth every half second, at the 64 KB/s and 128 KB/s defaults. The 16th client's join
+  takes 64 ticks (1.07 s) against a bound of 121 ticks: ⌈catch-up bits ÷ (3/4 × the per-tick
+  refill)⌉ plus two round trips (6 ticks each at 50 ms each way) plus 60 ticks of slack for the
+  connection and the first walk. The other 15 receive byte-identical messages tick for tick;
+  with despawn churn as well, each one's bytes a second, budget saturation and staleness are no
+  worse than without the joiner.
+- **Batch bytes against first-snapshot bytes.** 45 batches, 2,005 entries, 39,944 bytes (about
+  20 bytes an entity). Over the join and a round trip after it (76 ticks) the joiner
+  was put 63,946 bytes: 39,944 of batches and 24,002 of snapshots, mostly each entity's first
+  full state (about 12 bytes an entity) with the churn's deltas after it. REPL-19's spawn baseline would remove the second copy.
+- **Budget.** The joiner's worst 60-tick window of put bytes is 65,606 B against a peak of
+  131,072. Overdrafts: 0 in the JIP fixture, whose entries are smaller than the share; the rule
+  is pinned by `an_entity_larger_than_the_share_goes_alone_and_never_with_debt`. The share is of
+  what the send's `Despawn`s and steady `Spawn`s on `events` left, since those are put first and
+  charged with the batches (PR review F1): with two births and two deaths a tick during a
+  700-entity join, the least the budget held after a send's batches is 1,588 bits, and taking
+  the share of the whole budget instead takes it to −399
+  (`births_and_deaths_during_a_join_never_take_the_budget_below_zero`,
+  `JoinStatus::least_budget_bits`). A joiner whose steady reliable writes alone exceed its
+  refill gets no batch until they ease, as any send in debt.
+- **Resends under loss.** At 5% loss with reordering jitter the join takes 70 ticks (64 without loss):
+  transport sent 45,092 bytes on `blob` for the same 39,944 bytes of batches, 6 fragments
+  resent, and the joiner refused no message (`a_join_under_loss_and_reordering_completes`).
+  Resends are transport's and are not charged to the budget.
+- **The `Budget` floor.** `Budget::charge` clamps debt at one second of the peak, so a lone
+  entry over 128 KB (possible only for an entity close to the 256 KB message limit) is
+  under-charged. Noted, not fixed here (the ruling's section 3).
+- **Full-state mode.** The join is paced by the 32 KB in-flight cap and the datagram only:
+  700 entities join in 114 ticks at 2,104 B a tick, never more than 32,560 B unacked
+  (`a_full_state_join_stays_under_the_in_flight_cap`). C6's share and no-debt rule are for
+  `SendMode::Delta`; the oracle has no budget.
+- **CPU** (reported, not gated; the P3 CPU gate is REPL-12's). `bench_repl_16x60_join`, release,
+  4-core Xeon @ 2.10 GHz: the join takes 37 ticks there; the server's mean tick during it is
+  0.778 ms and the worst 1.209 ms, against 0.613 ms and 0.716 ms for the same ticks without the
+  joiner; the first walk's ordering tick is 0.960 ms.
+- **Allocation.** `tests/alloc.rs`: a steady send to three clients and one that has finished
+  its join still allocates nothing; a damaged batch allocates within the row.
+- **Pins** (C10). `WIRE_VERSION` 4 to 5 and the `Hello` version value. `tests/golden/replay.txt`
+  moves only its `wire` text and the header's version bytes. The REPL-21 digests and both
+  bandwidth goldens move for the join path; with the test-only hook that sends the old burst on
+  `events` and a `Hello` version read as 4, every pin on `main` after TRAN-21 (181ac17f)
+  reproduces, and with late acks ignored as well the pins before TRAN-21 reproduce
+  (`ci-logs/repl10-pins.log`). No pin in another crate moved.
+- **Mutations** (C11). `ci-logs/repl10-mutations.log`; each run against the join, jip,
+  delivery, deltas, relevancy, handshake, ownership, oracle, bandwidth, replay and sinks tests.
+
+  | Mutation | Caught by |
+  |---|---|
+  | J1 the join spends the whole budget | `the_join_leaves_a_quarter_for_the_snapshots` |
+  | J2 the join goes into debt | `a_16th_client_joins_within_its_budget_and_the_bound` |
+  | J3 a sent batch counts as spawned before its ack | `a_batch_never_acked_ends_the_join` |
+  | J4 a `Despawn` goes for an in-flight entity | `changes_to_entities_in_flight_reach_the_client_after_the_ack` |
+  | J5 owned entities are not ordered first | `an_owned_entity_goes_in_the_first_batch` |
+  | J6 the datagram size check is skipped | `a_full_state_join_stays_under_the_in_flight_cap` |
+  | J7 a batch is applied partially | `bad_batches_are_refused_and_apply_nothing` |
+  | J8 a settled client spawns through the join path | `a_16th_client_joins_within_its_budget_and_the_bound` and many more |
+  | J9 a batch goes before the `Hello` ack | `a_join_under_loss_and_reordering_completes`, `no_snapshot_before_the_hello_is_acked`, `convergence_under_loss` and 17 others (the log lists them) |
+  | J10 the client takes `events` before `blob` | `a_batch_is_applied_before_events_in_the_same_receive` |
+  | J11 an in-flight index is freed | `convergence_under_loss` |
+  | J12 `Unknown` is taken as acked | `a_batch_transport_forgot_ends_the_join` |
+  | J13 the ack timeout is skipped | `a_batch_never_acked_ends_the_join` |
+  | J14 owned entities are ordered only at the first walk | `an_entity_owned_mid_join_moves_to_the_front` |
+  | J15 a re-walk queues an in-flight entity | survives: equivalent (below) |
+  | J16 the values at the ack are stored, not the batch's | `changes_to_entities_in_flight_reach_the_client_after_the_ack` |
+  | J17 the share ignores what the send already put (review F1) | `births_and_deaths_during_a_join_never_take_the_budget_below_zero` |
+  | J18 an enter of an in-flight entity is spawned as well (review F2) | `an_entity_in_flight_that_leaves_and_comes_back_is_not_spawned_twice` |
+  | J19 a client's `SpawnBatch` on `events` is only dropped (review N1) | `hello_rules_on_the_server` |
+
+  J15 is equivalent: a view walks the table again only while its connection is gone or not
+  connected, or its `Hello` is not verified (`walked = false`), and a join starts only at the
+  first walk after the `Hello`, so no re-walk can meet a join in progress. The filter stays as
+  a defence. J12 needs transport to forget a batch's id (16,384 later messages), so its test
+  reads the ack state as `Unknown` through a `test-faults` hook,
+  `faults::set_join_acks_forgotten`. C2's "a re-walk during a join sends no entity twice" has
+  no reachable case for the same reason. Instead the test session checks every client's four
+  states (queued, in flight, spawned, parked) pairwise disjoint after every send of every
+  `euc_replication` test (`join_states_disjoint` in `tests/common`), and an entity in flight that
+  leaves and comes back is not spawned a second way (PR review F2; J18).
+
+  Notes from the PR review (`reviews/repl10-pr431-review.md`): a client's `SpawnBatch` on
+  `events` is a protocol error, as every server kind is (N1); the bench output is
+  `ci-logs/repl10-bench.log` (N2); the parked count joins `client_stats` when REPL-11's surface
+  next changes (N3); cargo-fuzz targets are REPL-34 (N4); the burst hook and `hello_version`
+  go in the first WP that moves these pins for another reason, likely REPL-19 (N5); the
+  `Budget` floor is carried to REPL-13 (N6).
 
 ### REPL-11 Tooling and agent surface
 
@@ -2010,6 +2106,17 @@ table. It changes the codec plan, the schema hash and `repl_schema.json`, which 
 - `is_dormant` is still only a stat. An unchanged entity is never a candidate, so dormancy at
   scale is about skipping relevancy rechecks, not sends.
 
+**From REPL-10.** A join is paced under the joiner's steady budget, so at the 64 KB/s default
+about 2.5 MB of state (2 s on 10 Mbit/s, the P6 row) takes about 40 to 50 s. The P6 row needs a
+join rate above the steady budget, capped by congestion control; this WP decides it, and whether
+a `repl.join_*` setting exists. Open. Measured at P3b: 39,944 bytes of batches for 2,000
+entities in 64 ticks at 16 clients, about 0.62 KB a tick against 1.09 KB of refill; 2.5 MB at
+that rate is about 4,000 ticks (67 s), or about 40 s at the whole average rate. Method: the
+batch bytes over the join time in `tests/jip.rs`, scaled linearly in bytes.
+
+The `Budget` floor (from the REPL-10 PR review, N6): `Budget::charge` clamps debt at one second
+of the peak, so a lone entry over 128 KB is under-charged. Decide it with the join rate.
+
 **Spec.** Evolution path v2.
 
 ### REPL-15 Shard map and ghosts
@@ -2090,6 +2197,10 @@ a game spawns its replicated level entities on the server only, and clients rece
   - whether the `Spawn` itself becomes a baseline, which also halves the first send of every
     entity for REPL-10.
 - Bumps `WIRE_VERSION`.
+- **From REPL-10.** A `SpawnBatch` entry is a `Spawn`'s body written by the same function, so
+  the `Spawn` change also changes batch entries, and their goldens. This WP removes REPL-10's
+  test-only burst hook (`EUC_REPL10_BURST_JOIN`, `wire::hello_version`) when it re-pins: after
+  a second pin move the hook proves nothing (REPL-10 PR review, N5).
 - It needs an entity-template runtime in ECS (the ECS spec's "Entity templates"), which has no WP
   yet. Add that WP to Depends on when it exists. A game that needs templates at P3b records it in
   its `docs/engine-improvements.md`, and this WP moves to P3b.
@@ -2829,3 +2940,58 @@ the field; `exclude` and `public` each clear it; nested types are read.
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** The refusal names every offending field, and no recorded type is skipped.
+
+### REPL-30 Finish the replay on shutdown
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-09 | todo |
+
+**Goal.** The server plugin calls `finish_replay` when the session or the app shuts down, with a
+bounded wait for the writer that never blocks for ever. Today a server that ends a match
+normally loses up to 10 s and the index of every recording. Filed by the REPL-10 ruling
+(`reviews/repl10-plan-review.md`, C13; REPL-09's N5).
+
+**Tests.** A session ended through the kernel's shutdown path leaves a file with its index that
+is not `recovered`.
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** The wait is bounded, and a writer that fails is reported, not waited on.
+
+### REPL-31 Paced mass enter
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REPL-10 | todo |
+
+**Goal.** When one send's enters exceed a stated byte threshold (a teleport into a dense area),
+they go through REPL-10's catch-up path instead of `Spawn`s on `events` in debt. The P4
+streamed-roads soak is its first fixture. Filed by the REPL-10 ruling
+(`reviews/repl10-plan-review.md`, C13).
+
+**Tests.** A mass enter past the threshold is paced under the budget and converges; one under it
+still goes on `events` with no ack round trip.
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** An entity born near the client still reaches it within the spawn-to-visible bound.
+
+### REPL-34 Cargo-fuzz targets for the RPC and batch decoders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-10, REPL-28 | todo |
+
+**Goal.** `cargo fuzz` targets in `engine/fuzz` for `euc_replication::fuzz::server_rpc`,
+`client_rpc` and `client_batch`, beside REPL-28's `replay_file`, so every replication decoder a
+peer's bytes reach has a nightly target. Seeds from `tests/rpc.rs` and `tests/join.rs`. CI's
+deterministic sweeps (the RPC rows and `alloc.rs`'s damaged batch) cover the same entries until
+then. Filed by the REPL-10 PR review (`reviews/repl10-pr431-review.md`, N4).
+
+**Tests.** Each target builds on the fuzz crate's toolchain and runs its seeds.
+
+**Done when.** `cargo fuzz run <target> -- -runs=10000` for each, from `engine/fuzz`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The targets link no feature a shipped build lacks.

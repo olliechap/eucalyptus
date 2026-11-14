@@ -74,8 +74,8 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 4,
-                    remote: 5
+                    local: 5,
+                    remote: 6
                 }
             )
         }),
@@ -84,7 +84,7 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 4,
+                    local: 5,
                     remote: 1
                 }
             )
@@ -136,6 +136,8 @@ fn hello_rules_on_the_server() {
         vec![hello(WIRE_VERSION, schema ^ 1, classes, 0, 0)],
         vec![hello(WIRE_VERSION, schema, classes ^ 1, 0, 0)],
         vec![good(&s), good(&s)],
+        // A `SpawnBatch` on `events` after the `Hello`: a server kind (REPL-10 review N1).
+        vec![good(&s), vec![9, 0, 0, 0]],
     ];
     for (i, msgs) in refused.into_iter().enumerate() {
         let mut s = Session::new(0);
@@ -174,15 +176,20 @@ fn hello_rules_on_the_server() {
     let before = s.server.core.dropped_client_messages();
     for _ in 0..50 {
         let mut m = noise();
-        // Kinds past 8: never a second `Hello`, a server kind (a protocol error since REPL-05)
-        // or an RPC.
-        m[0] = m[0].max(9);
+        // Kinds past 9: never a second `Hello`, a server kind (a protocol error since REPL-05,
+        // `SpawnBatch` since REPL-10) or an RPC.
+        m[0] = m[0].max(10);
         raw.send(s.channels.events, &m);
-        raw.send(s.channels.blob, &noise());
     }
     raw.run(&mut s, 3);
     assert!(raw.connected());
-    assert_eq!(s.server.core.dropped_client_messages(), before + 100);
+    assert_eq!(s.server.core.dropped_client_messages(), before + 50);
+    // A client sends nothing on `blob` (REPL-10): one message there is counted and ends it.
+    raw.send(s.channels.blob, &noise());
+    raw.run(&mut s, 3);
+    assert_eq!(s.server.core.dropped_client_messages(), before + 51);
+    assert!(!raw.connected());
+    assert_eq!(s.server.core.clients().count(), 0);
 }
 
 /// A client endpoint with no replication core, next to a `Session`'s server.
@@ -285,24 +292,53 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(5, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(6, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 4,
-            remote: 5
+            local: 5,
+            remote: 6
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 5 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v5 = hello(5, r.schema_hash(), r.class_table_hash(), 0, 0);
-    v5.extend_from_slice(&[0; 8]);
-    c.send(s.channels.events, &v5);
+    // A version 6 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v6 = hello(6, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v6.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v6);
     c.run(&mut s, 4);
     assert!(!c.connected());
+}
+
+#[test]
+fn a_version_4_peer_is_refused_cleanly() {
+    // REPL-10 moved the wire to 5: a peer from before `SpawnBatch` is refused for its version
+    // at the `Hello`, both ways, before anything else is read.
+    let mut raw = RawServer::new();
+    let r = &raw.client.registry;
+    let m = raw.events(hello(4, r.schema_hash(), r.class_table_hash(), 60, 0));
+    assert!(matches!(
+        raw.step(&[m]),
+        Err(ReplicationError::ProtocolVersion {
+            local: 5,
+            remote: 4
+        })
+    ));
+    raw.step(&[]);
+    assert!(raw.client.endpoint.connections().all(|c| !c.is_connected()));
+    let mut s = Session::new(0);
+    let mut c = RawClient::new(&mut s);
+    c.until_connected(&mut s);
+    let r = &s.server.registry;
+    c.send(
+        s.channels.events,
+        &hello(4, r.schema_hash(), r.class_table_hash(), 0, 0),
+    );
+    c.run(&mut s, 4);
+    assert!(!c.connected());
+    assert_eq!(s.server.core.clients().count(), 0);
 }
 
 /// REPL-32: an entity that leaves a client's view and comes back keeps its `NetEntity`, and its

@@ -1,14 +1,15 @@
-//! Replication's wire format, version 4 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs).
+//! Replication's wire format, version 5 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs, REPL-10
+//! the join's `SpawnBatch`).
 //!
 //! Every message starts with a `u8` kind, then the tick. Fields use `BitWriter`; the writer pads
 //! to a byte with zeros, and a reader refuses more than 7 trailing bits or any set padding bit.
 //! `NetEntity` is 32 bits except in a `SnapshotMsg`, `ComponentNetId` a varuint below the
 //! registry's count, ticks `u64`. Kinds are append-only: kind 1 (version 1's `SnapshotChunk`) is
-//! retired and never reused, and kinds 9 to 255 are reserved.
+//! retired and never reused, and kinds 10 to 255 are reserved.
 //!
 //! ```text
 //! events (Reliable ordered):
-//!   Hello      { kind 0, version u16 = 4, schema_hash u64, class_table_hash u64, tick_rate u16,
+//!   Hello      { kind 0, version u16 = 5, schema_hash u64, class_table_hash u64, tick_rate u16,
 //!                server_tick u64, ring_ticks u16 (0 from a client) }          // 31 bytes
 //!   Spawn      { kind 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
 //!                owned: bool, components: count varuint, [ ComponentNetId, encode(T) ] }
@@ -23,6 +24,16 @@
 //!                tick: the server's tick from the server; the newest server tick heard from a
 //!                client. A client may send only kind 0 and kind 8 on `events`; the server
 //!                disconnects one that sends a server kind (2, 3, 4, 7).
+//! blob (Reliable unordered), server to client only:
+//!   SpawnBatch { kind 9, tick u64, seq u32, remaining u32, count u16,
+//!                [ len: varuint (bits of the entry that follows), entry ] }
+//!                entry: a `Spawn` from its NetEntity on, written by the same function. seq
+//!                counts the connection's batches from 0; remaining is how many entities are
+//!                still to come after this batch, and the join's last batch has 0. A join in
+//!                progress (REPL-10): the entities relevant at the client's first send, never
+//!                before the server's `Hello` is acked. An entity counts as spawned on the
+//!                server when its batch is acked, so nothing about it is sent before the client
+//!                holds it. No other kind goes on `blob`, and a client sends nothing on it.
 //! snapshot (Unreliable), server to client:
 //!   SnapshotMsg { kind 5, tick u64,
 //!     owner_slot: len varuint (0..=64), bytes,          // netcode's, opaque (REPL-08)
@@ -55,7 +66,7 @@ use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 4;
+pub const WIRE_VERSION: u16 = 5;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
@@ -71,6 +82,16 @@ pub(crate) const KIND_SNAPSHOT: u8 = 5;
 pub(crate) const KIND_NACK: u8 = 6;
 pub(crate) const KIND_OWNERSHIP: u8 = 7;
 pub(crate) const KIND_RPC: u8 = 8;
+pub(crate) const KIND_SPAWN_BATCH: u8 = 9;
+
+/// Bits before a `Spawn`'s body (its kind and tick): whole bytes, so a batch entry is a `Spawn`
+/// message from this point on.
+pub(crate) const SPAWN_HEAD_BITS: u64 = 8 + 64;
+/// Bits of a `SpawnBatch` before its entries: kind, tick, seq, remaining and count.
+pub(crate) const BATCH_HEAD_BITS: u64 = 8 + 64 + 32 + 32 + 16;
+/// The fewest bits a batch entry can take: its length, then NetEntity, class, the template and
+/// owned flags and an empty component list.
+pub(crate) const MIN_BATCH_ENTRY_BITS: u64 = 8 + 32 + 16 + 1 + 1 + 8;
 
 /// Bits of an `Rpc` header: kind, tick and id, then a multicast's entity. Both are whole bytes.
 pub(crate) const RPC_HEADER_BITS: u64 = 8 + 64 + 16;
@@ -355,7 +376,28 @@ pub(crate) fn spawn_bits(template: Option<AssetId>, components: &[(ComponentNetI
         .iter()
         .map(|(id, e)| component_bits(*id, e))
         .sum();
-    8 + 64 + 32 + 16 + template + 1 + varuint_bits(components.len() as u64) + body
+    SPAWN_HEAD_BITS + 32 + 16 + template + 1 + varuint_bits(components.len() as u64) + body
+}
+
+/// A `Spawn` from its NetEntity on: what a `Spawn` message and a `SpawnBatch` entry both carry.
+/// REPL-19's change to a `Spawn` changes both here.
+fn write_spawn_body(
+    w: &mut BitWriter<'_>,
+    net: NetEntity,
+    class: NetClass,
+    template: Option<AssetId>,
+    owned: bool,
+    components: &[(ComponentNetId, &Enc)],
+) -> Result<(), BitError> {
+    w.write_bits(u64::from(net.to_bits()), 32)?;
+    w.write_bits(u64::from(class.index()), 16)?;
+    w.write_bool(template.is_some())?;
+    if let Some(AssetId(id)) = template {
+        w.write_bits(id as u64, 64)?;
+        w.write_bits((id >> 64) as u64, 64)?;
+    }
+    w.write_bool(owned)?;
+    write_components(w, components)
 }
 
 pub(crate) fn spawn(
@@ -369,16 +411,58 @@ pub(crate) fn spawn(
     message(spawn_bits(template, components), |w| {
         w.write_bits(u64::from(KIND_SPAWN), 8)?;
         w.write_bits(tick, 64)?;
-        w.write_bits(u64::from(net.to_bits()), 32)?;
-        w.write_bits(u64::from(class.index()), 16)?;
-        w.write_bool(template.is_some())?;
-        if let Some(AssetId(id)) = template {
-            w.write_bits(id as u64, 64)?;
-            w.write_bits((id >> 64) as u64, 64)?;
-        }
-        w.write_bool(owned)?;
-        write_components(w, components)
+        write_spawn_body(w, net, class, template, owned, components)
     })
+}
+
+/// Bits a batch entry takes for a `Spawn` body of `body` bits: its length, then the body.
+pub(crate) fn batch_entry_bits(body: u64) -> u64 {
+    varuint_bits(body) + body
+}
+
+/// Writes a `SpawnBatch`'s head.
+pub(crate) fn write_batch_head(
+    w: &mut BitWriter<'_>,
+    tick: u64,
+    seq: u32,
+    remaining: u32,
+    count: u16,
+) -> Result<(), BitError> {
+    w.write_bits(u64::from(KIND_SPAWN_BATCH), 8)?;
+    w.write_bits(tick, 64)?;
+    w.write_bits(u64::from(seq), 32)?;
+    w.write_bits(u64::from(remaining), 32)?;
+    w.write_bits(u64::from(count), 16)
+}
+
+/// Writes one batch entry from an encoded `Spawn` message (`spawn`, of `body` bits after its
+/// kind and tick): the body is the message's own bytes, so the two cannot differ.
+pub(crate) fn write_batch_entry(
+    w: &mut BitWriter<'_>,
+    spawn: &[u8],
+    body: u32,
+) -> Result<(), BitError> {
+    let from = (SPAWN_HEAD_BITS / 8) as usize;
+    let Some(bytes) = spawn.get(from..) else {
+        return Err(BitError::Overrun);
+    };
+    w.write_varuint(u64::from(body))?;
+    write_raw(w, bytes, body)
+}
+
+/// A `SpawnBatch`'s head, after its kind: tick, seq, remaining and count. The count is refused
+/// when the bits left cannot hold it, so nothing is sized from it.
+pub(crate) fn read_batch_head(
+    r: &mut BitReader<'_>,
+) -> Result<(u64, u32, u32, u16), ReplicationError> {
+    let tick = r.read_bits(64)?;
+    let seq = r.read_bits(32)? as u32;
+    let remaining = r.read_bits(32)? as u32;
+    let count = r.read_bits(16)?;
+    if count > r.bits_remaining() / MIN_BATCH_ENTRY_BITS {
+        return Err(protocol("a count larger than the message can hold"));
+    }
+    Ok((tick, seq, remaining, count as u16))
 }
 
 /// `Ownership`: `owned` from `at_tick` (at or after `tick`).
@@ -472,6 +556,16 @@ pub(crate) fn read_rpc_header(r: &mut BitReader<'_>) -> Result<(u64, u16), BitEr
     Ok((tick, id))
 }
 
+/// The version a `Hello` carries for `version`: itself, except under REPL-10's pin proof
+/// (`faults::burst_join`), where this build's version goes as 4.
+fn hello_version(version: u16) -> u16 {
+    #[cfg(feature = "test-faults")]
+    if version == WIRE_VERSION && crate::faults::burst_join() {
+        return 4;
+    }
+    version
+}
+
 /// The handshake message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hello {
@@ -488,7 +582,7 @@ impl Hello {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HELLO_BYTES);
         out.push(KIND_HELLO);
-        out.extend_from_slice(&self.version.to_le_bytes());
+        out.extend_from_slice(&hello_version(self.version).to_le_bytes());
         out.extend_from_slice(&self.schema_hash.to_le_bytes());
         out.extend_from_slice(&self.class_table_hash.to_le_bytes());
         out.extend_from_slice(&self.tick_rate.to_le_bytes());
@@ -515,9 +609,9 @@ impl Hello {
                 .map(u64::from_le_bytes)
         };
         let version = u16_at(1).ok_or(protocol("a `Hello` shorter than its version"))?;
-        if version != WIRE_VERSION {
+        if version != hello_version(WIRE_VERSION) {
             return Err(ReplicationError::ProtocolVersion {
-                local: WIRE_VERSION,
+                local: hello_version(WIRE_VERSION),
                 remote: version,
             });
         }
@@ -662,24 +756,24 @@ mod tests {
         let bytes = hello.encode();
         assert_eq!(bytes.len(), HELLO_BYTES);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
-        // A version 3 `Hello` (the same length) and a version 5 one.
+        // A version 3 `Hello` (the same length) and a version 6 one.
         let mut v3 = bytes.clone();
         v3[1] = 3;
         assert!(matches!(
             Hello::decode(&v3),
             Err(ReplicationError::ProtocolVersion {
-                local: 4,
+                local: 5,
                 remote: 3
             })
         ));
-        let mut v5 = bytes.clone();
-        v5[1] = 5;
-        v5.push(0);
+        let mut v6 = bytes.clone();
+        v6[1] = 6;
+        v6.push(0);
         assert!(matches!(
-            Hello::decode(&v5),
+            Hello::decode(&v6),
             Err(ReplicationError::ProtocolVersion {
-                local: 4,
-                remote: 5
+                local: 5,
+                remote: 6
             })
         ));
         assert!(matches!(

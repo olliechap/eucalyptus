@@ -462,7 +462,19 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Done (a snapshot counts once its `Spawn` is delivered, REPL-33, review).** No wire change. A snapshot sent while its entity's `Spawn` is undelivered (transport's `Connection::delivered_below`: every message on `events` below the oldest unacked unit is delivered, read from the channel, not the ring of message states) makes no baseline; the entity then gets one record after delivery, about one record a spawn. An `events` message undelivered for 10 s ends the connection with `Timeout`; the probe re-arms from the last message sent, so the oldest undelivered one ends it within 20 s.
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay playback role (REPL-27), join in progress (REPL-10), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Done (join in progress, REPL-10, review).** Wire version 5. Ruled in `reviews/repl10-plan-review.md` (C1 to C13).
+- **The catch-up set.** A client's first walk (its first send once its `Hello` is verified) is its catch-up set. Its entities go to a per-client queue instead of `Spawn`s on `events`: owned entities first, at every send (an entity that becomes owned by the joiner moves to the front), then REPL-07's weight, then `NetEntity`, ordered once at the first walk. Anything that enters after the first walk is a steady-state enter on `events`, so an entity born during the join reaches the client with no ack round trip.
+- **`SpawnBatch`** is kind 9 on `blob`: `{tick u64, seq u32, remaining u32, count u16}`, then `count` entries, each a length in bits (varuint) and a `Spawn`'s body, written by the same function. A batch is cut to one datagram (`max_unreliable_bytes()`); several go in one send up to the share.
+- **Spawned on ack.** No batch goes before the server's `Hello` to the client is acked. A batch's entities enter `spawned` when transport acks it (on `blob`, unordered, the ack is the delivery): with the batch's event-stream values, a full first snapshot queued, ownership recomputed from the current owner, and a `Despawn` in the same send for any that left meanwhile. Until then the server sends nothing about them, so the client still refuses any message about an entity it does not hold. Each entity is in exactly one of queued, in flight, spawned or none; an in-flight entity's index is not freed.
+- **The budget.** In `SendMode::Delta` the join spends at most `JOIN_SHARE` (3/4) of the bits available after the refill and never takes the budget below zero, except one entry larger than the share, sent alone when the budget is not in debt (`join_overdrafts`). At most `JOIN_IN_FLIGHT_BYTES` (32 KB, half transport's unacked cap) of batches are unacked. In `SendMode::FullState` the join is paced by the in-flight cap and the datagram only: the oracle has no budget (see Data formats).
+- **An ack that never comes.** `Unknown` is never taken as acked. A batch `Unknown`, or unacked after `JOIN_ACK_TIMEOUT_S` (10 s), disconnects the client with `Timeout` and counts `join_timeouts`; it is a separate rule from REPL-33's `events` stall, with its own stat.
+- **Parked entities.** An entity whose entry fits no message is parked: counted (`SendReport::parked`, `JoinStatus::parked`), logged once, not encoded again until its state or facts change, and left out of the join's completion.
+- **The client.** Each `receive` takes the `Hello`, then every `blob` message, then the rest of `events`, then `rpc_unreliable` and `snapshot`. A batch is validated whole before anything is applied (no entity it holds, none repeated, nothing allocated from `count` or `remaining` beyond the message's bytes), and each entry is applied as a `Spawn`, sinks included. `catching_up()` is `Some(remaining)` until batches `0..=k` have all arrived, where batch `k` has `remaining` 0; reordered batches do not end it early. A `SpawnBatch` before the `Hello` or on another channel, and any other kind on `blob`, disconnect; a client's message on `blob` is counted in `dropped_client_messages` and disconnects with `ProtocolError`.
+- **Stats.** `SendReport` gains `join_batches`, `join_entries`, `join_bytes`, `join_overdrafts`, `join_timeouts` and `parked`; `ReplicationServer::join_status(connection)` gives a `JoinStatus` and `join_timeouts()` the total.
+- **Measured.** At 16 clients, 2,000 entities and 200 changes a tick, the 16th client's join takes 64 ticks (1.07 s) against a stated bound of 121, in 45 batches of 2,005 entries and 39,944 bytes, with its worst second at 65,606 bytes against a 131,072-byte peak; the other 15 receive byte-identical messages. The full-state join of 700 entities stays under 32 KB unacked (2,104 B a tick). `bench_repl_16x60_join`: the server's mean tick during the join 0.778 ms against 0.613 ms without it (figures in the build spec's Built note).
+- **Not built.** A generic `blob` catch-up for other modules' state (DEST-09), the paced mass enter (REPL-31), splitting one entity across messages, a spawn baseline (REPL-19), and the 150-player join (REPL-13).
+
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay playback role (REPL-27), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 
@@ -1424,6 +1436,28 @@ SnapshotMsg {
 > - The `SnapshotMsg` owner slot carries up to 64 bytes from `set_owner_slot`; the client reads
 >   it through `take_owner_slot`. Despawn hints stay empty.
 > - `Hello` stays 31 bytes; a v2 `Hello` is refused as `ProtocolVersion { local: 3, remote: 2 }`.
+>
+> **Resolution (delegated review, 2026-11-13, REPL-10).** Wire version 5.
+> - `SpawnBatch` is kind 9 on `blob`, server to client: `{kind 9, tick u64, seq u32, remaining
+>   u32, count u16, entries}`. `seq` counts this client's batches from 0 and `remaining` is the
+>   entities still to come after this batch. Each entry is a length in bits (varuint), then the
+>   body of a `Spawn` written by the same function. Kinds 10 to 255 stay reserved; kind 1 stays
+>   retired.
+> - No other kind goes on `blob`, and a client sends nothing on it. A `SpawnBatch` before the
+>   `Hello`, or on another channel, is a protocol error.
+> - `Hello` is unchanged but for its version: 31 bytes, and a v4 `Hello` is refused as
+>   `ProtocolVersion { local: 5, remote: 4 }`. There is no negotiation.
+> - **Spawned on ack.** A batch's entities count as spawned on the client only when transport acks
+>   the batch, and the server sends nothing about them before that. The client keeps refusing any
+>   message about an entity it does not hold.
+> - **Multicasts.** A multicast RPC goes only to a view that has spawned its entity, so a reliable
+>   multicast about an entity still in flight to a joiner is never delivered to it, the same rule
+>   as for an entity not yet relevant.
+> - **Full-state mode.** C6's 3/4 share and no-debt rule apply to `SendMode::Delta` only.
+>   `SendMode::FullState` is the oracle every optimisation is tested against and has no budget,
+>   so its join is paced by the 32 KB in-flight cap and the datagram size alone.
+> - The replay log never records a `SpawnBatch`; a replay record of kind 9 is refused. A
+>   `.mreplay` file's header carries `wire_version` 5, so files recorded at version 4 are refused.
 - **ReplayLog file** (`.mreplay`): header `{magic "MRPL", version u16, registry_schema_hash u64,
   tick_rate u16, map AssetId, start_tick u64, build_id}`, then chunks of 10 s: `{keyframe: full
   Snapshot, ticks: [delta Snapshot + events], index}` each zstd-compressed (level 3 live, level 19
@@ -1728,6 +1762,10 @@ shards with simulation load, which is why they are separate processes.
   migrations; replays older than two major versions are re-simulated to video for archival.
 - **Join-in-progress cost** for large destruction logs. Mitigation: periodic destruction
   keyframes owned by destruction module, sent on the `blob` channel.
+- **Open: the join against the per-client budget (REPL-10).** A join is paced under the joiner's
+  steady budget (3/4 of it at most), so at the 64 KB/s default about 2.5 MB of state takes about
+  40 to 50 s, against the P6 row's 2 s on 10 Mbit/s. Meeting the row needs a join rate above the
+  steady budget, capped by congestion control. REPL-13 decides it.
 - **Agents misuse `#[replicated]`.** Mitigation: per-component bandwidth goldens and a lint for
   components > 64 bytes encoded without a profile.
 - **Proposed**: a dedicated `networking/server-meshing` module could own `euc_replication_mesh`
