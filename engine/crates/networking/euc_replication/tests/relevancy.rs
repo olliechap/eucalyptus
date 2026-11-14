@@ -628,6 +628,7 @@ fn failed_reliable_sends_are_retried() {
                     s.server.world.insert(e, Label(3)).unwrap();
                 }
                 FaultKind::Ownership => s.own(e, 0),
+                FaultKind::SpawnBatch => unreachable!("a join's faults are in tests/join.rs"),
             }
             s.step();
             s.run(4);

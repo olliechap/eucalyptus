@@ -67,6 +67,91 @@ fn main() {
     println!("a_saturated_budgeted_send_with_moving_views_allocates_nothing ... ok");
     damaged_replay_files_allocate_no_more_than_a_block_and_a_message();
     println!("damaged_replay_files_allocate_no_more_than_a_block_and_a_message ... ok");
+    damaged_batches_allocate_within_the_row();
+    println!("damaged_batches_allocate_within_the_row ... ok");
+}
+
+/// A `SpawnBatch` of `nets`, each entry a `Label` (REPL-10's wire layout).
+fn batch(count: u16, nets: &[u32], label: u64) -> Vec<u8> {
+    message(|w| {
+        w.write_bits(9, 8).unwrap();
+        w.write_bits(5, 64).unwrap();
+        w.write_bits(0, 32).unwrap();
+        w.write_bits(0, 32).unwrap();
+        w.write_bits(u64::from(count), 16).unwrap();
+        for &n in nets {
+            // net, class, no template, not owned, one component: `Label`'s id and value.
+            let mut body = vec![0u8; 64];
+            let mut b = euc_transport::BitWriter::new(&mut body);
+            b.write_bits(
+                u64::from(euc_replication::NetEntity::new(n, 0).unwrap().to_bits()),
+                32,
+            )
+            .unwrap();
+            b.write_bits(0, 16).unwrap();
+            b.write_bool(false).unwrap();
+            b.write_bool(false).unwrap();
+            b.write_varuint(1).unwrap();
+            b.write_varuint(label >> 32).unwrap();
+            b.write_bits(label & 0xffff_ffff, 32).unwrap();
+            let bits = b.bits_written();
+            w.write_varuint(bits).unwrap();
+            let mut r = euc_transport::BitReader::new(&body);
+            let mut left = bits;
+            while left > 0 {
+                let n = left.min(32);
+                w.write_bits(r.read_bits(n as u32).unwrap(), n as u32)
+                    .unwrap();
+                left -= n;
+            }
+        }
+    })
+}
+
+/// REPL-10's fuzz row: damaged and random `SpawnBatch`es into a fresh client never panic and
+/// never allocate more than 64 KB at once; nothing is sized from `count` or `remaining`.
+fn damaged_batches_allocate_within_the_row() {
+    use euc_replication::fuzz;
+    let (mut world, registry) = world_with(&builder());
+    let channels = euc_replication::ReplicationChannels::from_layout(&layout()).unwrap();
+    let label = u64::from(registry.net_id::<Label>().unwrap().index()) << 32 | 7;
+    let nets: Vec<u32> = (1..=40).collect();
+    let good = batch(40, &nets, label);
+    assert_eq!(
+        fuzz::client_batch(&registry, channels, &mut world, &good).unwrap(),
+        40
+    );
+    let mut check = |input: &[u8], what: &str| {
+        GLOBAL.reset_largest();
+        let ok = fuzz::client_batch(&registry, channels, &mut world, input).is_ok();
+        let largest = GLOBAL.largest_allocation();
+        assert!(largest <= MAX_ALLOCATION, "{what}: {largest} bytes");
+        world.run_schedule();
+        ok
+    };
+    let (mut played, mut refused) = (0u32, 0u32);
+    let mut input = good.clone();
+    for at in 0..good.len() {
+        for mask in [0x01u8, 0x10, 0x80, 0xff] {
+            input.copy_from_slice(&good);
+            input[at] ^= mask;
+            if check(&input, "a changed byte") {
+                played += 1;
+            } else {
+                refused += 1;
+            }
+        }
+    }
+    assert!(played > 0 && refused > 0, "{played} {refused}");
+    // A count of 65,535 over a few bytes, and random tails after a good head.
+    assert!(!check(&batch(u16::MAX, &nets[..2], label), "a large count"));
+    let mut rng = Rng(0x0a);
+    for i in 0..5_000 {
+        let mut m = good[..19].to_vec();
+        let n = rng.below(400) as usize;
+        m.extend((0..n).map(|_| rng.next() as u8));
+        check(&m, &format!("random tail {i}"));
+    }
 }
 
 /// A sink for a recording.
@@ -465,7 +550,9 @@ fn a_routed_component_allocates_no_more() {
 }
 
 fn steady_send_allocates_nothing() {
-    let mut s = Session::new(4);
+    // Three clients there from the start, and a fourth that joins the populated world through
+    // `SpawnBatch`es (REPL-10) before anything is counted.
+    let mut s = Session::new(3);
     s.connect_all();
     let entities: Vec<_> = (0..200)
         .map(|k| {
@@ -484,6 +571,14 @@ fn steady_send_allocates_nothing() {
             e
         })
         .collect();
+    let joiner = s.add_client();
+    for _ in 0..600 {
+        s.step();
+        if s.clients[joiner].core.catching_up().is_none() && s.check(joiner).is_ok() {
+            break;
+        }
+    }
+    s.check_complete().unwrap();
     // Owned entities take the resend path; every client's owner slot is set every tick.
     for (k, e) in entities.iter().take(12).enumerate() {
         s.own(*e, k % 4);

@@ -27,6 +27,8 @@ pub enum FaultKind {
     Despawn,
     EventState,
     Ownership,
+    /// A join's catch-up batch on `blob` (REPL-10).
+    SpawnBatch,
 }
 
 impl FaultKind {
@@ -36,6 +38,7 @@ impl FaultKind {
             FaultKind::Despawn => crate::wire::KIND_DESPAWN,
             FaultKind::EventState => crate::wire::KIND_EVENT_STATE,
             FaultKind::Ownership => crate::wire::KIND_OWNERSHIP,
+            FaultKind::SpawnBatch => crate::wire::KIND_SPAWN_BATCH,
         }
     }
 }
@@ -73,6 +76,18 @@ pub(crate) fn take(connection: ConnectionId, bytes: &[u8]) -> Option<SendFault> 
 
 thread_local! {
     static DELIVERY_RULE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static JOIN_ACKS_FORGOTTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the server read every catch-up batch's ack state as `Unknown` on this thread (`true`),
+/// as transport answers once a batch's id has left its ring of 16,384 message states (REPL-10's
+/// C3). Only for the test that shows `Unknown` is never taken as acked.
+pub fn set_join_acks_forgotten(on: bool) {
+    JOIN_ACKS_FORGOTTEN.with(|c| c.set(on));
+}
+
+pub(crate) fn join_acks_forgotten() -> bool {
+    JOIN_ACKS_FORGOTTEN.with(|c| c.get())
 }
 
 /// Turns REPL-33's rule off on this thread (`true`) or back on: a snapshot sent before the
@@ -84,4 +99,12 @@ pub fn set_delivery_rule_off(off: bool) {
 
 pub(crate) fn delivery_rule_off() -> bool {
     DELIVERY_RULE_OFF.with(|c| c.get())
+}
+
+/// REPL-10's pin proof: with `EUC_REPL10_BURST_JOIN=1` in the environment a join is sent as it
+/// was before REPL-10, one burst of `Spawn`s on `events`, and `Hello` carries wire version 4,
+/// so the sessions pinned before REPL-10 can be shown to reproduce.
+pub(crate) fn burst_join() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("EUC_REPL10_BURST_JOIN").is_some_and(|v| v == "1"))
 }

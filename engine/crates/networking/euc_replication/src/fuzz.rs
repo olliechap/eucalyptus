@@ -1,4 +1,5 @@
-//! Entry points for the RPC decoders' robustness tests and fuzzers (REPL-05). Not an API: each
+//! Entry points for the RPC decoders' robustness tests and fuzzers (REPL-05), the replay
+//! reader's (REPL-09) and the `SpawnBatch` decoder's (REPL-10). Not an API: each
 //! runs one untrusted message through the same code `receive` does, then empties the inboxes
 //! it filled, so a caller can count what one input allocates.
 
@@ -75,4 +76,22 @@ pub fn replay_file(
     client.playback_clear(world);
     clear(registry, world);
     played
+}
+
+/// A server's `SpawnBatch` (REPL-10) on a fresh client that has not joined yet, which is then
+/// emptied: the entities it spawned, or the refusal. Checked whole before anything is applied.
+pub fn client_batch(
+    registry: &std::sync::Arc<ReplicationRegistry>,
+    channels: ReplicationChannels,
+    world: &mut World,
+    bytes: &[u8],
+) -> Result<usize, ReplicationError> {
+    let mut client = ReplicationClient::new(std::sync::Arc::clone(registry), channels);
+    let mut report = crate::ApplyReport::default();
+    let outcome = client
+        .fuzz_batch(world, bytes, &mut report)
+        .map(|()| client.map().len());
+    client.playback_clear(world);
+    clear(registry, world);
+    outcome
 }

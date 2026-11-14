@@ -293,6 +293,40 @@ pub struct SendReport {
     pub owned_in_debt: u32,
     /// Bytes charged to the clients' budgets this send: snapshots, reliable messages and RPCs.
     pub budget_bytes: u64,
+    /// `SpawnBatch`es sent to joining clients this send, the entities in them and their bytes
+    /// (REPL-10).
+    pub join_batches: u32,
+    pub join_entries: u32,
+    pub join_bytes: u64,
+    /// Batches of one entity larger than the join's share of the budget, sent alone: the only
+    /// debt a join causes.
+    pub join_overdrafts: u32,
+    /// Clients disconnected this send because a catch-up batch was never acked.
+    pub join_timeouts: u32,
+    /// Entities whose `Spawn` fits no message, over every client: waiting for a change.
+    pub parked: u32,
+}
+
+/// A client's join in progress, or how it went ([`crate::ReplicationServer::join_status`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct JoinStatus {
+    /// Entities still queued for a batch.
+    pub queued: u32,
+    /// Entities in batches the client has not acked, and those batches' bytes.
+    pub in_flight: u32,
+    pub in_flight_bytes: u32,
+    /// Entities whose `Spawn` fits no message: left out of the join.
+    pub parked: u32,
+    /// Batches sent, the entities in them and their bytes.
+    pub batches: u32,
+    pub entries: u32,
+    pub bytes: u64,
+    /// Batches that took the budget into debt: one entity larger than the share, alone.
+    pub overdrafts: u32,
+    /// The tick of the client's first send, and of the last batch's ack.
+    pub began_tick: Option<u64>,
+    pub done_tick: Option<u64>,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`

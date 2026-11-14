@@ -191,6 +191,64 @@ fn run_16x60(name: &str, budget: Option<(u32, u32)>) {
     s.check_complete().unwrap();
 }
 
+/// REPL-10's CPU report, not gated (the P3 CPU gate is carried to REPL-12): the gate's
+/// fixture with 15 settled clients, then a 16th joining. Prints the server's mean and worst
+/// tick during the join against the same number of ticks before it, and the tick of the
+/// joiner's first walk (which orders its catch-up) on its own.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_repl_16x60_join() {
+    let name = "bench_repl_16x60_join";
+    println!("{name}: {}", euc_verify_harness::bench::host_header());
+    let (mut s, entities) = fixture(15, 2000);
+    let mut rng = Rng(11);
+    for _ in 0..120 {
+        churn(&mut s, &entities, &mut rng, 200);
+        timed_step(&mut s);
+    }
+    let mut before = Vec::new();
+    for _ in 0..240 {
+        churn(&mut s, &entities, &mut rng, 200);
+        before.push(timed_step(&mut s).0);
+    }
+    let joiner = s.add_client();
+    let mut during = Vec::new();
+    let mut first_walk = None;
+    for _ in 0..1200 {
+        churn(&mut s, &entities, &mut rng, 200);
+        let (took, _) = timed_step(&mut s);
+        let status = s
+            .server_conn(joiner)
+            .and_then(|c| s.server.core.join_status(c));
+        if let Some(st) = status {
+            if st.began_tick == Some(s.tick) {
+                first_walk = Some(took);
+            } else if st.began_tick.is_some() {
+                during.push(took);
+            }
+        }
+        if s.clients[joiner].core.catching_up().is_none() {
+            break;
+        }
+    }
+    let stats = |v: &[f64]| {
+        let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let worst = v.iter().copied().fold(0.0, f64::max);
+        (mean * 1e3, worst * 1e3)
+    };
+    let n = during.len().min(before.len());
+    let (bm, bw) = stats(&before[before.len() - n..]);
+    let (dm, dw) = stats(&during);
+    println!(
+        "{name}: join {} ticks; server mean {dm:.3} ms, worst {dw:.3} ms during it, against \
+         {bm:.3} ms and {bw:.3} ms over the {n} ticks before; first walk {:.3} ms",
+        during.len() + 1,
+        first_walk.unwrap_or(0.0) * 1e3
+    );
+    s.run(30);
+    s.check_complete().unwrap();
+}
+
 /// REPL-20 review N5 and REPL-07 review N2, reported and not gated: the gate's fixture with 10
 /// entities despawned and 10 spawned every tick beside the 200 changes, at the default budget.
 #[test]
