@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn over_a_seeded_sweep_the_push_reported_stays_inside_the_push_and_the_net() {
-        let mut seed = 0xac47_12_u64;
+        let mut seed = 0x00ac_4712_u64;
         let mut next = || {
             seed = seed
                 .wrapping_mul(6364136223846793005)
