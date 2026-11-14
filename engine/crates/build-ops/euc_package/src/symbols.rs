@@ -359,6 +359,9 @@ pub fn strip(binary: &[u8], id: Option<&ModuleId>) -> Result<Vec<u8>, PackageErr
             objcopy.as_os_str(),
             &[
                 std::ffi::OsStr::new("--strip-all"),
+                // rustc emits `.debug_gdb_scripts` (gdb's pretty-printer hook) as an allocated
+                // section when debug info is on, and `--strip-all` keeps allocated sections.
+                std::ffi::OsStr::new("--remove-section=.debug_gdb_scripts"),
                 input.as_os_str(),
                 output.as_os_str(),
             ],

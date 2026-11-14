@@ -325,6 +325,11 @@ two). As scoped, with these points a reviewer should know:
   rule back to `req.shipping`, it fails.
 - **The `LEAN` rows** for `euc_client` and `euc_telemetry` name `rustc-demangle` (review F4).
   The claim is about the Cargo graph: std carries its own demangler.
+- **`.debug_gdb_scripts`** (follow-up, found by the dashboard run of plain `cargo test`): with
+  debug info on, rustc emits it as an allocated section, which `--strip-all` keeps, so the
+  stripped-binary check refused a debug build. The strip also passes
+  `--remove-section=.debug_gdb_scripts`; `tests/symbols.rs` passes under the default test
+  profile (debug info on) and with it off.
 - **The strip's temp folder** is made fresh by each call (never reused) with mode 0700, so
   another local user cannot swap the stripped file before it is read back and signed (review
   N11). The review's other notes went to TELE-11 (no names in the crash reply, the table cache),
@@ -500,7 +505,11 @@ the store by game and then region; runs `expire` on a schedule; gives clients an
 residency region; moves the local ingest out of shipping builds. The reply to a crash upload
 carries no symbol names; symbolicated frames stay server side, so the service is not an oracle
 for a stripped build's function names (TELE-06 PR review, F5). It caches decoded symbol
-tables, so an upload that names one build id many times decodes its table once (N1). It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
+tables, so an upload that names one build id many times decodes its table once (N1). From the
+same review: an `unasked` minimal upload with modules and rebased frames is accepted over HTTP,
+and one with an unlisted module index gets 400, each with a test (N3); a return address equal to
+a module's `start + size` is rebased too, so no in-module absolute address leaves the device
+(N6); and the 400 for more than 64 modules says so (N7). It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
 
@@ -726,6 +735,14 @@ device.
 targets is refused without symbols as an ELF one is. Until then their manifests record that
 symbols are not supported for the target. The expected reader is `object`, pinned with minimal
 features, replacing the one shared ELF module; a person records the licence check.
+
+Notes from the TELE-06 PR review (reviews/tele06-pr427-review.md) for whoever extends the ELF
+reader or the store readers here:
+- N2: add about 100 real-executable mutations that overwrite section-header and `.symtab` words
+  and call `functions()`; today the real file's property test touches only the ELF header.
+- N4: test `symbols_policy` and the server-image command's publish step: neither flag is
+  refused, and `--debuginfo` without `--symbols` is refused.
+- N5: one stored-table size cap in `euc_diagnostics::symbols`, used by both store readers.
 
 **Spec.** Task slicing step 10.
 

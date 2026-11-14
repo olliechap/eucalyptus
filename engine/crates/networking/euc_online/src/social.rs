@@ -36,6 +36,15 @@ pub const MAX_PARTY_INVITES: usize = 16;
 pub const INVITE_BURST: u32 = 10;
 /// The bucket gains one invite every this many seconds, up to [`INVITE_BURST`].
 pub const INVITE_REFILL_S: u64 = 6;
+/// The reads (`GetParty`, `ListInvites`, `GetPresence`, `ListBlocked`, `GetSession` and
+/// `ListRegions`) an account may make at once before its read bucket runs dry (ONLN-16). A
+/// constant, not a setting: it must sit above the SDK's own poll cadence (the party every 2 s,
+/// invites every 5 s, presence every 10 s: 0.8 reads a second against a refill of 1), and a
+/// test in `euc_online_svc` holds it there.
+pub const READ_BURST: u32 = 30;
+/// The read bucket gains one read every this many seconds, up to [`READ_BURST`]: a steady
+/// read a second.
+pub const READ_REFILL_S: u64 = 1;
 /// The most accounts one block list holds.
 pub const MAX_BLOCKED: usize = 1000;
 /// How long a presence lasts unless it is set again.
@@ -225,6 +234,8 @@ pub enum SocialError {
     TooManyInvites,
     /// `ResourceExhausted`: [`MAX_BLOCKED`] accounts blocked already.
     BlockListFull,
+    /// `ResourceExhausted`: the caller's read bucket is empty (ONLN-16).
+    TooManyReads,
     /// `InvalidArgument`: a kick or block of the caller.
     SelfTarget,
     /// `InvalidArgument`: more than [`MAX_PRESENCE_QUERY`] ids.
@@ -242,6 +253,7 @@ impl SocialError {
             SocialError::InviteInvalid => "invite is no longer valid",
             SocialError::TooManyInvites => "too many invites",
             SocialError::BlockListFull => "block list is full",
+            SocialError::TooManyReads => "too many reads",
             SocialError::SelfTarget => "that names the caller",
             SocialError::QueryTooLarge => "too many ids",
         }
@@ -257,7 +269,9 @@ impl SocialError {
             | SocialError::OwnBlock
             | SocialError::InviteInvalid => FailedPrecondition,
             SocialError::NotLeader => PermissionDenied,
-            SocialError::TooManyInvites | SocialError::BlockListFull => ResourceExhausted,
+            SocialError::TooManyInvites
+            | SocialError::BlockListFull
+            | SocialError::TooManyReads => ResourceExhausted,
             SocialError::SelfTarget | SocialError::QueryTooLarge => InvalidArgument,
         }
     }
@@ -306,16 +320,37 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn refill(&mut self, now_s: u64) {
-        let periods = now_s.saturating_sub(self.at_s) / INVITE_REFILL_S;
-        let room = u64::from(INVITE_BURST - self.tokens);
+    /// Adds a token every `refill_s` seconds since the last one, up to `burst`.
+    fn refill(&mut self, now_s: u64, burst: u32, refill_s: u64) {
+        let periods = now_s.saturating_sub(self.at_s) / refill_s;
+        let room = u64::from(burst - self.tokens);
         if periods >= room {
-            self.tokens = INVITE_BURST;
+            self.tokens = burst;
             self.at_s = now_s;
         } else {
             self.tokens += periods as u32;
-            self.at_s += periods * INVITE_REFILL_S;
+            self.at_s += periods * refill_s;
         }
+    }
+
+    /// Takes one token from `caller`'s bucket in `buckets`, made full on first use.
+    fn charge(
+        buckets: &mut BTreeMap<AccountId, Bucket>,
+        caller: AccountId,
+        now_s: u64,
+        burst: u32,
+        refill_s: u64,
+    ) -> bool {
+        let bucket = buckets.entry(caller).or_insert(Bucket {
+            tokens: burst,
+            at_s: now_s,
+        });
+        bucket.refill(now_s, burst, refill_s);
+        if bucket.tokens == 0 {
+            return false;
+        }
+        bucket.tokens -= 1;
+        true
     }
 }
 
@@ -340,6 +375,8 @@ pub struct Social {
     /// As set, with when it expires.
     presence: BTreeMap<AccountId, (Presence, u64)>,
     buckets: BTreeMap<AccountId, Bucket>,
+    /// Read buckets, by caller (ONLN-16).
+    read_buckets: BTreeMap<AccountId, Bucket>,
     /// Private sessions, by party (ONLN-04): a party's session ends with the party.
     pub(crate) sessions: crate::session::Sessions,
 }
@@ -368,6 +405,7 @@ impl Social {
             blocks: BTreeMap::new(),
             presence: BTreeMap::new(),
             buckets: BTreeMap::new(),
+            read_buckets: BTreeMap::new(),
             sessions: crate::session::Sessions::default(),
         }
     }
@@ -599,16 +637,37 @@ impl Social {
 
     /// Charges one invite to `caller`'s bucket.
     fn charge(&mut self, caller: AccountId, now_s: u64) -> Result<(), SocialError> {
-        let bucket = self.buckets.entry(caller).or_insert(Bucket {
-            tokens: INVITE_BURST,
-            at_s: now_s,
-        });
-        bucket.refill(now_s);
-        if bucket.tokens == 0 {
-            return Err(SocialError::TooManyInvites);
+        if Bucket::charge(
+            &mut self.buckets,
+            caller,
+            now_s,
+            INVITE_BURST,
+            INVITE_REFILL_S,
+        ) {
+            Ok(())
+        } else {
+            Err(SocialError::TooManyInvites)
         }
-        bucket.tokens -= 1;
-        Ok(())
+    }
+
+    /// Charges one read to `caller`'s read bucket (ONLN-16): the services call it before every
+    /// `Parties`, `Social`, `Sessions` and `Regions` read, under the same lock as the read, so
+    /// one account's polling of those reads is bounded to [`READ_BURST`] and then one a
+    /// [`READ_REFILL_S`]. It does not bound the `Accounts` reads or any write, which take the
+    /// same lock uncharged: a per-account budget for every call is ONLN-17. Another account's
+    /// bucket is its own. [`SocialError::TooManyReads`] when empty.
+    pub fn charge_read(&mut self, caller: AccountId, now_s: u64) -> Result<(), SocialError> {
+        if Bucket::charge(
+            &mut self.read_buckets,
+            caller,
+            now_s,
+            READ_BURST,
+            READ_REFILL_S,
+        ) {
+            Ok(())
+        } else {
+            Err(SocialError::TooManyReads)
+        }
     }
 
     /// The leader invites `invitee` to the caller's party. `invitee_live` says whether the id
@@ -997,6 +1056,7 @@ impl Social {
         self.blocks.remove(&account);
         self.presence.remove(&account);
         self.buckets.remove(&account);
+        self.read_buckets.remove(&account);
         self.sessions.remove_player(account);
     }
 
@@ -1013,8 +1073,12 @@ impl Social {
         });
         self.presence.retain(|_, (_, at)| !expired(*at, now_s));
         self.buckets.retain(|_, b| {
-            b.refill(now_s);
+            b.refill(now_s, INVITE_BURST, INVITE_REFILL_S);
             b.tokens < INVITE_BURST
+        });
+        self.read_buckets.retain(|_, b| {
+            b.refill(now_s, READ_BURST, READ_REFILL_S);
+            b.tokens < READ_BURST
         });
     }
 
@@ -1026,7 +1090,7 @@ impl Social {
             self.parties.values().map(|p| p.invites.len()).sum(),
             self.received.values().map(Vec::len).sum(),
             self.presence.len(),
-            self.buckets.len(),
+            self.buckets.len() + self.read_buckets.len(),
         ]
     }
 }
@@ -1108,6 +1172,39 @@ mod tests {
         s.leave(A, 11);
         s.create_party(A, PartyId(101), 11).unwrap();
         assert_eq!(s.invite(A, B, true, 11), Err(SocialError::TooManyInvites));
+    }
+
+    /// ONLN-16: each account has its own read bucket of [`READ_BURST`], a read a second back,
+    /// apart from the invite bucket, and the sweep drops a full one.
+    #[test]
+    fn reads_are_charged_per_account_and_refill_one_a_second() {
+        let mut s = Social::default();
+        for _ in 0..READ_BURST {
+            s.charge_read(A, 0).unwrap();
+        }
+        assert_eq!(s.charge_read(A, 0), Err(SocialError::TooManyReads));
+        assert_eq!(
+            SocialError::TooManyReads.code(),
+            crate::StatusCode::ResourceExhausted
+        );
+        // Another account is served.
+        s.charge_read(B, 0).unwrap();
+        // One read a second comes back.
+        s.charge_read(A, 1).unwrap();
+        assert_eq!(s.charge_read(A, 1), Err(SocialError::TooManyReads));
+        // Reads and invites are separate buckets.
+        s.create_party(A, P, 1).unwrap();
+        s.invite(A, C, true, 1).unwrap();
+        // A full bucket is swept; one still refilling is kept.
+        s.sweep(1);
+        assert!(s.read_buckets.contains_key(&A));
+        s.sweep(1 + u64::from(READ_BURST) * READ_REFILL_S);
+        assert!(!s.read_buckets.contains_key(&A));
+        assert!(!s.read_buckets.contains_key(&B));
+        // A deleted account's bucket goes with it.
+        s.charge_read(D, 100).unwrap();
+        s.remove_account(D);
+        assert!(!s.read_buckets.contains_key(&D));
     }
 
     #[test]

@@ -283,7 +283,13 @@ impl Sessions for SessionsService {
     ) -> Result<Response<wire::GetSessionResponse>, Status> {
         let caller = caller(&request)?;
         let now_s = self.clock.now_s();
-        let session = self.run(caller, |s, _, _| Ok(s.session(caller, now_s)))?;
+        // A read: charged to the caller's read bucket first, under the same lock (ONLN-16).
+        let session = self
+            .run(caller, |s, _, _| {
+                Ok(s.charge_read(caller, now_s)
+                    .map(|()| s.session(caller, now_s)))
+            })?
+            .map_err(|err| Status::new(tonic::Code::from(err.code() as i32), err.message()))?;
         Ok(Response::new(wire::GetSessionResponse {
             session: session.as_ref().map(Into::into),
         }))
@@ -304,11 +310,12 @@ impl Sessions for SessionsService {
 #[derive(Clone)]
 pub struct RegionsService {
     store: Arc<dyn SocialStore>,
+    clock: Arc<dyn Clock>,
 }
 
 impl RegionsService {
-    pub fn new(store: Arc<dyn SocialStore>) -> Self {
-        Self { store }
+    pub fn new(store: Arc<dyn SocialStore>, clock: Arc<dyn Clock>) -> Self {
+        Self { store, clock }
     }
 }
 
@@ -319,11 +326,20 @@ impl crate::wire::regions_server::Regions for RegionsService {
         request: Request<wire::ListRegionsRequest>,
     ) -> Result<Response<wire::ListRegionsResponse>, Status> {
         let caller = caller(&request)?;
+        let now_s = self.clock.now_s();
         let mut out = None;
         self.store
-            .sessions(caller, &mut |_, host, _| out = Some(host.list_regions()))
+            .sessions(caller, &mut |social, host, _| {
+                // A read: charged to the caller's read bucket first (ONLN-16).
+                out = Some(
+                    social
+                        .charge_read(caller, now_s)
+                        .map(|()| host.list_regions()),
+                );
+            })
             .map_err(store_status)?;
-        out.map(Response::new)
-            .ok_or_else(|| Status::internal("internal error"))
+        out.ok_or_else(|| Status::internal("internal error"))?
+            .map(Response::new)
+            .map_err(|err| Status::new(tonic::Code::from(err.code() as i32), err.message()))
     }
 }

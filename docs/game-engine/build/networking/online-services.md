@@ -32,8 +32,12 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   used-token cache.
 - The beacon's reply caps, the `online-beacon` process, the `Regions` service and the first live
   `online.*` settings (ONLN-15, review).
-- **Missing:** fleet allocation (ONLN-05), read and connection limits (ONLN-16), everything
-  from ONLN-07 on, and friends (ONLN-14).
+- Per-account read limits on `Parties`, `Social`, `Sessions` and `Regions`, and connection
+  limits, a call timeout, a two-phase connection age and an idle close on the gRPC server, the
+  operator's limits as live settings (ONLN-16, review).
+- **Missing:** fleet allocation (ONLN-05), everything
+  from ONLN-07 on, friends (ONLN-14), a per-account budget for every call (ONLN-17), and
+  in-cluster TLS (ONLN-18).
 
 ## Work packages
 
@@ -708,7 +712,7 @@ Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-03 | todo |
+| P3b | M | ONLN-03, ONLN-15 | review |
 
 Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q6).
 
@@ -722,6 +726,126 @@ a connection past its age or idle timeout is closed; more connections than the l
 refused.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+**Built.** Provisional on: ONLN-03 (`review`) and ONLN-15 (`review`): it changes ONLN-15's
+`RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
+
+- **Read limits.** `Social::charge_read` takes one token from the caller's read bucket:
+  `READ_BURST` 30, refilled one a second (`READ_REFILL_S`), apart from the invite bucket, swept
+  when full and dropped with the account. The services charge it under the store's lock, in the
+  same critical section as the read, before `GetParty`, `ListInvites`, `GetPresence`,
+  `ListBlocked`, `GetSession` and `ListRegions`, so every read shares one bucket per account.
+  Empty: `ResourceExhausted`, "too many reads". `RegionsService::new` takes the clock now.
+- **What is not charged, and why** (a closed list in `tests/limits.rs`: a `match` over
+  `Method::ALL` with no wildcard, so a new method does not compile until it is classed):
+  `Login` is open; `GetProfile`, `GetProfileBytes`, `ExportAccount` and every write go to the
+  per-account call budget, ONLN-17; `Queue` and `Accept` are not served yet.
+- **Connection limits** (`ServeLimits`, `serve_grpc_with`; `serve_grpc` uses the defaults;
+  `online-accounts` reads them from `--settings` with `ServeLimits::from_settings`):
+  - at most `online.max_connections` (1,024) connections open; one over is accepted and closed
+    before a byte is read, and its slot is given back when a connection closes. 1,024 serves at
+    most 256 clients that each open the SDK's 4 connections;
+  - a call that has not answered in `online.call_timeout_s` (10 s) is cancelled (`timeout`);
+  - at `online.connection_age_s` (30 minutes) tonic shuts a connection down gracefully: HTTP/2
+    gets a GOAWAY, and HTTP/1 answers the request it is reading with `connection: close`. No
+    grace is passed to tonic, because with one tonic 0.14 drops the connection at age + grace
+    and never shuts it down gracefully;
+  - the wrapper cuts a connection still open at age + `AGE_GRACE` (60 s, never shorter than
+    the call timeout): every read and write then fails, so a connection whose peer stops
+    reading, or whose call stalls, is gone by then;
+  - a connection with no bytes either way for `online.idle_timeout_s` (60 s; at least 45, above
+    the engine client's own 30 s idle close) is closed, and so is one whose write has waited that
+    long for the peer to read;
+  - 32 calls in flight per connection (`CALLS_PER_CONNECTION`).
+
+  The count, the idle close, the stalled write and the hard age are a wrapper around tonic's
+  `TcpIncoming` (`LimitedIncoming`, `LimitedConn`); tonic has none of them. After an accept
+  error (out of descriptors) it waits 50 ms before it accepts again, so the loop does not spin.
+  The over-limit warning is logged at most once a minute with a count and no address. On Linux
+  the service refuses to start when `online.max_connections` plus 64 is over the soft "Max open
+  files" limit in `/proc/self/limits`. No new crate: the `Stream` trait comes through
+  `tonic::codegen`.
+- **Settings and constants** (the ruling in reviews/onln16-pr428-review.md, "Settings or
+  constants"). The capacity and the three timeouts are the operator's: four `Project` rows in
+  `online-services.settings.ron`, live, read by key at start; a value out of range keeps the
+  default. The read bucket, the calls per connection and the age grace are constants, each with
+  a doc saying why and a test: the SDK's polls (party 2 s, invites 5 s, presence 10 s: 0.8 reads
+  a second) sit under the refill of one a second, and the grace covers the longest call
+  timeout.
+- **TELE-06 ride-along.** `euc_package`'s `a_binary_built_with_debug_info_strips_clean`
+  compiles its fixture with `-C debuginfo=2`, so the `.debug_gdb_scripts` strip is covered
+  whatever debug setting runs the tests: `strip` leaves no debug section, and `--strip-all`
+  alone is refused naming the section.
+- **Tests** (`tests/limits.rs`, and `reads_are_charged_per_account_and_refill_one_a_second` in
+  `euc_online`):
+  - a caller over its read limit gets `ResourceExhausted` on each of the four social reads while
+    another account is served, a write still works, and a read a second comes back;
+  - `ListRegions` shares the bucket with the social reads;
+  - every read in the closed list is refused with an empty bucket;
+  - the SDK's poll cadence fits the bucket;
+  - each settings row reaches `ServeLimits`, out-of-range values keep the default, and the
+    grace covers the longest call timeout; the descriptor check;
+  - more connections than the limit: the next one is closed, and a slot comes back;
+  - an idle connection is closed no sooner than its timeout after the request was written;
+  - a request whose body is sent just after the age gets its whole reply and a clean close;
+  - a peer that never reads holds its slot before its age and gives it back by age and grace;
+  - a write the peer never takes ends the connection after the idle time, with a 30-minute age;
+  - a busy connection is closed once past its age.
+- **Mutations that each fail a test:** the connection cap ignored; the idle check removed; the
+  hard age removed; the stalled-write check removed; tonic given the grace again;
+  `max_connection_age` not set; `GetSession` or `ListRegions` charging another account;
+  `GetPresence` not charged; the idle range's floor lowered; the grace not raised to the call
+  timeout; `strip` without `--remove-section=.debug_gdb_scripts`. Not mutation-tested: tonic's
+  `timeout` and `concurrency_limit_per_connection`.
+
+**Still open.**
+- One host can hold every slot. An unauthenticated peer can keep all 1,024 by trickling a byte
+  inside the idle time or by HTTP/2 pings, until the age; there is no per-source cap. The service
+  has no TLS and is never exposed without a terminating proxy, and behind a proxy a per-source
+  cap here would see only the proxy's addresses, so per-client limits belong at the ingress
+  (ONLN-18 inherits this).
+- **Person check, before any exposure beyond the local cluster:** the ingress enforces a
+  per-client connection cap and header and idle timeouts.
+
+### ONLN-17 Per-account call budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ONLN-16 | todo |
+
+Filed from reviews/onln16-pr428-review.md (Follow-ups).
+
+**Scope.** Every authenticated RPC is charged to a per-account bucket at the `Authenticator` or
+`RequireAuth` layer, so the `Accounts` reads (`GetProfile`, `GetProfileBytes`) and every write
+are bounded too, and `charge_read`'s bound holds for the whole service. `ExportAccount` has its
+own small bucket. The classification extends ONLN-16's closed list in `tests/limits.rs`: each
+method's class names its bucket.
+
+**Tests.** A caller over the budget gets `ResourceExhausted` on each class while another
+account is served; `ExportAccount` runs dry on its own bucket; the closed list covers every
+`Method`.
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+### ONLN-18 In-cluster TLS and service-account sign-in
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | L | ONLN-05 | todo |
+
+Filed from reviews/onln05-expansion-review.md (Q2: in-cluster TLS and service-account sign-in
+are their own WP) and reviews/onln16-pr428-review.md (C6). P3b, on the gate (delegated review,
+2026-11-14; the ONLN-16 recheck): without it, join keys and player tokens cross the pod network
+in plain text, so it gates any deployment beyond a local cluster.
+
+**Scope.** TLS for the services inside the cluster and the services' own sign-in to the
+Kubernetes API with a service account, in place of ONLN-05's plain HTTP through `kubectl proxy`.
+The crate decision for the services' TLS belongs here. If TLS ends in-process, the service also
+gets a per-source connection cap (one IPv4 address, or one IPv6 /64, keyed as `SourceLimiter`
+is) and a TLS handshake deadline.
+
+**Review.** Person check before any exposure beyond the local cluster: the ingress enforces a
+per-client connection cap and header and idle timeouts (ONLN-16's Still open).
 
 ## Module rules for implementers
 

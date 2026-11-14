@@ -253,6 +253,63 @@
             spec: "Fleet",
             live: true,
         ),
+        (
+            // ONLN-16. The operator's capacity: 1,024 serves 256 clients on the SDK's 4
+            // connections each. The process must be allowed this many files and 64 more.
+            key: "online.max_connections",
+            name: "Most connections",
+            help: "Connections one services instance holds at once. One over it is closed as it is accepted, before a byte is read.",
+            section: "Services",
+            kind: Int(min: 16, max: 65536),
+            default: 1024,
+            unit: "connections",
+            scope: Project,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
+        (
+            // ONLN-16. Above the SDK's own 30 s idle close.
+            key: "online.idle_timeout_s",
+            name: "Idle connection close",
+            help: "A connection that sends and takes nothing for this long is closed, and so is one whose reply the client has not read for this long.",
+            section: "Services",
+            kind: Int(min: 45, max: 600),
+            default: 60,
+            unit: "s",
+            scope: Project,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
+        (
+            // ONLN-16. The age grace (60 s, a constant) is never shorter than this.
+            key: "online.call_timeout_s",
+            name: "Call timeout",
+            help: "A call the services have not answered by then is cancelled.",
+            section: "Services",
+            kind: Int(min: 1, max: 60),
+            default: 10,
+            unit: "s",
+            scope: Project,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
+        (
+            // ONLN-16. Bounds how long one connection holds its slot.
+            key: "online.connection_age_s",
+            name: "Connection age",
+            help: "At this age a connection is shut down gracefully and the client opens another. One still open 60 s later is cut.",
+            section: "Services",
+            kind: Int(min: 60, max: 86400),
+            default: 1800,
+            unit: "s",
+            scope: Project,
+            phase: 3,
+            spec: "What to build",
+            live: true,
+        ),
     ],
     rules: [
         (

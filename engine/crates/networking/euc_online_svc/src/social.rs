@@ -120,6 +120,7 @@ impl Parties for SocialService {
     ) -> Result<Response<wire::GetPartyResponse>, Status> {
         let caller = caller(&request)?;
         let party = self.run(caller, |s, dir, now| {
+            s.charge_read(caller, now)?;
             s.party(caller, now).map(|p| p.with_names(|a| dir.name(a)))
         })?;
         Ok(Response::new(wire::GetPartyResponse {
@@ -145,6 +146,7 @@ impl Parties for SocialService {
     ) -> Result<Response<wire::ListInvitesResponse>, Status> {
         let caller = caller(&request)?;
         let invites = self.run(caller, |s, dir, now| {
+            s.charge_read(caller, now)?;
             Ok(s.invites(caller, now)
                 .iter()
                 .map(|i| wire::PartyInvite::from(&i.with_name(|a| dir.name(a))))
@@ -236,7 +238,10 @@ impl SocialTrait for SocialService {
             .iter()
             .map(|a| id_arg(a).map(AccountId))
             .collect::<Result<Vec<_>, _>>()?;
-        let presence = self.run(caller, |s, _, now| s.presence(caller, &accounts, now))?;
+        let presence = self.run(caller, |s, _, now| {
+            s.charge_read(caller, now)?;
+            s.presence(caller, &accounts, now)
+        })?;
         Ok(Response::new(wire::GetPresenceResponse {
             presences: accounts
                 .iter()
@@ -277,7 +282,10 @@ impl SocialTrait for SocialService {
         request: Request<wire::ListBlockedRequest>,
     ) -> Result<Response<wire::ListBlockedResponse>, Status> {
         let caller = caller(&request)?;
-        let blocked = self.run(caller, |s, _, now| Ok(s.blocked(caller, now)))?;
+        let blocked = self.run(caller, |s, _, now| {
+            s.charge_read(caller, now)?;
+            Ok(s.blocked(caller, now))
+        })?;
         Ok(Response::new(wire::ListBlockedResponse {
             blocked: blocked.iter().map(Into::into).collect(),
         }))

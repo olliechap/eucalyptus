@@ -722,6 +722,43 @@ fn a_binary_stripped_by_the_linker_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The strip holds whatever debug setting runs the tests (ONLN-16 review, C5): the fixture is
+/// compiled with debug info on, so rustc emits `.debug_gdb_scripts`, an allocated section that
+/// `--strip-all` alone keeps. `strip` removes it too.
+#[test]
+fn a_binary_built_with_debug_info_strips_clean() {
+    let dir = temp("debuginfo");
+    // The later flag overrides `compile`'s own `debuginfo=0`.
+    let debug = compile(&dir, "debug", &["-C", "debuginfo=2", "-C", "strip=none"]);
+    let file = ElfFile::parse(&debug).unwrap();
+    assert!(
+        file.debug_sections().contains(&".debug_gdb_scripts"),
+        "{:?}",
+        file.debug_sections()
+    );
+    let id = build_id(&debug).unwrap();
+    let stripped = strip(&debug, Some(&id)).unwrap();
+    assert_eq!(unstripped_reason(&stripped).unwrap(), None);
+    assert_eq!(build_id(&stripped).unwrap(), id);
+    // `--strip-all` alone leaves the section, which `check_stripped` refuses.
+    let objcopy = euc_package::symbols::find_objcopy().unwrap();
+    let input = dir.join("debug");
+    let only_all = dir.join("strip_all_only");
+    let status = Command::new(objcopy)
+        .arg("--strip-all")
+        .arg(&input)
+        .arg(&only_all)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let only_all = std::fs::read(&only_all).unwrap();
+    let why = unstripped_reason(&only_all)
+        .unwrap()
+        .expect("still a debug section");
+    assert!(why.contains(".debug_gdb_scripts"), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- packing ----------
 
 fn request(dir: &Path, target: PlatformTarget, executable: &[u8]) -> PackRequest {
