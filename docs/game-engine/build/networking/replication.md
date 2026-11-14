@@ -2737,15 +2737,20 @@ only under `test-faults`, no setting or cvar) every one reproduces `main` after 
 (`ci-logs/repl33-pins.log`). The full-state digest, the replay golden and `repl_schema.json` do
 not move.
 
-**Mutations** (`ci-logs/repl33-mutations.log`), each caught by a named test: `is_delivered`
-ignores order; a member is not dropped while listed; `Unknown` is taken as delivered; the entry
-is cleared at send; the list is keyed on `is_acked`; dropped is decided at ack time; candidacy is
-forced in the window; `flush_plan` clears the flag for a listed entity; the stall timeout never
-fires; a flight from before a `Despawn` still makes a baseline; a `Despawn` keeps the entry. Two
-are caught only by `every_payload_sent_is_pinned`: deciding dropped at ack time differs only
-when a member's ack is processed after the next send's delivery check, which needs a snapshot
-reordered past a later resend; forcing candidacy differs only when the held-back list judges a
-listed entity again, which the churn reaches and the stall fixtures did not.
+**Mutations** (`ci-logs/repl33-mutations.log`), fourteen, each caught by a named test. In
+transport: `is_delivered` ignores its channel's order (T1); it answers only from the ring (T2,
+F1); `delivered_below` counts the oldest unacked message as delivered (T3). In replication: a
+member is not dropped while listed (R1); a `Spawn` at `delivered_below` itself is taken as
+delivered (R2); the entry is cleared at send (R3); the list is keyed on `is_acked` (R4); dropped
+is decided at ack time (R5); candidacy is forced in the window (R6); `flush_plan` clears the flag
+for a listed entity (R7); the stall timeout never fires (R8); a flight from before a `Despawn`
+still makes a baseline (R9); a `Despawn` keeps the entry (R10); a delivered probe is not re-armed
+from the last `events` message (R11, F2). Three are caught only by `every_payload_sent_is_pinned`
+(and the by-value run of it): R2 differs only on a send where the `Spawn` is itself the oldest
+undelivered message on `events`, which the churn reaches and the stall fixtures did not catch; R5 differs only when a member's ack is
+processed after the next send's delivery check, which needs a snapshot reordered past a later
+resend; R6 differs only when the held-back list judges a listed entity again, which the churn
+reaches and the stall fixtures did not.
 
 **Seeds.** `convergence_under_loss` at 640 seeds a rate and the six heavy-loss route tests at 400
 seeds each: `ci-logs/repl33-seeds.log`. Seed 8 at 10% loss passes on its merits.
