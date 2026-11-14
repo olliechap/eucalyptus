@@ -1803,6 +1803,93 @@ two places, and a lagged rig following it cuts. Mutation: the marker ignored.
 **Review.** Filed by GAME-28's PR review (`reviews/game28-pr420-review.md`, F1), confirmed by
 reading `interp.rs`. NETC-25 is the hit verdict latency WP filed by VER-05's ruling.
 
+### NETC-27 A shot test whose outcome changed with how the test binary was built
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** Find and fix why `a_shot_at_a_long_round_trip_is_confirmed_not_expired`
+(`euc_netcode/tests/prediction.rs`) failed for some builds of `main` and passed for others with
+the same source. Prove the cause with a test that fails without the fix. The P3b → P4 gate
+depends on this WP: an outcome that depends on the build is a determinism defect, and if it
+sits in replication or netcode, a client and a server built separately may disagree.
+
+**What was seen** (2026-11-14, `main` at c6b08cd5, Rust 1.99, debug info off through
+`CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`, one shared target
+directory, an Intel Xeon @ 2.10 GHz container host):
+- `cargo test -p euc_netcode --test prediction a_shot_at_a_long` from a checkout at
+  `/home/user/eucalyptus` failed 3 runs of 3. The second assertion
+  (`spawns_confirmed >= 2`, line 1972) fired with client 0 at `predicted_ticks: 372, compared: 0`
+  and every other counter 0. The first assertion (the lead past the window) held.
+- The same command, the same commit and the same target directory, from a worktree at
+  `/home/user/euc-repl33`, passed. So did the earlier commit 8d41571.
+- From the failing checkout, `--features euc_replication/test-faults` passed, and so did
+  `--features euc_replication/tools`. Neither feature changes behaviour when no fault is set.
+  `cargo test -p euc_netcode -p euc_replication` passed too: that unifies the features, which
+  is why the full `xtask ci` passes it (`ci-logs/repl33-ci.log`).
+- It also failed with REPL-10's work-in-progress branch. In each run the failing binary failed
+  every time, and a binary built with a different feature set or from another path passed
+  every time.
+
+**Not reproduced since.** After the container restarted (on the same CPU model), the same
+commands pass, as do more than 100 further runs. Those runs covered: the failing checkout,
+default features, a clean rebuild of `euc_netcode`, `euc_replication` and `euc_transport`, 40
+concurrent copies, four busy cores, environment sizes from 0 to 4,000 bytes, and one run
+under valgrind (no error outside mimalloc's start-up). Debug info was off throughout, as in
+the failing runs.
+
+**Ruled out so far.**
+- **Wall-clock reads on the path.** The scene runs on simulated `NetInstant`s, and tokens are
+  minted from `START`. `NetInstant::now`, `SystemTime::now` and `Instant::now` are not called
+  in `euc_netcode`, `euc_replication` or `euc_transport` outside the IO edge and the tools.
+- **Environment or file reads on the path.**
+- **`TypeId` ordering.** `ReplicationRegistry` uses `TypeId` only for lookups, and its ids
+  follow registration order. The ECS's `BTreeMap<TypeId, _>`s are not iterated on this path
+  as far as read; this needs a check in the failing build, not by reading.
+- **Address layout alone.** With ASLR on (`randomize_va_space` 2), a pointer-ordered cause
+  would vary from run to run, but each binary gave the same result every time.
+
+**Not ruled out: a stale build artefact** (the reviewer's hypothesis). The failing runs used one
+target directory shared by the checkout and the worktrees, with branches (`main` and REPL-10's
+work in progress) switched under it. Cargo judges a path crate fresh by file modification
+time, so a test binary can link an rlib built from other source. That fits everything above:
+- a binary that fails every time;
+- a different path or feature set passing, because each forces a different artefact;
+- a failure on REPL-10's branch too;
+- `compared: 0` with every counter 0;
+- a clean rebuild passing.
+
+If this is the cause, the fault is in the evidence method, not the engine.
+
+**Scope.**
+- When a failing build is found, first rebuild the same command into an empty target
+  directory and compare: a pass there points to a stale artefact.
+- Get a failing build again. Build the test binary with each of the feature sets above, from
+  several checkout paths, and on the hosts the container lands on. Keep each failing binary
+  and its cargo command.
+- In both a failing and a passing binary, dump the following and diff them to find the first
+  difference:
+  - the registry's component and class tables with their net ids;
+  - the schedule's system order;
+  - the order of the RPC and event tables;
+  - per tick, the client's `PredictionStats`, its server tick, its map size and the bytes sent
+    each way.
+- Then check what that difference depends on: something ordered by `TypeId` or by a type name
+  (`TypeId`s move with features and with a dependency's path, which matches what was seen),
+  `HashMap` or `HashSet` iteration on a path that affects sends, an uninitialised read, or a
+  wall-clock read.
+- If the fix touches the wire, the registry's id assignment, a schema or layout hash, or any
+  pin, report the cause for a ruling before fixing.
+
+**Tests.** The reproduction as a test that fails without the fix. VER-14 adds the general check.
+
+**Done when.** The cause is named and fixed or ruled on;
+`cargo test -p euc_netcode -p euc_replication`; `cargo run -p xtask -- ci`.
+
+**Review.** Filed by REPL-10's thread on the reviewer's ruling of 2026-11-14 (the build of
+`main` at c6b08cd5 above). It is on the P3b → P4 gate (verification build spec).
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.
