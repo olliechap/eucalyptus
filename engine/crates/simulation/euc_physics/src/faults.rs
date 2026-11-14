@@ -4,9 +4,16 @@
 
 use std::cell::Cell;
 
+/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`) names `change`: every
+/// thread then starts with that change switched off, so a whole test run shows the values main
+/// had before it (the pin proof's matrix). The switches below still set it per thread.
+fn before(change: &str) -> bool {
+    std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
+}
+
 thread_local! {
-    static CAPSULE_PAIR_OFF: Cell<bool> = const { Cell::new(false) };
-    static STATIC_LAST_OFF: Cell<bool> = const { Cell::new(false) };
+    static CAPSULE_PAIR_OFF: Cell<bool> = Cell::new(before("phys22"));
+    static STATIC_LAST_OFF: Cell<bool> = Cell::new(before("phys21"));
     static CONTACT_QUERIES: Cell<u64> = const { Cell::new(0) };
 }
 
