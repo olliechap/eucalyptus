@@ -1918,7 +1918,7 @@ What it does is in the spec's Implementation status; the figures are here.
   | J6 the datagram size check is skipped | `a_full_state_join_stays_under_the_in_flight_cap` |
   | J7 a batch is applied partially | `bad_batches_are_refused_and_apply_nothing` |
   | J8 a settled client spawns through the join path | `a_16th_client_joins_within_its_budget_and_the_bound` and many more |
-  | J9 a batch goes before the `Hello` ack | `no_snapshot_before_the_hello_is_acked`, `convergence_under_loss` |
+  | J9 a batch goes before the `Hello` ack | `a_join_under_loss_and_reordering_completes`, `no_snapshot_before_the_hello_is_acked`, `convergence_under_loss` and 17 others (the log lists them) |
   | J10 the client takes `events` before `blob` | `a_batch_is_applied_before_events_in_the_same_receive` |
   | J11 an in-flight index is freed | `convergence_under_loss` |
   | J12 `Unknown` is taken as acked | `a_batch_transport_forgot_ends_the_join` |
