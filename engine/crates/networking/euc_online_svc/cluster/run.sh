@@ -18,6 +18,7 @@ trap 'rm -f "$LOG"' EXIT
   (cd "$ENGINE" && EUC_ONLINE_CLUSTER="$HERE/.out" cargo test -p euc_online_svc --features tools \
     --test cluster -- --ignored --test-threads 1 --nocapture)
   "$HERE/down.sh"
+  echo "run.sh: docker containers after: $(docker ps -aq | wc -l), images after: $(docker images -q | wc -l) (down.sh keeps pulled images)"
 } 2>&1 | tee "$LOG"
 # R1.3: no join-key annotation with a value anywhere in the log.
 if grep -Eq 'eucalyptus\.dev/join-key"?[:=] *"?[0-9a-f]{64}' "$LOG"; then

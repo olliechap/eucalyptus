@@ -30,6 +30,10 @@ use euc_transport::{Channel, ChannelLayout, Endpoint, EndpointDesc, NetInstant, 
 
 const NOT_UP: &str =
     "EUC_ONLINE_CLUSTER is not set: run cluster/up.sh and point it at cluster/.out";
+/// Where Kubernetes mounts a service-account token.
+const TOKEN_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+/// Agones's SDK sidecar, the one container that holds the pod's token.
+const AGONES_SIDECAR: &str = "agones-gameserver-sidecar";
 /// How long a step on the cluster may take.
 const STEP: Duration = Duration::from_secs(60);
 
@@ -63,9 +67,14 @@ impl Cluster {
 
     /// Runs kubectl in the test namespace; panics on failure with its stderr only.
     fn kubectl(&self, args: &[&str]) -> String {
+        self.kubectl_in(self.get("namespace"), args)
+    }
+
+    /// [`Cluster::kubectl`] in `namespace`.
+    fn kubectl_in(&self, namespace: &str, args: &[&str]) -> String {
         let out = Command::new(self.get("kubectl"))
             .env("KUBECONFIG", self.get("kubeconfig"))
-            .args(["-n", self.get("namespace")])
+            .args(["-n", namespace])
             .args(args)
             .output()
             .expect("kubectl runs");
@@ -151,7 +160,7 @@ struct Services {
     addr: SocketAddr,
     log: Log,
     key: DevKey,
-    _dir: PathBuf,
+    dir: PathBuf,
 }
 
 impl Services {
@@ -220,7 +229,7 @@ impl Services {
             addr,
             log,
             key,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -249,6 +258,8 @@ impl Drop for Services {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The folder holds the dev sign-in key.
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -417,28 +428,45 @@ fn check_allocation(
         ),
         JOIN_KEY_ID.to_string()
     );
-    // No credential in the server's container (R1.5): the only mount at the service-account
-    // path is Agones's empty directory over it, and the fixture passed its own check, or it
-    // would never have been Ready to allocate.
-    let mounts = cluster.kubectl(&[
-        "get",
-        "pod",
-        &name,
-        "-o",
-        "jsonpath={range .spec.containers[?(@.name==\"server\")].volumeMounts[*]}{.mountPath}={.name}{\"\\n\"}{end}",
-    ]);
-    for (path, volume) in mounts.lines().filter_map(|l| l.split_once('=')) {
-        if path.starts_with("/var/run/secrets/kubernetes.io") {
-            let source = cluster.kubectl(&[
-                "get",
-                "pod",
-                &name,
-                "-o",
-                &format!("jsonpath={{.spec.volumes[?(@.name==\"{volume}\")].emptyDir}}"),
-            ]);
+    // No credential in any container but Agones's sidecar (R1.5): each one, init containers
+    // included, has an empty directory mounted over the service-account path and nothing else
+    // under it. The fixture also passed its own check, or it would never have been Ready.
+    for list in ["initContainers", "containers"] {
+        let rows = cluster.kubectl(&[
+            "get",
+            "pod",
+            &name,
+            "-o",
+            &format!(
+                "jsonpath={{range .spec.{list}[*]}}{{.name}}{{\"\\t\"}}{{range .volumeMounts[*]}}{{.mountPath}}={{.name}}{{\" \"}}{{end}}{{\"\\n\"}}{{end}}"
+            ),
+        ]);
+        for row in rows.lines() {
+            let (container, mounts) = row.split_once('\t').unwrap_or((row, ""));
+            if container == AGONES_SIDECAR {
+                continue;
+            }
+            let mut masked = false;
+            for (path, volume) in mounts.split(' ').filter_map(|m| m.split_once('=')) {
+                if !path.starts_with(TOKEN_DIR) {
+                    continue;
+                }
+                let source = cluster.kubectl(&[
+                    "get",
+                    "pod",
+                    &name,
+                    "-o",
+                    &format!("jsonpath={{.spec.volumes[?(@.name==\"{volume}\")].emptyDir}}"),
+                ]);
+                assert!(
+                    !source.is_empty(),
+                    "{path} in container {container} is not an empty dir"
+                );
+                masked |= path.trim_end_matches('/') == TOKEN_DIR;
+            }
             assert!(
-                !source.is_empty(),
-                "{path} in the server's container is not an empty dir"
+                masked,
+                "container {container} has no empty dir over {TOKEN_DIR}"
             );
         }
     }
@@ -447,6 +475,34 @@ fn check_allocation(
 
 fn pod_log(cluster: &Cluster, name: &str) -> String {
     cluster.kubectl(&["logs", name, "-c", "server"])
+}
+
+/// The game server pod's logs: the fixture's and Agones's sidecar's, which handled the
+/// allocation's annotations.
+fn pod_logs(cluster: &Cluster, name: &str) -> String {
+    let mut text = pod_log(cluster, name);
+    text.push_str(&cluster.kubectl(&["logs", name, "-c", AGONES_SIDECAR]));
+    text
+}
+
+/// Every Agones controller's and extensions server's log.
+fn agones_logs(cluster: &Cluster) -> String {
+    let mut text = String::new();
+    for role in ["controller", "extensions"] {
+        text.push_str(&cluster.kubectl_in(
+            "agones-system",
+            &[
+                "logs",
+                "-l",
+                &format!("agones.dev/role={role}"),
+                "--all-containers",
+                "--tail=-1",
+                "--max-log-requests",
+                "10",
+            ],
+        ));
+    }
+    text
 }
 
 #[test]
@@ -474,6 +530,7 @@ fn a_first_join_allocates_a_server_that_admits_the_player_and_every_end_releases
     eventually("the fixture admitted the player", || {
         pod_log(&cluster, &name).contains("admitted a player")
     });
+    logs.push_str(&pod_logs(&cluster, &name));
     player.disconnect(events.connected[0], euc_transport::DisconnectReason::Closed);
     for _ in 0..20 {
         let now = NetInstant::now();
@@ -481,7 +538,6 @@ fn a_first_join_allocates_a_server_that_admits_the_player_and_every_end_releases
         player.poll(now, &mut events).unwrap();
         std::thread::sleep(Duration::from_millis(10));
     }
-    logs.push_str(&pod_log(&cluster, &name));
     eventually("the server shut down when its session ended", || {
         cluster.allocated_for(session).is_none()
     });
@@ -499,17 +555,24 @@ fn a_first_join_allocates_a_server_that_admits_the_player_and_every_end_releases
     eventually("the fixture admitted the player", || {
         pod_log(&cluster, &name).contains("admitted a player")
     });
-    logs.push_str(&pod_log(&cluster, &name));
+    logs.push_str(&pod_logs(&cluster, &name));
     let call = lead.client.end_session().unwrap();
     lead.wait(call).unwrap();
     eventually("the services released the server", || {
         cluster.allocated_for(session).is_none()
     });
 
-    // No session key in any log (R1.3): the services', the fixtures' and this test's.
+    // No session key in any log (R1.3): the services', the fixtures', the Agones sidecars', and
+    // Agones's controllers' and extensions servers'.
     let services_log = services.log.text();
+    let agones = agones_logs(&cluster);
+    assert!(!agones.is_empty(), "no Agones log was read");
     for key in &keys {
-        for (what, text) in [("services", &services_log), ("fixture", &logs)] {
+        for (what, text) in [
+            ("services", &services_log),
+            ("fixture or sidecar", &logs),
+            ("Agones", &agones),
+        ] {
             assert!(
                 !text.contains(key.as_str()) && !text.contains(&key.to_uppercase()),
                 "the {what} log holds a session key"
@@ -522,8 +585,10 @@ fn a_first_join_allocates_a_server_that_admits_the_player_and_every_end_releases
     );
     println!(
         "cluster: two regions allocated from image sha256:{}, both players admitted, both servers \
-         released; no session key in the services' or fixtures' logs",
-        cluster.get("image")
+         released; no session key in the services', fixtures', Agones sidecars', controllers' or \
+         extensions servers' logs ({} bytes of logs searched)",
+        cluster.get("image"),
+        services_log.len() + logs.len() + agones.len()
     );
 }
 

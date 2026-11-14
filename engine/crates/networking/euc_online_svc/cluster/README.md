@@ -36,17 +36,22 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
 - **Keys.** The connect-token key and the services' master join key: 32 bytes each from the OS,
   in 0600 files under `.out/keys`. The Secret `euc-token-key` holds only the connect-token key;
   the fleet's init step copies it to a 0600 file owned by 65532 in a memory `emptyDir`, mounted
-  into the server with `subPath`, so `read_key_file`'s rules hold unchanged.
+  into the server with `subPath`, so `read_key_file`'s rules hold unchanged. The init step mounts
+  an empty directory over the service-account token's path, as Agones does for the game-server
+  container, so no container but Agones's sidecar holds a Kubernetes credential. The init step's
+  `alpine/kubectl` image is for the local cluster only: before any deployment beyond it, an
+  engine-built static copier packed `FROM scratch` replaces it.
 - **RBAC.** `rbac.yaml`'s account may create allocations and get and delete game servers, and
-  nothing else; `up.sh` prints `kubectl auth can-i --list` for it. While the services reach the
-  API through `kubectl proxy` these rules document the target.
+  nothing else; `up.sh` prints `kubectl auth can-i --list` for it. `kubectl proxy` impersonates
+  that account (`--as`), so the services, and the cluster test through them, allocate and release
+  with exactly these rights.
 - **Fleets and beacons.** One Fleet per region (`local-a`, `local-b`), labelled
   `eucalyptus.dev/fleet: euc-fixture` and `eucalyptus.dev/region`, UDP with the Dynamic port
   policy on the image's exposed port, and a hardened security context. One beacon per region
   answers on the node's address at 40101 and 40102. There are no kind port mappings: the tests
   reach the node's address on the Docker network.
-- **The API on loopback.** `kubectl proxy` on `127.0.0.1` with an OS-chosen port, which the
-  services' `--fleet-api` names.
+- **The API on loopback.** `kubectl proxy` on `127.0.0.1` with an OS-chosen port, as the
+  services' account, which the services' `--fleet-api` names.
 
 Two host-specific settings, both inside the kind node only: `kind.yaml` sets containerd's
 `restrict_oom_score_adj`, for hosts that refuse a lower `oom_score_adj`, and `up.sh` drops a

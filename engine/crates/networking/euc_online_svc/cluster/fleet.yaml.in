@@ -26,9 +26,10 @@ spec:
       template:
         spec:
           # No serviceAccountName and no automountServiceAccountToken here (R1.5): the pod runs
-          # as Agones's SDK account, whose token only the Agones sidecar needs, and Agones mounts
-          # an empty directory over the token's path in every other container. The fixture checks
-          # at start that no token is readable and refuses Ready if one is.
+          # as Agones's SDK account, whose token only the Agones sidecar needs. Agones mounts an
+          # empty directory over the token's path in the game-server container; the init step
+          # mounts its own (no-token). The fixture checks at start that no token is readable and
+          # refuses Ready if one is.
           securityContext:
             # The Secret's file is group-readable for 65532 only inside the init step, which
             # copies it to a 0600 file owned by 65532 in a memory emptyDir.
@@ -42,6 +43,10 @@ spec:
             emptyDir:
               medium: Memory
               sizeLimit: 1Mi
+          - name: no-token
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Ki
           initContainers:
           - name: key
             image: @INIT_IMAGE@
@@ -61,6 +66,11 @@ spec:
               readOnly: true
             - name: keys
               mountPath: /keys
+            # Agones masks the service-account token only in the game-server container; this
+            # step gets no token either.
+            - name: no-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           containers:
           - name: server
             # The PKG-03 image, unmodified, by its manifest digest.

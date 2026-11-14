@@ -336,6 +336,25 @@ the build machine's home and workspace paths.
 
 **Done when.** `cargo test -p euc_package -p euc_build`; `cargo run -p xtask -- ci`.
 
+### PKG-16 A static key copier for the fleet's init step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PKG-03, ONLN-05 | todo |
+
+Filed from reviews/onln05-pr432-review.md (ruling 1). ONLN-05's local cluster copies the
+connect-token key from its Secret into a 0600 file owned by 65532 with an `alpine/kubectl` init
+step, because a scratch image has no copier. That was accepted for the local kind cluster only.
+
+**Scope.** An engine-built static copier (copy one file to a path with mode 0600, refuse a
+symlink, no shell and no lookup) packed `FROM scratch` by `euc-package --target linux-server`,
+and the fleet's init step switched to it. Before any deployment beyond the local cluster.
+
+**Tests.** The copier refuses a symlink and an existing target and writes mode 0600; its image
+passes PKG-03's proof; the cluster test runs with it.
+
+**Done when.** `cargo test -p euc_package`; the ONLN-05 cluster script runs; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

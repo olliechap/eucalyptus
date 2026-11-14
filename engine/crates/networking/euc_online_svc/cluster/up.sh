@@ -63,9 +63,15 @@ command -v sha256sum >/dev/null || die "sha256sum is not installed"
 if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
   say "cgroup v2"
 elif [ -d /sys/fs/cgroup/memory ]; then
-  # Kubernetes 1.33's kubelet still runs on cgroup v1 (failCgroupV1 is off by default until
-  # 1.35), with a deprecation warning. Moving the pin past 1.34 needs cgroup v2.
-  say "cgroup v1: Kubernetes ${KUBECTL_VERSION} still runs on it, deprecated; a pin past 1.34 needs cgroup v2"
+  # The kubelet still runs on cgroup v1 up to 1.34 (failCgroupV1 is on by default from 1.35),
+  # with a deprecation warning. The guard reads the pinned node image's minor, so a pin bump
+  # past 1.34 fails here instead of in the kubelet (reviews/onln05-pr432-review.md, F3).
+  node_tag=${NODE_IMAGE#*:v}
+  node_minor=$(echo "${node_tag%%@*}" | cut -d. -f2)
+  if [ "$node_minor" -ge 35 ]; then
+    die "cgroup v1: the pinned Kubernetes ${node_tag%%@*} needs cgroup v2 (failCgroupV1 is on from 1.35)"
+  fi
+  say "cgroup v1: Kubernetes ${node_tag%%@*} still runs on it, deprecated; a pin of 1.35 or later needs cgroup v2"
 else
   die "no cgroup hierarchy found at /sys/fs/cgroup; Kubernetes ${KUBECTL_VERSION} cannot run here"
 fi
@@ -90,6 +96,7 @@ fetch() {
     rm -f "$file"
     die "$url: sha256 $got is not the pinned $want; refusing to go on"
   fi
+  say "sha256 ok: $(basename "$file") $got"
 }
 fetch "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64" \
   "$KIND_SHA256" "$BIN/kind"
@@ -236,7 +243,10 @@ for region in "${REGIONS[@]}"; do
 done
 
 # ---- the API on loopback ----------------------------------------------------------------------
-"$KUBECTL" proxy --address 127.0.0.1 --port 0 > "$OUT/proxy.log" 2>&1 &
+# The proxy impersonates the services' account, so the services (and the cluster test) allocate
+# and release with rbac.yaml's rights and nothing more (reviews/onln05-pr432-review.md, F2).
+"$KUBECTL" proxy --address 127.0.0.1 --port 0 \
+  --as "system:serviceaccount:${NAMESPACE}:euc-online-services" > "$OUT/proxy.log" 2>&1 &
 echo $! > "$OUT/proxy.pid"
 for _ in $(seq 1 50); do
   grep -q 'Starting to serve on' "$OUT/proxy.log" && break
@@ -244,6 +254,12 @@ for _ in $(seq 1 50); do
 done
 API="http://$(sed -n 's/^Starting to serve on //p' "$OUT/proxy.log")"
 [ "$API" != "http://" ] || die "kubectl proxy did not start: $(cat "$OUT/proxy.log")"
+# The proxy holds only the services' rights: listing secrets or game servers is refused.
+for path in "/api/v1/namespaces/${NAMESPACE}/secrets" "/apis/agones.dev/v1/namespaces/${NAMESPACE}/gameservers"; do
+  code=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$API$path")
+  [ "$code" = 403 ] || die "the proxy may list $path (HTTP $code); it must run as the services' account"
+  say "the proxy, as the services' account, may not list $path (HTTP $code)"
+done
 
 # ---- what the tests read ----------------------------------------------------------------------
 cat > "$OUT/cluster.env" <<EOF

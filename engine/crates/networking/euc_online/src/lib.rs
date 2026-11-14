@@ -42,6 +42,9 @@ pub mod dev;
 mod fake;
 pub mod grpc_web;
 mod grpc_web_transport;
+/// The services' and the fleet agent's internal HTTP/1.1 reader and request writer; not SDK
+/// API, and it may change without notice.
+#[doc(hidden)]
 pub mod http1;
 pub mod join;
 mod region;

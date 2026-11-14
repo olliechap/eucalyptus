@@ -1,7 +1,6 @@
 # The online services' account in the cluster, with the least it needs (R1.6): create
-# allocations, and get and delete game servers to release them. Nothing on secrets. While the
-# services reach the API through `kubectl proxy` these rules document the target; the in-cluster
-# deployment enforces them.
+# allocations, and get and delete game servers to release them. Nothing on secrets. up.sh runs
+# `kubectl proxy --as` this account, so the services and the cluster test use exactly these rights.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
