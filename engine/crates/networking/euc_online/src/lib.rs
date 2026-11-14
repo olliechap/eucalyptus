@@ -31,6 +31,8 @@
 //! - **The fake.** [`FakeOnline`] answers the client's calls in process, with no sockets and
 //!   no threads, by decoding and encoding the same wire messages a service does.
 
+#[cfg(not(target_family = "wasm"))]
+pub mod agones;
 pub mod beacon;
 mod client;
 #[doc(hidden)]
@@ -40,7 +42,10 @@ pub mod dev;
 mod fake;
 pub mod grpc_web;
 mod grpc_web_transport;
-mod http1;
+/// The services' and the fleet agent's internal HTTP/1.1 reader and request writer; not SDK
+/// API, and it may change without notice.
+#[doc(hidden)]
+pub mod http1;
 pub mod join;
 mod region;
 pub mod session;

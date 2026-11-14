@@ -127,6 +127,14 @@ impl SessionJoinKey {
         self.session
     }
 
+    /// The key as 64 lowercase hex characters, for the `eucalyptus.dev/join-key` annotation of
+    /// the allocation that hands it to the session's server (ONLN-05, R1), and nothing else:
+    /// the services never log it, and the server reads it back with
+    /// [`SessionJoinKey::from_bytes`].
+    pub fn annotation_hex(&self) -> String {
+        self.bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     fn tag(&self, signed: &[u8], client: ClientId) -> [u8; JOIN_TAG_BYTES] {
         let mut hasher = blake3::Hasher::new_keyed(&self.bytes);
         hasher.update(signed);

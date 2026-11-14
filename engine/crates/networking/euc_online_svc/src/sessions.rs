@@ -12,17 +12,22 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use euc_online::join::{JoinKey, JOIN_KEY_ID};
 use euc_online::session::SessionError;
 use euc_online::social::BAD_ID;
 use euc_online::{
-    id128_from_wire, wire, ImageDigest, MintConfig, MintLimits, ModeId, RegionId, ResourceClass,
+    id128_from_wire, wire, MintConfig, MintLimits, ModeId, RegionId, ResourceClass,
     ServerAllocation, SessionHost, SessionId,
 };
 use euc_transport::{ClientId, Key};
 use tonic::{Request, Response, Status};
 
+use crate::fleet::{
+    release_with_retry, AllocationRequest, FleetConfig, Placement, Placements, NO_SERVER, STARTING,
+    TOO_MANY_ALLOCATIONS,
+};
 use crate::service::{caller, store_status, Clock};
 use crate::store::SocialStore;
 use crate::wire::sessions_server::Sessions;
@@ -190,11 +195,23 @@ fn session_status(err: SessionError) -> Status {
 pub struct SessionsService {
     store: Arc<dyn SocialStore>,
     clock: Arc<dyn Clock>,
+    fleet_config: FleetConfig,
 }
 
 impl SessionsService {
+    /// The service over `store`, with the store's fleet settings.
     pub fn new(store: Arc<dyn SocialStore>, clock: Arc<dyn Clock>) -> Self {
-        Self { store, clock }
+        Self {
+            fleet_config: store.fleet_config(),
+            store,
+            clock,
+        }
+    }
+
+    /// The service with the fleet settings `config` in place of the store's.
+    pub fn with_fleet_config(mut self, config: FleetConfig) -> Self {
+        self.fleet_config = config;
+        self
     }
 
     /// Runs one rule for `caller` under the store's lock.
@@ -225,6 +242,138 @@ fn random_u64() -> Result<u64, Status> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(|_| Status::internal("internal error"))?;
     Ok(u64::from_le_bytes(bytes))
+}
+
+/// How often a join waiting on its session's allocation looks again.
+const JOIN_POLL: Duration = Duration::from_millis(50);
+
+/// What one locked step of a join did.
+enum JoinStep {
+    /// The caller has a token for the session's server.
+    Joined(ServerAllocation),
+    /// The caller started the session's allocation, ticket and request.
+    Allocate(u64, AllocationRequest),
+    /// Another join's allocation is running.
+    Wait,
+}
+
+/// One join under the store's lock: the membership check, then by the session's placement a
+/// mint for its server (both buckets, the mint and `players` in one step, as in ONLN-04), a
+/// wait, or the start of its allocation, charged to the caller first (ruling R3.3).
+#[allow(clippy::too_many_arguments)]
+fn join_step(
+    s: &mut euc_online::social::Social,
+    host: &SessionHost,
+    limits: &mut MintLimits,
+    placements: &mut Placements,
+    caller: euc_online::AccountId,
+    id: SessionId,
+    client: ClientId,
+    now_ms: u64,
+    started: bool,
+) -> Result<JoinStep, Status> {
+    let session = s
+        .joinable_session(caller, id, now_ms / 1000)
+        .map_err(session_status)?;
+    match placements.get(id) {
+        Some(Placement::Allocated(server)) => {
+            let token = limits
+                .mint_for(host, server.endpoint, caller, id, client, now_ms)
+                .map_err(session_status)?;
+            s.add_player(caller, id);
+            Ok(JoinStep::Joined(ServerAllocation {
+                region: session.region,
+                endpoint: server.endpoint,
+                token,
+                resource_class: ResourceClass(String::new()),
+                image: server.image,
+            }))
+        }
+        Some(Placement::Allocating { .. }) => Ok(JoinStep::Wait),
+        // The allocation this call started failed: the next call tries again.
+        None if started => Err(Status::unavailable(NO_SERVER)),
+        None => {
+            if !placements.charge(caller, now_ms / 1000) {
+                return Err(Status::resource_exhausted(TOO_MANY_ALLOCATIONS));
+            }
+            let ticket = placements.start(id);
+            Ok(JoinStep::Allocate(
+                ticket,
+                AllocationRequest {
+                    session: id,
+                    region: session.region,
+                    join_key: host.session_join_key(id),
+                },
+            ))
+        }
+    }
+}
+
+impl SessionsService {
+    /// Runs allocation `ticket` on its own task, outside the lock and past the call that
+    /// started it, bounded by `online.allocation_timeout_s`, then stores its server, or
+    /// releases one whose session ended meanwhile.
+    /// Returns whether it finished in this call: a static fleet's always does.
+    async fn allocate(&self, ticket: u64, request: AllocationRequest) -> bool {
+        let Some(fleet) = self.store.fleet() else {
+            return false;
+        };
+        let store = self.store.clone();
+        let timeout = self.fleet_config.allocation_timeout;
+        let inline = fleet.is_static();
+        let task = async move {
+            let server = match tokio::time::timeout(timeout, fleet.allocate(&request)).await {
+                Ok(Ok(server)) => Some(server),
+                Ok(Err(err)) => {
+                    tracing::warn!(%err, "a session's allocation failed");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!("a session's allocation timed out");
+                    None
+                }
+            };
+            let session = request.session;
+            drop(request);
+            if let Ok(Some(orphan)) = store.finish_allocation(session, ticket, server) {
+                release_with_retry(fleet, orphan).await;
+            }
+        };
+        if inline {
+            task.await;
+        } else {
+            tokio::spawn(task);
+        }
+        inline
+    }
+
+    /// Releases the servers of sessions that ended, each once, outside the lock.
+    pub fn release_ended(&self) {
+        release_ended(&*self.store);
+    }
+}
+
+/// Releases what [`release_ended`] finds every `every`, for sessions that end outside a
+/// `Sessions` call: a party's end, a deletion, an idle sweep.
+pub async fn release_loop(store: Arc<dyn SocialStore>, every: Duration) {
+    let mut tick = tokio::time::interval(every);
+    loop {
+        tick.tick().await;
+        release_ended(&*store);
+    }
+}
+
+/// Releases the servers of sessions that ended in `store`, each once, on their own tasks.
+pub fn release_ended(store: &dyn SocialStore) {
+    let released = store.take_released();
+    if released.is_empty() {
+        return;
+    }
+    if let Some(fleet) = store.fleet() {
+        for server in released {
+            tokio::spawn(release_with_retry(fleet.clone(), server));
+        }
+    }
 }
 
 #[tonic::async_trait]
@@ -261,20 +410,41 @@ impl Sessions for SessionsService {
         // The connection id is per token, never the account: the join token is what tells the
         // server which account a connection is.
         let client = ClientId(random_u64()?);
-        let now_ms = self.clock.now_ms();
-        let allocation = self.run(caller, |s, host, limits| {
-            let session = s.joinable_session(caller, id, now_ms / 1000)?;
-            let token = limits.mint(host, caller, id, client, now_ms)?;
-            s.add_player(caller, id);
-            Ok(ServerAllocation {
-                region: session.region,
-                endpoint: host.server,
-                token,
-                resource_class: ResourceClass(String::new()),
-                image: ImageDigest([0; 32]),
-            })
-        })?;
-        Ok(Response::new((&allocation).into()))
+        let waited_until = tokio::time::Instant::now() + self.fleet_config.join_wait;
+        // Whether this call started the session's allocation: if its placement is gone again,
+        // that allocation failed.
+        let mut started = false;
+        loop {
+            let now_ms = self.clock.now_ms();
+            let mut step = None;
+            self.store
+                .placements(caller, &mut |s, host, limits, placements| {
+                    step = Some(join_step(
+                        s, host, limits, placements, caller, id, client, now_ms, started,
+                    ));
+                })
+                .map_err(store_status)?;
+            match step.ok_or_else(|| Status::internal("internal error"))?? {
+                JoinStep::Joined(allocation) => {
+                    self.release_ended();
+                    return Ok(Response::new((&allocation).into()));
+                }
+                JoinStep::Allocate(ticket, request) => {
+                    started = true;
+                    // A static fleet answers at once: look again without waiting.
+                    if self.allocate(ticket, request).await {
+                        continue;
+                    }
+                }
+                JoinStep::Wait => {}
+            }
+            // The allocation runs on its own; wait for it, bounded, then tell the caller to try
+            // again (ruling R3.5): the server is stored for the retry either way.
+            if tokio::time::Instant::now() >= waited_until {
+                return Err(Status::unavailable(STARTING));
+            }
+            tokio::time::sleep(JOIN_POLL).await;
+        }
     }
 
     async fn get_session(
@@ -302,6 +472,7 @@ impl Sessions for SessionsService {
         let caller = caller(&request)?;
         let now_s = self.clock.now_s();
         self.run(caller, |s, _, _| s.end_session(caller, now_s).map(drop))?;
+        self.release_ended();
         Ok(Response::new(wire::EndSessionResponse {}))
     }
 }

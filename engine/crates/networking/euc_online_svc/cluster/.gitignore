@@ -1,0 +1,2 @@
+# Everything up.sh writes beside itself: tools, keys, kubeconfig, images and rendered manifests.
+/.out/

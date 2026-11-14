@@ -167,7 +167,25 @@ fn the_master_join_key_never_leaves_the_service() {
     let mut printed = format!("{keys:?} {host:?} {config:?}");
 
     let dev_key = DevKey::generate().unwrap();
-    let store = Arc::new(MemoryStore::new().with_sessions(host, config.mint));
+    // Sessions run on a fleet behind a fake Kubernetes API, whose requests are checked too
+    // (ONLN-05, R1.2).
+    let api = common::fake_api::FakeApi::start(vec![
+        common::fake_api::allocated("gs-leak", "127.0.0.1", 41_000),
+        common::fake_api::Reply::Json(200, "{}".into()),
+    ]);
+    let fleet = euc_online_svc::fleet::AgonesFleet::new(
+        &api.base(),
+        "euc",
+        "euc-fleet",
+        euc_online::ImageDigest([0; 32]),
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    let store = Arc::new(
+        MemoryStore::new()
+            .with_sessions(host, config.mint)
+            .with_fleet(Arc::new(fleet)),
+    );
     let clock = ManualClock::at_ms(START_MS);
     let platforms = Platforms::new().with(Arc::new(DevAuth::new(dev_key.clone())));
     let accounts = AccountsService::new(store.clone(), Arc::new(clock.clone()), platforms);
@@ -258,6 +276,8 @@ fn the_master_join_key_never_leaves_the_service() {
                 .end_session(as_caller(account, wire::EndSessionRequest {}))
                 .await
                 .unwrap();
+            // The release runs on its own task.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             accounts
                 .delete_account(as_caller(
                     account,
@@ -308,6 +328,20 @@ fn the_master_join_key_never_leaves_the_service() {
         ));
     }
     assert_eq!(replies.len(), 7);
+    // The fleet API got the allocation, with the session's own key, and the release; never the
+    // master join key or the connect-token key.
+    let requests = api.received();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        holds(&requests[0].body, &secrets[2].1),
+        "the session key is handed over"
+    );
+    for (what, secret) in &secrets[..2] {
+        for request in &requests {
+            assert!(!holds(&request.body, secret), "{what} in a fleet request");
+            assert!(!holds(request.line.as_bytes(), secret), "{what} in a path");
+        }
+    }
     for (what, secret) in &secrets {
         for (i, reply) in replies.iter().enumerate() {
             assert!(!holds(reply, secret), "{what} in reply {i}");
@@ -378,5 +412,60 @@ fn dev_keys_need_tools_and_loopback() {
         join_key_file: None,
     };
     assert!(load_session_keys(&half, &loopback, || Ok(dir.clone())).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `--fleet agones` (ONLN-05, R2): a loopback API only, on a build listening only on loopback,
+/// with an image digest; a good set starts.
+#[test]
+fn the_agones_fleet_flags_are_checked() {
+    let dir = temp("fleet_flags");
+    let (token_file, join_file) = (dir.join("token.key"), dir.join("join.key"));
+    write_key(&token_file, &random_key());
+    write_key(&join_file, &random_key());
+    let image = "ab".repeat(32);
+    let run = |listen: &str, api: &str, image: &str| {
+        run_binary(&[
+            "--listen",
+            listen,
+            "--health",
+            "127.0.0.1:0",
+            "--token-key-file",
+            token_file.to_str().unwrap(),
+            "--join-key-file",
+            join_file.to_str().unwrap(),
+            "--fleet",
+            "agones",
+            "--fleet-api",
+            api,
+            "--fleet-name",
+            "euc-fleet",
+            "--fleet-image",
+            image,
+        ])
+    };
+    let refused = |(exited, _, err): (Option<bool>, Vec<u8>, Vec<u8>), text: &str| {
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert_eq!(exited, Some(false), "{err}");
+        assert!(err.contains(text), "{err}");
+    };
+    refused(
+        run("0.0.0.0:0", "http://127.0.0.1:8001", &image),
+        "listens only on loopback",
+    );
+    refused(
+        run("127.0.0.1:0", "http://10.0.0.1:8001", &image),
+        "--fleet-api: the fleet API must be http:// to a loopback address",
+    );
+    refused(
+        run("127.0.0.1:0", "https://127.0.0.1:8001", &image),
+        "loopback",
+    );
+    refused(
+        run("127.0.0.1:0", "http://127.0.0.1:8001", "AB"),
+        "--fleet-image is 64 lowercase hex characters",
+    );
+    let (exited, _, err) = run("127.0.0.1:0", "http://127.0.0.1:8001", &image);
+    assert_eq!(exited, None, "{}", String::from_utf8_lossy(&err));
     let _ = std::fs::remove_dir_all(dir);
 }

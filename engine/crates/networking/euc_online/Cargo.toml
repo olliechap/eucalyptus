@@ -33,6 +33,9 @@ thiserror = { workspace = true }
 # links no rustls or ring (ONLN-11).
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 euc_tls = { workspace = true, default-features = false, features = ["client"] }
+# The Agones sidecar's JSON on a dedicated server (ONLN-05; reviews/onln05-expansion-review.md,
+# licence sign-off and R3.6).
+serde_json = { workspace = true }
 
 [dev-dependencies]
 # The rcgen test server, and the owner pattern on kernel jobs (ONLN-11).

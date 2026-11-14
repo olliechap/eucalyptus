@@ -35,8 +35,9 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
 - Per-account read limits on `Parties`, `Social`, `Sessions` and `Regions`, and connection
   limits, a call timeout, a two-phase connection age and an idle close on the gRPC server, the
   operator's limits as live settings (ONLN-16, review).
-- **Missing:** fleet allocation (ONLN-05), everything
-  from ONLN-07 on, friends (ONLN-14), a per-account budget for every call (ONLN-17), and
+- Fleet allocation on a local Agones cluster in two regions, from the packed server image pinned
+  by digest, with the session's join key in the allocation (ONLN-05, review).
+- **Missing:** everything from ONLN-07 on, friends (ONLN-14), a per-account budget for every call (ONLN-17), and
   in-cluster TLS (ONLN-18).
 
 ## Work packages
@@ -292,7 +293,7 @@ the burst at twice the rate, R4's bound allows at most 108 tokens a second at a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-04, PKG-03, ONLN-15 | todo |
+| P3b | L | ONLN-04, PKG-03, ONLN-15 | review |
 
 Resolution (delegated review, 2026-11-13; reviews/onln05-expansion-review.md): the outline row
 was about 2.5 L and is split in three. The beacon's reply cap, the region list and the live
@@ -321,6 +322,149 @@ the cluster is down, with the log in the Built note; the ruling's mutations (R10
 
 **Review.** Deploying outside a local cluster is a person's step. No beacon is reachable outside a
 local cluster until the per-source cap is in. The PR gets its own key-handling review against R1.
+
+**Built.** Provisional on: ONLN-04, ONLN-15 and ONLN-16 (`review`) and PKG-03 (`review`). The
+module spec's Implementation status describes the code; this note gives what the review needs.
+
+- **Key delivery (R1).** The allocation carries exactly the three annotations; the server reads
+  them with `key_from_annotations` (exact lengths, lowercase hex, a decimal `u8` with no sign,
+  space or leading zero) into `SessionJoinKey::from_bytes` only, and any fault gives the gate no
+  key and stops the server. The master key, the connect-token key and every session key are in
+  no request to the API (`the_master_join_key_never_leaves_the_service` now reads every request
+  body the fake Kubernetes API received), in no `Debug` output (`FleetServer`,
+  `AllocationRequest`, `FleetAgent`, `AgentDriver` print redacted) and in no error text
+  (`FleetError` and `AgentError` are fixed strings). Neither `up.sh` nor the cluster test prints
+  a `GameServer` or an allocation; the test reads single fields by JSONPath, compares the
+  delivered key with the one derived from the master key without printing it, and fails if any
+  session key's hex is in the services' log, the fixtures' logs or its own output. The selector
+  is `Ready` only, the agent never says `Ready` after `Allocated`, and a server shuts down when
+  its session ends. The game server's container holds no Kubernetes credential: the pod template
+  sets no `serviceAccountName`, no `shareProcessNamespace` and no `automountServiceAccountToken`
+  (an explicit `false` stops Agones's sidecar itself). Agones mounts an empty directory over the
+  token's path only in the game-server container (`spec.container`), so the fleet's init step
+  mounts its own (`no-token`); the fixture refuses `Ready` if a token is readable, and the cluster
+  test checks that every container and init container but Agones's sidecar has an `emptyDir` over
+  that path and nothing else under it. `rbac.yaml` gives the services' account `create` on
+  `gameserverallocations` and `get` and `delete` on `gameservers`, nothing on secrets; `up.sh`
+  prints `auth can-i --list`, runs `kubectl proxy --as` that account, and checks that the proxy
+  is refused a list of secrets and of game servers, so the services and the cluster test allocate
+  and release with exactly these rights.
+- **The plain-HTTP guard (R2).** `AgonesFleet` exists only with `tools`, takes only
+  `http://<loopback>[:port]` (`loopback_base`, no flag loosens it), and `online-accounts` refuses
+  `--fleet agones` unless both its binds are loopback. The sidecar client dials `127.0.0.1` and
+  the port from `AGONES_SDK_HTTP_PORT` only.
+- **Allocation and the store (R3).** The store's lock is never held across an allocation: a
+  first join charges the caller's allocation bucket and records `Allocating { ticket }` under
+  the lock, then allocates outside it (inline for a static fleet, a spawned task otherwise);
+  `finish` checks the ticket, so an allocation that finishes after its session ended is
+  released. Every end path (`EndSession`, the party's end, a leader's leave, deletion, the sweep,
+  the late finish) releases the server exactly once, through `take_released` and
+  `release_loop`, outside the lock. One mint bucket per allocated server, removed with it.
+  `online.allocation_timeout_s` (default 30, 5 to 120) bounds each allocation, and the agent
+  shuts an allocated server down when nobody was admitted within it plus `net.token_expiry_s`.
+- **Regions.** One Agones `Fleet` per region, each labelled `eucalyptus.dev/fleet` (the
+  `--fleet-name`) and `eucalyptus.dev/region`; the selector matches both. This replaces the
+  `agones.dev/fleet` label the first draft used, which names one Agones `Fleet` and so one
+  region.
+- **The server's address.** The connect token names the address clients reach (the node's
+  address and the fleet's host port), not the pod's. `read_game_server` also reads
+  `status.address` (an IP literal, no lookup) and the first of `status.ports`, and
+  `FleetAgent::public_addr()` hands it to the server for its endpoint's `public_addrs`.
+- **The server's poll (R9).** `FleetAgent::poll` reads no clock and never blocks; each sidecar
+  call runs in `AgentDriver::drive`, bounded by `CALL_DEADLINE` (1 s), one at a time.
+- **Cluster files and images (R5).** `euc_online_svc/cluster/`: `up.sh`, `down.sh`, `run.sh`,
+  `kind.yaml`, `fleet.yaml.in`, `beacon.yaml.in`, `rbac.yaml`, a README and a `.gitignore` for
+  `.out/`. No key, token, kubeconfig, credential, project, external host or game name. The keys
+  are 32 bytes from the OS in 0600 files under `.out/keys`; the Secret holds only the
+  connect-token key, and the fleet's init step copies it to a 0600 file owned by 65532 in a
+  memory `emptyDir`, mounted with `subPath`, so `read_key_file` is unchanged. The fixture
+  (`euc_online/examples/fleet_fixture.rs`) links only `euc_online`'s normal dependencies, makes
+  no lookup and no TLS call, and is built static (`+crt-static`, glibc); `online-beacon` too. Both
+  are packed by `euc-package package --target linux-server` without `tools` and loaded into the
+  node as the OCI layouts it wrote, with no Dockerfile and no base image; the Fleet names the
+  fixture by `@sha256:<oci_digest>` from `images/server.json`, its container port is that
+  descriptor's port, UDP with the Dynamic policy, and the security context is non-root 65532,
+  read-only root, no privilege escalation, all capabilities dropped. There are no kind port
+  mappings and no allocator or ping service. Pins: kind v0.29.0, kubectl v1.33.1, helm v3.17.3,
+  `kindest/node:v1.33.1` by digest, the Agones 1.53.0 chart by sha256 and its controller,
+  extensions and SDK images by digest, `alpine/kubectl:1.33.3` by digest (the chart's hook image,
+  used for the init step); every download is checked and a mismatch stops the script.
+- **Two departures from the ruling's text.** The fleet's init step runs `alpine/kubectl` (a base
+  image) to copy the key, because a scratch image cannot; R5.7's no-base-image rule is about the
+  server and beacon images, which hold. Resolution (delegated review, 2026-11-14;
+  reviews/onln05-pr432-review.md): accepted for the local kind cluster only; an engine-built
+  static copier packed `FROM scratch` replaces it before any deployment beyond it. R5.8's
+  preflight was to fail on cgroup v1, but Kubernetes 1.33's kubelet runs there (deprecated,
+  `failCgroupV1` on from 1.35), and this run's host is cgroup v1; the preflight warns and goes on,
+  dies on cgroup v1 when the pinned node image's minor is 35 or later, and dies when no cgroup
+  hierarchy is found. Resolution (delegated review, 2026-11-14; reviews/onln05-pr432-review.md):
+  accepted, with the guard tied to the pin.
+- **Host-specific settings, inside the kind node only.** `kind.yaml` sets containerd's
+  `restrict_oom_score_adj`, because this host refuses a lower `oom_score_adj` and runc then fails
+  every pod sandbox. `up.sh` drops a stale conntrack entry inside the node when Agones's
+  allocation API does not turn Available: on this host the API server's first connection to
+  the extensions service, made before kube-proxy's rules existed, reached the host's network
+  proxy (403) and stayed pooled. Neither changes the container's own isolation.
+- **Tests in `xtask ci`:** the fake Kubernetes API (`tests/fleet.rs`, 12 tests: allocated,
+  `UnAllocated`, contention retry, malformed, timeout, two first joins allocate once, an
+  allocation past the caller's wait kept for the retry, ending during allocation, a failed
+  allocation then a retry, every end path releasing once, the allocation bucket, the selector
+  and annotations, the loopback guard), the fake sidecar (`euc_online/tests/agones.rs`, 6 tests:
+  call order, health continuing after `Allocated`, a refused connection, a malformed
+  `GameServer`, the token check, the unjoined shutdown), the annotation and reply readers'
+  unit tests, the key-leak test and `the_agones_fleet_flags_are_checked`,
+  `the_agones_fleet_needs_tools`.
+- **Mutations (R10)**, each caught by a test: `Ready` sent again after `Allocated`, a blocking
+  poll, no token check, a selector matching `Allocated`, the master key in the annotation, a
+  non-loopback API, the `Allocating` record skipped, no release on the party's end, no
+  allocation charge, an orphaned server kept.
+- **The cluster tests** (`tests/cluster.rs`, `#[ignore = "needs the local cluster:
+  cluster/up.sh"]`, failing when `EUC_ONLINE_CLUSTER` is unset or the cluster is down):
+  `a_first_join_allocates_a_server_that_admits_the_player_and_every_end_releases_it` and
+  `each_regions_beacon_answers_and_caps_one_source`. The clean run's log:
+  `ci-logs/onln05-cluster-7a78672a.log` in the project files, from `cluster/run.sh` at the
+  review-fix head: commit 7a78672a (tree 24619810), `git status` clean, Docker with 0 containers
+  and 0 images before. `up.sh` printed "sha256 ok" for kind, kubectl, helm and the Agones chart,
+  built and packed both images (fixture `sha256:ce87ed68…`, beacon `sha256:96a67b5c…`), created
+  the cluster on this cgroup v1 host, installed Agones (dropping the node's stale connection
+  once), printed the services' account's rights (`create` on `gameserverallocations`, `get` and
+  `delete` on `gameservers`, and the read-only discovery paths every account has), brought up
+  both regions' fleets with 2 Ready servers each and both beacons, and showed the proxy, as the
+  services' account, refused a list of secrets and of game servers (403). Both cluster tests
+  passed in 24.5 s, the allocations and releases going through that proxy: each region's first
+  join allocated a fixture server from the pinned image, its player was admitted, the region-one
+  server shut itself down when its player left, the region-two server was released on
+  `EndSession`, no session key was in the services', fixtures', Agones sidecars', controllers' or
+  extensions servers' logs (14,897 bytes searched), and each beacon answered 20 of 200 pings from
+  one source (burst 20). `down.sh` deleted the cluster and its keys, and `run.sh`'s check found
+  no join-key annotation value in the log. The first run (`onln05-cluster-92312341.log`, before
+  the review fixes) is superseded.
+
+- **A known gap: a stale placement.** When a server shuts itself down (its player left, nobody
+  joined in time, or its agent failed), the services still hold its placement until the session
+  ends or expires. A later join of that session gets a token for an address with no server (or,
+  if Agones reuses the port, another session's server, which refuses it), so the session cannot
+  be played until it ends. Safe, and recorded for ONLN-19.
+
+Review (delegated, 2026-11-14; reviews/onln05-pr432-review.md): merge with fixes F1 to F8. The
+key-handling review against R1 found it sound apart from F1 and F2, both fixed above; the qa-lead
+signed off `Cargo.lock` (`serde_json` edges for `euc_online` and `euc_online_svc`, no new crate,
+delegated role); the init image, the cgroup v1 warning, the two host-specific settings and the
+label selector are accepted as recorded above.
+
+**Still open (before any fleet beyond the local kind cluster).**
+- Zeroise `JoinKey` and `SessionJoinKey` on drop and wipe the transient key copies (ONLN-20).
+- The services refuse a game server name they already allocated, so a server that says `Ready`
+  again after `Allocated` cannot rejoin the pool (ONLN-19).
+- Replace the `alpine/kubectl` init step with an engine-built static copier packed `FROM
+  scratch` (PKG-16).
+- An image label in the selector, so a Fleet rollout cannot hand out a server on the old image
+  under the new digest, and image names that do not point at `docker.io` (the deployment WP).
+- The expansion ruling's checks: the subjects that can get, list or watch gameservers, etcd
+  encryption at rest, and the audit level for `agones.dev`.
+
+**Person checks.** Deploying anywhere but a local kind cluster stays a person's step. A person
+marks ONLN-05 done.
 
 ### ONLN-06 Region ping beacons
 
@@ -377,7 +521,7 @@ period, so the owner polls every few milliseconds while a measurement runs. No n
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ONLN-05, TRAN-07 | todo |
+| P4 | M | ONLN-05, TRAN-07, ONLN-19 | todo |
 
 **Scope.** Co-op sessions with relays.
 
@@ -846,6 +990,50 @@ is) and a TLS handshake deadline.
 
 **Review.** Person check before any exposure beyond the local cluster: the ingress enforces a
 per-client connection cap and header and idle timeouts (ONLN-16's Still open).
+
+### ONLN-19 Fleet placement follows the game server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ONLN-05 | todo |
+
+Filed from reviews/onln05-pr432-review.md (F5 and ruling 6). Before ONLN-07 and before any fleet
+beyond the local cluster.
+
+**Scope.** Two gaps ONLN-05 leaves on record. A server that shut itself down (its player left,
+nobody joined in time, its agent failed) keeps its placement in the services until the session
+ends, so the session cannot be played: a join checks the placed `GameServer` with the existing
+`get` right and, when it is gone or no longer `Allocated`, drops the placement and allocates
+again (or ends the session). And a compromised server that says `Ready` again after
+`Allocated` rejoins the pool: the services remember the names of the servers they allocated
+(bounded, one replica) and refuse one seen again (release it and allocate another).
+
+**Tests.** Against the fake Kubernetes API: a join after the placed server is gone allocates a
+new one, charged to the account's bucket; an allocation that returns a name already allocated is
+released and retried, and the session gets a fresh server.
+
+**Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+### ONLN-20 Zeroise join keys and their copies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ONLN-05 | todo |
+
+Filed from reviews/onln05-pr432-review.md (key handling, Follow-ups). Before any fleet beyond the
+local cluster. A key-handling change: it stops and asks under R1.7 before anything beyond what
+is scoped here.
+
+**Scope.** `JoinKey` and `SessionJoinKey` wipe their bytes on drop, and the transient copies of a
+session key are wiped once used: the annotation hex `String`, the allocation request body, the
+parsed reply (`serde_json::Value`) and the reply buffers on both sides (the services' API call and
+the agent's sidecar call). A new crate for this (such as `zeroize`) needs a licence `deny.toml`
+allows and the qa-lead's sign-off. No change to the key derivation, the join token or the gate.
+
+**Tests.** A drop wipes a key's bytes (checked through a test-only hook); the allocation and the
+sidecar paths leave no key copy in the buffers they return to their pools.
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 

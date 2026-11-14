@@ -1,0 +1,98 @@
+# One region's fleet of the fixture server (rendered by up.sh: @REGION@, @IMAGE@, @PORT@,
+# @PROTOCOL@ and @UNJOINED@ are filled in; nothing secret is in this file).
+apiVersion: agones.dev/v1
+kind: Fleet
+metadata:
+  name: euc-fixture-@REGION@
+  namespace: euc
+spec:
+  replicas: 2
+  scheduling: Packed
+  template:
+    metadata:
+      labels:
+        eucalyptus.dev/fleet: euc-fixture
+        eucalyptus.dev/region: @REGION@
+    spec:
+      ports:
+      - name: game
+        portPolicy: Dynamic
+        # The image's exposed <port>/udp, read from its descriptor (images/server.json).
+        containerPort: @PORT@
+        protocol: UDP
+      health:
+        initialDelaySeconds: 5
+        periodSeconds: 5
+      template:
+        spec:
+          # No serviceAccountName and no automountServiceAccountToken here (R1.5): the pod runs
+          # as Agones's SDK account, whose token only the Agones sidecar needs. Agones mounts an
+          # empty directory over the token's path in the game-server container; the init step
+          # mounts its own (no-token). The fixture checks at start that no token is readable and
+          # refuses Ready if one is.
+          securityContext:
+            # The Secret's file is group-readable for 65532 only inside the init step, which
+            # copies it to a 0600 file owned by 65532 in a memory emptyDir.
+            fsGroup: 65532
+          volumes:
+          - name: token-secret
+            secret:
+              secretName: euc-token-key
+              defaultMode: 0440
+          - name: keys
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Mi
+          - name: no-token
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Ki
+          initContainers:
+          - name: key
+            image: @INIT_IMAGE@
+            imagePullPolicy: Never
+            command: ["/bin/sh", "-c", "umask 077 && cp /secret/token-key /keys/token-key && chmod 0600 /keys/token-key"]
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              readOnlyRootFilesystem: true
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+            - name: token-secret
+              mountPath: /secret
+              readOnly: true
+            - name: keys
+              mountPath: /keys
+            # Agones masks the service-account token only in the game-server container; this
+            # step gets no token either.
+            - name: no-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+          containers:
+          - name: server
+            # The PKG-03 image, unmodified, by its manifest digest.
+            image: @IMAGE@
+            imagePullPolicy: Never
+            args: ["--token-key", "/run/euc/token-key", "--port", "@PORT@", "--protocol-id", "@PROTOCOL@", "--unjoined-limit-s", "@UNJOINED@"]
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              readOnlyRootFilesystem: true
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+            - name: keys
+              mountPath: /run/euc/token-key
+              subPath: token-key
+              readOnly: true
+            resources:
+              requests:
+                cpu: 20m
+                memory: 16Mi
+              limits:
+                memory: 64Mi
