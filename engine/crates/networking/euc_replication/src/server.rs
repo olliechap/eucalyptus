@@ -49,8 +49,10 @@ const DEFAULT_TICK_RATE: u16 = 60;
 /// Owned entities per client per tick that resend every tick until acked; the rest resend on
 /// loss. REPL-07's accumulator replaces the cap.
 const OWNED_RESEND_CAP: usize = 8;
-/// How long the oldest `events` message a client has not been given may wait before the
-/// connection ends with [`DisconnectReason::Timeout`] (REPL-33, A4): `net.timeout_s`'s default.
+/// How long an `events` message a client has not been given may wait before the connection
+/// ends with [`DisconnectReason::Timeout`] (REPL-33, A4): `net.timeout_s`'s default. The probe
+/// is one undelivered message, re-armed with the last one sent when it is delivered, so the
+/// oldest undelivered message ends the connection within twice this.
 /// Transport resends a reliable unit at least once a second, so an honest connection does not
 /// stall for this long; a path that drops one size of datagram, or a dead or hostile peer, does,
 /// and every later `Despawn`, `Ownership` and RPC is stuck behind it.
@@ -159,9 +161,12 @@ struct ClientState {
     /// sorted by entity (REPL-33). A snapshot sent while an entity is listed makes no baseline:
     /// the client may have dropped it before the `Spawn` applied.
     undelivered: Vec<(NetEntity, MessageId)>,
-    /// An `events` message not yet delivered, with its send tick: none older than it is known
-    /// delivered either, so its age bounds how long `events` has stalled (REPL-33, A4).
+    /// An `events` message not yet delivered, with its send tick: its age bounds how long
+    /// `events` has stalled (REPL-33, A4).
     stall_probe: Option<(MessageId, u64)>,
+    /// The last `events` message sent, with its send tick: the next probe when the probe is
+    /// delivered (REPL-33's review F2).
+    last_events: Option<(MessageId, u64)>,
     /// This send's `Despawn`s, for [`forget_gone`]; empty between sends.
     gone: Vec<NetEntity>,
     bytes: u64,
@@ -1450,11 +1455,12 @@ impl ReplicationServer {
             {
                 view.hello_acked = true;
             }
-            if stalled_events(conn, view, tick, cx.tick_rate) {
+            let delivered_below = conn.delivered_below(cx.channels.events);
+            if stalled_events(delivered_below, view, tick, cx.tick_rate) {
                 stalled.push(id);
                 continue;
             }
-            resolve_spawns(conn, view, &mut report);
+            resolve_spawns(delivered_below, view, &mut report);
             report.clients += 1;
             cx.id = id;
             cx.team = view.rel.team;
@@ -2374,42 +2380,69 @@ fn list_undelivered(view: &mut ClientState, net: NetEntity, id: MessageId) {
 
 /// Unlists every entity whose `Spawn` the client has now been given, and queues it: still
 /// unsettled, it gets one send whose ack can make its first baseline (REPL-33). Delivered, not
-/// acked: an ordered message acked behind a missing older one is not applied yet. `Unknown` is
-/// never taken as delivered; [`stalled_events`] ends such a connection.
-fn resolve_spawns(conn: &Connection, view: &mut ClientState, report: &mut SendReport) {
-    let mut k = 0;
-    while k < view.undelivered.len() {
-        let (net, id) = view.undelivered[k];
-        if conn.is_delivered(id) == AckState::Acked {
-            view.undelivered.remove(k);
-            report.spawns_delivered += 1;
-            if let Some(sp) = view.spawned.get_mut(net) {
-                enqueue(&mut view.queue, sp, net);
-            }
-        } else {
-            k += 1;
-        }
+/// acked: an ordered message acked behind a missing older one is not applied yet. Every `Spawn`
+/// goes on `events`, whose messages below `delivered_below` (transport's
+/// `Connection::delivered_below`) are delivered; one comparison an entry, in one pass.
+fn resolve_spawns(
+    delivered_below: Option<MessageId>,
+    view: &mut ClientState,
+    report: &mut SendReport,
+) {
+    let Some(below) = delivered_below else {
+        return;
+    };
+    if view.undelivered.is_empty() {
+        return;
     }
+    let ClientState {
+        undelivered,
+        spawned,
+        queue,
+        ..
+    } = view;
+    undelivered.retain(|&(net, id)| {
+        if id.0 >= below.0 {
+            return true;
+        }
+        report.spawns_delivered += 1;
+        if let Some(sp) = spawned.get_mut(net) {
+            enqueue(queue, sp, net);
+        }
+        false
+    });
 }
 
-/// Notes `id`, an `events` message sent at `tick`, as the stall probe when there is none.
+/// Notes `id`, an `events` message sent at `tick`: the last one sent, and the stall probe when
+/// there is none.
 fn arm_probe(view: &mut ClientState, id: MessageId, tick: u64) {
+    view.last_events = Some((id, tick));
     if view.stall_probe.is_none() {
         view.stall_probe = Some((id, tick));
     }
 }
 
-/// Whether `events` has gone undelivered for [`RELIABLE_STALL_TIMEOUT_S`] (REPL-33, A4). The
-/// probe is cleared once delivered, which also delivers every older message, and the next
-/// `events` message sent becomes the probe.
-fn stalled_events(conn: &Connection, view: &mut ClientState, tick: u64, hz: u16) -> bool {
-    let Some((id, at)) = view.stall_probe else {
+/// Whether `events` has gone undelivered for [`RELIABLE_STALL_TIMEOUT_S`] (REPL-33, A4). When
+/// the probe is delivered, so is every older message, and the last message sent becomes the
+/// probe if it is not delivered yet: every undelivered message is then at or before it, and
+/// was sent no earlier than the old probe, which was delivered within the timeout. So the
+/// oldest undelivered message ends the connection within twice the timeout, whether or not
+/// anything more is sent.
+fn stalled_events(
+    delivered_below: Option<MessageId>,
+    view: &mut ClientState,
+    tick: u64,
+    hz: u16,
+) -> bool {
+    let Some(below) = delivered_below else {
         return false;
     };
-    if conn.is_delivered(id) == AckState::Acked {
-        view.stall_probe = None;
-        return false;
+    let delivered = |probe: Option<(MessageId, u64)>| probe.is_some_and(|(id, _)| id.0 < below.0);
+    if delivered(view.stall_probe) {
+        view.stall_probe = view.last_events.filter(|_| !delivered(view.last_events));
     }
+    let Some((_, at)) = view.stall_probe else {
+        return false;
+    };
     tick.saturating_sub(at) > RELIABLE_STALL_TIMEOUT_S * u64::from(hz.max(1))
 }
 

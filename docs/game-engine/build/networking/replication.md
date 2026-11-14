@@ -1840,7 +1840,15 @@ send while a state newer than `acked` may be in flight. `SpawnBatch` must keep i
 says how (its state sent reliable and ordered, or the unsettled flag set wherever it sends past
 `acked`). REPL-10's join path first brought REPL-32's bug into `convergence_under_loss`'s
 pinned set, at seed 8 at 10% loss; that seed is not re-pinned and must pass on its merits.
-Plan it with REPL-33.
+
+**From REPL-33.** A snapshot sent while its entity's `Spawn` is undelivered makes no baseline:
+delivered, not acked, since a client applies an `events` message only after every earlier one
+(transport's `Connection::delivered_below` and `is_delivered`). One stall rule,
+`RELIABLE_STALL_TIMEOUT_S` (10 s) with a probe re-armed from the last `events` message sent,
+ends a connection with `Timeout`; REPL-10's unacked `SpawnBatch` joins that rule. A batch
+entity enters `spawned` on the batch's ack with **no** undelivered entry, because `blob` is
+unordered and its ack is its delivery (the addendum's Q6 and A9). Seed 8 at 10% loss passed on
+its merits in REPL-33's sweep.
 
 **Review.** Catch-up does not starve other clients' budgets.
 
@@ -2114,6 +2122,8 @@ a game spawns its replicated level entities on the server only, and clients rece
   in `SendReport`).
 - `bench_repl_16x60` reported again, with the profile split. This is a checkpoint, not a gate:
   above 1.0 ms, the reviewer re-plans REPL-07's scope before REPL-07 starts.
+
+**From REPL-33 (review N2).** `faults::set_delivery_rule_off`, the test-only switch that turns REPL-33's rule off, is thread-local. A send parallelised across workers would silently stop applying it: make it a flag the server holds, still only under `test-faults`, before the send goes parallel.
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
@@ -2636,13 +2646,18 @@ undelivered makes no baseline.** No wire, handshake, `Hello`, `DisconnectReason`
 replay change; the client changes nothing.
 
 - **Delivered, not acked (A1).** A client acks an `events` message when it arrives and applies
-  it only after every earlier one. Transport's new `Connection::is_delivered(id)` is `Acked` once
-  the message is acked and no older unit on its channel is unacked; on an unordered or
-  unreliable channel it is `is_acked`. `Unknown` is never taken as delivered.
+  it only after every earlier one. Transport's new `Connection::delivered_below(channel)` is the
+  oldest message on a reliable ordered channel not yet delivered, read from the channel's unit
+  queue: every message below it is acked, and so is every earlier one. The answer does not
+  depend on transport's 16,384-message ring of message states, so a `Spawn` held through a
+  long stall is still delivered once `events` recovers (the review's F1).
+  `Connection::is_delivered(channel, id)` answers the same per message; on an unordered or
+  unreliable channel it is `is_acked`, and its `Unknown` is never taken as delivered.
 - **The list.** A view keeps `undelivered: Vec<(NetEntity, MessageId)>`, sorted by entity: one
   entry for each spawned entity whose `Spawn` is undelivered, added when the `Spawn` is sent,
-  removed when it is delivered (checked at the top of each send) and when its `Despawn` is sent.
-  It is bounded by the relevant set and allocates nothing in a steady send.
+  removed when it is delivered (checked at the top of each send, one comparison with
+  `delivered_below` an entry in one `retain` pass) and when its `Despawn` is sent. It is
+  bounded by the relevant set and allocates nothing in a steady send.
 - **Decided at send (A3).** A snapshot member written while its entity is listed is created
   dropped; its ack never makes a baseline, whenever it comes back.
 - **No forced sends in the window (A2).** `UNSETTLED` is set at the `Spawn` and `flush_plan`
@@ -2650,10 +2665,14 @@ replay change; the client changes nothing.
   alone. A changing entity sends what it sends today, as full states, since it has no baseline;
   a quiet one sends nothing in the window. After delivery the flag works as REPL-32 has it, so
   exactly one record follows (`SendReport::spawns_delivered` counts the deliveries).
-- **One stall rule (A4).** The oldest `events` message a client has not been given, tracked by
-  a probe (the first `events` message sent after the last probe was delivered), older than
-  `RELIABLE_STALL_TIMEOUT_S` (10 s, `net.timeout_s`'s default) ends the connection with
-  `DisconnectReason::Timeout`, logged once and counted in `SendReport::reliable_stalls`.
+- **One stall rule (A4).** An `events` message a client has not been given, tracked by a
+  probe, older than `RELIABLE_STALL_TIMEOUT_S` (10 s, `net.timeout_s`'s default) ends the
+  connection with `DisconnectReason::Timeout`, logged once and counted in
+  `SendReport::reliable_stalls`. The probe is the first `events` message sent while there is
+  none; when it is delivered, the last `events` message sent becomes the probe at once if it is
+  undelivered (the review's F2). Every undelivered message is then at or before it and was sent
+  after the old probe, which was delivered within the timeout, so the oldest undelivered
+  message ends the connection within 2 × 10 s, whether or not anything more is sent.
   Transport resends a reliable unit at least once a second, so an honest connection does not
   trip it; REPL-10 adds its unacked `SpawnBatch` to the same rule.
 - **Full-state mode** is untouched: its payloads are byte-identical with the rule on and off
@@ -2663,7 +2682,8 @@ replay change; the client changes nothing.
 
 **Tests.** `euc_transport`:
 `an_ordered_message_acked_behind_a_missing_one_is_not_delivered` (a path that drops large
-datagrams). `tests/delivery.rs` holds `events` the same way, behind a large `EventState`, while
+datagrams; the wrong channel or an unsent id is `Unknown`) and
+`an_ordered_message_out_of_the_ring_is_answered_from_its_channel` (F1). `tests/delivery.rs` holds `events` the same way, behind a large `EventState`, while
 small snapshots and the `Spawn` behind it pass:
 `a_spawn_acked_behind_a_held_message_is_corrected` (1.5 s) and
 `a_held_spawn_three_seconds_long_is_corrected`;
@@ -2675,7 +2695,11 @@ budget: no record only because unsettled in the window, at most one an entity af
 budget); `an_ownership_change_in_the_window_converges`; `full_state_mode_is_unchanged_by_the_rule`;
 `events_held_past_the_timeout_ends_the_connection` and
 `events_held_three_seconds_then_released_keeps_the_connection`;
-`a_spawn_whose_state_left_transport_s_ring_is_never_taken_as_delivered` (`Unknown`);
+`a_message_held_behind_a_delivered_probe_still_ends_the_connection` (F2: the probe delivered,
+a later message held, nothing more sent; ends 10 to 20 s after the held message);
+`a_spawn_whose_state_left_transport_s_ring_is_delivered_once_events_recovers` (F1: 17,920
+messages push the `Spawn` out of the ring; not delivered while held, delivered after, the
+entity settles and the connection stays);
 `a_despawn_while_the_spawn_is_held_frees_its_entry`. `tests/relevancy.rs`:
 `a_re_entry_while_events_is_held_converges` (spawn, leave, re-enter, all undelivered) and
 `a_flight_from_before_a_despawn_makes_no_baseline_after_re_entry` (the REPL-32 review's N2:
@@ -2699,6 +2723,13 @@ and after:
 About one record a spawn, as ruled: 0.5% to 1.9% more bytes. The stall test (1.5 s held):
 1,974 bytes to the client with the rule off, 2,090 with it on. An owned entity holds a place in
 `OWNED_RESEND_CAP` for the window, as before its first ack.
+
+VER-05's short soak (16 clients, 10 s, 1% loss) gives a report identical to `main`'s
+(`ci-logs/repl33-short-soak.log`): no snapshot in it was sent while its entity's `Spawn` was
+undelivered, so the rule did not fire there. The delivery tick of a join (16 clients, 2,000
+entities, release): the send with 3,200 deliveries took 0.26 to 0.31 ms with one `retain` pass,
+0.89 to 1.57 ms with `Vec::remove` in a loop (`ci-logs/repl33-f3-join-tick.log`); the join's
+`Spawn`s are budgeted, so at most 200 a client resolve in one tick here.
 
 **Pins** (delegated qa-lead, A8). The two delta-mode digests of `every_payload_sent_is_pinned`
 and both bandwidth goldens move; with the rule off (`faults::set_delivery_rule_off`, compiled

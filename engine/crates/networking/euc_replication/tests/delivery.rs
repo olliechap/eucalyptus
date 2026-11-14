@@ -418,9 +418,11 @@ fn events_held_three_seconds_then_released_keeps_the_connection() {
 }
 
 #[test]
-fn a_spawn_whose_state_left_transport_s_ring_is_never_taken_as_delivered() {
+fn a_spawn_whose_state_left_transport_s_ring_is_delivered_once_events_recovers() {
     // 64 unreliable `Ping`s a tick while `events` is held push the `Spawn`'s message out of
-    // transport's 16,384-message ring: `is_delivered` says `Unknown`, never `Acked`.
+    // transport's 16,384-message ring (280 ticks, 17,920 messages, 4.7 s). Delivery is read from
+    // `events` itself, not the ring: never early, and once the hold is released the `Spawn` is
+    // delivered, the entity settles and the connection stays (the review's F1).
     let mut s = session(SendMode::Delta);
     let a = blocker(&mut s);
     hold(&mut s, a);
@@ -442,16 +444,55 @@ fn a_spawn_whose_state_left_transport_s_ring_is_never_taken_as_delivered() {
         s.step();
         delivered += s.last_send.spawns_delivered;
     }
+    assert_eq!(delivered, 0, "a held `Spawn` was taken as delivered");
+    assert_eq!(s.server.core.undelivered_spawns(conn), 1);
     release(&mut s);
     let mut stalls = 0;
-    for _ in 0..(8 * 60) {
+    for _ in 0..(12 * 60) {
         s.step();
         delivered += s.last_send.spawns_delivered;
         stalls += s.last_send.reliable_stalls;
     }
-    assert_eq!(delivered, 0, "an `Unknown` spawn was taken as delivered");
-    // The stall probe is `Unknown` too: the connection ends, as a stalled one does.
-    assert_eq!(stalls, 1);
+    assert_eq!(delivered, 1);
+    assert_eq!(stalls, 0, "a recovered connection was ended");
+    assert_eq!(s.server.core.clients().count(), 1);
+    assert_eq!(s.server.core.undelivered_spawns(conn), 0);
+    s.check_all().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn a_message_held_behind_a_delivered_probe_still_ends_the_connection() {
+    // The review's F2: the probe (a small reliable `Hint`) is delivered while a later `events` message
+    // (the blocker's big `EventState`) is held, and nothing more goes on `events`. The last
+    // message sent becomes the probe, so the connection ends within twice the timeout of it.
+    let mut s = session(SendMode::Delta);
+    let a = blocker(&mut s);
+    let conn = s.server_conn(0).unwrap();
+    s.server
+        .core
+        .send_rpc_to(conn, common::rpcs::Hint { id: 1 })
+        .unwrap();
+    s.step();
+    assert_eq!(
+        s.last_send.rpcs, 1,
+        "the probe goes out before the held message"
+    );
+    hold(&mut s, a);
+    let held_at = 0;
+    let mut ended_at = None;
+    for t in 1..=(25 * 60) {
+        s.step();
+        if s.last_send.reliable_stalls > 0 {
+            ended_at = Some(t);
+            break;
+        }
+    }
+    let ended_at = ended_at.expect("a held message on a quiet server never ended the connection");
+    assert!(
+        ended_at - held_at > 10 * 60 && ended_at - held_at <= 20 * 60,
+        "ended {ended_at} ticks after the held message"
+    );
+    assert_eq!(s.server.core.clients().count(), 0);
 }
 
 #[test]

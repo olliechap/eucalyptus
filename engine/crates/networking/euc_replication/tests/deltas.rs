@@ -1146,6 +1146,11 @@ fn unsettled_records_are_a_small_share() {
 /// `PINNED` for the deliberate REPL-24 change),
 /// before REPL-21; a rewrite of the send path that changes no behaviour keeps them (REPL-20 and
 /// REPL-07 reuse this pin, and a deliberate change updates it with a note why).
+///
+/// It is also the only guard of two REPL-33 rules no behavioural test can tell apart: a
+/// member's dropped flag is decided at send, not at ack (A3, mutation R5), and no entity is
+/// forced to be a candidate while its `Spawn` is undelivered (A2, mutation R6; the held-back
+/// list reaches it in this churn). Any future re-pin re-runs those two mutations.
 #[test]
 fn every_payload_sent_is_pinned() {
     let got = [
