@@ -14,6 +14,10 @@ ships = true
 # The `physics_*` agent surface over a host's headless sessions (PHYS-15, MCP-15): tools builds
 # only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# Test-only fault switches (PHYS-22, PHYS-21): `faults::set_capsule_pair_off` and
+# `faults::set_static_last_off` restore the behaviour before each for pin proofs. Never in a
+# shipped build; crates turn it on only in their dev-dependencies.
+test-faults = []
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -38,6 +42,8 @@ disallowed_methods = "deny"
 disallowed_types = "deny"
 
 [dev-dependencies]
+# The pin proofs and the tests of what PHYS-21 and PHYS-22 fixed use the fault switches.
+euc_physics = { path = ".", features = ["test-faults"] }
 # tests/tick_interp_alloc.rs counts allocations.
 euc_memory = { workspace = true }
 euc_physics_cook = { workspace = true }

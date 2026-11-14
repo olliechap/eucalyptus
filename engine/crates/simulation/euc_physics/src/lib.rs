@@ -21,11 +21,15 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod capsule_pair;
 mod character;
 mod convert;
 mod cooked;
 mod debug;
 mod ecs;
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub mod faults;
 pub mod planar;
 mod query;
 mod ragdoll;
