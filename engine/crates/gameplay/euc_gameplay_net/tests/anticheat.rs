@@ -1274,6 +1274,10 @@ fn abuse_dir() -> euc_math::Vec3 {
 /// Pawn 0 against the wall (in the corner, against both). Pawn 1 a hair inside it, walking
 /// into it: from the north, or from the north-west at a slant when pawn 0 runs west, back
 /// along the wall under the push, and in the corner.
+///
+/// Pawn 1 is placed on an axis or at 45° from pawn 0 on purpose: capsule-capsule push normals at
+/// other oblique offsets are rotated until PHYS-22, which adds oblique-pusher versions of these
+/// cases. The corner's walls cover the slanted geometry meanwhile.
 fn abuse_place(i: usize) -> (euc_math::WorldPos, f32) {
     let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
     let d = abuse_dir();

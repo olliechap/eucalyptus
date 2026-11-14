@@ -843,6 +843,10 @@ fn a_push_out_of_a_character_is_reported_and_one_out_of_level_geometry_is_not() 
 
 /// Another character's capsule in a pinch: on the horizontal direction `from` of the capsule at
 /// the origin, overlapping it by `overlap` m.
+///
+/// The pinch tests put pushers on an axis on purpose: capsule-capsule push normals at an
+/// oblique offset are rotated until PHYS-22, which adds oblique-pusher versions of these tests.
+/// Oblique walls cover the slanted geometry meanwhile.
 struct Pusher {
     from: Vec3,
     overlap: f64,
@@ -934,6 +938,7 @@ fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
+/// A pusher due west, on an axis until PHYS-22 (see [`Pusher`]).
 fn west(overlap: f64) -> Pusher {
     Pusher {
         from: Vec3::new(-1.0, 0.0, 0.0),

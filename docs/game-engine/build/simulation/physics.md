@@ -696,6 +696,41 @@ says a mixed client and server build sees corrections in pinches.
 euc_anticheat`; the 10-minute 16-client net soak with 0 `Review` on seeds 1, 2 and 3;
 `cargo run -p xtask -- ci`.
 
+### PHYS-22 Capsule-capsule push normals at oblique offsets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** A character's push out of another character points along their horizontal centre
+offset. ACHT-12's build found that two upright capsules at an offset that is neither along an
+axis nor at 45° give a rotated push: a pusher at (−0.22, 0, 0.976) from the pawn pushes along
+about (−0.976, −0.22). Anti-cheat credits that push, lag compensation rewinds the pose it leaves
+and replays record it. Filed by ACHT-12 PR A's review (`reviews/acht12-pr433-review.md`, F1),
+on the P3b → P4 gate beside PHYS-21; it lands before or with PHYS-21.
+
+**Scope.**
+- **Reproduce outside our code first.** Call `parry3d::query::contact` directly on two upright
+  capsules (the shrunken inner capsule and a character capsule, with the same prediction
+  margin) at the reported offset and across a sweep of angles.
+- If parry alone gives the rotated normal, report it upstream and compute character-versus-
+  character contact in closed form: closest points of the two vertical segments plus the radii,
+  with the normal along the horizontal centre offset when the segments overlap in height. Parry
+  stays for every other shape pair.
+- If parry gives the right normal, the defect is in our query path (`contacts_local`) or in the
+  test fixture's poses: fix it there.
+- A plan goes to review before any contact code of our own is written.
+
+**Tests.** Oblique-offset pushes at 5° steps point along the centre offset within tolerance.
+ACHT-12's pinch scene and its abuse cases with oblique pushers (the variants its fixtures mark as
+axis-aligned until this WP) pass.
+
+**Pins.** Pinch positions and Class B pins move once, together with PHYS-21's, under PHYS-21's
+`test-faults` proof extended to this change. Class A as in PHYS-21.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p
+euc_anticheat`; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
