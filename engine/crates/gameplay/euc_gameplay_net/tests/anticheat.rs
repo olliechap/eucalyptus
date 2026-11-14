@@ -1229,7 +1229,8 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
 /// The abuse cases' geometry (ACHT-12's C4), chosen before a scene is built: 0 to 2 a pawn held
 /// against a wall by a colluding pawn, running along the wall, back towards the pusher's side
 /// along the wall (straight at the pusher it cannot move) and diagonally into the wall; 3 the
-/// pair in a corner, running out along one wall.
+/// pair in a corner, running out along one wall; 4 and 5 the pusher off the axes (PHYS-22), 25°
+/// and 60° west of north, the held pawn running along the wall and diagonally into it.
 static ABUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn abuse_case() -> usize {
@@ -1266,7 +1267,8 @@ fn abuse_dir() -> euc_math::Vec3 {
     match abuse_case() {
         0 => euc_math::Vec3::new(1.0, 0.0, 0.0),
         1 => euc_math::Vec3::new(-1.0, 0.0, 0.0),
-        2 => euc_math::Vec3::new(s, 0.0, -s),
+        2 | 5 => euc_math::Vec3::new(s, 0.0, -s),
+        4 => euc_math::Vec3::new(1.0, 0.0, 0.0),
         _ => euc_math::Vec3::new(-1.0, 0.0, 0.0),
     }
 }
@@ -1275,9 +1277,8 @@ fn abuse_dir() -> euc_math::Vec3 {
 /// into it: from the north, or from the north-west at a slant when pawn 0 runs west, back
 /// along the wall under the push, and in the corner.
 ///
-/// Pawn 1 is placed on an axis or at 45° from pawn 0 on purpose: capsule-capsule push normals at
-/// other oblique offsets are rotated until PHYS-22, which adds oblique-pusher versions of these
-/// cases. The corner's walls cover the slanted geometry meanwhile.
+/// Cases 0 to 3 place pawn 1 on an axis or at 45° from pawn 0: until PHYS-22 capsule-capsule
+/// push normals at other offsets were rotated. Cases 4 and 5 are PHYS-22's oblique pushers.
 fn abuse_place(i: usize) -> (euc_math::WorldPos, f32) {
     let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
     let d = abuse_dir();
@@ -1286,6 +1287,12 @@ fn abuse_place(i: usize) -> (euc_math::WorldPos, f32) {
     match (abuse_case(), i) {
         (_, 0) => (wp(-10.0, 0.0), face),
         (1 | 3, _) => (wp(-10.49, 0.49), south_east),
+        (c @ (4 | 5), _) => {
+            // 0.69 m from pawn 0 (a hair inside it), turned to face it.
+            let a = if c == 4 { 25f64 } else { 60f64 }.to_radians();
+            let (x, z) = (-0.69 * a.sin(), 0.69 * a.cos());
+            (wp(-10.0 + x, z), (x as f32).atan2(z as f32))
+        }
         _ => (wp(-10.0, 0.69), 0.0),
     }
 }
@@ -1300,10 +1307,11 @@ fn abuse_script(_: usize, t: u64) -> &'static [&'static str] {
 /// ACHT-12's abuse cases: the credit for a push may now point along a wall, so a pawn held
 /// against a wall by a colluding pawn and moved half again faster than its walk (a raw write
 /// on top of its step, the way a server fault or a mod would) is still caught, whichever way
-/// it runs: along the wall, back under the push, diagonally into the wall, and out of a corner.
+/// it runs: along the wall, back under the push, diagonally into the wall, and out of a corner,
+/// with the pusher on an axis and off it.
 #[test]
 fn a_speed_gain_while_held_against_a_wall_is_still_caught() {
-    for case in 0..4 {
+    for case in 0..6 {
         ABUSE.store(case, std::sync::atomic::Ordering::SeqCst);
         let mut scene = Scene::with(
             2,

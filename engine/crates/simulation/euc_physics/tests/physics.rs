@@ -844,9 +844,8 @@ fn a_push_out_of_a_character_is_reported_and_one_out_of_level_geometry_is_not() 
 /// Another character's capsule in a pinch: on the horizontal direction `from` of the capsule at
 /// the origin, overlapping it by `overlap` m.
 ///
-/// The pinch tests put pushers on an axis on purpose: capsule-capsule push normals at an
-/// oblique offset are rotated until PHYS-22, which adds oblique-pusher versions of these tests.
-/// Oblique walls cover the slanted geometry meanwhile.
+/// ACHT-12's pinch tests put pushers on an axis: until PHYS-22 capsule-capsule push normals at
+/// an oblique offset were rotated. PHYS-22's tests below turn the pusher through every angle.
 struct Pusher {
     from: Vec3,
     overlap: f64,
@@ -938,7 +937,7 @@ fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
-/// A pusher due west, on an axis until PHYS-22 (see [`Pusher`]).
+/// A pusher due west.
 fn west(overlap: f64) -> Pusher {
     Pusher {
         from: Vec3::new(-1.0, 0.0, 0.0),
@@ -2216,4 +2215,256 @@ fn two_runs_with_a_rebind_have_the_same_state() {
         hashes
     };
     assert_eq!(run(), run());
+}
+
+// ------------------------------------------------- PHYS-22: pushes out of level characters
+
+#[test]
+fn a_push_out_of_a_level_character_points_away_from_it_at_every_angle() {
+    // PHYS-22: two pawns level with each other on flat ground. parry's general contact gave a
+    // push up to 90° off and about 4 cm long whatever the overlap; the push is now along the
+    // centre offset and clears the overlap (within the budget).
+    for overlap in [0.01, 0.1] {
+        for deg in (0..360).step_by(5) {
+            let a = (deg as f32).to_radians();
+            let from = Vec3::new(a.cos(), 0.0, a.sin());
+            let r = pinch(&[Pusher { from, overlap }], &[], false);
+            let away = -from;
+            let p = r.character_push;
+            assert!(
+                p.normalize_or_zero().dot(away) > 0.9999,
+                "{deg}°, overlap {overlap}: push {p:?}"
+            );
+            assert!(
+                p.length() > overlap as f32,
+                "{deg}°, overlap {overlap}: push {p:?}"
+            );
+            assert!(p.y.abs() < 1e-5, "{deg}°: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn with_the_capsule_pair_switch_off_pushes_are_parrys_rotated_ones() {
+    // The pin proof's switch restores parry's general path, as main had it before PHYS-22: at
+    // 0.1 m overlap most angles push off the centre offset or short of the overlap.
+    euc_physics::faults::set_capsule_pair_off(true);
+    let mut off = 0;
+    for deg in (0..360).step_by(5) {
+        let a = (deg as f32).to_radians();
+        let from = Vec3::new(a.cos(), 0.0, a.sin());
+        let p = pinch(&[Pusher { from, overlap: 0.1 }], &[], false).character_push;
+        if p.normalize_or_zero().dot(-from) < 0.9999 || p.length() < 0.1 {
+            off += 1;
+        }
+    }
+    euc_physics::faults::set_capsule_pair_off(false);
+    assert!(off >= 20, "only {off} of 72 off with the switch");
+}
+
+#[test]
+fn a_wall_takes_back_a_push_at_any_angle() {
+    // ACHT-12's pinch with the pusher and the wall turned through 5° steps, now that pushes out
+    // of a level character point away from it (PHYS-22): the push reported is what the capsule
+    // kept, never more than the free push, and has no part across the push.
+    for deg in (0..360).step_by(5) {
+        let a = (deg as f32).to_radians();
+        let from = Vec3::new(a.cos(), 0.0, a.sin());
+        let free = pinch(&[Pusher { from, overlap: 0.1 }], &[], false);
+        for gap in [0.02, 0.0, -0.05] {
+            let r = pinch(
+                &[Pusher { from, overlap: 0.1 }],
+                &[Wall { normal: from, gap }],
+                false,
+            );
+            let (got, moved) = (flat(r.character_push), flat(r.displacement));
+            assert!((got - moved).length() < 1e-4, "{deg}°, wall {gap}: {r:?}");
+            assert!(
+                got.length() <= free.character_push.length() + 1e-5,
+                "{deg}°: {r:?}"
+            );
+            let across = got - (-from) * got.dot(-from);
+            assert!(across.length() < 5e-3, "{deg}°, wall {gap}: {r:?}");
+            assert!(got.dot(-from) >= -1e-5, "{deg}°: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_push_at_a_slant_into_a_wall_reports_the_slide_along_it_from_any_side() {
+    // The slanted-wall case with the pusher turned off the axis: the slide along the wall is
+    // reported, never back towards the pusher.
+    for deg in [13.0f32, 77.0, 151.0, 229.0, 304.0] {
+        let a = deg.to_radians();
+        let from = Vec3::new(a.cos(), 0.0, a.sin());
+        let side = Vec3::new(-from.z, 0.0, from.x);
+        for slant in [0.22f32, 1.0, 0.75] {
+            let normal = (from + side * slant).normalize_or_zero();
+            let r = pinch(
+                &[Pusher { from, overlap: 0.1 }],
+                &[Wall { normal, gap: 0.0 }],
+                false,
+            );
+            let (got, moved) = (flat(r.character_push), flat(r.displacement));
+            assert!((got - moved).length() < 1e-4, "{deg}°, {slant}: {r:?}");
+            assert!(got.dot(side) > 0.01, "the slide is reported, {deg}°: {r:?}");
+            assert!(got.dot(-from) >= -1e-5, "{deg}°: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn stacked_characters_are_pushed_apart_sideways() {
+    // PHYS-22, C4: two characters in the same spot are pushed apart along +X and -X by body
+    // order, never up through each other.
+    let mut world = character_world();
+    let shape = CharacterShape::default();
+    let centre = f64::from(shape.center_height());
+    let other = world
+        .create_body(&BodyDesc::kinematic(wp(0.0, centre, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(
+            other,
+            &ColliderDesc {
+                character: true,
+                ..ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius))
+            },
+        )
+        .unwrap();
+    let q = world.query();
+    let push = |own: Option<BodyHandle>| {
+        let mut filter = QueryFilter::default();
+        if let Some(own) = own {
+            filter = filter.exclude_body(own);
+        }
+        move_and_slide(
+            &q,
+            &shape,
+            wp(0.0, 0.0, 0.0),
+            Vec3::ZERO,
+            &MoveSettings::default(),
+            &filter,
+        )
+        .character_push
+    };
+    let lower = BodyHandle::from_bits(0);
+    let higher = BodyHandle::from_bits(u64::MAX);
+    for (own, sign) in [(None, 1.0f32), (Some(lower), 1.0), (Some(higher), -1.0)] {
+        let p = push(own);
+        assert!(p.x * sign > 0.1, "{own:?}: {p:?}");
+        assert!(p.y.abs() < 1e-6 && p.z.abs() < 1e-6, "{own:?}: {p:?}");
+    }
+}
+
+#[test]
+fn a_capsule_swept_into_a_level_character_stops_at_the_right_place() {
+    // PHYS-22, C3: parry's general sweep of two level capsules missed or stopped up to 3 mm off.
+    // Swept along 5° steps past a character at sideways offsets, the sweep stops where the two
+    // centres are two radii apart, with the normal between them.
+    // No floor: the sweep meets only the character.
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    let shape = CharacterShape::default();
+    let centre = f64::from(shape.center_height());
+    let body = world
+        .create_body(&BodyDesc::kinematic(wp(0.0, centre, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(
+            body,
+            &ColliderDesc {
+                character: true,
+                ..ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius))
+            },
+        )
+        .unwrap();
+    let q = world.query();
+    let filter = QueryFilter::default();
+    let reach = 2.0 * shape.radius;
+    for deg in (0..360).step_by(5) {
+        for side in [0.0f32, 0.2, -0.45, 0.6] {
+            let a = (deg as f32).to_radians();
+            let u = Vec3::new(a.cos(), 0.0, a.sin());
+            let perp = Vec3::new(-u.z, 0.0, u.x);
+            let start = -u * 1.5 + perp * side;
+            let from = wp(f64::from(start.x), centre, f64::from(start.z));
+            let hit = q
+                .sweep(
+                    &ShapeRef::capsule(shape.half_height, shape.radius),
+                    from,
+                    Quat::IDENTITY,
+                    u,
+                    3.0,
+                    &filter,
+                )
+                .unwrap_or_else(|| panic!("{deg}°, {side}: missed"));
+            let along = start.dot(u);
+            let toi = -along - (reach * reach - side * side).sqrt();
+            assert!(
+                (hit.distance - toi).abs() < 1e-4,
+                "{deg}°, {side}: {} vs {toi}",
+                hit.distance
+            );
+            let end = start + u * hit.distance;
+            assert!(
+                hit.normal.dot(flat(end).normalize_or_zero()) > 0.9999,
+                "{deg}°: {hit:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_yawed_character_pushes_the_same_as_an_unturned_one() {
+    // A pawn's capsule turned to face its walk is still upright, so its push is measured the
+    // same way (PHYS-22, C1): no test of the rotation sends it back to parry's general path.
+    let shape = CharacterShape::default();
+    let (r, centre) = (f64::from(shape.radius), f64::from(shape.center_height()));
+    for yaw in [
+        0.0f32,
+        0.52,
+        std::f32::consts::FRAC_PI_2,
+        std::f32::consts::PI,
+        -2.2,
+    ] {
+        for deg in (0..360).step_by(15) {
+            let mut world = character_world();
+            let a = (deg as f32).to_radians();
+            let from = Vec3::new(a.cos(), 0.0, a.sin());
+            let at = 2.0 * r - 0.1;
+            let body = world
+                .create_body(&BodyDesc {
+                    rotation: Quat::from_axis_angle(Vec3::UP, yaw),
+                    ..BodyDesc::kinematic(wp(
+                        f64::from(from.x) * at,
+                        centre,
+                        f64::from(from.z) * at,
+                    ))
+                })
+                .unwrap();
+            world
+                .attach_collider(
+                    body,
+                    &ColliderDesc {
+                        character: true,
+                        ..ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius))
+                    },
+                )
+                .unwrap();
+            let q = world.query();
+            let p = move_and_slide(
+                &q,
+                &shape,
+                wp(0.0, 0.0, 0.0),
+                Vec3::ZERO,
+                &MoveSettings::default(),
+                &QueryFilter::default(),
+            )
+            .character_push;
+            assert!(
+                p.normalize_or_zero().dot(-from) > 0.9999 && p.length() > 0.1,
+                "yaw {yaw}, {deg}°: {p:?}"
+            );
+        }
+    }
 }

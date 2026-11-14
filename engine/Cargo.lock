@@ -1653,6 +1653,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_physics",
  "euc_physics_cook",
  "euc_physics_format",
  "euc_reflect",

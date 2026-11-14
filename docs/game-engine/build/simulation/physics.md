@@ -700,12 +700,14 @@ euc_anticheat`; the 10-minute 16-client net soak with 0 `Review` on seeds 1, 2 a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** A character's push out of another character points along their horizontal centre
 offset. ACHT-12's build found that two upright capsules at an offset that is neither along an
 axis nor at 45° give a rotated push: a pusher at (−0.22, 0, 0.976) from the pawn pushes along
-about (−0.976, −0.22). Anti-cheat credits that push, lag compensation rewinds the pose it leaves
+about (−0.976, −0.22). The reproduction (`ci-logs/phys22-repro.txt`) found the cause in parry
+alone: two level capsules, not oblique ones, go through GJK and EPA on a flat Minkowski core. A
+capsule yawed about its axis is exact only because rounding breaks the tie. Anti-cheat credits that push, lag compensation rewinds the pose it leaves
 and replays record it. Filed by ACHT-12 PR A's review (`reviews/acht12-pr433-review.md`, F1),
 on the P3b → P4 gate beside PHYS-21; it lands before or with PHYS-21.
 
@@ -730,6 +732,60 @@ axis-aligned until this WP) pass.
 
 **Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p
 euc_anticheat`; `cargo run -p xtask -- ci`.
+
+**Built.** `capsule_pair.rs` measures two capsules from their segments with parry's
+`closest_points_segment_segment_with_locations_nD`; `SceneQuery`'s `contacts_local` and
+`sweep_local` call it through `contact_pair` and `cast_pair` in `query.rs` for any two
+capsules, at any tilt (no uprightness test). A sweep of two parallel capsules is a ray against
+the capsule that is their Minkowski difference (radii plus the target distance); a start within
+the target distance stops at once unless it moves away and penetrations are not stops, as
+parry. Non-parallel pairs and every other shape stay on parry. Stacked segments push along `+X`
+for the query when its own body (the filter's first excluded body) has the lower handle, `-X`
+otherwise. `faults::set_capsule_pair_off` (feature `test-faults`, dev-dependencies only)
+restores parry's general path. Tests: closed-form agreement for upright capsules over 5,000
+seeded cases (level ones included) within 1e-5 m and 0.26°; a parry canary at 77°, 13° and
+283°; pushes at 5° steps along the centre offset; yawed pushers at 0, 0.52, π/2, π and −2.2
+rad; tilted capsules; stacked pairs both ways and through `move_and_slide`; sweeps at 5° steps
+and four side offsets within 0.1 mm; ACHT-12's pinch at every 5° and its slanted-wall case
+from five sides; anti-cheat abuse cases with pushers 25° and 60° off the axes; a hashed sweep
+pinned in debug and release. Measured (`ci-logs/phys22-measure.md`): capsule against a level
+cylinder (PHYS-23) and against a tall box or hull at a near touch (PHYS-24) are wrong too; rays
+against capsules, triangles, meshes, cuboid floors and scaled hulls are exact. No existing pin
+moved: the workspace's tests pass unchanged. Evidence for the PR: `ci-logs/phys21-22-*`.
+
+### PHYS-23 Capsule against a level upright cylinder
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PHYS-22 | todo |
+
+**Goal.** A capsule's contact with an upright cylinder of the same height, level with it, is
+exact. parry's general path (GJK then EPA) gives 152 of 360 cases wrong, up to 90° off
+(`ci-logs/phys22-measure.md`); a cylinder 0.5 m taller is exact, and a yawed one is exact only
+because rounding breaks the tie. No soak scene, gameplay crate or starter has such a cylinder,
+so it is off the P3b → P4 gate. Filed by PHYS-22's measurements (C5 of
+`reviews/phys22-plan-review.md`). PHYS-24's core-segment query covers it and closes it there
+(C6 of `reviews/phys24-plan-review.md`).
+
+### PHYS-24 Capsule against a box or hull wall at a near touch
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-22 | todo |
+
+**Goal.** A capsule touching a flat static face within a few millimetres gets the face's normal
+and its true depth. parry's general path gives 14 of 1,080 cases against a tall cuboid and 68 of
+1,080 against a convex-hull box wrong at 0.1 to 5 mm deep, up to 90° off (a `+Y` normal, a 4 cm
+push upwards) with a distance near 0; a wall whose edges sit at the capsule's segment ends is
+exact, and a yawed capsule only because rounding breaks the tie. A pawn walking along a wall is
+in exactly that state. On the P3b → P4 gate. Filed by PHYS-22's measurements; plan ruled in
+`reviews/phys24-plan-review.md` (its own PR, after PHYS-21 and PHYS-22).
+
+**Scope.** The query capsule's core segment is queried with the prediction plus its radius
+through parry's normal dispatch, and the radius taken off: GJK distance on the core is not
+degenerate until the depth passes the radius. Capsule pairs keep PHYS-22's segment helper; a
+ball query stays on parry. Every contact and sweep row exact
+(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling.
 
 ## Module rules for implementers
 
