@@ -656,6 +656,23 @@ mod tests {
     }
 
     #[test]
+    fn the_allocation_timeout_is_a_setting() {
+        let rows = include_str!(
+            "../../../../../docs/game-engine/modules/networking/online-services.settings.ron"
+        );
+        assert!(rows.contains(&format!("key: \"{ALLOCATION_TIMEOUT_KEY}\"")));
+        let read = |v: i64| {
+            FleetConfig::from_settings(|k| (k == ALLOCATION_TIMEOUT_KEY).then_some(v))
+                .allocation_timeout
+        };
+        assert_eq!(read(45), Duration::from_secs(45));
+        assert_eq!(read(4), Duration::from_secs(DEFAULT_ALLOCATION_TIMEOUT_S));
+        assert_eq!(read(121), Duration::from_secs(DEFAULT_ALLOCATION_TIMEOUT_S));
+        // A join answers inside the SDK's deadline, whatever the timeout is.
+        assert!(JOIN_WAIT < euc_online::DEFAULT_TIMEOUT);
+    }
+
+    #[test]
     fn the_allocation_bucket_refills() {
         let mut p = Placements::default();
         let a = AccountId(7);

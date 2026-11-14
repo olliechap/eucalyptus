@@ -10,7 +10,14 @@
 //!                 [--settings <file>] [--token-expiry-s 30]
 //!                 [--mint-per-account 6] [--mint-per-server-s 200]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
+//!                 [--fleet agones --fleet-api http://127.0.0.1:8001 --fleet-namespace <ns>
+//!                  --fleet-name <fleet> --fleet-image <sha256 hex>]   (tools builds only)
 //! ```
+//!
+//! Sessions run on `--session-server` (a static fleet), or with `--fleet agones` on a local
+//! Agones cluster through `kubectl proxy` (ONLN-05): plain HTTP to a loopback `--fleet-api`
+//! only, in a `tools` build listening only on loopback. The cluster's game servers run the
+//! image `--fleet-image`. `online.allocation_timeout_s` bounds each allocation.
 //!
 //! Private sessions (ONLN-04) mint connect tokens with transport's server-shared key from
 //! `--token-key-file` and join tokens under the master join key from `--join-key-file`, each 32
@@ -73,6 +80,27 @@ struct Args {
     token_expiry_s: Option<i64>,
     mint_per_account: Option<i64>,
     mint_per_server_s: Option<i64>,
+    fleet: FleetArgs,
+}
+
+/// `--fleet` and its flags, as given.
+#[derive(Default)]
+struct FleetArgs {
+    kind: Option<String>,
+    api: Option<String>,
+    namespace: Option<String>,
+    name: Option<String>,
+    image: Option<String>,
+}
+
+impl FleetArgs {
+    fn any(&self) -> bool {
+        self.kind.is_some()
+            || self.api.is_some()
+            || self.namespace.is_some()
+            || self.name.is_some()
+            || self.image.is_some()
+    }
 }
 
 fn args() -> Result<Args, String> {
@@ -92,6 +120,7 @@ fn args() -> Result<Args, String> {
         token_expiry_s: None,
         mint_per_account: None,
         mint_per_server_s: None,
+        fleet: FleetArgs::default(),
     };
     let int = |name: &str, value: String| -> Result<i64, String> {
         value.parse().map_err(|e| format!("{name}: {e}"))
@@ -164,6 +193,11 @@ fn args() -> Result<Args, String> {
             }
             "--dev-auth" => out.dev_auth = true,
             "--dev-key" => out.dev_key = Some(value("--dev-key")?.into()),
+            "--fleet" => out.fleet.kind = Some(value("--fleet")?),
+            "--fleet-api" => out.fleet.api = Some(value("--fleet-api")?),
+            "--fleet-namespace" => out.fleet.namespace = Some(value("--fleet-namespace")?),
+            "--fleet-name" => out.fleet.name = Some(value("--fleet-name")?),
+            "--fleet-image" => out.fleet.image = Some(value("--fleet-image")?),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -182,6 +216,63 @@ fn platforms(args: &Args) -> Result<Platforms, String> {
     };
     let key = euc_online::dev::DevKey::read_or_create(&path).map_err(|e| e.to_string())?;
     Ok(platforms.with(Arc::new(euc_online_svc::DevAuth::new(key))))
+}
+
+/// The Agones fleet `--fleet agones` names, on a `tools` build listening only on loopback
+/// (ruling R2.2); `None` for the static fleet.
+#[cfg(feature = "tools")]
+fn fleet(
+    args: &Args,
+    config: euc_online_svc::fleet::FleetConfig,
+) -> Result<Option<Arc<dyn euc_online_svc::fleet::Fleet>>, String> {
+    let f = &args.fleet;
+    if !f.any() {
+        return Ok(None);
+    }
+    if f.kind.as_deref() != Some("agones") {
+        return Err("--fleet is agones".into());
+    }
+    for addr in [args.listen, args.health] {
+        if !euc_online_svc::is_loopback(addr.ip()) {
+            return Err(format!(
+                "--fleet agones listens only on loopback, but {addr} is not"
+            ));
+        }
+    }
+    let need =
+        |v: &Option<String>, name: &str| v.clone().ok_or(format!("--fleet agones needs {name}"));
+    let image = need(&f.image, "--fleet-image")?;
+    let mut digest = [0u8; 32];
+    if image.len() != 64
+        || !image
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("--fleet-image is 64 lowercase hex characters".into());
+    }
+    for (i, d) in digest.iter_mut().enumerate() {
+        *d = u8::from_str_radix(&image[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
+    }
+    let fleet = euc_online_svc::fleet::AgonesFleet::new(
+        &need(&f.api, "--fleet-api")?,
+        f.namespace.as_deref().unwrap_or("default"),
+        &need(&f.name, "--fleet-name")?,
+        euc_online::ImageDigest(digest),
+        config.allocation_timeout,
+    )
+    .map_err(|e| format!("--fleet-api: {e}"))?;
+    Ok(Some(Arc::new(fleet)))
+}
+
+#[cfg(not(feature = "tools"))]
+fn fleet(
+    args: &Args,
+    _config: euc_online_svc::fleet::FleetConfig,
+) -> Result<Option<Arc<dyn euc_online_svc::fleet::Fleet>>, String> {
+    if args.fleet.any() {
+        return Err("--fleet needs a build with the tools feature".into());
+    }
+    Ok(None)
 }
 
 #[cfg(feature = "tools")]
@@ -243,6 +334,9 @@ fn main() {
         {
             return Err(err.to_string());
         }
+        let fleet_config =
+            euc_online_svc::fleet::FleetConfig::from_settings(|key| settings.int(key));
+        let fleet = fleet(&args, fleet_config)?;
         let keys =
             euc_online_svc::load_session_keys(&args.keys, &[args.listen, args.health], dev_dir)?;
         for path in &keys.dev_files {
@@ -284,12 +378,20 @@ fn main() {
                     .then(|| args.party_cap.or_else(|| settings.int(key)))
                     .flatten()
             });
-            let store = Arc::new(
-                MemoryStore::with_party_cap(config.party_cap)
-                    .with_residency_region(&args.residency_region)
-                    .map_err(|e| e.to_string())?
-                    .with_sessions(host, session_config.mint),
-            );
+            let store = MemoryStore::with_party_cap(config.party_cap)
+                .with_residency_region(&args.residency_region)
+                .map_err(|e| e.to_string())?
+                .with_sessions(host, session_config.mint)
+                .with_fleet_config(fleet_config);
+            let store = Arc::new(match fleet {
+                Some(fleet) => store.with_fleet(fleet),
+                None => store,
+            });
+            // The servers of sessions that end outside a `Sessions` call are released here.
+            tokio::spawn(euc_online_svc::sessions::release_loop(
+                store.clone(),
+                std::time::Duration::from_secs(1),
+            ));
             eprintln!(
                 "online-accounts: listening on {}, health on {}",
                 listening.0, listening.1

@@ -34,6 +34,27 @@ fn dev_keys_need_tools_and_loopback() {
     assert!(err.contains("--token-key-file"), "{err}");
 }
 
+/// Without `tools` the only fleet is the static one: `--fleet` refuses to start (ONLN-05, R2.2).
+#[test]
+fn the_agones_fleet_needs_tools() {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_online-accounts"));
+    command.args([
+        "--listen",
+        "127.0.0.1:0",
+        "--health",
+        "127.0.0.1:0",
+        "--fleet",
+        "agones",
+    ]);
+    let out = refused_output(command);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("--fleet needs a build with the tools feature"),
+        "{err}"
+    );
+}
+
 /// Runs `command` to completion, killing it and failing if it has not exited within 30 s: a
 /// binary that should refuse to start but serves instead must fail the test, not hang it.
 fn refused_output(mut command: std::process::Command) -> std::process::Output {

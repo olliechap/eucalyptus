@@ -15,7 +15,7 @@ use euc_online::{
     SessionId, SessionRecord, PROFILE_BYTES_MAX,
 };
 
-use crate::fleet::{Fleet, FleetServer, Placements, StaticFleet};
+use crate::fleet::{Fleet, FleetConfig, FleetServer, Placements, StaticFleet};
 
 /// How long an auth token lasts.
 pub const AUTH_TOKEN_LIFE_S: u64 = 60 * 60;
@@ -123,6 +123,10 @@ pub trait SocialStore: Send + Sync + 'static {
     fn take_released(&self) -> Vec<FleetServer>;
     /// Where sessions run; `None` when sessions are not configured.
     fn fleet(&self) -> Option<Arc<dyn Fleet>>;
+    /// The fleet settings (`online.allocation_timeout_s`).
+    fn fleet_config(&self) -> FleetConfig {
+        FleetConfig::default()
+    }
 }
 
 /// Where accounts live. Every call takes the time from the caller's clock.
@@ -180,6 +184,7 @@ struct State {
     sessions: Option<(SessionHost, MintLimits)>,
     /// Where sessions run, and each live session's server (ONLN-05).
     fleet: Option<Arc<dyn Fleet>>,
+    fleet_config: FleetConfig,
     placements: Placements,
 }
 
@@ -283,6 +288,15 @@ impl MemoryStore {
         let mut state = self.state.into_inner().unwrap_or_else(|p| p.into_inner());
         state.placements.shared_server = fleet.is_static();
         state.fleet = Some(fleet);
+        Self {
+            state: Mutex::new(state),
+        }
+    }
+
+    /// The fleet settings sessions use, read from the game's saved values at start.
+    pub fn with_fleet_config(self, config: FleetConfig) -> Self {
+        let mut state = self.state.into_inner().unwrap_or_else(|p| p.into_inner());
+        state.fleet_config = config;
         Self {
             state: Mutex::new(state),
         }
@@ -630,6 +644,10 @@ impl SocialStore for MemoryStore {
 
     fn fleet(&self) -> Option<Arc<dyn Fleet>> {
         self.lock().ok().and_then(|s| s.fleet.clone())
+    }
+
+    fn fleet_config(&self) -> FleetConfig {
+        self.lock().map(|s| s.fleet_config).unwrap_or_default()
     }
 }
 

@@ -199,15 +199,16 @@ pub struct SessionsService {
 }
 
 impl SessionsService {
+    /// The service over `store`, with the store's fleet settings.
     pub fn new(store: Arc<dyn SocialStore>, clock: Arc<dyn Clock>) -> Self {
         Self {
+            fleet_config: store.fleet_config(),
             store,
             clock,
-            fleet_config: FleetConfig::default(),
         }
     }
 
-    /// The service with the fleet settings `config` (`online.allocation_timeout_s`).
+    /// The service with the fleet settings `config` in place of the store's.
     pub fn with_fleet_config(mut self, config: FleetConfig) -> Self {
         self.fleet_config = config;
         self

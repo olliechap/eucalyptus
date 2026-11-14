@@ -414,3 +414,58 @@ fn dev_keys_need_tools_and_loopback() {
     assert!(load_session_keys(&half, &loopback, || Ok(dir.clone())).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `--fleet agones` (ONLN-05, R2): a loopback API only, on a build listening only on loopback,
+/// with an image digest; a good set starts.
+#[test]
+fn the_agones_fleet_flags_are_checked() {
+    let dir = temp("fleet_flags");
+    let (token_file, join_file) = (dir.join("token.key"), dir.join("join.key"));
+    write_key(&token_file, &random_key());
+    write_key(&join_file, &random_key());
+    let image = "ab".repeat(32);
+    let run = |listen: &str, api: &str, image: &str| {
+        run_binary(&[
+            "--listen",
+            listen,
+            "--health",
+            "127.0.0.1:0",
+            "--token-key-file",
+            token_file.to_str().unwrap(),
+            "--join-key-file",
+            join_file.to_str().unwrap(),
+            "--fleet",
+            "agones",
+            "--fleet-api",
+            api,
+            "--fleet-name",
+            "euc-fleet",
+            "--fleet-image",
+            image,
+        ])
+    };
+    let refused = |(exited, _, err): (Option<bool>, Vec<u8>, Vec<u8>), text: &str| {
+        let err = String::from_utf8_lossy(&err).to_string();
+        assert_eq!(exited, Some(false), "{err}");
+        assert!(err.contains(text), "{err}");
+    };
+    refused(
+        run("0.0.0.0:0", "http://127.0.0.1:8001", &image),
+        "listens only on loopback",
+    );
+    refused(
+        run("127.0.0.1:0", "http://10.0.0.1:8001", &image),
+        "--fleet-api: the fleet API must be http:// to a loopback address",
+    );
+    refused(
+        run("127.0.0.1:0", "https://127.0.0.1:8001", &image),
+        "loopback",
+    );
+    refused(
+        run("127.0.0.1:0", "http://127.0.0.1:8001", "AB"),
+        "--fleet-image is 64 lowercase hex characters",
+    );
+    let (exited, _, err) = run("127.0.0.1:0", "http://127.0.0.1:8001", &image);
+    assert_eq!(exited, None, "{}", String::from_utf8_lossy(&err));
+    let _ = std::fs::remove_dir_all(dir);
+}

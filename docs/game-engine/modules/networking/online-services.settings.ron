@@ -254,6 +254,21 @@
             live: true,
         ),
         (
+            // ONLN-05. Bounds the whole allocation, contention retries included. A join waits
+            // at most 5 s of it and then answers "try again"; the allocation goes on.
+            key: "online.allocation_timeout_s",
+            name: "Allocation timeout",
+            help: "How long the services wait for the fleet to hand a private session a server before they give up and the next join tries again.",
+            section: "Fleet",
+            kind: Int(min: 5, max: 120),
+            default: 30,
+            unit: "s",
+            scope: Project,
+            phase: 3,
+            spec: "Fleet",
+            live: true,
+        ),
+        (
             // ONLN-16. The operator's capacity: 1,024 serves 256 clients on the SDK's 4
             // connections each. The process must be allowed this many files and 64 more.
             key: "online.max_connections",
