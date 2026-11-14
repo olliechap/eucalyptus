@@ -36,9 +36,13 @@ fn main() {
         Some("repro") => verify(&["repro"], args.collect()),
         Some("budgets-sync") => verify(&["budgets-sync"], args.collect()),
         Some("starter-check") => starter_check(args.collect()),
+        Some("soak") => soak(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
+            eprintln!(
+                "       cargo run -p xtask -- soak net [--minutes N] [--clients N] [--seed S]"
+            );
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
@@ -807,6 +811,40 @@ fn verify(command: &[&str], args: Vec<String>) {
         .args(["-p", "euc_verify", "--bin", "euc-verify", "--"])
         .args(command)
         .args(&args)
+        .status();
+    match status {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(err) => {
+            eprintln!("could not run cargo: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `soak net [--minutes N] [--clients N] [--seed S]`: the deterministic net soak (VER-05), run
+/// by `euc_verify_bots`' `net-soak` in the profile xtask itself was built in, so the nightly
+/// gate's `cargo run --release -p xtask -- soak net` runs the soak optimised in the release
+/// target the perf gate already builds.
+fn soak(args: Vec<String>) {
+    let Some((kind, rest)) = args.split_first() else {
+        eprintln!("usage: cargo run -p xtask -- soak net [--minutes N] [--clients N] [--seed S]");
+        std::process::exit(2);
+    };
+    if kind != "net" {
+        eprintln!("unknown soak {kind}; use net");
+        std::process::exit(2);
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = std::process::Command::new(cargo);
+    command.args(["run", "-q"]);
+    if !cfg!(debug_assertions) {
+        command.arg("--release");
+    }
+    let status = command
+        .arg("--manifest-path")
+        .arg(workspace_root().join("Cargo.toml"))
+        .args(["-p", "euc_verify_bots", "--bin", "net-soak", "--"])
+        .args(rest)
         .status();
     match status {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),

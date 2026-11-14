@@ -27,6 +27,7 @@ mod detect;
 mod explorer;
 pub mod fixture;
 pub mod hitreg;
+pub mod net_soak;
 mod run;
 mod scripted;
 mod session;

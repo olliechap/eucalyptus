@@ -106,4 +106,18 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "-p", "euc_asset_pipeline", "--test", "robustness", "--", "--ignored"]),
     ),
+    // Added in VER-05, approved in the delegated qa-lead review (2026-11-13,
+    // reviews/mcp10-ver05-plan-review.md). The deterministic 16-client net soak (P3b): a server
+    // and 16 bot clients on one simulated clock at 100 ms RTT and 1% loss for 10 simulated
+    // minutes, judged against the spec budgets; tick time is recorded, not judged.
+    (
+        id: "gate.net_soak",
+        kind: NetSoak,
+        scope: (crates: ["euc_transport", "euc_replication", "euc_netcode", "euc_gameplay_net", "euc_anticheat", "euc_engine_mcp"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 3600,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "soak", "net", "--minutes", "10", "--clients", "16", "--seed", "1"]),
+    ),
 ]
