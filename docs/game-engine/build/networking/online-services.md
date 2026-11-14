@@ -422,19 +422,23 @@ module spec's Implementation status describes the code; this note gives what the
   cluster/up.sh"]`, failing when `EUC_ONLINE_CLUSTER` is unset or the cluster is down):
   `a_first_join_allocates_a_server_that_admits_the_player_and_every_end_releases_it` and
   `each_regions_beacon_answers_and_caps_one_source`. The clean run's log:
-  `ci-logs/onln05-cluster-92312341.log` in the project files, from `cluster/run.sh`: commit
-  92312341 (tree cb16bef4), `git status` clean, Docker with 0 containers and 0 images before.
-  `up.sh` fetched and checked every pin, built and packed both images (fixture
-  `sha256:8123c08d…`, beacon `sha256:96a67b5c…`), created the cluster on this cgroup v1 host,
-  installed Agones (dropping the node's stale connection once), printed the services' account's
-  rights (`create` on `gameserverallocations`, `get` and `delete` on `gameservers`, and the
-  read-only discovery paths every account has), and brought up both regions' fleets with 2 Ready
-  servers each and both beacons. Both cluster tests passed in 23.5 s: each region's first join
-  allocated a fixture server from the pinned image, its player was admitted, the region-one
+  `ci-logs/onln05-cluster-7a78672a.log` in the project files, from `cluster/run.sh` at the
+  review-fix head: commit 7a78672a (tree 24619810), `git status` clean, Docker with 0 containers
+  and 0 images before. `up.sh` printed "sha256 ok" for kind, kubectl, helm and the Agones chart,
+  built and packed both images (fixture `sha256:ce87ed68…`, beacon `sha256:96a67b5c…`), created
+  the cluster on this cgroup v1 host, installed Agones (dropping the node's stale connection
+  once), printed the services' account's rights (`create` on `gameserverallocations`, `get` and
+  `delete` on `gameservers`, and the read-only discovery paths every account has), brought up
+  both regions' fleets with 2 Ready servers each and both beacons, and showed the proxy, as the
+  services' account, refused a list of secrets and of game servers (403). Both cluster tests
+  passed in 24.5 s, the allocations and releases going through that proxy: each region's first
+  join allocated a fixture server from the pinned image, its player was admitted, the region-one
   server shut itself down when its player left, the region-two server was released on
-  `EndSession`, no session key was in any log, and each beacon answered 20 of 200 pings from one
-  source (burst 20). `down.sh` deleted the cluster and its keys, and `run.sh`'s check found no
-  join-key annotation value in the log.
+  `EndSession`, no session key was in the services', fixtures', Agones sidecars', controllers' or
+  extensions servers' logs (14,897 bytes searched), and each beacon answered 20 of 200 pings from
+  one source (burst 20). `down.sh` deleted the cluster and its keys, and `run.sh`'s check found
+  no join-key annotation value in the log. The first run (`onln05-cluster-92312341.log`, before
+  the review fixes) is superseded.
 
 - **A known gap: a stale placement.** When a server shuts itself down (its player left, nobody
   joined in time, or its agent failed), the services still hold its placement until the session
