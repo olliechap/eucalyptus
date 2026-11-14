@@ -209,6 +209,52 @@ fn without_the_rule_a_held_spawn_leaves_the_client_behind() {
 }
 
 #[test]
+fn a_spawn_held_at_the_front_of_events_is_corrected() {
+    // The `Spawn` itself is what is held: its `BigNote` makes it too large for the path, and
+    // nothing is ahead of it on `events`, so it is the channel's oldest undelivered message.
+    let mut s = session(SendMode::Delta);
+    let a = blocker(&mut s);
+    s.clients[0]
+        .endpoint
+        .set_conditioner(&link(Some(HELD_DATAGRAM)));
+    let b = s.spawn();
+    s.server
+        .world
+        .insert(b, Position { x: 1.0, y: 1.0 })
+        .unwrap();
+    s.server
+        .world
+        .insert(b, BigNote::filled(i64::MAX / 3))
+        .unwrap();
+    let mut x = 1.0;
+    for t in 0..90 {
+        // `a` keeps moving, so snapshots keep reaching the client and its buffer ages.
+        let ax = t as f32 * 0.5;
+        s.server
+            .world
+            .insert(a, Position { x: ax, y: 0.0 })
+            .unwrap();
+        // `b` moves for a third of a second, then is quiet.
+        if t < 20 {
+            x = 2.0 + t as f32 * 0.25;
+            s.server.world.insert(b, Position { x, y: 1.0 }).unwrap();
+        }
+        s.step();
+    }
+    assert!(s.proxy(0, b).is_none(), "the `Spawn` itself was held");
+    let ax = x_on_client(&s, a);
+    assert!(
+        ax.is_some_and(|x| x > 30.0),
+        "snapshots of `a` kept arriving: {ax:?}"
+    );
+    release(&mut s);
+    s.run(180);
+    s.check_all().unwrap_or_else(|e| panic!("{e}"));
+    let client = x_on_client(&s, b);
+    assert!(same(client, x), "{client:?} against {x}");
+}
+
+#[test]
 fn a_held_spawn_three_seconds_long_is_corrected() {
     let (client, server, check) = head_of_line(true, SendMode::Delta, 60, 180);
     check.unwrap();

@@ -2687,7 +2687,9 @@ datagrams; the wrong channel or an unsent id is `Unknown`) and
 small snapshots and the `Spawn` behind it pass:
 `a_spawn_acked_behind_a_held_message_is_corrected` (1.5 s) and
 `a_held_spawn_three_seconds_long_is_corrected`;
-`without_the_rule_a_held_spawn_leaves_the_client_behind` (the same run with the rule off ends
+`a_spawn_held_at_the_front_of_events_is_corrected` (the recheck: the `Spawn` itself, made large
+by an event-stream component, is held 1.5 s at the front of `events` while the entity moves,
+then goes quiet); `without_the_rule_a_held_spawn_leaves_the_client_behind` (the same run with the rule off ends
 behind, so the test shows the defect); `a_quiet_entity_gets_one_full_state_once_its_spawn_is_delivered`
 (nothing in the window, an event-stream change included, then exactly one full state);
 `a_mass_enter_during_a_stall_stays_within_the_budget` (200 entities, a 3 s stall, a small
@@ -2745,9 +2747,11 @@ delivered (R2); the entry is cleared at send (R3); the list is keyed on `is_acke
 is decided at ack time (R5); candidacy is forced in the window (R6); `flush_plan` clears the flag
 for a listed entity (R7); the stall timeout never fires (R8); a flight from before a `Despawn`
 still makes a baseline (R9); a `Despawn` keeps the entry (R10); a delivered probe is not re-armed
-from the last `events` message (R11, F2). Three are caught only by `every_payload_sent_is_pinned`
-(and the by-value run of it): R2 differs only on a send where the `Spawn` is itself the oldest
-undelivered message on `events`, which the churn reaches and the stall fixtures did not catch; R5 differs only when a member's ack is
+from the last `events` message (R11, F2). R2 is caught by
+`a_spawn_held_at_the_front_of_events_is_corrected`, added for it at the recheck
+(`ci-logs/repl33-r2.log`); the stall fixtures before it held another message ahead of the
+`Spawn`. Two are caught only by `every_payload_sent_is_pinned` (and the by-value run of it): R5
+differs only when a member's ack is
 processed after the next send's delivery check, which needs a snapshot reordered past a later
 resend; R6 differs only when the held-back list judges a listed entity again, which the churn
 reaches and the stall fixtures did not.
