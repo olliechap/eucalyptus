@@ -36,7 +36,9 @@ pub const NO_ASYNC_RUNTIME: &[&str] = &["tokio", "async-std", "smol", "async-exe
 /// `https` feature; KERN-19), and no online SDK (profile roaming is its `online` feature; SET-05).
 /// Telemetry's network reporters take plain numbers: neither telemetry nor the client links a
 /// networking crate through it, and only telemetry's `net` feature, which no workspace crate
-/// turns on, adds the adapters from transport and netcode (TELE-04).
+/// turns on, adds the adapters from transport and netcode (TELE-04). Neither links
+/// `rustc-demangle`, which only the packer's `tools` build uses to name symbols (TELE-06; std
+/// carries its own demangler, which is not a Cargo package).
 /// Neither the client nor the cook
 /// links libopus without default features (AUD-12), or the mesh and scene importers and the
 /// collider cook (KERN-18). The renderer reads cooked records from `euc_asset_format` and links
@@ -70,6 +72,7 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "euc_transport",
             "euc_netcode",
             "euc_replication",
+            "rustc-demangle",
         ],
     ),
     (
@@ -80,6 +83,7 @@ pub const LEAN: &[(&str, &[&str])] = &[
             "euc_replication",
             "euc_online",
             "euc_physics",
+            "rustc-demangle",
         ],
     ),
     (

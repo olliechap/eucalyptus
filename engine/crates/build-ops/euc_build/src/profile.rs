@@ -70,6 +70,8 @@ pub struct BuildProfile {
     pub lto: Lto,
     pub codegen_units: u16,
     pub debug: DebugInfo,
+    /// Strip at link time. Never for a profile that ships: the packer strips after it has
+    /// published the symbols (TELE-06).
     pub strip: bool,
     /// A rustc triple; `None` builds for the host.
     #[serde(default)]
@@ -182,8 +184,18 @@ impl BuildProfile {
         })
     }
 
-    /// The rules a profile keeps on its own: a shipping profile turns on no dev-only feature.
+    /// The rules a profile keeps on its own: a shipping profile turns on no dev-only feature
+    /// and keeps its symbols.
     pub fn check(&self) -> Result<(), String> {
+        if self.ships && self.strip {
+            // The linker's strip gives the binary another build id and leaves no symbol table,
+            // so its crashes could never be read (TELE-06).
+            return Err(format!(
+                "profile {} ships, so it may not strip at link time: the packer publishes the \
+                 binary's symbols and then strips it",
+                self.name
+            ));
+        }
         if self.ships && self.is_dev_only() {
             return Err(format!(
                 "profile {} ships, so it may not turn on an editor, tools or leak-sampling feature: {:?}",
@@ -258,6 +270,23 @@ impl BuildProfile {
         }
     }
 
+    /// Whether the linker strips this profile's binaries, building on a host whose
+    /// `std::env::consts::OS` is `host_os`. A profile that strips says so. A shipping profile
+    /// for a target other than Linux strips at link time too: the packer publishes and strips
+    /// only ELF binaries (TELE-06), so a Mach-O or PE binary is not published, and the linker's
+    /// strip keeps its symbol table out of the package until TELE-19. The target is the
+    /// profile's `target`, or the host when it has none.
+    pub fn strips_at_link(&self, host_os: &str) -> bool {
+        if self.strip {
+            return true;
+        }
+        let linux = match &self.target {
+            Some(triple) => triple.contains("-linux"),
+            None => host_os == "linux",
+        };
+        self.ships && !linux
+    }
+
     /// The Cargo invocation for this profile. Profile options go in as `--config` overrides of
     /// Cargo's `release` profile, so the workspace manifest needs no profile tables.
     pub fn plan(
@@ -306,7 +335,10 @@ impl BuildProfile {
             }
             .into(),
         );
-        config("strip", self.strip.to_string());
+        config(
+            "strip",
+            self.strips_at_link(std::env::consts::OS).to_string(),
+        );
         if let Some(target) = &self.target {
             args.push("--target".into());
             args.push(target.clone());
@@ -467,13 +499,13 @@ mod tests {
             args("client-ship"),
             "build --release --config profile.release.opt-level=3 \
              --config profile.release.lto=\"thin\" --config profile.release.codegen-units=1 \
-             --config profile.release.debug=0 --config profile.release.strip=true -p euc_client"
+             --config profile.release.debug=0 --config profile.release.strip=false -p euc_client"
         );
         assert_eq!(
             args("server-ship"),
             "build --release --config profile.release.opt-level=3 \
              --config profile.release.lto=\"thin\" --config profile.release.codegen-units=16 \
-             --config profile.release.debug=0 --config profile.release.strip=true -p euc_gameplay"
+             --config profile.release.debug=0 --config profile.release.strip=false -p euc_gameplay"
         );
         assert_eq!(
             args("headless"),
@@ -554,6 +586,63 @@ mod tests {
         for p in profiles().iter().filter(|p| !p.ships) {
             p.check_closure(&svc).unwrap();
         }
+    }
+
+    /// TELE-06 (review F1): a shipping profile strips at link time for every target but Linux,
+    /// whose binaries the packer publishes and strips itself.
+    #[test]
+    fn a_shipping_build_for_another_target_strips_at_link_time() {
+        let all = profiles();
+        let ship = all.iter().find(|p| p.name == "client-ship").unwrap();
+        let dev = all.iter().find(|p| !p.ships).unwrap();
+        assert!(!ship.strips_at_link("linux"));
+        assert!(ship.strips_at_link("macos"));
+        assert!(ship.strips_at_link("windows"));
+        assert!(!dev.strips_at_link("macos"));
+        let mut target = ship.clone();
+        for (triple, strips) in [
+            ("x86_64-unknown-linux-gnu", false),
+            ("aarch64-unknown-linux-musl", false),
+            ("aarch64-apple-darwin", true),
+            ("x86_64-pc-windows-msvc", true),
+        ] {
+            target.target = Some(triple.into());
+            assert_eq!(target.strips_at_link("linux"), strips, "{triple}");
+            assert_eq!(target.strips_at_link("macos"), strips, "{triple}");
+            let plan = target.plan(&[], &BuildSettings::default(), &LAPTOP);
+            let arg = format!("profile.release.strip={strips}");
+            assert!(plan.args.contains(&arg), "{triple}: {:?}", plan.args);
+        }
+    }
+
+    /// TELE-06: a binary stripped by the linker has another build id and no table to publish.
+    #[test]
+    fn shipping_profiles_keep_their_symbols_for_the_packer() {
+        for p in profiles().iter().filter(|p| p.ships) {
+            assert!(!p.strip, "{} strips at link time", p.name);
+        }
+        let mut ship = profile("server-ship");
+        ship.strip = true;
+        assert!(ship
+            .check()
+            .unwrap_err()
+            .contains("may not strip at link time"));
+        let mut dev = profile("dev");
+        dev.strip = true;
+        dev.check().unwrap();
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/profiles.ron"),
+        )
+        .unwrap();
+        // `client-ship` is the third profile in the file.
+        let parts: Vec<&str> = text.splitn(4, "strip: false").collect();
+        assert_eq!(parts.len(), 4);
+        let stripped = format!(
+            "{}strip: false{}strip: false{}strip: true{}",
+            parts[0], parts[1], parts[2], parts[3]
+        );
+        assert_ne!(stripped, text);
+        assert!(BuildProfile::parse_all(&stripped).is_err());
     }
 
     #[test]

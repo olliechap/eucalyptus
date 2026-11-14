@@ -70,6 +70,7 @@ fn crash_body() -> Vec<u8> {
         message: "stopped".into(),
         frames: vec!["main".into()],
         recent_spans: Vec::new(),
+        modules: Vec::new(),
     })
     .unwrap()
 }

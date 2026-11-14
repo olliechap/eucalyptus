@@ -18,7 +18,8 @@ use crate::manifest::{check_name, check_rel_path, MANIFEST_FORMAT};
 use crate::notices::{Notices, NOTICES_JSON_FILE, NOTICES_TEXT_FILE};
 use crate::settings::PackageSettings;
 use crate::sign::SigningKey;
-use crate::target::PcOs;
+use crate::symbols::{prepare_executable, publish_release, ReleaseBinary, SymbolsPolicy};
+use crate::target::{PcOs, PcStore};
 use crate::verify::files_under;
 use crate::warmup::{pso_entries, PSO_MANIFEST_FILE};
 use crate::{
@@ -52,6 +53,9 @@ pub struct PackRequest {
     pub notices: Notices,
     /// macOS bundle identifier. Required for shipping macOS packages.
     pub bundle_id: Option<String>,
+    /// What to do about the executable's symbols (TELE-06). A shipping Linux package must
+    /// publish them or decline to.
+    pub symbols: SymbolsPolicy,
 }
 
 /// Where things go inside an install image.
@@ -176,7 +180,23 @@ impl Packager {
         let layout = Layout::for_target(&req.target, &req.product, &binary);
         let mut staged = Vec::new();
 
-        copy_in(image, &req.executable, &layout.executable)?;
+        // Symbols first (TELE-06): the binary's id and table are read from the unstripped
+        // build output and published, and what goes into the image is stripped after that.
+        // Everything below hashes and signs the stripped file.
+        let unstripped =
+            std::fs::read(&req.executable).map_err(|err| PackageError::io(&req.executable, err))?;
+        // A pack for a store ships whether or not it is marked `--shipping` (TELE-06 review,
+        // F2): the symbols rule treats it as shipping. Dev and sideload packs stay as built.
+        let ships_symbols =
+            req.shipping || req.target.store().is_some_and(|s| s != PcStore::Sideload);
+        let prepared = prepare_executable(
+            &unstripped,
+            req.target.os() == PcOs::Linux,
+            ships_symbols,
+            &req.symbols,
+        )?;
+        drop(unstripped);
+        write_in(image, &layout.executable, &prepared.bytes)?;
         set_executable(&image.join(&layout.executable))?;
         staged.push(Staged {
             rel: layout.executable.clone(),
@@ -329,6 +349,17 @@ impl Packager {
         }
 
         let mut manifest = self.manifest(req, image, &layout, staged, pso_entries_count)?;
+        manifest.symbols = prepared.record.clone();
+        if let (Some(id), SymbolsPolicy::Publish { store, .. }) = (&prepared.id, &req.symbols) {
+            publish_release(
+                store,
+                manifest.build_id,
+                vec![ReleaseBinary {
+                    name: layout.executable.clone(),
+                    id: id.clone(),
+                }],
+            )?;
+        }
         let manifest_bytes = manifest.seal()?;
         let signature = key.sign_manifest(&manifest, &manifest_bytes)?;
         write_in(image, MANIFEST_FILE, &manifest_bytes)?;
@@ -465,6 +496,7 @@ impl Packager {
                 crates: req.notices.third_party().count() as u32,
                 assets: req.notices.content.len() as u32,
             },
+            symbols: None,
             manifest_hash: Digest::ZERO,
         })
     }
@@ -563,7 +595,8 @@ pub(crate) mod tests {
     use crate::chunk::tests::noise;
     use crate::notices::{ContentNotice, CrateNotice};
     use crate::sign::SigningKey;
-    use crate::target::{Arch, PcStore};
+    use crate::symbols::SymbolsPolicy;
+    use crate::target::Arch;
     use crate::KeyKind;
 
     /// A fresh folder under the system temp folder, unique to this process and `name`.
@@ -656,6 +689,7 @@ pub(crate) mod tests {
             pso_dir: Some(inputs.join("pso")),
             notices,
             bundle_id: None,
+            symbols: SymbolsPolicy::Unset,
         }
     }
 
@@ -833,6 +867,42 @@ pub(crate) mod tests {
         assert_eq!(signature.role, FileRole::Bundle);
         assert_eq!(signature.hash, Digest::of(b"sealed"));
         crate::verify_install(&packed.dir, &[key.public_key()], crate::VerifyPolicy::DEV).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TELE-06 review, F2: a Linux pack for a store says what it does about symbols even when
+    /// it is not marked shipping; a sideload pack that is not shipping stays as built.
+    #[test]
+    fn a_store_pack_needs_a_symbols_choice_without_shipping() {
+        let dir = temp_dir("pack-store-symbols");
+        let packer = Packager::new(&PackageSettings::default()).unwrap();
+        let key = test_key(KeyKind::Dev, "store-symbols");
+        let steam = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Steam);
+        let request = fixture_request(&dir, steam);
+        assert!(!request.shipping);
+        assert!(matches!(request.symbols, SymbolsPolicy::Unset));
+        match packer.pack(
+            &request,
+            &dir.join("steam"),
+            &key,
+            &CodeSignConfig::default(),
+        ) {
+            Err(PackageError::Invalid(message)) => {
+                assert_eq!(message, crate::symbols::NO_SYMBOLS_REFUSAL)
+            }
+            other => panic!("a store pack with no symbols choice was not refused: {other:?}"),
+        }
+        assert!(!dir.join("steam").exists());
+        let sideload = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Sideload);
+        let request = fixture_request(&dir, sideload);
+        packer
+            .pack(
+                &request,
+                &dir.join("sideload"),
+                &key,
+                &CodeSignConfig::default(),
+            )
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

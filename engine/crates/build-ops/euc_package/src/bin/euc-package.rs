@@ -8,8 +8,11 @@
 //!     [--runtime <dir>] [--pso <dir>] [--content-licences <file>] [--licence-texts <dir>]
 //!     [--product <name>] [--version <text>] [--bundle-id <id>] [--shipping]
 //!     [--store-config <file>] [--upload] [--engine <dir>]
+//!     [--symbols <store dir> [--debuginfo] | --no-symbols]
 //! euc-package package --target linux-server[-x86_64|-arm64] --game <crate> --binary <file>
 //!     --port <udp port> --out <dir> [--features <list>] [--licence-texts <dir>] [--engine <dir>]
+//!     (--symbols <store dir> [--debuginfo] | --no-symbols)
+//! euc-package symbolicate --symbols <store dir> --report <report.json>
 //! euc-package verify <archive.zip> --trust <key.pub>... [--dev]
 //! euc-package keygen --out <file> [--release]
 //! euc-package notices --game <crate> --out <dir> [--platform ..] [--arch ..] [--features ..]
@@ -20,6 +23,12 @@
 //! writes `<dir>/<target>/`): its `content.mpak` and `notices/` ship in the package's content
 //! folder, its `licences.json` gives the content rows unless `--content-licences` names another
 //! list, and the licence texts in `notices/` are written into `NOTICES.txt`.
+//!
+//! A Linux binary's symbols go to the symbol store before the packer strips it (TELE-06): the
+//! build keeps its symbols (`strip = false`), `--symbols` names the store folder, and the
+//! packer strips with the toolchain's `llvm-objcopy`. A shipping Linux package and every server
+//! image must give `--symbols` or `--no-symbols`. `symbolicate` prints a crash report's frames
+//! with names from the store.
 //!
 //! The signing key is a file outside the repo, given by `--key` or `EUC_PACKAGE_KEY`. Code
 //! signing and store upload run only when their tools are configured in the environment; the
@@ -38,6 +47,7 @@ use euc_package::pack::{PackRequest, Packager};
 use euc_package::settings::PackageSettings;
 use euc_package::sign::SigningKey;
 use euc_package::store::{FirstPartyDepot, SteamConfig, SteamPipe, StoreUploader, UploadOutcome};
+use euc_package::symbols::SymbolsPolicy;
 use euc_package::{Arch, KeyKind, PcOs, PcStore, PlatformTarget, PublicKey, VerifyPolicy};
 
 const ENV_KEY: &str = "EUC_PACKAGE_KEY";
@@ -73,13 +83,23 @@ package options:
   --store-config <file>            store ids for --store steam
   --upload                         hand the build to the store tool when it is configured
   --engine <dir>                   the engine workspace (default: found from here)
+  --symbols <dir>                  the symbol store: publish the Linux binary's symbols there,
+                                   then strip it (a shipping Linux package needs this or
+                                   --no-symbols)
+  --debuginfo                      with --symbols: also keep the unstripped binary in the store
+  --no-symbols                     strip without publishing; crashes cannot be read
 
 package --target linux-server (the dedicated server's OCI image; no signing key):
   --target linux-server[-x86_64|-arm64]
                                    linux-server is this machine's CPU
   --binary <file>                  the server-ship binary (xtask build --profile server-ship)
   --port <port>                    the transport port, exposed over UDP
+  --symbols <dir> | --no-symbols   as above; one of them is required
   package.server_base_image empty means FROM scratch: the binary must be static
+
+symbolicate (a crash report's frames, with function names from the symbol store):
+  --symbols <dir>                  the symbol store
+  --report <file>                  the report.json a crash wrote
 
 The signing key comes from --key or EUC_PACKAGE_KEY and must live outside the repo.";
 
@@ -101,6 +121,7 @@ fn main() -> ExitCode {
         "verify" => verify(&parsed),
         "keygen" => keygen(&parsed),
         "notices" => notices_only(&parsed),
+        "symbolicate" => symbolicate(&parsed),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -124,7 +145,14 @@ struct Args {
     positional: Vec<String>,
 }
 
-const SWITCHES: &[&str] = &["shipping", "upload", "dev", "release"];
+const SWITCHES: &[&str] = &[
+    "shipping",
+    "upload",
+    "dev",
+    "release",
+    "debuginfo",
+    "no-symbols",
+];
 
 impl Args {
     fn parse(args: &[String]) -> Result<Self, String> {
@@ -339,7 +367,11 @@ fn package(args: &Args) -> Result<(), String> {
         "store-config",
         "upload",
         "engine",
+        "symbols",
+        "debuginfo",
+        "no-symbols",
     ])?;
+    let symbols = symbols_policy(args)?;
     let store = match args.get("store") {
         Some(text) => PcStore::parse(text).ok_or_else(|| format!("unknown store {text:?}"))?,
         None => PcStore::Sideload,
@@ -402,6 +434,7 @@ fn package(args: &Args) -> Result<(), String> {
         pso_dir: args.path("pso"),
         notices,
         bundle_id: args.get("bundle-id").map(str::to_string),
+        symbols,
     };
     std::fs::create_dir_all(&out).map_err(|err| format!("{}: {err}", out.display()))?;
     let image = out.join(format!("{product}-{version}-{}.image", game.target.tag()));
@@ -510,6 +543,7 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
     use euc_package::server_image::{
         build_closure, build_server_image, BaseImage, ServerImageInput,
     };
+    use euc_package::symbols::{prepare_executable, publish_release, ReleaseBinary};
     use euc_package::BuildId;
     args.check_known(&[
         "target",
@@ -522,7 +556,11 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         "licence-texts",
         "product",
         "engine",
+        "symbols",
+        "debuginfo",
+        "no-symbols",
     ])?;
+    let symbols = symbols_policy(args)?;
     let target = PlatformTarget::parse_server(target).ok_or_else(|| {
         format!(
             "unknown target {target:?}: linux-server, linux-server-x86_64 or linux-server-arm64"
@@ -557,11 +595,32 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         .and_then(|name| name.to_str())
         .ok_or("the binary has no file name")?
         .to_string();
+    // A server image always ships: its symbols are published and it is stripped, or the
+    // command says `--no-symbols` (TELE-06).
+    let prepared =
+        prepare_executable(&binary, true, true, &symbols).map_err(|err| err.to_string())?;
+    let binary = prepared.bytes;
+    let build_id = BuildId::from_digest(euc_package::Digest::of(&binary));
+    match (&prepared.id, &symbols) {
+        (Some(id), SymbolsPolicy::Publish { store, .. }) => {
+            publish_release(
+                store,
+                build_id,
+                vec![ReleaseBinary {
+                    name: binary_name.clone(),
+                    id: id.clone(),
+                }],
+            )
+            .map_err(|err| err.to_string())?;
+            println!("symbols: published under build id {id}; the binary is stripped");
+        }
+        _ => println!("symbols: not published (--no-symbols); the binary is stripped"),
+    }
     let layout = build_server_image(&ServerImageInput {
         binary_name: &binary_name,
         binary: &binary,
         notices: &notices.to_text(),
-        build_id: BuildId::from_digest(euc_package::Digest::of(&binary)),
+        build_id,
         arch: target.arch(),
         health_port: port,
         crates: &crates,
@@ -592,6 +651,46 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
             None => ", from scratch".into(),
         }
     );
+    Ok(())
+}
+
+/// `--symbols <dir>`, `--no-symbols` or neither.
+fn symbols_policy(args: &Args) -> Result<SymbolsPolicy, String> {
+    match (args.path("symbols"), args.switch("no-symbols")) {
+        (Some(_), true) => Err("give --symbols or --no-symbols, not both".into()),
+        (Some(store), false) => Ok(SymbolsPolicy::Publish {
+            store,
+            debuginfo: args.switch("debuginfo"),
+        }),
+        (None, _) if args.switch("debuginfo") => Err("--debuginfo needs --symbols".into()),
+        (None, true) => Ok(SymbolsPolicy::Declined),
+        (None, false) => Ok(SymbolsPolicy::Unset),
+    }
+}
+
+/// `symbolicate`: a crash report's frames, innermost first, with names from the store.
+fn symbolicate(args: &Args) -> Result<(), String> {
+    args.check_known(&["symbols", "report"])?;
+    let store = PathBuf::from(args.require("symbols")?);
+    let path = PathBuf::from(args.require("report")?);
+    let report = euc_diagnostics::CrashReport::read(&path)
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    let (frames, named) =
+        euc_package::symbols::symbolicate_report(&store, &report).map_err(|err| err.to_string())?;
+    println!(
+        "{:?} on thread {}: {}",
+        report.kind, report.thread, report.message
+    );
+    if report.modules.is_empty() {
+        println!("the report names no module, so its frames cannot be looked up");
+    }
+    for module in &report.modules {
+        println!("module {} {}", module.name, module.id);
+    }
+    for (i, frame) in frames.iter().enumerate() {
+        println!("{i:>3}  {frame}");
+    }
+    println!("{named} of {} frames named", frames.len());
     Ok(())
 }
 

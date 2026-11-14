@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::symbols::CrashModule;
 use crate::LogRecord;
 
 /// What ended the process, or for [`CrashKind::Hang`], what was reported without ending it.
@@ -47,6 +48,11 @@ pub struct CrashReport {
     /// The last log lines before the crash.
     pub tail: Vec<LogRecord>,
     pub time_unix_ms: u64,
+    /// The loaded images the frames can fall in (TELE-06): the executable, where the platform's
+    /// hook can read it. Empty in reports from other platforms and from older builds, whose
+    /// frames then cannot be symbolicated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<CrashModule>,
     /// Modules' structured data; absent from reports that have none, and from older ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<CrashAttachment>,
@@ -104,6 +110,7 @@ impl CrashReport {
             frames,
             tail: Vec::new(),
             time_unix_ms: now_unix_ms(),
+            modules: Vec::new(),
             attachments: Vec::new(),
         }
     }
@@ -232,6 +239,7 @@ mod tests {
                 message: "low memory".into(),
             }],
             time_unix_ms,
+            modules: Vec::new(),
             attachments: Vec::new(),
         }
     }
