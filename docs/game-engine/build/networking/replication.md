@@ -1895,8 +1895,9 @@ What it does is in the spec's Implementation status; the figures are here.
 - **Pins** (C10). `WIRE_VERSION` 4 to 5 and the `Hello` version value. `tests/golden/replay.txt`
   moves only its `wire` text and the header's version bytes. The REPL-21 digests and both
   bandwidth goldens move for the join path; with the test-only hook that sends the old burst on
-  `events` and a `Hello` version read as 4, every old pin reproduces (`ci-logs/repl10-pins.log`).
-  No pin in another crate moved.
+  `events` and a `Hello` version read as 4, every pin on `main` after TRAN-21 (181ac17f)
+  reproduces, and with late acks ignored as well the pins before TRAN-21 reproduce
+  (`ci-logs/repl10-pins.log`). No pin in another crate moved.
 - **Mutations** (C11). `ci-logs/repl10-mutations.log`; each run against the join, jip,
   delivery, deltas, relevancy, handshake, ownership, oracle, bandwidth, replay and sinks tests.
 
