@@ -384,7 +384,8 @@ mod agones {
     }
     use common::fake_api::{allocated, state, FakeApi, Reply};
     use euc_online_svc::fleet::{
-        AgonesFleet, JOIN_KEY_ANNOTATION, JOIN_KEY_ID_ANNOTATION, REGION_LABEL, SESSION_ANNOTATION,
+        AgonesFleet, FLEET_LABEL, JOIN_KEY_ANNOTATION, JOIN_KEY_ID_ANNOTATION, REGION_LABEL,
+        SESSION_ANNOTATION,
     };
 
     const IMAGE: ImageDigest = ImageDigest([9; 32]);
@@ -438,7 +439,7 @@ mod agones {
         let selectors = body["spec"]["selectors"].as_array().unwrap();
         assert_eq!(selectors.len(), 1);
         assert_eq!(selectors[0]["gameServerState"], "Ready");
-        assert_eq!(selectors[0]["matchLabels"]["agones.dev/fleet"], "euc-fleet");
+        assert_eq!(selectors[0]["matchLabels"][FLEET_LABEL], "euc-fleet");
         assert_eq!(selectors[0]["matchLabels"][REGION_LABEL], "eu-1");
         let notes = body["spec"]["metadata"]["annotations"].as_object().unwrap();
         assert_eq!(notes.len(), 3, "{notes:?}");

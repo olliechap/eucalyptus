@@ -17,7 +17,8 @@
 //! Sessions run on `--session-server` (a static fleet), or with `--fleet agones` on a local
 //! Agones cluster through `kubectl proxy` (ONLN-05): plain HTTP to a loopback `--fleet-api`
 //! only, in a `tools` build listening only on loopback. The cluster's game servers run the
-//! image `--fleet-image`. `online.allocation_timeout_s` bounds each allocation.
+//! image `--fleet-image` and carry the label `eucalyptus.dev/fleet: <--fleet-name>`, one Agones
+//! `Fleet` per region (`cluster/up.sh`). `online.allocation_timeout_s` bounds each allocation.
 //!
 //! Private sessions (ONLN-04) mint connect tokens with transport's server-shared key from
 //! `--token-key-file` and join tokens under the master join key from `--join-key-file`, each 32

@@ -85,9 +85,11 @@ pub fn sdk_port(value: Option<&str>) -> Result<u16, AgentError> {
 /// What the game server is, as `GET /gameserver` says.
 #[derive(Debug)]
 pub enum GameServerState {
-    /// Allocated, with its session's key read from the annotations; `None` when they are
-    /// missing or malformed, so the gate gets no key and admits nobody.
-    Allocated(Option<SessionJoinKey>),
+    /// Allocated, with its session's key read from the annotations (`None` when they are
+    /// missing or malformed, so the gate gets no key and admits nobody) and the address clients
+    /// reach it on, from `status.address` and the first of `status.ports` (`None` when either is
+    /// missing or not an IP literal and a port).
+    Allocated(Option<SessionJoinKey>, Option<SocketAddr>),
     /// Any other state, known or not: not allocated (R3.6).
     NotAllocated,
 }
@@ -156,11 +158,28 @@ pub fn read_game_server(body: &[u8]) -> Result<GameServerState, AgentError> {
         .or_else(|| value.get("objectMeta"))
         .and_then(|m| m.get("annotations"));
     let note = |name: &str| notes.and_then(|n| n.get(name)).and_then(|v| v.as_str());
-    Ok(GameServerState::Allocated(key_from_annotations(
-        note(SESSION_ANNOTATION),
-        note(JOIN_KEY_ID_ANNOTATION),
-        note(JOIN_KEY_ANNOTATION),
-    )))
+    Ok(GameServerState::Allocated(
+        key_from_annotations(
+            note(SESSION_ANNOTATION),
+            note(JOIN_KEY_ID_ANNOTATION),
+            note(JOIN_KEY_ANNOTATION),
+        ),
+        public_endpoint(&value),
+    ))
+}
+
+/// `status.address`, an IP literal with no lookup, and `status.ports[0].port`.
+fn public_endpoint(value: &serde_json::Value) -> Option<SocketAddr> {
+    let status = value.get("status")?;
+    let ip: std::net::IpAddr = status.get("address")?.as_str()?.parse().ok()?;
+    let port = status
+        .get("ports")?
+        .as_array()?
+        .first()?
+        .get("port")?
+        .as_u64()?;
+    let port = u16::try_from(port).ok().filter(|p| *p != 0)?;
+    Some(SocketAddr::new(ip, port))
 }
 
 /// A sidecar call.
@@ -225,6 +244,8 @@ pub struct FleetAgent {
     end_requested: bool,
     /// `online.allocation_timeout_s` plus `net.token_expiry_s`, in milliseconds.
     unjoined_limit_ms: u64,
+    /// Where clients reach this server, once it is allocated.
+    public: Option<SocketAddr>,
     events: std::collections::VecDeque<AgentEvent>,
 }
 
@@ -274,6 +295,7 @@ pub fn fleet_agent(
             admitted: false,
             end_requested: false,
             unjoined_limit_ms: unjoined_limit_s.saturating_mul(1000),
+            public: None,
             events: Default::default(),
         },
         AgentDriver {
@@ -291,6 +313,13 @@ impl FleetAgent {
             .lock()
             .map(|s| s.queued.is_some() && !s.running)
             .unwrap_or(false)
+    }
+
+    /// The address clients reach this server on (the node's address and the fleet's host port),
+    /// known once [`AgentEvent::Allocated`] was handed over: the address connect tokens name,
+    /// for the endpoint's `public_addrs`.
+    pub fn public_addr(&self) -> Option<SocketAddr> {
+        self.public
     }
 
     /// The server admitted a connection with a valid join token.
@@ -332,13 +361,14 @@ impl FleetAgent {
                     self.phase = Phase::WaitingForAllocation;
                 }
             }
-            (SidecarCall::Watch, Outcome::GameServer(GameServerState::Allocated(key))) => {
+            (SidecarCall::Watch, Outcome::GameServer(GameServerState::Allocated(key, public))) => {
                 if self.phase != Phase::WaitingForAllocation {
                     return;
                 }
                 match key {
                     Some(key) => {
                         self.phase = Phase::Allocated { at_ms: now_ms };
+                        self.public = public;
                         self.events.push_back(AgentEvent::Allocated(key));
                     }
                     None => self.fail(AgentError::BadAnnotations),
@@ -537,17 +567,17 @@ mod tests {
             r#"{{"object_meta":{{"annotations":{{"{SESSION_ANNOTATION}":"{SESSION}","{JOIN_KEY_ID_ANNOTATION}":"1","{JOIN_KEY_ANNOTATION}":"{KEY}"}}}},"status":{{"state":"Allocated"}}}}"#
         );
         match read_game_server(allocated.as_bytes()).unwrap() {
-            GameServerState::Allocated(Some(k)) => assert_eq!(k.annotation_hex(), KEY),
+            GameServerState::Allocated(Some(k), _) => assert_eq!(k.annotation_hex(), KEY),
             other => panic!("{other:?}"),
         }
         let camel = allocated.replace("object_meta", "objectMeta");
         assert!(matches!(
             read_game_server(camel.as_bytes()).unwrap(),
-            GameServerState::Allocated(Some(_))
+            GameServerState::Allocated(Some(_), _)
         ));
         assert!(matches!(
             read_game_server(br#"{"status":{"state":"Allocated"}}"#).unwrap(),
-            GameServerState::Allocated(None)
+            GameServerState::Allocated(None, _)
         ));
         for other in ["Ready", "Scheduled", "Shutdown", "Mystery"] {
             let body = format!(r#"{{"status":{{"state":"{other}"}}}}"#);
@@ -557,6 +587,28 @@ mod tests {
             ));
         }
         assert!(matches!(read_game_server(b"{"), Err(AgentError::Malformed)));
+        let placed = allocated.replace(
+            r#""state":"Allocated""#,
+            r#""state":"Allocated","address":"172.18.0.2","ports":[{"name":"game","port":7123}]"#,
+        );
+        match read_game_server(placed.as_bytes()).unwrap() {
+            GameServerState::Allocated(Some(_), Some(at)) => {
+                assert_eq!(at, SocketAddr::from(([172, 18, 0, 2], 7123)))
+            }
+            other => panic!("{other:?}"),
+        }
+        for status in [
+            r#""address":"node-1","ports":[{"port":7123}]"#,
+            r#""address":"172.18.0.2","ports":[]"#,
+            r#""address":"172.18.0.2","ports":[{"port":70000}]"#,
+            r#""address":"172.18.0.2""#,
+        ] {
+            let body = format!(r#"{{"status":{{"state":"Allocated",{status}}}}}"#);
+            assert!(matches!(
+                read_game_server(body.as_bytes()).unwrap(),
+                GameServerState::Allocated(None, None)
+            ));
+        }
     }
 
     #[test]

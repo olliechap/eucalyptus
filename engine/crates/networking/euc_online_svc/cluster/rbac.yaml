@@ -1,0 +1,37 @@
+# The online services' account in the cluster, with the least it needs (R1.6): create
+# allocations, and get and delete game servers to release them. Nothing on secrets. While the
+# services reach the API through `kubectl proxy` these rules document the target; the in-cluster
+# deployment enforces them.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: euc-online-services
+  namespace: euc
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: euc-online-services
+  namespace: euc
+rules:
+- apiGroups: ["allocation.agones.dev"]
+  resources: ["gameserverallocations"]
+  verbs: ["create"]
+- apiGroups: ["agones.dev"]
+  resources: ["gameservers"]
+  verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: euc-online-services
+  namespace: euc
+subjects:
+- kind: ServiceAccount
+  name: euc-online-services
+  namespace: euc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: euc-online-services

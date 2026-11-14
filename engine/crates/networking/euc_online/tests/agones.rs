@@ -121,7 +121,7 @@ fn game_server(serving: Serving) -> String {
         "Allocated"
     };
     format!(
-        r#"{{"object_meta":{{"name":"gs-1","annotations":{{"{SESSION_ANNOTATION}":"{SESSION}","{JOIN_KEY_ID_ANNOTATION}":"1","{JOIN_KEY_ANNOTATION}":"{key}"}}}},"status":{{"state":"{state}","address":"10.0.0.1"}}}}"#
+        r#"{{"object_meta":{{"name":"gs-1","annotations":{{"{SESSION_ANNOTATION}":"{SESSION}","{JOIN_KEY_ID_ANNOTATION}":"1","{JOIN_KEY_ANNOTATION}":"{key}"}}}},"status":{{"state":"{state}","address":"10.0.0.1","ports":[{{"name":"game","port":7654}}]}}}}"#
     )
 }
 
@@ -183,6 +183,7 @@ fn the_calls_go_in_order_and_ready_is_said_once() {
     // Waiting for allocation: Ready once, then health and watches.
     let (events, now) = tick(&mut agent, 0, 100, 60, |_| false);
     assert!(events.is_empty(), "{events:?}");
+    assert_eq!(agent.public_addr(), None);
     let before = sidecar.calls();
     assert_eq!(before[0], "/ready", "{before:?}");
     assert!(before.contains(&"/health".to_string()), "{before:?}");
@@ -203,6 +204,10 @@ fn the_calls_go_in_order_and_ready_is_said_once() {
         }
         other => panic!("{other:?}"),
     }
+    assert_eq!(
+        agent.public_addr(),
+        Some(std::net::SocketAddr::from(([10, 0, 0, 1], 7654)))
+    );
     agent.admitted();
     // Allocated: health continues, no more watches, never Ready again.
     let seen = sidecar.calls().len();

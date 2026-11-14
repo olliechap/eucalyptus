@@ -1,0 +1,42 @@
+# One region's ping beacon (rendered by up.sh: @REGION@, @IMAGE@, @PORT@ and @HOST_PORT@). The
+# beacon answers on the node's address at @HOST_PORT@/udp, on the Docker network only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: euc-beacon-@REGION@
+  namespace: euc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: euc-beacon-@REGION@
+  template:
+    metadata:
+      labels:
+        app: euc-beacon-@REGION@
+        eucalyptus.dev/region: @REGION@
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: beacon
+        image: @IMAGE@
+        imagePullPolicy: Never
+        args: ["--listen", "0.0.0.0:@PORT@", "--reply-rate", "10", "--reply-burst", "20"]
+        ports:
+        - containerPort: @PORT@
+          hostPort: @HOST_PORT@
+          protocol: UDP
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 10m
+            memory: 8Mi
+          limits:
+            memory: 32Mi

@@ -63,6 +63,9 @@ pub const JOIN_KEY_ID_ANNOTATION: &str = "eucalyptus.dev/join-key-id";
 pub const JOIN_KEY_ANNOTATION: &str = "eucalyptus.dev/join-key";
 /// The label every game server of a region carries, with the region id.
 pub const REGION_LABEL: &str = "eucalyptus.dev/region";
+/// The label every game server of the fleet carries, with `--fleet-name`. One Agones `Fleet`
+/// per region carries it, so the selector picks the region by [`REGION_LABEL`].
+pub const FLEET_LABEL: &str = "eucalyptus.dev/fleet";
 
 /// The fleet settings the services read at start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -443,7 +446,7 @@ impl AgonesFleet {
             "spec": {
                 "selectors": [{
                     "matchLabels": {
-                        "agones.dev/fleet": self.fleet,
+                        FLEET_LABEL: self.fleet,
                         REGION_LABEL: request.region.0,
                     },
                     "gameServerState": "Ready",
