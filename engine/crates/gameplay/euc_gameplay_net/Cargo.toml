@@ -45,6 +45,8 @@ euc_kernel = { workspace = true }
 euc_audio_types = { workspace = true }
 # The tests run on the harness the `tools` feature builds.
 euc_gameplay_net = { path = ".", features = ["tools"] }
+# The pin proofs and PHYS-21's tests switch the depenetration and capsule-pair changes off.
+euc_physics = { workspace = true, features = ["test-faults"] }
 
 [lints.rust]
 unsafe_code = "forbid"

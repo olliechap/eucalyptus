@@ -164,6 +164,19 @@ struct Ctx<'a> {
     filter: QueryFilter,
 }
 
+/// Whether the second, static-only pass of `depenetrate` is off: only under the `test-faults`
+/// switch that restores the loop before PHYS-21 for pin proofs.
+fn static_last_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        crate::faults::static_last_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        false
+    }
+}
+
 /// How far `depenetrate` pushed the capsule out of characters and out of movers.
 #[derive(Default)]
 struct Pushes {
@@ -249,6 +262,14 @@ impl Ctx<'_> {
     /// instead of teleporting through a wall.
     ///
     /// Each push is along one contact's normal, so it is credited to that contact's source.
+    ///
+    /// Two phases (PHYS-21). The first pushes out of the deepest contact under the threshold,
+    /// of any kind, at most four times. When it pushed out of a character or a mover, or used
+    /// all four, a second pass pushes out of static contacts only, deepest first (ties by
+    /// collider), at most four times, within what the first left of the budget plus the length
+    /// of its character and mover pushes: statics are hard and characters soft, so a capsule
+    /// pressed into a wall ends outside it, still overlapping the character. An open field
+    /// makes no extra query.
     fn depenetrate(&self, mut center: Vector) -> (Vector, Pushes) {
         let mut pushes = Pushes::default();
         let inner = Capsule::new_y(
@@ -259,6 +280,8 @@ impl Ctx<'_> {
         let want = shrink + self.skin;
         let mut budget = self.capsule.radius + 2.0 * self.skin;
         let mut statics = Vector::ZERO;
+        let mut soft = 0.0f32;
+        let mut used_all = true;
         for _ in 0..4 {
             let contacts = self.query.contacts_local(
                 &inner,
@@ -268,18 +291,51 @@ impl Ctx<'_> {
             );
             let Some((dist, n, _, source)) = contacts.into_iter().find(|c| c.0 < want - 1e-4)
             else {
+                used_all = false;
                 break;
             };
             let push = (want - dist).min(budget);
             if push <= 0.0 {
+                used_all = false;
                 break;
             }
             center += n * push;
             budget -= push;
             match source {
-                PushSource::Character => pushes.character += n * push,
-                PushSource::Mover => pushes.mover += n * push,
+                PushSource::Character => {
+                    pushes.character += n * push;
+                    soft += push;
+                }
+                PushSource::Mover => {
+                    pushes.mover += n * push;
+                    soft += push;
+                }
                 PushSource::Static => statics += n * push,
+            }
+        }
+        if (soft > 0.0 || used_all) && !static_last_off() {
+            let mut budget = budget + soft;
+            for _ in 0..4 {
+                let contacts = self.query.contacts_local(
+                    &inner,
+                    &Pose::from_translation(center),
+                    want,
+                    &self.filter,
+                );
+                // Sorted by depth, then collider: the first static one is the deepest.
+                let Some((dist, n, _, _)) = contacts
+                    .into_iter()
+                    .find(|c| c.3 == PushSource::Static && c.0 < want - 1e-4)
+                else {
+                    break;
+                };
+                let push = (want - dist).min(budget);
+                if push <= 0.0 {
+                    break;
+                }
+                center += n * push;
+                budget -= push;
+                statics += n * push;
             }
         }
         pushes.character = kept_character_push(pushes.character, statics);

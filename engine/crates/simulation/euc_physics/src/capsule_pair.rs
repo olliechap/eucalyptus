@@ -548,4 +548,34 @@ mod tests {
             "a1e573d58ed0bfe9a43b9b46cdcc3b4901182d0b9e0cc040debf17370987e7e8"
         );
     }
+
+    #[test]
+    #[ignore = "a benchmark"]
+    fn bench_capsule_pair_contact() {
+        // 10,000 level pairs a sample: the segments, then parry's general path.
+        use rapier3d::parry::query as pq;
+        let pairs: Vec<Pose> = (0..10_000)
+            .map(|i| {
+                let a = i as f32 * 0.000_7;
+                Pose::from_translation(Vector::new(a.cos(), 0.0, a.sin()) * 0.6)
+            })
+            .collect();
+        let (c1, c2) = (up(0.55, 0.33), up(0.55, 0.35));
+        euc_verify_harness::bench::measure("euc_physics::bench_capsule_pair_contact", || {
+            pairs
+                .iter()
+                .filter_map(|p| contact(&Pose::IDENTITY, &c1, p, &c2, 0.04, true))
+                .count()
+        });
+        euc_verify_harness::bench::measure("euc_physics::bench_capsule_pair_contact_parry", || {
+            pairs
+                .iter()
+                .filter_map(|p| {
+                    pq::contact(&Pose::IDENTITY, &c1, p, &c2, 0.04)
+                        .ok()
+                        .flatten()
+                })
+                .count()
+        });
+    }
 }
