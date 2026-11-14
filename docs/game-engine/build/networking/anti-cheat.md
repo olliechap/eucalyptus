@@ -718,6 +718,66 @@ such as a pawn walking into a standing one at an angle.
     walked 134 m (bot 7, which the client bumps, 135 m). Before this change it gave 170. The
     hand-over test is clean too; before, it gave 7.
 
+### ACHT-12 An honest pawn walking against another pawn gets no movement finding at the gate's scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ACHT-11, VER-05 | todo |
+
+**Goal.** The 16-client net soak (VER-05) runs 10 simulated minutes with no `Review` finding
+about a client. Its first run gave 6 movement findings on honest clients, about one every 100
+simulated seconds across 16 players, each a case in the case book. The P3b to P4 gate depends on
+this WP: the soak's anti-cheat criterion stays strict at 0 and `gate.net_soak` is red until it
+passes.
+
+**The finding.** Every one is `ViolationKind::Movement`, code 1 (horizontal). The first, which
+reproduces in 45 simulated seconds: server tick 2831, client 14 (connection 16398), 4.38 m/s
+observed against the 4.2 m/s ceiling. The pawn is grounded and walking at 4.0 m/s in -z, in
+contact with another client's pawn 0.71 to 0.73 m away (the two capsules touching) for at least
+the 15 ticks before, with its x sliding by up to 13 mm a tick as it is pushed out sideways. Its
+feet moved 4.11 m/s on the ticks around the finding, push included. The other five are at
+ticks 9170, 12347, 18037, 21256 and 29421, on five different clients. No finding in any run of
+30 simulated seconds or less.
+
+```bash
+cd engine
+cargo run --release -p xtask -- soak net --seconds 45 --clients 16 --seed 1
+```
+
+The run is deterministic; the report (`engine/target/soak/net_soak.json`, `anticheat.first`)
+gives each finding's tick, connection, observed value and limit. The first full report is
+`ci-logs/ver05-soak-first-run.txt`.
+
+**Where to look.** ACHT-11's push accounting: the validator takes the change in
+`ServerMotion::pushed` between two samples off the feet's motion, capped. Not yet known, and the
+first thing to find out:
+- whether the push the record subtracts is the one that moved the feet in the same sample, or
+  the one of a neighbouring tick (a pawn sliding round another has a push that changes sign
+  from tick to tick, and here subtracting it adds speed);
+- whether a third body is part of it: a push out of a wall or a prop is never subtracted, so a
+  pawn pressed between another pawn and level geometry carries the wall's push as its own;
+- how much the 2^-10 m grid of the recorded feet adds at 60 Hz against an exact push
+  (ACHT-11's residual puts it at about one grid step per axis per sample).
+
+**Scope.** Find the cause with the repro above, fix it where it is (the record, the validator's
+subtraction, or the cap), and keep the property ACHT-11 chose: a push explains only its own
+displacement, so a speed gain on top of a push is still caught. No allowance wide enough to
+hide a speed gain; no stamp that stops a pawn in contact being judged.
+
+**Tests.** A deterministic case in `euc_gameplay_net/tests/anticheat.rs` that reproduces the
+finding without the soak (a pawn walking round another that holds its ground, at the soak's
+angles), failing before and clean after. ACHT-11's cases stay: a push above the cap leaves the
+excess judged, and a pop out of level geometry is the pawn's own motion. Then the soak: 10
+simulated minutes, seed 1, 0 `Review`.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay_net -p euc_anticheat`;
+`cargo run --release -p xtask -- soak net --minutes 10 --clients 16 --seed 1` reports no
+anti-cheat failure; `cargo run -p xtask -- ci`.
+
+**Review.** Filed by VER-05's first full run (delegated review, 2026-11-13). This is the
+ACHT-10 ruling's M10 at 16 clients: the first evidence at the gate's scale, and it found a
+source that puts honest players into cases.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.
