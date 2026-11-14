@@ -270,6 +270,23 @@ impl BuildProfile {
         }
     }
 
+    /// Whether the linker strips this profile's binaries, building on a host whose
+    /// `std::env::consts::OS` is `host_os`. A profile that strips says so. A shipping profile
+    /// for a target other than Linux strips at link time too: the packer publishes and strips
+    /// only ELF binaries (TELE-06), so a Mach-O or PE binary is not published, and the linker's
+    /// strip keeps its symbol table out of the package until TELE-19. The target is the
+    /// profile's `target`, or the host when it has none.
+    pub fn strips_at_link(&self, host_os: &str) -> bool {
+        if self.strip {
+            return true;
+        }
+        let linux = match &self.target {
+            Some(triple) => triple.contains("-linux"),
+            None => host_os == "linux",
+        };
+        self.ships && !linux
+    }
+
     /// The Cargo invocation for this profile. Profile options go in as `--config` overrides of
     /// Cargo's `release` profile, so the workspace manifest needs no profile tables.
     pub fn plan(
@@ -318,7 +335,10 @@ impl BuildProfile {
             }
             .into(),
         );
-        config("strip", self.strip.to_string());
+        config(
+            "strip",
+            self.strips_at_link(std::env::consts::OS).to_string(),
+        );
         if let Some(target) = &self.target {
             args.push("--target".into());
             args.push(target.clone());
@@ -565,6 +585,33 @@ mod tests {
         }
         for p in profiles().iter().filter(|p| !p.ships) {
             p.check_closure(&svc).unwrap();
+        }
+    }
+
+    /// TELE-06 (review F1): a shipping profile strips at link time for every target but Linux,
+    /// whose binaries the packer publishes and strips itself.
+    #[test]
+    fn a_shipping_build_for_another_target_strips_at_link_time() {
+        let all = profiles();
+        let ship = all.iter().find(|p| p.name == "client-ship").unwrap();
+        let dev = all.iter().find(|p| !p.ships).unwrap();
+        assert!(!ship.strips_at_link("linux"));
+        assert!(ship.strips_at_link("macos"));
+        assert!(ship.strips_at_link("windows"));
+        assert!(!dev.strips_at_link("macos"));
+        let mut target = ship.clone();
+        for (triple, strips) in [
+            ("x86_64-unknown-linux-gnu", false),
+            ("aarch64-unknown-linux-musl", false),
+            ("aarch64-apple-darwin", true),
+            ("x86_64-pc-windows-msvc", true),
+        ] {
+            target.target = Some(triple.into());
+            assert_eq!(target.strips_at_link("linux"), strips, "{triple}");
+            assert_eq!(target.strips_at_link("macos"), strips, "{triple}");
+            let plan = target.plan(&[], &BuildSettings::default(), &LAPTOP);
+            let arg = format!("profile.release.strip={strips}");
+            assert!(plan.args.contains(&arg), "{triple}: {:?}", plan.args);
         }
     }
 

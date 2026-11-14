@@ -19,7 +19,7 @@ use crate::notices::{Notices, NOTICES_JSON_FILE, NOTICES_TEXT_FILE};
 use crate::settings::PackageSettings;
 use crate::sign::SigningKey;
 use crate::symbols::{prepare_executable, publish_release, ReleaseBinary, SymbolsPolicy};
-use crate::target::PcOs;
+use crate::target::{PcOs, PcStore};
 use crate::verify::files_under;
 use crate::warmup::{pso_entries, PSO_MANIFEST_FILE};
 use crate::{
@@ -185,10 +185,14 @@ impl Packager {
         // Everything below hashes and signs the stripped file.
         let unstripped =
             std::fs::read(&req.executable).map_err(|err| PackageError::io(&req.executable, err))?;
+        // A pack for a store ships whether or not it is marked `--shipping` (TELE-06 review,
+        // F2): the symbols rule treats it as shipping. Dev and sideload packs stay as built.
+        let ships_symbols =
+            req.shipping || req.target.store().is_some_and(|s| s != PcStore::Sideload);
         let prepared = prepare_executable(
             &unstripped,
             req.target.os() == PcOs::Linux,
-            req.shipping,
+            ships_symbols,
             &req.symbols,
         )?;
         drop(unstripped);
@@ -592,7 +596,7 @@ pub(crate) mod tests {
     use crate::notices::{ContentNotice, CrateNotice};
     use crate::sign::SigningKey;
     use crate::symbols::SymbolsPolicy;
-    use crate::target::{Arch, PcStore};
+    use crate::target::Arch;
     use crate::KeyKind;
 
     /// A fresh folder under the system temp folder, unique to this process and `name`.
@@ -863,6 +867,42 @@ pub(crate) mod tests {
         assert_eq!(signature.role, FileRole::Bundle);
         assert_eq!(signature.hash, Digest::of(b"sealed"));
         crate::verify_install(&packed.dir, &[key.public_key()], crate::VerifyPolicy::DEV).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// TELE-06 review, F2: a Linux pack for a store says what it does about symbols even when
+    /// it is not marked shipping; a sideload pack that is not shipping stays as built.
+    #[test]
+    fn a_store_pack_needs_a_symbols_choice_without_shipping() {
+        let dir = temp_dir("pack-store-symbols");
+        let packer = Packager::new(&PackageSettings::default()).unwrap();
+        let key = test_key(KeyKind::Dev, "store-symbols");
+        let steam = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Steam);
+        let request = fixture_request(&dir, steam);
+        assert!(!request.shipping);
+        assert!(matches!(request.symbols, SymbolsPolicy::Unset));
+        match packer.pack(
+            &request,
+            &dir.join("steam"),
+            &key,
+            &CodeSignConfig::default(),
+        ) {
+            Err(PackageError::Invalid(message)) => {
+                assert_eq!(message, crate::symbols::NO_SYMBOLS_REFUSAL)
+            }
+            other => panic!("a store pack with no symbols choice was not refused: {other:?}"),
+        }
+        assert!(!dir.join("steam").exists());
+        let sideload = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Sideload);
+        let request = fixture_request(&dir, sideload);
+        packer
+            .pack(
+                &request,
+                &dir.join("sideload"),
+                &key,
+                &CodeSignConfig::default(),
+            )
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

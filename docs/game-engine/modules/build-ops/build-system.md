@@ -161,7 +161,7 @@ on the same key is a cache-corruption finding, not a silent recompute.
 | `headless` | `server`, `tools` | `opt-level = 3`, no strip | Agent sessions, CI scenarios |
 | `cook` | `tools` | `opt-level = 3` | Cook workers |
 
-A shipping profile does not strip at link time, and `BuildProfile::check` refuses one that does (TELE-06): the linker's strip gives the binary another build id and leaves no symbol table. `xtask build --profile client-ship` alone is therefore not a shipping artifact. `euc-package` publishes the binary's symbols and then strips it.
+A shipping profile does not strip at link time for Linux, and `BuildProfile::check` refuses one that sets `strip` (TELE-06): the linker's strip gives the binary another build id and leaves no symbol table. For any other target (the profile's, or the host's when it has none) the plan strips at link time anyway (`BuildProfile::strips_at_link`), since the packer publishes and strips only ELF binaries until TELE-19. `xtask build --profile client-ship` alone is therefore not a shipping artifact. `euc-package` publishes the binary's symbols and then strips it.
 
 `editor` and `tools` are absent from `client-ship` and `server-ship`. CI builds both shipping
 profiles on every merge to `main` from P2 onward (P1 builds `dev` and `headless` only).

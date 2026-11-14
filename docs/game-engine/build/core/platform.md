@@ -783,6 +783,9 @@ Mach-O UUID as the id), so macOS frames can be rebased and symbolicated (TELE-19
 
 **Scope.** A crash report lists only the executable. List every loaded shared library that has a
 build id, by file name only, so frames inside a game plugin or a system library are rebased too.
+Runtime shared libraries in a shipping pack are neither published nor stripped by the packer
+today (TELE-06 PR review); this WP's packaging side publishes and strips them as it does the
+executable.
 
 **Spec.** Module spec, crash handling.
 

@@ -286,7 +286,8 @@ two). As scoped, with these points a reviewer should know:
   has no target, and the flag is GNU ld's. A binary without the note is refused with a message
   that names the flag.
 - **The packer finds `llvm-objcopy` under rustc's sysroot** and falls back to the `rust-objcopy`
-  rustc itself ships (the same program), or `EUC_OBJCOPY`. `llvm-tools` is in
+  rustc itself ships (the same program). `EUC_OBJCOPY`, when set, is checked first and
+  overrides both. `llvm-tools` is in
   `engine/rust-toolchain.toml` and in the project root's copy, which `euc_agents` keeps equal.
 - **The server image's step is in the command,** not in `build_server_image`, which still takes
   bytes and builds a layout; `euc-package package --target linux-server` publishes, strips and
@@ -301,13 +302,33 @@ two). As scoped, with these points a reviewer should know:
   it without a `layers.ron` edge. Each is a zstd decode around diagnostics' one decoder.
 - **Property tests:** 10,000 seeded mutations of a synthetic ELF and 10,000 of an encoded
   table; the real executable gets 200 truncations and 300 header overwrites, not 10,000 (each
-  pass over its symbol table is slow).
+  pass over its symbol table is slow). The truncations all fall within its first 64 KiB, and
+  the overwrites touch only the ELF header and do not read the symbol table, so on the real
+  file only the header and section-table checks are exercised; the symbol table's bounds are
+  covered by the synthetic ELF's 10,000.
 - **Pinned numbers that moved:** the two golden cargo argument strings for `client-ship` and
   `server-ship` in `euc_build` (`strip=true` to `strip=false`). No binary size or bench baseline
   is pinned for a shipping profile. New goldens: `euc_package/tests/golden/`
   (`synthetic.symbols.txt`, `synthetic.symbols.hex`, `release.json`).
 - **A Windows crash report still has no frames** (PLAT-15), and macOS reports have no modules
   (PLAT-16), so only Linux crashes are named.
+- **Only Linux binaries are published and stripped by the packer (review F1).** A shipping
+  profile still strips at link time for every other target (`BuildProfile::strips_at_link`:
+  the profile's target, or the host when it has none), so a macOS or Windows shipping binary
+  carries no symbol table, as on main. `profiles.ron` is unchanged from the approved change.
+  `Unsupported` in a manifest means "not published": the binary was stripped by the linker.
+  Test: `a_shipping_build_for_another_target_strips_at_link_time`; with the plan back to
+  `self.strip`, it fails.
+- **A store pack is shipping for the symbols rule (review F2).** A Linux pack for any store but
+  `Sideload` needs `--symbols` or `--no-symbols`, marked `--shipping` or not; dev and sideload
+  packs stay as built. Test: `a_store_pack_needs_a_symbols_choice_without_shipping`; with the
+  rule back to `req.shipping`, it fails.
+- **The `LEAN` rows** for `euc_client` and `euc_telemetry` name `rustc-demangle` (review F4).
+  The claim is about the Cargo graph: std carries its own demangler.
+- **The strip's temp folder** is made fresh by each call (never reused) with mode 0700, so
+  another local user cannot swap the stripped file before it is read back and signed (review
+  N11). The review's other notes went to TELE-11 (no names in the crash reply, the table cache),
+  PLAT-17 (shared libraries) and VER-13.
 
 Mutations that each fail a test: the bias subtraction dropped, the store written under another
 key, `<=` to `<` in the search, the `- 1` dropped, the size check dropped, `strip: true` in a
@@ -320,6 +341,12 @@ Still open:
   2026-11-13), to be confirmed on the PR.
 - Person check: the new goldens and the `rustc-demangle` and `llvm-tools` licence lines
   (delegated, Decision Maker, 2026-11-13, R10 and R11), to be confirmed on the PR.
+- The PR review's sign-offs (both toolchain files, `profiles.ron` and `profile.rs` with F1,
+  `rustc-demangle`, the goldens) are recorded in reviews/tele06-pr427-review.md.
+- Carried from PLAT-02 (provisional dependency): its two Person checks, the Windows run of
+  `cargo test -p euc_platform --test crash`, and the review of the signal path in
+  `euc_platform/src/crash.rs`. This WP adds nothing between the handler's entry and the
+  re-raise: the modules are gathered at install.
 
 ### TELE-07 Alerts and regression tasks
 
@@ -470,7 +497,10 @@ Still open:
 **Scope.** `euc_telemetry_svc`: the ingest service with regional residency, monitoring 60 Hz at 150
 players and 128 Hz for small modes. It applies the ceiling rule in Ingest and privacy; partitions
 the store by game and then region; runs `expire` on a schedule; gives clients an endpoint per
-residency region; moves the local ingest out of shipping builds. It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
+residency region; moves the local ingest out of shipping builds. The reply to a crash upload
+carries no symbol names; symbolicated frames stay server side, so the service is not an oracle
+for a stripped build's function names (TELE-06 PR review, F5). It caches decoded symbol
+tables, so an upload that names one build id many times decodes its table once (N1). It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
 
@@ -672,6 +702,7 @@ No new event and no change to a shipped one (TELE-16). The async-runtime and lay
 `euc_telemetry`'s `net` feature stays off by default.
 
 **Spec.** Module spec, "Network and session events" (reviews/tele04-pr414-review.md, C4).
+
 ### TELE-18 Platform minidumps
 
 | Milestone | Size | Depends on | Status |

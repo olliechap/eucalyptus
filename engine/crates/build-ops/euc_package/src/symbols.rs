@@ -320,14 +320,37 @@ pub fn find_objcopy() -> Result<PathBuf, PackageError> {
     )))
 }
 
+/// A new folder in the temp dir for one strip, made by this call (never one that already
+/// exists) and, on Unix, readable only by this user, so another local user cannot swap the
+/// stripped file before it is read back and signed (TELE-06 review, N11).
+fn private_temp_dir() -> Result<PathBuf, PackageError> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let mut last = None;
+    for _ in 0..64 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("euc_package_strip_{}_{n}", std::process::id()));
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => last = Some((dir, err)),
+            Err(err) => return Err(PackageError::io(&dir, err)),
+        }
+    }
+    let (dir, err) = last.expect("64 attempts");
+    Err(PackageError::io(&dir, err))
+}
+
 /// `binary` with its symbol table and debug sections removed by `llvm-objcopy --strip-all`.
 /// The result is read back and refused if it is not stripped, or if it does not carry `id`.
 pub fn strip(binary: &[u8], id: Option<&ModuleId>) -> Result<Vec<u8>, PackageError> {
     let objcopy = find_objcopy()?;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("euc_package_strip_{}_{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|err| PackageError::io(&dir, err))?;
+    let dir = private_temp_dir()?;
     let input = dir.join("unstripped");
     let output = dir.join("stripped");
     let result = (|| {
