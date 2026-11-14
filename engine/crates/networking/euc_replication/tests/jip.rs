@@ -113,14 +113,8 @@ fn run_with(joiner: bool, loss: f32, despawns: bool) -> Run {
             if let Err(e) = &s.clients[j].last {
                 panic!("the joiner refused a message at tick {t}: {e}");
             }
-            let (queued, flying) = s
-                .server_conn(j)
-                .map(|c| s.server.core.join_states(c))
-                .unwrap_or_default();
-            assert!(
-                queued.iter().all(|n| flying.binary_search(n).is_err()),
-                "an entity both queued and in flight at tick {t}"
-            );
+            // The four states (queued, in flight, spawned, parked) are checked disjoint for
+            // every client at every send by `Session::step` (REPL-10 review F2).
             // Under churn the client is always a little behind; the join is done when every
             // batch has arrived (the end state is checked after the churn stops).
             if join_ticks.is_none() && s.clients[j].core.catching_up().is_none() {

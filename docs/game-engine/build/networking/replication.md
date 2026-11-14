@@ -1874,7 +1874,14 @@ What it does is in the spec's Implementation status; the figures are here.
   full state (about 12 bytes an entity) with the churn's deltas after it. REPL-19's spawn baseline would remove the second copy.
 - **Budget.** The joiner's worst 60-tick window of put bytes is 65,606 B against a peak of
   131,072. Overdrafts: 0 in the JIP fixture, whose entries are smaller than the share; the rule
-  is pinned by `an_entity_larger_than_the_share_goes_alone_and_never_with_debt`.
+  is pinned by `an_entity_larger_than_the_share_goes_alone_and_never_with_debt`. The share is of
+  what the send's `Despawn`s and steady `Spawn`s on `events` left, since those are put first and
+  charged with the batches (PR review F1): with two births and two deaths a tick during a
+  700-entity join, the least the budget held after a send's batches is 1,588 bits, and taking
+  the share of the whole budget instead takes it to −399
+  (`births_and_deaths_during_a_join_never_take_the_budget_below_zero`,
+  `JoinStatus::least_budget_bits`). A joiner whose steady reliable writes alone exceed its
+  refill gets no batch until they ease, as any send in debt.
 - **Resends under loss.** At 5% loss with reordering jitter the join takes 70 ticks (64 without loss):
   transport sent 45,092 bytes on `blob` for the same 39,944 bytes of batches, 6 fragments
   resent, and the joiner refused no message (`a_join_under_loss_and_reordering_completes`).
@@ -1919,6 +1926,9 @@ What it does is in the spec's Implementation status; the figures are here.
   | J14 owned entities are ordered only at the first walk | `an_entity_owned_mid_join_moves_to_the_front` |
   | J15 a re-walk queues an in-flight entity | survives: equivalent (below) |
   | J16 the values at the ack are stored, not the batch's | `changes_to_entities_in_flight_reach_the_client_after_the_ack` |
+  | J17 the share ignores what the send already put (review F1) | `births_and_deaths_during_a_join_never_take_the_budget_below_zero` |
+  | J18 an enter of an in-flight entity is spawned as well (review F2) | `an_entity_in_flight_that_leaves_and_comes_back_is_not_spawned_twice` |
+  | J19 a client's `SpawnBatch` on `events` is only dropped (review N1) | `hello_rules_on_the_server` |
 
   J15 is equivalent: a view walks the table again only while its connection is gone or not
   connected, or its `Hello` is not verified (`walked = false`), and a join starts only at the
@@ -1926,8 +1936,17 @@ What it does is in the spec's Implementation status; the figures are here.
   a defence. J12 needs transport to forget a batch's id (16,384 later messages), so its test
   reads the ack state as `Unknown` through a `test-faults` hook,
   `faults::set_join_acks_forgotten`. C2's "a re-walk during a join sends no entity twice" has
-  no reachable case for the same reason; the four states are checked disjoint at every send of
-  the JIP test instead.
+  no reachable case for the same reason. Instead the test session checks every client's four
+  states (queued, in flight, spawned, parked) pairwise disjoint after every send of every
+  `euc_replication` test (`join_states_disjoint` in `tests/common`), and an entity in flight that
+  leaves and comes back is not spawned a second way (PR review F2; J18).
+
+  Notes from the PR review (`reviews/repl10-pr431-review.md`): a client's `SpawnBatch` on
+  `events` is a protocol error, as every server kind is (N1); the bench output is
+  `ci-logs/repl10-bench.log` (N2); the parked count joins `client_stats` when REPL-11's surface
+  next changes (N3); cargo-fuzz targets are REPL-34 (N4); the burst hook and `hello_version`
+  go in the first WP that moves these pins for another reason, likely REPL-19 (N5); the
+  `Budget` floor is carried to REPL-13 (N6).
 
 ### REPL-11 Tooling and agent surface
 
@@ -2095,6 +2114,9 @@ entities in 64 ticks at 16 clients, about 0.62 KB a tick against 1.09 KB of refi
 that rate is about 4,000 ticks (67 s), or about 40 s at the whole average rate. Method: the
 batch bytes over the join time in `tests/jip.rs`, scaled linearly in bytes.
 
+The `Budget` floor (from the REPL-10 PR review, N6): `Budget::charge` clamps debt at one second
+of the peak, so a lone entry over 128 KB is under-charged. Decide it with the join rate.
+
 **Spec.** Evolution path v2.
 
 ### REPL-15 Shard map and ghosts
@@ -2176,7 +2198,9 @@ a game spawns its replicated level entities on the server only, and clients rece
     entity for REPL-10.
 - Bumps `WIRE_VERSION`.
 - **From REPL-10.** A `SpawnBatch` entry is a `Spawn`'s body written by the same function, so
-  the `Spawn` change also changes batch entries, and their goldens.
+  the `Spawn` change also changes batch entries, and their goldens. This WP removes REPL-10's
+  test-only burst hook (`EUC_REPL10_BURST_JOIN`, `wire::hello_version`) when it re-pins: after
+  a second pin move the hook proves nothing (REPL-10 PR review, N5).
 - It needs an entity-template runtime in ECS (the ECS spec's "Entity templates"), which has no WP
   yet. Add that WP to Depends on when it exists. A game that needs templates at P3b records it in
   its `docs/engine-improvements.md`, and this WP moves to P3b.
@@ -2952,3 +2976,22 @@ still goes on `events` with no ack round trip.
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** An entity born near the client still reaches it within the spawn-to-visible bound.
+
+### REPL-34 Cargo-fuzz targets for the RPC and batch decoders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | REPL-10, REPL-28 | todo |
+
+**Goal.** `cargo fuzz` targets in `engine/fuzz` for `euc_replication::fuzz::server_rpc`,
+`client_rpc` and `client_batch`, beside REPL-28's `replay_file`, so every replication decoder a
+peer's bytes reach has a nightly target. Seeds from `tests/rpc.rs` and `tests/join.rs`. CI's
+deterministic sweeps (the RPC rows and `alloc.rs`'s damaged batch) cover the same entries until
+then. Filed by the REPL-10 PR review (`reviews/repl10-pr431-review.md`, N4).
+
+**Tests.** Each target builds on the fuzz crate's toolchain and runs its seeds.
+
+**Done when.** `cargo fuzz run <target> -- -runs=10000` for each, from `engine/fuzz`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The targets link no feature a shipped build lacks.

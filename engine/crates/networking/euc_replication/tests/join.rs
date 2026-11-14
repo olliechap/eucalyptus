@@ -542,7 +542,7 @@ fn held_joiner(s: &mut Session) -> (usize, euc_transport::ConnectionId) {
     let conn = s.server_conn(joiner).unwrap();
     for _ in 0..100 {
         s.step();
-        if !s.server.core.join_states(conn).1.is_empty() {
+        if !s.server.core.join_states(conn)[1].is_empty() {
             return (joiner, conn);
         }
     }
@@ -553,7 +553,7 @@ fn held_joiner(s: &mut Session) -> (usize, euc_transport::ConnectionId) {
 fn changes_to_entities_in_flight_reach_the_client_after_the_ack() {
     let (mut s, es) = populated(60);
     let (joiner, conn) = held_joiner(&mut s);
-    let flying = s.server.core.join_states(conn).1;
+    let flying = s.server.core.join_states(conn)[1].clone();
     let in_flight: Vec<Entity> = es
         .iter()
         .copied()
@@ -788,4 +788,152 @@ fn a_batch_transport_forgot_ends_the_join() {
     s.run(10);
     assert!(s.server_conn(joiner).is_none());
     s.check(0).unwrap();
+}
+
+#[test]
+fn births_and_deaths_during_a_join_never_take_the_budget_below_zero() {
+    // REPL-10 review F1: this send's `Despawn`s and steady `Spawn`s on `events` are put before
+    // the join's batches and charged after them, so the join's share is of what they left.
+    // Two births and two deaths a tick take about a third of each send.
+    let (mut s, _) = populated(700);
+    let joiner = s.add_client_with(Some(link(20.0, None)), &builder());
+    let mut born: std::collections::VecDeque<Entity> = Default::default();
+    let mut put_before = 0u64;
+    let mut k = 0i64;
+    for _ in 0..1_200 {
+        for _ in 0..2 {
+            let e = s.spawn();
+            insert_bulk(&mut s.server.world, e, 4, k);
+            k += 1;
+            born.push_back(e);
+        }
+        while born.len() > 20 {
+            let e = born.pop_front().unwrap();
+            s.server.world.despawn(e).unwrap();
+        }
+        s.step();
+        if s.last_send.join_batches > 0 {
+            put_before += 1;
+        }
+        if s.clients[joiner].core.catching_up().is_none() {
+            break;
+        }
+    }
+    assert!(
+        s.clients[joiner].core.catching_up().is_none(),
+        "the join completed"
+    );
+    let st = s
+        .server
+        .core
+        .join_status(s.server_conn(joiner).unwrap())
+        .unwrap();
+    println!("with churn on events: {st:?}, {put_before} sends with a batch");
+    assert_eq!(st.overdrafts, 0);
+    let least = st.least_budget_bits.expect("a send with batches");
+    assert!(least >= 0, "the join took the budget to {least} bits");
+    s.run(60);
+    s.check_complete().unwrap();
+}
+
+/// A spatial session of `n` props round the origin, every client looking at it, with no grace.
+fn spatial_props(n: usize) -> (Session, Vec<Entity>) {
+    let mut config = euc_replication::ReplicationConfig::default();
+    config.despawn_grace_s = 0.0;
+    let mut s = Session::configured_with(1, |_| None, &config, &builder());
+    s.server
+        .core
+        .set_relevancy_mode(euc_replication::RelevancyMode::Spatial);
+    s.connect_all();
+    look_at_origin(&mut s, 0);
+    let class = s.class("prop");
+    let mut es = Vec::new();
+    for i in 0..n {
+        let e = s.server.world.spawn();
+        s.server
+            .world
+            .insert(
+                e,
+                euc_replication::NetReplicate {
+                    class,
+                    template: None,
+                },
+            )
+            .unwrap();
+        insert_bulk(&mut s.server.world, e, 2, i as i64);
+        place(&mut s, e, (i % 10) as f64, (i / 10) as f64);
+        s.spawned.push(e);
+        es.push(e);
+    }
+    s.run(5);
+    (s, es)
+}
+
+fn look_at_origin(s: &mut Session, i: usize) {
+    let conn = s.server_conn(i).unwrap();
+    s.server.core.set_view(
+        conn,
+        Some(euc_replication::ViewPoint {
+            position: euc_math::WorldPos(euc_math::DVec3::new(0.0, 0.0, 0.0)),
+            direction: euc_math::Vec3::new(1.0, 0.0, 0.0),
+        }),
+    );
+}
+
+fn place(s: &mut Session, e: Entity, x: f64, z: f64) {
+    s.server
+        .world
+        .insert(
+            e,
+            euc_replication::NetOrigin(euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z))),
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_entity_in_flight_that_leaves_and_comes_back_is_not_spawned_twice() {
+    // REPL-10 review F2: an enter of an entity whose batch is unacked is not a steady `Spawn`
+    // as well; `Session::step` checks queued, in flight, spawned and parked disjoint at every
+    // send.
+    let (mut s, es) = spatial_props(60);
+    let joiner = s.add_client_with(Some(link(20.0, None)), &builder());
+    while s.server_conn(joiner).is_none() {
+        s.step();
+    }
+    look_at_origin(&mut s, joiner);
+    s.clients[joiner]
+        .endpoint
+        .set_conditioner(&link(20.0, Some(200)));
+    let conn = s.server_conn(joiner).unwrap();
+    let mut flying = Vec::new();
+    for _ in 0..100 {
+        s.step();
+        flying = s.server.core.join_states(conn)[1].clone();
+        if !flying.is_empty() {
+            break;
+        }
+    }
+    let e = *es
+        .iter()
+        .find(|&&e| flying.contains(&s.server.core.net_entity(e).unwrap()))
+        .expect("a batch in flight");
+    place(&mut s, e, 5_000.0, 0.0);
+    let (mut left, mut back) = (false, false);
+    for _ in 0..30 {
+        s.step();
+        left |= s.last_send.relevancy_leaves > 0;
+    }
+    place(&mut s, e, 1.0, 1.0);
+    for _ in 0..30 {
+        s.step();
+        back |= s.last_send.relevancy_enters > 0;
+    }
+    assert!(left && back, "left {left}, back {back}");
+    s.clients[joiner]
+        .endpoint
+        .set_conditioner(&link(20.0, None));
+    until_joined(&mut s, joiner, 600);
+    s.run(30);
+    s.check_complete().unwrap();
+    assert!(s.proxy(joiner, e).is_some());
 }

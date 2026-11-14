@@ -13,9 +13,10 @@ use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, Resource, World, WorldDesc};
 use euc_reflect::Reflect;
 use euc_replication::{
-    replication_channels, ApplyReport, NetClass, NetClassDesc, NetReplicate, Owner, RelevancyMode,
-    Replicated, ReplicationChannels, ReplicationClient, ReplicationConfig, ReplicationError,
-    ReplicationRegistry, ReplicationRegistryBuilder, ReplicationServer, SendMode, SendReport,
+    replication_channels, ApplyReport, NetClass, NetClassDesc, NetEntity, NetReplicate, Owner,
+    RelevancyMode, Replicated, ReplicationChannels, ReplicationClient, ReplicationConfig,
+    ReplicationError, ReplicationRegistry, ReplicationRegistryBuilder, ReplicationServer, SendMode,
+    SendReport,
 };
 use euc_transport::{
     BitWriter, Channel, ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint,
@@ -103,6 +104,23 @@ macro_rules! bulk {
 bulk!(Bulk0, Bulk1, Bulk2, Bulk3, Bulk4, Bulk5, Bulk6, Bulk7, Bulk8, Bulk9);
 
 /// Every fixture and two classes.
+/// `Err` naming the first entity in two of a join's states (queued, in flight, spawned,
+/// parked), each sorted.
+pub fn join_states_disjoint(states: &[Vec<NetEntity>; 4]) -> Result<(), String> {
+    const NAMES: [&str; 4] = ["queued", "in flight", "spawned", "parked"];
+    for a in 0..4 {
+        for b in a + 1..4 {
+            if let Some(n) = states[a]
+                .iter()
+                .find(|n| states[b].binary_search(n).is_ok())
+            {
+                return Err(format!("{n:?} is both {} and {}", NAMES[a], NAMES[b]));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn builder() -> ReplicationRegistryBuilder {
     let mut b = ReplicationRegistry::builder();
     b.register::<Position>().unwrap();
@@ -408,6 +426,13 @@ impl Session {
             .core
             .send(&mut s.world, &mut s.endpoint, self.tick)
             .unwrap();
+        // REPL-10 review F2: at every send, each client's entities are in one state at most.
+        let conns: Vec<ConnectionId> = s.core.clients().collect();
+        for conn in conns {
+            if let Err(e) = join_states_disjoint(&s.core.join_states(conn)) {
+                panic!("tick {}, {conn:?}: {e}", self.tick);
+            }
+        }
         s.endpoint.flush(now).unwrap();
         for c in &mut self.clients {
             c.endpoint.poll(now, &mut c.events).unwrap();

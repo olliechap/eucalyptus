@@ -324,6 +324,10 @@ pub struct JoinStatus {
     pub bytes: u64,
     /// Batches that took the budget into debt: one entity larger than the share, alone.
     pub overdrafts: u32,
+    /// The least the client's byte budget held after a send's batches, in bits, over the sends
+    /// whose batches were not an overdraft; `None` before such a send or in full-state mode.
+    /// Never below 0: the join spends only what this send's other writes left (C6).
+    pub least_budget_bits: Option<i64>,
     /// The tick of the client's first send, and of the last batch's ack.
     pub began_tick: Option<u64>,
     pub done_tick: Option<u64>,

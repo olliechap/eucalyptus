@@ -32,8 +32,8 @@ use crate::rpc::{
 use crate::state::{JoinStatus, ReplicatedState, SendReport};
 use crate::wire::{
     self, varuint_bits, Enc, Hello, DYNAMIC_INDEX_LIMIT, KIND_DESPAWN, KIND_EVENT_STATE,
-    KIND_HELLO, KIND_NACK, KIND_OWNERSHIP, KIND_RPC, KIND_SNAPSHOT, KIND_SPAWN, MAX_NACK,
-    MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
+    KIND_HELLO, KIND_NACK, KIND_OWNERSHIP, KIND_RPC, KIND_SNAPSHOT, KIND_SPAWN, KIND_SPAWN_BATCH,
+    MAX_NACK, MAX_OWNER_SLOT, RPC_HEADER_BITS, SNAPSHOT_FIXED_BITS, WIRE_VERSION,
 };
 use crate::{
     ByteCount, ClientReplicationStats, ClientView, ComponentNetId, NetClass, NetEntity, NetId,
@@ -123,6 +123,8 @@ struct Join {
     entries: u32,
     bytes: u64,
     overdrafts: u32,
+    /// The least the budget held after a send's batches, none an overdraft, in bits (C6).
+    least_budget_bits: Option<i64>,
 }
 
 impl Join {
@@ -1218,7 +1220,13 @@ impl ReplicationServer {
                 } else if m.channel == self.channels.events
                     && matches!(
                         kind,
-                        Some(KIND_SPAWN | KIND_DESPAWN | KIND_EVENT_STATE | KIND_OWNERSHIP)
+                        Some(
+                            KIND_SPAWN
+                                | KIND_DESPAWN
+                                | KIND_EVENT_STATE
+                                | KIND_OWNERSHIP
+                                | KIND_SPAWN_BATCH
+                        )
                     )
                 {
                     refused.push((
@@ -2035,6 +2043,7 @@ impl ReplicationServer {
             entries: j.entries,
             bytes: j.bytes,
             overdrafts: j.overdrafts,
+            least_budget_bits: j.least_budget_bits,
             began_tick: j.began,
             done_tick: j.done,
         })
@@ -2046,11 +2055,13 @@ impl ReplicationServer {
         self.join_timeouts
     }
 
-    /// For tests: the entities queued for, and in flight to, `connection`, each sorted.
+    /// For tests: the entities queued for, and in flight to, `connection` in its join, the ones
+    /// it holds as spawned and the ones parked, each sorted. An entity is in at most one
+    /// (REPL-10 review F2).
     #[doc(hidden)]
-    pub fn join_states(&self, connection: ConnectionId) -> (Vec<NetEntity>, Vec<NetEntity>) {
+    pub fn join_states(&self, connection: ConnectionId) -> [Vec<NetEntity>; 4] {
         let Some(view) = self.clients.get(&connection) else {
-            return (Vec::new(), Vec::new());
+            return Default::default();
         };
         let of = |flying: bool| {
             view.join
@@ -2060,7 +2071,9 @@ impl ReplicationServer {
                 .map(|(n, _)| *n)
                 .collect()
         };
-        (of(false), of(true))
+        let mut spawned: Vec<NetEntity> = view.spawned.iter().map(Hot::net).collect();
+        spawned.sort_unstable();
+        [of(false), of(true), spawned, view.parked.clone()]
     }
 
     /// Client messages dropped undecoded: after a client's `Hello`, those of an unknown kind or
@@ -3083,14 +3096,16 @@ fn join_acks(cx: &mut SendCtx<'_>, conn: &Connection, view: &mut ClientState) ->
 /// Sends what the join may this send: batches cut to one datagram, up to [`JOIN_SHARE`] of the
 /// budget's available bits and [`JOIN_IN_FLIGHT_BYTES`] unacked. The budget is never taken
 /// below zero, except that when it is not in debt one entry larger than the share goes alone
-/// (counted in `join_overdrafts`), so a small budget cannot stall a join for ever. The last
-/// batch says `remaining` 0; an empty one says it when the queue drained without one. `false`
-/// when the connection is closed.
+/// (counted in `join_overdrafts`), so a small budget cannot stall a join for ever. `put_bits`
+/// is what this send has already put and not yet charged (its `Despawn`s and steady `Spawn`s):
+/// the share is of what is left after them. The last batch says `remaining` 0; an empty one
+/// says it when the queue drained without one. `false` when the connection is closed.
 fn join_send(
     cx: &mut SendCtx<'_>,
     conn: &mut Connection,
     view: &mut ClientState,
     report: &mut SendReport,
+    put_bits: u64,
 ) -> bool {
     let tick = cx.tick;
     let blob = cx.channels.blob;
@@ -3101,10 +3116,15 @@ fn join_send(
     let (avail, share) = if matches!(cx.source, Source::Full(_)) {
         (u64::MAX, u64::MAX)
     } else {
-        let avail = view.budget.available_bits(cx.tick_rate);
+        // REPL-10 review F1: this send's writes on `events` are charged after the join's.
+        let avail = view
+            .budget
+            .available_bits(cx.tick_rate)
+            .saturating_sub(put_bits);
         (avail, avail * JOIN_SHARE.0 / JOIN_SHARE.1)
     };
     let mut spent = 0u64;
+    let mut overdrew = false;
     let mut picked = std::mem::take(&mut cx.scratch.picked);
     let mut open = true;
     let mut connected = true;
@@ -3226,6 +3246,7 @@ fn join_send(
                     open = false;
                 }
                 if overdraft {
+                    overdrew = true;
                     open = false;
                 }
             }
@@ -3251,6 +3272,12 @@ fn join_send(
         }
     }
     cx.scratch.picked = picked;
+    if spent > 0 && !overdrew && !matches!(cx.source, Source::Full(_)) {
+        // What the budget will hold once this send's writes so far are charged.
+        let left = view.budget.level_bits(cx.tick_rate) - (put_bits + spent) as i64;
+        let least = view.join.least_budget_bits.get_or_insert(left);
+        *least = (*least).min(left);
+    }
     connected
 }
 
@@ -3510,7 +3537,7 @@ fn send_client(
     if view.join.started
         && !view.join.closed
         && view.hello_acked
-        && !join_send(cx, conn, view, report)
+        && !join_send(cx, conn, view, report, (report.bytes - bytes_at_start) * 8)
     {
         restore(cx, nets, spawns);
         return;

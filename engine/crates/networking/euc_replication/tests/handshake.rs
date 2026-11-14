@@ -136,6 +136,8 @@ fn hello_rules_on_the_server() {
         vec![hello(WIRE_VERSION, schema ^ 1, classes, 0, 0)],
         vec![hello(WIRE_VERSION, schema, classes ^ 1, 0, 0)],
         vec![good(&s), good(&s)],
+        // A `SpawnBatch` on `events` after the `Hello`: a server kind (REPL-10 review N1).
+        vec![good(&s), vec![9, 0, 0, 0]],
     ];
     for (i, msgs) in refused.into_iter().enumerate() {
         let mut s = Session::new(0);
@@ -174,9 +176,9 @@ fn hello_rules_on_the_server() {
     let before = s.server.core.dropped_client_messages();
     for _ in 0..50 {
         let mut m = noise();
-        // Kinds past 8: never a second `Hello`, a server kind (a protocol error since REPL-05)
-        // or an RPC.
-        m[0] = m[0].max(9);
+        // Kinds past 9: never a second `Hello`, a server kind (a protocol error since REPL-05,
+        // `SpawnBatch` since REPL-10) or an RPC.
+        m[0] = m[0].max(10);
         raw.send(s.channels.events, &m);
     }
     raw.run(&mut s, 3);
