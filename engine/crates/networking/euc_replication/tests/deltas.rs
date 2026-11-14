@@ -1262,15 +1262,15 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
 /// (see `Sent`); `with_late_acks_ignored_the_payloads_are_as_before_tran_21` reproduces the
 /// digests before it with late acks ignored.
 const PINNED: [u64; 3] = [
-    0x1111,
-    0x2222,
-    0x3333,
+    0xbba7_d785_f270_3014,
+    0x62df_53be_b4c9_61d6,
+    0x3be4_0fd1_9c4f_a46d,
 ];
 /// The digests with REPL-33's rule off.
 const RULE_OFF: [u64; 3] = [
-    0x4444,
-    0x5555,
-    0x6666,
+    0xba07_fb47_7ce0_4f3e,
+    0x62df_53be_b4c9_61d6,
+    0xcb40_738e_668f_b8d0,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-21 (REPL-10's first pins).
 const BEFORE_TRAN_21: [u64; 3] = [
