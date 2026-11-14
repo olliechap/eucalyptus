@@ -32,7 +32,9 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   used-token cache.
 - The beacon's reply caps, the `online-beacon` process, the `Regions` service and the first live
   `online.*` settings (ONLN-15, review).
-- **Missing:** fleet allocation (ONLN-05), read and connection limits (ONLN-16), everything
+- Per-account read limits on `Parties`, `Social` and `Regions`, and connection limits, a call
+  timeout, a connection age and an idle close on the gRPC server (ONLN-16, review).
+- **Missing:** fleet allocation (ONLN-05), everything
   from ONLN-07 on, and friends (ONLN-14).
 
 ## Work packages
@@ -708,7 +710,7 @@ Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-03 | todo |
+| P3b | M | ONLN-03 | review |
 
 Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q6).
 
@@ -722,6 +724,41 @@ a connection past its age or idle timeout is closed; more connections than the l
 refused.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+**Built.** Provisional on: ONLN-03 (`review`).
+
+- **Read limits.** `Social::charge_read` takes one token from the caller's read bucket:
+  `READ_BURST` 30, refilled one a second (`READ_REFILL_S`), apart from the invite bucket, swept
+  when full and dropped with the account. The services charge it under the store's lock before
+  `GetParty`, `ListInvites`, `GetPresence`, `ListBlocked` and `ListRegions`, so every read shares
+  one bucket per account. Empty: `ResourceExhausted`, "too many reads". Writes are not charged.
+  `RegionsService::new` takes the clock now.
+- **Connection limits** (`ServeLimits`, `serve_grpc_with`; `serve_grpc` uses the defaults):
+  - at most 1,024 connections open; one over is accepted and closed before a byte is read,
+    and its slot is given back when a connection closes;
+  - 32 calls in flight per connection (`concurrency_limit_per_connection`);
+  - a call that has not answered in 10 s is cancelled (`timeout`);
+  - a connection is closed 30 minutes after it opened, with 30 s grace for calls in flight
+    (`max_connection_age`);
+  - a connection with no bytes either way for 60 s is closed, above the engine client's own
+    30 s idle close.
+
+  The idle close and the count are a wrapper around tonic's `TcpIncoming` (`LimitedIncoming`);
+  tonic has neither. No new crate: the `Stream` trait comes through `tonic::codegen`.
+- **Constants, not settings.** The read bucket and the connection limits are constants in the
+  code, as the invite bucket is; no `online.*` row is added. A deployment changes them with the
+  binary.
+- **Tests** (`tests/limits.rs`, and `reads_are_charged_per_account_and_refill_one_a_second` in
+  `euc_online`):
+  - a caller over its read limit gets `ResourceExhausted` on each of the four social reads while
+    another account is served, a write still works, and a read a second comes back;
+  - `ListRegions` shares the bucket with the social reads;
+  - more connections than the limit: the next one is closed, and a slot comes back;
+  - an idle connection is closed after its timeout, and not before;
+  - a busy connection is closed once past its age.
+- **Mutations that each fail a test:** the connection cap ignored; the idle check removed;
+  `max_connection_age` not set; `ListRegions` charging another account; `GetPresence` not
+  charged.
 
 ## Module rules for implementers
 

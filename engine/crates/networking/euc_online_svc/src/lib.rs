@@ -21,9 +21,9 @@ pub mod wire;
 
 pub use auth::{AuthRefused, PlatformAuth, Platforms};
 pub use serve::{
-    accounts, check_dev_binds, is_loopback, parties, regions, serve_grpc, serve_health, sessions,
-    social, ServeError, ACCOUNTS_OPEN, MAX_SOCIAL_DECODE_BYTES, PARTIES_OPEN, REGIONS_OPEN,
-    SESSIONS_OPEN, SOCIAL_OPEN,
+    accounts, check_dev_binds, is_loopback, parties, regions, serve_grpc, serve_grpc_with,
+    serve_health, sessions, social, ServeError, ServeLimits, ACCOUNTS_OPEN,
+    MAX_SOCIAL_DECODE_BYTES, PARTIES_OPEN, REGIONS_OPEN, SESSIONS_OPEN, SOCIAL_OPEN,
 };
 pub use service::{AccountsService, Authenticator, Clock, ManualClock, RequireAuth, SystemClock};
 pub use sessions::{
