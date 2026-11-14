@@ -641,6 +641,96 @@ its tests passing unchanged. The tools reach a session through the session acces
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+### PHYS-21 Depenetration resolves static contacts last
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** A character controller never ends a step inside static geometry when a position
+outside it exists. `Ctx::depenetrate` takes the first contact under its threshold, at most four
+times, with no priority. Pressed between a character and a wall it goes back and forth between
+them and can end on the push out of the character, about 1 cm inside the wall. Its next step's
+push out of the wall has no character push beside it, so anti-cheat's movement check reads it
+as the pawn's own speed under any crediting rule (ACHT-12's second variant, a 4.25 m/s finding
+against 4.2 in a pawn pressed into a wall at a slant). The pose is also what lag compensation
+rewinds, replays record and a predicting client computes. Filed by ACHT-12's plan review
+addendum (`reviews/acht12-plan-review.md`, A2), on the P3b → P4 gate; ACHT-12 may merge first.
+
+**Scope.**
+- **Phase 1** as today: any contact, the first under the threshold, up to 4 iterations, within
+  the budget `radius + 2·skin`. Movers stay in phase 1 and keep stamping a discontinuity.
+- **Phase 2**, static contacts only (`PushSource::Static`), run only when phase 1 made a
+  non-static push or ran out of iterations with a contact still under the threshold, so an open
+  field costs no extra query. Each iteration pushes out of the deepest static contact (ties by
+  collider id), at most 4, stopping when none is under the threshold. Its budget is what phase
+  1 left plus the length of phase 1's character and mover pushes.
+- Statics are hard and characters soft: in a pinch the capsule ends outside the wall within
+  tolerance, still overlapping the character. A true static pinch ends at a deterministic
+  position with no NaN. Fixed iteration counts and the same f32 operations as today.
+- ACHT-12's `character_push` rule is unchanged.
+
+**Tests.** A pawn pushed into a wall by a character ends with static penetration within
+tolerance, and its next step reports no static push (ACHT-12's second variant: three pawns
+walking beside a fourth along a wall, each turned 0.3, 0.45 or 0.6 rad towards it). A wall thinner than the radius is never tunnelled. A narrow static
+pinch is bounded and deterministic. An open field makes no extra contact query (counted in a
+test build). Colliders added in the other order give the same end position. ACHT-11's and
+ACHT-12's cases pass. Mutations: phase 2 removed; the first contact instead of the deepest;
+phase 2's budget unbounded; phase 2 on every step (the query count).
+
+**Cost.** `bench_move_and_slide` cases for an open field and a pinch; the soak's server tick
+p99 before and after. An open field unchanged within noise; a pinch at most 4 extra static
+contact queries a move. A server-tick budget row that moves is reported, not re-baselined.
+
+**Pins.** A `test-faults` feature on `euc_physics`, from `[dev-dependencies]` only, with
+`faults::set_static_last_off(true)` restoring today's loop bit for bit, kept as a test against
+the old values. Class A must not move: physics pins with no pinch against a static body (open
+field, steps, slopes, ground snap), transport pins, replication pins without pawns in contact,
+the wire, schema and handshake hashes, and the determinism double run. Class B is approved in
+advance under that proof (A2): the soak report's positions and digests, the replay golden and
+state hashes under `goldens/`, prediction and `euc_gameplay_net` pins with pawns in contact
+near walls, and pinch tests, each listed old and new. No wire-revision bump; the physics spec
+says a mixed client and server build sees corrections in pinches.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p
+euc_anticheat`; the 10-minute 16-client net soak with 0 `Review` on seeds 1, 2 and 3;
+`cargo run -p xtask -- ci`.
+
+### PHYS-22 Capsule-capsule push normals at oblique offsets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Goal.** A character's push out of another character points along their horizontal centre
+offset. ACHT-12's build found that two upright capsules at an offset that is neither along an
+axis nor at 45° give a rotated push: a pusher at (−0.22, 0, 0.976) from the pawn pushes along
+about (−0.976, −0.22). Anti-cheat credits that push, lag compensation rewinds the pose it leaves
+and replays record it. Filed by ACHT-12 PR A's review (`reviews/acht12-pr433-review.md`, F1),
+on the P3b → P4 gate beside PHYS-21; it lands before or with PHYS-21.
+
+**Scope.**
+- **Reproduce outside our code first.** Call `parry3d::query::contact` directly on two upright
+  capsules (the shrunken inner capsule and a character capsule, with the same prediction
+  margin) at the reported offset and across a sweep of angles.
+- If parry alone gives the rotated normal, report it upstream and compute character-versus-
+  character contact in closed form: closest points of the two vertical segments plus the radii,
+  with the normal along the horizontal centre offset when the segments overlap in height. Parry
+  stays for every other shape pair.
+- If parry gives the right normal, the defect is in our query path (`contacts_local`) or in the
+  test fixture's poses: fix it there.
+- A plan goes to review before any contact code of our own is written.
+
+**Tests.** Oblique-offset pushes at 5° steps point along the centre offset within tolerance.
+ACHT-12's pinch scene and its abuse cases with oblique pushers (the variants its fixtures mark as
+axis-aligned until this WP) pass.
+
+**Pins.** Pinch positions and Class B pins move once, together with PHYS-21's, under PHYS-21's
+`test-faults` proof extended to this change. Class A as in PHYS-21.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p
+euc_anticheat`; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.

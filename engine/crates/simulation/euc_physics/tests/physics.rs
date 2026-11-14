@@ -839,6 +839,330 @@ fn a_push_out_of_a_character_is_reported_and_one_out_of_level_geometry_is_not() 
     assert_eq!(door.character_push, Vec3::ZERO);
 }
 
+// ----------------------------------------------------------------- ACHT-12: pinched pushes
+
+/// Another character's capsule in a pinch: on the horizontal direction `from` of the capsule at
+/// the origin, overlapping it by `overlap` m.
+///
+/// The pinch tests put pushers on an axis on purpose: capsule-capsule push normals at an
+/// oblique offset are rotated until PHYS-22, which adds oblique-pusher versions of these tests.
+/// Oblique walls cover the slanted geometry meanwhile.
+struct Pusher {
+    from: Vec3,
+    overlap: f64,
+}
+
+/// A static wall in a pinch: its face's normal `normal` points at the capsule, `gap` m past the
+/// capsule's surface (negative: inside it).
+struct Wall {
+    normal: Vec3,
+    gap: f64,
+}
+
+fn unit(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z).normalize_or_zero()
+}
+
+/// The rotation that turns -X onto `n`.
+fn face_to(n: Vec3) -> Quat {
+    let from = Vec3::new(-1.0, 0.0, 0.0);
+    let axis = from.cross(n);
+    if axis.length() < 1e-6 {
+        return if from.dot(n) > 0.0 {
+            Quat::IDENTITY
+        } else {
+            Quat::from_axis_angle(Vec3::UP, std::f32::consts::PI)
+        };
+    }
+    Quat::from_axis_angle(
+        axis.normalize_or_zero(),
+        from.dot(n).clamp(-1.0, 1.0).acos(),
+    )
+}
+
+/// The capsule standing at the origin with `pushers` and `walls` around it, added in the order
+/// given or, with `reverse`, the other way round; the result of a move of zero.
+fn pinch(pushers: &[Pusher], walls: &[Wall], reverse: bool) -> MoveResult {
+    let mut world = character_world();
+    let shape = CharacterShape::default();
+    let (r, hh) = (f64::from(shape.radius), f64::from(shape.half_height));
+    let centre = f64::from(shape.center_height());
+    let mut adds: Vec<(BodyDesc, ColliderDesc)> = Vec::new();
+    for p in pushers {
+        let d = p.from.normalize_or_zero();
+        let at = 2.0 * r - p.overlap;
+        adds.push((
+            BodyDesc::kinematic(wp(f64::from(d.x) * at, centre, f64::from(d.z) * at)),
+            ColliderDesc {
+                character: true,
+                ..ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius))
+            },
+        ));
+    }
+    for w in walls {
+        let n = w.normal.normalize_or_zero();
+        // The capsule's extent along -n from its centre, the face that far plus the gap, and the
+        // box's centre half its 1 m depth behind the face.
+        let reach = r + hh * f64::from(n.y.abs()) + w.gap + 0.5;
+        adds.push((
+            BodyDesc {
+                rotation: face_to(n),
+                ..BodyDesc::fixed(wp(
+                    -f64::from(n.x) * reach,
+                    centre - f64::from(n.y) * reach,
+                    -f64::from(n.z) * reach,
+                ))
+            },
+            ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 2.0, 2.0))),
+        ));
+    }
+    if reverse {
+        adds.reverse();
+    }
+    for (body, collider) in &adds {
+        let b = world.create_body(body).unwrap();
+        world.attach_collider(b, collider).unwrap();
+    }
+    let q = world.query();
+    move_and_slide(
+        &q,
+        &shape,
+        wp(0.0, 0.0, 0.0),
+        Vec3::ZERO,
+        &MoveSettings::default(),
+        &QueryFilter::default(),
+    )
+}
+
+fn flat(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// A pusher due west, on an axis until PHYS-22 (see [`Pusher`]).
+fn west(overlap: f64) -> Pusher {
+    Pusher {
+        from: Vec3::new(-1.0, 0.0, 0.0),
+        overlap,
+    }
+}
+
+fn east_wall(gap: f64) -> Wall {
+    Wall {
+        normal: Vec3::new(-1.0, 0.0, 0.0),
+        gap,
+    }
+}
+
+#[test]
+fn a_character_push_a_wall_takes_back_is_not_reported() {
+    // ACHT-12: pressed into a wall by another character, the capsule's centre keeps less than
+    // the character's push (the depenetration goes back and forth, 0.25 m out of the character
+    // against 0.14 m back out of the wall, for 0.11 m kept). The push reported is what it kept;
+    // reporting the whole push left the wall's push back in the pawn's own motion, an honest
+    // walk read at 4.38 m/s.
+    let free = pinch(&[west(0.1)], &[], false);
+    assert!(free.character_push.x > 0.05, "{free:?}");
+    assert!(
+        (free.character_push.x - free.displacement.x).abs() < 1e-4,
+        "{free:?}"
+    );
+    for gap in [0.02, 0.0, -0.05] {
+        let r = pinch(&[west(0.1)], &[east_wall(gap)], false);
+        assert!(
+            (r.character_push.x - r.displacement.x).abs() < 1e-4,
+            "the push reported is the one kept, wall {gap} m off: {r:?}"
+        );
+        assert!(r.character_push.x <= free.character_push.x + 1e-5, "{r:?}");
+        assert!(r.character_push.z.abs() < 5e-3, "{r:?}");
+    }
+}
+
+#[test]
+fn a_wall_that_pushes_back_past_the_push_leaves_none_of_it_reported() {
+    // The wall overlaps the capsule by 0.12 m and the character by 0.02 m: the capsule ends
+    // nearer the pusher than it started. That pop towards the pusher is the pawn's own; the
+    // push reported is zero, never the pop.
+    let r = pinch(&[west(0.02)], &[east_wall(-0.12)], false);
+    assert!(r.displacement.x < -0.01, "{r:?}");
+    assert!(r.character_push.x.abs() < 1e-5, "{r:?}");
+    assert!(r.character_push.length() < 1e-3, "{r:?}");
+}
+
+#[test]
+fn a_wall_behind_the_pusher_takes_none_of_its_push_back() {
+    // Static pushes along the character's push (a wall on the pusher's side): reported as today.
+    let free = pinch(&[west(0.1)], &[], false);
+    let r = pinch(
+        &[west(0.1)],
+        &[Wall {
+            normal: Vec3::new(1.0, 0.0, 0.0),
+            gap: -0.05,
+        }],
+        false,
+    );
+    assert!(
+        (r.character_push.x - free.character_push.x).abs() < 1e-4,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn a_push_at_a_slant_into_a_wall_reports_the_slide_along_it() {
+    // The 16-client soak's tick 12349 turned so the push is along +X: the character pushes at
+    // 13 degrees into a wall (and at 45 and 37). The wall takes back the push's part along its
+    // normal; the slide along it is the push's doing and is reported, within 0.1 mm, never
+    // back towards the pusher.
+    for normal in [
+        unit(-0.976, 0.0, 0.22),
+        unit(-1.0, 0.0, 1.0),
+        unit(-0.8, 0.0, 0.6),
+    ] {
+        let r = pinch(&[west(0.1)], &[Wall { normal, gap: 0.0 }], false);
+        let (got, moved) = (flat(r.character_push), flat(r.displacement));
+        assert!((got - moved).length() < 1e-4, "{normal:?}: {r:?}");
+        assert!(got.z > 0.01, "the slide is reported: {r:?}");
+        assert!(got.x >= 0.0, "{r:?}");
+    }
+}
+
+#[test]
+fn a_push_into_a_slope_reports_no_climb() {
+    // A character pushes the capsule level into a steep face that leans away from it: the face
+    // pushes it up and back. None of the upward motion is reported: the push had none.
+    for lean in [0.3f32, 0.6] {
+        let r = pinch(
+            &[west(0.1)],
+            &[Wall {
+                normal: unit(-1.0, lean, 0.0),
+                gap: -0.02,
+            }],
+            false,
+        );
+        assert!(r.character_push.y.abs() < 1e-6, "lean {lean}: {r:?}");
+        assert!(r.character_push.x >= -1e-6, "{r:?}");
+    }
+}
+
+#[test]
+fn two_pushers_and_a_wall_report_a_bounded_push() {
+    // Two characters from opposite sides: their pushes nearly cancel; no NaN, nothing larger.
+    let r = pinch(
+        &[
+            west(0.1),
+            Pusher {
+                from: Vec3::new(1.0, 0.0, 0.0),
+                overlap: 0.1,
+            },
+        ],
+        &[],
+        false,
+    );
+    assert!(
+        r.character_push.x.is_finite() && r.character_push.z.is_finite(),
+        "{r:?}"
+    );
+    // At most the depenetration's budget, the radius and two skins.
+    assert!(flat(r.character_push).length() <= 0.39 + 1e-4, "{r:?}");
+    let r = pinch(
+        &[
+            west(0.1),
+            Pusher {
+                from: Vec3::new(1.0, 0.0, 0.0),
+                overlap: 0.1,
+            },
+        ],
+        &[Wall {
+            normal: Vec3::new(0.0, 0.0, -1.0),
+            gap: -0.03,
+        }],
+        false,
+    );
+    assert!(r.character_push.x.is_finite(), "{r:?}");
+    // Two at right angles into one wall.
+    let both = [
+        west(0.08),
+        Pusher {
+            from: Vec3::new(0.0, 0.0, -1.0),
+            overlap: 0.08,
+        },
+    ];
+    let r = pinch(&both, &[east_wall(0.0)], false);
+    assert!(
+        flat(r.character_push).length() <= flat(r.displacement).length() + 1e-4,
+        "{r:?}"
+    );
+    assert!(
+        r.character_push.x <= r.displacement.x.max(0.0) + 1e-4,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn the_push_reported_does_not_depend_on_the_order_contacts_are_met() {
+    for (pushers, walls) in [
+        (vec![west(0.1)], vec![east_wall(0.0)]),
+        (
+            vec![west(0.1)],
+            vec![Wall {
+                normal: unit(-0.976, 0.0, 0.22),
+                gap: 0.0,
+            }],
+        ),
+    ] {
+        let a = pinch(&pushers, &walls, false);
+        let b = pinch(&pushers, &walls, true);
+        // Where the depenetration's totals agree, so does the push reported.
+        if (a.displacement - b.displacement).length() < 1e-5 {
+            assert!(
+                (a.character_push - b.character_push).length() < 1e-4,
+                "{a:?} {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pinches_over_a_seeded_sweep_keep_the_push_reported_inside_what_moved() {
+    // Angles, depths, one or two pushers and a wall: the push reported is finite, has no
+    // upward part when the pushes are level, and is never longer across than the centre's
+    // move across (`kept_character_push`'s unit tests hold the rest on the totals).
+    let mut seed = 0x5eed_u64;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 33) as f64) / f64::from(1u32 << 31)
+    };
+    for _ in 0..40 {
+        let angle = (next() * std::f64::consts::TAU) as f32;
+        let wall_angle = angle + std::f32::consts::PI + ((next() - 0.5) * 2.0) as f32;
+        let two = next() < 0.3;
+        let mut pushers = vec![Pusher {
+            from: Vec3::new(angle.cos(), 0.0, angle.sin()),
+            overlap: 0.01 + next() * 0.1,
+        }];
+        if two {
+            let b = angle + ((next() - 0.5) * 2.0) as f32;
+            pushers.push(Pusher {
+                from: Vec3::new(b.cos(), 0.0, b.sin()),
+                overlap: 0.01 + next() * 0.1,
+            });
+        }
+        let walls = [Wall {
+            normal: Vec3::new(-wall_angle.cos(), 0.0, -wall_angle.sin()),
+            gap: (next() - 0.6) * 0.1,
+        }];
+        let r = pinch(&pushers, &walls, false);
+        let got = flat(r.character_push);
+        assert!(got.x.is_finite() && got.z.is_finite(), "{r:?}");
+        assert!(r.character_push.y.abs() < 1e-5, "{r:?}");
+        assert!(
+            got.length() <= flat(r.displacement).length() + 1e-4,
+            "{r:?}"
+        );
+    }
+}
+
 #[test]
 fn character_walks_on_flat_ground_and_reports_it() {
     let world = character_world();

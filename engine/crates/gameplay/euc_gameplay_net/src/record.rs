@@ -23,7 +23,10 @@
 //! (ACHT-11). A pawn pushed every tick stays judged on its own motion, with no tick skipped. A
 //! push out of level geometry or a prop is in neither: it is the pawn's own motion, judged like
 //! any other, because a pop out of a ceiling, a corner or a shoved prop is the speed exploit
-//! the check exists for.
+//! the check exists for. A pawn pressed into a wall by another pawn is pushed out of both in
+//! one step; the push the step reports is what it kept of the other pawn's (the slide along
+//! the wall included, the wall's push back towards the pusher not), so the wall's push back is
+//! not read as its own speed (ACHT-12).
 //!
 //! The record reads `WorldTransform` only for the respawn check, comparing two reads taken
 //! after `physics.sync_out` in the same tick. Feet come from the `NetPawn` mirror (see
