@@ -453,9 +453,7 @@ delegated role); the init image, the cgroup v1 warning, the two host-specific se
 label selector are accepted as recorded above.
 
 **Still open (before any fleet beyond the local kind cluster).**
-- Zeroise `JoinKey` and `SessionJoinKey` on drop and wipe the transient key copies (the
-  allocation body, the annotation hex, the sidecar and API replies). A key-handling change: a
-  person files it under R1.7's stop-and-ask.
+- Zeroise `JoinKey` and `SessionJoinKey` on drop and wipe the transient key copies (ONLN-20).
 - The services refuse a game server name they already allocated, so a server that says `Ready`
   again after `Allocated` cannot rejoin the pool (ONLN-19).
 - Replace the `alpine/kubectl` init step with an engine-built static copier packed `FROM
@@ -1015,6 +1013,27 @@ new one, charged to the account's bucket; an allocation that returns a name alre
 released and retried, and the session gets a fresh server.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+### ONLN-20 Zeroise join keys and their copies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ONLN-05 | todo |
+
+Filed from reviews/onln05-pr432-review.md (key handling, Follow-ups). Before any fleet beyond the
+local cluster. A key-handling change: it stops and asks under R1.7 before anything beyond what
+is scoped here.
+
+**Scope.** `JoinKey` and `SessionJoinKey` wipe their bytes on drop, and the transient copies of a
+session key are wiped once used: the annotation hex `String`, the allocation request body, the
+parsed reply (`serde_json::Value`) and the reply buffers on both sides (the services' API call and
+the agent's sidecar call). A new crate for this (such as `zeroize`) needs a licence `deny.toml`
+allows and the qa-lead's sign-off. No change to the key derivation, the join token or the gate.
+
+**Tests.** A drop wipes a key's bytes (checked through a test-only hook); the allocation and the
+sidecar paths leave no key copy in the buffers they return to their pools.
+
+**Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 
