@@ -1716,8 +1716,14 @@ it.
     the flood left in the kernel), `os_drop_counts_sum_only_when_every_socket_has_one`,
     `the_bind_warning_compares_granted_buffers_with_the_request`,
     `socket_info_on_loopback_has_no_sockets`,
-    `socket_info_reports_a_batched_servers_drop_stages`.
-  - Mutations: MUTATIONS
+    `socket_info_reports_a_batched_servers_drop_stages`,
+    `a_reaped_threads_kernel_drops_are_kept`, `an_unavailable_kernel_count_is_null_never_0`.
+  - Mutations: 14 of 14 caught on a clean tree (ci-logs/tran27-mutations-1f71fc39.log): the count
+    never read, the wrong `SO_MEMINFO` index, no widening, a short read accepted, the doubling
+    ignored, send not compared, a sum over one socket, None as 0 in the sum, a reaped socket's
+    count forgotten, kept buffers reported as granted, per-thread counts never filled, and the
+    tool omitting the per-thread array or giving null as 0, summed or per thread. The doubling
+    applied off Linux cannot be mutated on this host; `granted` is a `cfg!` on the target.
 - **Measurements (C9).** MEASUREMENTS
 - **D2.** Proposed in the PR for the reviewer's ruling at review; recorded here once ruled.
 

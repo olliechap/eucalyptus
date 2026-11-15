@@ -1267,15 +1267,13 @@ mod tests {
         for len in [0, 4, 32] {
             assert_eq!(super::meminfo_from(&values, len), None, "{len} bytes");
         }
-        for len in [36] {
-            assert_eq!(
-                super::meminfo_from(&values, len),
-                Some(MemInfo {
-                    drops: 1991,
-                    queued_bytes: 8192
-                })
-            );
-        }
+        assert_eq!(
+            super::meminfo_from(&values, 36),
+            Some(MemInfo {
+                drops: 1991,
+                queued_bytes: 8192
+            })
+        );
         assert_eq!(
             super::meminfo_from(&values, 40),
             None,
@@ -1404,11 +1402,9 @@ mod tests {
                     ..UdpOptions::default()
                 };
                 let rx = open_udp(SocketAddr::from(LOCAL), options).unwrap();
-                if forced {
-                    if let Err(e) = rx.force_recv_buffer(want) {
-                        println!("{granted_mb} MB forced: skipped ({e})");
-                        continue;
-                    }
+                if forced && let Err(e) = rx.force_recv_buffer(want) {
+                    println!("{granted_mb} MB forced: skipped ({e})");
+                    continue;
                 }
                 let granted = rx.granted_buffer_sizes().unwrap().1;
                 if granted != want {
@@ -1418,17 +1414,15 @@ mod tests {
                 let to = rx.local_addr().unwrap();
                 let data = vec![0u8; payload];
                 let mut queued = 0u64;
-                let mut bytes_at_full = 0u64;
-                loop {
+                let bytes_at_full = loop {
                     let before = rx.os_queued_bytes().unwrap();
                     tx.send_to(&data, to).unwrap();
                     if rx.os_dropped().unwrap() > 0 {
-                        bytes_at_full = before;
-                        break;
+                        break before;
                     }
                     queued += 1;
                     assert!(queued < 10_000_000);
-                }
+                };
                 println!(
                     "{granted_mb} MB granted ({}), {payload}-byte datagrams: {queued} queued before \
                      the first drop, {bytes_at_full} bytes allocated, {:.0} bytes a datagram",
