@@ -125,11 +125,12 @@ pub struct MoveResult {
     /// The part of [`Self::displacement`] that pushed the capsule out of another character's
     /// collider ([`crate::ColliderDesc::character`]) it overlapped at the start, before the
     /// sweep: that character moved into this one. Not this character's own motion (ACHT-11).
-    /// When a push out of a static body works against it in the same depenetration (the
-    /// capsule pressed into a wall by another character), it is the part the capsule kept: the
-    /// net of the two across, less anything back towards the pusher and at most the character
-    /// push's length; upright, the net along the push clamped between nothing and the push
-    /// (ACHT-12). Only this report changes; where the capsule ends does not.
+    /// When pushes out of static bodies work against it in the same depenetration (the capsule
+    /// pressed into a wall by another character), it is the part the capsule kept, wall by wall:
+    /// across, its slide along each wall in full and, into a wall, only what that wall did not
+    /// cancel, never a wall's pop out of its skin; upright, the net along the push clamped
+    /// between nothing and the push (ACHT-12, the 2026-11-15 rule; see `kept_character_push`).
+    /// Only this report changes; where the capsule ends does not.
     pub character_push: Vec3,
     /// The part that pushed it out of a kinematic body that is not a character (a door, a
     /// platform the server moves). A push out of a static or dynamic body is in neither: it is

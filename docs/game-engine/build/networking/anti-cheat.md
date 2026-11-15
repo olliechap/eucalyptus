@@ -828,6 +828,35 @@ source that puts honest players into cases.
 - **Sign-off.** This changes what the movement check excuses, so it needs security's approval;
   the delegated review of the PR records it.
 
+**Built (the 2026-11-15 rule, with PHYS-21 and PHYS-22).** One deviation from the addendum's
+B1, ruled at PR review: its final check zeroes a credit left pointing out of an opposing wall
+by more than 1e-6 m, and a floor's normal is never exactly upright. In ACHT-12's slanted-wall
+pinch at 13° (slant 1), two pushes out of the wall cancel the push into it exactly, leaving the
+credit at the wall's surface; the floor's push then has normal (0.00019, 1, 0), above B1's
+1e-6 skip, and its pass step moves the credit 3.8e-6 m across, 2.4e-6 m out of the wall, so B1
+as written zeroed a true slide (`a_push_at_a_slant_into_a_wall_reports_the_slide_along_it_from_any_side`
+failed). The check's tolerance is now 1e-6 plus an allowance, each static push's part across
+weighted by how upright its normal is, `Σ amount·|n_h|·|n_y|`: a wall's normal is level, so a
+wall adds next to nothing, and floors still take part in the pass, so no credit is added. It
+is continuous in the normals, so a contact at the walkable limit changes nothing by crossing
+it. The largest allowance seen is in the PR (the soaks and the property sweep).
+- **The rule.** `depenetrate` records its static pushes one by one (`StaticPush`, at most
+  eight, a fixed array), and `kept_character_push(c, statics)` makes one pass over them in
+  order: against each wall the credit still points into, it keeps the slide along the wall in
+  full and only the part into the wall that wall did not cancel; then the final check. Upright
+  unchanged. Only the report changes.
+- **Why.** The rule as merged took the net's part across the push, which keeps the
+  perpendicular share of a wall's pop out of its skin: in PHYS-21/22's soaks it read 2.13 to
+  2.18 m/s against 2.1 for a crouched pawn, one finding a seed
+  (`ci-logs/phys21-22-soak-review.md`).
+- **Tests.** `character.rs`: the soak's tick 5273, the six findings and 12349, the over-push, an
+  oblique wall's slide off the axes, square and 135° corners in both orders (with the final
+  check's count), a floor alone, a floor's tilt beside a wall (the 13° numbers), a slope at the
+  walkable limit ± 0.01°, degenerate inputs (no NaN), and a 20,000-case property sweep of 1 to 4
+  pushes. `euc_gameplay_net`: abuse case 6, a gain up the steepest walkable ramp (49°) along
+  the wall, is caught, and `held_against_a_wall_on_the_steepest_walkable_slope_is_clean`.
+  `faults::set_wall_credit_off` restores the merged rule for the switch matrix.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.

@@ -700,7 +700,9 @@ euc_anticheat`; the 10-minute 16-client net soak with 0 `Review` on seeds 1, 2 a
 (`PushSource::Static`), deepest first with ties by collider handle, at most four times, when the
 first pass pushed out of a character or mover or used all four iterations. Its budget is what
 the first pass left plus the length of the first pass's character and mover pushes. ACHT-12's
-rule is unchanged and sees both passes' static pushes. `faults::set_static_last_off` (feature
+rule sees both passes' static pushes, one by one: with PHYS-22, the rule as merged credited a
+wall's pop out of its skin and the soaks gave one movement finding a seed, so it is taken per
+static contact in the same PR (ACHT-12's Built note). `faults::set_static_last_off` (feature
 `test-faults`, dev-dependencies only) restores the single pass, and `faults::contact_queries`
 counts contact queries. Tests: 576 pinches (one character every 15°, four overlaps, a wall on
 the pusher's line and 0.3 and 0.6 off it, touching and 2 cm in) all end within 1 mm outside the
@@ -806,6 +808,34 @@ through parry's normal dispatch, and the radius taken off: GJK distance on the c
 degenerate until the depth passes the radius. Capsule pairs keep PHYS-22's segment helper; a
 ball query stays on parry. Every contact and sweep row exact
 (`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling.
+
+### PHYS-25 A move ends outside the skin of what it slid past
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-21 | todo |
+
+**Goal.** A character's move never ends inside the skin of a static body it did not hit.
+`move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
+hit. A glancing move, nearly along a wall, can reach no hit within that cast and still end
+closer to the wall than the skin, because the backoff it would have needed is longer than the
+extra skin the cast looked ahead. In PHYS-21/22's soak, seed 3, tick 5272, a crouched pawn
+pressed along a wall by another started the move 2.0 cm from the wall (its inner capsule's
+contact at the threshold), moved 1.18 cm towards it along a direction 20.7° off the wall, the
+cast of 5.33 cm reaching only 1.89 cm across, and ended 0.82 cm from the wall
+(`ci-logs/phys21-22-soak-review.md`, from instrumentation). The next step's depenetration pops
+it 1.2 cm back out: the controller jitters against walls, and with no character push beside
+it the pop is the pawn's own motion, at most a skin a tick. Off the P3b → P4 gate: the soaks
+show no finding from it alone. If a soak ever does, it goes on the gate. Filed by the
+2026-11-15 addendum of `reviews/acht12-plan-review.md` (B3). PHYS-24 does not fix it: it
+changes the query's shape, not the controller's backoff.
+
+**Scope.** A move's end respects the skin: for example, check the end pose against statics
+within `skin` and stop short along the move, or cast far enough to cover the backoff. Same f32
+operations on every platform; an open field makes no extra query.
+
+**Pins.** Class B under PHYS-21's proof, with its own `test-faults` switch: pins with a
+character sliding along a wall move. Class A as in PHYS-21.
 
 ## Module rules for implementers
 
