@@ -1,10 +1,16 @@
-//! Test-only fault switches and counters (PHYS-22, PHYS-21). Compiled only with the `test-faults` feature,
+//! Test-only fault switches and counters (PHYS-22, PHYS-21, ACHT-12's credit rule). Compiled only with the `test-faults` feature,
 //! which no shipped build turns on. Each is per thread: character moves run on the thread that
 //! calls them.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`) names `change`: every
+/// Across every thread: the credit rule's final-check zeroings, and the largest allowance it
+/// used (as `f32` bits; non-negative floats order as their bits). For the soak's report.
+static CREDIT_ZEROED_ALL: AtomicU64 = AtomicU64::new(0);
+static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
+
+/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`) names `change`: every
 /// thread then starts with that change switched off, so a whole test run shows the values main
 /// had before it (the pin proof's matrix). The switches below still set it per thread.
 fn before(change: &str) -> bool {
@@ -15,6 +21,8 @@ thread_local! {
     static CAPSULE_PAIR_OFF: Cell<bool> = Cell::new(before("phys22"));
     static STATIC_LAST_OFF: Cell<bool> = Cell::new(before("phys21"));
     static CONTACT_QUERIES: Cell<u64> = const { Cell::new(0) };
+    static WALL_CREDIT_OFF: Cell<bool> = Cell::new(before("credit"));
+    static CREDIT_ZEROED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -47,4 +55,43 @@ pub fn contact_queries() -> u64 {
 
 pub(crate) fn count_contact_query() {
     CONTACT_QUERIES.with(|c| c.set(c.get() + 1));
+}
+
+/// Restores ACHT-12's credit rule as merged (7ae495fa) on this thread (`true`), or turns it
+/// back off: the character push credited is the net's part across it, from the summed static
+/// push, which can credit a wall's pop out of its skin. Only for the switch matrix's proof.
+pub fn set_wall_credit_off(off: bool) {
+    WALL_CREDIT_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn wall_credit_off() -> bool {
+    WALL_CREDIT_OFF.with(Cell::get)
+}
+
+/// How many times this thread's credit rule zeroed a credit across that still pointed out of a
+/// wall it was pressed into (the rule's final check).
+pub fn credit_zeroed() -> u64 {
+    CREDIT_ZEROED.with(Cell::get)
+}
+
+pub(crate) fn count_credit_zeroed() {
+    CREDIT_ZEROED.with(|c| c.set(c.get() + 1));
+    CREDIT_ZEROED_ALL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The final-check zeroings on every thread since the process started.
+pub fn credit_zeroed_all() -> u64 {
+    CREDIT_ZEROED_ALL.load(Ordering::Relaxed)
+}
+
+/// The largest final-check allowance (`tilt_allowance`, metres) any credit used on any thread
+/// since the process started.
+pub fn allowance_max() -> f32 {
+    f32::from_bits(ALLOWANCE_MAX_BITS.load(Ordering::Relaxed))
+}
+
+pub(crate) fn note_allowance(a: f32) {
+    if a > 0.0 {
+        ALLOWANCE_MAX_BITS.fetch_max(a.to_bits(), Ordering::Relaxed);
+    }
 }
