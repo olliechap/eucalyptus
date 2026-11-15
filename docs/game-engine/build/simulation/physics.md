@@ -718,6 +718,16 @@ no movement excess with or without PHYS-21 once PHYS-22's pushes are right, so i
 physics one above. Pins it moved: listed with old and new values and attribution in the PR and in
 `ci-logs/phys21-22-pins.md`.
 
+**Done when is not met on the soaks: C9's 0 `Review` is amended for this PR only** (ruling,
+2026-11-15). The 10-minute 16-client soaks with PHYS-21, PHYS-22 and ACHT-12's per-wall rule
+give seed 3 no `Review` (its tick-5273 finding is gone) and seeds 1 and 2 one movement
+`Review` each, exactly the two traced: tick 32234 at 2.1806 m/s and tick 13721 at 2.1513 m/s
+against 2.1, with 0 `Restrict` on all three. Neither involves a depenetration push beside the
+move, and ACHT-12's merged rule gives the same two. Both are PHYS-25: a glancing move ends
+inside a wall's skin, and its pop back out adds to the move when the pawn turns away; main has
+it too (`ci-logs/phys21-22-soak-review-2.md`, `ci-logs/phys25-glance-on-main.log`). PHYS-25 is
+now on the P3b → P4 gate and `gate.net_soak` stays red until it lands.
+
 ### PHYS-22 Capsule-capsule push normals at oblique offsets
 
 | Milestone | Size | Depends on | Status |
@@ -825,8 +835,16 @@ contact at the threshold), moved 1.18 cm towards it along a direction 20.7° off
 cast of 5.33 cm reaching only 1.89 cm across, and ended 0.82 cm from the wall
 (`ci-logs/phys21-22-soak-review.md`, from instrumentation). The next step's depenetration pops
 it 1.2 cm back out: the controller jitters against walls, and with no character push beside
-it the pop is the pawn's own motion, at most a skin a tick. Off the P3b → P4 gate: the soaks
-show no finding from it alone. If a soak ever does, it goes on the gate. Filed by the
+it the pop is the pawn's own motion, at most a skin a tick. **On the P3b → P4 gate**
+(ruling on PHYS-21/22's soaks, 2026-11-15): with PHYS-21/22 in, the 10-minute soaks' seeds 1
+and 2 each keep one movement `Review` from this alone (tick 32234, 2.1806 m/s; tick 13721,
+2.1513 m/s; limit 2.1), with no depenetration beside the move. A crouched pawn slides along a
+wall 10° to 14° into it; each move ends 5.7 to 8.7 mm inside the skin and is popped back out
+the next step; when the wish turns away from the wall, the pop and the move add
+(`ci-logs/phys21-22-soak-review-2.md`). Main has it too: a focused scratch case on main
+adc4e15a, a crouched walk 20° into a wall that then turns away, ends 11.7 mm inside the skin
+and reads 2.130 m/s, one `Review` (`ci-logs/phys25-glance-on-main.log`). `gate.net_soak` stays
+red until it lands. Filed by the
 2026-11-15 addendum of `reviews/acht12-plan-review.md` (B3). PHYS-24 does not fix it: it
 changes the query's shape, not the controller's backoff.
 
