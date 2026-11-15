@@ -178,19 +178,23 @@ fn static_last_off() -> bool {
     }
 }
 
-/// How far `depenetrate` pushed the capsule out of characters and out of movers.
+/// How far `depenetrate` pushed the capsule out of characters and out of movers, and its pushes
+/// out of static bodies in order.
 #[derive(Default)]
 struct Pushes {
     character: Vector,
     mover: Vector,
+    statics: StaticPushes,
 }
 
 /// One push out of a static body in a depenetration: the contact's unit normal (out of the
-/// body) and how far along it the capsule moved.
+/// body), how far along it the capsule moved, and whether the controller would not walk on it
+/// (`steep`, its own walkable test with the move's `max_slope_rad`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StaticPush {
     pub normal: Vector,
     pub amount: f32,
+    pub steep: bool,
 }
 
 /// The pushes out of static bodies one depenetration made, in the order it made them: at most
@@ -202,9 +206,13 @@ pub(crate) struct StaticPushes {
 }
 
 impl StaticPushes {
-    pub(crate) fn push(&mut self, normal: Vector, amount: f32) {
+    pub(crate) fn push(&mut self, normal: Vector, amount: f32, steep: bool) {
         if let Some(slot) = self.items.get_mut(self.len) {
-            *slot = StaticPush { normal, amount };
+            *slot = StaticPush {
+                normal,
+                amount,
+                steep,
+            };
             self.len += 1;
         }
     }
@@ -233,8 +241,11 @@ impl StaticPushes {
 ///   and of its part into the wall only what that wall's push did not cancel; a wall's pop
 ///   out past cancelling it is never credited. A push with no horizontal part (a floor) is
 ///   skipped.
-/// - Then, if `r` points out of any wall it was pressed into (a corner narrower than 90°) by
-///   more than [`tilt_allowance`], nothing across is credited.
+/// - Then, if `r` points out of any steep wall it was pressed into (a corner narrower than 90°)
+///   by more than [`final_tolerance`], nothing across is credited. Only steep contacts are
+///   checked: a walkable surface never blocks motion out of it across, so a slide along a wall
+///   that goes downhill out of a ramp beside it is the push's (the 2026-11-15 resolution of
+///   `reviews/phys25-plan-review.md`, C6, which replaces the tilt allowance).
 /// - Upright, unchanged: with the static pushes against `c`, the upright part of
 ///   `ĉ · clamp(n·ĉ, 0, |c|)`, `n` the net; otherwise `c`'s. No climb `c` did not have.
 ///
@@ -252,13 +263,22 @@ pub(crate) fn kept_character_push(c: Vector, statics: &[StaticPush]) -> Vector {
         .iter()
         .fold(Vector::ZERO, |t, s| t + s.normal * s.amount);
     let (mut r, opposing) = across(Vector::new(c.x, 0.0, c.z), statics);
-    let allowance = tilt_allowance(statics);
-    note_allowance(allowance);
-    if statics
-        .iter()
-        .zip(opposing)
-        .any(|(s, o)| o && r.dot(flat_unit(s.normal)) > 1e-6 + allowance)
-    {
+    let zero = if face_noise_off() {
+        let allowance = tilt_allowance(statics);
+        note_allowance(allowance);
+        statics
+            .iter()
+            .zip(opposing)
+            .any(|(s, o)| o && r.dot(flat_unit(s.normal)) > 1e-6 + allowance)
+    } else {
+        let tolerance = final_tolerance(r, statics);
+        note_allowance(tolerance);
+        statics
+            .iter()
+            .zip(opposing)
+            .any(|(s, o)| o && s.steep && r.dot(flat_unit(s.normal)) > tolerance)
+    };
+    if zero {
         count_credit_zeroed();
         r = Vector::ZERO;
     }
@@ -271,12 +291,26 @@ pub(crate) fn kept_character_push(c: Vector, statics: &[StaticPush]) -> Vector {
     Vector::new(r.x, y, r.z)
 }
 
-/// The final check's allowance: each static push's part across weighted by how upright its
-/// normal is, `Σ amount·|n_h|·|n_y|`. A floor's normal is never exactly upright, and its push
-/// across (at most its own size, micrometres) must not zero a credit that a wall beside it left
-/// exactly at the wall's surface; a wall's normal is level, so a wall adds next to nothing.
-/// Continuous in the normals, so a contact at the walkable limit flickering across it changes
-/// nothing here.
+/// The final check's tolerance for `r` after the pass: `1e-6 + Σ b_j + 1e-3·|r|`, the sum over
+/// walkable contacts of their push across `b_j = amount·|n_h|`. A pass step changes `r` by at
+/// most its `b`, so the walkable sum bounds how far the floors and ramps moved `r` out of a
+/// steep wall, whatever their normals' noise; the angular term absorbs the noise between
+/// contacts on one face (observed up to 6e-5 rad) with no grouping, so it does not depend on
+/// order. Credit out of a wall it allows is at most that sum plus `1e-3·|c_h|`, never above
+/// `|c_h|`.
+fn final_tolerance(r: Vector, statics: &[StaticPush]) -> f32 {
+    let walkable: f32 = statics
+        .iter()
+        .filter(|s| !s.steep)
+        .map(|s| s.amount * Vector::new(s.normal.x, 0.0, s.normal.z).length())
+        .sum();
+    1e-6 + walkable + 1e-3 * r.length()
+}
+
+/// The final check's allowance before C6 (`faults::set_face_noise_off`): each static push's
+/// part across weighted by how upright its normal is, `Σ amount·|n_h|·|n_y|`, every opposing
+/// contact checked. It zeroes legitimate credit on a walkable slope beside an oblique wall and
+/// on normal noise between contacts on one face.
 fn tilt_allowance(statics: &[StaticPush]) -> f32 {
     statics
         .iter()
@@ -321,6 +355,16 @@ fn count_credit_zeroed() {
 
 #[cfg(not(feature = "test-faults"))]
 fn count_credit_zeroed() {}
+
+#[cfg(feature = "test-faults")]
+fn face_noise_off() -> bool {
+    crate::faults::face_noise_off()
+}
+
+#[cfg(not(feature = "test-faults"))]
+fn face_noise_off() -> bool {
+    false
+}
 
 #[cfg(feature = "test-faults")]
 fn note_allowance(a: f32) {
@@ -457,7 +501,7 @@ impl Ctx<'_> {
                     pushes.mover += n * push;
                     soft += push;
                 }
-                PushSource::Static => statics.push(n, push),
+                PushSource::Static => statics.push(n, push, !self.walkable(n)),
             }
         }
         if (soft > 0.0 || used_all) && !static_last_off() {
@@ -482,10 +526,11 @@ impl Ctx<'_> {
                 }
                 center += n * push;
                 budget -= push;
-                statics.push(n, push);
+                statics.push(n, push, !self.walkable(n));
             }
         }
         pushes.character = credit(pushes.character, &statics);
+        pushes.statics = statics;
         (center, pushes)
     }
 
@@ -705,11 +750,18 @@ mod tests {
         v(a.x, 0.0, a.z)
     }
 
-    /// A static push along `n` (normalised).
+    /// The controller's default walkable limit, as `MoveSettings::default()` has it.
+    fn cos_max_slope() -> f32 {
+        MoveSettings::default().max_slope_rad.cos()
+    }
+
+    /// A static push along `n` (normalised), steep as the controller would judge it.
     fn sp(n: Vector, amount: f32) -> StaticPush {
+        let normal = n.normalize_or_zero();
         StaticPush {
-            normal: n.normalize_or_zero(),
+            normal,
             amount,
+            steep: normal.dot(UP) < cos_max_slope(),
         }
     }
 
@@ -984,10 +1036,10 @@ mod tests {
             if c.length() >= 1e-6 {
                 let (_, opposing) = across(ch, statics);
                 for (s, o) in statics.iter().zip(opposing) {
-                    if o {
+                    if o && s.steep {
                         assert!(
-                            rh.dot(flat_unit(s.normal)) <= eps + tilt_allowance(statics),
-                            "never out of an opposing wall, beyond the allowance: \
+                            rh.dot(flat_unit(s.normal)) <= eps + final_tolerance(rh, statics),
+                            "never out of an opposing steep wall, beyond the tolerance: \
                              {c:?} {statics:?} {r:?}"
                         );
                     }
@@ -1008,5 +1060,264 @@ mod tests {
             assert!(r.y.abs() <= c.y.abs() + eps, "{c:?} {statics:?} {r:?}");
             assert!(r.y * c.y >= -eps * eps, "{c:?} {statics:?} {r:?}");
         }
+    }
+    /// A traced case: the character push, and each static push's normal and amount.
+    type Traced = ([f32; 3], &'static [([f32; 3], f32)]);
+
+    /// The 51 distinct final-check zeroings traced in PR #437's soaks (seeds 1 to 3,
+    /// `ci-logs/phys21-22-f3-zeroings.md`), as printed (5 decimals), statics in order.
+    #[rustfmt::skip]
+    const TRACED_ZEROINGS: [Traced; 51] = [
+        ([-0.00004, 0.0, -0.00102], &[([-0.00002, 1.0, 0.0], 0.00047), ([-0.00001, 0.0, 1.0], 0.00045), ([-0.00001, -0.00002, 1.0], 0.00041)]),
+        ([-0.00099, 0.0, 0.00144], &[([1.0, 0.00001, 0.00002], 0.00066), ([0.00001, 1.0, 0.0], 0.00046), ([1.0, 0.0, 0.00001], 0.00021)]),
+        ([-0.00914, 0.0, 0.06887], &[([-0.00049, 0.0, -1.0], 0.03903), ([0.00032, -0.00008, -1.0], 0.0385), ([0.0, 1.0, 0.0], 0.00046)]),
+        ([-0.01011, 0.0, 0.0726], &[([-0.00104, -0.00013, -1.0], 0.03954), ([0.0004, 0.0, -1.0], 0.0388), ([0.00002, 1.0, 0.0], 0.00046)]),
+        ([-0.01124, 0.0, 0.05916], &[([-0.00006, -0.00001, -1.0], 0.03204), ([0.00008, -0.00001, -1.0], 0.0309), ([0.0, 1.0, 0.0], 0.00046)]),
+        ([-0.01441, 0.0, 0.03737], &[([1.0, -0.00003, 0.00006], 0.02404), ([1.0, 0.0, 0.0], 0.00295), ([0.0, 1.0, 0.0], 0.00045)]),
+        ([-0.02739, 0.0, -0.00496], &[([-0.00003, 0.0, 1.0], 0.00945), ([0.00002, 1.0, 0.0], 0.00046), ([0.00001, 0.0, 1.0], 0.00027)]),
+        ([0.00002, 0.0, 0.00043], &[([0.00002, 1.0, 0.0], 0.00047), ([0.0, -0.00001, -1.0], 0.00014), ([0.0, 0.0, -1.0], 0.00017)]),
+        ([0.00034, 0.0, 0.0008], &[([-0.00002, 1.0, 0.00001], 0.00047), ([-1.0, 0.0, 0.0], 0.00022)]),
+        ([0.00041, 0.0, 0.00068], &[([-0.00002, 1.0, 0.00001], 0.00047), ([-1.0, 0.0, 0.0], 0.00023)]),
+        ([0.00042, 0.0, 0.00058], &[([0.0, 1.0, 0.0], 0.00044), ([0.0, 0.0, -1.0], 0.00028), ([-0.00001, 0.0, -1.0], 0.00019)]),
+        ([0.00049, 0.0, -0.00027], &[([-0.00001, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00038)]),
+        ([0.00049, 0.0, -0.00056], &[([-0.00005, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00026), ([-1.0, 0.0, 0.0], 0.00011)]),
+        ([0.00052, 0.0, -0.00292], &[([-0.00002, 1.0, 0.0], 0.00044), ([-1.0, 0.0, -0.00001], 0.0004)]),
+        ([0.00061, 0.0, 0.00052], &[([-0.00002, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00031), ([-1.0, 0.0, 0.0], 0.00018)]),
+        ([0.00077, 0.0, 0.00099], &[([-1.0, 0.0, 0.00001], 0.00047), ([-0.00002, 1.0, 0.0], 0.00046), ([-1.0, 0.0, 0.00001], 0.00018)]),
+        ([0.00078, 0.0, 0.0007], &[([-0.00002, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00043), ([-1.0, 0.0, 0.00001], 0.00022)]),
+        ([0.00087, 0.0, -0.00061], &[([-0.00002, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.00001], 0.00045), ([-1.0, 0.0, -0.00001], 0.0003)]),
+        ([0.00087, 0.0, 0.00092], &[([-1.0, 0.0, 0.0], 0.00051), ([-0.00002, 1.0, 0.0], 0.00047), ([-1.0, 0.0, 0.00001], 0.00024)]),
+        ([0.0009, 0.0, 0.00075], &[([-1.0, 0.0, 0.0], 0.00049), ([-0.00002, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00029)]),
+        ([0.00101, 0.0, -0.00077], &[([-1.0, 0.0, 0.0], 0.00054), ([-0.00002, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00034)]),
+        ([0.02729, 0.0, -0.0286], &[([0.00006, 0.00001, 1.0], 0.02502), ([0.0, 0.0, 1.0], 0.01292), ([0.0, 1.0, 0.0], 0.00045), ([0.0, 0.0, 1.0], 0.00031)]),
+        ([0.03273, 0.0, -0.04836], &[([0.00005, -0.00001, 1.0], 0.0299), ([-0.00001, 0.0, 1.0], 0.0203), ([-0.00002, 1.0, 0.0], 0.00046)]),
+        ([0.07202, 0.0, -0.01776], &[([-1.0, 0.0, 0.0], 0.04207), ([-1.0, 0.00004, 0.00119], 0.0396), ([0.00002, 1.0, 0.0], 0.00047)]),
+        ([0.11467, 0.0, 0.03777], &[([0.0, 0.0, -1.0], 0.04868), ([-0.00001, 0.0, -1.0], 0.00362), ([-0.00002, 1.0, 0.0], 0.00046)]),
+        ([-0.00012, 0.0, 0.0003], &[([0.0, 1.0, 0.0], 0.00045), ([0.0, 0.0, -1.0], 0.00018)]),
+        ([-0.00036, 0.0, 0.00049], &[([0.0, 1.0, 0.0], 0.00045), ([0.0, 0.00002, -1.0], 0.00022), ([0.00001, 0.00002, -1.0], 0.00014)]),
+        ([-0.0004, 0.0, -0.00031], &[([0.0, 1.0, 0.0], 0.00046), ([1.0, 0.0, 0.00001], 0.00017), ([1.0, 0.0, 0.0], 0.00011)]),
+        ([-0.00052, 0.0, 0.00074], &[([0.0, 1.0, 0.0], 0.00044), ([0.0, 0.0, -1.0], 0.00037), ([0.0, 0.0, -1.0], 0.00025)]),
+        ([-0.00058, 0.0, 0.00036], &[([0.0, 1.0, 0.0], 0.00046), ([1.0, 0.0, 0.00001], 0.00027), ([1.0, 0.0, -0.00001], 0.00019)]),
+        ([-0.06744, 0.0, 0.02181], &[([0.0, 0.0, -1.0], 0.02091), ([0.00001, 0.0, -1.0], 0.00144), ([0.0, 1.0, 0.0], 0.00045), ([0.00002, 0.0, -1.0], 0.00032)]),
+        ([0.00067, 0.0, -0.00062], &[([-0.00002, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00036), ([-1.0, 0.00001, -0.00001], 0.00019)]),
+        ([0.00087, 0.0, 0.00069], &[([-0.00001, 1.0, 0.0], 0.00047), ([-1.0, 0.0, 0.00001], 0.00047), ([-1.0, 0.0, 0.00001], 0.00028)]),
+        ([0.00104, 0.0, 0.001], &[([-1.0, 0.0, 0.0], 0.00061), ([-0.00005, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00032)]),
+        ([0.01826, 0.0, 0.07046], &[([0.00043, -0.00003, -1.0], 0.03779), ([-0.00001, -0.00002, -1.0], 0.03547), ([0.00001, 1.0, 0.0], 0.00045)]),
+        ([-0.01499, 0.0, -0.00914], &[([-0.00003, 0.00001, 1.0], 0.01459), ([0.00005, -0.00001, 1.0], 0.0042), ([0.0, 1.0, 0.0], 0.00046)]),
+        ([-0.0655, 0.0, 0.00925], &[([1.0, -0.00006, 0.00079], 0.03943), ([1.0, 0.0, 0.00018], 0.03864), ([0.0, 1.0, 0.0], 0.00046)]),
+        ([-0.06993, 0.0, -0.03932], &[([0.99992, 0.003, -0.012], 0.03996), ([1.0, -0.00003, 0.00005], 0.0298), ([0.0, 1.0, 0.00001], 0.00033)]),
+        ([0.00011, 0.0, 0.00108], &[([0.00002, 1.0, -0.00001], 0.00047), ([0.00001, -0.00005, -1.0], 0.00045), ([0.0, 0.0, -1.0], 0.00051)]),
+        ([0.00026, 0.0, 0.00049], &[([-0.00001, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.00001], 0.00014)]),
+        ([0.00046, 0.0, 0.00039], &[([-0.00002, 1.0, 0.00001], 0.00046), ([-1.0, -0.00002, -0.00001], 0.00018), ([-1.0, 0.0, -0.00001], 0.00016)]),
+        ([0.00048, 0.0, 0.00052], &[([-0.00002, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00025), ([-1.0, 0.0, -0.00001], 0.00011)]),
+        ([0.00057, 0.0, 0.00087], &[([-0.00002, 1.0, 0.00001], 0.00047), ([-1.0, 0.0, 0.0], 0.00035)]),
+        ([0.0008, 0.0, -0.0006], &[([-0.00002, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.00001], 0.00041), ([-1.0, -0.00003, 0.0], 0.00021)]),
+        ([0.00093, 0.0, -0.00166], &[([-1.0, 0.0, -0.00001], 0.00066), ([-0.00002, 1.0, 0.0], 0.00046), ([-1.0, 0.0, 0.00001], 0.00016)]),
+        ([0.00115, 0.0, 0.00165], &[([-1.0, 0.0, -0.00001], 0.00078), ([-0.00002, 1.0, 0.0], 0.00046), ([-1.0, 0.0, -0.00001], 0.00025)]),
+        ([0.00141, 0.0, 0.0008], &[([-1.0, 0.0, 0.00001], 0.00074), ([-0.00002, 1.0, 0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00026), ([-1.0, -0.00009, 0.0], 0.00013), ([-1.0, 0.0, -0.00001], 0.00017)]),
+        ([0.00743, 0.0, 0.06274], &[([0.0003, 0.0, -1.0], 0.03839), ([-0.00034, -0.00006, -1.0], 0.0379), ([0.0, 1.0, 0.0], 0.00045)]),
+        ([0.02961, 0.0, -0.00037], &[([-1.0, 0.0, 0.0], 0.01475), ([-1.0, 0.0, -0.00001], 0.01445), ([-0.00002, 1.0, -0.00001], 0.00046), ([-1.0, 0.0, 0.0], 0.00029)]),
+        ([0.03497, 0.0, 0.05675], &[([0.00005, 0.0, -1.0], 0.03525), ([0.0, 0.0, -1.0], 0.0253), ([0.0, 1.0, 0.0], 0.00046)]),
+        ([0.06493, 0.0, -0.00867], &[([-1.0, 0.0, -0.00005], 0.03516), ([-1.0, 0.0, 0.00009], 0.03453), ([-0.00001, 1.0, 0.0], 0.00047)]),
+    ];
+
+    #[test]
+    fn the_traced_zeroings_are_credited() {
+        // Floor noise and contacts on one face: every case was a slide the final check zeroed.
+        let before = crate::faults::credit_zeroed();
+        for (c, pushes) in TRACED_ZEROINGS {
+            let statics: Vec<StaticPush> = pushes
+                .iter()
+                .map(|&(n, amount)| sp(v(n[0], n[1], n[2]), amount))
+                .collect();
+            let c = v(c[0], c[1], c[2]);
+            let r = kept_character_push(c, &statics);
+            assert!(flat(r).length() <= flat(c).length() + 1e-6, "{c:?} {r:?}");
+        }
+        // Three remain: their wall contacts' normals are 1.2e-3, 1.4e-3 and 1.2e-2 rad apart,
+        // beyond the 1e-3 angular term (reported with PHYS-25's PR A; not widened, C13).
+        assert_eq!(
+            crate::faults::credit_zeroed() - before,
+            3,
+            "only the three wide spreads"
+        );
+        let was = crate::faults::set_face_noise_off(true);
+        let off_before = crate::faults::credit_zeroed();
+        for (c, pushes) in TRACED_ZEROINGS {
+            let statics: Vec<StaticPush> = pushes
+                .iter()
+                .map(|&(n, amount)| sp(v(n[0], n[1], n[2]), amount))
+                .collect();
+            kept_character_push(v(c[0], c[1], c[2]), &statics);
+        }
+        let zeroed_off = crate::faults::credit_zeroed() - off_before;
+        crate::faults::set_face_noise_off(was);
+        assert!(zeroed_off > 0, "the tilt rule zeroes some of them");
+    }
+
+    /// A ramp rising towards -x at `deg` (its normal leans to +x, downhill is +x), pushed a
+    /// little, then an oblique steep wall facing (1, 0, 1) that cancels the push into it and
+    /// pops; the push goes into both, and its slide along the wall goes downhill, out of the
+    /// ramp.
+    fn ramp_then_oblique_wall(deg: f32) -> (Vector, [StaticPush; 2]) {
+        let a = deg.to_radians();
+        let ramp = sp(v(a.sin(), a.cos(), 0.0), 0.001);
+        let wall = sp(v(1.0, 0.0, 1.0), 0.04);
+        (v(-0.01, 0.0, -0.03), [ramp, wall])
+    }
+
+    #[test]
+    fn a_slide_downhill_along_a_wall_beside_a_ramp_is_credited() {
+        for deg in [1.0f32, 10.0, 30.0] {
+            let (c, statics) = ramp_then_oblique_wall(deg);
+            assert!(!statics[0].steep && statics[1].steep);
+            let r = kept_character_push(c, &statics);
+            assert!(
+                r.x > 0.009,
+                "{deg}°: the slide along the wall, downhill: {r:?}"
+            );
+            assert!(flat(r).length() <= flat(c).length() + 1e-6, "{deg}°: {r:?}");
+            assert!(
+                flat(r).dot(flat_unit(statics[1].normal)) <= 1e-6,
+                "{deg}°: not out of the wall: {r:?}"
+            );
+            let was = crate::faults::set_face_noise_off(true);
+            let old = kept_character_push(c, &statics);
+            crate::faults::set_face_noise_off(was);
+            assert_eq!(flat(old), Vector::ZERO, "{deg}°: the tilt rule zeroed it");
+        }
+    }
+
+    #[test]
+    fn the_walkable_limit_is_where_the_check_starts() {
+        // The controller's own cliff: at 49.9° the ramp is walkable and never blocks motion
+        // out of it across; at 50.1° it is steep, so the same slide, out of it, is zeroed.
+        let (c, walkable) = ramp_then_oblique_wall(49.9);
+        assert!(!walkable[0].steep);
+        assert!(kept_character_push(c, &walkable).x > 0.009);
+        let (c, steep) = ramp_then_oblique_wall(50.1);
+        assert!(steep[0].steep);
+        assert_eq!(flat(kept_character_push(c, &steep)), Vector::ZERO);
+    }
+
+    #[test]
+    fn over_a_jittered_sweep_a_slide_along_one_face_is_never_zeroed() {
+        // A floor whose normal leans up to 1e-4 across, and one wall's push split into 2 to 4
+        // contacts whose normals differ by up to 1e-4, in any order, the push into the wall at
+        // 5° to 85°; the wall cancels it and pops up to 1 cm.
+        let mut seed = 0x0000_9a25_0c60_u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / ((1u64 << 24) as f32)
+        };
+        let before = crate::faults::credit_zeroed();
+        for i in 0..20_000 {
+            let face = std::f32::consts::TAU * next();
+            let w = v(face.cos(), 0.0, face.sin());
+            let along = v(-w.z, 0.0, w.x);
+            let into = (5.0 + 80.0 * next()).to_radians();
+            let c = (along * into.cos() - w * into.sin()) * (0.001 + 0.05 * next());
+            let jitter = |r: f32, s: f32| (r * 2.0 - 1.0) * s;
+            let k = 2 + (i % 3);
+            let mut statics = Vec::new();
+            let cancel = -c.dot(w) + 0.01 * next();
+            for _ in 0..k {
+                let n = w + along * jitter(next(), 1e-4) + UP * jitter(next(), 1e-4);
+                statics.push(sp(n, cancel / k as f32));
+            }
+            let floor = sp(
+                v(jitter(next(), 1e-4), 1.0, jitter(next(), 1e-4)),
+                0.0005 * next(),
+            );
+            statics.insert(i % (k + 1), floor);
+            let r = kept_character_push(c, &statics);
+            assert!(r.is_finite(), "{c:?} {statics:?}");
+            let (rh, ch) = (flat(r), flat(c));
+            assert!(rh.length() <= ch.length() + 1e-6, "{c:?} {statics:?} {r:?}");
+            let slide = along * ch.dot(along);
+            assert!(
+                (rh - slide).length() <= 1e-3 * ch.length() + 2e-6,
+                "the slide, kept: {c:?} {statics:?} {r:?}"
+            );
+        }
+        assert_eq!(crate::faults::credit_zeroed() - before, 0, "no zeroing");
+    }
+
+    /// What `depenetrate` records for a capsule sunk 5 mm into a slab whose face leans `deg`
+    /// from level, with the walkable limit at `max_deg`.
+    fn statics_on_a_slope(deg: f32, max_deg: f32) -> Vec<StaticPush> {
+        use crate::{BodyDesc, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, ShapeRef};
+        use euc_math::{DVec3, Quat, Vec3};
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let a = deg.to_radians();
+        // The face's normal; the slab's centre half its depth behind a face through the origin.
+        let n = v(-a.sin(), a.cos(), 0.0);
+        let slab = world
+            .create_body(&BodyDesc {
+                rotation: Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), a),
+                ..BodyDesc::fixed(WorldPos(DVec3::new(
+                    f64::from(-n.x) * 0.5,
+                    f64::from(-n.y) * 0.5,
+                    0.0,
+                )))
+            })
+            .unwrap();
+        world
+            .attach_collider(
+                slab,
+                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(5.0, 0.5, 5.0))),
+            )
+            .unwrap();
+        let q = world.query();
+        let shape = CharacterShape::default();
+        let ctx = Ctx {
+            query: &q,
+            capsule: Capsule::new_y(shape.half_height, shape.radius),
+            skin: shape.skin,
+            cos_max_slope: max_deg.to_radians().cos(),
+            filter: QueryFilter::default(),
+        };
+        // The lower sphere's centre `radius − 5 mm` off the face: sunk 5 mm.
+        let centre = n * (shape.radius - 0.005) + UP * shape.half_height;
+        let (_, pushes) = ctx.depenetrate(centre);
+        pushes.statics.as_slice().to_vec()
+    }
+
+    #[test]
+    fn depenetration_marks_a_push_steep_by_the_moves_walkable_limit() {
+        for (deg, max_deg, steep) in [
+            (45.0, 50.0, false),
+            (55.0, 50.0, true),
+            (55.0, 60.0, false),
+            (49.0, 48.0, true),
+        ] {
+            let statics = statics_on_a_slope(deg, max_deg);
+            assert!(!statics.is_empty(), "{deg}° under {max_deg}°: pushed out");
+            for s in &statics {
+                assert_eq!(s.steep, steep, "{deg}° under {max_deg}°: {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ramps_step_out_of_a_wall_is_within_the_tolerance() {
+        // The wall first cancels the push into it, leaving the slide along it; then a 30° ramp
+        // (walkable) whose direction across is 60° from the wall's takes back 2 mm of its push
+        // and moves the credit 1 mm out of the wall: within the walkable sum, not zeroed.
+        let c = v(0.01, 0.0, 0.01);
+        let wall = sp(v(-1.0, 0.0, 0.0), 0.02);
+        let a = 30f32.to_radians();
+        let across = v(-0.5, 0.0, -(0.75f32.sqrt()));
+        let ramp = sp(across * a.sin() + UP * a.cos(), 0.004);
+        assert!(wall.steep && !ramp.steep);
+        let r = kept_character_push(c, &[wall, ramp]);
+        assert!(r.x < -0.0009, "out of the wall by the ramp's step: {r:?}");
+        assert!(r.z > 0.008, "the slide kept: {r:?}");
     }
 }

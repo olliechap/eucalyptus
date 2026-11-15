@@ -848,6 +848,14 @@ push; the built continuous tilt allowance is confirmed in its place, with no cap
 cliff at the walkable limit, it is tighter on walkable ground (`b·|n_y|`, not `b`), and it
 checks every opposing contact; it can never make the credit longer than the push across.
 Security's sign-off on the rule, the allowance and `motion.rs`'s doc is in that review.
+**Superseded (delegated review, 2026-11-15), `reviews/phys25-plan-review.md` C6:** that
+confirmation of the tilt allowance is withdrawn. The tilt design zeroes legitimate credit on a
+walkable slope beside an oblique wall, and on normal noise between contacts on one face. The
+final check now covers only steep opposing contacts (`StaticPush::steep`, the controller's
+walkable test), with tolerance `1e-6 + Σ_{walkable} b + 1e-3·|r|`; the pass is unchanged. Of
+PR #437's 51 traced zeroings, 48 are now credited; 3 with wall contacts 1.2e-3 to 1.2e-2 rad
+apart stay zeroed. `faults::set_face_noise_off` (`EUC_PHYSICS_BEFORE=facenoise`) restores the
+tilt rule for the switch matrix. Built in PHYS-25's PR A.
 - **The rule.** `depenetrate` records its static pushes one by one (`StaticPush`, at most
   eight, a fixed array), and `kept_character_push(c, statics)` makes one pass over them in
   order: against each wall the credit still points into, it keeps the slide along the wall in
