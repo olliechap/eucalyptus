@@ -966,17 +966,20 @@ impl Fleet for AgonesFleet {
 
 /// The services' start-up check of the fleet API (D1). A fault is returned, and the service
 /// stops with its fixed message; ready returns at once; a transient answer returns too, and a
-/// task retries with a growing wait up to [`SELF_CHECK_MAX_WAIT`], logging at most once a
-/// minute, until the API answers. `health` holds the last result for `/healthz`.
+/// task retries with a growing wait up to [`SELF_CHECK_MAX_WAIT`] until the API answers.
+/// `health` holds the last result for `/healthz`. Each outcome is one fixed line given to
+/// `report` (the binary writes it to stderr); while the API stays unreachable, at most one line
+/// a minute.
 pub async fn check_fleet_api(
     fleet: Arc<AgonesFleet>,
     health: FleetApiHealth,
     first_wait: Duration,
+    report: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<(), FleetError> {
     match fleet.self_check().await {
         SelfCheck::Ready => {
             health.set(FleetApiStatus::Ok);
-            tracing::info!("fleet API self-check: ready");
+            report("fleet API self-check: ready");
             Ok(())
         }
         SelfCheck::Fault(err) => {
@@ -985,27 +988,27 @@ pub async fn check_fleet_api(
         }
         SelfCheck::Transient => {
             health.set(FleetApiStatus::Unreachable);
-            tracing::warn!("fleet API self-check: the API is unreachable; retrying");
+            report("fleet API self-check: the API is unreachable; retrying");
             tokio::spawn(async move {
                 let mut wait = first_wait;
-                let mut warned = tokio::time::Instant::now();
+                let mut reported = tokio::time::Instant::now();
                 loop {
                     tokio::time::sleep(wait).await;
                     match fleet.self_check().await {
                         SelfCheck::Ready => {
                             health.set(FleetApiStatus::Ok);
-                            tracing::info!("fleet API self-check: ready");
+                            report("fleet API self-check: ready");
                             return;
                         }
                         SelfCheck::Fault(err) => {
                             health.set(FleetApiStatus::Refused);
-                            tracing::error!(%err, "fleet API self-check: refused");
+                            report(&format!("fleet API self-check: refused: {err}"));
                             return;
                         }
                         SelfCheck::Transient => {
-                            if warned.elapsed() >= Duration::from_secs(60) {
-                                warned = tokio::time::Instant::now();
-                                tracing::warn!("fleet API self-check: still unreachable");
+                            if reported.elapsed() >= Duration::from_secs(60) {
+                                reported = tokio::time::Instant::now();
+                                report("fleet API self-check: still unreachable; retrying");
                             }
                         }
                     }

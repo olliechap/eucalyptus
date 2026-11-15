@@ -308,7 +308,12 @@ fn the_self_check_reads_every_outcome() {
     let check = |api: &FakeApi, volume: &Volume| {
         let health = FleetApiHealth::default();
         let fleet = std::sync::Arc::new(fleet(api, volume));
-        let got = rt.block_on(check_fleet_api(fleet, health.clone(), Duration::from_millis(50)));
+        let got = rt.block_on(check_fleet_api(
+            fleet,
+            health.clone(),
+            Duration::from_millis(50),
+            |_: &str| {},
+        ));
         (got, health)
     };
 
@@ -357,9 +362,20 @@ fn the_self_check_reads_every_outcome() {
         .unwrap(),
     );
     let health = FleetApiHealth::default();
-    let got = rt.block_on(check_fleet_api(fleet, health.clone(), Duration::from_millis(50)));
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    let got = rt.block_on(check_fleet_api(
+        fleet,
+        health.clone(),
+        Duration::from_millis(50),
+        move |line: &str| sink.lock().unwrap().push(line.to_string()),
+    ));
     assert_eq!(got, Ok(()));
     assert_eq!(health.get(), FleetApiStatus::Unreachable);
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["fleet API self-check: the API is unreachable; retrying"]
+    );
 
     // A 503, then the API answers: the background retry turns it ready.
     let api = FakeApi::start_tls(
@@ -375,7 +391,8 @@ fn the_self_check_reads_every_outcome() {
     let health = FleetApiHealth::default();
     rt.block_on(async {
         let fleet = std::sync::Arc::new(fleet_for(&api, &volume));
-        let got = check_fleet_api(fleet, health.clone(), Duration::from_millis(50)).await;
+        let got =
+            check_fleet_api(fleet, health.clone(), Duration::from_millis(50), |_: &str| {}).await;
         assert_eq!(got, Ok(()));
         assert_eq!(health.get(), FleetApiStatus::Unreachable);
         for _ in 0..100 {

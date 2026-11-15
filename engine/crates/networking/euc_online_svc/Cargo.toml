@@ -18,6 +18,11 @@ ships = false
 # (euc_build's DEV_ONLY_FEATURES refuses `tools`).
 tools = ["euc_online/tools"]
 
+# The local kind cluster's CA and certificates (ONLN-18, C16): tools builds only, never shipped.
+[[bin]]
+name = "euc-local-certs"
+required-features = ["tools"]
+
 [dependencies]
 euc_online = { workspace = true }
 # Connect tokens for private sessions (ONLN-04): `Key` and, through euc_online, `TokenMinter`.

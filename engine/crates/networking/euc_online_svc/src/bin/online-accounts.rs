@@ -427,6 +427,7 @@ fn main() {
                         fleet,
                         health.clone(),
                         std::time::Duration::from_secs(1),
+                        |line: &str| eprintln!("online-accounts: {line}"),
                     )
                     .await
                     .map_err(|e| format!("fleet API self-check: {e}"))?;

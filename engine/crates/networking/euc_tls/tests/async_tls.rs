@@ -74,6 +74,8 @@ async fn an_async_round_trip_negotiates_h2_and_reports_the_certificate() {
         .await
         .unwrap();
     assert_eq!(tls.alpn(), Some(H2));
+    // The client sees the leaf the server serves.
+    assert_eq!(tls.peer_cert_info(), Some(info));
     round_trip(&mut tls).await;
     tls.shutdown().await.unwrap();
     assert_eq!(task.await.unwrap().unwrap(), Some(H2.to_vec()));
