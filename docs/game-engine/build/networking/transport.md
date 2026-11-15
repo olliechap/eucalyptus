@@ -1141,8 +1141,28 @@ ruling).
   - `euc_netcode` (`tests/plugins.rs`): `every_tick_rate_choice_drains_the_io_inboxes_often_enough`.
   - `bench_full_inbox_150_udp` (`euc_transport/tests/bench.rs`, review F6): the endpoint's
     poll and flush a tick with one IO thread and 150 connected clients each sending 33 input
-    datagrams a 60 Hz tick (4,950 opened a tick). FULL_INBOX_RESULT
-  - Mutations (review F1), each caught by the named test: MUTATIONS
+    datagrams a 60 Hz tick (4,950 opened a tick). Three release runs on the quiet host
+    (headers in `ci-logs/tran19-bench/f5/full-*.log`): median 2.73 to 2.77 ms, p99 4.37 to
+    4.81 ms, worst 5.53 to 6.22 ms, against the 12 ms P6 server tick; every datagram reached
+    the endpoint, with 0 drops at every stage. It does not gate TRAN-19; if a game's tick has no
+    room for it, the knob is `net.recv_datagrams_per_s` (a separate ruling).
+  - Mutations (review F1), each caught by the named test (`ci-logs/tran19-mutations-*.log`,
+    on the head tree, restored clean):
+    - `limits` from the full inbox, so the flood budgets scale;
+    - `io_slots` without the unconfirmed share;
+    - the connections not divided by the thread count;
+    - the upper clamp removed;
+    - the lower clamp removed;
+    - `IO_DRAIN_HZ` at 120;
+    - the cap's warning one connection early;
+
+    all caught by `io_slots_scale_with_the_connections_a_thread_serves`;
+    - `bind` with `IO_SLOTS` instead of `io_slots`;
+    - `SocketInfo::io_slots` reported as 0;
+
+    both caught by `a_default_server_queues_a_drain_from_150_clients_at_the_bound`;
+    - a 30 Hz `netcode.tick_hz` choice, caught by
+      `every_tick_rate_choice_drains_the_io_inboxes_often_enough`.
 - **Bench (TRAN-18 review item).** 10 release runs of `bench_server_tick_150_udp` on a quiet
   4-core host (the other threads held their runs), one IO thread of 5,404 slots; each run has
   500 ticks of each kind, so each line has 10 runs. Logs: `ci-logs/tran19-bench/` in the
@@ -1169,7 +1189,16 @@ ruling).
     and the honest datagrams behind it go with it. It is not an IO-thread shortfall, so the
     inbox sizing cannot fix it; main's build lost the same way in the comparison (16 and 8 in
     one run). See the Resolution (delegated review) above and TRAN-27.
-  - **Reruns with host headers (review F5).** RERUNS
+  - **Reruns with host headers (review F5).** 5 more release runs on the quiet host, each log
+    headed with commit and tree, CPU (Intel Xeon @ 2.10 GHz, 4 cores), rustc 1.99.0, kernel
+    6.18.44, `rmem_max` 4,194,304 and `rmem_default` 212,992, and the load; the bench prints the
+    receive buffer the OS kept, 4,096 KB (`ci-logs/tran19-bench/f5/acht-*.log`). The code is
+    the head's; only docs changed after. 0 inbox drops in all 5. The flood adds 0.140 to 0.160
+    ms (1.16 to 1.33%), the rotating flooder 0.051 to 0.069 ms, the distributed one 0.054 to
+    0.073 ms. 4 of 5 runs lost honest inputs, 8 a tick, in 6 ticks: rotating in `acht-2` to
+    `acht-5` (16 in `acht-5`) and distributed in `acht-4`. Every kind that lost had OS
+    receive-buffer drops in it (53 to 3,585) and a settle that ran out; `acht-1`'s flooded
+    ticks had 426 OS drops and no loss.
 - **Settings.** `net.io_threads`'s help states the new sizing, and `net.max_connections`'s says
   it sizes the IO threads' memory at bind; no setting is added.
 - **Done when.** Its commands pass on the head (`cargo test -p euc_transport`, `xtask ci`). The
