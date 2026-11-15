@@ -155,6 +155,16 @@ fn procs(opened: &Value) -> Vec<Proc> {
 
 /// The `eucalyptus-session` children of `parent` running now.
 fn children_of(parent: u32) -> Vec<Proc> {
+    session_children(parent, false)
+}
+
+/// Children of this process that exited and were never reaped (zombies): a child the host let
+/// go of without killing and waiting for it. Only this process can reap them, so none may stay.
+fn unreaped() -> Vec<Proc> {
+    session_children(std::process::id(), true)
+}
+
+fn session_children(parent: u32, zombies: bool) -> Vec<Proc> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
         let Some(pid) = entry
@@ -170,7 +180,7 @@ fn children_of(parent: u32) -> Vec<Proc> {
         }
         if let Some((state, ppid, start)) = stat(pid)
             && ppid == parent
-            && state != 'Z'
+            && (state == 'Z') == zombies
         {
             out.push(Proc { pid, start });
         }
@@ -300,6 +310,7 @@ fn closing_kills_every_child() {
     // Killed and reaped before the close answers.
     assert_all_gone(&reaper.0, Duration::ZERO, "after session_close");
     assert!(children_of(std::process::id()).is_empty());
+    assert_eq!(unreaped(), [], "children left unreaped after session_close");
     let err = call(&mut server, "session_step", json!({ "session": id })).unwrap_err();
     assert!(err.contains(id), "{err}");
 }
@@ -336,6 +347,7 @@ fn a_failed_open_leaves_no_child() {
     assert!(err.contains("did not start"), "{err}");
     assert_all_gone(&seen, Duration::ZERO, "after a failed open");
     assert!(children_of(me).is_empty());
+    assert_eq!(unreaped(), [], "children left unreaped after a failed open");
     // The failed open holds no place: another opens.
     let opened = call(&mut server, "netsim_open", open_args(1)).unwrap();
     let _reaper = Reaper(procs(&opened));
