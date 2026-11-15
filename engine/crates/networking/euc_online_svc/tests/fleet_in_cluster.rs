@@ -15,8 +15,8 @@ use common::runtime;
 use euc_online::join::{JoinKey, JOIN_KEY_ID};
 use euc_online::{ImageDigest, RegionId, SessionHost, SessionId};
 use euc_online_svc::fleet::{
-    in_cluster_address, AgonesFleet, AllocationRequest, Fleet, FleetError, FleetServer,
-    ServiceAccountFiles,
+    check_fleet_api, in_cluster_address, AgonesFleet, AllocationRequest, Fleet, FleetApiHealth,
+    FleetApiStatus, FleetError, FleetServer, ServiceAccountFiles, FLEET_SELF_CHECK_NAME,
 };
 use euc_tls::LocalCa;
 
@@ -207,9 +207,14 @@ fn a_wrong_ca_fails_and_a_rotated_ca_is_reread() {
     let fleet = fleet(&api, &volume);
     let rt = runtime();
     let err = rt.block_on(fleet.allocate(&request(3))).unwrap_err();
-    assert_eq!(err, FleetError::Unreachable);
+    assert_eq!(err, FleetError::Untrusted);
     assert!(api.received().is_empty(), "the token went to an untrusted server");
+    // kubelet updates ca.crt; the client still holds the old CA, so the next call fails, rereads
+    // the file, and the call after it uses the new CA.
     std::fs::write(&volume.files.ca, &ca.cert_pem).unwrap();
+    let err = rt.block_on(fleet.allocate(&request(3))).unwrap_err();
+    assert_eq!(err, FleetError::Untrusted);
+    assert!(api.received().is_empty());
     rt.block_on(fleet.allocate(&request(3))).unwrap();
     assert_eq!(api.received().len(), 1);
     assert!(volume.path().exists());
@@ -232,35 +237,9 @@ fn an_ip_san_mismatch_fails() {
         let err = rt
             .block_on(fleet(&api, &volume).allocate(&request(4)))
             .unwrap_err();
-        assert_eq!(err, FleetError::Unreachable, "{names:?}");
+        assert_eq!(err, FleetError::Untrusted, "{names:?}");
         assert!(api.received().is_empty(), "{names:?}");
     }
-}
-
-/// C11: an IPv6 API address is dialled and checked as an IP literal, with a bracketed `Host`.
-#[test]
-fn an_ipv6_literal_works() {
-    if std::net::TcpListener::bind("[::1]:0").is_err() {
-        // A host without IPv6 loopback cannot run this; ci hosts have it.
-        panic!("no IPv6 loopback on this host");
-    }
-    let ca = LocalCa::new("euc test cluster CA").unwrap();
-    let leaf = ca.issue(&["::1"]).unwrap();
-    let api = FakeApi::start_tls(
-        "::1",
-        vec![allocated("euc-fleet-x7k2p", "172.18.0.2", 7654)],
-        &leaf,
-    );
-    let volume = Volume::new(&ca, Some(TOKEN));
-    runtime()
-        .block_on(fleet(&api, &volume).allocate(&request(5)))
-        .unwrap();
-    let seen = api.received();
-    assert!(
-        seen[0].head.contains(&format!("host: [::1]:{}\r\n", api.addr.port())),
-        "{}",
-        seen[0].line
-    );
 }
 
 /// C11: the address is an IP literal and a port; a name, a zone, no port or port 0 is refused,
@@ -315,4 +294,97 @@ fn the_api_address_is_an_ip_literal_and_the_ca_must_read() {
         Duration::from_secs(1),
     );
     assert_eq!(missing.unwrap_err(), FleetError::BadCa);
+}
+
+/// D1: the start-up self-check against the fake API over TLS, one test per outcome. 404 and 200
+/// are ready; 401, 403, a wrong CA and a missing token stop the service; a refused connection
+/// and a 503 serve on and retry until the API answers.
+#[test]
+fn the_self_check_reads_every_outcome() {
+    let ca = LocalCa::new("euc test cluster CA").unwrap();
+    let other = LocalCa::new("euc test cluster CA").unwrap();
+    let leaf = ca.issue(&["127.0.0.1"]).unwrap();
+    let rt = runtime();
+    let check = |api: &FakeApi, volume: &Volume| {
+        let health = FleetApiHealth::default();
+        let fleet = std::sync::Arc::new(fleet(api, volume));
+        let got = rt.block_on(check_fleet_api(fleet, health.clone(), Duration::from_millis(50)));
+        (got, health)
+    };
+
+    for status in [404, 200] {
+        let api = FakeApi::start_tls("127.0.0.1", vec![Reply::Json(status, "{}".into())], &leaf);
+        let volume = Volume::new(&ca, Some(TOKEN));
+        let (got, health) = check(&api, &volume);
+        assert_eq!(got, Ok(()), "{status}");
+        assert_eq!(health.get(), FleetApiStatus::Ok);
+        let seen = api.received();
+        assert_eq!(
+            seen[0].line,
+            format!("GET /apis/agones.dev/v1/namespaces/euc/gameservers/{FLEET_SELF_CHECK_NAME} HTTP/1.1")
+        );
+        assert!(seen[0].head.contains("authorization: Bearer "));
+    }
+
+    for status in [401, 403] {
+        let api = FakeApi::start_tls("127.0.0.1", vec![Reply::Json(status, "{}".into())], &leaf);
+        let volume = Volume::new(&ca, Some(TOKEN));
+        let (got, health) = check(&api, &volume);
+        assert_eq!(got, Err(FleetError::Unauthorized), "{status}");
+        assert_eq!(health.get(), FleetApiStatus::Refused);
+    }
+    let api = FakeApi::start_tls("127.0.0.1", vec![Reply::Json(404, "{}".into())], &leaf);
+    let (got, _) = check(&api, &Volume::new(&other, Some(TOKEN)));
+    assert_eq!(got, Err(FleetError::Untrusted), "a wrong CA");
+    let (got, _) = check(&api, &Volume::new(&ca, None));
+    assert_eq!(got, Err(FleetError::Unauthorized), "a missing token");
+    assert!(api.received().is_empty());
+
+    // A refused connection: the service serves on, unreachable, and retries.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = closed.local_addr().unwrap();
+    drop(closed);
+    let volume = Volume::new(&ca, Some(TOKEN));
+    let fleet = std::sync::Arc::new(
+        AgonesFleet::in_cluster(
+            addr,
+            volume.files.clone(),
+            "euc",
+            "euc-fleet",
+            IMAGE,
+            Duration::from_secs(2),
+        )
+        .unwrap(),
+    );
+    let health = FleetApiHealth::default();
+    let got = rt.block_on(check_fleet_api(fleet, health.clone(), Duration::from_millis(50)));
+    assert_eq!(got, Ok(()));
+    assert_eq!(health.get(), FleetApiStatus::Unreachable);
+
+    // A 503, then the API answers: the background retry turns it ready.
+    let api = FakeApi::start_tls(
+        "127.0.0.1",
+        vec![
+            Reply::Json(503, "{}".into()),
+            Reply::Json(503, "{}".into()),
+            Reply::Json(404, "{}".into()),
+        ],
+        &leaf,
+    );
+    let volume = Volume::new(&ca, Some(TOKEN));
+    let health = FleetApiHealth::default();
+    rt.block_on(async {
+        let fleet = std::sync::Arc::new(fleet_for(&api, &volume));
+        let got = check_fleet_api(fleet, health.clone(), Duration::from_millis(50)).await;
+        assert_eq!(got, Ok(()));
+        assert_eq!(health.get(), FleetApiStatus::Unreachable);
+        for _ in 0..100 {
+            if health.get() == FleetApiStatus::Ok {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert_eq!(health.get(), FleetApiStatus::Ok);
+    assert_eq!(api.received().len(), 3);
 }

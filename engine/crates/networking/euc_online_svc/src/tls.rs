@@ -66,13 +66,15 @@ fn read_tls_key_file_as(path: &Path, ids: Option<(u32, u32)>) -> Result<Vec<u8>,
     read_checked(path, true, |meta| check_key_permissions(meta, ids), |_| {})
 }
 
-/// Opens `real`, already canonical, once and without following a final symlink.
+/// Opens `real`, already canonical, once and without following a final symlink. Non-blocking,
+/// so a FIFO at the path cannot stall start-up or a reload before the kind check refuses it
+/// (#438 recheck); a regular file reads as usual.
 #[cfg(unix)]
 fn open_once(real: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(real)
 }
 
@@ -463,6 +465,31 @@ mod tests {
             .unwrap_err()
             .0
             .contains("larger than 64 KiB"));
+    }
+
+    /// A FIFO at the key or certificate path is refused at once, never waited on.
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let d = dir();
+        let fifo = d.path().join("tls.key");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::fs::set_permissions(&fifo, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (done, wait) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let key = read_tls_key_file(&path).map(|_| ());
+            let cert = read_tls_cert_file(&path).map(|_| ());
+            let _ = done.send((key, cert));
+        });
+        let (key, cert) = wait
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reading a FIFO blocked");
+        assert!(key.unwrap_err().0.contains("not a regular file"));
+        assert!(cert.unwrap_err().0.contains("not a regular file"));
     }
 
     /// F1's containment check on the open descriptor: a file opened from another directory is

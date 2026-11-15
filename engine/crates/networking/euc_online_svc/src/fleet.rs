@@ -179,6 +179,86 @@ pub enum FleetError {
     /// In the cluster: the service-account CA could not be read or holds no certificate.
     #[error("the cluster CA could not be read")]
     BadCa,
+    /// In the cluster: the API server's certificate was refused under the cluster CA (an
+    /// unknown issuer, or no IP SAN for the address dialled). Nothing was sent.
+    #[error("the fleet API's certificate was refused")]
+    Untrusted,
+}
+
+/// The game-server name the start-up self-check reads (#438 addendum, D1): a valid object name
+/// no fleet ever uses, so the read is answered 404 once the services may read game servers.
+pub const FLEET_SELF_CHECK_NAME: &str = "euc-fleet-self-check";
+
+/// The longest wait between two self-checks while the API is unreachable.
+pub const SELF_CHECK_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// What the fleet API's start-up check found (D1), reported on `/healthz` for information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FleetApiStatus {
+    /// Not checked yet.
+    Unchecked = 0,
+    /// The services' account read a game server (200 or 404).
+    Ok = 1,
+    /// The API could not be reached or answered 5xx; the check retries.
+    Unreachable = 2,
+    /// The API refused the services: a configuration fault.
+    Refused = 3,
+}
+
+impl FleetApiStatus {
+    /// The `/healthz` field's value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchecked => "unchecked",
+            Self::Ok => "ok",
+            Self::Unreachable => "unreachable",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// The last [`FleetApiStatus`], shared with `/healthz`.
+#[derive(Clone, Debug, Default)]
+pub struct FleetApiHealth(Arc<std::sync::atomic::AtomicU8>);
+
+impl FleetApiHealth {
+    pub fn get(&self) -> FleetApiStatus {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => FleetApiStatus::Ok,
+            2 => FleetApiStatus::Unreachable,
+            3 => FleetApiStatus::Refused,
+            _ => FleetApiStatus::Unchecked,
+        }
+    }
+
+    fn set(&self, status: FleetApiStatus) {
+        self.0
+            .store(status as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// One self-check's verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelfCheck {
+    /// 200 or 404: authenticated and authorized.
+    Ready,
+    /// A configuration fault that a retry cannot fix: stop the service.
+    Fault(FleetError),
+    /// Unreachable, a timeout or a 5xx (or 429): retry.
+    Transient,
+}
+
+/// Reads one answer of the self-check.
+fn verdict(answer: Result<u16, FleetError>) -> SelfCheck {
+    match answer {
+        Ok(200 | 404) => SelfCheck::Ready,
+        Ok(429 | 500..=599) => SelfCheck::Transient,
+        Ok(_) => SelfCheck::Fault(FleetError::Refused),
+        Err(FleetError::Unreachable | FleetError::Timeout | FleetError::Malformed) => {
+            SelfCheck::Transient
+        }
+        Err(err) => SelfCheck::Fault(err),
+    }
 }
 
 /// Where sessions run.
@@ -611,6 +691,31 @@ impl AgonesFleet {
         Self::with_api(api, namespace, fleet, image, timeout)
     }
 
+    /// [`AgonesFleet::in_cluster`] as a pod runs it: the API from `KUBERNETES_SERVICE_HOST`
+    /// and `KUBERNETES_SERVICE_PORT` ([`in_cluster_address`]) and the projected volume at
+    /// [`SERVICE_ACCOUNT_DIR`]. `online-accounts` and the `fleet_probe` example both build
+    /// their fleet here (D2).
+    pub fn in_cluster_from_env(
+        namespace: &str,
+        fleet: &str,
+        image: ImageDigest,
+        timeout: Duration,
+    ) -> Result<Self, FleetError> {
+        let var = |name: &str| std::env::var(name).ok();
+        let api = in_cluster_address(
+            var("KUBERNETES_SERVICE_HOST").as_deref(),
+            var("KUBERNETES_SERVICE_PORT").as_deref(),
+        )?;
+        Self::in_cluster(
+            api,
+            ServiceAccountFiles::default(),
+            namespace,
+            fleet,
+            image,
+            timeout,
+        )
+    }
+
     fn with_api(
         api: Api,
         namespace: &str,
@@ -655,6 +760,17 @@ impl AgonesFleet {
         })
         .to_string()
         .into_bytes()
+    }
+
+    /// One read of [`FLEET_SELF_CHECK_NAME`] through the same call path as allocate and
+    /// release (D1).
+    pub async fn self_check(&self) -> SelfCheck {
+        let path = format!(
+            "/apis/agones.dev/v1/namespaces/{}/gameservers/{FLEET_SELF_CHECK_NAME}",
+            self.namespace
+        );
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        verdict(self.call("GET", &path, &[], deadline).await.map(|(s, _)| s))
     }
 
     /// One request and its reply's status and body, by `deadline`. A general call path
@@ -703,7 +819,7 @@ impl AgonesFleet {
                     Err(euc_tls::TlsError::Handshake(_)) => {
                         tracing::warn!("the fleet API's certificate was refused");
                         api.reload_ca();
-                        return Err(FleetError::Unreachable);
+                        return Err(FleetError::Untrusted);
                     }
                     Err(_) => return Err(FleetError::Unreachable),
                 };
@@ -848,9 +964,101 @@ impl Fleet for AgonesFleet {
     }
 }
 
+/// The services' start-up check of the fleet API (D1). A fault is returned, and the service
+/// stops with its fixed message; ready returns at once; a transient answer returns too, and a
+/// task retries with a growing wait up to [`SELF_CHECK_MAX_WAIT`], logging at most once a
+/// minute, until the API answers. `health` holds the last result for `/healthz`.
+pub async fn check_fleet_api(
+    fleet: Arc<AgonesFleet>,
+    health: FleetApiHealth,
+    first_wait: Duration,
+) -> Result<(), FleetError> {
+    match fleet.self_check().await {
+        SelfCheck::Ready => {
+            health.set(FleetApiStatus::Ok);
+            tracing::info!("fleet API self-check: ready");
+            Ok(())
+        }
+        SelfCheck::Fault(err) => {
+            health.set(FleetApiStatus::Refused);
+            Err(err)
+        }
+        SelfCheck::Transient => {
+            health.set(FleetApiStatus::Unreachable);
+            tracing::warn!("fleet API self-check: the API is unreachable; retrying");
+            tokio::spawn(async move {
+                let mut wait = first_wait;
+                let mut warned = tokio::time::Instant::now();
+                loop {
+                    tokio::time::sleep(wait).await;
+                    match fleet.self_check().await {
+                        SelfCheck::Ready => {
+                            health.set(FleetApiStatus::Ok);
+                            tracing::info!("fleet API self-check: ready");
+                            return;
+                        }
+                        SelfCheck::Fault(err) => {
+                            health.set(FleetApiStatus::Refused);
+                            tracing::error!(%err, "fleet API self-check: refused");
+                            return;
+                        }
+                        SelfCheck::Transient => {
+                            if warned.elapsed() >= Duration::from_secs(60) {
+                                warned = tokio::time::Instant::now();
+                                tracing::warn!("fleet API self-check: still unreachable");
+                            }
+                        }
+                    }
+                    wait = (wait * 2).min(SELF_CHECK_MAX_WAIT);
+                }
+            });
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C11: an IPv6 API address is dialled by its bare literal, checked against the IP SAN under
+    /// that name, and bracketed only in the `Host` header. (The ci host has no IPv6 loopback to
+    /// dial; `euc_tls`'s IP-SAN check is the same for both families.)
+    #[test]
+    fn an_ipv6_api_address_is_named_bare_and_bracketed_in_host() {
+        let ca = euc_tls::LocalCa::new("euc test cluster CA").unwrap();
+        let dir = std::env::temp_dir().join(format!("euc_v6_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ServiceAccountFiles {
+            token: dir.join("token"),
+            ca: dir.join("ca.crt"),
+        };
+        std::fs::write(&files.ca, &ca.cert_pem).unwrap();
+        let addr: SocketAddr = "[fd00:10:96::1]:443".parse().unwrap();
+        let api = InClusterApi::new(addr, files).unwrap();
+        assert_eq!(api.server_name, "fd00:10:96::1");
+        assert_eq!(api.host, "[fd00:10:96::1]:443");
+        let v4 = InClusterApi::new("10.96.0.1:443".parse().unwrap(), api.files.clone()).unwrap();
+        assert_eq!((v4.server_name.as_str(), v4.host.as_str()), ("10.96.0.1", "10.96.0.1:443"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// D1: how each answer of the self-check is read.
+    #[test]
+    fn the_self_check_reads_each_answer() {
+        assert_eq!(verdict(Ok(404)), SelfCheck::Ready);
+        assert_eq!(verdict(Ok(200)), SelfCheck::Ready);
+        for status in [500, 503, 429] {
+            assert_eq!(verdict(Ok(status)), SelfCheck::Transient, "{status}");
+        }
+        assert_eq!(verdict(Ok(400)), SelfCheck::Fault(FleetError::Refused));
+        for err in [FleetError::Unreachable, FleetError::Timeout, FleetError::Malformed] {
+            assert_eq!(verdict(Err(err)), SelfCheck::Transient, "{err}");
+        }
+        for err in [FleetError::Unauthorized, FleetError::Untrusted, FleetError::BadCa] {
+            assert_eq!(verdict(Err(err)), SelfCheck::Fault(err), "{err}");
+        }
+    }
 
     #[test]
     fn only_loopback_http_is_a_base() {
