@@ -165,8 +165,19 @@ that plays a sample mission headless with bots.
   WP that makes it a running counter must move it off this component.
 - Server: `add_journal_replication` adds `narrative.replicate_journal`, which spawns the entity
   while a `MissionJournal` resource exists, rewrites `NetJournal` only when progress changed, and
-  despawns it when the mission goes. A mission with more than 64 objectives is not sent at all;
-  `JournalReplication::error` says why.
+  despawns it when the mission goes. A mission with more than 64 objectives is not sent at all:
+  `JournalReplication::error` says why, `refused` counts it, and one `tracing::warn!` names the
+  mission and its objective count. The cap is checked once per mission and graph, not every tick.
+- Neither system allocates on a tick with nothing to do (module invariant 7): they borrow their
+  resources, and the client's system keeps its query. `tests/journal_net_alloc.rs` counts 600
+  idle ticks against the schedule's own allocations, on the server (no mission, an unchanged
+  mission, after a change, a refused mission) and on a client (no journal, a resolved one, an
+  unresolved one).
+- On the wire: one change sends the whole value once, 55 bytes for the three-objective test
+  mission and at most 220 bytes, plus replication's message header. At most one such message
+  goes out a tick, so a counted objective that changed every tick would cost about 230 B × 60 Hz
+  ≈ 13.8 KB/s against P3's average of 24 KB/s a client; objective changes are event-driven and
+  rare, well under 1 KB/s.
 - Client: `add_journal_follow` adds `narrative.follow_journal`, which resolves the proxy against
   the client's own cooked graph into the `ReplicatedJournal` resource (state, objectives with
   the graph's ids, text and needs, checkpoint, sequence tick). A client whose graph hash differs
@@ -179,10 +190,10 @@ that plays a sample mission headless with bots.
   end); the same over 20% loss with 80 ms latency and jitter on eight seeds, with progress made
   while the joiner connects; a retry, the mission ending and a new one starting; a patched and a
   missing client graph; a graph that loads after the journal arrived; a second
-  `add_journal_replication`; and the cap at exactly 64. The late joiner joins a journal entity
+  `add_journal_replication`; and the cap at exactly 64, with the refusal's count and warning. The late joiner joins a journal entity
   that has been dormant for five seconds. Unit tests cover the list codec at every
-  length, refused lengths, and 10,000 seeded byte strings. Eighteen hand mutations of `net.rs`
-  were each caught.
+  length, refused lengths, and 10,000 seeded byte strings. Hand mutations of `net.rs`
+  (24) were each caught.
 - Not built: branch answers (`choices`), the active dialogue line id, and the mission system
   adding replication by itself (the game's server setup calls `add_journal_replication` after
   `add_mission_system`).

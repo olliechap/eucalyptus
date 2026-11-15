@@ -28,7 +28,7 @@
 
 use std::sync::Arc;
 
-use euc_ecs::{Component, Entity, Resource, SystemDesc, World};
+use euc_ecs::{Component, Entity, QueryState, Resource, SystemDesc, World};
 use euc_reflect::Reflect;
 use euc_replication::{
     NetClass, NetClassDesc, NetReplicate, RegistryError, Replicated, ReplicationRegistryBuilder,
@@ -208,10 +208,7 @@ impl NetJournal {
         let mut objectives = NetObjectives::default();
         for o in &journal.objectives {
             if !objectives.push(o.state, o.count) {
-                return Err(invalid(format!(
-                    "a replicated mission has at most {MAX_NET_OBJECTIVES} objectives, and this one has {}",
-                    journal.objectives.len()
-                )));
+                return Err(too_many(journal.objectives.len()));
             }
         }
         let hash = journal.graph_hash();
@@ -281,6 +278,11 @@ pub struct JournalReplication {
     pub entity: Option<Entity>,
     /// Set while the mission cannot be replicated (too many objectives); no entity exists then.
     pub error: Option<NarrativeError>,
+    /// How many missions were refused for having too many objectives. Each is logged once.
+    pub refused: u32,
+    /// The mission and graph the cap was last checked for, and whether it passed: the check
+    /// (and a refusal's log line and message) happens once per mission, not every tick.
+    checked: Option<(MissionId, [u8; 32], bool)>,
 }
 
 impl Resource for JournalReplication {}
@@ -297,6 +299,8 @@ pub fn add_journal_replication(world: &mut World, class: NetClass) {
         class,
         entity: None,
         error: None,
+        refused: 0,
+        checked: None,
     });
     world.add_system_with(
         SystemDesc {
@@ -309,43 +313,87 @@ pub fn add_journal_replication(world: &mut World, class: NetClass) {
 }
 
 /// Makes the journal entity match the [`MissionJournal`] resource: spawned while there is one,
-/// rewritten when its progress changed, despawned when the mission is gone.
+/// rewritten when its progress changed, despawned when the mission is gone. A tick on which
+/// nothing changed allocates nothing.
 pub fn replicate_journal(world: &mut World) {
-    let Some(mut rep) = world.remove_resource::<JournalReplication>() else {
+    let Some(rep) = world.resource::<JournalReplication>() else {
         return;
     };
-    let captured = world.resource::<MissionJournal>().map(NetJournal::capture);
-    rep.entity = rep.entity.filter(|&e| world.is_alive(e));
-    match captured {
-        Some(Ok(net)) => {
-            rep.error = None;
-            let entity = match rep.entity {
-                Some(e) => e,
-                None => {
-                    let e = world.spawn();
-                    let _ = world.insert(
-                        e,
-                        NetReplicate {
-                            class: rep.class,
-                            template: None,
-                        },
-                    );
-                    rep.entity = Some(e);
-                    e
-                }
-            };
+    let (class, held, checked) = (rep.class, rep.entity, rep.checked);
+    let entity = held.filter(|&e| world.is_alive(e));
+    let journal = world.resource::<MissionJournal>();
+    // The cap, once for each mission and graph.
+    let key = journal.map(|j| (j.mission, j.graph_hash()));
+    let fits = match (key, checked) {
+        (None, _) => None,
+        (Some((m, g)), Some((cm, cg, fits))) if (m, g) == (cm, cg) => Some(fits),
+        (Some((m, g)), _) => {
+            let count = journal.map_or(0, |j| j.objectives.len());
+            let fits = count <= MAX_NET_OBJECTIVES;
+            let error = (!fits).then(|| {
+                tracing::warn!(
+                    mission = %format_args!("{:#034x}", m.0),
+                    objectives = count,
+                    max = MAX_NET_OBJECTIVES,
+                    "mission journal not replicated: too many objectives"
+                );
+                too_many(count)
+            });
+            if let Some(rep) = world.resource_mut::<JournalReplication>() {
+                rep.checked = Some((m, g, fits));
+                rep.refused += u32::from(!fits);
+                rep.error = error;
+            }
+            Some(fits)
+        }
+    };
+    let net = match fits {
+        Some(true) => world
+            .resource::<MissionJournal>()
+            .and_then(|j| NetJournal::capture(j).ok()),
+        _ => None,
+    };
+    let entity = match net {
+        Some(net) => {
+            let entity = entity.unwrap_or_else(|| {
+                let e = world.spawn();
+                let _ = world.insert(
+                    e,
+                    NetReplicate {
+                        class,
+                        template: None,
+                    },
+                );
+                e
+            });
             if world.get::<NetJournal>(entity) != Some(&net) {
                 let _ = world.insert(entity, net);
             }
+            Some(entity)
         }
-        other => {
-            rep.error = other.and_then(Result::err);
-            if let Some(e) = rep.entity.take() {
+        None => {
+            if let Some(e) = entity {
                 let _ = world.despawn(e);
             }
+            None
+        }
+    };
+    if (entity != held || (fits.is_none() && checked.is_some()))
+        && let Some(rep) = world.resource_mut::<JournalReplication>()
+    {
+        rep.entity = entity;
+        if fits.is_none() {
+            // The mission is gone: the next one is checked afresh.
+            rep.checked = None;
+            rep.error = None;
         }
     }
-    world.insert_resource(rep);
+}
+
+fn too_many(count: usize) -> NarrativeError {
+    invalid(format!(
+        "a replicated mission has at most {MAX_NET_OBJECTIVES} objectives, and this one has {count}"
+    ))
 }
 
 /// The server's journal as a client sees it. Read-only: the server owns mission state.
@@ -447,6 +495,8 @@ impl JournalFollow {
     }
 }
 
+type JournalQuery = QueryState<(Entity, &'static NetJournal), ()>;
+
 /// Adds a client's `narrative.follow_journal` system, which resolves missions through
 /// `resolve`. Only clients add it. A second call replaces the resolver and adds no second
 /// system.
@@ -459,52 +509,64 @@ pub fn add_journal_follow(
     if again {
         return;
     }
+    // The system keeps its query, so a tick does not build one.
+    let mut query: Option<JournalQuery> = None;
     world.add_system_with(
         SystemDesc {
             name: FOLLOW_JOURNAL_SYSTEM,
             reads: &[],
             writes: &[],
         },
-        follow_journal,
+        move |world: &mut World| {
+            let query = query.get_or_insert_with(|| world.query());
+            follow(world, query);
+        },
     );
 }
 
 /// Makes [`ReplicatedJournal`] match the replicated [`NetJournal`]: present and current while
 /// the server's journal resolves against the client's graph, absent otherwise. Does nothing
-/// while the wire value is unchanged and resolved.
+/// while the wire value is unchanged and resolved. The system [`add_journal_follow`] adds does
+/// the same without building a query each tick.
 pub fn follow_journal(world: &mut World) {
-    let Some(mut follow) = world.remove_resource::<JournalFollow>() else {
-        return;
-    };
+    let mut query = world.query();
+    follow(world, &mut query);
+}
+
+fn follow(world: &mut World, query: &mut JournalQuery) {
     // One journal entity exists; were there ever two, the lowest entity wins on every client.
-    let net = world
-        .query::<(Entity, &NetJournal)>()
+    let net = query
         .iter(world)
         .min_by_key(|(e, _)| e.to_bits())
         .map(|(_, n)| n.clone());
+    let Some(follow) = world.resource::<JournalFollow>() else {
+        return;
+    };
     // An unresolved journal is tried again every tick: the client's copy of the mission may
     // load, or be replaced by the right one, after the journal arrived.
-    if net != follow.seen || (net.is_some() && follow.sync != JournalSync::Synced) {
-        let (sync, view) = match &net {
-            None => (JournalSync::NoMission, None),
-            Some(n) => match (follow.resolve)(n.mission()) {
-                None => (JournalSync::UnknownMission(n.mission()), None),
-                Some(graph) => match ReplicatedJournal::resolve(n, &graph) {
-                    Some(view) => (JournalSync::Synced, Some(view)),
-                    None => (JournalSync::GraphMismatch(n.mission()), None),
-                },
+    if net == follow.seen && (net.is_none() || follow.sync == JournalSync::Synced) {
+        return;
+    }
+    let (sync, view) = match &net {
+        None => (JournalSync::NoMission, None),
+        Some(n) => match (follow.resolve)(n.mission()) {
+            None => (JournalSync::UnknownMission(n.mission()), None),
+            Some(graph) => match ReplicatedJournal::resolve(n, &graph) {
+                Some(view) => (JournalSync::Synced, Some(view)),
+                None => (JournalSync::GraphMismatch(n.mission()), None),
             },
-        };
-        follow.sync = sync;
-        match view {
-            Some(view) => world.insert_resource(view),
-            None => {
-                world.remove_resource::<ReplicatedJournal>();
-            }
+        },
+    };
+    match view {
+        Some(view) => world.insert_resource(view),
+        None => {
+            world.remove_resource::<ReplicatedJournal>();
         }
+    }
+    if let Some(follow) = world.resource_mut::<JournalFollow>() {
+        follow.sync = sync;
         follow.seen = net;
     }
-    world.insert_resource(follow);
 }
 
 #[cfg(test)]

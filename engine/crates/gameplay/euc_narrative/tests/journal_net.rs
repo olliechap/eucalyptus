@@ -20,9 +20,9 @@ use euc_replication::{
     ReplicationServer,
 };
 use euc_transport::{
-    ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, JitterModel, Key, LinkModel,
-    LoopbackNet, LossModel, NetConditioner, NetInstant, TokenMinter, TokenParams, TransportEvents,
-    USER_DATA_BYTES,
+    BitWriter, ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, JitterModel, Key,
+    LinkModel, LoopbackNet, LossModel, NetCodec, NetConditioner, NetInstant, TokenMinter,
+    TokenParams, TransportEvents, USER_DATA_BYTES,
 };
 
 const HEIST: &str = include_str!("data/heist.mquest");
@@ -300,6 +300,15 @@ fn a_late_joiner_catches_up_to_the_server_journal() {
     assert_eq!(truth.objective(2).unwrap().state, ObjectiveState::Complete);
     assert_eq!(truth.objective(3).unwrap().state, ObjectiveState::Active);
 
+    // What one change puts on the wire: this journal's whole value (three objectives).
+    let mut buf = [0u8; 256];
+    let mut w = BitWriter::new(&mut buf);
+    NetJournal::capture(s.journal())
+        .unwrap()
+        .encode(&mut w)
+        .unwrap();
+    assert_eq!(w.finish(), 55);
+
     // A client joins after all of it and gets the journal as it stands.
     let late = s.join(Some(graph), None);
     assert_eq!(s.clients[late].view(), None);
@@ -520,7 +529,11 @@ fn the_objective_cap_is_exact() {
     );
     assert_eq!(view.objective(1).unwrap().state, ObjectiveState::Active);
 
-    // 65 do not: the server says why and sends nothing, rather than a cut-off journal.
+    assert_eq!(s.world.resource::<JournalReplication>().unwrap().refused, 0);
+
+    // 65 do not: the server says why, once, and sends nothing, rather than a cut-off journal.
+    let warnings = Warnings::default();
+    let _guard = tracing::subscriber::set_default(warnings.clone());
     let mut s = Session::new(&wide(MAX_NET_OBJECTIVES + 1));
     s.join(Some(s.graph.clone()), None);
     s.run(120);
@@ -532,7 +545,67 @@ fn the_objective_cap_is_exact() {
         .unwrap()
         .to_string()
         .contains("at most 64"));
+    assert_eq!(rep.refused, 1, "counted once, not every tick");
     assert_eq!(s.world.query::<&NetJournal>().iter(&s.world).count(), 0);
     assert_eq!(s.clients[0].view(), None);
     assert_eq!(s.clients[0].sync(), JournalSync::NoMission);
+    let logged = warnings.0.lock().unwrap().clone();
+    assert_eq!(logged.len(), 1, "logged once, not every tick: {logged:?}");
+    assert!(logged[0].contains("too many objectives"), "{logged:?}");
+    assert!(logged[0].contains("objectives=65"), "{logged:?}");
+    assert!(
+        logged[0].contains("mission=0x00000000000000000000000000000051"),
+        "{logged:?}"
+    );
+
+    // The same mission started again is a new refusal; a mission that fits clears the error.
+    let again = MissionJournal::new(&s.graph, 9);
+    s.world.remove_resource::<MissionJournal>();
+    s.run(2);
+    assert_eq!(
+        s.world.resource::<JournalReplication>().unwrap().error,
+        None
+    );
+    s.world.insert_resource(again);
+    s.run(2);
+    assert_eq!(s.world.resource::<JournalReplication>().unwrap().refused, 2);
+    assert_eq!(warnings.0.lock().unwrap().len(), 2);
+    let small = cook(HEIST);
+    s.world.insert_resource(MissionJournal::new(&small, 9));
+    s.run(2);
+    let rep = s.world.resource::<JournalReplication>().unwrap();
+    assert!(rep.entity.is_some());
+    assert_eq!((rep.error.clone(), rep.refused), (None, 2));
+}
+
+/// Collects each warning as `message field=value ...`.
+#[derive(Clone, Default)]
+struct Warnings(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Warnings {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Line(String, String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                } else {
+                    self.1 += &format!(" {}={value:?}", field.name());
+                }
+            }
+        }
+        let mut line = Line(String::new(), String::new());
+        event.record(&mut line);
+        self.0.lock().unwrap().push(line.0 + &line.1);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }
