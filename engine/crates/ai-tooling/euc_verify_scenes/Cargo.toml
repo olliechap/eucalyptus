@@ -1,0 +1,31 @@
+[package]
+name = "euc_verify_scenes"
+description = "The verification scenes eucalyptus-session and the net soak share: harness:soak's setup, scripts and plugins."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+# harness:soak (VER-05, MCP-23) is gameplay-net's harness scene with anti-cheat's server plugin on
+# a dev server (`tools` is its `accept_dev`) and the integrity plugin on every client.
+euc_anticheat = { workspace = true, features = ["tools"] }
+euc_anticheat_integrity = { workspace = true }
+euc_ecs = { workspace = true }
+euc_gameplay = { workspace = true }
+euc_gameplay_net = { workspace = true, features = ["tools"] }
+euc_gameplay_weapons = { workspace = true }
+euc_kernel = { workspace = true }
+euc_math = { workspace = true }
+euc_netcode = { workspace = true }
+euc_physics = { workspace = true }
+euc_replication = { workspace = true }
+euc_transport = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

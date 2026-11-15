@@ -19,30 +19,20 @@
 //!   it is wall time on whatever host ran the soak.
 //! - **The limits** come from the specs' budget rows by name ([`SoakBudgets::from_specs`]).
 
-use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::PoisonError;
 
-use euc_anticheat::integrity::{anticheat_channels, AcceptedManifests};
-use euc_anticheat::{
-    AntiCheatHandle, AntiCheatServerConfig, AntiCheatServerPlugin, AntiCheatSettings, InputLimits,
-    MatchId, Severity, SubjectId,
-};
-use euc_anticheat_integrity::{DevNull, IntegrityClientPlugin, ProviderSource};
+use euc_anticheat::{Severity, SubjectId};
 use euc_ecs::{Entity, With, Without, World};
-use euc_gameplay::harness::{wp, GreyboxBuilder};
-use euc_gameplay::{eye_of, look_angles_to};
-use euc_gameplay_net::harness::{self, intent, Scene, Setup, HZ};
-use euc_gameplay_net::{hitreg, make_networked_weapon, NetPawn};
-use euc_gameplay_weapons::{ActiveWeapon, Weapon, WeaponId, WeaponLibrary};
-use euc_kernel::App;
-use euc_math::WorldPos;
+use euc_gameplay_net::harness::{self, Scene, HZ};
+use euc_gameplay_net::NetPawn;
 use euc_netcode::{HitResolved, InterpolationClock, NetcodeConfig, Predicted};
-use euc_physics::{drawn_transform, WorldTransform};
-use euc_replication::{ReplicationPlugin, ReplicationRegistry};
-use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner, TransportPlugin};
+use euc_physics::WorldTransform;
+use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
 use euc_verify::budgets::{parse_budget_table, BudgetRow};
+use euc_verify_scenes::soak::{self, YARD_X, YARD_Z};
+pub use euc_verify_scenes::soak::{LOOP, SCENE};
 use serde::Serialize;
 
 use crate::{
@@ -50,10 +40,6 @@ use crate::{
     OutOfBoundsDetector, SoftLockDetector, StuckDetector,
 };
 
-/// The scene's name in every report, so its numbers are never read as a game's.
-pub const SCENE: &str = "harness:soak";
-/// Ticks in one script loop.
-pub const LOOP: u64 = 600;
 /// Ticks the players stand still before the end state is compared.
 pub const SETTLE_TICKS: u64 = 240;
 /// Per-second rows a report keeps: the newest, in a ring.
@@ -87,10 +73,6 @@ pub const END_STATE_M: f64 = 0.05;
 pub const REPLICATION_SPEC: &str = "docs/game-engine/modules/networking/replication.md";
 pub const PREDICTION_SPEC: &str =
     "docs/game-engine/modules/networking/prediction-lag-compensation.md";
-
-/// The yard: the course's open floor west of its features, walled on four sides.
-const YARD_X: (f64, f64) = (-19.0, 8.5);
-const YARD_Z: (f64, f64) = (-2.0, 20.0);
 
 /// A fault a test injects to show the run fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -538,179 +520,6 @@ impl SoakReport {
     }
 }
 
-// ---------- the scene ----------
-
-thread_local! {
-    /// Set once the measured time is over: every script lets go of its buttons.
-    static IDLE: Cell<bool> = const { Cell::new(false) };
-    static SERVER: RefCell<Option<(AntiCheatHandle, Vec<&'static str>)>> = const { RefCell::new(None) };
-}
-
-fn pair_phase(i: usize) -> u64 {
-    37 * (i / 2) as u64
-}
-
-/// Each player's buttons at script tick `t`. Both players of a pair keep the same phase, so
-/// they walk into each other, push, and back off together before either jumps.
-pub fn script(i: usize, t: u64) -> &'static [&'static str] {
-    if IDLE.with(Cell::get) {
-        return &[];
-    }
-    match (t + pair_phase(i)) % LOOP {
-        0..90 => &["move_forward", "fire"],
-        90..96 => &["move_forward"],
-        96..120 => &["move_back", "fire"],
-        120..126 => &["move_back", "jump"],
-        126..150 => &["move_back"],
-        150..180 => &["move_left"],
-        180..240 => &["move_right", "fire"],
-        240..270 => &["move_left"],
-        270..330 => &["fire"],
-        330..360 => &["move_forward", "sprint"],
-        360..420 => &["move_back", "crouch"],
-        420..450 => &["move_right"],
-        450..510 => &["move_left", "fire"],
-        510..540 => &["move_right"],
-        540..575 => &["fire"],
-        575..580 => &["reload"],
-        _ => &[],
-    }
-}
-
-fn moves(buttons: &[&str]) -> bool {
-    buttons.iter().any(|b| b.starts_with("move_"))
-}
-
-/// Pair `i / 2` along x: one player at z = 5 facing +Z, its partner 8 m further on facing back.
-pub fn place(i: usize) -> (WorldPos, f32) {
-    let x = -16.0 + 3.2 * (i / 2) as f64;
-    if i.is_multiple_of(2) {
-        (wp(x, 0.0, 5.0), std::f32::consts::PI)
-    } else {
-        (wp(x, 0.0, 13.0), 0.0)
-    }
-}
-
-/// A client's look: at the chest of the nearest other player as this client draws it.
-fn aim(world: &mut World, _i: usize) -> Option<(f32, f32)> {
-    let own = world
-        .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
-        .iter(world)
-        .next()?;
-    let at = world.get::<WorldTransform>(own)?.position;
-    let remote: Vec<Entity> = world
-        .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
-        .iter(world)
-        .collect();
-    let target = remote
-        .into_iter()
-        .filter_map(|e| drawn_transform(world, e))
-        .min_by(|a, b| {
-            a.position
-                .relative_to(at)
-                .length()
-                .total_cmp(&b.position.relative_to(at).length())
-        })?;
-    let point = target
-        .position
-        .offset(
-            target
-                .rotation
-                .rotate(euc_math::Vec3::new(0.0, hitreg::CHEST_Y, 0.0)),
-        );
-    let eye = eye_of(world, own)?;
-    Some(look_angles_to(world, own, eye, point))
-}
-
-fn yard(world: &mut World) {
-    let (x0, x1) = YARD_X;
-    let (z0, z1) = YARD_Z;
-    GreyboxBuilder::new()
-        .block(wp(x0 - 1.0, 0.0, z0 - 1.0), wp(x0, 4.0, z1 + 1.0), 0)
-        .block(wp(x1, 0.0, z0 - 1.0), wp(x1 + 1.0, 4.0, z1 + 1.0), 0)
-        .block(wp(x0, 0.0, z0 - 1.0), wp(x1, 4.0, z0), 0)
-        .block(wp(x0, 0.0, z1), wp(x1, 4.0, z1 + 1.0), 0)
-        .spawn(world);
-}
-
-fn server_world(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
-    yard(world);
-    hitreg::arsenal(world);
-    let Some(class) = reg.class("weapon") else {
-        return;
-    };
-    let Some(library) = world.resource::<WeaponLibrary>().cloned() else {
-        return;
-    };
-    for (p, &pawn) in pawns.iter().enumerate() {
-        let weapon = world.spawn();
-        let _ = world.insert(
-            weapon,
-            Weapon::new(WeaponId(0), pawn, &library).with_seed(0x50AC + p as u64),
-        );
-        let _ = world.insert(pawn, ActiveWeapon(weapon));
-        let _ = make_networked_weapon(world, weapon, pawn, 0, class);
-    }
-}
-
-fn client_world(world: &mut World) {
-    yard(world);
-    hitreg::arsenal(world);
-}
-
-fn server_plugins(app: &mut App, replication: &ReplicationPlugin, transport: &TransportPlugin) {
-    let settings = AntiCheatSettings {
-        integrity_required: true,
-        heartbeat_s: 5,
-        ..AntiCheatSettings::default()
-    };
-    let mut config =
-        AntiCheatServerConfig::from_settings(MatchId(5), HZ, settings, AcceptedManifests::new());
-    config.accept_dev = true;
-    let Ok(plugin) = AntiCheatServerPlugin::new(replication, transport.poll_time(), config) else {
-        return;
-    };
-    let schema = intent().layout.schema().clone();
-    if plugin
-        .register_engine_validators(&schema, InputLimits::default())
-        .is_err()
-        || plugin.install(app).is_err()
-    {
-        return;
-    }
-    let validators = plugin
-        .handle()
-        .server(|s| s.validators().collect::<Vec<_>>())
-        .unwrap_or_default();
-    SERVER.with(|s| *s.borrow_mut() = Some((plugin.handle(), validators)));
-}
-
-fn client_plugins(app: &mut App, replication: &ReplicationPlugin, transport: &TransportPlugin) {
-    if let Ok(plugin) = IntegrityClientPlugin::new(
-        replication,
-        transport.poll_time(),
-        ProviderSource::Ready(Box::new(DevNull::new())),
-    ) {
-        let _ = plugin.install(app);
-    }
-}
-
-/// The scene's setup: the yard, a rifle each, the script, the aim and anti-cheat on both ends.
-pub fn setup() -> Setup {
-    Setup {
-        script: |_| &[],
-        server: server_world,
-        client: client_world,
-        place: Some(place),
-        script_for: Some(script),
-        aim: Some(aim),
-        channels: Some(anticheat_channels),
-        server_plugins: Some(server_plugins),
-        client_plugins: Some(client_plugins),
-        ..Setup::pawn()
-    }
-}
-
 /// Client `client`'s link seed: the run's seed and the client, mixed (SplitMix64's finaliser).
 fn link_seed(seed: u64, client: usize) -> u64 {
     let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(client as u64 + 1));
@@ -944,8 +753,8 @@ impl Detectors {
 #[allow(clippy::disallowed_methods, clippy::too_many_lines)]
 pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let wall = std::time::Instant::now();
-    IDLE.with(|idle| idle.set(false));
-    SERVER.with(|s| s.borrow_mut().take());
+    soak::set_idle(false);
+    soak::take_anticheat();
     let n = config.clients;
     let mut report = SoakReport {
         scene: SCENE,
@@ -970,8 +779,8 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         },
         wall_s: 0.0,
     };
-    let mut scene = Scene::with_conditioners(n, |i| conditioner(config, i), false, setup());
-    let anticheat = SERVER.with(|s| s.borrow_mut().take());
+    let mut scene = Scene::with_conditioners(n, |i| conditioner(config, i), false, soak::setup());
+    let anticheat = soak::take_anticheat();
     if let Err(why) = scene.try_connect_and_own() {
         report.not_started = Some(why);
         judge(&mut report);
@@ -1206,7 +1015,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     }
                     t.pushed = Some(pushed);
                 }
-                let buttons = script(i, frame);
+                let buttons = soak::script(i, frame);
                 let on_ground = p[1] < 0.05;
                 let in_bounds = (YARD_X.0 - 1.0..=YARD_X.1 + 1.0).contains(&p[0])
                     && (YARD_Z.0 - 1.0..=YARD_Z.1 + 1.0).contains(&p[2]);
@@ -1232,9 +1041,9 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                             reachable,
                         }],
                     },
-                    input_active: moves(buttons),
+                    input_active: soak::moves(buttons),
                     // Pushing against a partner or a wall is the script, not a stuck pawn.
-                    idle_intended: !moves(buttons),
+                    idle_intended: !soak::moves(buttons),
                     falling: !on_ground,
                     ground_height: Some(0.0),
                     kill_z: -10.0,
@@ -1339,7 +1148,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     }
 
     // Everyone stands still; then every client's players are where the server's are.
-    IDLE.with(|idle| idle.set(true));
+    soak::set_idle(true);
     for frame in 0..SETTLE_TICKS {
         if frame == SETTLE_TICKS / 2
             && let Some(Fault::MovedCopy { client }) = config.fault
@@ -1444,7 +1253,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     report.server_tick_time.samples = tick_us.len();
     judge(&mut report);
     report.wall_s = wall.elapsed().as_secs_f64();
-    IDLE.with(|idle| idle.set(false));
+    soak::set_idle(false);
     report
 }
 

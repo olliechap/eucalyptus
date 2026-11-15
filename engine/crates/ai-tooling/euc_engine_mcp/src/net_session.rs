@@ -23,12 +23,10 @@ use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
 use euc_ecs::{Entity, With, World};
-use euc_gameplay_net::harness::{self, Scene, Setup, DT};
+use euc_gameplay_net::harness::{self, Client, Scene, Setup, DT};
 use euc_gameplay_net::NetPawn;
 use euc_netcode::{InterpolationClock, Predicted};
-use euc_transport::{
-    DisconnectReason, JitterModel, LinkModel, LossModel, NetConditioner, TransportStats,
-};
+use euc_transport::{DisconnectReason, JitterModel, LinkModel, LossModel, NetConditioner};
 use serde_json::{json, Value};
 
 use crate::sessions::{lock, session_arg, state_hash, RecordedCall, Sessions, SharedSessions};
@@ -68,7 +66,7 @@ impl Default for LinkArgs {
 
 impl LinkArgs {
     /// Reads and bounds a link object at `pointer`. Nothing is built from a refused link.
-    fn parse(value: Option<&Value>, pointer: &str) -> Result<Self, ToolError> {
+    pub(crate) fn parse(value: Option<&Value>, pointer: &str) -> Result<Self, ToolError> {
         let Some(value) = value else {
             return Ok(Self::default());
         };
@@ -107,7 +105,7 @@ impl LinkArgs {
         Ok(link)
     }
 
-    fn conditioner(&self, seed: u64) -> NetConditioner {
+    pub(crate) fn conditioner(&self, seed: u64) -> NetConditioner {
         NetConditioner::symmetric(
             LinkModel {
                 latency_ms: self.latency_ms,
@@ -132,7 +130,7 @@ impl LinkArgs {
         )
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         json!({
             "latency_ms": self.latency_ms,
             "jitter_ms": self.jitter_ms,
@@ -144,7 +142,7 @@ impl LinkArgs {
 
 /// Client `i`'s conditioner seed: the session's seed and the client, mixed (SplitMix64's
 /// finaliser), so no two links share a stream.
-fn link_seed(seed: u64, client: usize) -> u64 {
+pub(crate) fn link_seed(seed: u64, client: usize) -> u64 {
     let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(client as u64 + 1));
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -159,7 +157,7 @@ pub enum Side {
 }
 
 impl Side {
-    fn parse(text: Option<&str>, clients: usize) -> Result<Self, ToolError> {
+    pub(crate) fn parse(text: Option<&str>, clients: usize) -> Result<Self, ToolError> {
         let bad = || {
             ToolError::invalid(
                 "/side",
@@ -248,7 +246,7 @@ pub(crate) struct NetSession {
     reconnects: u64,
 }
 
-fn poisoned<T>(result: Result<T, PoisonError<T>>) -> T {
+pub(crate) fn poisoned<T>(result: Result<T, PoisonError<T>>) -> T {
     result.unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -346,10 +344,7 @@ impl NetSession {
 
     fn pawn_axis(&self, side: Side, player: usize, axis: usize) -> Option<f64> {
         let pawn = self.pawn(side, player)?;
-        self.with_world(side, |world| {
-            let t = world.get::<euc_physics::WorldTransform>(pawn)?;
-            Some([t.position.0.x, t.position.0.y, t.position.0.z][axis])
-        })
+        self.with_world(side, |world| axis_of(world, pawn, axis))
     }
 
     fn set_link(&mut self, client: usize, link: LinkArgs) -> Result<(), ToolError> {
@@ -366,50 +361,9 @@ impl NetSession {
         Ok(())
     }
 
-    fn client_transport(&self, client: usize) -> Option<TransportStats> {
-        let endpoint = poisoned(self.scene.clients[client]._endpoint.lock());
-        endpoint
-            .connections()
-            .find(|c| c.is_connected())
-            .map(|c| c.stats().clone())
-    }
-
     fn stats(&self, id: &str) -> Value {
         let clients: Vec<Value> = (0..self.clients())
-            .map(|i| {
-                let client = &self.scene.clients[i];
-                let transport = self.client_transport(i);
-                let prediction = client.netcode.inspect(|p, _, _| p.stats().clone());
-                let (delay_ms, interp) = {
-                    let world = poisoned(client.world.lock());
-                    world
-                        .resource::<InterpolationClock>()
-                        .map_or((None, None), |clock| {
-                            (Some(clock.delay_ms()), Some(clock.stats()))
-                        })
-                };
-                let synced = client.netcode.clock_sync().is_some_and(|s| s.is_synced());
-                json!({
-                    "client": i,
-                    "connected": transport.is_some(),
-                    "synced": synced,
-                    "owns_pawn": self.scene.own_pawn(i).is_some(),
-                    "link": self.links[i].json(),
-                    "rtt_ms": transport.as_ref().map(|t| t.srtt_ms),
-                    "jitter_ms": transport.as_ref().map(|t| t.jitter_ms),
-                    "loss_pct": transport.as_ref().map(|t| t.loss_ratio * 100.0),
-                    "up_bytes_per_s": transport.as_ref().map(|t| t.send_bytes_per_sec),
-                    "down_bytes_per_s": transport.as_ref().map(|t| t.recv_bytes_per_sec),
-                    "up_bytes": transport.as_ref().map(|t| t.bytes_sent),
-                    "down_bytes": transport.as_ref().map(|t| t.bytes_received),
-                    "rollbacks": prediction.as_ref().map(|p| p.rollbacks),
-                    "resimulated_ticks": prediction.as_ref().map(|p| p.ticks_resimulated),
-                    "resyncs": prediction.as_ref().map(|p| p.resyncs),
-                    "interp_delay_ms": delay_ms,
-                    "interp_frames": interp.map(|s| s.frames),
-                    "interp_starved_frames": interp.map(|s| s.starved_frames),
-                })
-            })
+            .map(|i| client_row(&self.scene.clients[i], i, &self.links[i]))
             .collect();
         let server = {
             let endpoint = poisoned(self.scene.server_endpoint.lock());
@@ -437,28 +391,7 @@ impl NetSession {
     }
 
     fn observe(&self, id: &str, side: Side) -> Result<Value, ToolError> {
-        let pawns = self.with_world(side, |world| {
-            let mut rows: Vec<(u64, Value)> = world
-                .query_filtered::<Entity, With<NetPawn>>()
-                .iter(world)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .filter_map(|e| {
-                    let t = world.get::<euc_physics::WorldTransform>(e)?;
-                    let p = t.position.0;
-                    Some((
-                        e.to_bits(),
-                        json!({
-                            "entity": e.agent_id(),
-                            "pos": [p.x, p.y, p.z],
-                            "predicted": world.get::<Predicted>(e).is_some(),
-                        }),
-                    ))
-                })
-                .collect();
-            rows.sort_by_key(|row| row.0);
-            rows.into_iter().map(|row| row.1).collect::<Vec<_>>()
-        });
+        let pawns = self.with_world(side, pawn_rows);
         Ok(json!({
             "session": id,
             "side": side.name(),
@@ -530,12 +463,97 @@ impl NetSession {
     }
 }
 
-fn scene_setup(name: &str) -> Result<(&'static str, Setup), ToolError> {
+pub(crate) fn scene_setup(name: &str) -> Result<(&'static str, Setup), ToolError> {
     match name {
         "course" => Ok(("harness:course", Setup::pawn())),
         "hitreg" => Ok(("harness:hitreg", euc_gameplay_net::hitreg::setup())),
-        _ => Err(ToolError::invalid("/scene", "must be `course` or `hitreg`")),
+        "soak" => Ok((
+            euc_verify_scenes::soak::SCENE,
+            euc_verify_scenes::soak::setup(),
+        )),
+        _ => Err(ToolError::invalid(
+            "/scene",
+            "must be `course`, `hitreg` or `soak`",
+        )),
     }
+}
+
+/// One client's row of `netsim_stats`: its connection, sync, pawn, link, transport numbers,
+/// prediction and interpolation.
+pub(crate) fn client_row(client: &Client, i: usize, link: &LinkArgs) -> Value {
+    let transport = poisoned(client._endpoint.lock())
+        .connections()
+        .find(|c| c.is_connected())
+        .map(|c| c.stats().clone());
+    let prediction = client.netcode.inspect(|p, _, _| p.stats().clone());
+    let (delay_ms, interp, owns_pawn) = {
+        let mut world = poisoned(client.world.lock());
+        let owns = predicted_pawn(&mut world).is_some();
+        world
+            .resource::<InterpolationClock>()
+            .map_or((None, None, owns), |clock| {
+                (Some(clock.delay_ms()), Some(clock.stats()), owns)
+            })
+    };
+    let synced = client.netcode.clock_sync().is_some_and(|s| s.is_synced());
+    json!({
+        "client": i,
+        "connected": transport.is_some(),
+        "synced": synced,
+        "owns_pawn": owns_pawn,
+        "link": link.json(),
+        "rtt_ms": transport.as_ref().map(|t| t.srtt_ms),
+        "jitter_ms": transport.as_ref().map(|t| t.jitter_ms),
+        "loss_pct": transport.as_ref().map(|t| t.loss_ratio * 100.0),
+        "up_bytes_per_s": transport.as_ref().map(|t| t.send_bytes_per_sec),
+        "down_bytes_per_s": transport.as_ref().map(|t| t.recv_bytes_per_sec),
+        "up_bytes": transport.as_ref().map(|t| t.bytes_sent),
+        "down_bytes": transport.as_ref().map(|t| t.bytes_received),
+        "rollbacks": prediction.as_ref().map(|p| p.rollbacks),
+        "resimulated_ticks": prediction.as_ref().map(|p| p.ticks_resimulated),
+        "resyncs": prediction.as_ref().map(|p| p.resyncs),
+        "interp_delay_ms": delay_ms,
+        "interp_frames": interp.map(|s| s.frames),
+        "interp_starved_frames": interp.map(|s| s.starved_frames),
+    })
+}
+
+/// The pawn this world's client predicts: its own.
+pub(crate) fn predicted_pawn(world: &mut World) -> Option<Entity> {
+    world
+        .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+        .iter(world)
+        .next()
+}
+
+/// Every pawn in `world`, in entity order: its id, position and whether this side predicts it.
+pub(crate) fn pawn_rows(world: &mut World) -> Vec<Value> {
+    let mut rows: Vec<(u64, Value)> = world
+        .query_filtered::<Entity, With<NetPawn>>()
+        .iter(world)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(|e| {
+            let t = world.get::<euc_physics::WorldTransform>(e)?;
+            let p = t.position.0;
+            Some((
+                e.to_bits(),
+                json!({
+                    "entity": e.agent_id(),
+                    "pos": [p.x, p.y, p.z],
+                    "predicted": world.get::<Predicted>(e).is_some(),
+                }),
+            ))
+        })
+        .collect();
+    rows.sort_by_key(|row| row.0);
+    rows.into_iter().map(|row| row.1).collect()
+}
+
+/// A pawn's position on `axis` (0 x, 1 y, 2 z).
+pub(crate) fn axis_of(world: &World, pawn: Entity, axis: usize) -> Option<f64> {
+    let t = world.get::<euc_physics::WorldTransform>(pawn)?;
+    Some([t.position.0.x, t.position.0.y, t.position.0.z][axis])
 }
 
 fn not_networked(id: &str) -> ToolError {
@@ -559,6 +577,54 @@ fn client_arg(args: &Args<'_>, session: &NetSession) -> Result<usize, ToolError>
     Ok(i)
 }
 
+/// `netsim_open`'s scene arguments, checked: both forms take the same ones.
+pub(crate) struct OpenArgs {
+    pub clients: usize,
+    pub seed: u64,
+    pub link: LinkArgs,
+    pub scene: &'static str,
+    pub setup: Setup,
+}
+
+impl OpenArgs {
+    /// Checks every scene argument before anything is built.
+    pub(crate) fn parse(net: &Value) -> Result<Self, ToolError> {
+        let clients = match net.get("clients").map(Value::as_u64) {
+            Some(Some(n)) if (1..=MAX_NET_CLIENTS).contains(&n) => n as usize,
+            _ => {
+                return Err(ToolError::invalid(
+                    "/clients",
+                    format!("must be an integer from 1 to {MAX_NET_CLIENTS}"),
+                ));
+            }
+        };
+        match net.get("tick_hz").map(Value::as_u64) {
+            None | Some(Some(60)) => {}
+            _ => {
+                return Err(ToolError::invalid(
+                    "/tick_hz",
+                    "a networked session ticks at 60 Hz",
+                ));
+            }
+        }
+        let seed = match net.get("seed") {
+            None => 1,
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| ToolError::invalid("/seed", "must be a non-negative integer"))?,
+        };
+        let link = LinkArgs::parse(net.get("link"), "/link")?;
+        let (scene, setup) = scene_setup(net["scene"].as_str().unwrap_or("course"))?;
+        Ok(Self {
+            clients,
+            seed,
+            link,
+            scene,
+            setup,
+        })
+    }
+}
+
 /// `netsim_open`: checks every argument, then builds the scene and connects every client.
 pub(crate) fn open(sessions: &mut Sessions, args: &Args<'_>) -> Result<Value, ToolError> {
     if args.str("mode") == Some("process") {
@@ -566,34 +632,20 @@ pub(crate) fn open(sessions: &mut Sessions, args: &Args<'_>) -> Result<Value, To
             "this server runs no process sessions; eucalyptus-mcp serve does",
         ));
     }
-    let net = args.0;
-    // Everything is checked before anything is built.
-    let clients = match net.get("clients").map(Value::as_u64) {
-        Some(Some(n)) if (1..=MAX_NET_CLIENTS).contains(&n) => n as usize,
-        _ => {
-            return Err(ToolError::invalid(
-                "/clients",
-                format!("must be an integer from 1 to {MAX_NET_CLIENTS}"),
-            ));
-        }
-    };
-    match net.get("tick_hz").map(Value::as_u64) {
-        None | Some(Some(60)) => {}
-        _ => {
-            return Err(ToolError::invalid(
-                "/tick_hz",
-                "a networked session ticks at 60 Hz",
-            ));
-        }
+    if args.str("transport") == Some("udp") {
+        return Err(ToolError::failed(
+            "a networked session over UDP runs its server and clients in child processes, \
+             which only eucalyptus-mcp serve starts; this server runs the loopback form only",
+        ));
     }
-    let seed = match net.get("seed") {
-        None => 1,
-        Some(v) => v
-            .as_u64()
-            .ok_or_else(|| ToolError::invalid("/seed", "must be a non-negative integer"))?,
-    };
-    let link = LinkArgs::parse(net.get("link"), "/link")?;
-    let (scene_name, setup) = scene_setup(args.str("scene").unwrap_or("course"))?;
+    let net = args.0;
+    let OpenArgs {
+        clients,
+        seed,
+        link,
+        scene: scene_name,
+        setup,
+    } = OpenArgs::parse(net)?;
     if sessions.net.len() >= MAX_NET_SESSIONS {
         return Err(ToolError::failed(format!(
             "{MAX_NET_SESSIONS} networked sessions are open; close one with netsim_close"
@@ -747,7 +799,7 @@ impl AgentSurface for NetSimSurface {
             ToolDesc::new(
                 "netsim_open",
                 "Open a networked session",
-                "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`.",
+                "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`. With transport `udp` the server and every client run as separate child processes over real UDP on 127.0.0.1 and free-run on the wall clock: the open returns once every client is connected, synced and predicting (or fails and stops every child after mcp.netsim_udp_open_budget_s); session_step(n) waits for n server ticks and returns the ticks run; every result says clock `wall`, and its hashes are marked deterministic false with the tick each was taken at; replay_calls and snapshots are refused.",
                 Permission::NetSimulate,
             )
             .example("Four clients on a 100 ms round trip with 1% loss", json!({"clients": 4, "link": {"latency_ms": 50, "loss_pct": 1}, "seed": 7}))
@@ -833,7 +885,7 @@ impl AgentSurface for NetSimSurface {
             ToolDesc::new(
                 "netsim_run_until",
                 "Step until a pawn passes a line",
-                "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash.",
+                "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash. Over UDP the session free-runs: the condition is checked on every tick in the child that owns the view, and the result gives the tick it was met at.",
                 Permission::NetSimulate,
             )
             .example("Until the server has player 0 past x = 5", json!({"session": "n1", "player": 0, "axis": "x", "above": 5.0, "max_ticks": 600}))
@@ -999,7 +1051,8 @@ fn open_schema() -> Value {
             "link": link_schema(),
             "seed": { "type": "integer", "minimum": 0, "description": "Seeds every link's loss and jitter. Default 1." },
             "tick_hz": { "enum": [60], "default": 60 },
-            "scene": { "enum": ["course", "hitreg"], "default": "course", "description": "The test scene: pawns walking a course, or shooter and target pairs." },
+            "scene": { "enum": ["course", "hitreg", "soak"], "default": "course", "description": "The test scene: pawns walking a course, shooter and target pairs, or the net soak's armed pairs in a walled yard with anti-cheat on both ends (harness:soak)." },
+            "transport": { "enum": ["loopback", "udp"], "default": "loopback", "description": "`loopback`: every side in one process on a simulated network and clock, deterministic and replayable. `udp`: the server and each client in a child process of their own over real UDP sockets on 127.0.0.1 (ports chosen by the OS, never named), free-running on the wall clock. Only `eucalyptus-mcp serve` runs `udp`; not with mode `in_process`." },
             "mode": { "enum": ["in_process", "process"], "description": "Where the session runs. Default: a child process where the server runs them, else this server." },
             "memory_mb": { "type": "integer", "minimum": 256, "maximum": 131072, "description": "Process mode: memory past which the child is stopped." },
             "wall_s": { "type": "integer", "minimum": 10, "maximum": 86400, "description": "Process mode: wall time after which the session is closed." },

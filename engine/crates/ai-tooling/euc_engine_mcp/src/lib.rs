@@ -48,6 +48,7 @@ mod games;
 mod http;
 mod mcp;
 mod net_session;
+mod net_udp;
 mod process;
 mod resources;
 mod sessions;
@@ -55,6 +56,7 @@ pub mod studio;
 mod sync_lane;
 mod tasks;
 pub mod token;
+mod udp_session;
 
 use std::path::Path;
 

@@ -282,6 +282,8 @@ Resolution (delegated review, 2026-11-13): the hit-verdict figure above leaves o
 
 Resolution (delegated review, 2026-11-13): `Networked` runs one server and N clients on `LoopbackNet` in one process (the MCP host's, or one child under `mode: "process"`), each client behind its own `NetConditioner`, on one simulated clock, so a networked session is deterministic and replays from its call log. Real processes over UDP are a second form of the same session (MCP-23), for the gate's real-network run; they are not deterministic and are judged on budgets, not state hashes.
 
+Resolution (delegated review, 2026-11-15): the real-UDP net soak (MCP-23, `gate.net_soak_udp`) runs a server and N bot clients as `eucalyptus-session` children on `127.0.0.1` with OS-chosen ports and a per-session key passed on stdin, free-running on the wall clock. It is not deterministic: the seed fixes the bots' inputs and the links' random streams only. It is judged on VER-05's budgets, convergence and the server's kernel drops (0 with no flooder), never on state hashes; tick time and late frames are reported, and an overloaded host makes the run inconclusive (exit 2), never green. It proves real sockets on one host's loopback, not a real network.
+
 ### Visual-bug detection
 
 Frames captured during bot runs (one per second plus on events) are checked by cheap rules first:

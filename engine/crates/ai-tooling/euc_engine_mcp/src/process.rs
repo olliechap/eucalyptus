@@ -41,6 +41,17 @@ pub struct ProcessConfig {
     pub memory_mb: u64,
     /// Deterministic job workers of each child's world (`mcp.deterministic_workers`).
     pub workers: usize,
+    /// Wall time a UDP networked session gets to start (`mcp.netsim_udp_open_budget_s`).
+    pub udp_open_budget_s: u64,
+    /// Wall time one call on a UDP networked session waits for ticks
+    /// (`mcp.netsim_udp_call_wait_s`).
+    pub udp_call_wait_s: u64,
+    /// UDP networked sessions open at once (`mcp.netsim_udp_max_sessions`).
+    pub udp_max_sessions: usize,
+    /// Tests only: the connect key every UDP session uses instead of one from the OS, so a test
+    /// can look for it where it must never be. [`ProcessConfig::load`] leaves it `None`.
+    #[doc(hidden)]
+    pub udp_test_key: Option<euc_transport::Key>,
 }
 
 impl ProcessConfig {
@@ -65,6 +76,10 @@ impl ProcessConfig {
             wall_s: int("mcp.session_default_wall_s", 10, 86_400, 900),
             memory_mb: int("mcp.session_default_memory_mb", 256, 131_072, 4096),
             workers: int("mcp.deterministic_workers", 1, 64, 4) as usize,
+            udp_open_budget_s: int("mcp.netsim_udp_open_budget_s", 5, 600, 30),
+            udp_call_wait_s: int("mcp.netsim_udp_call_wait_s", 1, 600, 30),
+            udp_max_sessions: int("mcp.netsim_udp_max_sessions", 0, 1, 1) as usize,
+            udp_test_key: None,
         }
     }
 
@@ -84,10 +99,10 @@ impl ProcessConfig {
 }
 
 /// The game plugin and memory limit a warm child was started with.
-type PoolKey = (Option<PathBuf>, u64);
+pub(crate) type PoolKey = (Option<PathBuf>, u64);
 
 /// One `eucalyptus-session` child.
-struct Child {
+pub(crate) struct Child {
     process: std::process::Child,
     stdin: ChildStdin,
     /// The child's stdout, a line at a time; disconnected when the child exits.
@@ -95,7 +110,7 @@ struct Child {
 }
 
 impl Child {
-    fn spawn(config: &ProcessConfig, key: &PoolKey) -> Result<Self, ToolError> {
+    pub(crate) fn spawn(config: &ProcessConfig, key: &PoolKey) -> Result<Self, ToolError> {
         let mut command = Command::new(&config.exe);
         command
             .arg("--root")
@@ -134,26 +149,41 @@ impl Child {
         })
     }
 
-    fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         self.process.id()
     }
 
     /// Runs one call in the child. `Err` when the child is gone or had to be stopped; the child
     /// is then dead and reaped.
-    fn call(
+    pub(crate) fn call(
         &mut self,
         tool: &str,
         args: &Value,
         deadline: Instant,
         memory_mb: u64,
     ) -> Result<Result<ToolOutput, ToolError>, String> {
-        let line = json!({ "tool": tool, "args": args }).to_string();
+        self.send(&json!({ "tool": tool, "args": args }))?;
+        self.receive(deadline, memory_mb)
+    }
+
+    /// Writes one line to the child. `Err` when the child is gone; it is then reaped.
+    pub(crate) fn send(&mut self, line: &Value) -> Result<(), String> {
         if writeln!(self.stdin, "{line}")
             .and_then(|()| self.stdin.flush())
             .is_err()
         {
             return Err(self.ended());
         }
+        Ok(())
+    }
+
+    /// Waits for the child's answer to the line sent last, stopping the child past `deadline`
+    /// or `memory_mb`.
+    pub(crate) fn receive(
+        &mut self,
+        deadline: Instant,
+        memory_mb: u64,
+    ) -> Result<Result<ToolOutput, ToolError>, String> {
         loop {
             match self.lines.recv_timeout(Duration::from_millis(100)) {
                 // Anything else on stdout, such as a game's `println!`, is passed to stderr.
@@ -181,12 +211,15 @@ impl Child {
             Ok(status) if status.code() == Some(EXIT_MEMORY) => {
                 "it went over its memory limit".into()
             }
+            Ok(status) if status.code() == Some(crate::net_udp::EXIT_WALL) => {
+                "it passed its wall time".into()
+            }
             Ok(status) => format!("its process crashed ({status})"),
             Err(err) => format!("its process stopped answering ({err})"),
         }
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
@@ -223,6 +256,8 @@ struct ProcessSessions {
     /// Why each process session that closed without `session_close` ended.
     ended: BTreeMap<String, String>,
     next_id: u32,
+    /// Networked sessions over UDP (MCP-23): a child for the server and one per client.
+    udp: BTreeMap<String, crate::udp_session::UdpSession>,
 }
 
 impl ProcessSessions {
@@ -233,6 +268,77 @@ impl ProcessSessions {
             live: BTreeMap::new(),
             ended: BTreeMap::new(),
             next_id: 1,
+            udp: BTreeMap::new(),
+        }
+    }
+
+    /// Opens a networked session over UDP (MCP-23), within the caps: one UDP session at a
+    /// time (`mcp.netsim_udp_max_sessions`), inside the count of networked sessions.
+    fn open_udp(&mut self, args: &Value, store: &SessionStore) -> Result<ToolOutput, ToolError> {
+        if self.udp.len() >= self.config.udp_max_sessions {
+            return Err(ToolError::failed(format!(
+                "{} networked session(s) over UDP may be open on this server \
+                 (mcp.netsim_udp_max_sessions); close one with netsim_close",
+                self.config.udp_max_sessions
+            )));
+        }
+        self.net_room(store)?;
+        let id = match args["id"].as_str() {
+            Some(id)
+                if store.is_open(id) || self.live.contains_key(id) || self.udp.contains_key(id) =>
+            {
+                return Err(ToolError::invalid("/id", format!("session `{id}` is open")));
+            }
+            Some(id) => id.to_string(),
+            None => loop {
+                let id = format!("u{}", self.next_id);
+                self.next_id += 1;
+                if !store.is_open(&id) && !self.udp.contains_key(&id) {
+                    break id;
+                }
+            },
+        };
+        let (session, out) = crate::udp_session::open(&self.config, &id, args)?;
+        self.udp.insert(id, session);
+        Ok(out.into())
+    }
+
+    /// Runs a call on UDP session `id`. A child that died ends the session and stops the rest.
+    fn forward_udp(&mut self, id: &str, tool: &str, args: &Value) -> Result<ToolOutput, ToolError> {
+        use crate::udp_session::Failure;
+        let session = self
+            .udp
+            .get_mut(id)
+            .expect("the router checked the session");
+        let result = match tool {
+            "netsim_close" => Ok(None),
+            "netsim_open" => Err(Failure::Call(ToolError::invalid(
+                "/id",
+                format!("session `{id}` is open"),
+            ))),
+            _ if tool.starts_with("netsim_") => session.netsim_tool(id, tool, args).map(Some),
+            _ => session.session_tool(id, tool, args),
+        };
+        match result {
+            Ok(Some(value)) => Ok(value.into()),
+            Ok(None) => {
+                // Dropping the session kills and reaps every child.
+                self.udp.remove(id);
+                Ok(json!({ "closed": id }).into())
+            }
+            Err(Failure::Call(err)) => Err(err),
+            Err(Failure::Ended(why)) => {
+                self.udp.remove(id);
+                let message = format!("session {id} ended: its {why}");
+                if self.ended.len() >= MAX_ENDED {
+                    self.ended.pop_first();
+                }
+                self.ended.insert(id.to_string(), message.clone());
+                Err(ToolError::failed(format!(
+                    "{message}. Every child of the session was stopped; open a new one with \
+                     netsim_open."
+                )))
+            }
         }
     }
 
@@ -246,7 +352,8 @@ impl ProcessSessions {
     /// Whether the server has room for one more networked session: the one count for both
     /// routes, children and this process together (MCP-10 PR review, P1).
     fn net_room(&self, store: &SessionStore) -> Result<(), ToolError> {
-        let open_now = self.live.values().filter(|live| live.net).count() + store.net_count();
+        let open_now =
+            self.live.values().filter(|live| live.net).count() + self.udp.len() + store.net_count();
         if open_now >= crate::MAX_NET_SESSIONS {
             return Err(ToolError::failed(format!(
                 "{} networked sessions are open; close one with netsim_close",
@@ -397,6 +504,8 @@ impl ProcessSessions {
 
 impl Drop for ProcessSessions {
     fn drop(&mut self) {
+        // Each UDP session kills and reaps its children as it drops.
+        self.udp.clear();
         for live in self.live.values_mut() {
             live.child.kill();
         }
@@ -435,6 +544,14 @@ impl CallRouter for SessionRouter {
     ) -> Option<Result<ToolOutput, ToolError>> {
         self.pending = None;
         if let Some(processes) = self.processes.as_mut() {
+            if tool == "netsim_open" && args["transport"] == "udp" {
+                return Some(processes.open_udp(args, &self.sessions));
+            }
+            if let Some(id) = args["session"].as_str()
+                && processes.udp.contains_key(id)
+            {
+                return Some(processes.forward_udp(id, tool, args));
+            }
             if tool == "session_open" && args["mode"] == "process" {
                 return Some(processes.open(args, &self.sessions));
             }
@@ -509,6 +626,10 @@ impl CallRouter for SessionRouter {
 /// with the same state hash.
 pub fn replay_calls(registry: &mut Registry, log: &Value, open: &Value) -> Result<Value, String> {
     let ctx = CallContext::new("replay");
+    if log["transport"] == "udp" || log["open"]["transport"] == "udp" || open["transport"] == "udp"
+    {
+        return Err(crate::udp_session::NO_REPLAY.to_string());
+    }
     let calls: Vec<RecordedCall> = serde_json::from_value(log["calls"].clone())
         .map_err(|err| format!("a call log has `calls`: {err}"))?;
     // A networked session's log names the tool that opens it.
@@ -570,12 +691,20 @@ pub fn serve_session_child(
     let mut registry = crate::headless_registry(root, sessions).map_err(|err| err.to_string())?;
     let ctx = CallContext::new("eucalyptus-session");
     let mut stdout = std::io::stdout();
-    for line in std::io::stdin().lock().lines() {
+    let mut first = true;
+    let mut lines = std::io::stdin().lock().lines();
+    while let Some(line) = lines.next() {
         let line = line.map_err(|err| err.to_string())?;
         if line.trim().is_empty() {
             continue;
         }
         let call: Value = serde_json::from_str(&line).unwrap_or_default();
+        // A UDP session's part (MCP-23) is chosen by the first line alone, never by an argument.
+        // Its own thread reads stdin from here on, so this one lets go of it first.
+        if std::mem::take(&mut first) && crate::net_udp::is_start(&call) {
+            drop(lines);
+            return crate::net_udp::serve(&call, memory_mb);
+        }
         let tool = call["tool"].as_str().unwrap_or_default();
         let result = registry.call(tool, &call["args"], &ctx);
         writeln!(stdout, "{}", encode_result(&result)).map_err(|err| err.to_string())?;
@@ -590,7 +719,7 @@ pub fn serve_session_child(
     Ok(())
 }
 
-fn encode_result(result: &Result<ToolOutput, ToolError>) -> String {
+pub(crate) fn encode_result(result: &Result<ToolOutput, ToolError>) -> String {
     match result {
         Ok(output) => {
             let images: Vec<Value> = output

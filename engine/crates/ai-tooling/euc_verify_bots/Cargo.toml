@@ -24,18 +24,17 @@ euc_gameplay_weapons = { workspace = true }
 euc_input = { workspace = true }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
-# The net soak (VER-05) runs gameplay-net's harness scene with the production transport,
-# replication and netcode plugins, anti-cheat's server plugin on a dev server (`tools` is its
-# `accept_dev`) and the integrity plugin on every client.
+# The net soak (VER-05) runs gameplay-net's harness scene, harness:soak from euc_verify_scenes,
+# and reads anti-cheat's server cases (`tools` is its `accept_dev`).
 euc_anticheat = { workspace = true, features = ["tools"] }
-euc_anticheat_integrity = { workspace = true }
 euc_gameplay_net = { workspace = true, features = ["tools"] }
-euc_kernel = { workspace = true }
 euc_netcode = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 euc_reflect = { workspace = true }
 euc_verify = { workspace = true }
+# harness:soak, the net soak's scene, shared with eucalyptus-session (MCP-23); re-exported.
+euc_verify_scenes = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

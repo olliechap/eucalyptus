@@ -1,0 +1,753 @@
+//! The UDP form of a networked session (MCP-23), inside its children: one `eucalyptus-session`
+//! runs the server part and one runs each client part, over real UDP sockets on 127.0.0.1.
+//!
+//! - **The mode** is chosen by the child's first stdin line, `{"net_udp": {...}}`, never by an
+//!   argument. That line carries the role, the scene, the client count, the session's connect
+//!   key (hex) and, for a client, its index, its link, its seed and the server's port: a `u16`,
+//!   never an address or a host name. No error about the line echoes it.
+//! - **Sockets.** Every part binds 127.0.0.1 port 0 (`harness::Net::Udp`), and the bind is
+//!   checked to be IPv4 loopback. The server disconnects any connection whose peer is not
+//!   loopback (defence in depth: nothing else can reach a socket bound there). Any local user can
+//!   reach the ports; the per-session key gates the handshake, and the transport drops unknown
+//!   peers before it.
+//! - **Time.** Each child builds its part and steps it on its own thread, paced at 60 Hz on the
+//!   wall clock, so the session free-runs: a real socket cannot be paused. A tick that starts
+//!   more than one tick late is counted (`late_ticks`); a stall of over a second is skipped, not
+//!   caught up, and counted (`skipped_ticks`). Both are reported, never judged here.
+//! - **Calls.** After the first line, each line is one call (`{"tool": ..., "args": ...}`), and
+//!   each answer one line, as for process sessions. Reads lock the part between ticks; `wait`
+//!   and `run_until` wait for the stepping thread, and `run_until`'s condition is checked on
+//!   every tick in the child that owns the view, so a crossing is never missed.
+//! - **Cleanup.** A thread watches stdin and exits the process as soon as it closes, mid-run or
+//!   idle, so no child outlives its host. The stepping thread checks the memory limit every
+//!   second and exits with [`EXIT_MEMORY`] past it, and exits with [`EXIT_WALL`] once the
+//!   session's wall time is up.
+
+use std::io::{BufRead, Write};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use euc_agent_surface::{ToolError, ToolOutput};
+use euc_ecs::World;
+use euc_gameplay_net::harness::{self, Client, ClientPart, Net, ServerPart, Setup, DT};
+use euc_replication::Owner;
+use euc_transport::{DisconnectReason, Key, NetInstant};
+use serde_json::{json, Value};
+
+use crate::net_session::{
+    axis_of, client_row, link_seed, pawn_rows, poisoned, predicted_pawn, scene_setup, LinkArgs,
+};
+use crate::process::{encode_result, resident_mb, EXIT_MEMORY};
+use crate::sessions::state_hash;
+
+/// The exit code of a UDP session child whose session's wall time ran out.
+pub const EXIT_WALL: i32 = 4;
+/// Bytes of the session key.
+const KEY_BYTES: usize = 32;
+/// One tick at 60 Hz.
+const PERIOD: Duration = Duration::from_nanos(16_666_667);
+/// Ticks a client stands, connected, synced and predicting, before its script starts: as
+/// `Scene::try_connect_and_own` lets clock sync settle.
+const SETTLE_TICKS: u64 = 180;
+/// A stall longer than this is skipped rather than caught up.
+const MAX_CATCH_UP: u32 = 60;
+
+/// Whether a child's first line asks for this mode.
+pub(crate) fn is_start(value: &Value) -> bool {
+    value.get("net_udp").is_some()
+}
+
+/// The session's connect key in the form the first line carries it.
+pub(crate) fn key_hex(key: &Key) -> String {
+    key.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn key_from_hex(text: &str) -> Option<Key> {
+    if text.len() != KEY_BYTES * 2 {
+        return None;
+    }
+    let mut key = [0u8; KEY_BYTES];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(Key(key))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Role {
+    Server,
+    Client {
+        index: usize,
+        server_port: u16,
+        link: LinkArgs,
+        seed: u64,
+    },
+}
+
+/// What the first line says. It has no `Debug`; the key's own is redacted.
+struct Start {
+    role: Role,
+    clients: usize,
+    setup: Setup,
+    key: Key,
+    wall_s: u64,
+}
+
+impl Start {
+    /// Reads the first line's `net_udp` object. The errors name the field, never its value.
+    fn parse(value: &Value) -> Result<Self, String> {
+        let start = &value["net_udp"];
+        let bad = |field: &str| format!("the net_udp line's `{field}` is missing or out of range");
+        let clients = start["clients"]
+            .as_u64()
+            .filter(|n| (1..=crate::MAX_NET_CLIENTS).contains(n))
+            .ok_or_else(|| bad("clients"))? as usize;
+        let (_, setup) =
+            scene_setup(start["scene"].as_str().unwrap_or("course")).map_err(|_| bad("scene"))?;
+        let key = start["key"]
+            .as_str()
+            .and_then(key_from_hex)
+            .ok_or_else(|| bad("key"))?;
+        let wall_s = start["wall_s"]
+            .as_u64()
+            .filter(|s| (1..=86_400).contains(s))
+            .ok_or_else(|| bad("wall_s"))?;
+        let role = match start["role"].as_str() {
+            Some("server") => Role::Server,
+            Some("client") => {
+                let index = start["client"]
+                    .as_u64()
+                    .filter(|&i| (i as usize) < clients)
+                    .ok_or_else(|| bad("client"))? as usize;
+                let server_port = start["server_port"]
+                    .as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p != 0)
+                    .ok_or_else(|| bad("server_port"))?;
+                let link = LinkArgs::parse(start.get("link"), "/link").map_err(|_| bad("link"))?;
+                let seed = start["seed"].as_u64().ok_or_else(|| bad("seed"))?;
+                Role::Client {
+                    index,
+                    server_port,
+                    link,
+                    seed,
+                }
+            }
+            _ => return Err(bad("role")),
+        };
+        Ok(Self {
+            role,
+            clients,
+            setup,
+            key,
+            wall_s,
+        })
+    }
+}
+
+/// The server's own tick times, as `netsim_stats` reports them: wall time, never judged.
+#[derive(Default)]
+struct TickTimes(Vec<u32>, usize);
+
+impl TickTimes {
+    fn push(&mut self, us: u32) {
+        if self.0.len() < 3600 {
+            self.0.push(us);
+        } else {
+            self.0[self.1] = us;
+        }
+        self.1 = (self.1 + 1) % 3600;
+    }
+
+    fn json(&self) -> Value {
+        if self.0.is_empty() {
+            return Value::Null;
+        }
+        let mut sorted = self.0.clone();
+        sorted.sort_unstable();
+        let at = |p: usize| sorted[((sorted.len() * p).div_ceil(100)).clamp(1, sorted.len()) - 1];
+        json!({
+            "p50_us": at(50), "p95_us": at(95), "p99_us": at(99),
+            "samples": sorted.len(),
+            "judged": false,
+            "note": "the server App's frame only; wall time on this host's shared cores",
+        })
+    }
+}
+
+enum Part {
+    Server {
+        part: Box<ServerPart>,
+        clients: usize,
+        times: TickTimes,
+    },
+    Client {
+        client: Box<Client>,
+        index: usize,
+        link: LinkArgs,
+        seed: u64,
+        server_port: u16,
+        key: Key,
+        /// Frames the client draws each tick (`Setup::frames_per_tick`).
+        frames_per_tick: u32,
+        /// Ticks it has stood connected, synced and predicting, until its script starts.
+        settled: u64,
+        ready: bool,
+    },
+}
+
+/// A `run_until` in progress: checked after every tick on the stepping thread.
+struct Watch {
+    /// The pawn's owner, by client index.
+    player: usize,
+    axis: usize,
+    above: Option<f64>,
+    below: Option<f64>,
+    max_ticks: u64,
+    from: u64,
+    /// (met, last value, ticks run) once it is over.
+    done: Option<(bool, Option<f64>, u64)>,
+}
+
+impl Watch {
+    fn met(&self, value: Option<f64>) -> bool {
+        value
+            .is_some_and(|v| self.above.is_some_and(|a| v > a) || self.below.is_some_and(|b| v < b))
+    }
+}
+
+struct Inner {
+    part: Part,
+    /// Ticks run since the child started stepping.
+    tick: u64,
+    late_ticks: u64,
+    skipped_ticks: u64,
+    watch: Option<Watch>,
+}
+
+fn world_of(world: &Mutex<World>) -> MutexGuard<'_, World> {
+    poisoned(world.lock())
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    ticked: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        poisoned(self.inner.lock())
+    }
+}
+
+impl Inner {
+    fn step(&mut self) {
+        match &mut self.part {
+            Part::Server {
+                part,
+                clients,
+                times,
+            } => {
+                let started = Instant::now();
+                part.app.step_frames(1, DT);
+                times.push(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
+                own_pawns(part, *clients);
+            }
+            Part::Client {
+                client,
+                frames_per_tick,
+                settled,
+                ready,
+                ..
+            } => {
+                let n = (*frames_per_tick).max(1);
+                for _ in 0..n {
+                    client.app.step_frames(1, DT / f64::from(n));
+                }
+                if !*ready {
+                    let synced = client.netcode.clock_sync().is_some_and(|s| s.is_synced());
+                    let owns = predicted_pawn(&mut world_of(&client.world)).is_some();
+                    if synced && owns {
+                        *settled += 1;
+                    }
+                    if *settled >= SETTLE_TICKS
+                        && let Some(newest) = client.netcode.newest_tick()
+                    {
+                        *poisoned(client.start.lock()) = Some(newest + 5);
+                        *ready = true;
+                    }
+                }
+            }
+        }
+        self.tick += 1;
+        let value = self
+            .watch
+            .as_ref()
+            .filter(|w| w.done.is_none())
+            .map(|w| self.pawn_axis(w.player, w.axis));
+        if let (Some(watch), Some(value)) = (self.watch.as_mut(), value) {
+            let ran = self.tick - watch.from;
+            if watch.met(value) || ran >= watch.max_ticks {
+                watch.done = Some((watch.met(value), value, ran));
+            }
+        }
+    }
+
+    /// `player`'s pawn on this side's axis: the server's pawn for that player, or this client's
+    /// own predicted pawn (the host sends a client's `run_until` only to that client).
+    fn pawn_axis(&self, player: usize, axis: usize) -> Option<f64> {
+        match &self.part {
+            Part::Server { part, .. } => {
+                let pawn = *part.pawns.get(player)?;
+                axis_of(&world_of(&part.world), pawn, axis)
+            }
+            Part::Client { client, .. } => {
+                let mut world = world_of(&client.world);
+                let pawn = predicted_pawn(&mut world)?;
+                axis_of(&world, pawn, axis)
+            }
+        }
+    }
+
+    fn hash(&self) -> Result<String, ToolError> {
+        let world = match &self.part {
+            Part::Server { part, .. } => &part.world,
+            Part::Client { client, .. } => &client.world,
+        };
+        state_hash(&world_of(world))
+    }
+
+    /// What every answer carries: the tick, this side's hash and when it was taken.
+    fn status(&self) -> Result<Value, ToolError> {
+        let mut out = json!({
+            "tick": self.tick,
+            "hash": self.hash()?,
+            "late_ticks": self.late_ticks,
+            "skipped_ticks": self.skipped_ticks,
+        });
+        match &self.part {
+            Part::Server { part, .. } => {
+                out["server_tick"] = server_tick(part).into();
+                out["connections"] = poisoned(part.endpoint.lock())
+                    .connections()
+                    .filter(|c| c.is_connected())
+                    .count()
+                    .into();
+            }
+            Part::Client { client, ready, .. } => {
+                let connected = poisoned(client._endpoint.lock())
+                    .connections()
+                    .any(|c| c.is_connected());
+                out["connected"] = connected.into();
+                out["synced"] = client
+                    .netcode
+                    .clock_sync()
+                    .is_some_and(|s| s.is_synced())
+                    .into();
+                out["owns_pawn"] = predicted_pawn(&mut world_of(&client.world))
+                    .is_some()
+                    .into();
+                out["ready"] = (*ready).into();
+                out["predicted_tick"] = json!(client.netcode.newest_tick());
+            }
+        }
+        Ok(out)
+    }
+
+    fn stats(&self) -> Value {
+        let mut out = match &self.part {
+            Part::Server { part, times, .. } => {
+                let endpoint = poisoned(part.endpoint.lock());
+                let (mut up, mut down, mut connections) = (0u64, 0u64, 0u64);
+                for c in endpoint.connections().filter(|c| c.is_connected()) {
+                    up += u64::from(c.stats().send_bytes_per_sec);
+                    down += u64::from(c.stats().recv_bytes_per_sec);
+                    connections += 1;
+                }
+                let mut per_thread = [None; 64];
+                let threads = endpoint.os_dropped_per_thread(&mut per_thread);
+                let socket = endpoint.socket_info().map(|info| {
+                    json!({
+                        "backend": format!("{:?}", info.backend).to_lowercase(),
+                        "io_threads": info.threads,
+                        "io_threads_alive": info.threads_alive,
+                        "send_buffer_granted": info.send_buffer_granted,
+                        "recv_buffer_granted": info.recv_buffer_granted,
+                        "os_dropped": info.os_dropped,
+                        "os_dropped_per_thread": per_thread[..threads],
+                    })
+                });
+                json!({
+                    "connections": connections,
+                    "up_bytes_per_s": up,
+                    "down_bytes_per_s": down,
+                    "tick_time": times.json(),
+                    "socket": socket,
+                })
+            }
+            Part::Client {
+                client,
+                index,
+                link,
+                ..
+            } => {
+                let mut row = client_row(client, *index, link);
+                row["os_dropped"] = json!(poisoned(client._endpoint.lock())
+                    .socket_info()
+                    .and_then(|info| info.os_dropped));
+                row
+            }
+        };
+        out["late_ticks"] = self.late_ticks.into();
+        out["skipped_ticks"] = self.skipped_ticks.into();
+        out
+    }
+
+    fn observe(&self) -> Result<Value, ToolError> {
+        let world = match &self.part {
+            Part::Server { part, .. } => &part.world,
+            Part::Client { client, .. } => &client.world,
+        };
+        let pawns = pawn_rows(&mut world_of(world));
+        Ok(json!({ "tick": self.tick, "pawns": pawns, "hash": self.hash()? }))
+    }
+
+    fn client_call(&mut self, tool: &str, args: &Value) -> Result<Value, ToolError> {
+        let Part::Client {
+            client,
+            index,
+            link,
+            seed,
+            server_port,
+            key,
+            ..
+        } = &mut self.part
+        else {
+            return Err(ToolError::failed(format!("`{tool}` is a client's call")));
+        };
+        let mut endpoint = poisoned(client._endpoint.lock());
+        match tool {
+            "link_set" => {
+                let new = LinkArgs::parse(args.get("link"), "/link")?;
+                if !endpoint.set_conditioner(&new.conditioner(link_seed(*seed, *index))) {
+                    return Err(ToolError::failed(format!(
+                        "client {index} has no conditioner in its path"
+                    )));
+                }
+                *link = new;
+            }
+            "disconnect" => {
+                let ids: Vec<_> = endpoint.connections().map(|c| c.id()).collect();
+                if ids.is_empty() {
+                    return Err(ToolError::failed(format!(
+                        "client {index} is not connected"
+                    )));
+                }
+                for id in ids {
+                    endpoint.disconnect(id, DisconnectReason::Closed);
+                }
+            }
+            "reconnect" => {
+                let nth = args["nth"].as_u64().unwrap_or(1);
+                let now = NetInstant::now();
+                let token = harness::udp_token(key, *server_port, *index as u64 + 1, now, nth);
+                endpoint.connect(now, token).map_err(|err| {
+                    ToolError::failed(format!("client {index} did not connect: {err}"))
+                })?;
+            }
+            _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        }
+        drop(endpoint);
+        self.status()
+    }
+}
+
+/// The server's newest simulated tick, as `harness::server_tick` reads a scene's.
+fn server_tick(part: &ServerPart) -> u64 {
+    poisoned(part.records.weapons.lock())
+        .keys()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Gives client `k`'s pawn to the connection client id `k + 1` holds, as
+/// `Scene::try_connect_and_own` does, again after a reconnect. A connection whose peer is not
+/// loopback is closed.
+fn own_pawns(part: &mut ServerPart, clients: usize) {
+    let mut endpoint = poisoned(part.endpoint.lock());
+    let conns: Vec<_> = endpoint
+        .connections()
+        .filter(|c| c.is_connected())
+        .map(|c| (c.client_id(), c.id(), c.remote_addr()))
+        .collect();
+    let mut world = world_of(&part.world);
+    for (client, conn, peer) in conns {
+        if !peer.ip().is_loopback() {
+            endpoint.disconnect(conn, DisconnectReason::Closed);
+            continue;
+        }
+        let Some(i) = (client.0 as usize).checked_sub(1).filter(|&i| i < clients) else {
+            continue;
+        };
+        let pawn = part.pawns[i];
+        if world.get::<Owner>(pawn) != Some(&Owner(conn)) {
+            let _ = world.insert(pawn, Owner(conn));
+        }
+    }
+}
+
+/// Builds the part on the stepping thread (the scene's per-thread state lives where it steps),
+/// sends back what the host needs, then steps it at 60 Hz until the process exits.
+fn step_forever(
+    start: Start,
+    memory_mb: Option<u64>,
+    built: mpsc::Sender<Result<(Arc<Shared>, Value), String>>,
+) {
+    let part = match start.role {
+        Role::Server => ServerPart::build(
+            start.clients,
+            start.setup,
+            Net::Udp {
+                server_port: None,
+                key: start.key,
+            },
+        )
+        .map(|part| {
+            let port = part.port();
+            (
+                Part::Server {
+                    part: Box::new(part),
+                    clients: start.clients,
+                    times: TickTimes::default(),
+                },
+                json!({ "role": "server", "port": port }),
+            )
+        }),
+        Role::Client {
+            index,
+            server_port,
+            link,
+            seed,
+        } => ClientPart::build(
+            index,
+            start.setup,
+            Net::Udp {
+                server_port: Some(server_port),
+                key: start.key,
+            },
+            Some(link.conditioner(link_seed(seed, index))),
+            false,
+        )
+        .map(|client| {
+            (
+                Part::Client {
+                    client: Box::new(client),
+                    index,
+                    link,
+                    seed,
+                    server_port,
+                    key: start.key,
+                    frames_per_tick: start.setup.frames_per_tick,
+                    settled: 0,
+                    ready: false,
+                },
+                json!({ "role": "client", "client": index }),
+            )
+        }),
+    };
+    let (part, answer) = match part {
+        Ok(built) => built,
+        Err(err) => {
+            let _ = built.send(Err(err.to_string()));
+            return;
+        }
+    };
+    let shared = Arc::new(Shared {
+        inner: Mutex::new(Inner {
+            part,
+            tick: 0,
+            late_ticks: 0,
+            skipped_ticks: 0,
+            watch: None,
+        }),
+        ticked: Condvar::new(),
+    });
+    if built.send(Ok((Arc::clone(&shared), answer))).is_err() {
+        return;
+    }
+    let began = Instant::now();
+    let wall = Duration::from_secs(start.wall_s);
+    let mut next = began;
+    let mut checked = began;
+    loop {
+        let now = Instant::now();
+        if now < next {
+            std::thread::sleep(next - now);
+            continue;
+        }
+        let behind = now - next;
+        {
+            let mut inner = shared.lock();
+            if behind > PERIOD * MAX_CATCH_UP {
+                // A stall (the host was descheduled): skip it rather than run a burst.
+                inner.skipped_ticks += (behind.as_nanos() / PERIOD.as_nanos()) as u64;
+                next = now;
+            } else if behind > PERIOD {
+                inner.late_ticks += 1;
+            }
+            inner.step();
+        }
+        shared.ticked.notify_all();
+        next += PERIOD;
+        if now.duration_since(checked) >= Duration::from_secs(1) {
+            checked = now;
+            if let Some(limit) = memory_mb
+                && resident_mb(std::process::id()).is_some_and(|mb| mb > limit)
+            {
+                eprintln!("eucalyptus-session: over its {limit} MB memory limit");
+                std::process::exit(EXIT_MEMORY);
+            }
+            if now.duration_since(began) >= wall {
+                eprintln!("eucalyptus-session: the UDP session's wall time is up");
+                std::process::exit(EXIT_WALL);
+            }
+        }
+    }
+}
+
+/// Waits on the stepping thread until `done` holds or `budget` passes.
+fn wait_until(
+    shared: &Shared,
+    budget: Duration,
+    mut done: impl FnMut(&Inner) -> bool,
+) -> MutexGuard<'_, Inner> {
+    let deadline = Instant::now() + budget;
+    let mut inner = shared.lock();
+    while !done(&inner) {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        inner = poisoned(shared.ticked.wait_timeout(inner, deadline - now)).0;
+    }
+    inner
+}
+
+fn budget(args: &Value) -> Duration {
+    Duration::from_secs_f64(args["budget_s"].as_f64().unwrap_or(30.0).clamp(0.0, 600.0))
+}
+
+/// One call after the first line.
+fn call(shared: &Shared, tool: &str, args: &Value) -> Result<Value, ToolError> {
+    match tool {
+        "status" => shared.lock().status(),
+        "stats" => Ok(shared.lock().stats()),
+        "observe" => shared.lock().observe(),
+        // Waits until `ticks` more ticks have run here.
+        "wait" => {
+            let ticks = args["ticks"].as_u64().unwrap_or(1);
+            let from = shared.lock().tick;
+            let inner = wait_until(shared, budget(args), |inner| inner.tick >= from + ticks);
+            let ran = inner.tick - from;
+            let mut out = inner.status()?;
+            out["ticks_run"] = ran.into();
+            out["truncated"] = (ran < ticks).into();
+            Ok(out)
+        }
+        "run_until" => {
+            let player = args["player"].as_u64().unwrap_or(0) as usize;
+            let axis = args["axis"].as_u64().unwrap_or(0).min(2) as usize;
+            {
+                let mut inner = shared.lock();
+                let watch = Watch {
+                    player,
+                    axis,
+                    above: args["above"].as_f64(),
+                    below: args["below"].as_f64(),
+                    max_ticks: args["max_ticks"].as_u64().unwrap_or(1),
+                    from: inner.tick,
+                    done: None,
+                };
+                // Met already: no tick needs to run.
+                let value = inner.pawn_axis(player, axis);
+                let met = watch.met(value);
+                inner.watch = Some(Watch {
+                    done: met.then_some((true, value, 0)),
+                    ..watch
+                });
+            }
+            let mut inner = wait_until(shared, budget(args), |inner| {
+                inner.watch.as_ref().is_some_and(|w| w.done.is_some())
+            });
+            let watch = inner.watch.take().expect("set above");
+            let mut out = inner.status()?;
+            let (met, value, ran, truncated) = match watch.done {
+                Some((met, value, ran)) => (met, value, ran, false),
+                None => (
+                    false,
+                    inner.pawn_axis(player, axis),
+                    inner.tick - watch.from,
+                    true,
+                ),
+            };
+            out["met"] = met.into();
+            out["value"] = json!(value);
+            out["ticks_run"] = ran.into();
+            out["met_at_tick"] = json!(met.then_some(watch.from + ran));
+            out["truncated"] = truncated.into();
+            Ok(out)
+        }
+        "link_set" | "disconnect" | "reconnect" => shared.lock().client_call(tool, args),
+        _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
+    }
+}
+
+/// Serves a UDP session child after its first line, `start`, until stdin closes.
+pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String> {
+    let start = Start::parse(start)?;
+    // Watches stdin: the host closing it (or dying) ends this child at once, even mid-run.
+    let (lines_in, lines) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if lines_in.send(line).is_err() {
+                break;
+            }
+        }
+        std::process::exit(0);
+    });
+    let (built_in, built) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("net_udp.step".into())
+        .spawn(move || step_forever(start, memory_mb, built_in))
+        .map_err(|err| err.to_string())?;
+    let mut stdout = std::io::stdout();
+    let mut answer = |result: &Result<ToolOutput, ToolError>| -> Result<(), String> {
+        writeln!(stdout, "{}", encode_result(result))
+            .and_then(|()| stdout.flush())
+            .map_err(|err| err.to_string())
+    };
+    let shared = match built.recv() {
+        Ok(Ok((shared, opened))) => {
+            answer(&Ok(opened.into()))?;
+            shared
+        }
+        Ok(Err(why)) => {
+            answer(&Err(ToolError::failed(format!(
+                "the UDP part did not start: {why}"
+            ))))?;
+            return Err(why);
+        }
+        Err(_) => return Err("the UDP part's thread ended".into()),
+    };
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: Value = serde_json::from_str(&line).unwrap_or_default();
+        let tool = request["tool"].as_str().unwrap_or_default();
+        answer(&call(&shared, tool, &request["args"]).map(Into::into))?;
+    }
+    Ok(())
+}

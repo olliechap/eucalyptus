@@ -4310,10 +4310,11 @@
               },
               "scene": {
                 "default": "course",
-                "description": "The test scene: pawns walking a course, or shooter and target pairs.",
+                "description": "The test scene: pawns walking a course, shooter and target pairs, or the net soak's armed pairs in a walled yard with anti-cheat on both ends (harness:soak).",
                 "enum": [
                   "course",
-                  "hitreg"
+                  "hitreg",
+                  "soak"
                 ]
               },
               "seed": {
@@ -4325,6 +4326,14 @@
                 "default": 60,
                 "enum": [
                   60
+                ]
+              },
+              "transport": {
+                "default": "loopback",
+                "description": "`loopback`: every side in one process on a simulated network and clock, deterministic and replayable. `udp`: the server and each client in a child process of their own over real UDP sockets on 127.0.0.1 (ports chosen by the OS, never named), free-running on the wall clock. Only `eucalyptus-mcp serve` runs `udp`; not with mode `in_process`.",
+                "enum": [
+                  "loopback",
+                  "udp"
                 ]
               },
               "wall_s": {
@@ -4341,7 +4350,7 @@
           },
           "name": "netsim_open",
           "permission": "net.simulate",
-          "summary": "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`.",
+          "summary": "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`. With transport `udp` the server and every client run as separate child processes over real UDP on 127.0.0.1 and free-run on the wall clock: the open returns once every client is connected, synced and predicting (or fails and stops every child after mcp.netsim_udp_open_budget_s); session_step(n) waits for n server ticks and returns the ticks run; every result says clock `wall`, and its hashes are marked deterministic false with the tick each was taken at; replay_calls and snapshots are refused.",
           "title": "Open a networked session",
           "version": 1
         },
@@ -4444,7 +4453,7 @@
           },
           "name": "netsim_run_until",
           "permission": "net.simulate",
-          "summary": "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash.",
+          "summary": "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash. Over UDP the session free-runs: the condition is checked on every tick in the child that owns the view, and the result gives the tick it was met at.",
           "title": "Step until a pawn passes a line",
           "version": 1
         },

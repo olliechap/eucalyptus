@@ -435,19 +435,65 @@ pub fn token_for(client: u64) -> ConnectToken {
 /// A token for `client` made at `now`, the `nth` it has had: a client that connects again
 /// later in a scene needs one that has not expired and has not been used.
 pub fn token_at(client: u64, now: NetInstant, nth: u64) -> ConnectToken {
+    mint(
+        &server_key(),
+        addr(SERVER_PORT),
+        client,
+        now,
+        nth,
+        [
+            Key::derive("c2s", &client.to_le_bytes()),
+            Key::derive("s2c", &client.to_le_bytes()),
+        ],
+    )
+}
+
+/// A token for `client` of a UDP session ([`Net::Udp`]) made at `now`, the `nth` it has had,
+/// for the server at 127.0.0.1 `server_port`, sealed with the session's `key`. The client's
+/// packet keys are derived from that key, so they differ every session.
+pub fn udp_token(
+    key: &Key,
+    server_port: u16,
+    client: u64,
+    now: NetInstant,
+    nth: u64,
+) -> ConnectToken {
+    let mut seed = key.0.to_vec();
+    seed.extend_from_slice(&client.to_le_bytes());
+    mint(
+        key,
+        addr(server_port),
+        client,
+        now,
+        nth,
+        [
+            Key::derive("euc harness udp c2s", &seed),
+            Key::derive("euc harness udp s2c", &seed),
+        ],
+    )
+}
+
+fn mint(
+    key: &Key,
+    server: std::net::SocketAddr,
+    client: u64,
+    now: NetInstant,
+    nth: u64,
+    [c2s, s2c]: [Key; 2],
+) -> ConnectToken {
     let mut nonce = [0u8; 24];
     nonce[..8].copy_from_slice(&client.to_le_bytes());
     nonce[8..16].copy_from_slice(&nth.to_le_bytes());
-    TokenMinter::new(PROTOCOL, server_key())
+    TokenMinter::new(PROTOCOL, *key)
         .mint(TokenParams {
             client_id: ClientId(client),
-            server_addrs: vec![addr(SERVER_PORT)],
+            server_addrs: vec![server],
             created: now.as_secs(),
             expires: now.as_secs() + 30,
             timeout_s: 0,
             user_data: [client as u8; USER_DATA_BYTES],
-            client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
-            server_to_client_key: Key::derive("s2c", &client.to_le_bytes()),
+            client_to_server_key: c2s,
+            server_to_client_key: s2c,
             nonce,
         })
         .unwrap()
@@ -590,6 +636,405 @@ fn present_each_frame(
     );
 }
 
+/// Where a scene's endpoints live (MCP-23). `Loopback` is the in-memory network a [`Scene`]
+/// steps on simulated time, as every test runs it. `Udp` is real sockets on wall time, for a
+/// server and its clients each in a process of its own: every part binds 127.0.0.1 port 0 (no
+/// address is taken, so nothing binds past the loopback interface), and a client is told the
+/// server's port. `key` is the session's connect key, from the OS and never logged; every token
+/// and per-client key is derived from it.
+#[derive(Clone, Copy)]
+pub enum Net<'a> {
+    Loopback(&'a LoopbackNet),
+    Udp {
+        /// The server's port on 127.0.0.1; a client part needs it, a server part ignores it.
+        server_port: Option<u16>,
+        key: Key,
+    },
+}
+
+impl std::fmt::Debug for Net<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loopback(_) => f.write_str("Net::Loopback"),
+            Self::Udp { server_port, .. } => f
+                .debug_struct("Net::Udp")
+                .field("server_port", server_port)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl Net<'_> {
+    /// Simulated time from [`START`] on loopback; the host's clock on UDP.
+    pub fn clock(&self) -> NetClock {
+        match self {
+            Self::Loopback(_) => NetClock::Simulated { start: START },
+            Self::Udp { .. } => NetClock::Wall,
+        }
+    }
+
+    /// The time a part starts at: [`START`] on loopback, now on UDP.
+    fn now(&self) -> NetInstant {
+        match self {
+            Self::Loopback(_) => START,
+            Self::Udp { .. } => NetInstant::now(),
+        }
+    }
+
+    /// An endpoint on this network: at `port` on loopback, at 127.0.0.1 port 0 on UDP.
+    fn bind(&self, desc: EndpointDesc, port: u16) -> Result<Endpoint, PartError> {
+        let endpoint = match self {
+            Self::Loopback(net) => Endpoint::loopback(desc, net, addr(port))?,
+            Self::Udp { .. } => Endpoint::bind_udp(desc, addr(0))?,
+        };
+        let local = endpoint.local_addr();
+        if !local.ip().is_loopback() || !local.is_ipv4() {
+            return Err(PartError::NotLoopback(local));
+        }
+        Ok(endpoint)
+    }
+}
+
+/// Why a scene part was not built.
+#[derive(Debug)]
+pub enum PartError {
+    Transport(euc_transport::TransportError),
+    /// A UDP client part was built without the server's port.
+    NoServerPort,
+    /// The socket is not on IPv4 loopback.
+    NotLoopback(std::net::SocketAddr),
+}
+
+impl std::fmt::Display for PartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(err) => write!(f, "the endpoint did not open: {err}"),
+            Self::NoServerPort => f.write_str("a UDP client needs the server's port"),
+            Self::NotLoopback(at) => write!(f, "the socket is at {at}, not on 127.0.0.1"),
+        }
+    }
+}
+
+impl std::error::Error for PartError {}
+
+impl From<euc_transport::TransportError> for PartError {
+    fn from(err: euc_transport::TransportError) -> Self {
+        Self::Transport(err)
+    }
+}
+
+/// Whether a scene's server and clients install `TickInterpolationPlugin`.
+fn tick_interpolation(setup: &Setup) -> bool {
+    setup.tick_interpolation || setup.frame_presentation || tick_interpolation_forced()
+}
+
+/// A scene's server: its `App` with transport, replication and netcode, its world with a pawn
+/// for each client, and what its prediction records. [`Scene`] builds one on loopback; a server
+/// process builds one on UDP and steps it on its own.
+pub struct ServerPart {
+    pub app: App,
+    pub world: Arc<Mutex<World>>,
+    pub endpoint: Arc<Mutex<Endpoint>>,
+    pub records: Records,
+    /// Client `i`'s pawn, unowned until something gives it an [`Owner`].
+    pub pawns: Vec<Entity>,
+    /// The server's replication core, for relevancy checks.
+    pub replication: Arc<Mutex<euc_replication::ReplicationServer>>,
+}
+
+impl ServerPart {
+    /// The server for `clients` clients, with `setup`'s worlds and plugins, on `net`.
+    pub fn build(clients: usize, setup: Setup, net: Net<'_>) -> Result<Self, PartError> {
+        let key = match net {
+            Net::Loopback(_) => server_key(),
+            Net::Udp { key, .. } => key,
+        };
+        let mut desc = EndpointDesc::server(PROTOCOL, layout_with(setup.channels), key);
+        desc.crypto.cookie_key = Some(match net {
+            Net::Loopback(_) => Key::derive("cookie", b"fixed"),
+            Net::Udp { key, .. } => Key::derive("euc harness udp cookie", &key.0),
+        });
+        desc.server_info = 60;
+        let endpoint = Arc::new(Mutex::new(net.bind(desc, SERVER_PORT)?));
+        let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let (mut world, course) = game_world(None);
+        plugin(NetSide::Server).install(&mut world);
+        let reg = registry(&mut world);
+        world.insert_resource(crate::NetProjectileClass(reg.class("projectile").unwrap()));
+        let class = reg.class("pawn").unwrap();
+        let mut pawns = Vec::new();
+        for i in 0..clients {
+            // Lane C, the ladder, for the first pawn; the others a lane over.
+            let (feet, yaw) = setup.place.map_or_else(
+                || {
+                    let feet = course
+                        .ladder
+                        .offset(euc_math::Vec3::new(0.0, 0.0, 6.0 * i as f32));
+                    (feet, FACE_PLUS_X)
+                },
+                |place| place(i),
+            );
+            let (_, pawn) = spawn_player(
+                &mut world,
+                PlayerId(i as u64 + 1),
+                ControllerKind::Bot,
+                MovementParams::default(),
+                feet,
+                yaw,
+            )
+            .unwrap();
+            make_networked(&mut world, pawn, class).unwrap();
+            pawns.push(pawn);
+        }
+        (setup.server)(&mut world, &reg, &pawns);
+        let server_world = Arc::new(Mutex::new(world));
+        let mut server = app();
+        let transport =
+            TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), net.clock());
+        server.add_plugin(&transport).unwrap();
+        let host = ReplicationHost::new(
+            Arc::clone(&server_world),
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            reg,
+        )
+        .unwrap();
+        // Spatial relevancy, fed by `gameplay_net.publish_interest` (GAME-41).
+        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+        server.add_plugin(&replication).unwrap();
+        let replication_server = replication.server().expect("a server plugin");
+        let server_records = Records::default();
+        let netcode = NetcodeServerPlugin::new(
+            &replication,
+            prediction(NetSide::Server, &server_records),
+            intent().layout.schema().clone(),
+            transport.poll_time(),
+            setup
+                .server_netcode
+                .map_or_else(NetcodeConfig::default, |f| f()),
+        )
+        .unwrap();
+        netcode.install(&mut server).unwrap();
+        if tick_interpolation(&setup) {
+            server
+                .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&server_world)))
+                .unwrap();
+        }
+        if let Some(plugins) = setup.server_plugins {
+            plugins(&mut server, &replication, &transport);
+        }
+        run_schedule(&mut server, &server_world);
+        Ok(Self {
+            app: server,
+            world: server_world,
+            endpoint,
+            records: server_records,
+            pawns,
+            replication: replication_server,
+        })
+    }
+
+    /// The port the server's endpoint is bound to.
+    pub fn port(&self) -> u16 {
+        self.endpoint.lock().unwrap().local_addr().port()
+    }
+}
+
+/// A scene's client: [`ClientPart::build`] makes client `i` of a scene and starts its connect.
+pub struct ClientPart;
+
+impl ClientPart {
+    /// Client `i` with `setup`'s world, script and plugins, on `net`, connecting to the server
+    /// through `conditioner` when one is given. On loopback it connects at [`START`] with
+    /// [`token_for`]; on UDP it connects now, to 127.0.0.1 at `server_port`, with a token made
+    /// from the session's key.
+    pub fn build(
+        i: usize,
+        setup: Setup,
+        net: Net<'_>,
+        conditioner: Option<NetConditioner>,
+        shake: bool,
+    ) -> Result<Client, PartError> {
+        let id = i as u64 + 1;
+        let token = match net {
+            Net::Loopback(_) => token_for(id),
+            Net::Udp { server_port, key } => {
+                let port = server_port.ok_or(PartError::NoServerPort)?;
+                udp_token(&key, port, id, net.now(), 0)
+            }
+        };
+        let mut desc = EndpointDesc::client(PROTOCOL, layout_with(setup.channels));
+        desc.conditioner = conditioner;
+        let mut endpoint = net.bind(desc, 43_000 + i as u16)?;
+        endpoint.connect(net.now(), token)?;
+        let endpoint = Arc::new(Mutex::new(endpoint));
+        let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let (mut world, _) = game_world(Some(StepMode::External));
+        plugin(NetSide::Client).install(&mut world);
+        (setup.client)(&mut world);
+        if shake {
+            let mut triggers = ShakeTriggers::default();
+            triggers.on::<Boom>(|_| {
+                Some(ShakeAt {
+                    target: None,
+                    shake: Shake {
+                        rotation_deg: 4.0,
+                        translation_m: 0.1,
+                        seed: 3,
+                        ..Shake::default()
+                    },
+                })
+            });
+            world.insert_resource(triggers);
+        }
+        let reg = registry(&mut world);
+        let world = Arc::new(Mutex::new(world));
+        let mut app = app();
+        let transport =
+            TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), net.clock());
+        app.add_plugin(&transport).unwrap();
+        let host =
+            ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg).unwrap();
+        let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
+        let receipts = Receipts::default();
+        replication
+            .client()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .add_sink(Box::new(ReceiptSink(Arc::clone(&receipts))))
+            .unwrap();
+        app.add_plugin(&replication).unwrap();
+        if tick_interpolation(&setup) {
+            app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
+                .unwrap();
+        }
+        let presented = Presented::default();
+        let presented_yaw: Arc<Mutex<Vec<f32>>> = Arc::default();
+        if setup.frame_presentation {
+            present_each_frame(&mut app, &world, &presented, &presented_yaw, setup.camera);
+        }
+        let start = ScriptStart::default();
+        let script = Arc::clone(&start);
+        let layout = intent().layout;
+        let yaw0 = setup.place.map_or(FACE_PLUS_X, |place| place(i).1);
+        let look: Arc<Mutex<Option<(f32, f32)>>> = Arc::default();
+        if let Some(aim) = setup.aim {
+            let look = Arc::clone(&look);
+            let world = Arc::clone(&world);
+            app.frame_loop_mut().add_phase_callback(
+                FramePhase::Extract,
+                0,
+                "test.aim",
+                move |_| {
+                    let mut w = world.lock().unwrap();
+                    *look.lock().unwrap() = aim(&mut w, i);
+                },
+            );
+        }
+        // NETC-18's press: armed when the script's next tick presses fire, stamped by the
+        // next frame's pump with the look then on screen.
+        let armed: Arc<Mutex<bool>> = Arc::default();
+        let press_look: Arc<Mutex<Option<(f32, f32)>>> = Arc::default();
+        let fire = layout.button_of(ActionId::from_name("fire")).unwrap();
+        if setup.press_views {
+            let (armed, press_look, look, world) = (
+                Arc::clone(&armed),
+                Arc::clone(&press_look),
+                Arc::clone(&look),
+                Arc::clone(&world),
+            );
+            app.frame_loop_mut().add_phase_callback(
+                FramePhase::InputSample,
+                0,
+                "test.press",
+                move |_| {
+                    if !std::mem::take(&mut *armed.lock().unwrap()) {
+                        return;
+                    }
+                    let mut w = world.lock().unwrap();
+                    if let Some(p) = w.resource_mut::<euc_netcode::PressViews>() {
+                        p.record(fire);
+                    }
+                    *press_look.lock().unwrap() = *look.lock().unwrap();
+                },
+            );
+        }
+        let press_views = setup.press_views;
+        let source = move |req: &InputRequest, out: &mut InputFrame| {
+            out.view.yaw = yaw0;
+            if let Some((yaw, pitch)) = *look.lock().unwrap() {
+                out.view.yaw = yaw;
+                out.view.pitch = pitch;
+            }
+            if let Some(t0) = *script.lock().unwrap()
+                && req.predicted_tick + 1 >= t0
+            {
+                let names_at = |t: u64| match setup.script_for {
+                    Some(f) => f(i, t),
+                    None => (setup.script)(t),
+                };
+                let fires = |t: Option<u64>| t.is_some_and(|t| names_at(t).contains(&"fire"));
+                let t = req.predicted_tick.checked_sub(t0);
+                if let Some(t) = t {
+                    for name in names_at(t) {
+                        let b = layout.button_of(ActionId::from_name(name)).unwrap();
+                        out.set_button(b, true);
+                    }
+                }
+                if press_views {
+                    let prev = t.and_then(|t| t.checked_sub(1));
+                    if fires(t) && !fires(prev) {
+                        // The player pressed looking at the frame stamped with the press.
+                        if let Some((yaw, pitch)) = press_look.lock().unwrap().take() {
+                            out.view.yaw = yaw;
+                            out.view.pitch = pitch;
+                        }
+                    }
+                    let next = Some(t.map_or(0, |t| t + 1));
+                    if fires(next) && !fires(t) {
+                        *armed.lock().unwrap() = true;
+                    }
+                }
+            }
+            true
+        };
+        let records = Records::default();
+        let mut config = setup
+            .client_netcode
+            .map_or_else(NetcodeConfig::default, |f| f());
+        if setup.press_views && !setup.press_ignored {
+            config.view_press_buttons = intent().press_buttons();
+        }
+        let netcode = NetcodeClientPlugin::new(
+            &replication,
+            prediction(NetSide::Client, &records),
+            intent().layout.schema().clone(),
+            source,
+            config,
+        )
+        .unwrap();
+        netcode.install(&mut app).unwrap();
+        if let Some(plugins) = setup.client_plugins {
+            plugins(&mut app, &replication, &transport);
+        }
+        run_schedule(&mut app, &world);
+        Ok(Client {
+            app,
+            _endpoint: endpoint,
+            world,
+            netcode: netcode.handle(),
+            start,
+            record: records.pawns,
+            weapons: records.weapons,
+            projectiles: records.projectiles,
+            receipts,
+            presented,
+            presented_yaw,
+        })
+    }
+}
+
 pub struct Scene {
     pub _net: LoopbackNet,
     pub server: App,
@@ -646,277 +1091,27 @@ impl Scene {
         setup: Setup,
     ) -> Self {
         let net = LoopbackNet::new();
-        // Server.
-        let mut desc = EndpointDesc::server(PROTOCOL, layout_with(setup.channels), server_key());
-        desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
-        desc.server_info = 60;
-        let endpoint = Arc::new(Mutex::new(
-            Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap(),
-        ));
-        let events = Arc::new(Mutex::new(TransportEvents::default()));
-        let (mut world, course) = game_world(None);
-        plugin(NetSide::Server).install(&mut world);
-        let reg = registry(&mut world);
-        world.insert_resource(crate::NetProjectileClass(reg.class("projectile").unwrap()));
-        let class = reg.class("pawn").unwrap();
-        let mut pawns = Vec::new();
-        for i in 0..clients {
-            // Lane C, the ladder, for the first pawn; the others a lane over.
-            let (feet, yaw) = setup.place.map_or_else(
-                || {
-                    let feet = course
-                        .ladder
-                        .offset(euc_math::Vec3::new(0.0, 0.0, 6.0 * i as f32));
-                    (feet, FACE_PLUS_X)
-                },
-                |place| place(i),
-            );
-            let (_, pawn) = spawn_player(
-                &mut world,
-                PlayerId(i as u64 + 1),
-                ControllerKind::Bot,
-                MovementParams::default(),
-                feet,
-                yaw,
-            )
-            .unwrap();
-            make_networked(&mut world, pawn, class).unwrap();
-            pawns.push(pawn);
-        }
-        (setup.server)(&mut world, &reg, &pawns);
-        let server_world = Arc::new(Mutex::new(world));
-        let mut server = app();
-        let transport = TransportPlugin::new(
-            Arc::clone(&endpoint),
-            Arc::clone(&events),
-            NetClock::Simulated { start: START },
-        );
-        server.add_plugin(&transport).unwrap();
-        let host = ReplicationHost::new(
-            Arc::clone(&server_world),
-            Arc::clone(&endpoint),
-            Arc::clone(&events),
-            reg,
-        )
-        .unwrap();
-        // Spatial relevancy, fed by `gameplay_net.publish_interest` (GAME-41).
-        let replication = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
-        server.add_plugin(&replication).unwrap();
-        let replication_server = replication.server().expect("a server plugin");
-        let server_records = Records::default();
-        let netcode = NetcodeServerPlugin::new(
-            &replication,
-            prediction(NetSide::Server, &server_records),
-            intent().layout.schema().clone(),
-            transport.poll_time(),
-            setup
-                .server_netcode
-                .map_or_else(NetcodeConfig::default, |f| f()),
-        )
-        .unwrap();
-        netcode.install(&mut server).unwrap();
-        let tick_interpolation =
-            setup.tick_interpolation || setup.frame_presentation || tick_interpolation_forced();
-        if tick_interpolation {
-            server
-                .add_plugin(&TickInterpolationPlugin::new(Arc::clone(&server_world)))
-                .unwrap();
-        }
-        if let Some(plugins) = setup.server_plugins {
-            plugins(&mut server, &replication, &transport);
-        }
-        run_schedule(&mut server, &server_world);
-
-        // Clients.
-        let mut out = Vec::new();
-        for i in 0..clients {
-            let id = i as u64 + 1;
-            let mut desc = EndpointDesc::client(PROTOCOL, layout_with(setup.channels));
-            desc.conditioner = Some(conditioner(i));
-            let mut endpoint = Endpoint::loopback(desc, &net, addr(43_000 + i as u16)).unwrap();
-            endpoint.connect(START, token_for(id)).unwrap();
-            let endpoint = Arc::new(Mutex::new(endpoint));
-            let events = Arc::new(Mutex::new(TransportEvents::default()));
-            let (mut world, _) = game_world(Some(StepMode::External));
-            plugin(NetSide::Client).install(&mut world);
-            (setup.client)(&mut world);
-            if shake {
-                let mut triggers = ShakeTriggers::default();
-                triggers.on::<Boom>(|_| {
-                    Some(ShakeAt {
-                        target: None,
-                        shake: Shake {
-                            rotation_deg: 4.0,
-                            translation_m: 0.1,
-                            seed: 3,
-                            ..Shake::default()
-                        },
-                    })
-                });
-                world.insert_resource(triggers);
-            }
-            let reg = registry(&mut world);
-            let world = Arc::new(Mutex::new(world));
-            let mut app = app();
-            let transport = TransportPlugin::new(
-                Arc::clone(&endpoint),
-                Arc::clone(&events),
-                NetClock::Simulated { start: START },
-            );
-            app.add_plugin(&transport).unwrap();
-            let host = ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg)
-                .unwrap();
-            let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
-            let receipts = Receipts::default();
-            replication
-                .client()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .add_sink(Box::new(ReceiptSink(Arc::clone(&receipts))))
-                .unwrap();
-            app.add_plugin(&replication).unwrap();
-            if tick_interpolation {
-                app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
-                    .unwrap();
-            }
-            let presented = Presented::default();
-            let presented_yaw: Arc<Mutex<Vec<f32>>> = Arc::default();
-            if setup.frame_presentation {
-                present_each_frame(&mut app, &world, &presented, &presented_yaw, setup.camera);
-            }
-            let start = ScriptStart::default();
-            let script = Arc::clone(&start);
-            let layout = intent().layout;
-            let yaw0 = setup.place.map_or(FACE_PLUS_X, |place| place(i).1);
-            let look: Arc<Mutex<Option<(f32, f32)>>> = Arc::default();
-            if let Some(aim) = setup.aim {
-                let look = Arc::clone(&look);
-                let world = Arc::clone(&world);
-                app.frame_loop_mut().add_phase_callback(
-                    FramePhase::Extract,
-                    0,
-                    "test.aim",
-                    move |_| {
-                        let mut w = world.lock().unwrap();
-                        *look.lock().unwrap() = aim(&mut w, i);
-                    },
-                );
-            }
-            // NETC-18's press: armed when the script's next tick presses fire, stamped by the
-            // next frame's pump with the look then on screen.
-            let armed: Arc<Mutex<bool>> = Arc::default();
-            let press_look: Arc<Mutex<Option<(f32, f32)>>> = Arc::default();
-            let fire = layout.button_of(ActionId::from_name("fire")).unwrap();
-            if setup.press_views {
-                let (armed, press_look, look, world) = (
-                    Arc::clone(&armed),
-                    Arc::clone(&press_look),
-                    Arc::clone(&look),
-                    Arc::clone(&world),
-                );
-                app.frame_loop_mut().add_phase_callback(
-                    FramePhase::InputSample,
-                    0,
-                    "test.press",
-                    move |_| {
-                        if !std::mem::take(&mut *armed.lock().unwrap()) {
-                            return;
-                        }
-                        let mut w = world.lock().unwrap();
-                        if let Some(p) = w.resource_mut::<euc_netcode::PressViews>() {
-                            p.record(fire);
-                        }
-                        *press_look.lock().unwrap() = *look.lock().unwrap();
-                    },
-                );
-            }
-            let press_views = setup.press_views;
-            let source = move |req: &InputRequest, out: &mut InputFrame| {
-                out.view.yaw = yaw0;
-                if let Some((yaw, pitch)) = *look.lock().unwrap() {
-                    out.view.yaw = yaw;
-                    out.view.pitch = pitch;
-                }
-                if let Some(t0) = *script.lock().unwrap()
-                    && req.predicted_tick + 1 >= t0
-                {
-                    let names_at = |t: u64| match setup.script_for {
-                        Some(f) => f(i, t),
-                        None => (setup.script)(t),
-                    };
-                    let fires = |t: Option<u64>| t.is_some_and(|t| names_at(t).contains(&"fire"));
-                    let t = req.predicted_tick.checked_sub(t0);
-                    if let Some(t) = t {
-                        for name in names_at(t) {
-                            let b = layout.button_of(ActionId::from_name(name)).unwrap();
-                            out.set_button(b, true);
-                        }
-                    }
-                    if press_views {
-                        let prev = t.and_then(|t| t.checked_sub(1));
-                        if fires(t) && !fires(prev) {
-                            // The player pressed looking at the frame stamped with the press.
-                            if let Some((yaw, pitch)) = press_look.lock().unwrap().take() {
-                                out.view.yaw = yaw;
-                                out.view.pitch = pitch;
-                            }
-                        }
-                        let next = Some(t.map_or(0, |t| t + 1));
-                        if fires(next) && !fires(t) {
-                            *armed.lock().unwrap() = true;
-                        }
-                    }
-                }
-                true
-            };
-            let records = Records::default();
-            let mut config = setup
-                .client_netcode
-                .map_or_else(NetcodeConfig::default, |f| f());
-            if setup.press_views && !setup.press_ignored {
-                config.view_press_buttons = intent().press_buttons();
-            }
-            let netcode = NetcodeClientPlugin::new(
-                &replication,
-                prediction(NetSide::Client, &records),
-                intent().layout.schema().clone(),
-                source,
-                config,
-            )
-            .unwrap();
-            netcode.install(&mut app).unwrap();
-            if let Some(plugins) = setup.client_plugins {
-                plugins(&mut app, &replication, &transport);
-            }
-            run_schedule(&mut app, &world);
-            out.push(Client {
-                app,
-                _endpoint: endpoint,
-                world,
-                netcode: netcode.handle(),
-                start,
-                record: records.pawns,
-                weapons: records.weapons,
-                projectiles: records.projectiles,
-                receipts,
-                presented,
-                presented_yaw,
-            });
-        }
+        let server = ServerPart::build(clients, setup, Net::Loopback(&net))
+            .unwrap_or_else(|err| panic!("{err}"));
+        let out = (0..clients)
+            .map(|i| {
+                ClientPart::build(i, setup, Net::Loopback(&net), Some(conditioner(i)), shake)
+                    .unwrap_or_else(|err| panic!("{err}"))
+            })
+            .collect();
         Self {
             _net: net,
-            server,
-            server_world,
-            server_endpoint: endpoint,
-            server_record: server_records.pawns,
-            server_weapons: server_records.weapons,
-            server_projectiles: server_records.projectiles,
+            server: server.app,
+            server_world: server.world,
+            server_endpoint: server.endpoint,
+            server_record: server.records.pawns,
+            server_weapons: server.records.weapons,
+            server_projectiles: server.records.projectiles,
             clients: out,
-            pawns,
+            pawns: server.pawns,
             frames_per_tick: setup.frames_per_tick,
             frames_run: 0,
-            replication: replication_server,
+            replication: server.replication,
         }
     }
 

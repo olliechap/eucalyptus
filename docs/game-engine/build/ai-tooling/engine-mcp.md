@@ -728,7 +728,7 @@ catalogue's load problems to stderr once, when the registry is built.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-10, TRAN-19 | todo |
+| P3b | L | MCP-10, TRAN-19 | doing |
 
 **Goal.** The second form of a networked session, filed by the MCP-10 plan review (C2,
 2026-11-13): a server and N clients as separate `eucalyptus-session` children over UDP on
@@ -746,6 +746,51 @@ With a flooder it is reported, not judged. The criterion goes into `verify/gates
 under the qa-lead's approval.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Plan.** Approved with conditions C1 to C22 in the delegated review of 2026-11-15
+(`reviews/mcp23-plan-review.md`), in two PRs: the process form (PR 1), then the soak over UDP,
+the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP to `review`.
+
+**Built (PR 1 of 2: the process form).**
+- **The harness split (C1, C2).** `euc_gameplay_net::harness` builds a scene from
+  `ServerPart::build(clients, setup, net)` and `ClientPart::build(i, setup, net, conditioner,
+  shake)`; `Scene` calls both. `Net::Loopback(&LoopbackNet)` keeps simulated time and the fixed
+  test keys; `Net::Udp { server_port: Option<u16>, key }` binds 127.0.0.1 port 0 itself (no API
+  takes an address), checks the bind is IPv4 loopback, runs on `NetClock::Wall` and mints tokens
+  from the session key (`udp_token`). VER-05's 60-second, 8-client report is byte-identical
+  before and after apart from its wall-time fields.
+- **`euc_verify_scenes` (C3).** A tool crate at layer 5 (one `layers.ron` line, no `peers`
+  edge) holds `harness:soak`'s setup, scripts and plugins, moved from `euc_verify_bots`, which
+  re-exports it. `euc_engine_mcp` depends on it: `netsim_open`'s `scene` takes `soak`.
+- **The process form (C4 to C7, C14 to C18).** `netsim_open` with `transport: "udp"` on
+  `eucalyptus-mcp serve` starts the server and each client as an `eucalyptus-session` child
+  through the process launcher. The mode is the child's first stdin line, `net_udp`, which
+  carries the role, scene, counts, link, seed, the server's port as a number and the session's
+  32-byte key from the OS, in hex; the key is in no argv, environment, answer, call log, audit
+  or message. Each child builds its part on its own thread, steps it at 60 Hz on the wall clock
+  (late ticks counted, a stall over 1 s skipped and counted), answers calls between ticks,
+  checks `run_until` on every tick, exits at once when its stdin closes, checks its memory limit
+  every second and ends at the session's `wall_s`. The server gives each client's pawn to its
+  connection and closes any connection from a non-loopback peer. The host opens within
+  `mcp.netsim_udp_open_budget_s` (30 s) or kills every child; `session_step(n)` waits for n
+  server ticks within `mcp.netsim_udp_call_wait_s` (30 s) and answers with the ticks run; a
+  dead child ends the session and stops the rest; closing or dropping the host kills and reaps
+  every child. One UDP session a server (`mcp.netsim_udp_max_sessions`), inside the cap of 2.
+  Results say `transport: "udp"`, `clock: "wall"` and `deterministic: false`, with each side's
+  hash tick; `netsim_stats` adds the server's socket (backend, IO threads, buffers granted,
+  `os_dropped` summed and per thread) and each client's `os_dropped`. `replay_calls`,
+  `session_snapshot` and `session_restore` are refused; `in_process`, and any address or port
+  argument, are refused.
+- **Tests.** `euc_gameplay_net/tests/udp_parts.rs` (loopback binds and a real handshake);
+  `euc_engine_mcp/tests/netsim_udp.rs`, serialised, at most 5 children a test:
+  `a_udp_session_runs_on_real_sockets`, `closing_kills_every_child`,
+  `a_failed_open_leaves_no_child` (a client killed mid-open), `a_dead_host_leaves_no_child`
+  (SIGKILL; pids checked with their start time), `the_session_key_is_never_shown` (hex and
+  base64 over argv, environment, answers, call log, audit and stderr),
+  `a_link_change_moves_the_rtt` and `the_udp_form_refuses_what_it_cannot_do`.
+- **Not built yet (PR 2).** `xtask soak net --transport udp`, its report and judgement (C8 to
+  C11), the flooder (C19), the soak driver's own deadline and signal handling (C16) and
+  `gate.net_soak_udp` (C12).
 
 ### MCP-24 Networked session snapshots
 
