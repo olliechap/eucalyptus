@@ -842,7 +842,12 @@ is continuous in the normals, so a contact at the walkable limit changes nothing
 it. Largest allowance seen: 0.56 mm in the 10-minute soaks (seeds 1 to 3: 3.9e-5, 5.6e-4 and
 1.2e-4 m), and 8.1 cm in the property sweep, which draws steep tilted normals with pushes of
 several centimetres, so that figure is the formula's bound on synthetic input, not a game
-reading. Accepted with no cap at plan review (2026-11-15); security confirms at PR review.
+reading. Accepted with no cap at plan review (2026-11-15). **Resolution (delegated review, 2026-11-15),
+`reviews/phys21-22-pr437-review.md`:** the plan ruling described a `steep` flag on each static
+push; the built continuous tilt allowance is confirmed in its place, with no cap: it has no
+cliff at the walkable limit, it is tighter on walkable ground (`b·|n_y|`, not `b`), and it
+checks every opposing contact; it can never make the credit longer than the push across.
+Security's sign-off on the rule, the allowance and `motion.rs`'s doc is in that review.
 - **The rule.** `depenetrate` records its static pushes one by one (`StaticPush`, at most
   eight, a fixed array), and `kept_character_push(c, statics)` makes one pass over them in
   order: against each wall the credit still points into, it keeps the slide along the wall in
@@ -862,6 +867,9 @@ reading. Accepted with no cap at plan review (2026-11-15); security confirms at 
   pushes. `euc_gameplay_net`: abuse case 6, a gain up the steepest walkable ramp (49°) along
   the wall, is caught, and `held_against_a_wall_on_the_steepest_walkable_slope_is_clean`.
   `faults::set_wall_credit_off` restores the merged rule for the switch matrix.
+  `a_pinch_through_move_and_slide_never_credits_the_walls_pop_out_of_its_skin` holds the rule
+  through `depenetrate` over 384 slanted pinches and fails under that switch (the merged rule
+  credits up to 4 cm out of the wall).
 
 ## Module rules for implementers
 

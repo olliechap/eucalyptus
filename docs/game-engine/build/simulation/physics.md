@@ -728,6 +728,11 @@ inside a wall's skin, and its pop back out adds to the move when the pawn turns 
 it too (`ci-logs/phys21-22-soak-review-2.md`, `ci-logs/phys25-glance-on-main.log`). PHYS-25 is
 now on the P3b → P4 gate and `gate.net_soak` stays red until it lands.
 
+**Merged without squashing** (C8 of `reviews/phys22-plan-review.md`, F7 of
+`reviews/phys21-22-pr437-review.md`): PHYS-22, PHYS-21 and ACHT-12's per-wall rule are separate
+commits, each building on its own (`ci-logs/phys21-22-commits-check.log`), so either change can
+be reverted alone.
+
 ### PHYS-22 Capsule-capsule push normals at oblique offsets
 
 | Milestone | Size | Depends on | Status |

@@ -33,9 +33,9 @@
 //!   geometry is never in `pushed`: it is the pawn's own motion. A pawn pressed into a wall by
 //!   another has in `pushed` only what it kept of that pawn's push (ACHT-12), wall by wall:
 //!   across, the push's slide along each wall and, into a wall, only what that wall did not
-//!   cancel; upright, the net along the push clamped between nothing and the push. A wall's
-//!   push back past the pawn's push, its pop out of its skin, and any climb, stay its own
-//!   motion.
+//!   cancel, and nothing out of a wall it was pressed into beyond the final check's allowance;
+//!   upright, the net along the push clamped between nothing and the push. A wall's push back
+//!   past the pawn's push, its pop out of its skin, and any climb, stay its own motion.
 //! - Acceleration is not checked: collisions make it noisy, and the speed rule bounds the gain.
 
 use std::collections::BTreeMap;
