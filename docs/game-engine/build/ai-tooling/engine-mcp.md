@@ -774,8 +774,9 @@ the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP t
   build resolves it. Each child builds its part on its own thread, steps it at 60 Hz on the wall clock
   (late ticks counted, a stall over 1 s skipped and counted), answers calls between ticks,
   checks `run_until` on every tick, exits at once when its stdin closes, checks its memory limit
-  every second (exit 3) and ends at the session's `wall_s` (exit 4), and keeps its per-tick
-  records to the newest `KEPT_TICKS` (3,600 ticks, a minute). The server gives each client's pawn to its
+  every second (exit 3) and ends at the session's `wall_s` (exit 4). It keeps its per-tick
+  records to the newest `KEPT_TICKS` (3,600 ticks, a minute); a list a client appends to grows
+  to at most twice that before it is trimmed back to `KEPT_TICKS`. The server gives each client's pawn to its
   connection and closes any connection from a non-loopback peer. The host opens within
   `mcp.netsim_udp_open_budget_s` (30 s) or kills every child; `session_step(n)` waits for n
   server ticks within `mcp.netsim_udp_call_wait_s` (30 s) and answers with the ticks run; a
