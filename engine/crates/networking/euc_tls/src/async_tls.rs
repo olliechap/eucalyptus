@@ -304,6 +304,20 @@ impl AsyncTlsStream {
             Inner::Server(s) => s.get_ref().1.alpn_protocol(),
         }
     }
+
+    /// On a client stream, the server's leaf certificate as [`CertInfo`] (its SHA-256
+    /// fingerprint and notAfter), which the handshake already verified; `None` on a server
+    /// stream, which asks for no client certificate.
+    pub fn peer_cert_info(&self) -> Option<CertInfo> {
+        let Inner::Client(s) = &self.0 else {
+            return None;
+        };
+        let leaf = s.get_ref().1.peer_certificates()?.first()?;
+        Some(CertInfo {
+            fingerprint: sha256(leaf.as_ref()),
+            not_after_unix_s: not_after(leaf.as_ref())?,
+        })
+    }
 }
 
 impl AsyncRead for AsyncTlsStream {

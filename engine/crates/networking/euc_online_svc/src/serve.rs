@@ -871,9 +871,31 @@ pub async fn serve_health(
     dev_on: bool,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
-    let body = if dev_on { "ok dev-sign-in" } else { "ok" };
-    let app =
-        axum::Router::new().route("/healthz", axum::routing::get(move || async move { body }));
+    serve_health_with(health, dev_on, None, shutdown).await
+}
+
+/// [`serve_health`], with the fleet API's last self-check (ONLN-18, D1) as a second line,
+/// `fleet_api: ok`, `unreachable`, `refused` or `unchecked`. It is information only: the status
+/// is 200 whatever it says, so a flapping API never fails a liveness or readiness probe.
+pub async fn serve_health_with(
+    health: tokio::net::TcpListener,
+    dev_on: bool,
+    fleet: Option<crate::fleet::FleetApiHealth>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServeError> {
+    let first = if dev_on { "ok dev-sign-in" } else { "ok" };
+    let app = axum::Router::new().route(
+        "/healthz",
+        axum::routing::get(move || {
+            let fleet = fleet.clone();
+            async move {
+                match fleet {
+                    Some(fleet) => format!("{first}\nfleet_api: {}", fleet.get().as_str()),
+                    None => first.to_string(),
+                }
+            }
+        }),
+    );
     axum::serve(health, app)
         .with_graceful_shutdown(shutdown)
         .await?;

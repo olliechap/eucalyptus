@@ -1,10 +1,15 @@
-# The local kind cluster for ONLN-05's cluster test: one node, no port mappings (the tests reach
+# The local kind cluster for the online services' cluster tests: one node, no port mappings (the tests reach
 # the node's address on the Docker network), nothing listening outside the host.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 networking:
   # The API server listens on the host's loopback only.
   apiServerAddress: "127.0.0.1"
+  # Calico, not kindnet: kindnet enforces NetworkPolicy through nftables' queue verdict, which
+  # some hosts' kernels lack, and C17 never skips the policy test (ONLN-18). up.sh installs
+  # Calico, pinned by digest, before anything else runs.
+  disableDefaultCNI: true
+  podSubnet: "10.244.0.0/16"
 containerdConfigPatches:
 - |-
   # Containers keep the OOM score they are given instead of lowering it. Some sandboxed hosts

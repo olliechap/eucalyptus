@@ -1,11 +1,25 @@
-# The online services' account in the cluster, with the least it needs (R1.6): create
-# allocations, and get and delete game servers to release them. Nothing on secrets. up.sh runs
-# `kubectl proxy --as` this account, so the services and the cluster test use exactly these rights.
+# The online services' account, with the least it needs (ONLN-05 R1.6, unchanged): create
+# allocations, and get and delete game servers to release them. Nothing on secrets.
+#
+# ONLN-18 (reviews/onln18-plan-review.md, C13): the services run in their own namespace,
+# euc-online, so the namespace where Agones runs game servers, whose SDK account can list every
+# GameServer, holds neither the services' keys nor their TLS key. The Role and its RoleBinding stay
+# in euc, the game servers' namespace, and bind the account from euc-online. The pod mounts the
+# account's token through an explicit projected volume; nothing mounts it automatically.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: euc-online-services
-  namespace: euc
+  namespace: euc-online
+automountServiceAccountToken: false
+---
+# An account with no Role, for the cluster test's 403 case (addendum D5.3): the API authenticates
+# its token and then refuses every call.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: euc-online-no-role
+  namespace: euc-online
 automountServiceAccountToken: false
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -29,7 +43,7 @@ metadata:
 subjects:
 - kind: ServiceAccount
   name: euc-online-services
-  namespace: euc
+  namespace: euc-online
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

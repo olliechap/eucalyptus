@@ -187,6 +187,145 @@ pub fn self_signed(names: &[&str]) -> Result<SelfSigned, TlsError> {
     })
 }
 
+/// A local certificate authority for a test or a local cluster (ONLN-18, C16): its own
+/// certificate and key, both PEM, from which server certificates are issued. Its subject is
+/// the common name it was made with, which [`LocalCa::from_pem`] needs again to issue more.
+/// Never a production CA: a studio's deployment brings its own certificates.
+#[cfg(feature = "server")]
+pub struct LocalCa {
+    pub cert_pem: String,
+    pub key_pem: String,
+    common_name: String,
+}
+
+#[cfg(feature = "server")]
+impl std::fmt::Debug for LocalCa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The key is never printed.
+        f.debug_struct("LocalCa")
+            .field("common_name", &self.common_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How long a [`LocalCa`] is valid: about 90 days (#439 review F4).
+#[cfg(feature = "server")]
+pub const LOCAL_CA_VALIDITY: std::time::Duration = std::time::Duration::from_secs(90 * 86_400);
+/// How long a certificate [`LocalCa::issue`] makes is valid: about 30 days.
+#[cfg(feature = "server")]
+pub const LOCAL_LEAF_VALIDITY: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+/// How far back a local certificate's notBefore is set, for clocks a little behind.
+#[cfg(feature = "server")]
+const LOCAL_BACKDATE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Sets `params`' validity from a few minutes ago to `valid` from now. Minting reads the wall
+/// clock, as any certificate issuer does; nothing else in this crate does.
+#[cfg(feature = "server")]
+fn bound_validity(params: &mut rcgen::CertificateParams, valid: std::time::Duration) {
+    #[allow(clippy::disallowed_methods)]
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let epoch = rcgen::date_time_ymd(1970, 1, 1);
+    params.not_before = epoch + now.saturating_sub(LOCAL_BACKDATE);
+    params.not_after = epoch + now + valid;
+}
+
+#[cfg(feature = "server")]
+fn ca_params(common_name: &str) -> Result<rcgen::CertificateParams, TlsError> {
+    if common_name.is_empty()
+        || !common_name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() || b == b' ')
+    {
+        return Err(TlsError::Config(
+            "a CA's common name is printable ASCII".into(),
+        ));
+    }
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(config_error)?;
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    Ok(params)
+}
+
+#[cfg(feature = "server")]
+impl LocalCa {
+    /// A new CA named `common_name`, with a new P-256 key, valid for [`LOCAL_CA_VALIDITY`]. It
+    /// may issue server certificates only (path length 0).
+    pub fn new(common_name: &str) -> Result<Self, TlsError> {
+        let mut params = ca_params(common_name)?;
+        bound_validity(&mut params, LOCAL_CA_VALIDITY);
+        let key = rcgen::KeyPair::generate().map_err(config_error)?;
+        let cert = params.self_signed(&key).map_err(config_error)?;
+        Ok(Self {
+            cert_pem: cert.pem(),
+            key_pem: key.serialize_pem(),
+            common_name: common_name.into(),
+        })
+    }
+
+    /// The CA made earlier as `common_name`, from its PEM files, to issue more certificates.
+    /// A key that is not the certificate's, or another name, is refused here rather than
+    /// issuing certificates no client would trust.
+    pub fn from_pem(common_name: &str, cert_pem: &str, key_pem: &str) -> Result<Self, TlsError> {
+        let ca = Self {
+            cert_pem: cert_pem.into(),
+            key_pem: key_pem.into(),
+            common_name: common_name.into(),
+        };
+        // Issue a throwaway leaf and check it against the CA's own certificate.
+        use rustls::client::danger::ServerCertVerifier;
+        use rustls::pki_types::pem::PemObject;
+        let probe = ca.issue(&["ca-check.invalid"])?;
+        let mut roots = rustls::RootCertStore::empty();
+        for der in rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+            let der = der.map_err(|_| TlsError::Config("the CA's PEM does not parse".into()))?;
+            roots
+                .add(der)
+                .map_err(|_| TlsError::Config("the CA's certificate is not usable".into()))?;
+        }
+        let leaf = rustls::pki_types::CertificateDer::from_pem_slice(probe.cert_pem.as_bytes())
+            .map_err(|_| TlsError::Config("the issued certificate does not parse".into()))?;
+        let verifier =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(roots.into(), provider())
+                .build()
+                .map_err(config_error)?;
+        let name =
+            rustls::pki_types::ServerName::try_from("ca-check.invalid").map_err(config_error)?;
+        verifier
+            .verify_server_cert(&leaf, &[], &name, &[], rustls::pki_types::UnixTime::now())
+            .map_err(|_| {
+                TlsError::Config("the CA's key or name does not match its certificate".into())
+            })?;
+        Ok(ca)
+    }
+
+    /// A server certificate for `names` (DNS names or IP addresses), with a new P-256 key,
+    /// signed by this CA, valid for [`LOCAL_LEAF_VALIDITY`]. Nothing is written to disk.
+    pub fn issue(&self, names: &[&str]) -> Result<SelfSigned, TlsError> {
+        let ca_key = rcgen::KeyPair::from_pem(&self.key_pem)
+            .map_err(|_| TlsError::Config("the CA's key PEM does not parse".into()))?;
+        let issuer = rcgen::Issuer::new(ca_params(&self.common_name)?, ca_key);
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let mut params = rcgen::CertificateParams::new(names).map_err(config_error)?;
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
+        bound_validity(&mut params, LOCAL_LEAF_VALIDITY);
+        let key = rcgen::KeyPair::generate().map_err(config_error)?;
+        let cert = params.signed_by(&key, &issuer).map_err(config_error)?;
+        Ok(SelfSigned {
+            cert_pem: cert.pem(),
+            key_pem: key.serialize_pem(),
+        })
+    }
+}
+
 fn finish_handshake<C, D>(conn: &mut C, sock: &mut TcpStream) -> Result<(), TlsError>
 where
     C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,

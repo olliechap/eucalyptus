@@ -460,6 +460,12 @@ mod agones {
         // The master join key is not in the request.
         let master: String = [0x5au8; 32].iter().map(|b| format!("{b:02x}")).collect();
         assert!(!String::from_utf8_lossy(&got[0].body).contains(&master));
+        // The kubectl proxy mode has no bearer token to send (ONLN-18, C12).
+        assert!(
+            !got[0].head.to_ascii_lowercase().contains("authorization"),
+            "{}",
+            got[0].head
+        );
     }
 
     #[test]

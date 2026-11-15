@@ -74,6 +74,8 @@ async fn an_async_round_trip_negotiates_h2_and_reports_the_certificate() {
         .await
         .unwrap();
     assert_eq!(tls.alpn(), Some(H2));
+    // The client sees the leaf the server serves.
+    assert_eq!(tls.peer_cert_info(), Some(info));
     round_trip(&mut tls).await;
     tls.shutdown().await.unwrap();
     assert_eq!(task.await.unwrap().unwrap(), Some(H2.to_vec()));
@@ -222,4 +224,52 @@ fn a_bad_pair_at_start_is_refused_and_nothing_prints_a_key() {
     let err = AsyncTlsServer::from_pem(b"-----BEGIN CERTIFICATE-----\nsecretish\n", b"", &[])
         .unwrap_err();
     assert!(!err.to_string().contains("secretish"), "{err}");
+}
+
+/// #439 review F4: a local CA and its leaves expire, about 90 and 30 days from now, and their
+/// notBefore is a few minutes back.
+#[test]
+fn a_local_ca_and_its_leaves_expire() {
+    #[allow(clippy::disallowed_methods)]
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let day = 86_400;
+    let ca = euc_tls::LocalCa::new("euc expiry test CA").unwrap();
+    let leaf = ca.issue(&["127.0.0.1"]).unwrap();
+    let not_after = |cert: &str, key: &str| {
+        AsyncTlsServer::from_pem(cert.as_bytes(), key.as_bytes(), &[H1])
+            .unwrap()
+            .info()
+            .not_after_unix_s
+    };
+    let ca_after = not_after(&ca.cert_pem, &ca.key_pem);
+    let leaf_after = not_after(&leaf.cert_pem, &leaf.key_pem);
+    assert!((ca_after - (now + 90 * day)).abs() < 120, "{ca_after}");
+    assert!((leaf_after - (now + 30 * day)).abs() < 120, "{leaf_after}");
+    assert!(ca_after < RCGEN_NOT_AFTER && leaf_after < ca_after);
+    assert_eq!(
+        euc_tls::LOCAL_CA_VALIDITY.as_secs() as i64,
+        90 * day,
+        "the CA's validity"
+    );
+    assert_eq!(euc_tls::LOCAL_LEAF_VALIDITY.as_secs() as i64, 30 * day);
+    // A leaf is usable now: notBefore is not in the future.
+    let client = AsyncTlsClient::new(ca.cert_pem.as_bytes(), &[H1]).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let server =
+            AsyncTlsServer::from_pem(leaf.cert_pem.as_bytes(), leaf.key_pem.as_bytes(), &[H1])
+                .unwrap();
+        let (port, task) = echo_once(server).await;
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut tls = client.connect("127.0.0.1", tcp).await.unwrap();
+        tls.write_all(b"x").await.unwrap();
+        tls.shutdown().await.unwrap();
+        let _ = task.await;
+    });
 }
