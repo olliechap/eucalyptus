@@ -464,6 +464,13 @@ pub async fn release_with_retry(fleet: Arc<dyn Fleet>, server: FleetServer) {
 
 /// An Agones fleet, through the Kubernetes API in the cluster or, in `tools` builds, through
 /// `kubectl proxy` on loopback.
+///
+/// The service-account token is sent only by [`Fleet::allocate`], [`Fleet::release`] and
+/// [`AgonesFleet::self_check`]: the general call path is private (#439 review F5).
+///
+/// ```compile_fail,E0624
+/// let _ = euc_online_svc::fleet::AgonesFleet::call;
+/// ```
 pub struct AgonesFleet {
     api: Api,
     namespace: String,
