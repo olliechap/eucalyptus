@@ -379,6 +379,27 @@ that reaches `tools` or a client crate is refused; the cluster script uses the p
 **Done when.** `cargo test -p euc_package -p euc_build`; the ONLN-18 cluster script runs;
 `cargo run -p xtask -- ci`.
 
+### PKG-18 The server closure refuses test-only features
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PKG-03 | todo |
+
+Filed from reviews/phys21-22-pr437-review.md (N1). `cargo build --all-targets` unifies
+dev-dependency features, so a binary built beside tests carries them: the `test-faults`
+features of `euc_physics` (whose switches, read from `EUC_PHYSICS_BEFORE`, turn PHYS-21, PHYS-22
+and ACHT-12's credit rule off), `euc_replication` and `euc_transport`, and the `test-net` features
+of `euc_transport` and `euc_platform` (TRAN-27). No shipping build turns them on today; nothing
+refuses one that does.
+
+**Scope.** `server_image::build_closure` refuses a `test-faults` or `test-net` feature on any
+crate, as it refuses `tools` and `editor`, and names the crate. `FeatureProof` records it.
+
+**Tests.** A closure with `euc_physics/test-faults` is refused; one with `euc_platform/test-net`
+is refused; the shipping closure packs.
+
+**Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.
