@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 static CREDIT_ZEROED_ALL: AtomicU64 = AtomicU64::new(0);
 static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 
+/// Each `set_*` switch returns the thread's previous value, and a test that sets one puts that
+/// value back, never `false`: under `EUC_PHYSICS_BEFORE` the thread started with the change off,
+/// and with one test thread a later test would otherwise run with it on.
+///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`) names `change`: every
 /// thread then starts with that change switched off, so a whole test run shows the values main
 /// had before it (the pin proof's matrix). The switches below still set it per thread.
@@ -28,8 +32,8 @@ thread_local! {
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
 /// capsules' contact and sweep go through parry's general path, which is wrong for level pawns.
 /// Only for the pin proofs that show what PHYS-22 moved, and the tests that show what it fixed.
-pub fn set_capsule_pair_off(off: bool) {
-    CAPSULE_PAIR_OFF.with(|c| c.set(off));
+pub fn set_capsule_pair_off(off: bool) -> bool {
+    CAPSULE_PAIR_OFF.with(|c| c.replace(off))
 }
 
 pub(crate) fn capsule_pair_off() -> bool {
@@ -40,8 +44,8 @@ pub(crate) fn capsule_pair_off() -> bool {
 /// character's depenetration takes the first contact under its threshold four times with no
 /// second pass over static contacts, so it can end inside a wall. Only for the pin proofs and
 /// the tests that show what PHYS-21 fixed.
-pub fn set_static_last_off(off: bool) {
-    STATIC_LAST_OFF.with(|c| c.set(off));
+pub fn set_static_last_off(off: bool) -> bool {
+    STATIC_LAST_OFF.with(|c| c.replace(off))
 }
 
 pub(crate) fn static_last_off() -> bool {
@@ -60,8 +64,8 @@ pub(crate) fn count_contact_query() {
 /// Restores ACHT-12's credit rule as merged (7ae495fa) on this thread (`true`), or turns it
 /// back off: the character push credited is the net's part across it, from the summed static
 /// push, which can credit a wall's pop out of its skin. Only for the switch matrix's proof.
-pub fn set_wall_credit_off(off: bool) {
-    WALL_CREDIT_OFF.with(|c| c.set(off));
+pub fn set_wall_credit_off(off: bool) -> bool {
+    WALL_CREDIT_OFF.with(|c| c.replace(off))
 }
 
 pub(crate) fn wall_credit_off() -> bool {

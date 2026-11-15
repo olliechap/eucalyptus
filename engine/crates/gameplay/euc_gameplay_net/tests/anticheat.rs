@@ -1188,8 +1188,8 @@ fn wall_script(i: usize, t: u64) -> &'static [&'static str] {
 #[test]
 fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
     let end = |static_last_off: bool, pair_off: bool| {
-        euc_physics::faults::set_static_last_off(static_last_off);
-        euc_physics::faults::set_capsule_pair_off(pair_off);
+        let was_static_last = euc_physics::faults::set_static_last_off(static_last_off);
+        let was_pair = euc_physics::faults::set_capsule_pair_off(pair_off);
         let mut scene = Scene::with(
             4,
             CLEAN,
@@ -1206,8 +1206,8 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
         let watch = Watch::attach(&mut scene);
         let p = pawn(&scene, 0);
         scene.frames(240);
-        euc_physics::faults::set_static_last_off(false);
-        euc_physics::faults::set_capsule_pair_off(false);
+        euc_physics::faults::set_static_last_off(was_static_last);
+        euc_physics::faults::set_capsule_pair_off(was_pair);
         let end = scene
             .server_world
             .lock()
