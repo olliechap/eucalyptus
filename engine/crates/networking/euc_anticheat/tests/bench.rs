@@ -367,7 +367,9 @@ mod udp {
     }
 
     impl Net {
-        pub fn new() -> Self {
+        /// `None` when the row forces a buffer and the host refuses (no `CAP_NET_ADMIN`): the
+        /// row is printed as skipped, never run on a smaller buffer.
+        pub fn new() -> Option<Self> {
             let local = SocketAddr::from(([127, 0, 0, 1], 0));
             let mut desc = EndpointDesc::server(
                 super::common::PROTOCOL,
@@ -375,9 +377,24 @@ mod udp {
                 super::common::server_key(),
             );
             desc.config.io_backend = IoBackend::Batched;
-            desc.config.io_threads = 1;
+            desc.config.io_threads = row().io_threads;
             desc.config.max_connections = 150;
+            if let Some(kb) = row().socket_kb {
+                desc.config.socket_buffer = kb * 1024;
+            }
             let mut server = Endpoint::bind_udp(desc, local).unwrap();
+            if let Some(kb) = row().force_kb {
+                // TRAN-27's forced rows: SO_RCVBUFFORCE, checked, never a silent fallback.
+                match server.force_recv_buffer(kb * 1024) {
+                    Ok(granted) => assert_eq!(granted, kb * 1024, "forced, not capped"),
+                    Err(e) => {
+                        println!(
+                            "anticheat bench, forced {kb} KB row: skipped, no CAP_NET_ADMIN ({e})"
+                        );
+                        return None;
+                    }
+                }
+            }
             let to = server.local_addr();
             let mut now = super::common::START;
             let mut clients = Vec::new();
@@ -432,7 +449,7 @@ mod udp {
                 })
                 .collect();
             let input = server.layout().id("input").unwrap();
-            Self {
+            Some(Self {
                 server,
                 sev,
                 clients,
@@ -443,7 +460,7 @@ mod udp {
                 spread,
                 sent: 0,
                 stamp: 0,
-            }
+            })
         }
 
         /// The clients' part of a tick (not timed): the flooder sends `flood` input messages,
@@ -539,19 +556,21 @@ mod udp {
         }
 
         /// The drop counters at each stage a datagram passes on the server, in the order it
-        /// passes them (TRAN-19's bench item): the OS receive buffer (Linux's UDP
-        /// `RcvbufErrors`, machine-wide, 0 elsewhere), the IO thread's per-source burst, the
-        /// unconfirmed IP's bucket, the unconfirmed share, a full inbox, then the endpoint's AEAD
-        /// (or parse) reject.
-        pub fn stages(&self) -> [u64; 6] {
+        /// passes them (TRAN-19's bench item): the kernel, per socket and summed
+        /// (`SocketInfo::os_dropped`, TRAN-27, 0 where unavailable), the IO thread's
+        /// per-source burst, the unconfirmed IP's bucket, the unconfirmed share, a full inbox,
+        /// then the endpoint's AEAD (or parse) reject; and last, as a cross-check for one
+        /// release, Linux's machine-wide UDP `RcvbufErrors`.
+        pub fn stages(&self) -> [u64; 7] {
             let info = self.server.socket_info().unwrap();
             [
-                os_rcvbuf_errors().unwrap_or(0),
+                info.os_dropped.unwrap_or(0),
                 info.io_source_drops,
                 info.io_unconfirmed_drops,
                 info.io_unconfirmed_cap_drops,
                 info.io_dropped,
                 self.server.counters().malformed_packets,
+                os_rcvbuf_errors().unwrap_or(0),
             ]
         }
 
@@ -584,13 +603,34 @@ mod udp {
         }
     }
 
-    /// Every datagram an IO thread dropped: by source, by unconfirmed IP, by the unconfirmed
-    /// share, and with its inbox full.
+    /// Every datagram the server dropped before the endpoint: in the kernel (TRAN-27), by
+    /// source, by unconfirmed IP, by the unconfirmed share, and with its inbox full.
     fn drops(info: &euc_transport::SocketInfo) -> u64 {
-        info.io_source_drops
+        info.os_dropped.unwrap_or(0)
+            + info.io_source_drops
             + info.io_unconfirmed_drops
             + info.io_unconfirmed_cap_drops
             + info.io_dropped
+    }
+
+    /// The bench row (TRAN-27): `EUC_BENCH_IO_THREADS` (default 1), `EUC_BENCH_SOCKET_KB`
+    /// (`net.socket_buffer_kb`, default its default), `EUC_BENCH_FORCE_KB` (a receive buffer
+    /// forced past `rmem_max`), and `EUC_BENCH_FLOOD` (the flood burst, default 8,192).
+    pub struct Row {
+        pub io_threads: u32,
+        pub socket_kb: Option<usize>,
+        pub force_kb: Option<usize>,
+        pub flood: usize,
+    }
+
+    pub fn row() -> Row {
+        let var = |k: &str| std::env::var(k).ok().map(|v| v.parse::<usize>().expect(k));
+        Row {
+            io_threads: var("EUC_BENCH_IO_THREADS").map_or(1, |n| n as u32),
+            socket_kb: var("EUC_BENCH_SOCKET_KB"),
+            force_kb: var("EUC_BENCH_FORCE_KB"),
+            flood: var("EUC_BENCH_FLOOD").unwrap_or(super::FLOOD),
+        }
     }
 
     /// UDP datagrams the OS dropped with a socket's receive buffer full, machine-wide (Linux),
@@ -603,12 +643,13 @@ mod udp {
         values.split_whitespace().nth(at)?.parse().ok()
     }
 
-    /// The network IO thread's CPU time so far (Linux), from `/proc`.
+    /// The network IO threads' CPU time so far, summed (Linux), from `/proc`.
     pub fn io_thread_cpu() -> Option<Duration> {
+        let mut total = None;
         for task in std::fs::read_dir("/proc/self/task").ok()? {
             let path = task.ok()?.path();
             let comm = std::fs::read_to_string(path.join("comm")).ok()?;
-            if comm.trim() != "euc-net-io-0" {
+            if !comm.trim().starts_with("euc-net-io-") {
                 continue;
             }
             let stat = std::fs::read_to_string(path.join("stat")).ok()?;
@@ -616,9 +657,9 @@ mod udp {
             // utime and stime: fields 14 and 15, the 12th and 13th after the name.
             let ticks: u64 =
                 fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?;
-            return Some(Duration::from_millis(ticks * 10));
+            *total.get_or_insert(Duration::ZERO) += Duration::from_millis(ticks * 10);
         }
-        None
+        total
     }
 }
 
@@ -626,7 +667,9 @@ mod udp {
 #[ignore = "a benchmark"]
 fn bench_server_tick_150_udp() {
     let mut f = Fixture::new(4096);
-    let mut net = udp::Net::new();
+    let Some(mut net) = udp::Net::new() else {
+        return;
+    };
     for _ in 0..400 {
         f.receive(None, true);
         f.anticheat();
@@ -648,7 +691,9 @@ fn bench_server_tick_150_udp() {
     // The datagrams the endpoint read per drain, per kind.
     let mut drained = [0u64; 4];
     // Per kind: the drops at each stage (`udp::Net::stages`), and the settles that ran out.
-    let mut stages = [[0u64; 6]; 4];
+    let mut stages = [[0u64; 7]; 4];
+    let row = udp::row();
+    let flood = row.flood;
     let mut settle_timeouts = [0u64; 4];
     let cpu_before = udp::io_thread_cpu();
     let received_before = net.server.counters().datagrams_received + net.io_drops();
@@ -661,9 +706,9 @@ fn bench_server_tick_150_udp() {
         let stages_before = net.stages();
         match kind {
             0 => net.send(1, &bytes),
-            1 => net.send(FLOOD, &bytes),
-            2 => net.send_rotating(FLOOD),
-            _ => net.send_distributed(FLOOD),
+            1 => net.send(flood, &bytes),
+            2 => net.send_rotating(flood),
+            _ => net.send_distributed(flood),
         }
         honest_sent += 1;
         flood_ticks += u64::from(kind == 1);
@@ -702,8 +747,8 @@ fn bench_server_tick_150_udp() {
     let lost: [u64; 4] = std::array::from_fn(|k| per_kind - on_time[k] - late[k]);
     let ticks_per_kind = (honest_sent / 4).max(1);
     println!(
-        "anticheat bench, batched UDP, one IO thread, 150 clients, a live flooder at the \
-         transport cap: clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
+        "anticheat bench, batched UDP, {} IO thread(s), 150 clients, a live flooder at the \
+         transport cap, bursts of {flood}: clean tick {c:.4} ms, flooded {fl:.4} ms, the flood adds {:.4} ms \
          = {:.2}% of the 12 ms P6 server tick (gate 2%: 0.240 ms); a port-rotating flooder \
          adds {:.4} ms ({:.2}%), a distributed one (255 IPs) {:.4} ms ({:.2}%). Honest inputs \
          sent in {honest_sent} ticks over {} clients, {per_kind} per kind. By the kind of tick \
@@ -712,10 +757,13 @@ fn bench_server_tick_150_udp() {
          Datagrams the endpoint read per drain, by kind: {:?}. IO thread: {handled} datagrams, \
          {} source drops, {} unconfirmed-IP drops, {} unconfirmed-share drops, {} inbox drops, \
          CPU {} ({flood_ticks} flood ticks); endpoint shed {} unopened. Drops by stage, per \
-         kind of tick (OS receive buffer, per-source burst, unconfirmed-IP bucket, unconfirmed \
-         share, inbox full, AEAD or parse reject): clean {:?}, flooded {:?}, port-rotating {:?}, distributed {:?}; \
-         settles that ran out at 50 ms, per kind: {settle_timeouts:?}; IO slots a thread {} \
-         ({:.1} MB); the receive buffer the OS kept {} KB",
+         kind of tick (kernel per socket, per-source burst, unconfirmed-IP bucket, \
+         unconfirmed share, inbox full, AEAD or parse reject, machine-wide RcvbufErrors): \
+         clean {:?}, flooded {:?}, port-rotating {:?}, distributed {:?}; kernel drops per IO \
+         thread {:?}; settles that ran out at 50 ms, per kind: {settle_timeouts:?}; IO slots a \
+         thread {} ({:.1} MB); the receive buffer the OS kept {} KB, granted {} KB (row: \
+         socket_kb {:?}, forced {:?})",
+        info.threads,
         fl - c,
         100.0 * (fl - c) / 12.0,
         rot - c,
@@ -737,9 +785,17 @@ fn bench_server_tick_150_udp() {
         stages[1],
         stages[2],
         stages[3],
+        {
+            let mut per = [None; 4];
+            let n = net.server.os_dropped_per_thread(&mut per);
+            per[..n].to_vec()
+        },
         info.io_slots,
         (info.io_slots * 1500) as f64 / 1e6,
         info.recv_buffer / 1024,
+        info.recv_buffer_granted / 1024,
+        row.socket_kb,
+        row.force_kb,
     );
 }
 

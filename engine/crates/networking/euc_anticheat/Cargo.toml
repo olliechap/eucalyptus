@@ -45,6 +45,8 @@ ron = { workspace = true }
 # tests/replication.rs runs a real ReplicationServer through replication's own test harness.
 euc_asset_db = { workspace = true }
 euc_replication = { workspace = true, features = ["test-faults"] }
+# tests/bench.rs forces receive buffers past rmem_max for TRAN-27's rows.
+euc_transport = { workspace = true, features = ["test-net"] }
 # tests/limits.rs fills netcode's validation limits from a real server world (GAME-14). Test
 # only: no non-test code here needs gameplay, and none of these turns on a feature of a normal
 # dependency (reviews/game14-plan-review.md, Q3).

@@ -739,6 +739,11 @@ session shape and the same tools as MCP-10's, and `xtask soak net --transport ud
 **Tests.** One 16-client run at 100 ms and 1% loss for 10 wall minutes, judged on the same
 budgets as VER-05's (not on state hashes: real sockets are not deterministic), with its report
 recorded. The P3b to P4 gate needs this run as well as VER-05's deterministic one.
+The report carries the server's kernel drops (`SocketInfo::os_dropped`, summed and per IO
+thread, TRAN-27). With no flooder the budget is 0: sixteen clients at 60 Hz send about 1,000
+datagrams a second, so any kernel drop is an IO stall or a host fault, traced, not tolerated.
+With a flooder it is reported, not judged. The criterion goes into `verify/gates` with MCP-23,
+under the qa-lead's approval.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
@@ -752,7 +757,9 @@ recorded. The P3b to P4 gate needs this run as well as VER-05's deterministic on
 plan review (C4, 2026-11-13): every endpoint's transport and reliability state, the
 conditioners' queues and random streams, and each world, restored so that the session continues
 to the same hash on every side as one that was never restored. Until then both tools refuse a
-networked session and point at call-log replay.
+networked session and point at call-log replay. Socket counters (`SocketInfo`, `net_socket_info`,
+TRAN-27) are not session state: a snapshot neither holds nor restores them, and no state hash
+includes them.
 
 **Tests.** Snapshot, step, restore, step again: the same hashes as the first pass, on every side.
 

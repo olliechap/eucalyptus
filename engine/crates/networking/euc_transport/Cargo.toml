@@ -20,6 +20,10 @@ tools = ["dep:euc_agent_surface", "dep:serde_json"]
 # TRAN-21 for pin proofs. Never in a shipped build; replication and netcode turn it on only in
 # their dev-dependencies.
 test-faults = []
+# Test-only: `Endpoint::force_recv_buffer` sets SO_RCVBUFFORCE on a server's sockets through
+# euc_platform's `test-net` (TRAN-27), for benches that measure buffers past rmem_max. Never in a
+# shipped build; only dev-dependencies turn it on.
+test-net = ["euc_platform/test-net"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }

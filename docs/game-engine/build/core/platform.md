@@ -251,7 +251,8 @@ Still open:
   compiled.
 - Person check: the Windows check also confirms the length reported for a cut datagram, which
   relies on
-  `WSARecvFrom` filling in the byte count when it fails with `WSAEMSGSIZE`.
+  `WSARecvFrom` filling in the byte count when it fails with `WSAEMSGSIZE`. It and the macOS run
+  also confirm `PlatformUdp::os_dropped()` is `None` there (TRAN-27).
 - For TRAN-02: the OS may round or cap buffer sizes (Linux doubles and clamps them), so making
   `net.socket_buffer_kb` live may need the effective sizes read back.
 

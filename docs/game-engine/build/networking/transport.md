@@ -1653,16 +1653,17 @@ still resent within one RTO plus the allowance.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-19 | todo |
+| P3b | M | TRAN-19 | review |
 
 **Goal.** Filed by TRAN-19's review (F8, `reviews/tran19-pr434-review.md`), on the P3b → P4
 gate. In 5 of 10 runs of ACHT-04's batched UDP bench, one tick's honest inputs were lost behind
 a flood in the OS receive queue: the kernel buffer overran before the one IO thread read it, and
 nothing in the server counted the loss per socket. Count those drops per socket, attribute them,
 and decide the mitigation:
-1. A per-socket kernel drop count: Linux's `SO_RXQ_OVFL`, read as ancillary data on `recvmmsg`,
-   in `SocketInfo` and the `net_*` agent tools, and used by the bench in place of the
-   machine-wide `RcvbufErrors`.
+1. A per-socket kernel drop count: `SO_MEMINFO`'s drop count (`reviews/tran27-plan-review.md`,
+   C1, in place of `SO_RXQ_OVFL`, which only reports drops on a later datagram), in
+   `SocketInfo` and the `net_*` agent tools, and used by the bench in place of the machine-wide
+   `RcvbufErrors`.
 2. A warning at bind when the OS kept less receive buffer than `net.socket_buffer_kb` asked for
    (the buffer is already requested from it; `net.core.rmem_max` caps it), and the `sysctl`
    named in the server deployment docs.
@@ -1677,6 +1678,90 @@ it.
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 
 **Review.** A plan ruling before code. MCP-23's real-UDP run needs this attribution.
+
+**Built (2026-11-15).** Rules: `reviews/tran27-plan-review.md`, C1 to C14 and D1 to D3.
+- **The count (C1 to C4).** `euc_platform`'s `PlatformUdp::os_dropped()` reads
+  `getsockopt(SO_MEMINFO)`'s drop count, widened past its 32-bit wrap; each IO thread reads it
+  once a second (`OS_SAMPLE_EVERY`) so no wrap is missed. `SocketInfo::os_dropped` is the sum
+  over the IO threads' sockets, `None` if any socket has none (`sum_counts`), and a socket
+  whose thread stopped keeps the count it had. `Endpoint::os_dropped_per_thread(&mut [Option<u64>])`
+  gives each thread's, with no allocation. The portable backend reports its one socket. The
+  docs say it is endpoint-wide and unauthenticated, never toward a connection, a ban or
+  anti-cheat, and never a reason to tune anything on its own (C2); it is not in
+  `TransportStats` (C11).
+- **Granted buffers and the bind warning (C5).** `PlatformUdp::granted_buffer_sizes()` halves
+  Linux's and Android's doubled report; `SocketInfo` gains `send_buffer_granted` and
+  `recv_buffer_granted`. `ServerUdpIo::open` warns once when either granted size is below
+  `net.socket_buffer_kb` (`short_buffers`, a pure function), naming `net.core.wmem_max` and
+  `net.core.rmem_max` with the bytes each needs, as host settings, and `os_dropped`. Before,
+  it compared the doubled report and missed a buffer capped at half the request.
+- **The deployment line (C6).** packaging-deployment's "Server images and certification" names
+  the node requirement (at least `net.socket_buffer_kb` × 1024 bytes for both) and
+  online-services' fleet section points at it. No setting text changed.
+- **The tool (C7).** `net_socket_info` (`WorldRead`, version 1): backend, threads, buffers kept
+  and granted, slots, `os_dropped` and `os_dropped_per_thread` (null where unavailable, never
+  0), and every IO-thread drop stage. A loopback endpoint answers `"sockets": null` with a
+  reason. The catalogue is regenerated; MCP-24's Goal says socket counters are not session
+  state.
+- **Forced buffers in tests only (C8, D1).** `euc_platform`'s `test-net` feature
+  (`force_recv_buffer`, `SO_RCVBUFFORCE`) and `euc_transport`'s, which forwards it to
+  `Endpoint::force_recv_buffer`, are enabled only from dev-dependencies: on the head, `cargo tree -e normal,build,features` names `test-net` 0 times inverted on `euc_platform` and `euc_transport` across the workspace, for every profile's package (`euc_engine_mcp` with `eucalyptus-session` and `eucalyptus-mcp`, `euc_client`, server-ship's `euc_gameplay`), and for `euc_online`, `euc_netcode`, `euc_replication`, `euc_anticheat` and `euc_transport`; only with dev edges does it appear (ci-logs/tran27-feature-tree-head.log, F2 of the PR review).
+- **Tests.**
+  - `euc_platform`: `kernel_drops_are_counted_per_socket_before_any_read`,
+    `the_drop_count_widens_across_a_wrap`,
+    `meminfo_is_read_only_when_the_kernel_filled_the_drop_count`,
+    `granted_buffer_sizes_are_comparable_with_the_request`,
+    `a_forced_buffer_is_granted_or_refused`.
+  - `euc_transport`: `kernel_drops_are_reported_per_thread_and_summed` (IO threads stopped,
+    the flood left in the kernel), `os_drop_counts_sum_only_when_every_socket_has_one`,
+    `the_bind_warning_compares_granted_buffers_with_the_request`,
+    `socket_info_on_loopback_has_no_sockets`,
+    `socket_info_reports_a_batched_servers_drop_stages`,
+    `a_reaped_threads_kernel_drops_are_kept`, `an_unavailable_kernel_count_is_null_never_0`.
+  - Mutations: 14 of 14 caught on a clean tree (ci-logs/tran27-mutations-1f71fc39.log): the count
+    never read, the wrong `SO_MEMINFO` index, no widening, a short read accepted, the doubling
+    ignored, send not compared, a sum over one socket, None as 0 in the sum, a reaped socket's
+    count forgotten, kept buffers reported as granted, per-thread counts never filled, and the
+    tool omitting the per-thread array or giving null as 0, summed or per thread. The doubling
+    applied off Linux cannot be mutated on this host; `granted` is a `cfg!` on the target.
+- **Measurements (C9).** A host otherwise idle (another thread's work paused; the load average
+  was 0.00 before the first run, and 1.8 to 2.3 during the runs is the bench's own threads on 4
+  cores), 4 cores at 2.10 GHz, kernel 6.18, `rmem_max` and `wmem_max` 4 MiB, release binaries at eb8c1718, each log with its host
+  header (ci-logs/tran27-bench/, summary in tran27-bench-summary.txt).
+  - Datagrams a buffer holds (`bench_datagrams_per_buffer`): 832 bytes a datagram at 48 and 100
+    bytes; 1/2/4/8/16 MB granted hold 2,520/5,041/10,082/20,164/40,329.
+  - `bench_server_tick_150_udp`, 5 runs a row, one IO thread unless stated, bursts of 8,192;
+    honest inputs lost per kind (clean, flooded, port-rotating, distributed) out of 4,000:
+    - 1 MB: lost in 5 of 5 runs, at most 22 in a kind; kernel drops 2,666 to 9,258 a run.
+    - 2 MB (the default then): lost in 4 of 5, at most 16; kernel drops 0 to 4,221.
+    - 4 MB, forced 8 MB, forced 16 MB: 0 lost and 0 kernel drops in every run.
+    - 2 IO threads and 3 IO threads at 2 MB, 3 at forced 8 MB: 0 lost and 0 kernel drops.
+    - In every run the per-socket count equals the machine's `RcvbufErrors`, so every kernel drop
+      the bench saw is the server socket's, and every honest loss comes with kernel drops.
+    - The flood adds a median 0.167 to 0.188 ms to a tick in every row (gate 0.240 ms); the
+      port-rotating and distributed floods add more with 2 or 3 threads (at most 0.206 ms).
+  - Burst sweep, 2 runs a cell (1/2/4 MB and forced 8/16 MB by 1,024/2,048/4,096/8,192): only
+    1 MB at 4,096 and 1 MB or 2 MB at 8,192 drop in the kernel or lose an input.
+  - IO-thread CPU under the bench's flood: 1.55 to 1.62 µs a datagram on one thread, whatever
+    the buffer (about 620,000 datagrams a second a thread on this host, derived from CPU time in
+    bursts, not measured as a sustained rate); 2.3 to 2.4 µs with 2
+    threads and 2.8 to 2.9 µs with 3, where the 4 cores are shared with the flooders.
+  - Drop path alone (`bench_io_thread_drop_path`): receive 274 ns, deliver 66 to 69 ns (per-source
+    13, confirmed lookup 12 to 13, per-IP 32 to 36), 340 ns in all. The per-IP budget reaches
+    10.5% of the path in the port-rotating flood, but receive is 80% of it and no cut meets D3's
+    other conditions (small, no setting, budgets unchanged), so no budget step is cut (D3).
+- **D2.** Ruled at PR review (reviews/tran27-pr435-review.md); the Resolution is in the module
+  spec under Performance budgets. `net.socket_buffer_kb` and `TransportConfig::default()` move
+  from 2048 to 4096 KB, `net.io_threads` stays 1, and packaging-deployment's node requirement
+  reads 4 MiB at the default.
+- **Review fixes (PR #435).** F1: `widen` treats a step of 2^31 or more as a stale read and keeps
+  the count (`concurrent_readers_never_corrupt_the_drop_count`); F5: a forced bench row on a
+  host without `CAP_NET_ADMIN` prints that it is skipped and returns. Mutations on cfd9c95d: 16 of 16 caught, the guard's
+  removal by both the unit test and the two-thread test (ci-logs/tran27-mutations-cfd9c95d.log).
+  The default row at cfd9c95d, 5 runs with no `EUC_BENCH_*` overrides, during a pause of the
+  other thread's work (load 1.6 to 2.0 from the build just before and the bench itself; headers
+  now carry `wmem_max`): 4096 KB granted, 0 lost, 0 kernel drops, the flood adding a median
+  0.164 ms (0.154 to 0.168), against the old 4 MB row's 0.178 (ci-logs/tran27-bench-default/).
 
 ## Module rules for implementers
 

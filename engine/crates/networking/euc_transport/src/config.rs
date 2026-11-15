@@ -176,7 +176,7 @@ impl Default for TransportConfig {
             max_connections: 150,
             io_backend: IoBackend::Auto,
             io_threads: 0,
-            socket_buffer: 2048 * 1024,
+            socket_buffer: 4096 * 1024,
             dscp: true,
             conditioner: None,
             packet_log: PacketLogMode::Server,

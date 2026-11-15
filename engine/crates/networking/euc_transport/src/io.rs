@@ -25,6 +25,19 @@ pub struct SocketInfo {
     pub send_buffer: usize,
     /// The receive buffer the OS kept, in bytes.
     pub recv_buffer: usize,
+    /// The send buffer the OS granted, comparable with `net.socket_buffer_kb` (TRAN-27): Linux
+    /// and Android report twice what they grant, and this is halved there.
+    pub send_buffer_granted: usize,
+    /// The receive buffer the OS granted, comparable with `net.socket_buffer_kb` (TRAN-27).
+    pub recv_buffer_granted: usize,
+    /// Datagrams the kernel dropped for these sockets since bind, summed (TRAN-27): a full
+    /// receive buffer, UDP memory pressure or a bad checksum, counted before any IO thread or
+    /// the endpoint sees them. `None` where the OS has no per-socket count (Windows, macOS and
+    /// the BSDs), and `None` if any socket has none: never a sum that leaves sockets out. Per
+    /// IO thread: `Endpoint::os_dropped_per_thread`. Cumulative, endpoint-wide and
+    /// unauthenticated (any peer can raise it): never toward a connection, a ban or
+    /// anti-cheat, and never a reason to change a buffer, thread or budget on its own.
+    pub os_dropped: Option<u64>,
     /// Whether the sockets mark packets EF.
     pub dscp: bool,
     /// Preallocated `MAX_DATAGRAM` slots per IO thread, its receive batch and its inbox, sized
@@ -94,6 +107,22 @@ pub trait DatagramIo: Send {
         None
     }
 
+    /// The kernel's drop count for each IO thread's socket, into `out` from the front (TRAN-27);
+    /// returns how many it wrote. The portable backend writes one, for its socket; IO without
+    /// sockets writes none. Allocates nothing.
+    fn os_dropped_per_thread(&self, _out: &mut [Option<u64>]) -> usize {
+        0
+    }
+
+    /// Test-only (TRAN-27): sets every socket's receive buffer to `bytes` past
+    /// `net.core.rmem_max` with SO_RCVBUFFORCE, and returns the size granted. `Unsupported`
+    /// for IO without sockets.
+    #[cfg(feature = "test-net")]
+    #[doc(hidden)]
+    fn force_recv_buffer(&mut self, _bytes: usize) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Datagrams received and waiting for `recv` in IO-thread inboxes. For load benches, which
     /// wait for a tick's datagrams before they time a poll.
     #[doc(hidden)]
@@ -141,6 +170,13 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
     fn socket_info(&self) -> Option<SocketInfo> {
         (**self).socket_info()
     }
+    fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
+        (**self).os_dropped_per_thread(out)
+    }
+    #[cfg(feature = "test-net")]
+    fn force_recv_buffer(&mut self, bytes: usize) -> std::io::Result<usize> {
+        (**self).force_recv_buffer(bytes)
+    }
     fn queued_datagrams(&self) -> usize {
         (**self).queued_datagrams()
     }
@@ -155,8 +191,9 @@ pub struct UdpIo {
     socket: PlatformUdp,
     addr: SocketAddr,
     dscp: bool,
-    /// The send and receive buffers the OS kept, read once at bind.
+    /// The send and receive buffers the OS kept, and as granted, read once at bind.
     buffers: (usize, usize),
+    granted: (usize, usize),
 }
 
 impl UdpIo {
@@ -170,11 +207,13 @@ impl UdpIo {
         let socket = open_udp(addr, options)?;
         let addr = socket.local_addr()?;
         let buffers = socket.buffer_sizes()?;
+        let granted = socket.granted_buffer_sizes()?;
         Ok(Self {
             socket,
             addr,
             dscp: options.dscp.is_some(),
             buffers,
+            granted,
         })
     }
 }
@@ -210,6 +249,9 @@ impl DatagramIo for UdpIo {
             threads_alive: 0,
             send_buffer,
             recv_buffer,
+            send_buffer_granted: self.granted.0,
+            recv_buffer_granted: self.granted.1,
+            os_dropped: self.socket.os_dropped(),
             dscp: self.dscp,
             io_slots: 0,
             io_dropped: 0,
@@ -220,6 +262,16 @@ impl DatagramIo for UdpIo {
             io_errors: 0,
             send_dropped: 0,
         })
+    }
+
+    fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
+        match out.first_mut() {
+            Some(slot) => {
+                *slot = self.socket.os_dropped();
+                1
+            }
+            None => 0,
+        }
     }
 }
 
@@ -405,6 +457,15 @@ impl<I: DatagramIo> DatagramIo for ConditionedIo<I> {
 
     fn socket_info(&self) -> Option<SocketInfo> {
         self.inner.socket_info()
+    }
+
+    fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
+        self.inner.os_dropped_per_thread(out)
+    }
+
+    #[cfg(feature = "test-net")]
+    fn force_recv_buffer(&mut self, bytes: usize) -> std::io::Result<usize> {
+        self.inner.force_recv_buffer(bytes)
     }
 
     fn queued_datagrams(&self) -> usize {

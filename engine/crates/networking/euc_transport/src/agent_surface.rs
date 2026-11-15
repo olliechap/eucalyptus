@@ -198,6 +198,30 @@ fn entry_json(e: &PacketLogEntry, endpoint: &Endpoint, bytes: bool) -> Value {
     v
 }
 
+/// `net_socket_info`'s socket fields (TRAN-27). An unavailable kernel count is null, never 0.
+fn socket_json(info: &crate::SocketInfo, per_thread: &[Option<u64>]) -> Value {
+    json!({
+        "backend": format!("{:?}", info.backend).to_lowercase(),
+        "threads": info.threads,
+        "threads_alive": info.threads_alive,
+        "send_buffer": info.send_buffer,
+        "recv_buffer": info.recv_buffer,
+        "send_buffer_granted": info.send_buffer_granted,
+        "recv_buffer_granted": info.recv_buffer_granted,
+        "dscp": info.dscp,
+        "io_slots": info.io_slots,
+        "os_dropped": info.os_dropped,
+        "os_dropped_per_thread": per_thread,
+        "io_source_drops": info.io_source_drops,
+        "io_unconfirmed_drops": info.io_unconfirmed_drops,
+        "io_unconfirmed_cap_drops": info.io_unconfirmed_cap_drops,
+        "io_dropped": info.io_dropped,
+        "io_truncated": info.io_truncated,
+        "io_errors": info.io_errors,
+        "send_dropped": info.send_dropped,
+    })
+}
+
 fn endpoint_arg_schema() -> Value {
     json!({ "type": "string", "description": "The endpoint's name; optional when the host attached one." })
 }
@@ -244,6 +268,17 @@ impl AgentSurface for NetSurface {
                 "net_channel_layout",
                 "Channel layout",
                 "An endpoint's channels in order (id, name, kind, priority, largest message), the named schemas its layout carries (such as euc.input, sorted by name), and the layout hash both ends compare at connect.",
+                Permission::WorldRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": { "endpoint": endpoint_arg_schema() },
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "net_socket_info",
+                "Socket info",
+                "An endpoint's sockets: backend, IO threads, the buffers the OS kept and granted, IO slots a thread, and every drop stage: the kernel's drops per IO thread and summed (os_dropped, null where the OS has no per-socket count), then the IO threads' per-source, unconfirmed-IP, unconfirmed-share, full-inbox and truncation drops, socket errors and send drops. Counters are cumulative since bind, endpoint-wide and unauthenticated (any peer can raise them), and part of no snapshot or state hash. A loopback or simulated endpoint has no sockets: `sockets` is null, with the reason.",
                 Permission::WorldRead,
             )
             .input(json!({
@@ -316,6 +351,24 @@ impl AgentSurface for NetSurface {
                     "role": format!("{:?}", endpoint.role()).to_lowercase(),
                     "connections": connections,
                 })
+            }
+            "net_socket_info" => {
+                let (name, endpoint) = self.endpoint(args)?;
+                match endpoint.socket_info() {
+                    None => json!({
+                        "endpoint": name,
+                        "sockets": null,
+                        "reason": "a loopback or simulated endpoint has no OS sockets",
+                    }),
+                    Some(info) => {
+                        let mut per = [None; crate::config::MAX_IO_THREADS];
+                        let n = endpoint.os_dropped_per_thread(&mut per);
+                        json!({
+                            "endpoint": name,
+                            "sockets": socket_json(&info, &per[..n]),
+                        })
+                    }
+                }
             }
             "net_stats" => {
                 let id = connection_arg(args)?;
@@ -539,6 +592,77 @@ mod tests {
             layout["layout_hash"],
             format!("{:#018x}", schemas.layout_hash())
         );
+    }
+
+    /// TRAN-27: on loopback there are no sockets, which is a result, not an error.
+    #[test]
+    fn socket_info_on_loopback_has_no_sockets() {
+        let (mut registry, _) = registry();
+        let info = call(
+            &mut registry,
+            "net_socket_info",
+            json!({ "endpoint": "server" }),
+        )
+        .unwrap();
+        assert_eq!(info["sockets"], Value::Null);
+        assert!(info["reason"].as_str().unwrap().contains("loopback"));
+    }
+
+    /// TRAN-27: a batched server reports every drop stage, the kernel's per thread and summed;
+    /// an unavailable count is null, never 0.
+    #[test]
+    fn socket_info_reports_a_batched_servers_drop_stages() {
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), Key([3; 32]));
+        desc.config.io_backend = crate::IoBackend::Batched;
+        desc.config.io_threads = 1;
+        let server = Endpoint::bind_udp(desc, addr(0)).unwrap();
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(NetSurface::new().with_endpoint("server", Arc::new(Mutex::new(server))))
+            .unwrap();
+        let out = call(&mut registry, "net_socket_info", json!({})).unwrap();
+        let s = &out["sockets"];
+        assert_eq!(s["backend"], "batched");
+        assert_eq!(s["threads"], 1);
+        assert!(s["io_slots"].as_u64().unwrap() >= 1024);
+        assert!(s["recv_buffer_granted"].as_u64().unwrap() > 0);
+        for key in [
+            "io_source_drops",
+            "io_unconfirmed_drops",
+            "io_unconfirmed_cap_drops",
+            "io_dropped",
+            "io_truncated",
+            "io_errors",
+            "send_dropped",
+        ] {
+            assert_eq!(s[key], 0, "{key}");
+        }
+        let per = s["os_dropped_per_thread"].as_array().unwrap();
+        assert_eq!(per.len(), 1);
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert_eq!(s["os_dropped"], 0);
+            assert_eq!(per[0], 0);
+        } else {
+            assert_eq!(s["os_dropped"], Value::Null, "null, never 0");
+            assert_eq!(per[0], Value::Null);
+        }
+    }
+
+    /// TRAN-27: where the OS has no kernel count, the tool says null, never 0, summed and per
+    /// thread.
+    #[test]
+    fn an_unavailable_kernel_count_is_null_never_0() {
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), Key([3; 32]));
+        desc.config.io_backend = crate::IoBackend::Batched;
+        desc.config.io_threads = 1;
+        let server = Endpoint::bind_udp(desc, addr(0)).unwrap();
+        let mut info = server.socket_info().unwrap();
+        info.os_dropped = None;
+        let s = socket_json(&info, &[None, Some(3)]);
+        assert_eq!(s["os_dropped"], Value::Null);
+        assert_eq!(s["os_dropped_per_thread"], json!([null, 3]));
+        info.os_dropped = Some(5);
+        assert_eq!(socket_json(&info, &[Some(5)])["os_dropped"], 5);
     }
 
     #[test]
