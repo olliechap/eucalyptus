@@ -975,7 +975,7 @@ account is served; `ExportAccount` runs dry on its own bucket; the closed list c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-05 | todo |
+| P3b | L | ONLN-05 | doing |
 
 Filed from reviews/onln05-expansion-review.md (Q2: in-cluster TLS and service-account sign-in
 are their own WP) and reviews/onln16-pr428-review.md (C6). P3b, on the gate (delegated review,
@@ -990,6 +990,25 @@ is) and a TLS handshake deadline.
 
 **Review.** Person check before any exposure beyond the local cluster: the ingress enforces a
 per-client connection cap and header and idle timeouts (ONLN-16's Still open).
+
+**Plan and ruling.** `reviews/onln18-plan.md`; GO with conditions C1 to C22 in
+`reviews/onln18-plan-review.md` (Resolution (delegated review, 2026-11-15)). Two PRs (C21).
+
+**Built (PR 1 of 2: `euc_tls`'s `tokio` feature and leg A).** `tokio-rustls` 0.26.6 (default
+features off; `deny.toml` bans its `aws_lc_rs`, `aws-lc-rs`, `fips`, `early-data` and `logging`
+features and allows it only through `euc_tls`). `euc_tls::{AsyncTlsServer, AsyncTlsClient,
+AsyncTlsStream, CertInfo}` behind the `tokio` feature, which only `euc_online_svc` turns on
+(`xtask` tests: a fixture server crate asking for `euc_tls/tokio` is refused, and on the real
+workspace only `euc_online_svc` asks). `euc_online_svc::tls` (`read_tls_key_file`, the 60 s
+content-compared reload) and, in `serve.rs`, `serve_grpc_tls` with the per-source cap, the
+pending-handshake cap and the handshake deadline; `online-accounts --tls-cert/--tls-key`; the
+settings `online.max_connections_per_source` and `online.tls_handshake_timeout_s`, both live.
+Memory bound (C9): pending handshakes are capped at `max_connections / 2` (512 at the default
+1,024), and rustls bounds each connection's buffers at 64 KiB of handshake deframing, 16 KiB of
+received plaintext and 64 KiB each of queued TLS and plaintext, 208 KiB in all, so pending
+handshakes hold at most about 104 MiB at the defaults, before the kernel's socket buffers; the
+ready queue holds at most 64 finished streams. PR 2 brings leg B, the kind cluster and the cluster
+test; the WP goes to `review` there.
 
 ### ONLN-19 Fleet placement follows the game server
 
@@ -1027,7 +1046,9 @@ is scoped here.
 **Scope.** `JoinKey` and `SessionJoinKey` wipe their bytes on drop, and the transient copies of a
 session key are wiped once used: the annotation hex `String`, the allocation request body, the
 parsed reply (`serde_json::Value`) and the reply buffers on both sides (the services' API call and
-the agent's sidecar call). A new crate for this (such as `zeroize`) needs a licence `deny.toml`
+the agent's sidecar call). ONLN-18 adds two more to the scope: the PEM key buffers the TLS key
+is parsed from (`euc_online_svc::tls` and `euc_tls`'s `replace`), and the bearer-token file buffer
+and `Authorization` header buffer of the in-cluster fleet. A new crate for this (such as `zeroize`) needs a licence `deny.toml`
 allows and the qa-lead's sign-off. No change to the key derivation, the join token or the gate.
 
 **Tests.** A drop wipes a key's bytes (checked through a test-only hook); the allocation and the

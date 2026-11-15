@@ -262,6 +262,10 @@ ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+# Async TLS for the online services (ONLN-18; reviews/onln18-plan-review.md, licence and qa-lead
+# sign-off): only through euc_tls's `tokio` feature. Default features off, so aws-lc-rs never
+# arrives; the rustls line above supplies ring and tls12.
+tokio-rustls = { version = "0.26.6", default-features = false }
 # Protobuf wire types (ONLN-01; delegated review 2026-11-01). Generated code is checked in;
 # `xtask proto` regenerates it with protox and prost-build, so no protoc. Only euc_online and
 # euc_online_svc depend on prost (deny.toml enforces it); protox and prost-build are xtask's.

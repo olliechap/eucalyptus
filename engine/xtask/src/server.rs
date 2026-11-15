@@ -1144,6 +1144,125 @@ mod tests {
         );
     }
 
+    /// ONLN-18 C2: `euc_tls`'s optional `tokio` feature may be turned on by a service crate
+    /// only. A server or client crate that asks for `euc_tls/tokio` links tokio and is refused.
+    fn tls_workspace(server_features: &[&str]) -> Value {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_tls",
+                Some("shared"),
+                json!({"default": [], "tokio": ["dep:tokio", "dep:tokio-rustls"]}),
+                &[
+                    ("tokio", true, true, &[]),
+                    ("tokio-rustls", true, false, &[]),
+                ],
+                &[],
+            )
+            .add(
+                "euc_online_svc",
+                Some("service"),
+                json!({}),
+                &[("euc_tls", false, false, &["tokio"])],
+                &[],
+            )
+            .add(
+                "euc_gameplay",
+                Some("server"),
+                json!({}),
+                &[("euc_tls", false, true, server_features)],
+                &[],
+            )
+            .add(
+                "tokio-rustls",
+                None,
+                json!({}),
+                &[("tokio", false, true, &[])],
+                &[],
+            )
+            .add("tokio", None, json!({}), &[], &[]);
+        fixture.json()
+    }
+
+    #[test]
+    fn a_server_crate_that_asks_for_euc_tls_tokio_is_refused() {
+        // The service turning the feature on is allowed, and does not leak into the server.
+        assert_eq!(
+            check_async_runtime(&tls_workspace(&[]), NO_ASYNC_RUNTIME),
+            Ok(2)
+        );
+        let err = check_async_runtime(&tls_workspace(&["tokio"]), NO_ASYNC_RUNTIME).unwrap_err();
+        assert!(
+            err.starts_with(
+                "euc_gameplay (server) links tokio, an async runtime (KERNEL-D8): euc_gameplay -> euc_tls -> tokio"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("euc_online_svc"), "{err}");
+    }
+
+    /// The workspace packages that can turn on `euc_tls`'s `tokio` feature: by a normal
+    /// dependency edge that asks for it, or by a crate feature that names `euc_tls/tokio` or
+    /// `euc_tls?/tokio` (#438 review, F2). A package is listed once.
+    fn euc_tls_tokio_askers(json: &Value) -> Vec<String> {
+        let mut askers = BTreeSet::new();
+        for package in json["packages"].as_array().unwrap() {
+            let name = package["name"].as_str().unwrap();
+            for dep in package["dependencies"].as_array().unwrap() {
+                let tokio = dep["features"]
+                    .as_array()
+                    .is_some_and(|f| f.iter().any(|f| f == "tokio"));
+                if dep["name"] == "euc_tls" && tokio && dep["kind"].is_null() {
+                    askers.insert(name.to_string());
+                }
+            }
+            let features = package["features"].as_object().into_iter().flatten();
+            for (_, enables) in features {
+                let asks = enables.as_array().is_some_and(|list| {
+                    list.iter()
+                        .any(|f| f == "euc_tls/tokio" || f == "euc_tls?/tokio")
+                });
+                if asks {
+                    askers.insert(name.to_string());
+                }
+            }
+        }
+        askers.into_iter().collect()
+    }
+
+    /// ONLN-18 C2, on the real workspace: only `euc_online_svc` turns on `euc_tls`'s `tokio`,
+    /// by an edge or by a feature of its own.
+    #[test]
+    fn only_the_services_turn_on_euc_tls_tokio() {
+        let json = metadata(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert_eq!(euc_tls_tokio_askers(&json), ["euc_online_svc"]);
+    }
+
+    /// F2: a server crate's own feature that names `euc_tls/tokio` (or the weak form) is
+    /// found, though no default and no edge turns it on.
+    #[test]
+    fn a_crate_feature_naming_euc_tls_tokio_is_found() {
+        for asks in ["euc_tls/tokio", "euc_tls?/tokio"] {
+            let mut json = tls_workspace(&[]);
+            let server = json["packages"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|p| p["name"] == "euc_gameplay")
+                .unwrap();
+            server["features"] = json!({"default": [], "online": [asks]});
+            assert_eq!(
+                euc_tls_tokio_askers(&json),
+                ["euc_gameplay", "euc_online_svc"],
+                "{asks}"
+            );
+        }
+        assert_eq!(
+            euc_tls_tokio_askers(&tls_workspace(&[])),
+            ["euc_online_svc"]
+        );
+    }
+
     #[test]
     fn a_wasm32_only_edge_is_not_counted() {
         let mut fixture = runtime_workspace(true, false);

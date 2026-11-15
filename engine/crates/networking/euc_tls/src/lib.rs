@@ -11,8 +11,11 @@
 //! - **`aead`**: [`PacketAead`], ChaCha20-Poly1305 (RFC 8439) over ring for the transport's
 //!   per-packet encryption (TRAN-11). It needs neither rustls nor a verifier, so a server that
 //!   takes only this feature links neither.
+//! - **`tokio`**: [`AsyncTlsServer`] and [`AsyncTlsClient`] over tokio streams, for the online
+//!   services only (ONLN-18). The server's pair can be replaced while it serves; the client
+//!   trusts PEM roots only. It links tokio, so no game client or server may turn it on.
 //!
-//! Every call blocks. Use it only on an IO thread or a background job (telemetry's upload job),
+//! Every call of the blocking types blocks. Use it only on an IO thread or a background job (telemetry's upload job),
 //! never on the main thread or the sim tick, and set timeouts on the `TcpStream` first. TLS 1.3
 //! and 1.2 are offered. No rustls type appears in this crate's API.
 //!
@@ -27,10 +30,14 @@ compile_error!("euc_tls needs the `client`, `server` or `aead` feature");
 
 #[cfg(feature = "aead")]
 mod aead;
+#[cfg(feature = "tokio")]
+mod async_tls;
 #[cfg(any(feature = "client", feature = "server"))]
 mod stream;
 
 #[cfg(feature = "aead")]
 pub use aead::{PacketAead, AEAD_KEY_BYTES, AEAD_NONCE_BYTES, AEAD_TAG_BYTES};
+#[cfg(feature = "tokio")]
+pub use async_tls::{AsyncTlsClient, AsyncTlsServer, AsyncTlsStream, CertInfo};
 #[cfg(any(feature = "client", feature = "server"))]
 pub use stream::*;

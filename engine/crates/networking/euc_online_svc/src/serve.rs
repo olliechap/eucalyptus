@@ -1,6 +1,7 @@
 //! Running the services: gRPC with gRPC-Web on one port (engine processes speak gRPC-Web over
 //! HTTP/1.1, ONLN-11), and `/healthz` on a second, plain HTTP port.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +11,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::codegen::tokio_stream::Stream;
-use tonic::transport::server::{Connected, TcpConnectInfo, TcpIncoming};
+use tonic::transport::server::{Connected, TcpConnectInfo};
 
 use crate::auth::Platforms;
 use crate::service::{AccountsService, Authenticator, Clock, RequireAuth};
@@ -39,6 +40,11 @@ pub const IDLE_TIMEOUT_KEY: &str = "online.idle_timeout_s";
 pub const CALL_TIMEOUT_KEY: &str = "online.call_timeout_s";
 /// The settings key for [`ServeLimits::max_connection_age`], in seconds.
 pub const CONNECTION_AGE_KEY: &str = "online.connection_age_s";
+
+/// The settings key for [`ServeLimits::max_connections_per_source`] (ONLN-18).
+pub const MAX_CONNECTIONS_PER_SOURCE_KEY: &str = "online.max_connections_per_source";
+/// The settings key for [`ServeLimits::tls_handshake_timeout`], in seconds (ONLN-18).
+pub const TLS_HANDSHAKE_TIMEOUT_KEY: &str = "online.tls_handshake_timeout_s";
 
 /// The longest call timeout `online.call_timeout_s` allows.
 pub const CALL_TIMEOUT_MAX_S: i64 = 60;
@@ -91,6 +97,13 @@ pub struct ServeLimits {
     /// write has waited this long for the peer to read. Above the engine client's own 30 s idle
     /// close (`euc_online::grpc_web_transport::IDLE_CLOSE`).
     pub idle_timeout: Duration,
+    /// The most connections one source holds at once, its TLS handshakes included (ONLN-18):
+    /// an IPv4 address, or an IPv6 /64 ([`SourceKey`]). One over it is closed as it is
+    /// accepted. Behind an ingress every connection comes from the ingress's pods, so their
+    /// upstream connections per pod must stay below it.
+    pub max_connections_per_source: usize,
+    /// A TLS handshake not finished by then is closed and its slots come back (ONLN-18).
+    pub tls_handshake_timeout: Duration,
 }
 
 impl ServeLimits {
@@ -108,8 +121,22 @@ impl ServeLimits {
             idle_timeout: secs(IDLE_TIMEOUT_KEY, 45, 600, d.idle_timeout),
             call_timeout: secs(CALL_TIMEOUT_KEY, 1, CALL_TIMEOUT_MAX_S, d.call_timeout),
             max_connection_age: secs(CONNECTION_AGE_KEY, 60, 86_400, d.max_connection_age),
+            max_connections_per_source: read(MAX_CONNECTIONS_PER_SOURCE_KEY, 1, 65_536)
+                .map_or(d.max_connections_per_source, |v| v as usize),
+            tls_handshake_timeout: secs(TLS_HANDSHAKE_TIMEOUT_KEY, 2, 30, d.tls_handshake_timeout),
             ..d
         }
+    }
+
+    /// Refuses limits that cannot hold together: a per-source cap above the total.
+    pub fn check(&self) -> Result<(), ServeError> {
+        if self.max_connections_per_source > self.max_connections {
+            return Err(ServeError::PerSourceOverTotal {
+                per_source: self.max_connections_per_source,
+                max: self.max_connections,
+            });
+        }
+        Ok(())
     }
 
     /// How long after it opens a connection is cut: its age, then the grace, which is never
@@ -128,6 +155,8 @@ impl Default for ServeLimits {
             max_connection_age: Duration::from_secs(30 * 60),
             max_connection_age_grace: AGE_GRACE,
             idle_timeout: Duration::from_secs(60),
+            max_connections_per_source: 256,
+            tls_handshake_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -147,26 +176,158 @@ pub fn check_descriptors(max_connections: usize, limits: &str) -> Option<ServeEr
     (need > soft).then_some(ServeError::Descriptors { need, soft })
 }
 
-/// The listener's connections, at most `max` open at once: one over the limit is closed as it
-/// is accepted. Each one it yields closes itself when idle and is cut at its hard age.
-struct LimitedIncoming {
-    inner: TcpIncoming,
-    open: Arc<AtomicUsize>,
+/// Why the listener closed a connection as it accepted it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// `online.max_connections` are open.
+    Full,
+    /// Its source holds `online.max_connections_per_source`.
+    Source,
+    /// [`pending_handshakes`] handshakes are under way.
+    Handshakes,
+}
+
+/// A source's key for the per-source cap (C10): an IPv4 address, an IPv6 /64, and an
+/// IPv4-mapped IPv6 address as its IPv4 address; TRAN-14's key, counted exactly, not hashed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SourceKey {
+    V4([u8; 4]),
+    V6([u8; 8]),
+}
+
+impl SourceKey {
+    pub fn of(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(v4) => Self::V4(v4.octets()),
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => Self::V4(v4.octets()),
+                None => {
+                    let o = v6.octets();
+                    Self::V6([o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]])
+                }
+            },
+        }
+    }
+}
+
+/// The most TLS handshakes under way at once, for `limits`: half of `online.max_connections`
+/// (512 at the default), never below the per-source cap. At least half the slots stay for
+/// connections that finished their handshake, so stalled handshakes from a few sources cannot
+/// hold every slot for the whole handshake timeout. A constant rule, not a setting.
+pub fn pending_handshakes(limits: &ServeLimits) -> usize {
+    (limits.max_connections / 2)
+        .max(limits.max_connections_per_source)
+        .max(1)
+}
+
+/// What the listener counts: open connections, open connections per source, and handshakes
+/// under way. Every count is given back by a guard's drop.
+struct Gate {
+    open: AtomicUsize,
     max: usize,
-    idle: Duration,
-    hard_close_after: Duration,
-    /// After an accept error, the listener waits for this before it accepts again.
-    backoff: Option<Pin<Box<tokio::time::Sleep>>>,
-    /// Connections closed over the limit since the last log line, and when that was.
-    refused: u64,
+    sources: std::sync::Mutex<BTreeMap<SourceKey, usize>>,
+    per_source: usize,
+    pending: AtomicUsize,
+    max_pending: usize,
+}
+
+impl Gate {
+    fn new(limits: &ServeLimits) -> Arc<Self> {
+        Arc::new(Self {
+            open: AtomicUsize::new(0),
+            max: limits.max_connections.max(1),
+            sources: std::sync::Mutex::new(BTreeMap::new()),
+            per_source: limits.max_connections_per_source.max(1),
+            pending: AtomicUsize::new(0),
+            max_pending: pending_handshakes(limits),
+        })
+    }
+
+    fn sources(&self) -> std::sync::MutexGuard<'_, BTreeMap<SourceKey, usize>> {
+        self.sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A slot for a connection from `ip`: one of `max`, then one of its source's.
+    fn claim(self: &Arc<Self>, ip: IpAddr) -> Result<ConnSlot, Refusal> {
+        if self.open.fetch_add(1, Ordering::AcqRel) >= self.max {
+            self.open.fetch_sub(1, Ordering::AcqRel);
+            return Err(Refusal::Full);
+        }
+        let slot = Slot(Arc::clone(self));
+        let key = SourceKey::of(ip);
+        let mut sources = self.sources();
+        let count = sources.entry(key).or_insert(0);
+        if *count >= self.per_source {
+            drop(sources);
+            drop(slot);
+            return Err(Refusal::Source);
+        }
+        *count += 1;
+        drop(sources);
+        Ok(ConnSlot {
+            _slot: slot,
+            _source: SourceSlot {
+                gate: Arc::clone(self),
+                key,
+            },
+        })
+    }
+
+    /// One of the handshakes allowed under way.
+    fn claim_pending(self: &Arc<Self>) -> Result<PendingSlot, Refusal> {
+        if self.pending.fetch_add(1, Ordering::AcqRel) >= self.max_pending {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            return Err(Refusal::Handshakes);
+        }
+        Ok(PendingSlot(Arc::clone(self)))
+    }
+}
+
+/// A connection's slots: its share of `max` and of its source's cap.
+struct ConnSlot {
+    _slot: Slot,
+    _source: SourceSlot,
+}
+
+struct SourceSlot {
+    gate: Arc<Gate>,
+    key: SourceKey,
+}
+
+impl Drop for SourceSlot {
+    fn drop(&mut self) {
+        let mut sources = self.gate.sources();
+        if let Some(count) = sources.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                sources.remove(&self.key);
+            }
+        }
+    }
+}
+
+struct PendingSlot(Arc<Gate>);
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        self.0.pending.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Logs the connections closed at accept at most once a [`OVER_LIMIT_LOG_EVERY`], with counts by
+/// reason and no address.
+struct RefusalLog {
+    max: usize,
+    per_source: usize,
+    counts: [u64; 3],
     logged: Option<tokio::time::Instant>,
 }
 
-impl LimitedIncoming {
-    /// Counts a connection closed over the limit, and logs at most once a
-    /// [`OVER_LIMIT_LOG_EVERY`], with the count and no address.
-    fn refused_one(&mut self) {
-        self.refused += 1;
+impl RefusalLog {
+    fn refused(&mut self, why: Refusal) {
+        self.counts[why as usize] += 1;
         let now = tokio::time::Instant::now();
         if self
             .logged
@@ -174,63 +335,181 @@ impl LimitedIncoming {
         {
             tracing::warn!(
                 max = self.max,
-                closed = self.refused,
-                "connections over the limit were closed"
+                per_source = self.per_source,
+                full = self.counts[0],
+                source = self.counts[1],
+                handshakes = self.counts[2],
+                "connections over a limit were closed"
             );
-            self.refused = 0;
+            self.counts = [0; 3];
             self.logged = Some(now);
         }
     }
 }
 
-impl Stream for LimitedIncoming {
+/// The listener's connections, as tonic takes them: a task accepts, claims the slots, finishes
+/// any TLS handshake under its deadline on a task of its own, and sends each ready connection
+/// here. One slow peer never stalls `accept`.
+struct Incoming(tokio::sync::mpsc::Receiver<LimitedConn>);
+
+impl Stream for Incoming {
     type Item = std::io::Result<LimitedConn>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx).map(|conn| conn.map(Ok))
+    }
+}
+
+/// How many ready connections wait for tonic to take them.
+const READY_QUEUE: usize = 64;
+
+/// What the accept task needs.
+struct Acceptor {
+    gate: Arc<Gate>,
+    tls: Option<euc_tls::AsyncTlsServer>,
+    handshake_timeout: Duration,
+    idle: Duration,
+    hard_close_after: Duration,
+    ready: tokio::sync::mpsc::Sender<LimitedConn>,
+}
+
+impl Acceptor {
+    async fn run(self, listener: tokio::net::TcpListener) {
+        let mut log = RefusalLog {
+            max: self.gate.max,
+            per_source: self.gate.per_source,
+            counts: [0; 3],
+            logged: None,
+        };
         loop {
-            if let Some(backoff) = self.backoff.as_mut() {
-                if backoff.as_mut().poll(cx).is_pending() {
-                    return Poll::Pending;
-                }
-                self.backoff = None;
-            }
-            let stream = match Pin::new(&mut self.inner).poll_next(cx) {
-                Poll::Ready(Some(Ok(stream))) => stream,
-                Poll::Ready(Some(Err(err))) => {
+            let (tcp, peer) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(err) => {
                     // Out of descriptors, most likely: wait before the next accept.
-                    self.backoff = Some(Box::pin(tokio::time::sleep(ACCEPT_BACKOFF)));
-                    return Poll::Ready(Some(Err(err)));
+                    tracing::debug!(%err, "accept failed");
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    continue;
                 }
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => return Poll::Pending,
             };
-            // Claim a slot; past the limit the stream is dropped, which closes it.
-            let open = self.open.fetch_add(1, Ordering::AcqRel);
-            if open >= self.max {
-                self.open.fetch_sub(1, Ordering::AcqRel);
-                drop(stream);
-                self.refused_one();
+            // Past a limit the stream is dropped, which closes it before any byte is read.
+            let slot = match self.gate.claim(peer.ip()) {
+                Ok(slot) => slot,
+                Err(why) => {
+                    drop(tcp);
+                    log.refused(why);
+                    continue;
+                }
+            };
+            let Some(tls) = self.tls.clone() else {
+                let conn = self.conn(Io::Plain(tcp), slot);
+                if self.ready.send(conn).await.is_err() {
+                    return;
+                }
                 continue;
-            }
-            let now = tokio::time::Instant::now();
-            return Poll::Ready(Some(Ok(LimitedConn {
-                stream,
-                _slot: Slot(Arc::clone(&self.open)),
-                idle: self.idle,
-                deadline: Box::pin(tokio::time::sleep_until(now + self.idle)),
-                hard: Box::pin(tokio::time::sleep_until(now + self.hard_close_after)),
-                write_stall: None,
-            })));
+            };
+            let pending = match self.gate.claim_pending() {
+                Ok(pending) => pending,
+                Err(why) => {
+                    drop(tcp);
+                    log.refused(why);
+                    continue;
+                }
+            };
+            let (timeout, ready) = (self.handshake_timeout, self.ready.clone());
+            let (idle, hard) = (self.idle, self.hard_close_after);
+            tokio::spawn(async move {
+                // A timeout or a failed handshake drops the stream and gives every slot back.
+                let Ok(Ok(stream)) = tokio::time::timeout(timeout, tls.accept(tcp)).await else {
+                    return;
+                };
+                drop(pending);
+                let _ = ready
+                    .send(LimitedConn::new(
+                        Io::Tls(Box::new(stream)),
+                        slot,
+                        idle,
+                        hard,
+                    ))
+                    .await;
+            });
+        }
+    }
+
+    fn conn(&self, io: Io, slot: ConnSlot) -> LimitedConn {
+        LimitedConn::new(io, slot, self.idle, self.hard_close_after)
+    }
+}
+
+/// Aborts the accept task when the server returns.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A connection's stream: plain TCP on loopback, or TLS.
+enum Io {
+    Plain(tokio::net::TcpStream),
+    Tls(Box<euc_tls::AsyncTlsStream>),
+}
+
+impl Io {
+    fn tcp(&self) -> &tokio::net::TcpStream {
+        match self {
+            Io::Plain(tcp) => tcp,
+            Io::Tls(tls) => tls.tcp(),
         }
     }
 }
 
-/// One slot of [`LimitedIncoming`]'s count, given back when the connection is dropped.
-struct Slot(Arc<AtomicUsize>);
+impl AsyncRead for Io {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Io {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_write(cx, data),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, data),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_flush(cx),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Io::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+/// One of the listener's `max` slots, given back when the connection is dropped.
+struct Slot(Arc<Gate>);
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.0.open.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -238,9 +517,9 @@ impl Drop for Slot {
 /// a write the peer has not taken for `idle` fails; and once `hard` fires, every read and write
 /// fails, which ends the connection whatever its calls are doing.
 struct LimitedConn {
-    stream: tokio::net::TcpStream,
+    stream: Io,
     /// Held for the connection's life.
-    _slot: Slot,
+    _slot: ConnSlot,
     idle: Duration,
     deadline: Pin<Box<tokio::time::Sleep>>,
     hard: Pin<Box<tokio::time::Sleep>>,
@@ -249,6 +528,18 @@ struct LimitedConn {
 }
 
 impl LimitedConn {
+    fn new(stream: Io, slot: ConnSlot, idle: Duration, hard_close_after: Duration) -> Self {
+        let now = tokio::time::Instant::now();
+        Self {
+            stream,
+            _slot: slot,
+            idle,
+            deadline: Box::pin(tokio::time::sleep_until(now + idle)),
+            hard: Box::pin(tokio::time::sleep_until(now + hard_close_after)),
+            write_stall: None,
+        }
+    }
+
     fn touch(&mut self) {
         let at = tokio::time::Instant::now() + self.idle;
         self.deadline.as_mut().reset(at);
@@ -296,7 +587,7 @@ impl Connected for LimitedConn {
     type ConnectInfo = TcpConnectInfo;
 
     fn connect_info(&self) -> Self::ConnectInfo {
-        self.stream.connect_info()
+        self.stream.tcp().connect_info()
     }
 }
 
@@ -362,6 +653,12 @@ impl AsyncWrite for LimitedConn {
 pub enum ServeError {
     #[error("dev sign-in listens only on loopback, but {0} is not")]
     DevNotLoopback(SocketAddr),
+    #[error("plain gRPC listens only on loopback, but {0} is not: give --tls-cert and --tls-key")]
+    PlainNotLoopback(SocketAddr),
+    #[error(
+        "online.max_connections_per_source ({per_source}) is above online.max_connections ({max})"
+    )]
+    PerSourceOverTotal { per_source: usize, max: usize },
     #[error(
         "online.max_connections needs {need} file descriptors, but the soft limit is {soft}: \
          raise it (ulimit -n {need}) or lower online.max_connections"
@@ -492,7 +789,8 @@ pub async fn serve_grpc(
     .await
 }
 
-/// [`serve_grpc`] with the connection limits given.
+/// [`serve_grpc`] with the connection limits given: plain gRPC, so `grpc` must be a loopback
+/// address (ONLN-18, C8).
 pub async fn serve_grpc_with(
     grpc: tokio::net::TcpListener,
     store: Arc<dyn AccountStore>,
@@ -501,21 +799,52 @@ pub async fn serve_grpc_with(
     limits: ServeLimits,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), ServeError> {
+    serve(grpc, store, clock, platforms, limits, None, shutdown).await
+}
+
+/// [`serve_grpc_with`] over TLS with `tls`'s pair, on any address (ONLN-18): every connection
+/// claims its slot and its source's, then finishes its handshake within
+/// `limits.tls_handshake_timeout` before tonic sees it.
+pub async fn serve_grpc_tls(
+    grpc: tokio::net::TcpListener,
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+    platforms: Platforms,
+    limits: ServeLimits,
+    tls: euc_tls::AsyncTlsServer,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), ServeError> {
+    serve(grpc, store, clock, platforms, limits, Some(tls), shutdown).await
+}
+
+async fn serve(
+    grpc: tokio::net::TcpListener,
+    store: Arc<dyn AccountStore>,
+    clock: Arc<dyn Clock>,
+    platforms: Platforms,
+    limits: ServeLimits,
+    tls: Option<euc_tls::AsyncTlsServer>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), ServeError> {
     let local = grpc.local_addr()?;
     check_dev_binds(&platforms, &[local])?;
+    if tls.is_none() && !is_loopback(local.ip()) {
+        return Err(ServeError::PlainNotLoopback(local));
+    }
+    limits.check()?;
     if platforms.dev_on() {
         tracing::warn!("dev sign-in is on: a tools build listening on {local}");
     }
-    let incoming = LimitedIncoming {
-        inner: TcpIncoming::from(grpc),
-        open: Arc::new(AtomicUsize::new(0)),
-        max: limits.max_connections.max(1),
+    let (ready, incoming) = tokio::sync::mpsc::channel(READY_QUEUE);
+    let acceptor = Acceptor {
+        gate: Gate::new(&limits),
+        tls,
+        handshake_timeout: limits.tls_handshake_timeout,
         idle: limits.idle_timeout,
         hard_close_after: limits.hard_close_after(),
-        backoff: None,
-        refused: 0,
-        logged: None,
+        ready,
     };
+    let _accepting = AbortOnDrop(tokio::spawn(acceptor.run(grpc)));
     // Tonic shuts a connection down gracefully at its age (no grace given to tonic: with one,
     // tonic 0.14 drops the connection at age + grace and never shuts it down gracefully).
     // `LimitedConn` cuts it at age + grace.
@@ -530,7 +859,7 @@ pub async fn serve_grpc_with(
         .add_service(social(store.clone(), clock.clone()))
         .add_service(sessions(store.clone(), clock.clone()))
         .add_service(regions(store, clock))
-        .serve_with_incoming_shutdown(incoming, shutdown)
+        .serve_with_incoming_shutdown(Incoming(incoming), shutdown)
         .await?;
     Ok(())
 }
@@ -554,6 +883,59 @@ pub async fn serve_health(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C10: IPv4 exact, IPv6 by /64, and an IPv4-mapped address as its IPv4 address.
+    #[test]
+    fn source_keys_group_a_slash_64_and_map_ipv4() {
+        let key = |s: &str| SourceKey::of(s.parse().unwrap());
+        assert_eq!(key("10.0.0.1"), SourceKey::V4([10, 0, 0, 1]));
+        assert_ne!(key("10.0.0.1"), key("10.0.0.2"));
+        assert_eq!(key("::ffff:10.0.0.1"), key("10.0.0.1"));
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+    }
+
+    #[test]
+    fn the_new_limits_read_their_settings_in_range() {
+        let get = |pairs: &'static [(&'static str, i64)]| {
+            move |k: &str| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| *v)
+        };
+        let d = ServeLimits::default();
+        assert_eq!(d.max_connections_per_source, 256);
+        assert_eq!(d.tls_handshake_timeout, Duration::from_secs(10));
+        let l = ServeLimits::from_settings(get(&[
+            (MAX_CONNECTIONS_PER_SOURCE_KEY, 64),
+            (TLS_HANDSHAKE_TIMEOUT_KEY, 30),
+        ]));
+        assert_eq!(l.max_connections_per_source, 64);
+        assert_eq!(l.tls_handshake_timeout, Duration::from_secs(30));
+        for (per, hs) in [(0, 1), (65_537, 31)] {
+            let l = ServeLimits::from_settings(get(if per == 0 {
+                &[
+                    (MAX_CONNECTIONS_PER_SOURCE_KEY, 0),
+                    (TLS_HANDSHAKE_TIMEOUT_KEY, 1),
+                ]
+            } else {
+                &[
+                    (MAX_CONNECTIONS_PER_SOURCE_KEY, 65_537),
+                    (TLS_HANDSHAKE_TIMEOUT_KEY, 31),
+                ]
+            }));
+            assert_eq!(l.max_connections_per_source, 256, "{per} keeps the default");
+            assert_eq!(
+                l.tls_handshake_timeout,
+                Duration::from_secs(10),
+                "{hs} keeps the default"
+            );
+        }
+        assert!(ServeLimits {
+            max_connections_per_source: 1025,
+            ..d
+        }
+        .check()
+        .is_err());
+        assert!(d.check().is_ok());
+    }
 
     #[test]
     fn loopback_is_only_loopback() {
