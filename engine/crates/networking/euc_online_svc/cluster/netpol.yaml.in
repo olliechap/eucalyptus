@@ -1,0 +1,41 @@
+# The services' NetworkPolicy (ONLN-18; reviews/onln18-plan-review.md, C17), rendered by up.sh
+# (@HOST_IP@) and applied by the cluster test after its control probe. Ingress to the services is
+# denied except: the gRPC port from the ingress namespace (in kind, euc-ingress, which the test
+# makes) and from the host's address on kind's Docker network (the NodePort path the host-side
+# test uses: Calico checks the policy before kube-proxy's masquerade, so the pod is reached from
+# the host's own address, not the node's), and the health port, which serves only /healthz, from
+# anywhere (the kubelet's probes).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: euc-online-default-deny
+  namespace: euc-online
+spec:
+  podSelector:
+    matchLabels:
+      app: euc-online-services
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: euc-online-services
+  namespace: euc-online
+spec:
+  podSelector:
+    matchLabels:
+      app: euc-online-services
+  policyTypes: ["Ingress"]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: euc-ingress
+    - ipBlock:
+        cidr: @HOST_IP@/32
+    ports:
+    - port: 50051
+      protocol: TCP
+  - ports:
+    - port: 50052
+      protocol: TCP

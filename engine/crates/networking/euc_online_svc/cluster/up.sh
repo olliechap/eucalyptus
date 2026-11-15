@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Brings up the local kind cluster ONLN-05's cluster test runs against: Agones, one fleet of the
-# fixture server and one ping beacon in each of two regions, and `kubectl proxy` on loopback.
+# Brings up the local kind cluster the online services' cluster tests run against: Agones, one
+# fleet of the fixture server and one ping beacon in each of two regions (ONLN-05), and the
+# services themselves in namespace euc-online, over TLS from a local CA, signing in to the
+# Kubernetes API with their own service account (ONLN-18).
 #
 #   cluster/up.sh            # then: EUC_ONLINE_CLUSTER=cluster/.out cargo test ... (see the end)
+#   cluster/proxy.sh         # only for ONLN-05's old-mode test: kubectl proxy on loopback
 #   cluster/down.sh
 #
 # For a local kind cluster only: deploying anywhere else is a person's step. Every download is
@@ -18,6 +21,11 @@ OUT="$HERE/.out"
 BIN="$OUT/bin"
 CLUSTER=euc-online
 NAMESPACE=euc
+# The services' own namespace (ONLN-18, C13): neither the master join key nor the TLS key is in
+# the game servers' namespace.
+SVC_NAMESPACE=euc-online
+# The NodePort the host-side test reaches the services' gRPC port on.
+SVC_NODE_PORT=30051
 
 # ---- pins -------------------------------------------------------------------------------------
 KIND_VERSION=v0.29.0
@@ -36,6 +44,15 @@ AGONES_IMAGES=(
   "agones-controller@sha256:5ca4ccd929db21be486be4a528f5c3383ffde4b074ddea9e0c9a63b57ec29e5b"
   "agones-extensions@sha256:dc461662dd8cbfa7f4b7dd598cd7648ca5f67c6d26664dbb979a92bde7ae96b9"
   "agones-sdk@sha256:c939f5cb108352ce97791f807f52f6c3fca3bf6fe510f621b8f9d657a262508d"
+)
+# The NetworkPolicy provider (ONLN-18, C17): Calico's manifest install, its images by the digest
+# of each tag's index (pulled from quay.io, the same digests as Docker Hub's).
+CALICO_VERSION=v3.30.3
+CALICO_MANIFEST_SHA256=9382d2b27a76f40c170454b408653e6d71e2205ef0aef069e942bb690e7381d0
+CALICO_IMAGES=(
+  "cni@sha256:b32ac832411b188a8adc9e31b3e23cbbecd6d63c182a3802e947303f97c2f700"
+  "node@sha256:92d8bcca3280cd27b9c98cb6e70c3af10ad6ff8accd288919b04ae0cd6021c2e"
+  "kube-controllers@sha256:b9df43a10ec4cc40ab95779f646d1f9c1675259b3baacf883f5247333bb6385d"
 )
 # The chart's own hook image, also the fleet's init step that copies the key to a 0600 file.
 INIT_IMAGE_TAG=alpine/kubectl:1.33.3
@@ -106,6 +123,8 @@ fetch "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" "$HELM_SHA25
 tar -xzf "$OUT/helm.tar.gz" -C "$BIN" --strip-components=1 linux-amd64/helm
 fetch "https://agones.dev/chart/stable/agones-${AGONES_VERSION}.tgz" "$AGONES_CHART_SHA256" \
   "$OUT/agones-${AGONES_VERSION}.tgz"
+fetch "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" \
+  "$CALICO_MANIFEST_SHA256" "$OUT/calico-${CALICO_VERSION}.yaml"
 chmod 0755 "$BIN/kind" "$BIN/kubectl" "$BIN/helm"
 KIND="$BIN/kind"
 KUBECTL="$BIN/kubectl"
@@ -119,11 +138,15 @@ TARGET_DIR="$OUT/target"
 SHIP=(--release --config profile.release.opt-level=3 --config 'profile.release.lto="thin"'
       --config profile.release.codegen-units=16 --config profile.release.debug=0
       --config profile.release.strip=false --target x86_64-unknown-linux-gnu)
-say "building the fixture server and the beacon (static)"
+say "building the fixture server, the beacon, the services and the fleet probe (static, no tools)"
 (cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_online --example fleet_fixture)
 (cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
-  cargo build -q "${SHIP[@]}" -p euc_online_svc --bin online-beacon)
+  cargo build -q "${SHIP[@]}" -p euc_online_svc --bin online-beacon --bin online-accounts \
+  --example fleet_probe)
+# The local CA's tool: a tools build for the host only, never packed.
+(cd "$ENGINE" && cargo build -q -p euc_online_svc --features tools --bin euc-local-certs)
+CERTS="$ENGINE/target/debug/euc-local-certs"
 REL="$TARGET_DIR/x86_64-unknown-linux-gnu/release"
 rm -rf "$OUT/images"/*
 (cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
@@ -132,6 +155,15 @@ rm -rf "$OUT/images"/*
 (cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
   --game euc_online_svc --product online-beacon --binary "$REL/online-beacon" \
   --port "$BEACON_PORT" --no-symbols --out "$OUT/images")
+# The services and the probe, packed the same way (Q4: only here, for the local cluster, until
+# PKG-17's services-ship profile). The descriptor's port is written as UDP; the Deployment
+# declares its TCP ports itself.
+(cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
+  --game euc_online_svc --product online-accounts --binary "$REL/online-accounts" \
+  --port 50051 --no-symbols --out "$OUT/images")
+(cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
+  --game euc_online_svc --product fleet-probe --binary "$REL/examples/fleet_probe" \
+  --port 1 --no-symbols --out "$OUT/images")
 FIXTURE_OCI="$OUT/images/fleet-fixture-server-linux-x86_64.oci"
 BEACON_OCI="$OUT/images/online-beacon-server-linux-x86_64.oci"
 # descriptor <oci dir> <field>: one field of images/server.json.
@@ -142,13 +174,20 @@ descriptor() {
 FIXTURE_DIGEST=$(descriptor "$FIXTURE_OCI" oci_digest)
 FIXTURE_PORT=$(descriptor "$FIXTURE_OCI" health_port)
 BEACON_DIGEST=$(descriptor "$BEACON_OCI" oci_digest)
+SERVICES_OCI="$OUT/images/online-accounts-server-linux-x86_64.oci"
+PROBE_OCI="$OUT/images/fleet-probe-server-linux-x86_64.oci"
+SERVICES_DIGEST=$(descriptor "$SERVICES_OCI" oci_digest)
+PROBE_DIGEST=$(descriptor "$PROBE_OCI" oci_digest)
+SERVICES_IMAGE="docker.io/euc/online-accounts@${SERVICES_DIGEST}"
+PROBE_IMAGE="docker.io/euc/fleet-probe@${PROBE_DIGEST}"
 FIXTURE_IMAGE="docker.io/euc/fleet-fixture@${FIXTURE_DIGEST}"
 BEACON_IMAGE="docker.io/euc/online-beacon@${BEACON_DIGEST}"
 
 # ---- the cluster ------------------------------------------------------------------------------
 say "creating the kind cluster ${CLUSTER} (${NODE_IMAGE%%@*})"
+# No --wait: the node is not Ready until Calico runs.
 "$KIND" create cluster --name "$CLUSTER" --config "$HERE/kind.yaml" --image "$NODE_IMAGE" \
-  --kubeconfig "$KUBECONFIG" --wait 180s
+  --kubeconfig "$KUBECONFIG"
 NODE="${CLUSTER}-control-plane"
 NODE_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NODE")
 
@@ -160,6 +199,24 @@ load_image() {
   docker tag "$ref" "$tag"
   docker save "$tag" | docker exec -i "$NODE" ctr -n k8s.io images import --platform linux/amd64 - >/dev/null
 }
+for image in "${CALICO_IMAGES[@]}"; do
+  load_image "quay.io/calico/$image" "quay.io/calico/${image%%@*}:${CALICO_VERSION}"
+done
+# The pinned manifest, changed only to run the loaded images, never pull, use the cluster's pod
+# range and route without a tunnel (one node).
+sed -e "s|image: docker.io/calico/\([a-z-]*\):${CALICO_VERSION}|image: quay.io/calico/\1:${CALICO_VERSION}|" \
+  -e 's|imagePullPolicy: IfNotPresent|imagePullPolicy: Never|' \
+  -e '/name: CALICO_IPV4POOL_IPIP/{n;s|"Always"|"Never"|}' \
+  -e 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|' \
+  -e 's|#   value: "192.168.0.0/16"|  value: "10.244.0.0/16"|' \
+  "$OUT/calico-${CALICO_VERSION}.yaml" > "$OUT/manifests/calico.yaml"
+grep -q 'docker.io/calico' "$OUT/manifests/calico.yaml" && die "the Calico manifest still names Docker Hub images"
+say "installing Calico ${CALICO_VERSION}"
+"$KUBECTL" apply -f "$OUT/manifests/calico.yaml" >/dev/null
+"$KUBECTL" -n kube-system rollout status daemonset/calico-node --timeout 300s >/dev/null \
+  || die "Calico never became ready"
+"$KUBECTL" wait --for=condition=Ready node --all --timeout 180s >/dev/null
+"$KUBECTL" -n kube-system rollout status deployment/coredns --timeout 180s >/dev/null
 for image in "${AGONES_IMAGES[@]}"; do
   load_image "$AGONES_REPO/$image" "$AGONES_REPO/${image%%@*}:${AGONES_VERSION}"
 done
@@ -171,10 +228,15 @@ tar -C "$FIXTURE_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images impo
   --base-name docker.io/euc/fleet-fixture --digests --platform linux/amd64 - >/dev/null
 tar -C "$BEACON_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
   --base-name docker.io/euc/online-beacon --digests --platform linux/amd64 - >/dev/null
+tar -C "$SERVICES_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
+  --base-name docker.io/euc/online-accounts --digests --platform linux/amd64 - >/dev/null
+tar -C "$PROBE_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
+  --base-name docker.io/euc/fleet-probe --digests --platform linux/amd64 - >/dev/null
 
 say "installing Agones ${AGONES_VERSION}"
 "$KUBECTL" create namespace agones-system >/dev/null
 "$KUBECTL" create namespace "$NAMESPACE" >/dev/null
+"$KUBECTL" create namespace "$SVC_NAMESPACE" >/dev/null
 "$HELM" install agones "$OUT/agones-${AGONES_VERSION}.tgz" --namespace agones-system \
   --set agones.ping.install=false --set agones.allocator.install=false \
   --set agones.image.controller.pullPolicy=Never --set agones.image.extensions.pullPolicy=Never \
@@ -210,10 +272,28 @@ chmod 0600 "$OUT/keys/token-key" "$OUT/keys/join-key"
 "$KUBECTL" -n "$NAMESPACE" create secret generic euc-token-key \
   --from-file=token-key="$OUT/keys/token-key" >/dev/null
 
+# The services' copies, each key in its own Secret in their namespace (C14).
+"$KUBECTL" -n "$SVC_NAMESPACE" create secret generic euc-online-token-key \
+  --from-file=token-key="$OUT/keys/token-key" >/dev/null
+"$KUBECTL" -n "$SVC_NAMESPACE" create secret generic euc-online-join-key \
+  --from-file=join-key="$OUT/keys/join-key" >/dev/null
+
+# The local CA and the services' certificate, from euc_tls (C16): for the cluster name and the
+# node's address, which the host-side test dials. Keys are 0600 under .out/keys.
+mkdir -p "$OUT/keys/ca"
+"$CERTS" ca "$OUT/keys/ca" | sed 's/^/up.sh: /'
+TLS_FINGERPRINT=$("$CERTS" leaf "$OUT/keys/ca" "$OUT/keys/tls-1" \
+  "euc-online-services.${SVC_NAMESPACE}.svc" "$NODE_IP" | sed -n 's/^fingerprint //p')
+"$KUBECTL" -n "$SVC_NAMESPACE" create secret generic euc-online-tls \
+  --from-file=tls.crt="$OUT/keys/tls-1.crt" --from-file=tls.key="$OUT/keys/tls-1.key" >/dev/null
+# The wrong CA for the probe's refusal case (D5.4): the local CA in place of the cluster's.
+"$KUBECTL" -n "$SVC_NAMESPACE" create configmap euc-test-ca \
+  --from-file=ca.crt="$OUT/keys/ca/ca.crt" >/dev/null
+
 "$KUBECTL" apply -f "$HERE/rbac.yaml" >/dev/null
 say "the services' account may do (kubectl auth can-i --list):"
 "$KUBECTL" auth can-i --list -n "$NAMESPACE" \
-  --as "system:serviceaccount:${NAMESPACE}:euc-online-services" | sed 's/^/up.sh:   /'
+  --as "system:serviceaccount:${SVC_NAMESPACE}:euc-online-services" | sed 's/^/up.sh:   /'
 
 # ---- fleets and beacons -----------------------------------------------------------------------
 render() {
@@ -242,29 +322,42 @@ for region in "${REGIONS[@]}"; do
   [ "${ready:-0}" = 2 ] || { "$KUBECTL" -n "$NAMESPACE" get gameservers,pods -o wide; die "fleet euc-fixture-$region never had 2 Ready servers"; }
 done
 
-# ---- the API on loopback ----------------------------------------------------------------------
-# The proxy impersonates the services' account, so the services (and the cluster test) allocate
-# and release with rbac.yaml's rights and nothing more (reviews/onln05-pr432-review.md, F2).
-"$KUBECTL" proxy --address 127.0.0.1 --port 0 \
-  --as "system:serviceaccount:${NAMESPACE}:euc-online-services" > "$OUT/proxy.log" 2>&1 &
-echo $! > "$OUT/proxy.pid"
-for _ in $(seq 1 50); do
-  grep -q 'Starting to serve on' "$OUT/proxy.log" && break
-  sleep 0.1
+# ---- the services -----------------------------------------------------------------------------
+REGION_YAML=""
+for arg in "${REGION_ARGS[@]}"; do
+  REGION_YAML="${REGION_YAML:+$REGION_YAML, }\"--region\", \"$arg\""
 done
-API="http://$(sed -n 's/^Starting to serve on //p' "$OUT/proxy.log")"
-[ "$API" != "http://" ] || die "kubectl proxy did not start: $(cat "$OUT/proxy.log")"
-# The proxy holds only the services' rights: listing secrets or game servers is refused.
-for path in "/api/v1/namespaces/${NAMESPACE}/secrets" "/apis/agones.dev/v1/namespaces/${NAMESPACE}/gameservers"; do
-  code=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$API$path")
-  [ "$code" = 403 ] || die "the proxy may list $path (HTTP $code); it must run as the services' account"
-  say "the proxy, as the services' account, may not list $path (HTTP $code)"
-done
+sed -e "s|@IMAGE@|$SERVICES_IMAGE|g" -e "s|@INIT_IMAGE@|$INIT_IMAGE|g" \
+  -e "s|@FLEET_IMAGE@|${FIXTURE_DIGEST#sha256:}|g" -e "s|@PROTOCOL@|$PROTOCOL|g" \
+  -e "s|@REGION_ARGS@|$REGION_YAML|g" -e "s|@NODE_PORT@|$SVC_NODE_PORT|g" \
+  "$HERE/services.yaml.in" > "$OUT/manifests/services.yaml"
+# The host's address on kind's network: the node's default gateway.
+HOST_IP=$(docker exec "$NODE" ip -4 route show default | awk '{print $3; exit}')
+[ -n "$HOST_IP" ] || die "could not find the host's address on the kind network"
+sed -e "s|@HOST_IP@|$HOST_IP|g" "$HERE/netpol.yaml.in" > "$OUT/manifests/netpol.yaml"
+cp "$HERE/probe-job.yaml.in" "$OUT/manifests/probe-job.yaml.in"
+"$KUBECTL" apply -f "$OUT/manifests/services.yaml" >/dev/null
+say "waiting for the services to start (their fleet API self-check runs first)"
+"$KUBECTL" -n "$SVC_NAMESPACE" rollout status deployment/euc-online-services --timeout 120s >/dev/null \
+  || { "$KUBECTL" -n "$SVC_NAMESPACE" logs deployment/euc-online-services --all-containers || true; \
+       die "the services never became ready"; }
+"$KUBECTL" -n "$SVC_NAMESPACE" logs deployment/euc-online-services -c services | sed 's/^/up.sh: services: /'
 
 # ---- what the tests read ----------------------------------------------------------------------
 cat > "$OUT/cluster.env" <<EOF
-api=$API
 namespace=$NAMESPACE
+svc_namespace=$SVC_NAMESPACE
+services=$NODE_IP:$SVC_NODE_PORT
+node_ip=$NODE_IP
+ca=$OUT/keys/ca/ca.crt
+ca_dir=$OUT/keys/ca
+certs=$CERTS
+keys_dir=$OUT/keys
+tls_fingerprint=$TLS_FINGERPRINT
+services_image=$SERVICES_IMAGE
+probe_image=$PROBE_IMAGE
+init_image=$INIT_IMAGE
+manifests=$OUT/manifests
 fleet=euc-fixture
 image=${FIXTURE_DIGEST#sha256:}
 protocol=$PROTOCOL
@@ -274,7 +367,11 @@ join_key=$OUT/keys/join-key
 kubectl=$KUBECTL
 kubeconfig=$KUBECONFIG
 EOF
-say "cluster up: Agones ${AGONES_VERSION} on Kubernetes ${KUBECTL_VERSION}, node ${NODE_IP}, API ${API}"
+say "cluster up: Agones ${AGONES_VERSION} on Kubernetes ${KUBECTL_VERSION}, node ${NODE_IP}"
 say "fixture image ${FIXTURE_IMAGE}"
 say "beacon image ${BEACON_IMAGE}"
-say "run: EUC_ONLINE_CLUSTER=$OUT cargo test -p euc_online_svc --features tools --test cluster -- --ignored --test-threads 1"
+say "services image ${SERVICES_IMAGE}, on ${NODE_IP}:${SVC_NODE_PORT} over TLS (certificate ${TLS_FINGERPRINT})"
+say "fleet probe image ${PROBE_IMAGE}"
+say "for ONLN-05's old-mode test, start kubectl proxy with cluster/proxy.sh first"
+say "run: EUC_ONLINE_CLUSTER=$OUT cargo test -p euc_online_svc --features tools --test cluster_services -- --ignored --test-threads 1"
+say "then, after proxy.sh: the same with --test cluster"

@@ -128,15 +128,22 @@ fn the_bearer_token_is_sent_and_reread_after_a_rotation() {
     rt.block_on(fleet.release(&server())).unwrap();
     let seen = api.received();
     assert_eq!(seen.len(), 2);
-    assert!(seen[0].head.contains(&format!("authorization: Bearer {TOKEN}\r\n")));
-    assert!(seen[1].head.contains(&format!("authorization: Bearer {ROTATED}\r\n")));
+    assert!(seen[0]
+        .head
+        .contains(&format!("authorization: Bearer {TOKEN}\r\n")));
+    assert!(seen[1]
+        .head
+        .contains(&format!("authorization: Bearer {ROTATED}\r\n")));
     assert!(seen[1]
         .line
         .starts_with("DELETE /apis/agones.dev/v1/namespaces/euc/gameservers/euc-fleet-x7k2p "));
     assert!(seen[0].head.contains(&format!("host: {}\r\n", api.addr)));
     // Nothing prints the token.
     let shown = format!("{fleet:?}");
-    assert!(!shown.contains(TOKEN) && !shown.contains(ROTATED), "{shown}");
+    assert!(
+        !shown.contains(TOKEN) && !shown.contains(ROTATED),
+        "{shown}"
+    );
 }
 
 /// C12: a missing or malformed token, a 401 and a 403 are each `Unauthorized`, with no token
@@ -163,7 +170,12 @@ fn a_missing_bad_expired_or_refused_token_is_unauthorized() {
     ] {
         volume.token(&bad);
         let err = rt.block_on(fleet.allocate(&request(1))).unwrap_err();
-        assert_eq!(err, FleetError::Unauthorized, "{:?}", &bad[..bad.len().min(12)]);
+        assert_eq!(
+            err,
+            FleetError::Unauthorized,
+            "{:?}",
+            &bad[..bad.len().min(12)]
+        );
     }
     assert!(api.received().is_empty(), "a bad token sent a request");
     // The largest token allowed is sent.
@@ -208,7 +220,10 @@ fn a_wrong_ca_fails_and_a_rotated_ca_is_reread() {
     let rt = runtime();
     let err = rt.block_on(fleet.allocate(&request(3))).unwrap_err();
     assert_eq!(err, FleetError::Untrusted);
-    assert!(api.received().is_empty(), "the token went to an untrusted server");
+    assert!(
+        api.received().is_empty(),
+        "the token went to an untrusted server"
+    );
     // kubelet updates ca.crt; the client still holds the old CA, so the next call fails, rereads
     // the file, and the call after it uses the new CA.
     std::fs::write(&volume.files.ca, &ca.cert_pem).unwrap();
@@ -391,8 +406,13 @@ fn the_self_check_reads_every_outcome() {
     let health = FleetApiHealth::default();
     rt.block_on(async {
         let fleet = std::sync::Arc::new(fleet_for(&api, &volume));
-        let got =
-            check_fleet_api(fleet, health.clone(), Duration::from_millis(50), |_: &str| {}).await;
+        let got = check_fleet_api(
+            fleet,
+            health.clone(),
+            Duration::from_millis(50),
+            |_: &str| {},
+        )
+        .await;
         assert_eq!(got, Ok(()));
         assert_eq!(health.get(), FleetApiStatus::Unreachable);
         for _ in 0..100 {

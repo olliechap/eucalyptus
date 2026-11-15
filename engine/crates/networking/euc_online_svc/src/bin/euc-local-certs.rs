@@ -35,13 +35,21 @@ fn read(path: &Path) -> Result<String, String> {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["ca", dir] => {
             let ca = euc_tls::LocalCa::new(CA_NAME).map_err(|e| e.to_string())?;
             let dir = Path::new(dir);
             write(&dir.join("ca.crt"), &ca.cert_pem, 0o644)?;
             write(&dir.join("ca.key"), &ca.key_pem, 0o600)?;
-            println!("euc-local-certs: CA written to {}", dir.join("ca.crt").display());
+            println!(
+                "euc-local-certs: CA written to {}",
+                dir.join("ca.crt").display()
+            );
             Ok(())
         }
         ["leaf", dir, out, names @ ..] if !names.is_empty() => {

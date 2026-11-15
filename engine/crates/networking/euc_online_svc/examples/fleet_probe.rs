@@ -32,7 +32,10 @@ fn main() {
 }
 
 fn image(hex: &str) -> Result<ImageDigest, String> {
-    let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let ok = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if !ok {
         return Err("the image is 64 lowercase hex characters".into());
     }
@@ -46,15 +49,13 @@ fn image(hex: &str) -> Result<ImageDigest, String> {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [mode, namespace, fleet, digest, last] = args.as_slice() else {
-        return Err("usage: fleet_probe allocate|release <namespace> <fleet> <image> <region|name>".into());
+        return Err(
+            "usage: fleet_probe allocate|release <namespace> <fleet> <image> <region|name>".into(),
+        );
     };
-    let fleet = AgonesFleet::in_cluster_from_env(
-        namespace,
-        fleet,
-        image(digest)?,
-        Duration::from_secs(30),
-    )
-    .map_err(|e| e.to_string())?;
+    let fleet =
+        AgonesFleet::in_cluster_from_env(namespace, fleet, image(digest)?, Duration::from_secs(30))
+            .map_err(|e| e.to_string())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

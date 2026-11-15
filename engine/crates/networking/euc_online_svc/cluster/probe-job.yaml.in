@@ -1,0 +1,53 @@
+# One fleet_probe run (ONLN-18 addendum, D2 to D5), rendered by the cluster test: @NAME@, @SA@,
+# @IMAGE@, @ARGS@ and @SOURCES@ (the projected volume's sources) are filled in. It runs in
+# euc-online as a services account with the token-and-CA volume only: no Secret is mounted.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: @NAME@
+  namespace: euc-online
+  labels:
+    app: euc-fleet-probe
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app: euc-fleet-probe
+    spec:
+      restartPolicy: Never
+      serviceAccountName: @SA@
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: service-account
+        projected:
+          sources:
+@SOURCES@
+      containers:
+      - name: probe
+        image: @IMAGE@
+        imagePullPolicy: Never
+        args: [@ARGS@]
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: service-account
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        resources:
+          limits:
+            memory: 32Mi

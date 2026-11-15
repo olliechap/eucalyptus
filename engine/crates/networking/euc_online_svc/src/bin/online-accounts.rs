@@ -254,7 +254,8 @@ fn fleet(args: &Args, config: euc_online_svc::fleet::FleetConfig) -> Result<Flee
         return Ok((None, None));
     }
     let kind = f.kind.as_deref().unwrap_or_default();
-    let need = |v: &Option<String>, name: &str| v.clone().ok_or(format!("--fleet {kind} needs {name}"));
+    let need =
+        |v: &Option<String>, name: &str| v.clone().ok_or(format!("--fleet {kind} needs {name}"));
     let namespace = f.namespace.as_deref().unwrap_or("default");
     match kind {
         "agones-in-cluster" => {

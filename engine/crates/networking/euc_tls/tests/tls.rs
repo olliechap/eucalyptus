@@ -112,7 +112,11 @@ fn a_local_ca_issues_leaves_its_root_trusts() {
     let again = euc_tls::LocalCa::from_pem("euc local test CA", &ca.cert_pem, &ca.key_pem).unwrap();
     let second = again.issue(&["services.example"]).unwrap();
     let (port, server) = echo_server(&second);
-    client.connect("services.example", tcp(port)).unwrap().close().unwrap();
+    client
+        .connect("services.example", tcp(port))
+        .unwrap()
+        .close()
+        .unwrap();
     let _ = server.join();
 
     let other = euc_tls::LocalCa::new("euc local test CA").unwrap();

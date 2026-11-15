@@ -37,8 +37,10 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   operator's limits as live settings (ONLN-16, review).
 - Fleet allocation on a local Agones cluster in two regions, from the packed server image pinned
   by digest, with the session's join key in the allocation (ONLN-05, review).
-- **Missing:** everything from ONLN-07 on, friends (ONLN-14), a per-account budget for every call (ONLN-17), and
-  in-cluster TLS (ONLN-18).
+- The services' own TLS and their service-account sign-in to the Kubernetes API, run in a local
+  kind cluster from the non-tools image (ONLN-18, review).
+- **Missing:** everything from ONLN-07 on, friends (ONLN-14), a per-account budget for every
+  call (ONLN-17), and a production sign-in platform (ONLN-21).
 
 ## Work packages
 
@@ -975,7 +977,7 @@ account is served; `ExportAccount` runs dry on its own bucket; the closed list c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-05 | doing |
+| P3b | L | ONLN-05 | review |
 
 Filed from reviews/onln05-expansion-review.md (Q2: in-cluster TLS and service-account sign-in
 are their own WP) and reviews/onln16-pr428-review.md (C6). P3b, on the gate (delegated review,
@@ -1009,6 +1011,26 @@ received plaintext and 64 KiB each of queued TLS and plaintext, 208 KiB in all, 
 handshakes hold at most about 104 MiB at the defaults, before the kernel's socket buffers; the
 ready queue holds at most 64 finished streams. PR 2 brings leg B, the kind cluster and the cluster
 test; the WP goes to `review` there.
+
+**Built (PR 2 of 2: leg B, the kind cluster and the cluster tests; addendum D1 to D8).**
+`AgonesFleet` leaves `tools`: `online-accounts --fleet agones-in-cluster` signs in to the
+Kubernetes API with its projected service-account token over `euc_tls`, trusting only the
+projected CA and checking the API's IP SAN (C11, C12); the token is reread before every call
+and a missing or bad one, a 401 or a 403 is `Unauthorized` (C12, C15); a TLS failure rereads the
+CA. `AgonesFleet::in_cluster_from_env` is the one constructor the binary and
+`examples/fleet_probe.rs` share (D2). D1's start-up self-check (`ready (HTTP 404)`, a fixed
+stop on a fault, background retries on a transient answer) and `/healthz`'s `fleet_api:` line.
+The TLS key reader's open is also `O_NONBLOCK` (#438 recheck). `euc_tls::LocalCa`,
+`AsyncTlsStream::peer_cert_info` and the tools-only `euc-local-certs` (C16). The kind cluster
+(`cluster/`): the services' namespace `euc-online`, each key in its own Secret, the projected
+volume in the services container only (C13, C14), a NodePort, `netpol.yaml.in` (C17), the probe
+Job template (D3, D4), Calico v3.30.3 by digest in place of kindnet, whose NetworkPolicy
+enforcement needs nftables' `queue` verdict this host's kernel lacks, and `proxy.sh` for the
+old-mode test (D6). Tests: `tests/fleet_in_cluster.rs` (C19's leg-B cases and D1's outcomes),
+`tests/no_tools.rs` (the in-cluster mode without `tools`), and the ignored
+`tests/cluster_services.rs`, run by `cluster/run.sh` (D8). The probe's commitment is BLAKE3, not
+SHA-256: the services' graph has no SHA-256 crate outside `euc_tls`. The sign-in-to-play path in
+the cluster waits for a production platform: ONLN-21 owns that seam (D7).
 
 ### ONLN-19 Fleet placement follows the game server
 
@@ -1055,6 +1077,28 @@ allows and the qa-lead's sign-off. No change to the key derivation, the join tok
 sidecar paths leave no key copy in the buffers they return to their pools.
 
 **Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+### ONLN-21 First production sign-in platform
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ONLN-18 | todo |
+
+Filed from reviews/onln18-plan-review.md (addendum, D7). Not on the P3b gate; required before any
+player-facing deployment beyond the local cluster.
+
+**Scope.** The first sign-in platform a non-`tools` build accepts, and with it the full
+sign-in-to-play path in the cluster. Which platform is a person's choice, and partner credentials
+are a person's step. The review recommends a first platform that kind can test with no partner
+secret, such as a standards-based token verifier (OIDC or JWT with a pinned issuer and audience)
+with a local issuer in the cluster, so the end-to-end test needs no `tools` build and no bypass.
+It touches `euc_online::PLATFORMS` and the wire contract: a decision for this WP's plan.
+
+**Tests.** The in-cluster end-to-end run against the non-`tools` image: sign in, create, join,
+allocate, connect and admit (the step ONLN-18's plan moved here).
+
+**Done when.** The cluster test runs that path from `cluster/run.sh`;
+`cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 

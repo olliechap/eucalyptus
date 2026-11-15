@@ -240,8 +240,8 @@ impl FleetApiHealth {
 /// One self-check's verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelfCheck {
-    /// 200 or 404: authenticated and authorized.
-    Ready,
+    /// 200 or 404, kept for the log: authenticated and authorized.
+    Ready(u16),
     /// A configuration fault that a retry cannot fix: stop the service.
     Fault(FleetError),
     /// Unreachable, a timeout or a 5xx (or 429): retry.
@@ -251,7 +251,7 @@ pub enum SelfCheck {
 /// Reads one answer of the self-check.
 fn verdict(answer: Result<u16, FleetError>) -> SelfCheck {
     match answer {
-        Ok(200 | 404) => SelfCheck::Ready,
+        Ok(status @ (200 | 404)) => SelfCheck::Ready(status),
         Ok(429 | 500..=599) => SelfCheck::Transient,
         Ok(_) => SelfCheck::Fault(FleetError::Refused),
         Err(FleetError::Unreachable | FleetError::Timeout | FleetError::Malformed) => {
@@ -519,7 +519,10 @@ impl Default for ServiceAccountFiles {
 /// The API server's address from `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`
 /// (C11): an IP literal, IPv4 or IPv6 with no zone, and a port other than 0. A name is refused,
 /// and nothing is looked up.
-pub fn in_cluster_address(host: Option<&str>, port: Option<&str>) -> Result<SocketAddr, FleetError> {
+pub fn in_cluster_address(
+    host: Option<&str>,
+    port: Option<&str>,
+) -> Result<SocketAddr, FleetError> {
     let ip: IpAddr = host
         .and_then(|h| h.parse().ok())
         .ok_or(FleetError::NotInCluster)?;
@@ -977,9 +980,9 @@ pub async fn check_fleet_api(
     report: impl Fn(&str) + Send + Sync + 'static,
 ) -> Result<(), FleetError> {
     match fleet.self_check().await {
-        SelfCheck::Ready => {
+        SelfCheck::Ready(status) => {
             health.set(FleetApiStatus::Ok);
-            report("fleet API self-check: ready");
+            report(&format!("fleet API self-check: ready (HTTP {status})"));
             Ok(())
         }
         SelfCheck::Fault(err) => {
@@ -995,9 +998,9 @@ pub async fn check_fleet_api(
                 loop {
                     tokio::time::sleep(wait).await;
                     match fleet.self_check().await {
-                        SelfCheck::Ready => {
+                        SelfCheck::Ready(status) => {
                             health.set(FleetApiStatus::Ok);
-                            report("fleet API self-check: ready");
+                            report(&format!("fleet API self-check: ready (HTTP {status})"));
                             return;
                         }
                         SelfCheck::Fault(err) => {
@@ -1042,23 +1045,34 @@ mod tests {
         assert_eq!(api.server_name, "fd00:10:96::1");
         assert_eq!(api.host, "[fd00:10:96::1]:443");
         let v4 = InClusterApi::new("10.96.0.1:443".parse().unwrap(), api.files.clone()).unwrap();
-        assert_eq!((v4.server_name.as_str(), v4.host.as_str()), ("10.96.0.1", "10.96.0.1:443"));
+        assert_eq!(
+            (v4.server_name.as_str(), v4.host.as_str()),
+            ("10.96.0.1", "10.96.0.1:443")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     /// D1: how each answer of the self-check is read.
     #[test]
     fn the_self_check_reads_each_answer() {
-        assert_eq!(verdict(Ok(404)), SelfCheck::Ready);
-        assert_eq!(verdict(Ok(200)), SelfCheck::Ready);
+        assert_eq!(verdict(Ok(404)), SelfCheck::Ready(404));
+        assert_eq!(verdict(Ok(200)), SelfCheck::Ready(200));
         for status in [500, 503, 429] {
             assert_eq!(verdict(Ok(status)), SelfCheck::Transient, "{status}");
         }
         assert_eq!(verdict(Ok(400)), SelfCheck::Fault(FleetError::Refused));
-        for err in [FleetError::Unreachable, FleetError::Timeout, FleetError::Malformed] {
+        for err in [
+            FleetError::Unreachable,
+            FleetError::Timeout,
+            FleetError::Malformed,
+        ] {
             assert_eq!(verdict(Err(err)), SelfCheck::Transient, "{err}");
         }
-        for err in [FleetError::Unauthorized, FleetError::Untrusted, FleetError::BadCa] {
+        for err in [
+            FleetError::Unauthorized,
+            FleetError::Untrusted,
+            FleetError::BadCa,
+        ] {
             assert_eq!(verdict(Err(err)), SelfCheck::Fault(err), "{err}");
         }
     }

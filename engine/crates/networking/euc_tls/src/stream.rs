@@ -210,7 +210,11 @@ impl std::fmt::Debug for LocalCa {
 
 #[cfg(feature = "server")]
 fn ca_params(common_name: &str) -> Result<rcgen::CertificateParams, TlsError> {
-    if common_name.is_empty() || !common_name.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+    if common_name.is_empty()
+        || !common_name
+            .bytes()
+            .all(|b| b.is_ascii_graphic() || b == b' ')
+    {
         return Err(TlsError::Config(
             "a CA's common name is printable ASCII".into(),
         ));
@@ -268,8 +272,8 @@ impl LocalCa {
             rustls::client::WebPkiServerVerifier::builder_with_provider(roots.into(), provider())
                 .build()
                 .map_err(config_error)?;
-        let name = rustls::pki_types::ServerName::try_from("ca-check.invalid")
-            .map_err(config_error)?;
+        let name =
+            rustls::pki_types::ServerName::try_from("ca-check.invalid").map_err(config_error)?;
         verifier
             .verify_server_cert(&leaf, &[], &name, &[], rustls::pki_types::UnixTime::now())
             .map_err(|_| {

@@ -1,0 +1,173 @@
+# The online services in the cluster (ONLN-18; reviews/onln18-plan-review.md, C13, C14, C18 and
+# the addendum's D6), rendered by up.sh: @IMAGE@, @INIT_IMAGE@, @FLEET_IMAGE@, @PROTOCOL@,
+# @REGION_ARGS@ and @NODE_PORT@ are filled in. Nothing secret is in this file: the keys and the TLS
+# pair are Secrets up.sh makes at run time.
+#
+# - online-accounts without tools, the PKG-03-packed image by digest, pull Never.
+# - TLS from the Secret euc-online-tls, mounted as a volume (not subPath) so a rotated Secret
+#   reaches the service (C7): defaultMode 0440 with runAsGroup and fsGroup 65532, so the key is
+#   readable by the service's group and no one else.
+# - The connect-token key and the master join key, each in its own Secret in euc-online, copied by
+#   the init step into 0600 files owned by 65532 in a memory emptyDir (C14; PKG-16 replaces the
+#   alpine/kubectl step before any deployment beyond the local cluster).
+# - The service account's token and the cluster CA through one explicit projected volume, mounted
+#   only in the services container; the account and the pod set automountServiceAccountToken
+#   false (C13).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: euc-online-services
+  namespace: euc-online
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: euc-online-services
+  template:
+    metadata:
+      labels:
+        app: euc-online-services
+    spec:
+      serviceAccountName: euc-online-services
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: tls
+        secret:
+          secretName: euc-online-tls
+          defaultMode: 0440
+      - name: token-key-secret
+        secret:
+          secretName: euc-online-token-key
+          defaultMode: 0440
+      - name: join-key-secret
+        secret:
+          secretName: euc-online-join-key
+          defaultMode: 0440
+      - name: keys
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Mi
+      - name: no-token
+        emptyDir:
+          medium: Memory
+          sizeLimit: 1Ki
+      - name: service-account
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 3600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+      initContainers:
+      - name: keys
+        image: @INIT_IMAGE@
+        imagePullPolicy: Never
+        command: ["/bin/sh", "-c", "umask 077 && cp /secret/token/token-key /keys/token-key && cp /secret/join/join-key /keys/join-key && chmod 0600 /keys/token-key /keys/join-key"]
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: token-key-secret
+          mountPath: /secret/token
+          readOnly: true
+        - name: join-key-secret
+          mountPath: /secret/join
+          readOnly: true
+        - name: keys
+          mountPath: /keys
+        # No token in the init step either.
+        - name: no-token
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+      containers:
+      - name: services
+        image: @IMAGE@
+        imagePullPolicy: Never
+        args: ["--listen", "0.0.0.0:50051", "--health", "0.0.0.0:50052",
+               "--tls-cert", "/run/euc/tls/tls.crt", "--tls-key", "/run/euc/tls/tls.key",
+               "--token-key-file", "/run/euc/token-key", "--join-key-file", "/run/euc/join-key",
+               "--protocol-id", "@PROTOCOL@",
+               "--fleet", "agones-in-cluster", "--fleet-namespace", "euc",
+               "--fleet-name", "euc-fixture", "--fleet-image", "@FLEET_IMAGE@",
+               @REGION_ARGS@]
+        ports:
+        # Declared here: the image descriptor's port is written as UDP (PKG-17).
+        - name: grpc
+          containerPort: 50051
+          protocol: TCP
+        - name: health
+          containerPort: 50052
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: tls
+          mountPath: /run/euc/tls
+          readOnly: true
+        - name: keys
+          mountPath: /run/euc/token-key
+          subPath: token-key
+          readOnly: true
+        - name: keys
+          mountPath: /run/euc/join-key
+          subPath: join-key
+          readOnly: true
+        - name: service-account
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+        resources:
+          requests:
+            cpu: 50m
+            memory: 32Mi
+          limits:
+            # Pending TLS handshakes can hold about 104 MiB at the default limits (Deployment
+            # docs); this local cluster serves a handful.
+            memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: euc-online-services
+  namespace: euc-online
+spec:
+  type: NodePort
+  selector:
+    app: euc-online-services
+  ports:
+  - name: grpc
+    port: 50051
+    targetPort: grpc
+    protocol: TCP
+    nodePort: @NODE_PORT@
