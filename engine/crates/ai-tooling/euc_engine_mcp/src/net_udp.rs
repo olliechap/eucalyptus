@@ -49,6 +49,9 @@ const PERIOD: Duration = Duration::from_nanos(16_666_667);
 /// Ticks a client stands, connected, synced and predicting, before its script starts: as
 /// `Scene::try_connect_and_own` lets clock sync settle.
 const SETTLE_TICKS: u64 = 180;
+/// Ticks of the harness's per-tick records a UDP child keeps (#440 review, F6): a free-running
+/// child would otherwise grow by a row a tick for its whole wall time. One minute at 60 Hz.
+pub const KEPT_TICKS: usize = 3600;
 /// A stall longer than this is skipped rather than caught up.
 const MAX_CATCH_UP: u32 = 60;
 
@@ -252,6 +255,9 @@ impl Inner {
                 part.app.step_frames(1, DT);
                 times.push(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
                 own_pawns(part, *clients);
+                keep_newest(&part.records.pawns);
+                keep_newest(&part.records.weapons);
+                keep_newest(&part.records.projectiles);
             }
             Part::Client {
                 client,
@@ -264,6 +270,12 @@ impl Inner {
                 for _ in 0..n {
                     client.app.step_frames(1, DT / f64::from(n));
                 }
+                keep_newest(&client.record);
+                keep_newest(&client.weapons);
+                keep_newest(&client.projectiles);
+                keep_last(&client.receipts);
+                keep_last(&client.presented);
+                keep_last(&client.presented_yaw);
                 if !*ready {
                     let synced = client.netcode.clock_sync().is_some_and(|s| s.is_synced());
                     let owns = predicted_pawn(&mut world_of(&client.world)).is_some();
@@ -459,6 +471,23 @@ impl Inner {
         }
         drop(endpoint);
         self.status()
+    }
+}
+
+/// Drops all but the newest [`KEPT_TICKS`] ticks of a per-tick record.
+fn keep_newest<V>(record: &Mutex<std::collections::BTreeMap<u64, V>>) {
+    let mut record = poisoned(record.lock());
+    while record.len() > KEPT_TICKS {
+        record.pop_first();
+    }
+}
+
+/// Drops all but the newest [`KEPT_TICKS`] rows of a list a client appends to.
+fn keep_last<T>(rows: &Mutex<Vec<T>>) {
+    let mut rows = poisoned(rows.lock());
+    if rows.len() > 2 * KEPT_TICKS {
+        let extra = rows.len() - KEPT_TICKS;
+        rows.drain(..extra);
     }
 }
 
@@ -750,4 +779,31 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
         answer(&call(&shared, tool, &request["args"]).map(Into::into))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_keeps_only_its_newest_ticks() {
+        let record = Mutex::new((0..KEPT_TICKS as u64 + 50).map(|t| (t, t)).collect());
+        keep_newest(&record);
+        let record = record.into_inner().unwrap();
+        assert_eq!(record.len(), KEPT_TICKS);
+        assert_eq!(record.first_key_value(), Some((&50, &50)));
+    }
+
+    #[test]
+    fn a_list_keeps_at_most_twice_its_bound() {
+        let rows = Mutex::new((0..2 * KEPT_TICKS).collect::<Vec<_>>());
+        keep_last(&rows);
+        assert_eq!(poisoned(rows.lock()).len(), 2 * KEPT_TICKS);
+        poisoned(rows.lock()).push(2 * KEPT_TICKS);
+        keep_last(&rows);
+        let rows = rows.into_inner().unwrap();
+        assert_eq!(rows.len(), KEPT_TICKS);
+        assert_eq!(rows[0], KEPT_TICKS + 1);
+        assert_eq!(*rows.last().unwrap(), 2 * KEPT_TICKS);
+    }
 }

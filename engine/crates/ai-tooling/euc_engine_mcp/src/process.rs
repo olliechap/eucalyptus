@@ -46,13 +46,15 @@ pub struct ProcessConfig {
     /// Wall time one call on a UDP networked session waits for ticks
     /// (`mcp.netsim_udp_call_wait_s`).
     pub udp_call_wait_s: u64,
-    /// UDP networked sessions open at once (`mcp.netsim_udp_max_sessions`).
+    /// UDP networked sessions open at once (`mcp.netsim_udp_max_sessions`), at most
+    /// [`MAX_UDP_SESSIONS`].
     pub udp_max_sessions: usize,
-    /// Tests only: the connect key every UDP session uses instead of one from the OS, so a test
-    /// can look for it where it must never be. [`ProcessConfig::load`] leaves it `None`.
-    #[doc(hidden)]
-    pub udp_test_key: Option<euc_transport::Key>,
 }
+
+/// The most networked sessions over UDP one server runs at once (MCP-23, C17): a safety limit
+/// set in review, since each runs a child for its server and one for each client (up to 33
+/// processes). `mcp.netsim_udp_max_sessions` can only lower it (0 refuses UDP sessions).
+pub const MAX_UDP_SESSIONS: usize = 1;
 
 impl ProcessConfig {
     /// The project's values from `config/engine-mcp.ron` under `root`, with the settings'
@@ -78,8 +80,12 @@ impl ProcessConfig {
             workers: int("mcp.deterministic_workers", 1, 64, 4) as usize,
             udp_open_budget_s: int("mcp.netsim_udp_open_budget_s", 5, 600, 30),
             udp_call_wait_s: int("mcp.netsim_udp_call_wait_s", 1, 600, 30),
-            udp_max_sessions: int("mcp.netsim_udp_max_sessions", 0, 1, 1) as usize,
-            udp_test_key: None,
+            udp_max_sessions: int(
+                "mcp.netsim_udp_max_sessions",
+                0,
+                MAX_UDP_SESSIONS as u64,
+                MAX_UDP_SESSIONS as u64,
+            ) as usize,
         }
     }
 
@@ -223,6 +229,15 @@ impl Child {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+
+    /// Why the child stopped, if it has exited (it is then reaped); `None` while it runs.
+    pub(crate) fn exited(&mut self) -> Option<String> {
+        match self.process.try_wait() {
+            Ok(Some(_)) => Some(self.ended()),
+            Ok(None) => None,
+            Err(err) => Some(format!("its process could not be checked ({err})")),
+        }
+    }
 }
 
 /// The exit code of a session child that went over its memory limit.
@@ -272,9 +287,32 @@ impl ProcessSessions {
         }
     }
 
+    /// Drops every UDP session that has ended with no call on it (its wall time passed, or a
+    /// child exited), stopping the rest of its children and keeping why, so it no longer holds
+    /// a place under the caps.
+    fn purge_udp(&mut self) {
+        let ended: Vec<(String, String)> = self
+            .udp
+            .iter_mut()
+            .filter_map(|(id, session)| session.ended().map(|why| (id.clone(), why)))
+            .collect();
+        for (id, why) in ended {
+            self.udp.remove(&id);
+            self.remember_ended(&id, format!("session {id} ended: its {why}"));
+        }
+    }
+
+    fn remember_ended(&mut self, id: &str, message: String) {
+        if self.ended.len() >= MAX_ENDED {
+            self.ended.pop_first();
+        }
+        self.ended.insert(id.to_string(), message);
+    }
+
     /// Opens a networked session over UDP (MCP-23), within the caps: one UDP session at a
     /// time (`mcp.netsim_udp_max_sessions`), inside the count of networked sessions.
     fn open_udp(&mut self, args: &Value, store: &SessionStore) -> Result<ToolOutput, ToolError> {
+        self.purge_udp();
         if self.udp.len() >= self.config.udp_max_sessions {
             return Err(ToolError::failed(format!(
                 "{} networked session(s) over UDP may be open on this server \
@@ -330,10 +368,7 @@ impl ProcessSessions {
             Err(Failure::Ended(why)) => {
                 self.udp.remove(id);
                 let message = format!("session {id} ended: its {why}");
-                if self.ended.len() >= MAX_ENDED {
-                    self.ended.pop_first();
-                }
-                self.ended.insert(id.to_string(), message.clone());
+                self.remember_ended(id, message.clone());
                 Err(ToolError::failed(format!(
                     "{message}. Every child of the session was stopped; open a new one with \
                      netsim_open."
@@ -351,7 +386,8 @@ impl ProcessSessions {
 
     /// Whether the server has room for one more networked session: the one count for both
     /// routes, children and this process together (MCP-10 PR review, P1).
-    fn net_room(&self, store: &SessionStore) -> Result<(), ToolError> {
+    fn net_room(&mut self, store: &SessionStore) -> Result<(), ToolError> {
+        self.purge_udp();
         let open_now =
             self.live.values().filter(|live| live.net).count() + self.udp.len() + store.net_count();
         if open_now >= crate::MAX_NET_SESSIONS {

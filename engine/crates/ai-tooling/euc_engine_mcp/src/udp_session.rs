@@ -108,11 +108,10 @@ pub(crate) fn open(
     let deadline = Instant::now() + Duration::from_secs(wall_s);
     let budget = Duration::from_secs(config.udp_open_budget_s);
     let by = (Instant::now() + budget).min(deadline);
-    let key = match config.udp_test_key {
-        Some(key) => key,
-        None => Key::random()
-            .map_err(|_| ToolError::failed("the OS gave no random bytes for the session key"))?,
-    };
+    let key = Key::random()
+        .map_err(|_| ToolError::failed("the OS gave no random bytes for the session key"))?;
+    #[cfg(feature = "test-hooks")]
+    test_hooks::record(&key);
     let failed = |why: String| ToolError::failed(format!("the UDP session did not start: {why}"));
     let start = |role: Value| {
         let mut line = json!({
@@ -265,6 +264,21 @@ impl From<ToolError> for Failure {
 }
 
 impl UdpSession {
+    /// Why the session is over without a call on it: its wall time passed or one of its
+    /// children exited. `None` while it runs.
+    pub(crate) fn ended(&mut self) -> Option<String> {
+        if Instant::now() >= self.deadline {
+            return Some("wall time passed".into());
+        }
+        if let Some(why) = self.server.exited() {
+            return Some(format!("server {why}"));
+        }
+        self.clients
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, child)| child.exited().map(|why| format!("client:{i} {why}")))
+    }
+
     fn n(&self) -> usize {
         self.clients.len()
     }
@@ -561,5 +575,32 @@ fn side_name(side: Side) -> String {
     match side {
         Side::Server => "server".into(),
         Side::Client(i) => format!("client:{i}"),
+    }
+}
+
+/// Tests only (`test-hooks`, MCP-23 #440 review F3): the session keys the OS gave, recorded as
+/// they are drawn. Observing changes nothing on the path the key takes.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod test_hooks {
+    use std::sync::Mutex;
+
+    use euc_transport::Key;
+
+    static KEYS: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(key: &Key) {
+        KEYS.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(*key);
+    }
+
+    /// Every key drawn in this process since the last call, oldest first.
+    pub fn take_session_keys() -> Vec<Key> {
+        std::mem::take(
+            &mut *KEYS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 }

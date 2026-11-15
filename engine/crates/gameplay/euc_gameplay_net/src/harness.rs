@@ -434,6 +434,10 @@ pub fn token_for(client: u64) -> ConnectToken {
 
 /// A token for `client` made at `now`, the `nth` it has had: a client that connects again
 /// later in a scene needs one that has not expired and has not been used.
+///
+/// Its packet keys are fixed per client on purpose: the loopback form is in memory and
+/// deterministic, and replays to the same bytes. Real sockets use [`udp_token`], whose keys
+/// differ for every connection.
 pub fn token_at(client: u64, now: NetInstant, nth: u64) -> ConnectToken {
     mint(
         &server_key(),
@@ -450,7 +454,10 @@ pub fn token_at(client: u64, now: NetInstant, nth: u64) -> ConnectToken {
 
 /// A token for `client` of a UDP session ([`Net::Udp`]) made at `now`, the `nth` it has had,
 /// for the server at 127.0.0.1 `server_port`, sealed with the session's `key`. The client's
-/// packet keys are derived from that key, so they differ every session.
+/// packet keys are derived from that key, the client and `nth`, so they differ for every
+/// connection: a reconnect starts its packet sequence at 0 again, and the transport's AEAD
+/// nonce (the sequence, type and direction) must never repeat under one key. The caller gives
+/// each connection of a client its own `nth`.
 pub fn udp_token(
     key: &Key,
     server_port: u16,
@@ -460,6 +467,7 @@ pub fn udp_token(
 ) -> ConnectToken {
     let mut seed = key.0.to_vec();
     seed.extend_from_slice(&client.to_le_bytes());
+    seed.extend_from_slice(&nth.to_le_bytes());
     mint(
         key,
         addr(server_port),

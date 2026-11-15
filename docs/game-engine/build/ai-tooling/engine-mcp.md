@@ -757,7 +757,8 @@ the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP t
   shake)`; `Scene` calls both. `Net::Loopback(&LoopbackNet)` keeps simulated time and the fixed
   test keys; `Net::Udp { server_port: Option<u16>, key }` binds 127.0.0.1 port 0 itself (no API
   takes an address), checks the bind is IPv4 loopback, runs on `NetClock::Wall` and mints tokens
-  from the session key (`udp_token`). VER-05's 60-second, 8-client report is byte-identical
+  from the session key (`udp_token`, seeded by the key, the client and the connection's `nth`,
+  so a reconnect never reuses a connection's packet keys). VER-05's 60-second, 8-client report is byte-identical
   before and after apart from its wall-time fields.
 - **`euc_verify_scenes` (C3).** A tool crate at layer 5 (one `layers.ron` line, no `peers`
   edge) holds `harness:soak`'s setup, scripts and plugins, moved from `euc_verify_bots`, which
@@ -766,16 +767,22 @@ the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP t
   `eucalyptus-mcp serve` starts the server and each client as an `eucalyptus-session` child
   through the process launcher. The mode is the child's first stdin line, `net_udp`, which
   carries the role, scene, counts, link, seed, the server's port as a number and the session's
-  32-byte key from the OS, in hex; the key is in no argv, environment, answer, call log, audit
-  or message. Each child builds its part on its own thread, steps it at 60 Hz on the wall clock
+  32-byte key from the OS, in hex, drawn for every session with no way to set it; the key is in
+  no argv, environment, answer, call log, audit or message. Tests see it only through the
+  `test-hooks` feature's tap (`test_hooks::take_session_keys`), which records the key and
+  changes nothing on its path; only the crate's own dev-dependency enables it, so no normal
+  build resolves it. Each child builds its part on its own thread, steps it at 60 Hz on the wall clock
   (late ticks counted, a stall over 1 s skipped and counted), answers calls between ticks,
   checks `run_until` on every tick, exits at once when its stdin closes, checks its memory limit
-  every second and ends at the session's `wall_s`. The server gives each client's pawn to its
+  every second (exit 3) and ends at the session's `wall_s` (exit 4), and keeps its per-tick
+  records to the newest `KEPT_TICKS` (3,600 ticks, a minute). The server gives each client's pawn to its
   connection and closes any connection from a non-loopback peer. The host opens within
   `mcp.netsim_udp_open_budget_s` (30 s) or kills every child; `session_step(n)` waits for n
   server ticks within `mcp.netsim_udp_call_wait_s` (30 s) and answers with the ticks run; a
   dead child ends the session and stops the rest; closing or dropping the host kills and reaps
-  every child. One UDP session a server (`mcp.netsim_udp_max_sessions`), inside the cap of 2.
+  every child; an ended session is purged (its children reaped and the reason kept for its id)
+  before any open counts sessions. One UDP session a server: the cap is the constant
+  `MAX_UDP_SESSIONS`, and `mcp.netsim_udp_max_sessions` can only lower it; inside the cap of 2.
   Results say `transport: "udp"`, `clock: "wall"` and `deterministic: false`, with each side's
   hash tick; `netsim_stats` adds the server's socket (backend, IO threads, buffers granted,
   `os_dropped` summed and per thread) and each client's `os_dropped`. `replay_calls`,
@@ -786,8 +793,13 @@ the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP t
   `a_udp_session_runs_on_real_sockets`, `closing_kills_every_child`,
   `a_failed_open_leaves_no_child` (a client killed mid-open), `a_dead_host_leaves_no_child`
   (SIGKILL; pids checked with their start time), `the_session_key_is_never_shown` (hex and
-  base64 over argv, environment, answers, call log, audit and stderr),
-  `a_link_change_moves_the_rtt` and `the_udp_form_refuses_what_it_cannot_do`.
+  base64 and decimal bytes over argv, environment, answers, call log, audit and stderr),
+  `two_udp_sessions_draw_different_keys`, `a_client_drops_and_comes_back_over_udp`,
+  `a_free_running_child_stops_at_its_wall_time` and `..._at_its_memory_limit`,
+  `an_ended_session_frees_its_place`, `the_udp_session_cap_is_a_constant_the_setting_can_only_lower`,
+  `a_link_change_moves_the_rtt` and `the_udp_form_refuses_what_it_cannot_do`; `udp_parts.rs`
+  also checks that every connection of a client has its own packet keys. Review fixes:
+  `reviews/mcp23-pr440-review.md` (F1 to F9).
 - **Not built yet (PR 2).** `xtask soak net --transport udp`, its report and judgement (C8 to
   C11), the flooder (C19), the soak driver's own deadline and signal handling (C16) and
   `gate.net_soak_udp` (C12).

@@ -1218,6 +1218,7 @@ dependencies = [
  "euc_char_render",
  "euc_diagnostics",
  "euc_ecs",
+ "euc_engine_mcp",
  "euc_gameplay",
  "euc_gameplay_net",
  "euc_input",

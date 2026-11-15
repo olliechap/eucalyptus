@@ -70,7 +70,15 @@ getrandom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[features]
+# Tests only (MCP-23, #440 review F3): records each UDP session key the OS gives, so a test can
+# look for it where it must never be. It changes nothing on the path the key takes. Enabled only by
+# this crate's own dev-dependency below, so no normal build, and no release build of
+# eucalyptus-mcp, resolves it.
+test-hooks = []
+
 [dev-dependencies]
+euc_engine_mcp = { path = ".", features = ["test-hooks"] }
 euc_verify_harness = { workspace = true }
 
 [lints.rust]

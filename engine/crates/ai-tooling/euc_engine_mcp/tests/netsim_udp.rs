@@ -26,8 +26,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use euc_agent_surface::{CallContext, Grants, Registry};
-use euc_engine_mcp::{engine_registry, process_registry, replay_calls, ProcessConfig};
-use euc_transport::Key;
+use euc_engine_mcp::{
+    engine_registry, process_registry, replay_calls, test_hooks, ProcessConfig, EXIT_MEMORY,
+    EXIT_WALL, MAX_UDP_SESSIONS,
+};
 use serde_json::{json, Value};
 
 /// One UDP session at a time in this test binary.
@@ -38,12 +40,6 @@ fn serial() -> MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-
-/// The fixed key the key test gives its host.
-const TEST_KEY: [u8; 32] = [
-    0x9d, 0x41, 0xe2, 0x07, 0xb3, 0x6c, 0x58, 0xf1, 0x2a, 0xc4, 0x7e, 0x93, 0x15, 0xdb, 0x60, 0x8f,
-    0x34, 0xa7, 0xee, 0x02, 0x59, 0xb6, 0x1d, 0xc8, 0x73, 0x0a, 0xf5, 0x4b, 0x96, 0x2e, 0xd1, 0x68,
-];
 
 struct Project(PathBuf);
 
@@ -68,11 +64,10 @@ fn project(name: &str) -> Project {
     Project(root)
 }
 
-fn host(root: &Path, key: Option<Key>) -> Registry {
+fn host(root: &Path) -> Registry {
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_eucalyptus-session"));
     let mut config = ProcessConfig::load(root, exe);
     config.pool_size = 0;
-    config.udp_test_key = key;
     process_registry(root, Grants::all(), config).unwrap()
 }
 
@@ -210,7 +205,7 @@ fn a_udp_session_runs_on_real_sockets() {
     let _one = serial();
     let root = project("runs");
     let mut reaper = Reaper::default();
-    let mut server = host(&root, None);
+    let mut server = host(&root);
     let opened = call(&mut server, "netsim_open", open_args(2)).unwrap();
     reaper.0 = procs(&opened);
     let id = opened["session"].as_str().unwrap().to_string();
@@ -301,7 +296,7 @@ fn closing_kills_every_child() {
     let _one = serial();
     let root = project("close");
     let mut reaper = Reaper::default();
-    let mut server = host(&root, None);
+    let mut server = host(&root);
     let opened = call(&mut server, "netsim_open", open_args(1)).unwrap();
     reaper.0 = procs(&opened);
     let id = opened["session"].as_str().unwrap();
@@ -339,7 +334,7 @@ fn a_failed_open_leaves_no_child() {
         }
         seen
     });
-    let mut server = host(&root, None);
+    let mut server = host(&root);
     let err = call(&mut server, "netsim_open", open_args(3)).unwrap_err();
     let seen = killer.join().unwrap();
     let _reaper = Reaper(seen.clone());
@@ -360,19 +355,27 @@ fn a_failed_open_leaves_no_child() {
 }
 
 /// What a helper host does, by `EUC_UDP_HELPER`: `dead` opens a session, prints its pids and
-/// waits to be killed; `key` opens one with [`TEST_KEY`], prints its pids, waits for a line on
-/// stdin, then runs every tool on it, prints each answer and closes.
+/// waits to be killed; `key` opens one, prints its pids and the key the OS gave it (from the
+/// `test-hooks` tap, on a line of the helper's own), waits for a line on stdin, then runs every
+/// tool on it, prints each answer and closes.
 #[test]
 fn helper_host() {
     let Some(mode) = std::env::var_os("EUC_UDP_HELPER") else {
         return;
     };
     let root = PathBuf::from(std::env::var_os("EUC_UDP_HELPER_ROOT").unwrap());
-    let key = (mode == "key").then_some(Key(TEST_KEY));
-    let mut server = host(&root, key);
+    let mut server = host(&root);
     let opened = call(&mut server, "netsim_open", open_args(2)).unwrap();
     let pids: Vec<u64> = procs(&opened).iter().map(|p| u64::from(p.pid)).collect();
     println!("PIDS {}", serde_json::to_string(&pids).unwrap());
+    if mode == "key" {
+        let keys = test_hooks::take_session_keys();
+        assert_eq!(keys.len(), 1);
+        println!(
+            "TAPPED {}",
+            serde_json::to_string(&keys[0].0.to_vec()).unwrap()
+        );
+    }
     println!("ANSWER {opened}");
     std::io::stdout().flush().unwrap();
     if mode == "dead" {
@@ -511,11 +514,19 @@ fn the_session_key_is_never_shown() {
     let mut helper = Helper::start("key", &root, Stdio::from(stderr));
     let procs = helper.pids();
     let _reaper = Reaper(procs.clone());
-    let hex: String = TEST_KEY.iter().map(|b| format!("{b:02x}")).collect();
-    let b64 = base64(&TEST_KEY);
+    // The key the OS gave this session, as the tap saw it.
+    let key: Vec<u8> = serde_json::from_str(&helper.line("TAPPED ")).unwrap();
+    assert_eq!(key.len(), 32);
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let b64 = base64(&key);
+    let decimal: Vec<String> = key.iter().map(u8::to_string).collect();
     let forms = [
         hex.clone(),
         hex.to_uppercase(),
+        // `{:?}` of the bytes, with and without its brackets and spaces.
+        format!("{key:?}"),
+        decimal.join(", "),
+        decimal.join(","),
         b64.trim_end_matches('=').to_string(),
         b64.trim_end_matches('=')
             .replace('+', "-")
@@ -571,7 +582,7 @@ fn the_session_key_is_never_shown() {
 fn a_link_change_moves_the_rtt() {
     let _one = serial();
     let root = project("link");
-    let mut server = host(&root, None);
+    let mut server = host(&root);
     let opened = call(
         &mut server,
         "netsim_open",
@@ -619,7 +630,7 @@ fn the_udp_form_refuses_what_it_cannot_do() {
     let err = call(&mut in_process, "netsim_open", open_args(1)).unwrap_err();
     assert!(err.contains("eucalyptus-mcp serve"), "{err}");
 
-    let mut server = host(&root, None);
+    let mut server = host(&root);
     let mut args = open_args(1);
     args["mode"] = "in_process".into();
     let err = call(&mut server, "netsim_open", args).unwrap_err();
@@ -651,4 +662,242 @@ fn the_udp_form_refuses_what_it_cannot_do() {
         json!({ "session": opened["session"] }),
     )
     .unwrap();
+}
+
+#[test]
+fn two_udp_sessions_draw_different_keys() {
+    let _one = serial();
+    let root = project("keys");
+    let mut server = host(&root);
+    test_hooks::take_session_keys();
+    for _ in 0..2 {
+        let opened = call(&mut server, "netsim_open", open_args(1)).unwrap();
+        let _reaper = Reaper(procs(&opened));
+        call(
+            &mut server,
+            "netsim_close",
+            json!({ "session": opened["session"] }),
+        )
+        .unwrap();
+    }
+    let keys = test_hooks::take_session_keys();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1], "two sessions drew the same key");
+    for key in &keys {
+        assert_ne!(key.0, [0; 32]);
+    }
+}
+
+#[test]
+fn a_client_drops_and_comes_back_over_udp() {
+    let _one = serial();
+    let root = project("reconnect");
+    let mut server = host(&root);
+    let opened = call(&mut server, "netsim_open", open_args(2)).unwrap();
+    let _reaper = Reaper(procs(&opened));
+    let id = opened["session"].clone();
+    let server_connections = |server: &mut Registry| {
+        call(server, "netsim_stats", json!({ "session": id })).unwrap()["server"]["connections"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(server_connections(&mut server), 2);
+    call(
+        &mut server,
+        "netsim_disconnect",
+        json!({ "session": id, "client": 0 }),
+    )
+    .unwrap();
+    let err = call(
+        &mut server,
+        "netsim_disconnect",
+        json!({ "session": id, "client": 0 }),
+    )
+    .unwrap_err();
+    assert!(err.contains("not connected"), "{err}");
+    // The server sees the connection go (the 30 s call wait bounds this).
+    let by = Instant::now() + Duration::from_secs(30);
+    while server_connections(&mut server) != 1 {
+        assert!(Instant::now() < by, "the server kept the closed connection");
+        call(
+            &mut server,
+            "session_step",
+            json!({ "session": id, "ticks": 10 }),
+        )
+        .unwrap();
+    }
+    let back = call(
+        &mut server,
+        "netsim_reconnect",
+        json!({ "session": id, "client": 0 }),
+    )
+    .unwrap();
+    assert_eq!(back["client"], 0, "{back}");
+    let stats = call(&mut server, "netsim_stats", json!({ "session": id })).unwrap();
+    assert_eq!(stats["server"]["connections"], 2, "{stats}");
+    let client = &stats["clients"][0];
+    assert_eq!(
+        (&client["connected"], &client["owns_pawn"]),
+        (&json!(true), &json!(true)),
+        "{stats}"
+    );
+    let stepped = call(
+        &mut server,
+        "session_step",
+        json!({ "session": id, "ticks": 30 }),
+    )
+    .unwrap();
+    assert_eq!(stepped["ticks_run"], 30, "{stepped}");
+    let log = call(&mut server, "session_call_log", json!({ "session": id })).unwrap();
+    let tools: Vec<&str> = log["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["tool"].as_str().unwrap())
+        .collect();
+    assert!(
+        tools.contains(&"netsim_disconnect") && tools.contains(&"netsim_reconnect"),
+        "{tools:?}"
+    );
+    call(&mut server, "netsim_close", json!({ "session": id })).unwrap();
+}
+
+/// A UDP part's child started by hand: its first line, then nothing more.
+fn bare_child(
+    root: &Path,
+    memory_mb: u64,
+    wall_s: u64,
+) -> (std::process::Child, BufReader<std::process::ChildStdout>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_eucalyptus-session"))
+        .arg("--root")
+        .arg(root)
+        .args(["--memory-mb", &memory_mb.to_string(), "--workers", "1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let key: String = std::iter::repeat_n("5a", 32).collect();
+    let first = json!({ "net_udp": { "role": "server", "clients": 1, "scene": "course", "key": key, "wall_s": wall_s } });
+    writeln!(child.stdin.as_mut().unwrap(), "{first}").unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.contains("\"port\""), "{line}");
+    (child, out)
+}
+
+/// Waits up to `within` for `child` to exit, killing it past that, and gives its exit code.
+fn exit_within(child: &mut std::process::Child, within: Duration) -> Option<i32> {
+    let by = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        if Instant::now() >= by {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_free_running_child_stops_at_its_wall_time() {
+    let _one = serial();
+    let root = project("wall");
+    // Its host keeps stdin open and sends nothing: the child is idle and free-running.
+    let (mut child, _out) = bare_child(&root, 4096, 2);
+    assert_eq!(
+        exit_within(&mut child, Duration::from_secs(3)),
+        Some(EXIT_WALL)
+    );
+}
+
+#[test]
+fn a_free_running_child_stops_at_its_memory_limit() {
+    let _one = serial();
+    let root = project("memory");
+    let (mut child, _out) = bare_child(&root, 1, 600);
+    assert_eq!(
+        exit_within(&mut child, Duration::from_secs(2)),
+        Some(EXIT_MEMORY)
+    );
+}
+
+#[test]
+fn an_ended_session_frees_its_place() {
+    let _one = serial();
+    let root = project("ended");
+    let mut server = host(&root);
+    let opened = call(&mut server, "netsim_open", open_args(1)).unwrap();
+    let first = procs(&opened);
+    let _reaper = Reaper(first.clone());
+    // Its client ends with no call on the session.
+    first[1].kill();
+    assert_all_gone(&first[1..], Duration::from_secs(5), "the killed client");
+    // `/proc` shows a killed child's main thread as a zombie before its other threads are
+    // gone, and the host can reap it only after them: the open may need a moment to see it.
+    let by = Instant::now() + Duration::from_secs(5);
+    let again = loop {
+        match call(&mut server, "netsim_open", open_args(1)) {
+            Ok(again) => break again,
+            Err(err) => {
+                assert!(
+                    Instant::now() < by,
+                    "the ended session kept its place: {err}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let _reaper2 = Reaper(procs(&again));
+    // The ended session's children are all stopped, and it says why.
+    assert_all_gone(&first, Duration::ZERO, "the ended session's server");
+    let err = call(
+        &mut server,
+        "session_step",
+        json!({ "session": opened["session"] }),
+    )
+    .unwrap_err();
+    assert!(err.contains("ended") && err.contains("client:0"), "{err}");
+    call(
+        &mut server,
+        "netsim_close",
+        json!({ "session": again["session"] }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_udp_session_cap_is_a_constant_the_setting_can_only_lower() {
+    let row = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../docs/game-engine/modules/ai-tooling/engine-mcp.settings.ron"),
+    )
+    .unwrap();
+    let at = row.find("\"mcp.netsim_udp_max_sessions\"").unwrap();
+    let kind = &row[at..][..row[at..].find("default:").unwrap()];
+    assert!(
+        kind.contains(&format!("kind: Int(min: 0, max: {MAX_UDP_SESSIONS})")),
+        "the settings row's max must be MAX_UDP_SESSIONS: {kind}"
+    );
+    let root = project("cap");
+    std::fs::write(
+        root.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_udp_max_sessions\": 5 }",
+    )
+    .unwrap();
+    let config = ProcessConfig::load(&root, PathBuf::from("eucalyptus-session"));
+    assert_eq!(config.udp_max_sessions, MAX_UDP_SESSIONS);
+    std::fs::write(
+        root.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_udp_max_sessions\": 0 }",
+    )
+    .unwrap();
+    assert_eq!(
+        ProcessConfig::load(&root, PathBuf::from("x")).udp_max_sessions,
+        0
+    );
 }
