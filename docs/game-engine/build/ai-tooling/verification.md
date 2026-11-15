@@ -292,7 +292,9 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
 - **The P3b → P4 gate needs, beside this run passing:** NETC-25 and ACHT-12 (above), PHYS-21
   (depenetration that ends inside a wall, filed by ACHT-12's review), PHYS-22 (capsule-capsule
   push normals at oblique offsets, filed by ACHT-12 PR A's review), PHYS-24 (a capsule against a
-  box or hull wall at a near touch, filed by PHYS-22's measurements), MCP-23
+  box or hull wall at a near touch, filed by PHYS-22's measurements), PHYS-25 (a glancing move
+  that ends inside a wall's skin, whose pop out reads as the pawn's own motion: the one movement
+  `Review` left in seeds 1 and 2 after PHYS-21/22, filed by ACHT-12's 2026-11-15 addendum), MCP-23
   (the same soak over real UDP processes), TRAN-21, NETC-27 (a shot test whose outcome
   changed with how its binary was built, filed in the prediction build spec), and TRAN-27
   (honest inputs lost when the kernel's receive buffer overruns behind a flood, filed by
