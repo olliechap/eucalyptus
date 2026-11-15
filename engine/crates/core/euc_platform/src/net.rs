@@ -226,8 +226,9 @@ impl PlatformUdp {
     /// (Windows, macOS and the BSDs) or the kernel does not report it.
     ///
     /// The kernel's count wraps at 2^32; each call widens it, so a caller that reads it at least
-    /// once every 2^32 drops (about 50 minutes of a line-rate flood) gets a count that never
-    /// wraps. Any peer can raise it by flooding or by sending bad checksums: it is endpoint-wide
+    /// once every 2^31 drops (about 25 minutes of a line-rate flood) gets a count that never
+    /// wraps. Concurrent readers are safe: a read that a newer one overtook is ignored, so the
+    /// count never goes backwards or jumps. Any peer can raise it by flooding or by sending bad checksums: it is endpoint-wide
     /// and unauthenticated, never toward a connection, a ban or anti-cheat, and never a reason
     /// to change a buffer, a thread count or a budget on its own.
     pub fn os_dropped(&self) -> Option<u64> {
@@ -480,9 +481,15 @@ fn granted(kept: usize) -> usize {
 }
 
 /// The widened count after the kernel's wrapping 32-bit count reads `raw`: `prev`'s low 32 bits
-/// are the last raw value, so the difference mod 2^32 is what was added since (TRAN-27).
+/// are the last raw value, so the difference mod 2^32 is what was added since (TRAN-27). A step
+/// of 2^31 or more is a stale read, taken before another reader stored a newer count, and keeps
+/// `prev`: readers sample far more often than every 2^31 drops, so a real wrap is a small step.
 fn widen(prev: u64, raw: u32) -> u64 {
-    prev + u64::from(raw.wrapping_sub(prev as u32))
+    let step = raw.wrapping_sub(prev as u32);
+    if step >= 1 << 31 {
+        return prev;
+    }
+    prev + u64::from(step)
 }
 
 /// What `SO_MEMINFO` says about a socket.
@@ -1250,12 +1257,66 @@ mod tests {
     #[test]
     fn the_drop_count_widens_across_a_wrap() {
         let mut widened = 0u64;
-        for raw in [5u32, 5, 4_000_000_000, u32::MAX, 3, 10] {
+        for raw in [5u32, 5, 2_000_000_000, 4_000_000_000, u32::MAX, 3, 10] {
             widened = super::widen(widened, raw);
         }
         assert_eq!(widened, (1u64 << 32) + 10);
         assert_eq!(super::widen(0, 0), 0);
-        assert_eq!(super::widen((7u64 << 32) + 100, 99), (8u64 << 32) + 99);
+        // A stale read, one behind a newer reader's store, keeps the newer count.
+        let prev = (7u64 << 32) + 100;
+        assert_eq!(super::widen(prev, 99), prev);
+        // Just past the guard: a step of exactly 2^31 is stale.
+        assert_eq!(super::widen(prev, 100 + (1 << 31)), prev);
+        // Just inside it: a step of 2^31 - 1 is a real wrap forward.
+        let raw = 100u32.wrapping_add((1 << 31) - 1);
+        assert_eq!(super::widen(prev, raw), prev + (1u64 << 31) - 1);
+        let wrapping = (7u64 << 32) + u64::from(u32::MAX - 5);
+        assert_eq!(super::widen(wrapping, 4), (8u64 << 32) + 4);
+    }
+
+    /// TRAN-27 (F1 of the PR review): two threads reading the count while a flood fills the
+    /// buffer each see it only rise, and it ends at most what was sent.
+    #[test]
+    fn concurrent_readers_never_corrupt_the_drop_count() {
+        let small = UdpOptions {
+            recv_buffer: Some(8 * 1024),
+            ..UdpOptions::default()
+        };
+        let rx = std::sync::Arc::new(open_udp(SocketAddr::from(LOCAL), small).unwrap());
+        if rx.os_dropped().is_none() {
+            return;
+        }
+        let tx = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let to = rx.local_addr().unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let (rx, done) = (rx.clone(), done.clone());
+                std::thread::spawn(move || {
+                    let mut last = 0u64;
+                    let mut reads = 0u64;
+                    while !done.load(Ordering::Relaxed) || reads == 0 {
+                        let now = rx.os_dropped().unwrap();
+                        assert!(now >= last, "the count went back from {last} to {now}");
+                        last = now;
+                        reads += 1;
+                    }
+                    last
+                })
+            })
+            .collect();
+        let mut sent = 0u64;
+        for i in 0..50_000u32 {
+            if tx.send_to(&i.to_le_bytes(), to).unwrap() {
+                sent += 1;
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        for reader in readers {
+            assert!(reader.join().unwrap() <= sent);
+        }
+        let last = rx.os_dropped().unwrap();
+        assert!(last > 0 && last <= sent, "{last} of {sent}");
     }
 
     /// TRAN-27: `SO_MEMINFO`'s array is read only as far as the kernel filled it.

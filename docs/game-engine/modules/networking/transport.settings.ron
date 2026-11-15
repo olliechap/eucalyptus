@@ -249,14 +249,15 @@
             spec: "Data formats and schemas",
         ),
         (
-            // The spec says buffer sizes are configurable and gives no value. 2048 KB is the
-            // chosen default.
+            // 4096 KB (TRAN-27's D2, reviews/tran27-pr435-review.md): a 4 MiB receive buffer
+            // held 10,082 small datagrams and lost no honest input under 8,192-datagram bursts,
+            // where 2048 KB lost some. Hosts need rmem_max and wmem_max at least this size.
             key: "net.socket_buffer_kb",
             name: "Socket buffer size",
             help: "Size of each server UDP socket's send and receive buffers. Larger buffers absorb bursts on busy servers. The OS may cap it (on Linux, net.core.wmem_max and rmem_max); the server logs the size it got.",
             section: "Sockets and threads",
             kind: Int(min: 64, max: 65536),
-            default: 2048,
+            default: 4096,
             unit: "KB",
             scope: Game,
             restart: true,

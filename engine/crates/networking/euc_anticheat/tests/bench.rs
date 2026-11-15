@@ -367,7 +367,9 @@ mod udp {
     }
 
     impl Net {
-        pub fn new() -> Self {
+        /// `None` when the row forces a buffer and the host refuses (no `CAP_NET_ADMIN`): the
+        /// row is printed as skipped, never run on a smaller buffer.
+        pub fn new() -> Option<Self> {
             let local = SocketAddr::from(([127, 0, 0, 1], 0));
             let mut desc = EndpointDesc::server(
                 super::common::PROTOCOL,
@@ -385,7 +387,12 @@ mod udp {
                 // TRAN-27's forced rows: SO_RCVBUFFORCE, checked, never a silent fallback.
                 match server.force_recv_buffer(kb * 1024) {
                     Ok(granted) => assert_eq!(granted, kb * 1024, "forced, not capped"),
-                    Err(e) => panic!("skipped: no CAP_NET_ADMIN ({e})"),
+                    Err(e) => {
+                        println!(
+                            "anticheat bench, forced {kb} KB row: skipped, no CAP_NET_ADMIN ({e})"
+                        );
+                        return None;
+                    }
                 }
             }
             let to = server.local_addr();
@@ -442,7 +449,7 @@ mod udp {
                 })
                 .collect();
             let input = server.layout().id("input").unwrap();
-            Self {
+            Some(Self {
                 server,
                 sev,
                 clients,
@@ -453,7 +460,7 @@ mod udp {
                 spread,
                 sent: 0,
                 stamp: 0,
-            }
+            })
         }
 
         /// The clients' part of a tick (not timed): the flooder sends `flood` input messages,
@@ -660,7 +667,9 @@ mod udp {
 #[ignore = "a benchmark"]
 fn bench_server_tick_150_udp() {
     let mut f = Fixture::new(4096);
-    let mut net = udp::Net::new();
+    let Some(mut net) = udp::Net::new() else {
+        return;
+    };
     for _ in 0..400 {
         f.receive(None, true);
         f.anticheat();

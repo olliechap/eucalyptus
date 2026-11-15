@@ -150,8 +150,8 @@ expected to carry that image digest; this module does not define `ServerAllocati
 
 A node requirement for every host that runs a server image, not part of the image (an OCI
 config carries no sysctls, and Kubernetes does not treat these two as pod-settable):
-`net.core.rmem_max` and `net.core.wmem_max` of at least `net.socket_buffer_kb` × 1024 bytes
-(TRAN-27). Below that the kernel grants smaller socket buffers, the server warns at bind, and
+`net.core.rmem_max` and `net.core.wmem_max` of at least `net.socket_buffer_kb` × 1024 bytes,
+4 MiB (4,194,304 bytes) at the default, per socket (TRAN-27, D2). Below that the kernel grants smaller socket buffers, the server warns at bind, and
 `SocketInfo::os_dropped` counts the datagrams it costs.
 
 Certification export is a report: each checklist row is `Pass` (named gate green on this

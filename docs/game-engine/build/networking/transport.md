@@ -1705,7 +1705,7 @@ it.
   state.
 - **Forced buffers in tests only (C8, D1).** `euc_platform`'s `test-net` feature
   (`force_recv_buffer`, `SO_RCVBUFFORCE`) and `euc_transport`'s, which forwards it to
-  `Endpoint::force_recv_buffer`, are enabled only from dev-dependencies: `cargo tree -e normal,features` names `test-net` 0 times for `euc_online`, `euc_transport`, `euc_anticheat`, `euc_netcode` and `euc_replication`, and twice once dev edges are included (ci-logs/tran27-feature-tree.log).
+  `Endpoint::force_recv_buffer`, are enabled only from dev-dependencies: on the head, `cargo tree -e normal,build,features` names `test-net` 0 times inverted on `euc_platform` and `euc_transport` across the workspace, for every profile's package (`euc_engine_mcp` with `eucalyptus-session` and `eucalyptus-mcp`, `euc_client`, server-ship's `euc_gameplay`), and for `euc_online`, `euc_netcode`, `euc_replication`, `euc_anticheat` and `euc_transport`; only with dev edges does it appear (ci-logs/tran27-feature-tree-head.log, F2 of the PR review).
 - **Tests.**
   - `euc_platform`: `kernel_drops_are_counted_per_socket_before_any_read`,
     `the_drop_count_widens_across_a_wrap`,
@@ -1724,15 +1724,16 @@ it.
     count forgotten, kept buffers reported as granted, per-thread counts never filled, and the
     tool omitting the per-thread array or giving null as 0, summed or per thread. The doubling
     applied off Linux cannot be mutated on this host; `granted` is a `cfg!` on the target.
-- **Measurements (C9).** Quiet host (another thread's work paused, load 0.00 at the start), 4 cores
-  at 2.10 GHz, kernel 6.18, `rmem_max` 4 MB, release binaries at eb8c1718, each log with its host
+- **Measurements (C9).** A host otherwise idle (another thread's work paused; the load average
+  was 0.00 before the first run, and 1.8 to 2.3 during the runs is the bench's own threads on 4
+  cores), 4 cores at 2.10 GHz, kernel 6.18, `rmem_max` and `wmem_max` 4 MiB, release binaries at eb8c1718, each log with its host
   header (ci-logs/tran27-bench/, summary in tran27-bench-summary.txt).
   - Datagrams a buffer holds (`bench_datagrams_per_buffer`): 832 bytes a datagram at 48 and 100
     bytes; 1/2/4/8/16 MB granted hold 2,520/5,041/10,082/20,164/40,329.
   - `bench_server_tick_150_udp`, 5 runs a row, one IO thread unless stated, bursts of 8,192;
     honest inputs lost per kind (clean, flooded, port-rotating, distributed) out of 4,000:
     - 1 MB: lost in 5 of 5 runs, at most 22 in a kind; kernel drops 2,666 to 9,258 a run.
-    - 2 MB (the default): lost in 4 of 5, at most 16; kernel drops 0 to 4,221.
+    - 2 MB (the default then): lost in 4 of 5, at most 16; kernel drops 0 to 4,221.
     - 4 MB, forced 8 MB, forced 16 MB: 0 lost and 0 kernel drops in every run.
     - 2 IO threads and 3 IO threads at 2 MB, 3 at forced 8 MB: 0 lost and 0 kernel drops.
     - In every run the per-socket count equals the machine's `RcvbufErrors`, so every kernel drop
@@ -1742,12 +1743,20 @@ it.
   - Burst sweep, 2 runs a cell (1/2/4 MB and forced 8/16 MB by 1,024/2,048/4,096/8,192): only
     1 MB at 4,096 and 1 MB or 2 MB at 8,192 drop in the kernel or lose an input.
   - IO-thread CPU under the bench's flood: 1.55 to 1.62 µs a datagram on one thread, whatever
-    the buffer (about 620,000 datagrams a second a thread on this host); 2.3 to 2.4 µs with 2
+    the buffer (about 620,000 datagrams a second a thread on this host, derived from CPU time in
+    bursts, not measured as a sustained rate); 2.3 to 2.4 µs with 2
     threads and 2.8 to 2.9 µs with 3, where the 4 cores are shared with the flooders.
   - Drop path alone (`bench_io_thread_drop_path`): receive 274 ns, deliver 66 to 69 ns (per-source
-    13, confirmed lookup 12 to 13, per-IP 32 to 36), 340 ns in all; no step is 10% of the path,
-    so no budget step is cut (D3).
-- **D2.** Proposed in the PR for the reviewer's ruling at review; recorded here once ruled.
+    13, confirmed lookup 12 to 13, per-IP 32 to 36), 340 ns in all. The per-IP budget reaches
+    10.5% of the path in the port-rotating flood, but receive is 80% of it and no cut meets D3's
+    other conditions (small, no setting, budgets unchanged), so no budget step is cut (D3).
+- **D2.** Ruled at PR review (reviews/tran27-pr435-review.md); the Resolution is in the module
+  spec under Performance budgets. `net.socket_buffer_kb` and `TransportConfig::default()` move
+  from 2048 to 4096 KB, `net.io_threads` stays 1, and packaging-deployment's node requirement
+  reads 4 MiB at the default.
+- **Review fixes (PR #435).** F1: `widen` treats a step of 2^31 or more as a stale read and keeps
+  the count (`concurrent_readers_never_corrupt_the_drop_count`); F5: a forced bench row on a
+  host without `CAP_NET_ADMIN` prints that it is skipped and returns. DEFAULT_ROW
 
 ## Module rules for implementers
 
