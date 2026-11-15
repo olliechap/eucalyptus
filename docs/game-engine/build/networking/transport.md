@@ -1724,7 +1724,29 @@ it.
     count forgotten, kept buffers reported as granted, per-thread counts never filled, and the
     tool omitting the per-thread array or giving null as 0, summed or per thread. The doubling
     applied off Linux cannot be mutated on this host; `granted` is a `cfg!` on the target.
-- **Measurements (C9).** MEASUREMENTS
+- **Measurements (C9).** Quiet host (another thread's work paused, load 0.00 at the start), 4 cores
+  at 2.10 GHz, kernel 6.18, `rmem_max` 4 MB, release binaries at eb8c1718, each log with its host
+  header (ci-logs/tran27-bench/, summary in tran27-bench-summary.txt).
+  - Datagrams a buffer holds (`bench_datagrams_per_buffer`): 832 bytes a datagram at 48 and 100
+    bytes; 1/2/4/8/16 MB granted hold 2,520/5,041/10,082/20,164/40,329.
+  - `bench_server_tick_150_udp`, 5 runs a row, one IO thread unless stated, bursts of 8,192;
+    honest inputs lost per kind (clean, flooded, port-rotating, distributed) out of 4,000:
+    - 1 MB: lost in 5 of 5 runs, at most 22 in a kind; kernel drops 2,666 to 9,258 a run.
+    - 2 MB (the default): lost in 4 of 5, at most 16; kernel drops 0 to 4,221.
+    - 4 MB, forced 8 MB, forced 16 MB: 0 lost and 0 kernel drops in every run.
+    - 2 IO threads and 3 IO threads at 2 MB, 3 at forced 8 MB: 0 lost and 0 kernel drops.
+    - In every run the per-socket count equals the machine's `RcvbufErrors`, so every kernel drop
+      the bench saw is the server socket's, and every honest loss comes with kernel drops.
+    - The flood adds a median 0.167 to 0.188 ms to a tick in every row (gate 0.240 ms); the
+      port-rotating and distributed floods add more with 2 or 3 threads (at most 0.206 ms).
+  - Burst sweep, 2 runs a cell (1/2/4 MB and forced 8/16 MB by 1,024/2,048/4,096/8,192): only
+    1 MB at 4,096 and 1 MB or 2 MB at 8,192 drop in the kernel or lose an input.
+  - IO-thread CPU under the bench's flood: 1.55 to 1.62 µs a datagram on one thread, whatever
+    the buffer (about 620,000 datagrams a second a thread on this host); 2.3 to 2.4 µs with 2
+    threads and 2.8 to 2.9 µs with 3, where the 4 cores are shared with the flooders.
+  - Drop path alone (`bench_io_thread_drop_path`): receive 274 ns, deliver 66 to 69 ns (per-source
+    13, confirmed lookup 12 to 13, per-IP 32 to 36), 340 ns in all; no step is 10% of the path,
+    so no budget step is cut (D3).
 - **D2.** Proposed in the PR for the reviewer's ruling at review; recorded here once ruled.
 
 ## Module rules for implementers
