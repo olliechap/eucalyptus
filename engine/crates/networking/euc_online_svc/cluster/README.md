@@ -23,9 +23,10 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
 ## What up.sh does
 
 - **Pins.** kind v0.29.0, kubectl v1.33.1, helm v3.17.3, the `kindest/node:v1.33.1` image by
-  digest, Calico v3.30.3's manifest and its three images by digest, the Agones 1.53.0 chart and its controller, extensions and SDK images by digest, and
-  the chart's `alpine/kubectl:1.33.3` image (also the fleet's init step) by digest. Each
-  download is checked against the sha256 in the script; a mismatch stops it.
+  digest, Calico v3.30.3's manifest and its three images by digest, the Agones 1.53.0 chart
+  and its controller, extensions and SDK images by digest, and the chart's
+  `alpine/kubectl:1.33.3` image (also the fleet's init step) by digest. Each download is
+  checked against the sha256 in the script; a mismatch stops it.
 - **Preflight.** Linux, x86_64, Docker running, no cluster of the same name. On cgroup v1 it
   says so and goes on: Kubernetes 1.33's kubelet still runs there (deprecated); a pin past 1.34
   needs cgroup v2.
@@ -40,7 +41,7 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
   scratch`, user 65532, no Dockerfile and no base image. The OCI layouts are imported into the
   node by their manifest digests from `images/server.json`, and the Fleet names the fixture by
   that digest. `online-accounts` and the `fleet_probe` example are built and packed the same
-way, without `tools`. The node pulls nothing: every image is pulled on the host and loaded.
+  way, without `tools`. The node pulls nothing: every image is pulled on the host and loaded.
 - **Agones** without its ping and allocator services, so nothing of Agones is exposed outside
   the cluster. Game servers run in namespace `euc`.
 - **Keys.** The connect-token key and the services' master join key: 32 bytes each from the OS,
@@ -65,7 +66,12 @@ way, without `tools`. The node pulls nothing: every image is pulled on the host 
   services sign in to the API with it (`--fleet agones-in-cluster`) and check it once at start
   (D1): up.sh waits for the rollout and prints the "ready" line. A NodePort (30051) carries the
   gRPC port to the host. `netpol.yaml.in`, rendered with the host's address on kind's network,
-  is applied by the cluster test after its control probe, not by up.sh.
+  is applied by the cluster test after its control probe, not by up.sh. **Its `ipBlock` rule
+  for the host's address is for the kind tests only.** A production policy has no `ipBlock`:
+  it admits the gRPC port only from the ingress, named by its namespace and by a pod selector
+  for the ingress controller's pods (a namespace alone admits every pod in it), limits the
+  health port to the kubelet's source where the CNI allows it, and is checked by a person with
+  a control probe before any exposure.
 - **The probe** (`probe-job.yaml.in`): the cluster test renders one Job per `fleet_probe` run,
   in `euc-online`, with only the projected token and CA, to allocate and release as the
   services' account and to show each refusal.

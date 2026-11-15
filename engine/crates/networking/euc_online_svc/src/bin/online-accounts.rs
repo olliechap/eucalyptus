@@ -335,6 +335,8 @@ fn platforms(args: &Args) -> Result<Platforms, String> {
 
 fn main() {
     let result = (|| -> Result<(), String> {
+        // First: the TLS load and the fleet API self-check log through it (#439 review F2).
+        euc_online_svc::logging::install()?;
         let args = args()?;
         let tls_files = match (&args.tls_cert, &args.tls_key) {
             (Some(cert), Some(key)) => Some(euc_online_svc::tls::TlsFiles {

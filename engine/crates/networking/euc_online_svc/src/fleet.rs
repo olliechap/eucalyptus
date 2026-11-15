@@ -776,9 +776,10 @@ impl AgonesFleet {
         verdict(self.call("GET", &path, &[], deadline).await.map(|(s, _)| s))
     }
 
-    /// One request and its reply's status and body, by `deadline`. A general call path
-    /// (method, path, body) for every API call the services make (C15).
-    pub async fn call(
+    /// One request and its reply's status and body, by `deadline`: the one path allocate,
+    /// release and the self-check share (C15). Private, so the token is only ever sent on
+    /// those three calls (#439 review F5).
+    async fn call(
         &self,
         method: &str,
         path: &str,

@@ -473,6 +473,25 @@ fn c_a_rotated_certificate_reaches_new_connections() {
         started.elapsed()
     );
     assert_eq!(cluster.services_pod(), before, "the services restarted");
+    // G5 (#439 review F2): the service logs the rotated certificate itself.
+    let log = cluster.services_log();
+    let loaded: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("tls certificate loaded"))
+        .collect();
+    for line in &loaded {
+        println!("services: {line}");
+    }
+    assert!(
+        loaded
+            .iter()
+            .any(|l| l.contains(cluster.get("tls_fingerprint"))),
+        "no loaded line for the first certificate"
+    );
+    assert!(
+        loaded.iter().any(|l| l.contains(&rotated)),
+        "no loaded line for the rotated certificate"
+    );
 }
 
 /// A probe pod in `namespace` that opens a TCP connection to the services' cluster address.
@@ -563,6 +582,7 @@ fn e_the_probe_allocates_and_releases_as_the_services_account() {
         &sa_sources,
     );
     assert!(run.succeeded, "the allocate probe failed");
+    let allocate_log = run.log.clone();
     let field = |key: &str| {
         run.log
             .lines()
@@ -602,6 +622,21 @@ fn e_the_probe_allocates_and_releases_as_the_services_account() {
         commitment
     );
     println!("allocated {server} for session {session}; the annotation matches the commitment");
+    // F1 (#439 review): run.sh searches the whole run log for this key too, from a 0600 file
+    // it reads before down.sh. Never printed.
+    write_private(
+        &Path::new(cluster.get("keys_dir")).join("probe-join-key"),
+        &key,
+    );
+    // The game server's own logs, read while it is still allocated: the fixture and Agones's
+    // sidecar, which handled the annotations.
+    let mut logs = vec![
+        ("the allocate Job".to_string(), allocate_log),
+        (
+            format!("{server}'s fixture and sidecar"),
+            cluster.kubectl(&namespace, &["logs", &server, "--all-containers"]),
+        ),
+    ];
 
     let run = run_job(
         &cluster,
@@ -627,8 +662,58 @@ fn e_the_probe_allocates_and_releases_as_the_services_account() {
         !ok || state != "Allocated"
     });
     println!("released {server}");
-    let services = cluster.services_log();
-    assert!(!services.contains(&key), "the services' log holds the key");
+    logs.push(("the release Job".into(), run.log));
+    logs.push(("the services".into(), cluster.services_log()));
+    logs.push((
+        "Agones's controller and extensions".into(),
+        agones_logs(&cluster),
+    ));
+    let needle = key.to_ascii_lowercase();
+    let mut searched = 0;
+    for (what, log) in &logs {
+        assert!(
+            !log.to_ascii_lowercase().contains(&needle),
+            "{what}'s log holds the probe's join key"
+        );
+        searched += log.len();
+    }
+    println!(
+        "no probe join key in the Jobs', the fixture's and its sidecar's, the services' or Agones's logs ({searched} bytes searched)"
+    );
+}
+
+/// Every Agones controller's and extensions server's log.
+fn agones_logs(cluster: &Cluster) -> String {
+    let mut text = String::new();
+    for role in ["controller", "extensions"] {
+        text.push_str(&cluster.kubectl(
+            "agones-system",
+            &[
+                "logs",
+                "-l",
+                &format!("agones.dev/role={role}"),
+                "--all-containers",
+                "--tail=-1",
+                "--max-log-requests",
+                "10",
+            ],
+        ));
+    }
+    text
+}
+
+/// Writes `text` to a new 0600 file at `path`, replacing one left by an earlier run.
+fn write_private(path: &Path, text: &str) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
 }
 
 /// D5: each way the sign-in can be wrong is refused, by the probe and by the real image.

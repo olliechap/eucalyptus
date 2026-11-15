@@ -1030,7 +1030,13 @@ old-mode test (D6). Tests: `tests/fleet_in_cluster.rs` (C19's leg-B cases and D1
 `tests/no_tools.rs` (the in-cluster mode without `tools`), and the ignored
 `tests/cluster_services.rs`, run by `cluster/run.sh` (D8). The probe's commitment is BLAKE3, not
 SHA-256: the services' graph has no SHA-256 crate outside `euc_tls`. The sign-in-to-play path in
-the cluster waits for a production platform: ONLN-21 owns that seam (D7).
+the cluster waits for a production platform: ONLN-21 owns that seam (D7). Review fixes
+(reviews/onln18-pr439-review.md, F1 to F6): `online-accounts` installs a fixed-filter log
+subscriber (`euc_online_svc::logging`, `tests/logging.rs`), so PR 1's TLS lines reach the log
+and the cluster log shows both certificates loaded; test e searches every log for the probe's
+join key and `run.sh` greps the whole run for it; `LocalCa` certificates expire (90 and 30
+days); `AgonesFleet::call` is private; the docs say the policy's `ipBlock` rule is for kind
+only.
 
 ### ONLN-19 Fleet placement follows the game server
 

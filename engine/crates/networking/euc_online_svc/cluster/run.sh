@@ -27,6 +27,9 @@ chmod 0600 "$SECRETS"
   for key in "$HERE/.out/keys/token-key" "$HERE/.out/keys/join-key"; do
     od -An -v -tx1 "$key" | tr -d ' \n'; echo
   done > "$SECRETS"
+  # The probe's session join key, which cluster_services' test e wrote (#439 review F1).
+  [ -s "$HERE/.out/keys/probe-join-key" ] || { echo "run.sh: no probe join key was written" >&2; exit 1; }
+  { cat "$HERE/.out/keys/probe-join-key"; echo; } >> "$SECRETS"
   for pem in "$HERE"/.out/keys/tls-*.key "$HERE/.out/keys/ca/ca.key"; do
     grep -v -- '-----' "$pem" | awk 'length($0) >= 32'
   done >> "$SECRETS"
@@ -39,9 +42,9 @@ if grep -Eq 'eucalyptus\.dev/join-key"?[:=] *"?[0-9a-f]{64}' "$LOG"; then
   exit 1
 fi
 echo "run.sh: no join-key annotation value in this log"
-# C14, C16: neither key's hex nor any line of a TLS key.
-[ "$(wc -l < "$SECRETS")" -ge 4 ] || { echo "run.sh: the key list is short" >&2; exit 1; }
-if grep -Fqf "$SECRETS" "$LOG"; then
+# C14, C16, D3: neither key's hex, the probe's join key nor any line of a TLS key, in any case.
+[ "$(wc -l < "$SECRETS")" -ge 5 ] || { echo "run.sh: the key list is short" >&2; exit 1; }
+if grep -Fiqf "$SECRETS" "$LOG"; then
   echo "run.sh: the log holds a key" >&2
   exit 1
 fi
@@ -52,4 +55,6 @@ if grep -q 'eyJhbGciOi' "$LOG"; then
   exit 1
 fi
 echo "run.sh: no service-account token in this log"
+# G5 (#439 review): the services logged both certificates; test c asserts the rotated one.
+echo "run.sh: the services' tls certificate loaded lines: $(grep -c 'services: .*tls certificate loaded' "$LOG")"
 echo "run.sh: ok"

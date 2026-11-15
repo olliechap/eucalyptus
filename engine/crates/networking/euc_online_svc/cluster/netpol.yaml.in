@@ -5,6 +5,12 @@
 # test uses: Calico checks the policy before kube-proxy's masquerade, so the pod is reached from
 # the host's own address, not the node's), and the health port, which serves only /healthz, from
 # anywhere (the kubelet's probes).
+#
+# FOR THE KIND TESTS ONLY: the ipBlock rule for the host's address exists so the host-side tests
+# reach the NodePort. A production policy has no ipBlock: it admits the gRPC port only from the
+# ingress, named by its namespace AND a pod selector for the ingress controller's pods (a
+# namespace alone admits every pod in it); it limits the health port to the kubelet's source
+# where the CNI allows it; and a person checks it with a control probe before any exposure.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

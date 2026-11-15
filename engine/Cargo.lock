@@ -1611,6 +1611,7 @@ dependencies = [
  "tonic-prost",
  "tonic-web",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

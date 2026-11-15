@@ -43,6 +43,9 @@ tonic-prost = { workspace = true }
 tonic-web = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+# The services' log (ONLN-18, #439 review F2): one fmt subscriber with a fixed filter; no
+# env-filter, no ANSI.
+tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "std", "registry"] }
 
 # O_NOFOLLOW for the TLS key reader's one open (ONLN-18, #438 review F1).
 [target.'cfg(unix)'.dependencies]

@@ -12,6 +12,7 @@
 pub mod auth;
 pub mod codec;
 pub mod fleet;
+pub mod logging;
 pub mod serve;
 pub mod service;
 pub mod sessions;

@@ -208,6 +208,29 @@ impl std::fmt::Debug for LocalCa {
     }
 }
 
+/// How long a [`LocalCa`] is valid: about 90 days (#439 review F4).
+#[cfg(feature = "server")]
+pub const LOCAL_CA_VALIDITY: std::time::Duration = std::time::Duration::from_secs(90 * 86_400);
+/// How long a certificate [`LocalCa::issue`] makes is valid: about 30 days.
+#[cfg(feature = "server")]
+pub const LOCAL_LEAF_VALIDITY: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
+/// How far back a local certificate's notBefore is set, for clocks a little behind.
+#[cfg(feature = "server")]
+const LOCAL_BACKDATE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Sets `params`' validity from a few minutes ago to `valid` from now. Minting reads the wall
+/// clock, as any certificate issuer does; nothing else in this crate does.
+#[cfg(feature = "server")]
+fn bound_validity(params: &mut rcgen::CertificateParams, valid: std::time::Duration) {
+    #[allow(clippy::disallowed_methods)]
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let epoch = rcgen::date_time_ymd(1970, 1, 1);
+    params.not_before = epoch + now.saturating_sub(LOCAL_BACKDATE);
+    params.not_after = epoch + now + valid;
+}
+
 #[cfg(feature = "server")]
 fn ca_params(common_name: &str) -> Result<rcgen::CertificateParams, TlsError> {
     if common_name.is_empty()
@@ -233,10 +256,11 @@ fn ca_params(common_name: &str) -> Result<rcgen::CertificateParams, TlsError> {
 
 #[cfg(feature = "server")]
 impl LocalCa {
-    /// A new CA named `common_name`, with a new P-256 key. It may issue server certificates
-    /// only (path length 0).
+    /// A new CA named `common_name`, with a new P-256 key, valid for [`LOCAL_CA_VALIDITY`]. It
+    /// may issue server certificates only (path length 0).
     pub fn new(common_name: &str) -> Result<Self, TlsError> {
-        let params = ca_params(common_name)?;
+        let mut params = ca_params(common_name)?;
+        bound_validity(&mut params, LOCAL_CA_VALIDITY);
         let key = rcgen::KeyPair::generate().map_err(config_error)?;
         let cert = params.self_signed(&key).map_err(config_error)?;
         Ok(Self {
@@ -283,7 +307,7 @@ impl LocalCa {
     }
 
     /// A server certificate for `names` (DNS names or IP addresses), with a new P-256 key,
-    /// signed by this CA. Nothing is written to disk.
+    /// signed by this CA, valid for [`LOCAL_LEAF_VALIDITY`]. Nothing is written to disk.
     pub fn issue(&self, names: &[&str]) -> Result<SelfSigned, TlsError> {
         let ca_key = rcgen::KeyPair::from_pem(&self.key_pem)
             .map_err(|_| TlsError::Config("the CA's key PEM does not parse".into()))?;
@@ -292,6 +316,7 @@ impl LocalCa {
         let mut params = rcgen::CertificateParams::new(names).map_err(config_error)?;
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
+        bound_validity(&mut params, LOCAL_LEAF_VALIDITY);
         let key = rcgen::KeyPair::generate().map_err(config_error)?;
         let cert = params.signed_by(&key, &issuer).map_err(config_error)?;
         Ok(SelfSigned {
