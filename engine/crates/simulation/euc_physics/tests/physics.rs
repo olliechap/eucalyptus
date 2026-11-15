@@ -937,14 +937,17 @@ fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
-/// Runs `f` as main had it before PHYS-21 (`static_last`) and before PHYS-22 (`pair`): the pin
+/// Runs `f` as main had it before PHYS-21 (`static_last`) and before PHYS-22 (`pair`), with
+/// ACHT-12's credit rule as merged (the per-wall rule changes only the push reported): the pin
 /// proof's switches, for the values the changes moved.
 fn as_before<T>(static_last: bool, pair: bool, f: impl FnOnce() -> T) -> T {
     euc_physics::faults::set_static_last_off(static_last);
     euc_physics::faults::set_capsule_pair_off(pair);
+    euc_physics::faults::set_wall_credit_off(true);
     let out = f();
     euc_physics::faults::set_static_last_off(false);
     euc_physics::faults::set_capsule_pair_off(false);
+    euc_physics::faults::set_wall_credit_off(false);
     out
 }
 
@@ -2836,4 +2839,31 @@ fn a_wedge_pinch_is_resolved_deepest_wall_first() {
         (-0.0654718354344368, 0.06941688060760498),
         "{r:?}"
     );
+}
+
+#[test]
+fn a_pinch_through_move_and_slide_never_credits_the_walls_pop_out_of_its_skin() {
+    // ACHT-12's per-wall rule through the path the server runs (`depenetrate`'s `credit`), not
+    // `kept_character_push` alone (review of PR #437, F2). Every pinch with the wall slanted off
+    // the pusher's line: the push reported never points out of the wall it was pressed into.
+    // The merged rule (`EUC_PHYSICS_BEFORE=credit`, `set_wall_credit_off`) credits the wall's
+    // pop out to its skin there, up to 4 cm out of the wall.
+    let mut slanted = 0;
+    for (pusher, wall) in pinches() {
+        let n = wall.normal.normalize_or_zero();
+        if n.dot(pusher.from.normalize_or_zero()) > 0.9999 {
+            continue;
+        }
+        slanted += 1;
+        let r = pinch(&[Pusher { ..pusher }], &[Wall { ..wall }], false);
+        let out = r.character_push.dot(n);
+        assert!(
+            out <= 1e-4,
+            "{out} m out of the wall: from {:?}, overlap {}, wall {n:?}, gap {}: {r:?}",
+            pusher.from,
+            pusher.overlap,
+            wall.gap
+        );
+    }
+    assert_eq!(slanted, 384);
 }
