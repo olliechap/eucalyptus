@@ -19,6 +19,11 @@
 //! and a client whose copy differs (or is missing) gets [`JournalSync::GraphMismatch`] (or
 //! [`JournalSync::UnknownMission`]) and no view, never a view of the wrong objectives.
 //!
+//! Clients hold the server's latest journal, not every value it passed through: changes within
+//! a tick, or while a message is lost, arrive as one. A change sends the whole component, so
+//! [`MissionJournal::sequence_tick`] is sent as the journal holds it and must stay a value that
+//! changes rarely (the tick a sequence started), never a counter that advances every tick.
+//!
 //! Not replicated: branch answers ([`MissionJournal::choices`]), node states, and the seed.
 
 use std::sync::Arc;
@@ -282,8 +287,12 @@ impl Resource for JournalReplication {}
 
 /// Adds the server's `narrative.replicate_journal` system. `class` is the registry's
 /// [`JOURNAL_CLASS`]. Add it after the mission system, so a tick's progress is sent that tick.
-/// Only the server adds it.
+/// Only the server adds it. A second call does nothing: the first call's entity and system
+/// stay.
 pub fn add_journal_replication(world: &mut World, class: NetClass) {
+    if world.resource::<JournalReplication>().is_some() {
+        return;
+    }
     world.insert_resource(JournalReplication {
         class,
         entity: None,
@@ -425,17 +434,31 @@ pub struct JournalFollow {
 
 impl Resource for JournalFollow {}
 
+impl JournalFollow {
+    /// A follower that has seen nothing yet. Inserting one replaces a client's resolver.
+    pub fn new(
+        resolve: impl Fn(MissionId) -> Option<Arc<QuestGraph>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            resolve: Box::new(resolve),
+            sync: JournalSync::NoMission,
+            seen: None,
+        }
+    }
+}
+
 /// Adds a client's `narrative.follow_journal` system, which resolves missions through
-/// `resolve`. Only clients add it.
+/// `resolve`. Only clients add it. A second call replaces the resolver and adds no second
+/// system.
 pub fn add_journal_follow(
     world: &mut World,
     resolve: impl Fn(MissionId) -> Option<Arc<QuestGraph>> + Send + Sync + 'static,
 ) {
-    world.insert_resource(JournalFollow {
-        resolve: Box::new(resolve),
-        sync: JournalSync::NoMission,
-        seen: None,
-    });
+    let again = world.resource::<JournalFollow>().is_some();
+    world.insert_resource(JournalFollow::new(resolve));
+    if again {
+        return;
+    }
     world.add_system_with(
         SystemDesc {
             name: FOLLOW_JOURNAL_SYSTEM,
@@ -448,7 +471,7 @@ pub fn add_journal_follow(
 
 /// Makes [`ReplicatedJournal`] match the replicated [`NetJournal`]: present and current while
 /// the server's journal resolves against the client's graph, absent otherwise. Does nothing
-/// while the wire value is unchanged.
+/// while the wire value is unchanged and resolved.
 pub fn follow_journal(world: &mut World) {
     let Some(mut follow) = world.remove_resource::<JournalFollow>() else {
         return;
@@ -459,7 +482,9 @@ pub fn follow_journal(world: &mut World) {
         .iter(world)
         .min_by_key(|(e, _)| e.to_bits())
         .map(|(_, n)| n.clone());
-    if net != follow.seen {
+    // An unresolved journal is tried again every tick: the client's copy of the mission may
+    // load, or be replaced by the right one, after the journal arrived.
+    if net != follow.seen || (net.is_some() && follow.sync != JournalSync::Synced) {
         let (sync, view) = match &net {
             None => (JournalSync::NoMission, None),
             Some(n) => match (follow.resolve)(n.mission()) {

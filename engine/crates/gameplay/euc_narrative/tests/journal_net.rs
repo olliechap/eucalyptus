@@ -282,7 +282,8 @@ fn a_late_joiner_catches_up_to_the_server_journal() {
     s.settle(10);
     s.event(coins(3));
     s.settle(10);
-    s.run(30);
+    // Five quiet seconds, so the journal entity is dormant when the late client joins.
+    s.run(300);
 
     // A sequence is running, at a tick that uses the top bit.
     s.world
@@ -324,7 +325,8 @@ fn a_late_joiner_catches_up_to_the_server_journal() {
         assert_eq!(c.view().unwrap().state, MissionState::Succeeded);
     }
 
-    // The server owns mission state: no client holds a journal or the server's system.
+    // Clients hold no journal of their own. (That nothing a client sends reaches the server's
+    // journal is structural: `net` has no message to the server.)
     for c in &s.clients {
         assert!(c.world.resource::<MissionJournal>().is_none());
         assert!(c.world.resource::<JournalReplication>().is_none());
@@ -438,6 +440,49 @@ fn a_client_with_another_graph_gets_no_view() {
     assert_eq!(s.clients[none].view(), None);
     assert_eq!(s.clients[good].sync(), JournalSync::Synced);
     assert_eq!(s.clients[good].view(), Some(&s.truth()));
+}
+
+#[test]
+fn a_graph_that_loads_after_the_journal_arrives_is_picked_up() {
+    use std::sync::Mutex;
+    let mut s = Session::new(HEIST);
+    s.event(coins(2));
+    let right = s.graph.clone();
+    let patched = cook(&HEIST.replace("need: 3", "need: 4"));
+    // What the client has for the mission: nothing, then a stale copy, then the server's.
+    let held: Arc<Mutex<Option<Arc<QuestGraph>>>> = Arc::new(Mutex::new(None));
+    let late = s.join(None, None);
+    let slot = held.clone();
+    add_journal_follow(&mut s.clients[late].world, move |_| {
+        slot.lock().unwrap().clone()
+    });
+    s.run(120);
+    assert_eq!(s.clients[late].sync(), JournalSync::UnknownMission(MISSION));
+    assert_eq!(s.clients[late].view(), None);
+    *held.lock().unwrap() = Some(patched);
+    s.run(2);
+    assert_eq!(s.clients[late].sync(), JournalSync::GraphMismatch(MISSION));
+    assert_eq!(s.clients[late].view(), None);
+    // The server's journal does not change again; the view still arrives.
+    *held.lock().unwrap() = Some(right);
+    s.run(2);
+    assert_eq!(s.clients[late].sync(), JournalSync::Synced);
+    assert_eq!(s.clients[late].view(), Some(&s.truth()));
+}
+
+#[test]
+fn adding_replication_twice_keeps_one_journal_entity() {
+    let mut s = Session::new(HEIST);
+    s.join(Some(s.graph.clone()), None);
+    s.settle(120);
+    let before = s.world.resource::<JournalReplication>().unwrap().clone();
+    add_journal_replication(&mut s.world, before.class);
+    assert_eq!(s.world.resource::<JournalReplication>().unwrap(), &before);
+    s.event(coins(1));
+    s.settle(10);
+    assert_eq!(s.world.query::<&NetJournal>().iter(&s.world).count(), 1);
+    let c = &mut s.clients[0];
+    assert_eq!(c.world.query::<&NetJournal>().iter(&c.world).count(), 1);
 }
 
 /// A mission with `n` one-shot objectives off the start node.
