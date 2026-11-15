@@ -1834,6 +1834,38 @@ mod tests {
         );
     }
 
+    /// TRAN-27: a reaped IO thread's socket is closed, but its kernel drop count is kept, so the
+    /// sum never goes backwards.
+    #[test]
+    fn a_reaped_threads_kernel_drops_are_kept() {
+        let mut io = ServerUdpIo::open(local(), 1, Some(8 * 1024), false, 16, UNLIMITED).unwrap();
+        io.stop.store(true, Ordering::Release);
+        until("the IO thread stopped", || {
+            io.running.load(Ordering::Acquire) == 0
+        });
+        let to = io.local_addr();
+        let senders: Vec<PlatformUdp> = (0..32).map(|_| peer()).collect();
+        for round in 0..64u32 {
+            for s in &senders {
+                let _ = s.send_to(&round.to_le_bytes(), to);
+            }
+        }
+        let before = io.socket_info().unwrap().os_dropped;
+        until("the thread is reaped", || {
+            let _ = io.pump(NetInstant::ZERO);
+            io.socket_info().unwrap().threads_alive == 0
+        });
+        assert!(io.sockets[0].is_none(), "the socket is closed");
+        let after = io.socket_info().unwrap().os_dropped;
+        assert_eq!(after, before);
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(before.unwrap() > 0, "8 KB cannot hold 2,048 datagrams");
+        }
+        let mut per = [None; 1];
+        io.os_dropped_per_thread(&mut per);
+        assert_eq!(per[0], before);
+    }
+
     /// TRAN-27 (C9, D3): where an IO thread's time per datagram goes under a flood. Receive is
     /// `poll_datagrams` on loopback in batches of 64; then each step of `deliver` alone (the
     /// per-source budget, the confirmed lookup, the per-IP budget), and `deliver` whole, over

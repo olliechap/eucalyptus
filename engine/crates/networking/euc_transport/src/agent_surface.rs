@@ -648,6 +648,23 @@ mod tests {
         }
     }
 
+    /// TRAN-27: where the OS has no kernel count, the tool says null, never 0, summed and per
+    /// thread.
+    #[test]
+    fn an_unavailable_kernel_count_is_null_never_0() {
+        let mut desc = EndpointDesc::server(PROTOCOL, layout(), Key([3; 32]));
+        desc.config.io_backend = crate::IoBackend::Batched;
+        desc.config.io_threads = 1;
+        let server = Endpoint::bind_udp(desc, addr(0)).unwrap();
+        let mut info = server.socket_info().unwrap();
+        info.os_dropped = None;
+        let s = socket_json(&info, &[None, Some(3)]);
+        assert_eq!(s["os_dropped"], Value::Null);
+        assert_eq!(s["os_dropped_per_thread"], json!([null, 3]));
+        info.os_dropped = Some(5);
+        assert_eq!(socket_json(&info, &[Some(5)])["os_dropped"], 5);
+    }
+
     #[test]
     fn connections_stats_and_layout_read_the_endpoint() {
         let (mut registry, sid) = registry();
