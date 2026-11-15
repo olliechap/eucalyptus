@@ -548,7 +548,7 @@ pub use packet_log::{
     PACKET_LOG_MAX_ENTRIES, PACKET_LOG_VERSION, PACKET_LOG_WINDOW_US,
 };
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
-pub use server_io::{io_slots, ServerUdpIo, IO_SLOTS, MAX_IO_SLOTS};
+pub use server_io::{io_slots, ServerUdpIo, IO_DRAIN_HZ, IO_SLOTS, MAX_IO_SLOTS};
 pub use sim::{
     JitterModel, LinkModel, LinkSim, LinkStats, LossModel, NetConditioner, Outage, PROFILES,
 };

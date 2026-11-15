@@ -157,7 +157,7 @@
             // the largest session, is the chosen default.
             key: "net.max_connections",
             name: "Connections per server",
-            help: "The most connections one server process accepts. Further requests are refused as server full.",
+            help: "The most connections one server process accepts. Further requests are refused as server full. A server's network threads size their memory from it when it starts, about 54 KB a connection.",
             section: "Sockets and threads",
             kind: Int(min: 1, max: 10000),
             default: 150,

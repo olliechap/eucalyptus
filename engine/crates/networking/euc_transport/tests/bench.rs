@@ -13,6 +13,16 @@ use euc_transport::{
     NetInstant, PacketKey, TransportConfig, TransportEvents,
 };
 
+/// UDP datagrams the OS dropped with a socket's receive buffer full, machine-wide (Linux), from
+/// `/proc/net/snmp`.
+fn os_rcvbuf_errors() -> Option<u64> {
+    let snmp = std::fs::read_to_string("/proc/net/snmp").ok()?;
+    let mut udp = snmp.lines().filter(|l| l.starts_with("Udp:"));
+    let (names, values) = (udp.next()?, udp.next()?);
+    let at = names.split_whitespace().position(|n| n == "RcvbufErrors")?;
+    values.split_whitespace().nth(at)?.parse().ok()
+}
+
 /// Eight ranged 10-bit values: 125,000 of these are 1,000,000 values.
 #[derive(Clone, Debug, PartialEq, NetCodec)]
 struct Packed {
@@ -474,5 +484,159 @@ fn bench_load_16x60_sans_io() {
     println!(
         "load_16x60 sans-IO: poll {p:.4} ms, flush {f:.4} ms, tick {:.4} ms (median of 600)",
         p + f
+    );
+}
+
+/// A connect token for 30 s whose connection times out after 60 s of silence, not the tests' 0.
+fn long_token(
+    client: u64,
+    server: std::net::SocketAddr,
+    created: u64,
+) -> euc_transport::ConnectToken {
+    let mut nonce = [0u8; 24];
+    nonce[..8].copy_from_slice(&client.to_le_bytes());
+    euc_transport::TokenMinter::new(PROTOCOL, server_key())
+        .mint(euc_transport::TokenParams {
+            client_id: euc_transport::ClientId(client),
+            server_addrs: vec![server],
+            created,
+            expires: created + 30,
+            timeout_s: 60,
+            user_data: [0; euc_transport::USER_DATA_BYTES],
+            client_to_server_key: Key::derive("c2s", &client.to_le_bytes()),
+            server_to_client_key: Key::derive("s2c", &client.to_le_bytes()),
+            nonce,
+        })
+        .unwrap()
+}
+
+/// TRAN-19 review F6: the endpoint's cost a 60 Hz tick when connected traffic fills the larger
+/// inbox. One IO thread (every platform but Linux and Android), the default 150 connections, each
+/// sending 33 input datagrams a tick (1,980 a second, just under `net.recv_datagrams_per_s`), so
+/// about 4,950 datagrams a tick reach the endpoint and are opened. Reports the server's poll and
+/// flush per tick (median, p99, worst) against the 12 ms P6 server tick, and every drop stage.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_full_inbox_150_udp() {
+    const CLIENTS: usize = 150;
+    const PER_TICK: usize = 33;
+    const TICK_US: u64 = 16_667;
+    let local = addr(0);
+    let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    desc.config.io_backend = IoBackend::Batched;
+    desc.config.io_threads = 1;
+    desc.config.max_connections = CLIENTS as u32;
+    let mut server = Endpoint::bind_udp(desc, local).unwrap();
+    let to = server.local_addr();
+    let mut now = common::START;
+    let mut clients: Vec<(Endpoint, euc_transport::ConnectionId, TransportEvents)> = (0..CLIENTS)
+        .map(|i| {
+            let mut c =
+                Endpoint::bind_udp(EndpointDesc::client(PROTOCOL, layout()), local).unwrap();
+            let id = c
+                .connect(now, long_token(i as u64 + 1, to, now.as_secs()))
+                .unwrap();
+            (c, id, TransportEvents::default())
+        })
+        .collect();
+    let mut sev = TransportEvents::default();
+    for _ in 0..4000 {
+        now = now.add_micros(TICK_US);
+        for (c, _, ev) in &mut clients {
+            c.flush(now).unwrap();
+            c.poll(now, ev).unwrap();
+        }
+        std::thread::sleep(Duration::from_micros(500));
+        server.poll(now, &mut sev).unwrap();
+        server.flush(now).unwrap();
+        if server.connected_count() == CLIENTS
+            && clients
+                .iter()
+                .all(|(c, id, _)| c.connection(*id).is_some_and(|c| c.is_connected()))
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        server.connected_count(),
+        CLIENTS,
+        "every client connected: {:?}",
+        server.counters()
+    );
+    for (c, id, _) in &mut clients {
+        c.connection_mut(*id).unwrap().set_send_budget(u32::MAX);
+    }
+    let input = ChannelId(0);
+    let info = server.socket_info().unwrap();
+    let os_before = os_rcvbuf_errors();
+    let counters_before = server.counters();
+    let (mut times, mut messages, mut late_settles) = (Vec::new(), 0u64, 0u32);
+    let mut queued_at_poll = Vec::new();
+    for tick in 0..660u32 {
+        now = now.add_micros(TICK_US);
+        let payload = tick.to_le_bytes();
+        let mut sent = 0u64;
+        for (c, id, ev) in &mut clients {
+            for _ in 0..PER_TICK {
+                let _ = c.connection_mut(*id).unwrap().send(input, &payload);
+                c.flush(now).unwrap();
+                sent += 1;
+            }
+            c.poll(now, ev).unwrap();
+        }
+        // Waits (wall time, at most 100 ms) for the IO thread to queue what was sent.
+        #[allow(clippy::disallowed_methods)]
+        let start = Instant::now();
+        while (server.queued_datagrams() as u64) < sent {
+            if start.elapsed() > Duration::from_millis(100) {
+                late_settles += 1;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        queued_at_poll.push(server.queued_datagrams());
+        #[allow(clippy::disallowed_methods)]
+        let start = Instant::now();
+        server.poll(now, &mut sev).unwrap();
+        server.flush(now).unwrap();
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        // The first 60 ticks warm up.
+        if tick >= 60 {
+            times.push(ms);
+            messages += sev.messages.iter().filter(|m| m.channel == input).count() as u64;
+        }
+    }
+    let after = server.socket_info().unwrap();
+    let counters = server.counters();
+    times.sort_by(f64::total_cmp);
+    let pick = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+    queued_at_poll.sort_unstable();
+    println!(
+        "full inbox bench, batched UDP, one IO thread of {} slots ({:.1} MB), {CLIENTS} connected \
+         clients x {PER_TICK} datagrams a 60 Hz tick: server poll and flush median {:.3} ms, p99 \
+         {:.3} ms, worst {:.3} ms over {} ticks (the P6 server tick is 12 ms); {:.0} input \
+         messages a tick; datagrams queued at the poll median {}, most {}; settles that ran out \
+         at 100 ms: {late_settles}. Drops: OS receive buffer {} (machine-wide), per-source {}, \
+         unconfirmed IP {}, unconfirmed share {}, inbox full {}, endpoint over the per-connection \
+         budget {}, AEAD or parse {}; the receive buffer the OS kept {} KB",
+        info.io_slots,
+        (info.io_slots * 1500) as f64 / 1e6,
+        pick(0.5),
+        pick(0.99),
+        times[times.len() - 1],
+        times.len(),
+        messages as f64 / times.len() as f64,
+        queued_at_poll[queued_at_poll.len() / 2],
+        queued_at_poll[queued_at_poll.len() - 1],
+        os_rcvbuf_errors()
+            .zip(os_before)
+            .map_or("n/a".into(), |(a, b)| (a - b).to_string()),
+        after.io_source_drops - info.io_source_drops,
+        after.io_unconfirmed_drops - info.io_unconfirmed_drops,
+        after.io_unconfirmed_cap_drops - info.io_unconfirmed_cap_drops,
+        after.io_dropped - info.io_dropped,
+        counters.flood_drops - counters_before.flood_drops,
+        counters.malformed_packets - counters_before.malformed_packets,
+        info.recv_buffer / 1024,
     );
 }

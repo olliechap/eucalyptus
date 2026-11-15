@@ -25,9 +25,11 @@ pub const MAX_IO_SLOTS: usize = 8192;
 /// The inbox that TRAN-17's per-source burst and TRAN-18's unconfirmed share are fractions of. A
 /// larger inbox adds room for connected peers only, so a flood costs the endpoint no more.
 const BASE_INBOX: usize = IO_SLOTS - IO_BATCH;
-/// The slowest drain the sizing assumes: the endpoint takes each inbox at least 60 times a
-/// second, once a 60 Hz tick. A slower tick holds proportionally fewer connections a thread.
-const DRAIN_HZ: usize = 60;
+/// The slowest drain [`io_slots`] assumes: the endpoint takes each inbox once a tick, at least
+/// 60 times a second. A slower tick would hold proportionally fewer connections a thread, so
+/// `euc_netcode`'s tests check that no `netcode.tick_hz` choice is below it (TRAN-19).
+pub const IO_DRAIN_HZ: u32 = 60;
+const DRAIN_HZ: usize = IO_DRAIN_HZ as usize;
 /// How long an IO thread waits for a datagram before it looks at its stop flag. A constant, not
 /// a setting: it bounds how long dropping the IO blocks.
 const IO_WAIT: Duration = Duration::from_millis(50);
@@ -419,12 +421,32 @@ fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
 /// so a thread holds twice its even share of such clients. Never fewer than [`IO_SLOTS`] nor
 /// more than [`MAX_IO_SLOTS`].
 pub fn io_slots(config: &TransportConfig, threads: usize) -> usize {
+    wanted_inbox(config, threads).clamp(BASE_INBOX, MAX_IO_SLOTS - IO_BATCH) + IO_BATCH
+}
+
+/// The inbox [`io_slots`] would give a thread before its clamp.
+fn wanted_inbox(config: &TransportConfig, threads: usize) -> usize {
     let per_thread = (config.max_connections as usize).div_ceil(threads.max(1));
     let per_drain = (config.recv_datagrams_per_s as usize).div_ceil(DRAIN_HZ);
-    let inbox = per_thread
+    per_thread
         .saturating_mul(per_drain)
-        .saturating_add(BASE_INBOX / 4);
-    inbox.clamp(BASE_INBOX, MAX_IO_SLOTS - IO_BATCH) + IO_BATCH
+        .saturating_add(BASE_INBOX / 4)
+}
+
+/// When [`MAX_IO_SLOTS`] cuts a thread's inbox below its connections' drain (TRAN-19 review F2):
+/// the connections a thread was asked to hold, how many fit at `net.recv_datagrams_per_s`, and
+/// how many fit at the help's 1,000 fps bound (once a frame).
+fn capped(config: &TransportConfig, threads: usize) -> Option<(usize, usize, usize)> {
+    if wanted_inbox(config, threads) <= MAX_IO_SLOTS - IO_BATCH {
+        return None;
+    }
+    let room = MAX_IO_SLOTS - IO_BATCH - BASE_INBOX / 4;
+    let per_drain = (config.recv_datagrams_per_s as usize).div_ceil(DRAIN_HZ);
+    Some((
+        (config.max_connections as usize).div_ceil(threads.max(1)),
+        room / per_drain.max(1),
+        room / 1000usize.div_ceil(DRAIN_HZ),
+    ))
 }
 
 /// The IO threads' budgets (TRAN-17 and TRAN-18), fixed at bind.
@@ -550,6 +572,16 @@ impl ServerUdpIo {
             cores,
             reuse_port_balances(),
         );
+        if let Some((asked, fit, fit_at_bound)) = capped(config, threads) {
+            tracing::warn!(
+                target: "euc.transport",
+                "net.max_connections asks each of {threads} IO thread(s) to hold {asked} \
+                 connections; its inbox is capped at {MAX_IO_SLOTS} slots, which fit {fit} at \
+                 net.recv_datagrams_per_s ({}) or {fit_at_bound} sending once a frame at 1,000 \
+                 fps. Past that, a full inbox drops datagrams (io_dropped).",
+                config.recv_datagrams_per_s
+            );
+        }
         let inbox = io_slots(config, threads) - IO_BATCH;
         Self::open(
             addr,
@@ -1477,17 +1509,25 @@ mod tests {
     #[test]
     fn io_slots_scale_with_the_connections_a_thread_serves() {
         let config = TransportConfig::default();
-        let at = |max_connections: u32, threads: usize| {
+        let at_config = |max_connections: u32| {
             let mut c = config.clone();
             c.max_connections = max_connections;
-            io_slots(&c, threads)
+            c
         };
+        let at =
+            |max_connections: u32, threads: usize| io_slots(&at_config(max_connections), threads);
         // 150 connections at 34 datagrams a drain, plus 240 unconfirmed, plus the batch.
         assert_eq!(io_slots(&config, 1), 150 * 34 + 240 + 64);
         assert_eq!(io_slots(&config, 3), 50 * 34 + 240 + 64);
         assert_eq!(at(16, 1), IO_SLOTS, "never fewer than the old inbox");
         assert_eq!(at(10_000, 4), MAX_IO_SLOTS, "bounded");
         assert_eq!(io_slots(&config, 0), io_slots(&config, 1));
+        // The cap warns at bind only when it binds: past 232 connections a thread at the default
+        // rate (7,888 confirmed slots / 34), 464 at the 1,000 fps bound (/ 17).
+        assert_eq!(capped(&config, 1), None);
+        assert_eq!(capped(&at_config(232), 1), None);
+        assert_eq!(capped(&at_config(233), 1), Some((233, 232, 464)));
+        assert_eq!(capped(&at_config(10_000), 4), Some((2500, 232, 464)));
         for threads in 1..=crate::config::MAX_IO_THREADS {
             let slots = io_slots(&config, threads);
             println!(

@@ -715,7 +715,7 @@ fn bench_server_tick_150_udp() {
          kind of tick (OS receive buffer, per-source burst, unconfirmed-IP bucket, unconfirmed \
          share, inbox full, AEAD or parse reject): clean {:?}, flooded {:?}, port-rotating {:?}, distributed {:?}; \
          settles that ran out at 50 ms, per kind: {settle_timeouts:?}; IO slots a thread {} \
-         ({:.1} MB)",
+         ({:.1} MB); the receive buffer the OS kept {} KB",
         fl - c,
         100.0 * (fl - c) / 12.0,
         rot - c,
@@ -739,6 +739,7 @@ fn bench_server_tick_150_udp() {
         stages[3],
         info.io_slots,
         (info.io_slots * 1500) as f64 / 1e6,
+        info.recv_buffer / 1024,
     );
 }
 
