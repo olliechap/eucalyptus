@@ -50,9 +50,53 @@ fn the_agones_fleet_needs_tools() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("--fleet needs a build with the tools feature"),
+        err.contains("--fleet agones needs a build with the tools feature"),
         "{err}"
     );
+}
+
+/// `--fleet agones-in-cluster` is the deployment mode, so it exists without `tools` (ONLN-18):
+/// it takes no `--fleet-api`, and refuses an API address that is a name or absent (C11, C15).
+#[test]
+fn the_in_cluster_fleet_exists_without_tools_and_takes_no_url() {
+    let image = "ab".repeat(32);
+    let run = |host: Option<&str>, extra: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_online-accounts"));
+        command.env_remove("KUBERNETES_SERVICE_HOST");
+        command.env_remove("KUBERNETES_SERVICE_PORT");
+        if let Some(host) = host {
+            command.env("KUBERNETES_SERVICE_HOST", host);
+            command.env("KUBERNETES_SERVICE_PORT", "443");
+        }
+        command.args([
+            "--listen",
+            "127.0.0.1:0",
+            "--health",
+            "127.0.0.1:0",
+            "--fleet",
+            "agones-in-cluster",
+            "--fleet-name",
+            "euc-fleet",
+            "--fleet-image",
+            &image,
+        ]);
+        command.args(extra);
+        let out = refused_output(command);
+        assert!(!out.status.success());
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    let err = run(Some("10.96.0.1"), &["--fleet-api", "http://127.0.0.1:8001"]);
+    assert!(err.contains("takes no --fleet-api"), "{err}");
+    for host in [None, Some("kubernetes.default.svc"), Some("fe80::1%eth0")] {
+        let err = run(host, &[]);
+        assert!(
+            err.contains("KUBERNETES_SERVICE_HOST must be an IP address"),
+            "{host:?}: {err}"
+        );
+    }
+    // A good address gets as far as the CA, which is not in this test's file system.
+    let err = run(Some("10.96.0.1"), &[]);
+    assert!(err.contains("the cluster CA could not be read"), "{err}");
 }
 
 /// Runs `command` to completion, killing it and failing if it has not exited within 30 s: a

@@ -1,9 +1,16 @@
 //! Fleet allocation (ONLN-05): which dedicated server hosts a private session.
 //!
 //! [`Fleet`] has two backends. [`StaticFleet`] names one server for every session, as ONLN-04
-//! did. [`AgonesFleet`] asks a local Agones cluster for a `Ready` game server through the
-//! Kubernetes API (plain HTTP to a loopback `kubectl proxy`, `tools` builds only; ruling R2), and
-//! hands the server its session's join key in the allocation's annotations (ruling R1).
+//! did. [`AgonesFleet`] asks an Agones cluster for a `Ready` game server through the Kubernetes
+//! API, and hands the server its session's join key in the allocation's annotations (ruling R1).
+//! It reaches the API one of two ways:
+//!
+//! - **In the cluster** ([`AgonesFleet::in_cluster`], ONLN-18; reviews/onln18-plan-review.md,
+//!   C11 to C15): over TLS to `KUBERNETES_SERVICE_HOST`, an IP literal checked against the
+//!   certificate's IP SAN under the service-account CA only, with the projected service-account
+//!   token, reread before every call, as the bearer token. The deployment mode.
+//! - **Through `kubectl proxy`** ([`AgonesFleet::new`], `tools` builds only; ONLN-05 ruling R2):
+//!   plain HTTP to a loopback address. This path has no bearer token to send.
 //!
 //! The store keeps one [`Placement`] per live session. The store's lock is never held across an
 //! allocation: the first join records `Allocating` under the lock, the allocation runs outside
@@ -13,15 +20,15 @@
 //! are fixed, and [`AllocationRequest`] and [`FleetServer`] print redacted.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-#[cfg(feature = "tools")]
 use euc_online::http1::{request_head, Event, ResponseReader};
 use euc_online::{AccountId, ImageDigest, RegionId, SessionId, SessionJoinKey};
-#[cfg(feature = "tools")]
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The settings key for [`FleetConfig::allocation_timeout`].
 pub const ALLOCATION_TIMEOUT_KEY: &str = "online.allocation_timeout_s";
@@ -52,6 +59,13 @@ pub const MAX_ALLOCATION_BUCKETS: usize = 65_536;
 
 /// The largest Kubernetes API reply read.
 pub const MAX_REPLY_BYTES: usize = 64 * 1024;
+/// Where the services' projected service-account volume is mounted (C13): the token and the
+/// cluster CA, `ca.crt`, from the `kube-root-ca.crt` ConfigMap.
+pub const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
+/// The largest service-account token read (C12).
+pub const MAX_TOKEN_BYTES: u64 = 16 * 1024;
+/// The largest cluster CA bundle read.
+pub const MAX_CA_BYTES: u64 = 256 * 1024;
 /// How long [`AgonesFleet`] waits before it asks again after Agones answers `Contention`.
 pub const CONTENTION_RETRY: Duration = Duration::from_millis(100);
 
@@ -154,6 +168,17 @@ pub enum FleetError {
     /// The base URL is not plain HTTP to a loopback address.
     #[error("the fleet API must be http:// to a loopback address")]
     NotLoopback,
+    /// In the cluster: the service-account token is missing, unreadable or malformed, or the
+    /// API answered 401 or 403. Never quotes the token or the reply.
+    #[error("the fleet API did not accept the services' service account")]
+    Unauthorized,
+    /// In the cluster: `KUBERNETES_SERVICE_HOST` is not an IP literal or
+    /// `KUBERNETES_SERVICE_PORT` is not a port.
+    #[error("KUBERNETES_SERVICE_HOST must be an IP address and KUBERNETES_SERVICE_PORT a port")]
+    NotInCluster,
+    /// In the cluster: the service-account CA could not be read or holds no certificate.
+    #[error("the cluster CA could not be read")]
+    BadCa,
 }
 
 /// Where sessions run.
@@ -357,15 +382,155 @@ pub async fn release_with_retry(fleet: Arc<dyn Fleet>, server: FleetServer) {
     }
 }
 
-#[cfg(feature = "tools")]
-/// The Kubernetes API through `kubectl proxy` on loopback, in front of a local Agones cluster.
+/// An Agones fleet, through the Kubernetes API in the cluster or, in `tools` builds, through
+/// `kubectl proxy` on loopback.
 pub struct AgonesFleet {
-    api: SocketAddr,
-    host: String,
+    api: Api,
     namespace: String,
     fleet: String,
     image: ImageDigest,
     timeout: Duration,
+}
+
+impl std::fmt::Debug for AgonesFleet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (mode, addr) = match &self.api {
+            #[cfg(feature = "tools")]
+            Api::Proxy { addr, .. } => ("kubectl proxy", addr),
+            Api::InCluster(api) => ("in cluster", &api.addr),
+        };
+        f.debug_struct("AgonesFleet")
+            .field("mode", &mode)
+            .field("api", addr)
+            .field("namespace", &self.namespace)
+            .field("fleet", &self.fleet)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How the fleet reaches the Kubernetes API.
+enum Api {
+    /// Plain HTTP to `kubectl proxy` on loopback, which signs in for the services. No token.
+    #[cfg(feature = "tools")]
+    Proxy { addr: SocketAddr, host: String },
+    /// TLS to the API server with the service account's token (C11, C12).
+    InCluster(InClusterApi),
+}
+
+/// The files of the services' projected service-account volume (C13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceAccountFiles {
+    /// The projected token, which kubelet rotates; read before every call.
+    pub token: PathBuf,
+    /// The cluster CA bundle, PEM; read at start and again after a failed verification.
+    pub ca: PathBuf,
+}
+
+impl Default for ServiceAccountFiles {
+    fn default() -> Self {
+        let dir = Path::new(SERVICE_ACCOUNT_DIR);
+        Self {
+            token: dir.join("token"),
+            ca: dir.join("ca.crt"),
+        }
+    }
+}
+
+/// The API server's address from `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`
+/// (C11): an IP literal, IPv4 or IPv6 with no zone, and a port other than 0. A name is refused,
+/// and nothing is looked up.
+pub fn in_cluster_address(host: Option<&str>, port: Option<&str>) -> Result<SocketAddr, FleetError> {
+    let ip: IpAddr = host
+        .and_then(|h| h.parse().ok())
+        .ok_or(FleetError::NotInCluster)?;
+    let port = port
+        .and_then(|p| p.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .ok_or(FleetError::NotInCluster)?;
+    Ok(SocketAddr::new(ip, port))
+}
+
+/// Reads at most `max` bytes of `path`; more is an error.
+fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max).then_some(bytes)
+}
+
+/// The `Authorization` header's value, built only here, on the in-cluster path (C12). Never
+/// printed.
+struct Bearer(String);
+
+impl std::fmt::Debug for Bearer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Bearer(..)")
+    }
+}
+
+impl Bearer {
+    /// The token in `path`: at most 16 KiB, one trailing newline trimmed, then non-empty
+    /// visible ASCII with no whitespace. Anything else is [`FleetError::Unauthorized`].
+    fn read(path: &Path) -> Result<Self, FleetError> {
+        let bytes = read_capped(path, MAX_TOKEN_BYTES).ok_or(FleetError::Unauthorized)?;
+        let token = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        if token.is_empty() || !token.iter().all(|b| b.is_ascii_graphic()) {
+            return Err(FleetError::Unauthorized);
+        }
+        let token = std::str::from_utf8(token).map_err(|_| FleetError::Unauthorized)?;
+        Ok(Self(format!("Bearer {token}")))
+    }
+}
+
+/// The API server in the cluster: its address, checked against the certificate's IP SAN
+/// under the service-account CA.
+struct InClusterApi {
+    addr: SocketAddr,
+    /// The address as the TLS server name, so the IP SAN is checked (C11).
+    server_name: String,
+    /// The `Host` header: the address, an IPv6 one bracketed.
+    host: String,
+    files: ServiceAccountFiles,
+    client: RwLock<euc_tls::AsyncTlsClient>,
+}
+
+impl InClusterApi {
+    fn new(addr: SocketAddr, files: ServiceAccountFiles) -> Result<Self, FleetError> {
+        let client = Self::client(&files.ca)?;
+        Ok(Self {
+            addr,
+            server_name: addr.ip().to_string(),
+            host: addr.to_string(),
+            files,
+            client: RwLock::new(client),
+        })
+    }
+
+    /// A TLS client that trusts only the CA in `ca` and speaks HTTP/1.1.
+    fn client(ca: &Path) -> Result<euc_tls::AsyncTlsClient, FleetError> {
+        let pem = read_capped(ca, MAX_CA_BYTES).ok_or(FleetError::BadCa)?;
+        euc_tls::AsyncTlsClient::new(&pem, &[b"http/1.1"]).map_err(|_| FleetError::BadCa)
+    }
+
+    fn current(&self) -> euc_tls::AsyncTlsClient {
+        match self.client.read() {
+            Ok(client) => client.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Rereads the CA after a failed verification, so a rotated `kube-root-ca.crt` is picked
+    /// up by the next call (C12). A CA that does not read keeps the old one.
+    fn reload_ca(&self) {
+        let Ok(client) = Self::client(&self.files.ca) else {
+            tracing::warn!("the cluster CA could not be reread; the old one is kept");
+            return;
+        };
+        match self.client.write() {
+            Ok(mut slot) => *slot = client,
+            Err(poisoned) => *poisoned.into_inner() = client,
+        }
+    }
 }
 
 /// Whether `name` is a Kubernetes object name (RFC 1123 subdomain): it goes into a path.
@@ -407,15 +572,15 @@ pub fn loopback_base(url: &str) -> Result<SocketAddr, FleetError> {
     Ok(SocketAddr::new(ip, port))
 }
 
-#[cfg(feature = "tools")]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[cfg(feature = "tools")]
 impl AgonesFleet {
-    /// The fleet `fleet` in `namespace`, through the API at `base` (`http://` to loopback only),
-    /// whose servers run the image `image`; each allocation is bounded by `timeout`.
+    /// The fleet `fleet` in `namespace`, through the API at `base` (`http://` to loopback only,
+    /// `kubectl proxy`), whose servers run the image `image`; each allocation is bounded by
+    /// `timeout`. `tools` builds only (ruling R2).
+    #[cfg(feature = "tools")]
     pub fn new(
         base: &str,
         namespace: &str,
@@ -423,13 +588,41 @@ impl AgonesFleet {
         image: ImageDigest,
         timeout: Duration,
     ) -> Result<Self, FleetError> {
-        let api = loopback_base(base)?;
+        let addr = loopback_base(base)?;
+        let api = Api::Proxy {
+            addr,
+            host: addr.to_string(),
+        };
+        Self::with_api(api, namespace, fleet, image, timeout)
+    }
+
+    /// The fleet `fleet` in `namespace` through the API server at `api` (from
+    /// [`in_cluster_address`]) over TLS, trusting only the CA in `files.ca` and signing in
+    /// with the token in `files.token` (C11, C12). The CA must read at start.
+    pub fn in_cluster(
+        api: SocketAddr,
+        files: ServiceAccountFiles,
+        namespace: &str,
+        fleet: &str,
+        image: ImageDigest,
+        timeout: Duration,
+    ) -> Result<Self, FleetError> {
+        let api = Api::InCluster(InClusterApi::new(api, files)?);
+        Self::with_api(api, namespace, fleet, image, timeout)
+    }
+
+    fn with_api(
+        api: Api,
+        namespace: &str,
+        fleet: &str,
+        image: ImageDigest,
+        timeout: Duration,
+    ) -> Result<Self, FleetError> {
         if !valid_name(namespace) || !valid_name(fleet) {
             return Err(FleetError::Malformed);
         }
         Ok(Self {
             api,
-            host: api.to_string(),
             namespace: namespace.into(),
             fleet: fleet.into(),
             image,
@@ -464,8 +657,9 @@ impl AgonesFleet {
         .into_bytes()
     }
 
-    /// One request and its reply's status and body, by `deadline`.
-    async fn call(
+    /// One request and its reply's status and body, by `deadline`. A general call path
+    /// (method, path, body) for every API call the services make (C15).
+    pub async fn call(
         &self,
         method: &str,
         path: &str,
@@ -483,43 +677,78 @@ impl AgonesFleet {
         path: &str,
         body: &[u8],
     ) -> Result<(u16, Vec<u8>), FleetError> {
-        let mut tcp = tokio::net::TcpStream::connect(self.api)
-            .await
-            .map_err(|_| FleetError::Unreachable)?;
-        let mut out = request_head(
-            method,
-            path,
-            &self.host,
-            &[
-                ("content-type", "application/json"),
-                ("accept", "application/json"),
-                ("connection", "close"),
-            ],
-            body.len(),
-        );
-        out.extend_from_slice(body);
-        tcp.write_all(&out)
-            .await
-            .map_err(|_| FleetError::Unreachable)?;
-        let mut reader = ResponseReader::new(MAX_REPLY_BYTES);
-        let mut status = None;
-        let mut reply = Vec::new();
-        let mut buf = [0u8; 8192];
-        loop {
-            while let Some(event) = reader.next_event().map_err(|_| FleetError::Malformed)? {
-                match event {
-                    Event::Head(head) => status = Some(head.status),
-                    Event::Body(bytes) => reply.extend_from_slice(&bytes),
-                    Event::End { .. } => {
-                        return status.map(|s| (s, reply)).ok_or(FleetError::Malformed);
+        const HEADERS: [(&str, &str); 3] = [
+            ("content-type", "application/json"),
+            ("accept", "application/json"),
+            ("connection", "close"),
+        ];
+        match &self.api {
+            #[cfg(feature = "tools")]
+            Api::Proxy { addr, host } => {
+                let tcp = tokio::net::TcpStream::connect(addr)
+                    .await
+                    .map_err(|_| FleetError::Unreachable)?;
+                let mut out = request_head(method, path, host, &HEADERS, body.len());
+                out.extend_from_slice(body);
+                exchange(tcp, &out).await
+            }
+            Api::InCluster(api) => {
+                // Reread before every call: kubelet rotates the projected token (C12).
+                let bearer = Bearer::read(&api.files.token)?;
+                let tcp = tokio::net::TcpStream::connect(api.addr)
+                    .await
+                    .map_err(|_| FleetError::Unreachable)?;
+                let tls = match api.current().connect(&api.server_name, tcp).await {
+                    Ok(tls) => tls,
+                    Err(euc_tls::TlsError::Handshake(_)) => {
+                        tracing::warn!("the fleet API's certificate was refused");
+                        api.reload_ca();
+                        return Err(FleetError::Unreachable);
                     }
+                    Err(_) => return Err(FleetError::Unreachable),
+                };
+                let mut headers = HEADERS.to_vec();
+                headers.push(("authorization", bearer.0.as_str()));
+                let mut out = request_head(method, path, &api.host, &headers, body.len());
+                drop(bearer);
+                out.extend_from_slice(body);
+                let (status, reply) = exchange(tls, &out).await?;
+                if matches!(status, 401 | 403) {
+                    return Err(FleetError::Unauthorized);
+                }
+                Ok((status, reply))
+            }
+        }
+    }
+}
+
+/// Writes `request` to `stream` and reads one HTTP/1.1 reply: its status and body.
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    request: &[u8],
+) -> Result<(u16, Vec<u8>), FleetError> {
+    stream
+        .write_all(request)
+        .await
+        .map_err(|_| FleetError::Unreachable)?;
+    let mut reader = ResponseReader::new(MAX_REPLY_BYTES);
+    let mut status = None;
+    let mut reply = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        while let Some(event) = reader.next_event().map_err(|_| FleetError::Malformed)? {
+            match event {
+                Event::Head(head) => status = Some(head.status),
+                Event::Body(bytes) => reply.extend_from_slice(&bytes),
+                Event::End { .. } => {
+                    return status.map(|s| (s, reply)).ok_or(FleetError::Malformed);
                 }
             }
-            match tcp.read(&mut buf).await {
-                Ok(0) => reader.close(true),
-                Ok(n) => reader.push(&buf[..n]),
-                Err(_) => reader.close(false),
-            }
+        }
+        match stream.read(&mut buf).await {
+            Ok(0) => reader.close(true),
+            Ok(n) => reader.push(&buf[..n]),
+            Err(_) => reader.close(false),
         }
     }
 }
@@ -569,7 +798,6 @@ pub fn read_allocation(body: &[u8]) -> Result<AllocationReply, FleetError> {
     })
 }
 
-#[cfg(feature = "tools")]
 #[tonic::async_trait]
 impl Fleet for AgonesFleet {
     async fn allocate(&self, request: &AllocationRequest) -> Result<FleetServer, FleetError> {

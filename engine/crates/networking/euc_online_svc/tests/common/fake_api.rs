@@ -1,5 +1,6 @@
 //! A scripted Kubernetes API on loopback for `AgonesFleet` (ONLN-05, ruling R4.3): it answers
-//! each request with the next scripted reply and records every request it received.
+//! each request with the next scripted reply and records every request it received. Plain, as
+//! `kubectl proxy` is, or over TLS with a given certificate, as the API server is (ONLN-18).
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
@@ -17,10 +18,11 @@ pub enum Reply {
     Hang(Duration),
 }
 
-/// A request as received: its request line and its body.
+/// A request as received: its request line, its whole head and its body.
 #[derive(Clone, Debug)]
 pub struct Received {
     pub line: String,
+    pub head: String,
     pub body: Vec<u8>,
 }
 
@@ -32,21 +34,41 @@ pub struct FakeApi {
 impl FakeApi {
     /// Answers with `replies` in order, then 500 to anything more.
     pub fn start(replies: Vec<Reply>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::serve("127.0.0.1", replies, None)
+    }
+
+    /// The same over TLS on `ip` (`127.0.0.1` or `::1`), presenting `cert`. A connection whose
+    /// handshake fails is not recorded and takes no reply.
+    pub fn start_tls(ip: &str, replies: Vec<Reply>, cert: &euc_tls::SelfSigned) -> Self {
+        let tls = euc_tls::TlsServer::from_pem(cert.cert_pem.as_bytes(), cert.key_pem.as_bytes())
+            .unwrap();
+        Self::serve(ip, replies, Some(tls))
+    }
+
+    fn serve(ip: &str, replies: Vec<Reply>, tls: Option<euc_tls::TlsServer>) -> Self {
+        let listener = TcpListener::bind((ip, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let received = Arc::new(Mutex::new(Vec::new()));
         let log = received.clone();
         thread::spawn(move || {
             let mut replies = replies.into_iter();
             for stream in listener.incoming() {
-                let Ok(mut tcp) = stream else { return };
+                let Ok(tcp) = stream else { return };
                 let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut tcp: Box<dyn ReadWrite> = match &tls {
+                    Some(tls) => match tls.accept(tcp) {
+                        Ok(stream) => Box::new(stream),
+                        Err(_) => continue,
+                    },
+                    None => Box::new(tcp),
+                };
                 let Some(request) = read_request(&mut tcp) else {
                     continue;
                 };
                 log.lock().unwrap().push(request);
                 match replies.next().unwrap_or(Reply::Json(500, "{}".into())) {
                     Reply::Json(status, body) => {
+                        let _ = tcp.flush();
                         let _ = tcp.write_all(
                             format!(
                                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
@@ -77,7 +99,10 @@ impl FakeApi {
     }
 }
 
-fn read_request(tcp: &mut std::net::TcpStream) -> Option<Received> {
+trait ReadWrite: Read + Write + Send {}
+impl<T: Read + Write + Send> ReadWrite for T {}
+
+fn read_request(tcp: &mut Box<dyn ReadWrite>) -> Option<Received> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
     while !buf.ends_with(b"\r\n\r\n") {
@@ -96,6 +121,7 @@ fn read_request(tcp: &mut std::net::TcpStream) -> Option<Received> {
     tcp.read_exact(&mut body).ok()?;
     Some(Received {
         line: head.lines().next().unwrap_or_default().to_string(),
+        head,
         body,
     })
 }

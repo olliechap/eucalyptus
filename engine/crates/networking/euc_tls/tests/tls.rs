@@ -89,3 +89,44 @@ fn bad_pem_is_a_config_error() {
     assert!(!format!("{cert:?}").contains("PRIVATE"));
     assert!(!format!("{:?}", TlsRoots::Pem(cert.cert_pem.into_bytes())).contains("BEGIN"));
 }
+
+/// C16: a local CA issues leaves a client trusting only the CA accepts, by DNS name and by IP;
+/// a second leaf from the CA reloaded from its PEM is trusted too; another CA's roots refuse
+/// them; and a CA reloaded under another name or with another key is refused.
+#[test]
+fn a_local_ca_issues_leaves_its_root_trusts() {
+    let ca = euc_tls::LocalCa::new("euc local test CA").unwrap();
+    let roots = TlsRoots::Pem(ca.cert_pem.clone().into_bytes());
+    let client = TlsClient::new(&roots).unwrap();
+    let leaf = ca.issue(&["services.example", "127.0.0.1"]).unwrap();
+    for name in ["services.example", "127.0.0.1"] {
+        let (port, server) = echo_server(&leaf);
+        let mut tls = client.connect(name, tcp(port)).unwrap();
+        tls.write_all(b"ca").unwrap();
+        let mut back = Vec::new();
+        tls.read_to_end(&mut back).unwrap();
+        assert_eq!(back, b"ca", "{name}");
+        server.join().unwrap().unwrap();
+    }
+    // A CA reloaded from its files issues leaves the same root trusts.
+    let again = euc_tls::LocalCa::from_pem("euc local test CA", &ca.cert_pem, &ca.key_pem).unwrap();
+    let second = again.issue(&["services.example"]).unwrap();
+    let (port, server) = echo_server(&second);
+    client.connect("services.example", tcp(port)).unwrap().close().unwrap();
+    let _ = server.join();
+
+    let other = euc_tls::LocalCa::new("euc local test CA").unwrap();
+    let stranger = TlsClient::new(&TlsRoots::Pem(other.cert_pem.clone().into_bytes())).unwrap();
+    let (port, server) = echo_server(&leaf);
+    let err = stranger.connect("services.example", tcp(port)).unwrap_err();
+    assert!(matches!(err, TlsError::Handshake(_)), "{err:?}");
+    assert_eq!(server.join().unwrap(), None);
+
+    let wrong_name = euc_tls::LocalCa::from_pem("another CA", &ca.cert_pem, &ca.key_pem);
+    assert!(wrong_name.is_err());
+    let wrong_key = euc_tls::LocalCa::from_pem("euc local test CA", &ca.cert_pem, &other.key_pem);
+    assert!(wrong_key.is_err());
+    let shown = format!("{ca:?}");
+    assert!(!shown.contains("PRIVATE") && !shown.contains(ca.key_pem.lines().nth(1).unwrap()));
+    assert!(euc_tls::LocalCa::new("").is_err());
+}

@@ -11,6 +11,8 @@
 //!                 [--settings <file>] [--token-expiry-s 30]
 //!                 [--mint-per-account 6] [--mint-per-server-s 200]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
+//!                 [--fleet agones-in-cluster --fleet-namespace <ns> --fleet-name <fleet>
+//!                  --fleet-image <sha256 hex>]
 //!                 [--fleet agones --fleet-api http://127.0.0.1:8001 --fleet-namespace <ns>
 //!                  --fleet-name <fleet> --fleet-image <sha256 hex>]   (tools builds only)
 //! ```
@@ -20,9 +22,13 @@
 //! `euc_online_svc::tls::read_tls_key_file`'s rules for a Kubernetes Secret volume, and both
 //! files are reread every minute, so a rotated pair is served without a restart.
 //!
-//! Sessions run on `--session-server` (a static fleet), or with `--fleet agones` on a local
-//! Agones cluster through `kubectl proxy` (ONLN-05): plain HTTP to a loopback `--fleet-api`
-//! only, in a `tools` build listening only on loopback. The cluster's game servers run the
+//! Sessions run on `--session-server` (a static fleet), or on an Agones fleet. With `--fleet
+//! agones-in-cluster` (ONLN-18) the services run in the cluster and reach the Kubernetes API at
+//! `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` (an IP address and a port) over TLS,
+//! trusting only the projected `ca.crt` and signing in with the projected service-account token
+//! under `/var/run/secrets/kubernetes.io/serviceaccount`, reread before every call. With
+//! `--fleet agones` they reach a local cluster through `kubectl proxy` (ONLN-05): plain HTTP to
+//! a loopback `--fleet-api` only, in a `tools` build listening only on loopback. The cluster's game servers run the
 //! image `--fleet-image` and carry the label `eucalyptus.dev/fleet: <--fleet-name>`, one Agones
 //! `Fleet` per region (`cluster/up.sh`). `online.allocation_timeout_s` bounds each allocation.
 //!
@@ -231,61 +237,83 @@ fn platforms(args: &Args) -> Result<Platforms, String> {
     Ok(platforms.with(Arc::new(euc_online_svc::DevAuth::new(key))))
 }
 
-/// The Agones fleet `--fleet agones` names, on a `tools` build listening only on loopback
-/// (ruling R2.2); `None` for the static fleet.
-#[cfg(feature = "tools")]
+/// The fleet `--fleet` names, or `None` for the static fleet: `agones-in-cluster`, the
+/// deployment mode, through the Kubernetes API over TLS as the pod's service account
+/// (ONLN-18); or `agones`, through `kubectl proxy` on a loopback `--fleet-api`, in a `tools`
+/// build listening only on loopback (ONLN-05 ruling R2).
 fn fleet(
     args: &Args,
     config: euc_online_svc::fleet::FleetConfig,
 ) -> Result<Option<Arc<dyn euc_online_svc::fleet::Fleet>>, String> {
+    use euc_online_svc::fleet::{in_cluster_address, AgonesFleet, ServiceAccountFiles};
     let f = &args.fleet;
     if !f.any() {
         return Ok(None);
     }
-    if f.kind.as_deref() != Some("agones") {
-        return Err("--fleet is agones".into());
-    }
-    for addr in [args.listen, args.health] {
-        if !euc_online_svc::is_loopback(addr.ip()) {
-            return Err(format!(
-                "--fleet agones listens only on loopback, but {addr} is not"
-            ));
+    let kind = f.kind.as_deref().unwrap_or_default();
+    let need = |v: &Option<String>, name: &str| v.clone().ok_or(format!("--fleet {kind} needs {name}"));
+    let namespace = f.namespace.as_deref().unwrap_or("default");
+    let fleet = match kind {
+        "agones-in-cluster" => {
+            // No URL: the API is the cluster's own, so no flag can point the token elsewhere.
+            if f.api.is_some() {
+                return Err("--fleet agones-in-cluster takes no --fleet-api".into());
+            }
+            let var = |name: &str| std::env::var(name).ok();
+            let api = in_cluster_address(
+                var("KUBERNETES_SERVICE_HOST").as_deref(),
+                var("KUBERNETES_SERVICE_PORT").as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            AgonesFleet::in_cluster(
+                api,
+                ServiceAccountFiles::default(),
+                namespace,
+                &need(&f.name, "--fleet-name")?,
+                image(&need(&f.image, "--fleet-image")?)?,
+                config.allocation_timeout,
+            )
+            .map_err(|e| format!("--fleet agones-in-cluster: {e}"))?
         }
-    }
-    let need =
-        |v: &Option<String>, name: &str| v.clone().ok_or(format!("--fleet agones needs {name}"));
-    let image = need(&f.image, "--fleet-image")?;
+        #[cfg(feature = "tools")]
+        "agones" => {
+            for addr in [args.listen, args.health] {
+                if !euc_online_svc::is_loopback(addr.ip()) {
+                    return Err(format!(
+                        "--fleet agones listens only on loopback, but {addr} is not"
+                    ));
+                }
+            }
+            AgonesFleet::new(
+                &need(&f.api, "--fleet-api")?,
+                namespace,
+                &need(&f.name, "--fleet-name")?,
+                image(&need(&f.image, "--fleet-image")?)?,
+                config.allocation_timeout,
+            )
+            .map_err(|e| format!("--fleet-api: {e}"))?
+        }
+        #[cfg(not(feature = "tools"))]
+        "agones" => return Err("--fleet agones needs a build with the tools feature".into()),
+        _ => return Err("--fleet is agones-in-cluster or agones".into()),
+    };
+    Ok(Some(Arc::new(fleet)))
+}
+
+/// `--fleet-image`: 64 lowercase hex characters.
+fn image(hex: &str) -> Result<euc_online::ImageDigest, String> {
     let mut digest = [0u8; 32];
-    if image.len() != 64
-        || !image
+    if hex.len() != 64
+        || !hex
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
         return Err("--fleet-image is 64 lowercase hex characters".into());
     }
     for (i, d) in digest.iter_mut().enumerate() {
-        *d = u8::from_str_radix(&image[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
+        *d = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
     }
-    let fleet = euc_online_svc::fleet::AgonesFleet::new(
-        &need(&f.api, "--fleet-api")?,
-        f.namespace.as_deref().unwrap_or("default"),
-        &need(&f.name, "--fleet-name")?,
-        euc_online::ImageDigest(digest),
-        config.allocation_timeout,
-    )
-    .map_err(|e| format!("--fleet-api: {e}"))?;
-    Ok(Some(Arc::new(fleet)))
-}
-
-#[cfg(not(feature = "tools"))]
-fn fleet(
-    args: &Args,
-    _config: euc_online_svc::fleet::FleetConfig,
-) -> Result<Option<Arc<dyn euc_online_svc::fleet::Fleet>>, String> {
-    if args.fleet.any() {
-        return Err("--fleet needs a build with the tools feature".into());
-    }
-    Ok(None)
+    Ok(euc_online::ImageDigest(digest))
 }
 
 #[cfg(feature = "tools")]
