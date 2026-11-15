@@ -1385,4 +1385,57 @@ mod tests {
         );
         assert_eq!(got.concat(), payloads, "every datagram, in order");
     }
+
+    /// TRAN-27 (C9): how many datagrams a receive buffer holds before the kernel drops, and the
+    /// kernel's bytes per datagram (`SO_MEMINFO`'s receive allocation over the queue), for 48-byte
+    /// flood datagrams and 100-byte inputs, at 1 to 16 MB granted. 1 to 4 MB are asked with
+    /// SO_RCVBUF (skipped where `rmem_max` caps them); 8 and 16 MB are forced.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    #[ignore = "a benchmark"]
+    fn bench_datagrams_per_buffer() {
+        let mb = 1usize << 20;
+        let tx = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        for (granted_mb, forced) in [(1, false), (2, false), (4, false), (8, true), (16, true)] {
+            let want = granted_mb * mb;
+            for payload in [48usize, 100] {
+                let options = UdpOptions {
+                    recv_buffer: (!forced).then_some(want),
+                    ..UdpOptions::default()
+                };
+                let rx = open_udp(SocketAddr::from(LOCAL), options).unwrap();
+                if forced {
+                    if let Err(e) = rx.force_recv_buffer(want) {
+                        println!("{granted_mb} MB forced: skipped ({e})");
+                        continue;
+                    }
+                }
+                let granted = rx.granted_buffer_sizes().unwrap().1;
+                if granted != want {
+                    println!("{granted_mb} MB asked: skipped, granted {granted} bytes (rmem_max)");
+                    continue;
+                }
+                let to = rx.local_addr().unwrap();
+                let data = vec![0u8; payload];
+                let mut queued = 0u64;
+                let mut bytes_at_full = 0u64;
+                loop {
+                    let before = rx.os_queued_bytes().unwrap();
+                    tx.send_to(&data, to).unwrap();
+                    if rx.os_dropped().unwrap() > 0 {
+                        bytes_at_full = before;
+                        break;
+                    }
+                    queued += 1;
+                    assert!(queued < 10_000_000);
+                }
+                println!(
+                    "{granted_mb} MB granted ({}), {payload}-byte datagrams: {queued} queued before \
+                     the first drop, {bytes_at_full} bytes allocated, {:.0} bytes a datagram",
+                    if forced { "forced" } else { "SO_RCVBUF" },
+                    bytes_at_full as f64 / queued.max(1) as f64
+                );
+            }
+        }
+    }
 }

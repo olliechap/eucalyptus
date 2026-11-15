@@ -365,6 +365,15 @@ impl Endpoint {
         self.io.os_dropped_per_thread(out)
     }
 
+    /// Test-only (TRAN-27): forces every socket's receive buffer to `bytes` past
+    /// `net.core.rmem_max` (SO_RCVBUFFORCE, which needs CAP_NET_ADMIN) and returns the size
+    /// granted, which a bench must check equals `bytes`. Shipped code never does this.
+    #[cfg(feature = "test-net")]
+    #[doc(hidden)]
+    pub fn force_recv_buffer(&mut self, bytes: usize) -> std::io::Result<usize> {
+        self.io.force_recv_buffer(bytes)
+    }
+
     /// Datagrams the IO threads have received that `poll` has not read yet. For load benches.
     #[doc(hidden)]
     pub fn queued_datagrams(&self) -> usize {

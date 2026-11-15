@@ -1042,6 +1042,18 @@ impl DatagramIo for ServerUdpIo {
         })
     }
 
+    #[cfg(feature = "test-net")]
+    fn force_recv_buffer(&mut self, bytes: usize) -> io::Result<usize> {
+        for socket in self.sockets.iter().flatten() {
+            socket.force_recv_buffer(bytes)?;
+        }
+        let first = self.sockets.iter().flatten().next();
+        let granted = first.map_or(Ok((0, 0)), |s| s.granted_buffer_sizes())?;
+        self.buffers = first.map_or(Ok((0, 0)), |s| s.buffer_sizes())?;
+        self.granted = granted;
+        Ok(granted.1)
+    }
+
     fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
         let n = out.len().min(self.sockets.len());
         for (i, slot) in out[..n].iter_mut().enumerate() {
@@ -1820,5 +1832,111 @@ mod tests {
             1,
             "never past the slice"
         );
+    }
+
+    /// TRAN-27 (C9, D3): where an IO thread's time per datagram goes under a flood. Receive is
+    /// `poll_datagrams` on loopback in batches of 64; then each step of `deliver` alone (the
+    /// per-source budget, the confirmed lookup, the per-IP budget), and `deliver` whole, over
+    /// the bench's port-rotating (256 ports of one IP) and distributed (255 IPs) floods.
+    #[test]
+    #[ignore = "a benchmark"]
+    fn bench_io_thread_drop_path() {
+        const N: usize = 1 << 20;
+        let ns = |start: Instant, n: usize| start.elapsed().as_nanos() as f64 / n as f64;
+        // Receive.
+        let rx = peer();
+        let to = rx.local_addr().unwrap();
+        let tx = peer();
+        let mut work: Vec<DatagramBuf> = (0..IO_BATCH)
+            .map(|_| DatagramBuf::new(MAX_DATAGRAM))
+            .collect();
+        let (mut received, mut spent) = (0usize, Duration::ZERO);
+        let d = [0u8; 48];
+        while received < N / 4 {
+            for _ in 0..2048 {
+                tx.send_to(&d, to).unwrap();
+            }
+            let start = Instant::now();
+            loop {
+                let n = rx.poll_datagrams(&mut work).unwrap();
+                received += n;
+                if n == 0 {
+                    break;
+                }
+            }
+            spent += start.elapsed();
+        }
+        let recv_ns = spent.as_nanos() as f64 / received as f64;
+        let config = TransportConfig::default();
+        let l = limits(&config, io_slots(&config, 1) - IO_BATCH);
+        for (pattern, from) in [
+            (
+                "port-rotating",
+                (|k: usize| SocketAddr::from(([127, 0, 0, 1], 20_000 + (k % 256) as u16)))
+                    as fn(usize) -> SocketAddr,
+            ),
+            ("distributed", |k: usize| {
+                SocketAddr::from(([127, 1, 0, (k % 255) as u8 + 1], 9000))
+            }),
+        ] {
+            let addrs: Vec<SocketAddr> = (0..4096).map(from).collect();
+            let t0 = Instant::now();
+            let mut admit = admission(l);
+            let start = Instant::now();
+            let mut kept = 0usize;
+            for k in 0..N {
+                kept += usize::from(admit.source.admit(addrs[k % 4096], t0));
+            }
+            let source_ns = ns(start, N);
+            let start = Instant::now();
+            for k in 0..N {
+                kept += usize::from(
+                    admit
+                        .confirmed
+                        .contains(source_key(&admit.hasher, addrs[k % 4096])),
+                );
+            }
+            let confirmed_ns = ns(start, N);
+            let start = Instant::now();
+            for k in 0..N {
+                kept += usize::from(
+                    admit
+                        .ip
+                        .admit(ip_key(&admit.hasher, addrs[k % 4096].ip()), t0),
+                );
+            }
+            let ip_ns = ns(start, N);
+            let inbox_slots = io_slots(&config, 1) - IO_BATCH;
+            let inbox = Inbox::new(inbox_slots, l.unconfirmed_cap);
+            let mut admit = admission(l);
+            let (mut taken, mut stamps) = (
+                Vec::with_capacity(inbox_slots),
+                Vec::with_capacity(inbox_slots),
+            );
+            let mut batch = slots(IO_BATCH, |i| addrs[i]);
+            let start = Instant::now();
+            for b in 0..N / IO_BATCH {
+                for (i, slot) in batch.iter_mut().enumerate() {
+                    slot.fill(addrs[(b * IO_BATCH + i) % 4096], &d[..4]);
+                }
+                inbox.deliver(
+                    &mut batch,
+                    t0 + Duration::from_micros(b as u64 * 40),
+                    &mut admit,
+                );
+                if b % 16 == 15 {
+                    inbox.take(&mut taken, &mut stamps);
+                    inbox.give_back(&mut taken);
+                }
+            }
+            let deliver_ns = ns(start, N);
+            println!(
+                "IO thread drop path, {pattern} flood: receive {recv_ns:.0} ns a datagram \
+                 (poll_datagrams, batches of 64), deliver {deliver_ns:.0} ns of which alone: \
+                 per-source budget {source_ns:.0} ns, confirmed lookup {confirmed_ns:.0} ns, \
+                 per-IP budget {ip_ns:.0} ns ({kept} kept); per datagram in all {:.0} ns",
+                recv_ns + deliver_ns
+            );
+        }
     }
 }

@@ -1653,16 +1653,17 @@ still resent within one RTO plus the allowance.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-19 | todo |
+| P3b | M | TRAN-19 | review |
 
 **Goal.** Filed by TRAN-19's review (F8, `reviews/tran19-pr434-review.md`), on the P3b → P4
 gate. In 5 of 10 runs of ACHT-04's batched UDP bench, one tick's honest inputs were lost behind
 a flood in the OS receive queue: the kernel buffer overran before the one IO thread read it, and
 nothing in the server counted the loss per socket. Count those drops per socket, attribute them,
 and decide the mitigation:
-1. A per-socket kernel drop count: Linux's `SO_RXQ_OVFL`, read as ancillary data on `recvmmsg`,
-   in `SocketInfo` and the `net_*` agent tools, and used by the bench in place of the
-   machine-wide `RcvbufErrors`.
+1. A per-socket kernel drop count: `SO_MEMINFO`'s drop count (`reviews/tran27-plan-review.md`,
+   C1, in place of `SO_RXQ_OVFL`, which only reports drops on a later datagram), in
+   `SocketInfo` and the `net_*` agent tools, and used by the bench in place of the machine-wide
+   `RcvbufErrors`.
 2. A warning at bind when the OS kept less receive buffer than `net.socket_buffer_kb` asked for
    (the buffer is already requested from it; `net.core.rmem_max` caps it), and the `sysctl`
    named in the server deployment docs.
@@ -1677,6 +1678,48 @@ it.
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 
 **Review.** A plan ruling before code. MCP-23's real-UDP run needs this attribution.
+
+**Built (2026-11-15).** Rules: `reviews/tran27-plan-review.md`, C1 to C14 and D1 to D3.
+- **The count (C1 to C4).** `euc_platform`'s `PlatformUdp::os_dropped()` reads
+  `getsockopt(SO_MEMINFO)`'s drop count, widened past its 32-bit wrap; each IO thread reads it
+  once a second (`OS_SAMPLE_EVERY`) so no wrap is missed. `SocketInfo::os_dropped` is the sum
+  over the IO threads' sockets, `None` if any socket has none (`sum_counts`), and a socket
+  whose thread stopped keeps the count it had. `Endpoint::os_dropped_per_thread(&mut [Option<u64>])`
+  gives each thread's, with no allocation. The portable backend reports its one socket. The
+  docs say it is endpoint-wide and unauthenticated, never toward a connection, a ban or
+  anti-cheat, and never a reason to tune anything on its own (C2); it is not in
+  `TransportStats` (C11).
+- **Granted buffers and the bind warning (C5).** `PlatformUdp::granted_buffer_sizes()` halves
+  Linux's and Android's doubled report; `SocketInfo` gains `send_buffer_granted` and
+  `recv_buffer_granted`. `ServerUdpIo::open` warns once when either granted size is below
+  `net.socket_buffer_kb` (`short_buffers`, a pure function), naming `net.core.wmem_max` and
+  `net.core.rmem_max` with the bytes each needs, as host settings, and `os_dropped`. Before,
+  it compared the doubled report and missed a buffer capped at half the request.
+- **The deployment line (C6).** packaging-deployment's "Server images and certification" names
+  the node requirement (at least `net.socket_buffer_kb` × 1024 bytes for both) and
+  online-services' fleet section points at it. No setting text changed.
+- **The tool (C7).** `net_socket_info` (`WorldRead`, version 1): backend, threads, buffers kept
+  and granted, slots, `os_dropped` and `os_dropped_per_thread` (null where unavailable, never
+  0), and every IO-thread drop stage. A loopback endpoint answers `"sockets": null` with a
+  reason. The catalogue is regenerated; MCP-24's Goal says socket counters are not session
+  state.
+- **Forced buffers in tests only (C8, D1).** `euc_platform`'s `test-net` feature
+  (`force_recv_buffer`, `SO_RCVBUFFORCE`) and `euc_transport`'s, which forwards it to
+  `Endpoint::force_recv_buffer`, are enabled only from dev-dependencies: `cargo tree -e normal,features` names `test-net` 0 times for `euc_online`, `euc_transport`, `euc_anticheat`, `euc_netcode` and `euc_replication`, and twice once dev edges are included (ci-logs/tran27-feature-tree.log).
+- **Tests.**
+  - `euc_platform`: `kernel_drops_are_counted_per_socket_before_any_read`,
+    `the_drop_count_widens_across_a_wrap`,
+    `meminfo_is_read_only_when_the_kernel_filled_the_drop_count`,
+    `granted_buffer_sizes_are_comparable_with_the_request`,
+    `a_forced_buffer_is_granted_or_refused`.
+  - `euc_transport`: `kernel_drops_are_reported_per_thread_and_summed` (IO threads stopped,
+    the flood left in the kernel), `os_drop_counts_sum_only_when_every_socket_has_one`,
+    `the_bind_warning_compares_granted_buffers_with_the_request`,
+    `socket_info_on_loopback_has_no_sockets`,
+    `socket_info_reports_a_batched_servers_drop_stages`.
+  - Mutations: MUTATIONS
+- **Measurements (C9).** MEASUREMENTS
+- **D2.** Proposed in the PR for the reviewer's ruling at review; recorded here once ruled.
 
 ## Module rules for implementers
 

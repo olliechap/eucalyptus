@@ -114,6 +114,15 @@ pub trait DatagramIo: Send {
         0
     }
 
+    /// Test-only (TRAN-27): sets every socket's receive buffer to `bytes` past
+    /// `net.core.rmem_max` with SO_RCVBUFFORCE, and returns the size granted. `Unsupported`
+    /// for IO without sockets.
+    #[cfg(feature = "test-net")]
+    #[doc(hidden)]
+    fn force_recv_buffer(&mut self, _bytes: usize) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Datagrams received and waiting for `recv` in IO-thread inboxes. For load benches, which
     /// wait for a tick's datagrams before they time a poll.
     #[doc(hidden)]
@@ -163,6 +172,10 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
     }
     fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
         (**self).os_dropped_per_thread(out)
+    }
+    #[cfg(feature = "test-net")]
+    fn force_recv_buffer(&mut self, bytes: usize) -> std::io::Result<usize> {
+        (**self).force_recv_buffer(bytes)
     }
     fn queued_datagrams(&self) -> usize {
         (**self).queued_datagrams()
@@ -448,6 +461,11 @@ impl<I: DatagramIo> DatagramIo for ConditionedIo<I> {
 
     fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
         self.inner.os_dropped_per_thread(out)
+    }
+
+    #[cfg(feature = "test-net")]
+    fn force_recv_buffer(&mut self, bytes: usize) -> std::io::Result<usize> {
+        self.inner.force_recv_buffer(bytes)
     }
 
     fn queued_datagrams(&self) -> usize {
