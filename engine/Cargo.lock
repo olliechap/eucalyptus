@@ -1509,6 +1509,8 @@ dependencies = [
  "euc_gameplay",
  "euc_math",
  "euc_reflect",
+ "euc_replication",
+ "euc_transport",
  "euc_verify_harness",
  "serde",
  "serde_json",

@@ -26,6 +26,9 @@
 - `runner::MissionRunner` and the `narrative_*` agent surface behind `tools` (NARR-06, review).
 - `mission`: missions in the world, fail rules and retry (GAME-11, review; the WP is in the
   gameplay framework's build spec).
+- `net`: the journal's wire form `NetJournal` on one replicated entity of a global class, the
+  server's `narrative.replicate_journal` system, and a client's `narrative.follow_journal` system
+  and read-only `ReplicatedJournal` (NARR-07, review).
 - **Missing:** game-defined tracks. Settings: 9 keys, 2 live.
 
 ## Work packages
@@ -135,7 +138,7 @@ that plays a sample mission headless with bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NARR-02, REPL-04 | todo |
+| P3b | M | NARR-02, REPL-04 | review |
 
 **Goal.** The journal replicates objective state to clients with late-join catch-up.
 
@@ -144,6 +147,42 @@ that plays a sample mission headless with bots.
 **Done when.** `cargo test -p euc_narrative -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Servers own mission state.
+
+**Built.** `euc_narrative::net`, with `euc_narrative` now depending down on `euc_replication` and
+`euc_transport` (L4 on L3 and L2; no `layers.ron` change).
+- The journal is a resource that evaluates the graph, so it is not itself the replicated
+  component. `NetJournal` is its progress on the wire: the mission id, the cooked graph's content
+  hash, the mission state, the last checkpoint, the sequence tick, and `NetObjectives`, each
+  objective's state (2 bits) and count (16 bits) in the graph's objective order behind a 7-bit
+  length. The codec has no collections, so the list is fixed at `MAX_NET_OBJECTIVES` (64) with a
+  hand-written codec on the field type; the component's own codec is derived, as the registry
+  requires. A full journal is at most 1,755 bits (220 bytes).
+- `#[replicated(stream = event, condition = All)]`, on one entity of the global class
+  `mission_journal` (`register_replication` registers both): every client gets every change on
+  the reliable stream wherever it stands, and a late joiner gets the journal with the entity's
+  spawn. A delta is the default one, the whole value when anything changed.
+- Server: `add_journal_replication` adds `narrative.replicate_journal`, which spawns the entity
+  while a `MissionJournal` resource exists, rewrites `NetJournal` only when progress changed, and
+  despawns it when the mission goes. A mission with more than 64 objectives is not sent at all;
+  `JournalReplication::error` says why.
+- Client: `add_journal_follow` adds `narrative.follow_journal`, which resolves the proxy against
+  the client's own cooked graph into the `ReplicatedJournal` resource (state, objectives with
+  the graph's ids, text and needs, checkpoint, sequence tick). A client whose graph hash differs
+  or that has no graph gets `JournalSync::GraphMismatch` or `UnknownMission` and no view. Clients
+  hold no `MissionJournal`, never evaluate the graph, and send nothing to the server here.
+- Tests: `tests/journal_net.rs` runs a server and clients on a loopback network through the
+  replication cores in spatial relevancy: the late-join test (a client joins after two objectives
+  and a checkpoint and holds exactly the server's journal, then both follow the mission to its
+  end); the same over 20% loss with 80 ms latency and jitter on eight seeds, with progress made
+  while the joiner connects; a retry, the mission ending and a new one starting; a patched and a
+  missing client graph; and the cap at exactly 64. Unit tests cover the list codec at every
+  length, refused lengths, and 10,000 seeded byte strings. Sixteen hand mutations of `net.rs`
+  were each caught.
+- Not built: branch answers (`choices`), the active dialogue line id, and the mission system
+  adding replication by itself (the game's server setup calls `add_journal_replication` after
+  `add_mission_system`).
+- Provisional on: NARR-02, REPL-04, REPL-06 (the global class), REPL-10 (join in progress)
+  (review).
 
 ### NARR-08 Race and challenge definitions
 
