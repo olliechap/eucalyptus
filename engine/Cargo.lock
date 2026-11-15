@@ -1685,6 +1685,7 @@ version = "0.1.0"
 dependencies = [
  "euc_diagnostics",
  "euc_math",
+ "euc_platform",
  "euc_reflect",
  "gilrs",
  "libc",

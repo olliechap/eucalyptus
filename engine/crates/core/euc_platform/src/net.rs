@@ -15,6 +15,7 @@
 
 use std::io;
 use std::net::{SocketAddr, SocketAddrV6, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
@@ -109,6 +110,9 @@ pub struct PlatformUdp {
     socket: UdpSocket,
     /// An IPv6 socket, so IPv4 destinations are sent as IPv4-mapped addresses.
     v6: bool,
+    /// The kernel's drop count, widened past its 32-bit wrap (TRAN-27): its low 32 bits are the
+    /// last raw value read.
+    dropped: AtomicU64,
 }
 
 /// Binds a non-blocking UDP socket. Port 0 picks a free port.
@@ -155,6 +159,7 @@ pub fn open_udp(bind: SocketAddr, options: UdpOptions) -> io::Result<PlatformUdp
     Ok(PlatformUdp {
         socket,
         v6: bind.is_ipv6(),
+        dropped: AtomicU64::new(0),
     })
 }
 
@@ -205,6 +210,57 @@ impl PlatformUdp {
     pub fn buffer_sizes(&self) -> io::Result<(usize, usize)> {
         let socket = socket2::SockRef::from(&self.socket);
         Ok((socket.send_buffer_size()?, socket.recv_buffer_size()?))
+    }
+
+    /// The send and receive buffer sizes the OS granted, comparable with what [`UdpOptions`]
+    /// asked for: Linux and Android report twice what they grant (the doubling is bookkeeping
+    /// room), so their kept sizes are halved here; elsewhere they are as kept (TRAN-27).
+    pub fn granted_buffer_sizes(&self) -> io::Result<(usize, usize)> {
+        let (send, recv) = self.buffer_sizes()?;
+        Ok((granted(send), granted(recv)))
+    }
+
+    /// Datagrams the kernel dropped for this socket since it was opened, from `SO_MEMINFO`'s
+    /// drop count (TRAN-27): a full receive buffer, UDP memory pressure, or a bad checksum. Exact
+    /// at the call, including a burst's tail. `None` where the platform has no per-socket count
+    /// (Windows, macOS and the BSDs) or the kernel does not report it.
+    ///
+    /// The kernel's count wraps at 2^32; each call widens it, so a caller that reads it at least
+    /// once every 2^32 drops (about 50 minutes of a line-rate flood) gets a count that never
+    /// wraps. Any peer can raise it by flooding or by sending bad checksums: it is endpoint-wide
+    /// and unauthenticated, never toward a connection, a ban or anti-cheat, and never a reason
+    /// to change a buffer, a thread count or a budget on its own.
+    pub fn os_dropped(&self) -> Option<u64> {
+        let raw = meminfo::read(self)?.drops;
+        let mut prev = self.dropped.load(Ordering::Relaxed);
+        loop {
+            let next = widen(prev, raw);
+            match self.dropped.compare_exchange_weak(
+                prev,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(next),
+                Err(now) => prev = now,
+            }
+        }
+    }
+
+    /// Bytes the kernel holds in this socket's receive queue now (`SO_MEMINFO`'s receive
+    /// allocation, which counts each datagram's whole kernel buffer, not its payload). `None`
+    /// where [`Self::os_dropped`] is. For measuring how many datagrams a buffer holds (TRAN-27).
+    pub fn os_queued_bytes(&self) -> Option<u64> {
+        meminfo::read(self).map(|m| u64::from(m.queued_bytes))
+    }
+
+    /// Sets the receive buffer past `net.core.rmem_max` with `SO_RCVBUFFORCE`, which needs
+    /// `CAP_NET_ADMIN` (`PermissionDenied` without it). Tests and benches only: shipped code
+    /// never overrides the administrator's cap (TRAN-27, D1). Linux and Android; `Unsupported`
+    /// elsewhere. Check [`Self::granted_buffer_sizes`] afterwards.
+    #[cfg(feature = "test-net")]
+    pub fn force_recv_buffer(&self, bytes: usize) -> io::Result<()> {
+        meminfo::force_recv_buffer(self, bytes)
     }
 
     /// Blocks until the socket is readable or `timeout` passes, and says which. It does not
@@ -411,6 +467,175 @@ mod wait {
             0 => Ok(false),
             _ => Ok(fd.revents & (POLLRDNORM | POLLERR | POLLHUP) != 0),
         }
+    }
+}
+
+/// A buffer size the OS reports, as granted: Linux and Android report twice the size they grant.
+fn granted(kept: usize) -> usize {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        kept / 2
+    } else {
+        kept
+    }
+}
+
+/// The widened count after the kernel's wrapping 32-bit count reads `raw`: `prev`'s low 32 bits
+/// are the last raw value, so the difference mod 2^32 is what was added since (TRAN-27).
+fn widen(prev: u64, raw: u32) -> u64 {
+    prev + u64::from(raw.wrapping_sub(prev as u32))
+}
+
+/// What `SO_MEMINFO` says about a socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemInfo {
+    /// `SK_MEMINFO_DROPS`: the kernel's wrapping drop count.
+    drops: u32,
+    /// `SK_MEMINFO_RMEM_ALLOC`: bytes in the receive queue.
+    queued_bytes: u32,
+}
+
+/// `SO_MEMINFO`'s array, read only if the kernel filled it as far as the drop count: `len` is
+/// the length `getsockopt` returned, in bytes.
+fn meminfo_from(values: &[u32; meminfo::VARS], len: usize) -> Option<MemInfo> {
+    let need = (meminfo::DROPS + 1) * size_of::<u32>();
+    (len >= need && len <= size_of_val(values)).then(|| MemInfo {
+        drops: values[meminfo::DROPS],
+        queued_bytes: values[meminfo::RMEM_ALLOC],
+    })
+}
+
+/// `SO_MEMINFO` on Linux and Android (TRAN-27). `libc` has the `SK_MEMINFO_*` indices on Linux
+/// only and `SO_MEMINFO` on neither, so they are defined here: 55 on every architecture whose
+/// socket options follow asm-generic (x86, ARM, RISC-V, PowerPC among them); MIPS, SPARC and
+/// Alpha number their options otherwise and report `None`.
+mod meminfo {
+    #[cfg(feature = "test-net")]
+    use std::io;
+
+    use super::{MemInfo, PlatformUdp};
+
+    /// Entries in the kernel's array, up to the drop count.
+    pub(super) const VARS: usize = 9;
+    /// `SK_MEMINFO_RMEM_ALLOC`.
+    pub(super) const RMEM_ALLOC: usize = 0;
+    /// `SK_MEMINFO_DROPS`.
+    pub(super) const DROPS: usize = 8;
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    const SO_MEMINFO: libc::c_int = 55;
+    #[cfg(all(
+        feature = "test-net",
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    const SO_RCVBUFFORCE: libc::c_int = 33;
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    pub(super) fn read(udp: &PlatformUdp) -> Option<MemInfo> {
+        use std::os::fd::AsRawFd;
+        let mut values = [0u32; VARS];
+        let mut len = size_of_val(&values) as libc::socklen_t;
+        // SAFETY: `fd` is this socket's open descriptor for the call. `values` is a writable
+        // array of `len` bytes on the stack, and the kernel writes at most `len` bytes and
+        // stores the length it wrote back in `len`; nothing else is read or written.
+        let r = unsafe {
+            libc::getsockopt(
+                udp.socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                SO_MEMINFO,
+                values.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if r != 0 {
+            return None;
+        }
+        super::meminfo_from(&values, len as usize)
+    }
+
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    )))]
+    pub(super) fn read(_udp: &PlatformUdp) -> Option<MemInfo> {
+        None
+    }
+
+    #[cfg(all(
+        feature = "test-net",
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    pub(super) fn force_recv_buffer(udp: &PlatformUdp, bytes: usize) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let value = libc::c_int::try_from(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "buffer too large"))?;
+        // SAFETY: `fd` is this socket's open descriptor; `value` is a live `c_int` and the
+        // length passed is its size.
+        let r = unsafe {
+            libc::setsockopt(
+                udp.socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                SO_RCVBUFFORCE,
+                (&value as *const libc::c_int).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(all(
+        feature = "test-net",
+        not(all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        ))
+    ))]
+    pub(super) fn force_recv_buffer(_udp: &PlatformUdp, _bytes: usize) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "SO_RCVBUFFORCE needs Linux or Android",
+        ))
     }
 }
 
@@ -987,6 +1212,136 @@ mod tests {
         let sock = socket2::SockRef::from(&udp.socket);
         assert_eq!(send, sock.send_buffer_size().unwrap());
         assert_eq!(recv, sock.recv_buffer_size().unwrap());
+    }
+
+    /// TRAN-27: Linux and Android report twice the buffer they grant; the granted sizes are
+    /// comparable with the request.
+    #[test]
+    fn granted_buffer_sizes_are_comparable_with_the_request() {
+        let udp = open_udp(
+            SocketAddr::from(LOCAL),
+            UdpOptions {
+                send_buffer: Some(64 * 1024),
+                recv_buffer: Some(64 * 1024),
+                ..UdpOptions::default()
+            },
+        )
+        .unwrap();
+        let kept = udp.buffer_sizes().unwrap();
+        let granted = udp.granted_buffer_sizes().unwrap();
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert_eq!(granted, (kept.0 / 2, kept.1 / 2));
+            // 64 KB is under every Linux default cap, so it is granted exactly.
+            assert_eq!(granted, (64 * 1024, 64 * 1024));
+        } else {
+            assert_eq!(granted, kept);
+        }
+        assert_eq!(
+            super::granted(8 << 20),
+            if cfg!(any(target_os = "linux", target_os = "android")) {
+                4 << 20
+            } else {
+                8 << 20
+            }
+        );
+    }
+
+    /// TRAN-27: the kernel's 32-bit count widens past its wrap.
+    #[test]
+    fn the_drop_count_widens_across_a_wrap() {
+        let mut widened = 0u64;
+        for raw in [5u32, 5, 4_000_000_000, u32::MAX, 3, 10] {
+            widened = super::widen(widened, raw);
+        }
+        assert_eq!(widened, (1u64 << 32) + 10);
+        assert_eq!(super::widen(0, 0), 0);
+        assert_eq!(super::widen((7u64 << 32) + 100, 99), (8u64 << 32) + 99);
+    }
+
+    /// TRAN-27: `SO_MEMINFO`'s array is read only as far as the kernel filled it.
+    #[test]
+    fn meminfo_is_read_only_when_the_kernel_filled_the_drop_count() {
+        let mut values = [0u32; meminfo::VARS];
+        values[meminfo::DROPS] = 1991;
+        values[meminfo::RMEM_ALLOC] = 8192;
+        for len in [0, 4, 32] {
+            assert_eq!(super::meminfo_from(&values, len), None, "{len} bytes");
+        }
+        for len in [36] {
+            assert_eq!(
+                super::meminfo_from(&values, len),
+                Some(MemInfo {
+                    drops: 1991,
+                    queued_bytes: 8192
+                })
+            );
+        }
+        assert_eq!(
+            super::meminfo_from(&values, 40),
+            None,
+            "longer than the array"
+        );
+    }
+
+    /// TRAN-27: a flood into a small buffer is counted exactly, before any read and after, as
+    /// what was sent and not received. `None` off Linux and Android.
+    #[test]
+    fn kernel_drops_are_counted_per_socket_before_any_read() {
+        let small = UdpOptions {
+            recv_buffer: Some(8 * 1024),
+            ..UdpOptions::default()
+        };
+        let rx = open_udp(SocketAddr::from(LOCAL), small).unwrap();
+        let tx = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let to = rx.local_addr().unwrap();
+        if !cfg!(any(target_os = "linux", target_os = "android")) {
+            assert_eq!(rx.os_dropped(), None);
+            assert_eq!(rx.os_queued_bytes(), None);
+            return;
+        }
+        assert_eq!(rx.os_dropped(), Some(0));
+        let mut sent = 0u64;
+        for i in 0..2000u32 {
+            if tx.send_to(&i.to_le_bytes(), to).unwrap() {
+                sent += 1;
+            }
+        }
+        // Loopback delivers in the send call, so the queue and the count are final now.
+        let dropped = rx.os_dropped().unwrap();
+        assert!(dropped > 0, "an 8 KB buffer cannot hold 2,000 datagrams");
+        assert!(rx.os_queued_bytes().unwrap() > 0);
+        let mut bufs: Vec<DatagramBuf> = (0..64).map(|_| DatagramBuf::new(64)).collect();
+        let mut received = 0u64;
+        loop {
+            let n = rx.poll_datagrams(&mut bufs).unwrap();
+            if n == 0 {
+                break;
+            }
+            received += n as u64;
+        }
+        assert_eq!(rx.os_dropped(), Some(dropped), "reading drops nothing more");
+        assert_eq!(dropped + received, sent);
+        assert_eq!(rx.os_queued_bytes(), Some(0));
+    }
+
+    /// TRAN-27: tests may force a buffer past `rmem_max`, with `CAP_NET_ADMIN`; without it the
+    /// call says so and nothing changes.
+    #[cfg(feature = "test-net")]
+    #[test]
+    fn a_forced_buffer_is_granted_or_refused() {
+        let udp = open_udp(SocketAddr::from(LOCAL), UdpOptions::default()).unwrap();
+        let before = udp.granted_buffer_sizes().unwrap().1;
+        match udp.force_recv_buffer(8 << 20) {
+            Ok(()) => assert_eq!(udp.granted_buffer_sizes().unwrap().1, 8 << 20),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                println!("skipped: no CAP_NET_ADMIN ({e}); kept {before} bytes");
+                assert_eq!(udp.granted_buffer_sizes().unwrap().1, before);
+            }
+            Err(e) if !cfg!(any(target_os = "linux", target_os = "android")) => {
+                assert_eq!(e.kind(), io::ErrorKind::Unsupported)
+            }
+            Err(e) => panic!("{e}"),
+        }
     }
 
     #[test]

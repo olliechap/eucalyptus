@@ -33,6 +33,9 @@ const DRAIN_HZ: usize = IO_DRAIN_HZ as usize;
 /// How long an IO thread waits for a datagram before it looks at its stop flag. A constant, not
 /// a setting: it bounds how long dropping the IO blocks.
 const IO_WAIT: Duration = Duration::from_millis(50);
+/// How often an IO thread reads its socket's kernel drop count, so the count's 32-bit wrap is
+/// never missed (TRAN-27).
+const OS_SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// An IO thread logs a socket error at most this often.
 const WARN_EVERY: Duration = Duration::from_secs(1);
 /// Sources each IO thread's budget table tracks (TRAN-17): fixed at thread start, so it never
@@ -483,6 +486,31 @@ fn limits(config: &TransportConfig, inbox_slots: usize) -> Limits {
     }
 }
 
+/// The bind warning when the OS granted less than `net.socket_buffer_kb` asked for, send or
+/// receive (TRAN-27): `granted` is comparable with `asked`
+/// ([`PlatformUdp::granted_buffer_sizes`]). `None` when both were granted in full.
+fn short_buffers(asked: usize, granted: (usize, usize)) -> Option<String> {
+    let (send, recv) = granted;
+    if send >= asked && recv >= asked {
+        return None;
+    }
+    Some(format!(
+        "net.socket_buffer_kb asked for {} KB a socket; the OS granted {} KB to send and {} KB \
+         to receive. These are host settings: raise net.core.wmem_max and net.core.rmem_max to \
+         at least {asked} bytes on every host that runs this server. SocketInfo::os_dropped \
+         counts the datagrams a short receive buffer costs.",
+        asked / 1024,
+        send / 1024,
+        recv / 1024,
+    ))
+}
+
+/// The sum of the sockets' kernel drop counts, or `None` if any socket has none: never a sum
+/// that leaves sockets out (TRAN-27).
+fn sum_counts(counts: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    counts.sum()
+}
+
 /// Counts an IO thread out of its loop however it ends.
 struct Running(Arc<AtomicUsize>);
 
@@ -537,8 +565,12 @@ pub struct ServerUdpIo {
     out_meta: [(SocketAddr, usize); IO_BATCH],
     out_len: usize,
     dscp: bool,
-    /// The send and receive buffers the OS kept, read once at bind.
+    /// The send and receive buffers the OS kept, and as granted, read once at bind.
     buffers: (usize, usize),
+    granted: (usize, usize),
+    /// Per thread, its socket's kernel drop count when the thread stopped and its socket
+    /// closed, so the count is kept (TRAN-27).
+    retired: Vec<Option<u64>>,
     /// Preallocated slots per IO thread: its receive batch and its inbox (TRAN-19).
     slots: usize,
     send_dropped: u64,
@@ -620,18 +652,11 @@ impl ServerUdpIo {
         let (first, dscp) = open_marked(addr, base, dscp)?;
         let addr = first.local_addr()?;
         let buffers = first.buffer_sizes()?;
-        if let Some(asked) = buffer {
-            let (send, recv) = buffers;
-            if send < asked || recv < asked {
-                tracing::warn!(
-                    target: "euc.transport",
-                    "net.socket_buffer_kb asked for {} KB; the OS kept {}/{} KB. On Linux, raise \
-                     net.core.wmem_max and net.core.rmem_max.",
-                    asked / 1024,
-                    send / 1024,
-                    recv / 1024
-                );
-            }
+        let granted = first.granted_buffer_sizes()?;
+        if let Some(asked) = buffer
+            && let Some(short) = short_buffers(asked, granted)
+        {
+            tracing::warn!(target: "euc.transport", "{short}");
         }
         let mut sockets = vec![Arc::new(first)];
         for _ in 1..threads {
@@ -664,6 +689,8 @@ impl ServerUdpIo {
             out_len: 0,
             dscp,
             buffers,
+            granted,
+            retired: vec![None; threads],
             slots: inbox_slots + IO_BATCH,
             send_dropped: 0,
             confirmed: Arc::new(Confirmed {
@@ -731,6 +758,14 @@ impl ServerUdpIo {
     }
 
     /// Notices IO threads that ended: logs once, lowers `threads_alive` and closes the socket.
+    /// IO thread `i`'s socket's kernel drop count: live, or as it was when the socket closed.
+    fn thread_os_dropped(&self, i: usize) -> Option<u64> {
+        match &self.sockets[i] {
+            Some(socket) => socket.os_dropped(),
+            None => self.retired[i],
+        }
+    }
+
     fn reap(&mut self) {
         for i in 0..self.threads.len() {
             if !self.threads[i]
@@ -749,6 +784,7 @@ impl ServerUdpIo {
                 "network IO thread {i} stopped; its socket is closed and its peers move to the \
                  other sockets"
             );
+            self.retired[i] = self.sockets[i].as_ref().and_then(|s| s.os_dropped());
             self.sockets[i] = None;
             self.alive -= 1;
         }
@@ -876,9 +912,16 @@ fn io_thread(
             tracing::warn!(target: "euc.transport", "network IO thread {index}: {e}");
         }
     };
+    let mut sampled = Instant::now();
     while !stop.load(Ordering::Acquire) {
         if inbox.end.load(Ordering::Relaxed) {
             return;
+        }
+        // The kernel's drop count wraps at 2^32; reading it once a second keeps the widened
+        // count exact under any flood (TRAN-27).
+        if sampled.elapsed() >= OS_SAMPLE_EVERY {
+            sampled = Instant::now();
+            let _ = socket.os_dropped();
         }
         match socket.wait_readable(IO_WAIT) {
             Ok(true) => {}
@@ -971,6 +1014,7 @@ impl DatagramIo for ServerUdpIo {
 
     fn socket_info(&self) -> Option<SocketInfo> {
         let (send_buffer, recv_buffer) = self.buffers;
+        let os_dropped = sum_counts((0..self.sockets.len()).map(|i| self.thread_os_dropped(i)));
         let sum = |f: fn(&Inbox) -> &AtomicU64| -> u64 {
             self.inboxes
                 .iter()
@@ -983,6 +1027,9 @@ impl DatagramIo for ServerUdpIo {
             threads_alive: self.alive,
             send_buffer,
             recv_buffer,
+            send_buffer_granted: self.granted.0,
+            recv_buffer_granted: self.granted.1,
+            os_dropped,
             dscp: self.dscp,
             io_slots: self.slots,
             io_dropped: sum(|i| &i.dropped),
@@ -993,6 +1040,14 @@ impl DatagramIo for ServerUdpIo {
             io_errors: sum(|i| &i.errors),
             send_dropped: self.send_dropped,
         })
+    }
+
+    fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
+        let n = out.len().min(self.sockets.len());
+        for (i, slot) in out[..n].iter_mut().enumerate() {
+            *slot = self.thread_os_dropped(i);
+        }
+        n
     }
 
     /// Builds the next confirmed table from `addrs` and publishes it now, or at the next pump
@@ -1696,5 +1751,74 @@ mod tests {
             (0, 0, 0, 0)
         );
         assert_eq!(io.queued_datagrams(), 150 * 17);
+    }
+
+    /// TRAN-27: a sum of per-socket counts is `None` when any socket has none, never partial.
+    #[test]
+    fn os_drop_counts_sum_only_when_every_socket_has_one() {
+        assert_eq!(sum_counts([Some(3), Some(4)].into_iter()), Some(7));
+        assert_eq!(sum_counts([Some(3), None].into_iter()), None);
+        assert_eq!(sum_counts([None, Some(3)].into_iter()), None);
+        assert_eq!(sum_counts([Some(0)].into_iter()), Some(0));
+    }
+
+    /// TRAN-27: the bind warning compares what the OS granted, send and receive, with the
+    /// request.
+    #[test]
+    fn the_bind_warning_compares_granted_buffers_with_the_request() {
+        let mb = 1 << 20;
+        // The plan review's probe: 8 MB asked and forced, 16 MB kept, 8 MB granted.
+        assert_eq!(short_buffers(8 * mb, (8 * mb, 8 * mb)), None);
+        assert_eq!(short_buffers(2 * mb, (2 * mb, 2 * mb)), None, "exact");
+        // rmem_max at 1 MB: Linux keeps (reports) 2 MB, which is 1 MB granted.
+        let halved = short_buffers(2 * mb, (2 * mb, mb)).unwrap();
+        assert!(halved.contains("granted 2048 KB to send and 1024 KB to receive"));
+        assert!(halved.contains("net.core.rmem_max"));
+        assert!(halved.contains("at least 2097152 bytes"));
+        assert!(
+            short_buffers(2 * mb, (mb, 2 * mb)).is_some(),
+            "send is compared"
+        );
+        // A platform that does not double: what it keeps is what it grants.
+        assert_eq!(short_buffers(mb, (mb, mb)), None);
+    }
+
+    /// TRAN-27: each IO thread's socket reports its own kernel drop count, and `SocketInfo`
+    /// sums them. The threads are stopped first, so the flood stays in the kernel.
+    #[test]
+    fn kernel_drops_are_reported_per_thread_and_summed() {
+        let threads = if reuse_port_balances() { 2 } else { 1 };
+        let io = ServerUdpIo::open(local(), threads, Some(8 * 1024), false, 16, UNLIMITED).unwrap();
+        io.stop.store(true, Ordering::Release);
+        until("the IO threads stopped", || {
+            io.running.load(Ordering::Acquire) == 0
+        });
+        let to = io.local_addr();
+        let senders: Vec<PlatformUdp> = (0..32).map(|_| peer()).collect();
+        for round in 0..64u32 {
+            for s in &senders {
+                let _ = s.send_to(&round.to_le_bytes(), to);
+            }
+        }
+        let mut per = [None; 4];
+        assert_eq!(io.os_dropped_per_thread(&mut per), threads);
+        let info = io.socket_info().unwrap();
+        if !cfg!(any(target_os = "linux", target_os = "android")) {
+            assert_eq!(info.os_dropped, None);
+            assert!(per[..threads].iter().all(Option::is_none));
+            return;
+        }
+        let total = info.os_dropped.unwrap();
+        assert!(total > 0, "8 KB buffers cannot hold 2,048 datagrams");
+        assert_eq!(
+            per[..threads].iter().map(|c| c.unwrap()).sum::<u64>(),
+            total
+        );
+        assert_eq!(info.recv_buffer_granted, 8 * 1024);
+        assert_eq!(
+            io.os_dropped_per_thread(&mut per[..1]),
+            1,
+            "never past the slice"
+        );
     }
 }

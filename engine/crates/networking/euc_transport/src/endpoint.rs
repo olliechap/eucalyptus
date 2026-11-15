@@ -357,6 +357,14 @@ impl Endpoint {
         self.io.socket_info()
     }
 
+    /// The kernel's drop count for each IO thread's socket, into `out` from the front, and how
+    /// many it wrote (TRAN-27): one for the portable backend, none on loopback. `None` where
+    /// the OS has no per-socket count. Endpoint-wide and unauthenticated, as
+    /// [`SocketInfo::os_dropped`]. Allocates nothing.
+    pub fn os_dropped_per_thread(&self, out: &mut [Option<u64>]) -> usize {
+        self.io.os_dropped_per_thread(out)
+    }
+
     /// Datagrams the IO threads have received that `poll` has not read yet. For load benches.
     #[doc(hidden)]
     pub fn queued_datagrams(&self) -> usize {

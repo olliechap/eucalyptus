@@ -3749,6 +3749,29 @@
         {
           "examples": [
             {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "endpoint": {
+                "description": "The endpoint's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "name": "net_socket_info",
+          "permission": "world.read",
+          "summary": "An endpoint's sockets: backend, IO threads, the buffers the OS kept and granted, IO slots a thread, and every drop stage: the kernel's drops per IO thread and summed (os_dropped, null where the OS has no per-socket count), then the IO threads' per-source, unconfirmed-IP, unconfirmed-share, full-inbox and truncation drops, socket errors and send drops. Counters are cumulative since bind, endpoint-wide and unauthenticated (any peer can raise them), and part of no snapshot or state hash. A loopback or simulated endpoint has no sockets: `sockets` is null, with the reason.",
+          "title": "Socket info",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {
                 "connection": 16384
               },
