@@ -506,6 +506,7 @@ fn closed_within(tcp: &mut TcpStream, within: Duration) -> bool {
 fn more_connections_than_the_limit_are_refused() {
     let served = Served::start(ServeLimits {
         max_connections: 2,
+        max_connections_per_source: 2,
         ..ServeLimits::default()
     });
     let (first, ..) = served.open();
@@ -640,6 +641,7 @@ fn a_request_sent_just_before_the_age_gets_its_whole_reply() {
 fn a_connection_whose_peer_stops_reading_is_gone_by_its_age_and_grace() {
     let limits = ServeLimits {
         max_connections: 1,
+        max_connections_per_source: 1,
         call_timeout: Duration::from_millis(200),
         max_connection_age: Duration::from_millis(1000),
         max_connection_age_grace: Duration::from_millis(500),
@@ -674,6 +676,7 @@ fn a_write_the_peer_never_takes_closes_after_the_idle_time() {
     let idle = Duration::from_millis(400);
     let served = Served::start(ServeLimits {
         max_connections: 1,
+        max_connections_per_source: 1,
         idle_timeout: idle,
         ..ServeLimits::default()
     });

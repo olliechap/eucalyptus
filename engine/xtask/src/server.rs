@@ -1144,6 +1144,82 @@ mod tests {
         );
     }
 
+    /// ONLN-18 C2: `euc_tls`'s optional `tokio` feature may be turned on by a service crate
+    /// only. A server or client crate that asks for `euc_tls/tokio` links tokio and is refused.
+    fn tls_workspace(server_features: &[&str]) -> Value {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_tls",
+                Some("shared"),
+                json!({"default": [], "tokio": ["dep:tokio", "dep:tokio-rustls"]}),
+                &[
+                    ("tokio", true, true, &[]),
+                    ("tokio-rustls", true, false, &[]),
+                ],
+                &[],
+            )
+            .add(
+                "euc_online_svc",
+                Some("service"),
+                json!({}),
+                &[("euc_tls", false, false, &["tokio"])],
+                &[],
+            )
+            .add(
+                "euc_gameplay",
+                Some("server"),
+                json!({}),
+                &[("euc_tls", false, true, server_features)],
+                &[],
+            )
+            .add(
+                "tokio-rustls",
+                None,
+                json!({}),
+                &[("tokio", false, true, &[])],
+                &[],
+            )
+            .add("tokio", None, json!({}), &[], &[]);
+        fixture.json()
+    }
+
+    #[test]
+    fn a_server_crate_that_asks_for_euc_tls_tokio_is_refused() {
+        // The service turning the feature on is allowed, and does not leak into the server.
+        assert_eq!(
+            check_async_runtime(&tls_workspace(&[]), NO_ASYNC_RUNTIME),
+            Ok(2)
+        );
+        let err = check_async_runtime(&tls_workspace(&["tokio"]), NO_ASYNC_RUNTIME).unwrap_err();
+        assert!(
+            err.starts_with(
+                "euc_gameplay (server) links tokio, an async runtime (KERNEL-D8): euc_gameplay -> euc_tls -> tokio"
+            ),
+            "{err}"
+        );
+        assert!(!err.contains("euc_online_svc"), "{err}");
+    }
+
+    /// ONLN-18 C2, on the real workspace: only `euc_online_svc` turns on `euc_tls`'s `tokio`.
+    #[test]
+    fn only_the_services_turn_on_euc_tls_tokio() {
+        let json = metadata(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let mut askers = Vec::new();
+        for package in json["packages"].as_array().unwrap() {
+            let name = package["name"].as_str().unwrap();
+            for dep in package["dependencies"].as_array().unwrap() {
+                let tokio = dep["features"]
+                    .as_array()
+                    .is_some_and(|f| f.iter().any(|f| f == "tokio"));
+                if dep["name"] == "euc_tls" && tokio && dep["kind"].is_null() {
+                    askers.push(name.to_string());
+                }
+            }
+        }
+        assert_eq!(askers, ["euc_online_svc"]);
+    }
+
     #[test]
     fn a_wasm32_only_edge_is_not_counted() {
         let mut fixture = runtime_workspace(true, false);

@@ -7,12 +7,18 @@
 //!                 [--token-key-file <path> --join-key-file <path>]
 //!                 [--protocol-id <u64>] [--session-server 127.0.0.1:40000]
 //!                 [--session-region local] [--region <id>=<beacon ip:port>]...
+//!                 [--tls-cert <path> --tls-key <path>]
 //!                 [--settings <file>] [--token-expiry-s 30]
 //!                 [--mint-per-account 6] [--mint-per-server-s 200]
 //!                 [--dev-auth] [--dev-key <path>]    (tools builds only)
 //!                 [--fleet agones --fleet-api http://127.0.0.1:8001 --fleet-namespace <ns>
 //!                  --fleet-name <fleet> --fleet-image <sha256 hex>]   (tools builds only)
 //! ```
+//!
+//! Without `--tls-cert` and `--tls-key` the gRPC port is plain and must be a loopback address;
+//! with both it serves TLS on any address (ONLN-18). The key file follows
+//! `euc_online_svc::tls::read_tls_key_file`'s rules for a Kubernetes Secret volume, and both
+//! files are reread every minute, so a rotated pair is served without a restart.
 //!
 //! Sessions run on `--session-server` (a static fleet), or with `--fleet agones` on a local
 //! Agones cluster through `kubectl proxy` (ONLN-05): plain HTTP to a loopback `--fleet-api`
@@ -82,6 +88,8 @@ struct Args {
     mint_per_account: Option<i64>,
     mint_per_server_s: Option<i64>,
     fleet: FleetArgs,
+    tls_cert: Option<std::path::PathBuf>,
+    tls_key: Option<std::path::PathBuf>,
 }
 
 /// `--fleet` and its flags, as given.
@@ -122,6 +130,8 @@ fn args() -> Result<Args, String> {
         mint_per_account: None,
         mint_per_server_s: None,
         fleet: FleetArgs::default(),
+        tls_cert: None,
+        tls_key: None,
     };
     let int = |name: &str, value: String| -> Result<i64, String> {
         value.parse().map_err(|e| format!("{name}: {e}"))
@@ -171,6 +181,8 @@ fn args() -> Result<Args, String> {
                     .map_err(|e| format!("--region: {e}"))?,
             ),
             "--settings" => out.settings = Some(value("--settings")?.into()),
+            "--tls-cert" => out.tls_cert = Some(value("--tls-cert")?.into()),
+            "--tls-key" => out.tls_key = Some(value("--tls-key")?.into()),
             "--token-expiry-s" => {
                 let v = int("--token-expiry-s", value("--token-expiry-s")?)?;
                 if !(5..=300).contains(&v) {
@@ -297,6 +309,20 @@ fn platforms(args: &Args) -> Result<Platforms, String> {
 fn main() {
     let result = (|| -> Result<(), String> {
         let args = args()?;
+        let tls_files = match (&args.tls_cert, &args.tls_key) {
+            (Some(cert), Some(key)) => Some(euc_online_svc::tls::TlsFiles {
+                cert: cert.clone(),
+                key: key.clone(),
+            }),
+            (None, None) => None,
+            _ => return Err("--tls-cert and --tls-key go together".into()),
+        };
+        if tls_files.is_none() && !euc_online_svc::is_loopback(args.listen.ip()) {
+            return Err(format!(
+                "plain gRPC listens only on loopback, but {} is not: give --tls-cert and --tls-key",
+                args.listen
+            ));
+        }
         let platforms = platforms(&args)?;
         euc_online_svc::check_dev_binds(&platforms, &[args.listen, args.health])
             .map_err(|e| e.to_string())?;
@@ -329,6 +355,12 @@ fn main() {
         session_config.check()?;
         // The connection limits are the operator's, from the saved values only.
         let limits = ServeLimits::from_settings(|key| settings.int(key));
+        limits.check().map_err(|e| e.to_string())?;
+        // A bad pair at start stops the service; later, a bad pair keeps the old one.
+        let tls = match &tls_files {
+            Some(files) => Some(euc_online_svc::tls::load(files).map_err(|e| e.to_string())?),
+            None => None,
+        };
         // Linux says how many descriptors the process may open; elsewhere there is no check.
         if let Ok(text) = std::fs::read_to_string("/proc/self/limits")
             && let Some(err) = euc_online_svc::check_descriptors(limits.max_connections, &text)
@@ -405,17 +437,33 @@ fn main() {
                     let _ = swept.sweep(SystemClock.now_s());
                 }
             });
-            serve_grpc_with(
-                grpc,
-                store,
-                Arc::new(SystemClock),
-                platforms,
-                limits,
-                async {
-                    let _ = tokio::signal::ctrl_c().await;
-                },
-            )
-            .await
+            let stop = async {
+                let _ = tokio::signal::ctrl_c().await;
+            };
+            match (tls, tls_files) {
+                (Some(loaded), Some(files)) => {
+                    let server = loaded.server.clone();
+                    tokio::spawn(euc_online_svc::tls::reload(
+                        loaded,
+                        files,
+                        euc_online_svc::tls::TLS_RELOAD_EVERY,
+                    ));
+                    euc_online_svc::serve_grpc_tls(
+                        grpc,
+                        store,
+                        Arc::new(SystemClock),
+                        platforms,
+                        limits,
+                        server,
+                        stop,
+                    )
+                    .await
+                }
+                _ => {
+                    serve_grpc_with(grpc, store, Arc::new(SystemClock), platforms, limits, stop)
+                        .await
+                }
+            }
             .map_err(|e| e.to_string())?;
             let _ = health.await;
             Ok(())

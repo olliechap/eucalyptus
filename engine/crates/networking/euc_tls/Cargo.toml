@@ -24,16 +24,23 @@ server = ["dep:rustls", "dep:rcgen"]
 # `PacketAead`: ChaCha20-Poly1305 over ring for the transport's packets (TRAN-11), with no
 # rustls and no verifier.
 aead = ["dep:ring"]
+# `AsyncTlsServer` and `AsyncTlsClient`: TLS over tokio streams for the online services only
+# (ONLN-18; reviews/onln18-plan-review.md). Links tokio, so no game client or server may turn it
+# on (`xtask check-server`). ring gives the certificate fingerprint.
+tokio = ["server", "dep:tokio", "dep:tokio-rustls", "dep:ring"]
 
 [dependencies]
 rustls = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-euc_tls = { path = ".", features = ["client", "server", "aead"] }
+euc_tls = { path = ".", features = ["client", "server", "aead", "tokio"] }
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

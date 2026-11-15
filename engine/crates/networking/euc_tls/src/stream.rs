@@ -21,11 +21,11 @@ pub enum TlsError {
 }
 
 /// The provider every config uses: ring, never aws-lc-rs.
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn config_error(err: impl std::fmt::Display) -> TlsError {
+pub(crate) fn config_error(err: impl std::fmt::Display) -> TlsError {
     TlsError::Config(err.to_string())
 }
 

@@ -355,6 +355,30 @@ passes PKG-03's proof; the cluster test runs with it.
 
 **Done when.** `cargo test -p euc_package`; the ONLN-05 cluster script runs; `cargo run -p xtask -- ci`.
 
+### PKG-17 A `services-ship` profile for the online services' image
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PKG-03, ONLN-18 | todo |
+
+Filed from reviews/onln18-plan-review.md (Q4). ONLN-18 packs `online-accounts` (without `tools`,
+static, `FROM scratch`, user 65532) in the local cluster's `up.sh` only, as `online-beacon` is
+packed, with the `linux-server` target's closure proof (editor and tools off). That target writes
+`ExposedPorts` only as `<port>/udp`, and the services listen on TCP, so the services' Deployment
+declares its own ports. Required before any deployment beyond the local cluster; it does not block
+ONLN-18. `engine/ci/profiles.ron` is a protected qa-lead area, so a person approves this WP.
+
+**Scope.** A `services-ship` profile in `engine/ci/profiles.ron`, a `Service` side in
+`euc_build::BuildProfile`, and a packer target or flag that writes TCP ports. The closure check for
+the profile allows tokio (services may link it) and still refuses `tools`, the editor and any
+client crate.
+
+**Tests.** The services image packs under the profile with `<port>/tcp` in its config; a closure
+that reaches `tools` or a client crate is refused; the cluster script uses the profile.
+
+**Done when.** `cargo test -p euc_package -p euc_build`; the ONLN-18 cluster script runs;
+`cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Signing keys and store credentials are never read from, or written to, the repository.

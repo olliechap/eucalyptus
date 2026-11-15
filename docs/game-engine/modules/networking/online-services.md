@@ -42,9 +42,11 @@
 
 **Done (fleet allocation, ONLN-05, review).** Rules: reviews/onln05-expansion-review.md, R1 to R5 and R9 to R11. In `euc_online_svc::fleet`, `trait Fleet { allocate, release, is_static }` has two backends: `StaticFleet` (the one `--session-server`, as before) and, in `tools` builds only, `AgonesFleet`, which posts a `GameServerAllocation` to the Kubernetes API through `kubectl proxy` over `euc_online`'s `http1` on plain HTTP to a loopback address only (`loopback_base`; no flag loosens it). Its selector matches `Ready` game servers only, labelled `eucalyptus.dev/fleet` with `--fleet-name` and `eucalyptus.dev/region` with the session's region (one Agones `Fleet` per region), and the allocation carries three annotations: `eucalyptus.dev/session` (32 lowercase hex), `eucalyptus.dev/join-key-id` (decimal) and `eucalyptus.dev/join-key` (the session's 64-hex join key, never the master key); `Contention` is retried, `UnAllocated` is "no server", each allocation is bounded by `online.allocation_timeout_s` (live, `Project`, 5 to 120, default 30), and a release is a `DELETE` of the game server, retried with a growing wait. `FleetServer` and `AllocationRequest` print redacted, and `FleetError`'s texts never quote a reply. In the store, `Placements` tracks each session's `Allocating { ticket }` or `Allocated(server)`; the first join charges the caller's allocation bucket (`ALLOCATION_BURST` 4, one more every 30 s; `ResourceExhausted` "too many allocations") and starts the allocation outside the store's lock; joins wait up to `JOIN_WAIT` (5 s) and then answer `Unavailable` "starting", and a failed allocation answers "no server" once, so the next join tries again. Every end path (end, the party's end, deletion, the sweep, an allocation that finishes after its session ended) releases the server exactly once, outside the lock, through `release_loop`; each allocated server has its own mint bucket, removed with it. On the server, `euc_online::agones` is the SDK sidecar's REST client on `http1` (`127.0.0.1` and `AGONES_SDK_HTTP_PORT` only) and `FleetAgent`, whose `poll(now_ms)` never blocks: the calls run in `AgentDriver::drive` on a `Background` job, each bounded by `CALL_DEADLINE` (1 s). The agent refuses `Ready` when a service-account token is readable, says `Ready` once, keeps the server healthy every 2 s, watches every 500 ms until `Allocated`, then reads the three annotations strictly into a `SessionJoinKey` (any fault gives no key and the server stops) and the address clients reach it on (`status.address` and the first port, `public_addr()`), and never says `Ready` again; it asks for `Shutdown` when the session ends or when nobody was admitted within the allocation timeout plus the token expiry. `online-accounts` gains `--fleet agones --fleet-api --fleet-namespace --fleet-name --fleet-image`, tools-only and loopback-only. The local cluster is `euc_online_svc/cluster/`: `up.sh` (kind v0.29.0, Kubernetes v1.33.1, helm v3.17.3, Agones 1.53.0 and its images, each pinned and checked by sha256 or digest), `down.sh`, `run.sh`, two regions' Fleets and beacons, and least-privilege RBAC. The fixture server (`euc_online/examples/fleet_fixture.rs`) and `online-beacon` are built static and packed by `euc-package --target linux-server` unmodified; the Fleet names the fixture by its manifest digest, and its connect-token key reaches it as a 0600 file owned by 65532 in a memory `emptyDir`, so `read_key_file`'s rules hold. Tests: the fake Kubernetes API (`tests/fleet.rs`: allocated, `UnAllocated`, contention, malformed, timeout, every end path, the allocation bucket, the selector and annotations), the fake sidecar (`euc_online/tests/agones.rs`: call order, health continuing, a refused connection, a malformed game server, the token check), `the_master_join_key_never_leaves_the_service` with every request the fake API received, and the ignored cluster tests (`tests/cluster.rs`): a first join in each region allocates a fixture server from the pinned image, its player is admitted, the server shuts itself down when the player leaves and the services release it on `EndSession`, no session key is in any log, and each region's beacon caps one source.
 
+**In progress (in-cluster TLS, ONLN-18, PR 1 of 2: the services' own TLS).** Rules: reviews/onln18-plan-review.md, C1 to C10 and C19 to C22. `euc_tls` gains a `tokio` feature, which only `euc_online_svc` turns on (`xtask check-server` refuses a server or client crate that asks for it, and a test checks the workspace): `AsyncTlsServer` (from PEM, `accept`, `replace`, `info`) and `AsyncTlsClient` (PEM roots only, `connect`, an IP literal checked against the IP SAN) over `tokio-rustls` 0.26.6 with default features off, the ring provider passed explicitly, no early data, and no rustls type in the API (compile-fail doc tests). `replace` parses the chain and the key and checks that the key is the leaf's before it swaps the pair behind an `RwLock<Arc<_>>`; any failure keeps the old pair. `online-accounts --tls-cert <path> --tls-key <path>` serves gRPC and gRPC-Web over TLS 1.3 and 1.2 with ALPN `h2` and `http/1.1`; one flag without the other stops the service, and without them the gRPC port may bind only a loopback address. The key is read by `read_tls_key_file`, which follows a Secret volume's `..data` links only inside the file's own directory and refuses other bits, group write, a group that is not the process's, an owner that is neither root nor the process, a non-file and more than 64 KiB; the certificate is read with a 64 KiB cap. Every 60 s both files are read and compared by content (a BLAKE3 of both), and a change calls `replace`; a failed read, parse or match logs one fixed warning a minute naming which file, never its contents. Each load logs the leaf's SHA-256 fingerprint and notAfter and warns when notAfter is under 7 days away. A bad pair at start stops the service. An accepted connection takes the ONLN-16 slot, then its source's slot (`online.max_connections_per_source`, 256: an exact count per IPv4 address or IPv6 /64, an IPv4-mapped address counted as IPv4, held in a map and removed at zero), then a pending-handshake slot (`max_connections / 2`, never below the per-source cap), and only then starts the handshake on its own task under `online.tls_handshake_timeout_s` (10 s); a refusal at any step closes the connection before a TLS byte is read, and a timeout or failure returns every slot. Finished handshakes reach tonic through a bounded channel of 64, so a slow peer never stalls accept. `/healthz` stays plain on its own port and serves no other route. Leg B (the services' sign-in to the Kubernetes API), the in-cluster deployment and the cluster test are PR 2.
+
 **Fleet hosts.** A node that runs a fleet's game servers must meet the server image's node requirement for socket buffers (`net.core.rmem_max` and `wmem_max`, packaging-deployment's "Server images and certification", TRAN-27).
 
-**Still to do.** Everything else in this module: matchmaking and the services after allocation; an in-cluster deployment of the services (they reach the cluster through `kubectl proxy` until ONLN-18); a placement that follows its game server (a server that shut itself down keeps its placement until the session ends) and refusing a server name already allocated (ONLN-19); zeroising keys and their copies (ONLN-20); a static key copier for the fleet's init step (PKG-16); friends (ONLN-14); a per-account budget for every call (ONLN-17); in-cluster TLS and service-account sign-in (ONLN-18); the ledger's `Deleted` entry on deletion (ONLN-09); export of ledger entries, inventory snapshots and voice metadata; durable audit storage; server streaming on the gRPC-Web transport (ONLN-08; ONLN-03 polls), `voice_frames`, two join keys valid at once for rotation, and the agent surface.
+**Still to do.** Everything else in this module: matchmaking and the services after allocation; an in-cluster deployment of the services, which reach the cluster through `kubectl proxy` until ONLN-18's second PR; a placement that follows its game server (a server that shut itself down keeps its placement until the session ends) and refusing a server name already allocated (ONLN-19); zeroising keys and their copies (ONLN-20); a static key copier for the fleet's init step (PKG-16); friends (ONLN-14); a per-account budget for every call (ONLN-17); service-account sign-in to the Kubernetes API, the services' Deployment and the cluster test (ONLN-18, PR 2); a `services-ship` packaging profile (PKG-17); the ledger's `Deleted` entry on deletion (ONLN-09); export of ledger entries, inventory snapshots and voice metadata; durable audit storage; server streaming on the gRPC-Web transport (ONLN-08; ONLN-03 polls), `voice_frames`, two join keys valid at once for rotation, and the agent surface.
 
 ## Purpose and scope
 
@@ -177,6 +179,35 @@ Account and matchmaker outages: clients keep a current match (the UDP session do
 through the matchmaker). They cannot start a new one. Ledger writes require the persistence
 service; a match result is retried with the same idempotency key for 15 minutes, then alerted.
 Voice failure leaves the match up.
+
+### Deployment
+
+This section grows with ONLN-18; its second PR adds the namespaces, the Secrets, the
+NetworkPolicy and its CNI requirement, the projected token and the PKG-16 dependency.
+
+- **Certificate files.** `online-accounts` takes `--tls-cert <path>` and `--tls-key <path>`,
+  both or neither. They are file paths, never variables or settings, and neither the files nor
+  their contents are logged. Mount both from one Secret volume (not `subPath`, which never sees a
+  rotation). The key file must be readable by the service's user or group only: with the Secret
+  owned by root, set `defaultMode: 0440` and give the pod `runAsGroup` and `fsGroup` 65532, so
+  the key is group-readable by the service and nothing else.
+- **Rotation.** cert-manager or a person replaces the Secret; kubelet swaps the files in place.
+  The service rereads both every 60 s and serves a new pair to new connections once it parses
+  and its key matches; open connections keep the pair they started with. A bad pair keeps the old
+  one and logs a warning a minute. The log shows each loaded certificate's fingerprint and
+  notAfter, and a warning when notAfter is under 7 days away. Allow the check interval plus
+  kubelet's sync delay (up to about two minutes) before relying on a new certificate.
+- **Plain text.** Without both flags the gRPC port binds only loopback, for development. The
+  health port (`/healthz` only) stays plain on any address.
+- **The per-source cap against an ingress.** Behind an ingress every connection comes from the
+  ingress pods, so keep each ingress pod's upstream connections to one service pod below
+  `online.max_connections_per_source` (256). The source is the TCP peer address only;
+  `X-Forwarded-For` and the PROXY protocol are never read for it.
+- **The ingress check stays a person's.** Before any exposure beyond the local cluster, a person
+  checks that the ingress enforces a per-client connection cap and header and idle timeouts
+  (ONLN-16).
+- **The image.** The local cluster packs `online-accounts` itself; a deployment beyond it waits
+  for the `services-ship` profile (PKG-17).
 
 ## Public API sketch
 
@@ -475,6 +506,16 @@ No agent command grants currency. That stays a signed server result or a human l
   > matches a live ban hold is refused with the expiry and the appeal reference. Games narrow the
   > policy through a hook that cannot widen it. Built by ONLN-12. The studio's privacy notice must
   > describe the hold before a public service keeps one.
+
+- **Open question: client certificates (mTLS) between the ingress and the services.** They would
+  bind the services to their ingress beyond what a NetworkPolicy gives, at the cost of a second
+  CA and a rotation path for the ingress. Recorded by the ONLN-18 plan (2026-11-15).
+
+  > **Resolution (delegated review, 2026-11-15; reviews/onln18-plan-review.md).** Not in
+  > ONLN-18, and not committed P4 work: server-authenticated TLS plus a NetworkPolicy that admits
+  > only the ingress namespace. Players cannot hold client certificates, and the Kubernetes API
+  > needs none from the services. mTLS stays an option for a studio whose CNI does not enforce
+  > NetworkPolicy; it would be filed when a person needs it.
 
 - **Proposed:** no new module. The SFU stays in `euc_online_svc`.
 
