@@ -63,25 +63,79 @@ pub fn read_tls_key_file(path: &Path) -> Result<Vec<u8>, TlsFileError> {
 }
 
 fn read_tls_key_file_as(path: &Path, ids: Option<(u32, u32)>) -> Result<Vec<u8>, TlsFileError> {
+    read_checked(path, true, |meta| check_key_permissions(meta, ids), |_| {})
+}
+
+/// Opens `real`, already canonical, once and without following a final symlink.
+#[cfg(unix)]
+fn open_once(real: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(real)
+}
+
+#[cfg(not(unix))]
+fn open_once(real: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(real)
+}
+
+/// Whether the opened file is still inside `dir`: on Linux, by what the kernel says the open
+/// descriptor names; elsewhere the no-follow open of the canonical path stands for it.
+fn opened_inside(file: &std::fs::File, dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let link = format!("/proc/self/fd/{}", file.as_raw_fd());
+        std::fs::read_link(link).is_ok_and(|named| named.starts_with(dir))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, dir);
+        true
+    }
+}
+
+/// Reads `path` through one open handle (#438 review, F1): the path is canonicalized and, when
+/// `contained`, must be inside its own directory; it is opened once without following a link;
+/// the opened file must still be inside the directory; every rule is checked on that handle's
+/// metadata; and at most [`MAX_TLS_FILE_BYTES`] are read from it, more being refused.
+/// `after_open` is a test hook, run between the checks and the read.
+fn read_checked(
+    path: &Path,
+    contained: bool,
+    rules: impl Fn(&std::fs::Metadata) -> Result<(), &'static str>,
+    after_open: impl Fn(&Path),
+) -> Result<Vec<u8>, TlsFileError> {
+    use std::io::Read as _;
     let fail = |what: &str| TlsFileError(format!("{}: {what}", path.display()));
+    let real = std::fs::canonicalize(path).map_err(|e| fail(&e.to_string()))?;
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let dir = std::fs::canonicalize(dir).map_err(|e| fail(&e.to_string()))?;
-    let real = std::fs::canonicalize(path).map_err(|e| fail(&e.to_string()))?;
-    if !real.starts_with(&dir) {
+    if contained && !real.starts_with(&dir) {
         return Err(fail("links outside its directory"));
     }
-    let meta = std::fs::metadata(&real).map_err(|e| fail(&e.to_string()))?;
+    let file = open_once(&real).map_err(|e| fail(&e.to_string()))?;
+    if contained && !opened_inside(&file, &dir) {
+        return Err(fail("links outside its directory"));
+    }
+    let meta = file.metadata().map_err(|e| fail(&e.to_string()))?;
     if !meta.is_file() {
         return Err(fail("is not a regular file"));
     }
     if meta.len() > MAX_TLS_FILE_BYTES {
         return Err(fail("is larger than 64 KiB"));
     }
-    check_key_permissions(&meta, ids).map_err(fail)?;
-    let bytes = std::fs::read(&real).map_err(|e| fail(&e.to_string()))?;
+    rules(&meta).map_err(fail)?;
+    after_open(&real);
+    let mut bytes = Vec::new();
+    file.take(MAX_TLS_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| fail(&e.to_string()))?;
     if bytes.len() as u64 > MAX_TLS_FILE_BYTES {
         return Err(fail("is larger than 64 KiB"));
     }
@@ -121,17 +175,10 @@ fn check_key_permissions(
     Err("TLS keys are read only on Unix")
 }
 
-/// Reads the certificate chain: public, so only its size is checked.
+/// Reads the certificate chain: public, so only its kind and size are checked, on the one
+/// handle it is read from.
 pub fn read_tls_cert_file(path: &Path) -> Result<Vec<u8>, TlsFileError> {
-    let fail = |what: &str| TlsFileError(format!("{}: {what}", path.display()));
-    let meta = std::fs::metadata(path).map_err(|e| fail(&e.to_string()))?;
-    if !meta.is_file() {
-        return Err(fail("is not a regular file"));
-    }
-    if meta.len() > MAX_TLS_FILE_BYTES {
-        return Err(fail("is larger than 64 KiB"));
-    }
-    std::fs::read(path).map_err(|e| fail(&e.to_string()))
+    read_checked(path, false, |_| Ok(()), |_| {})
 }
 
 /// Both files' bytes and the hash of their contents together.
@@ -379,6 +426,58 @@ mod tests {
             .unwrap_err()
             .0
             .contains("outside its directory"));
+    }
+
+    /// #438 review F1: the rules and the read are on one handle. A file that grows past the cap
+    /// after it passed is refused, and a file swapped in at the path after the open is never
+    /// read: the bytes are the file that passed. The certificate reader reads the same way.
+    #[test]
+    fn the_checks_and_the_read_are_one_open_file() {
+        let d = dir();
+        let key = d.path().join("tls.key");
+        let ids = Some(me());
+        let rules = |meta: &std::fs::Metadata| check_key_permissions(meta, ids);
+        let grow = |real: &Path| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(real).unwrap();
+            std::io::Write::write_all(&mut f, &vec![b'k'; 70 * 1024]).unwrap();
+        };
+        write(&key, b"key", 0o600);
+        let err = read_checked(&key, true, rules, grow).unwrap_err().0;
+        assert!(err.contains("larger than 64 KiB"), "{err}");
+
+        write(&key, b"the key that passed", 0o600);
+        let swap = |real: &Path| {
+            let other = real.with_file_name("swapped");
+            write(&other, b"another file", 0o644);
+            std::fs::rename(&other, real).unwrap();
+        };
+        let read = read_checked(&key, true, rules, swap).unwrap();
+        assert_eq!(read, b"the key that passed");
+        assert_eq!(std::fs::read(&key).unwrap(), b"another file");
+
+        let cert = d.path().join("tls.crt");
+        write(&cert, b"cert", 0o644);
+        let err = read_checked(&cert, false, |_| Ok(()), grow).unwrap_err().0;
+        assert!(err.contains("larger than 64 KiB"), "{err}");
+        assert!(read_tls_cert_file(&cert)
+            .unwrap_err()
+            .0
+            .contains("larger than 64 KiB"));
+    }
+
+    /// F1's containment check on the open descriptor: a file opened from another directory is
+    /// not inside this one, though its name is the same.
+    #[test]
+    fn an_opened_file_outside_the_directory_is_refused() {
+        let (inside, outside) = (dir(), dir());
+        write(&inside.path().join("tls.key"), b"key", 0o600);
+        write(&outside.path().join("tls.key"), b"key", 0o600);
+        let canonical = |p: &Path| std::fs::canonicalize(p).unwrap();
+        let here = canonical(inside.path());
+        let file = open_once(&canonical(&inside.path().join("tls.key"))).unwrap();
+        assert!(opened_inside(&file, &here));
+        let file = open_once(&canonical(&outside.path().join("tls.key"))).unwrap();
+        assert!(!opened_inside(&file, &here));
     }
 
     #[test]

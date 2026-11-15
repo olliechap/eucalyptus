@@ -39,6 +39,10 @@ tonic-web = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+# O_NOFOLLOW for the TLS key reader's one open (ONLN-18, #438 review F1).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
