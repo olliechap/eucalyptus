@@ -941,13 +941,13 @@ fn flat(v: Vec3) -> Vec3 {
 /// ACHT-12's credit rule as merged (the per-wall rule changes only the push reported): the pin
 /// proof's switches, for the values the changes moved.
 fn as_before<T>(static_last: bool, pair: bool, f: impl FnOnce() -> T) -> T {
-    euc_physics::faults::set_static_last_off(static_last);
-    euc_physics::faults::set_capsule_pair_off(pair);
-    euc_physics::faults::set_wall_credit_off(true);
+    let was_static_last = euc_physics::faults::set_static_last_off(static_last);
+    let was_pair = euc_physics::faults::set_capsule_pair_off(pair);
+    let was_credit = euc_physics::faults::set_wall_credit_off(true);
     let out = f();
-    euc_physics::faults::set_static_last_off(false);
-    euc_physics::faults::set_capsule_pair_off(false);
-    euc_physics::faults::set_wall_credit_off(false);
+    euc_physics::faults::set_static_last_off(was_static_last);
+    euc_physics::faults::set_capsule_pair_off(was_pair);
+    euc_physics::faults::set_wall_credit_off(was_credit);
     out
 }
 
@@ -2287,7 +2287,7 @@ fn a_push_out_of_a_level_character_points_away_from_it_at_every_angle() {
 fn with_the_capsule_pair_switch_off_pushes_are_parrys_rotated_ones() {
     // The pin proof's switch restores parry's general path, as main had it before PHYS-22: at
     // 0.1 m overlap most angles push off the centre offset or short of the overlap.
-    euc_physics::faults::set_capsule_pair_off(true);
+    let was = euc_physics::faults::set_capsule_pair_off(true);
     let mut off = 0;
     for deg in (0..360).step_by(5) {
         let a = (deg as f32).to_radians();
@@ -2297,7 +2297,7 @@ fn with_the_capsule_pair_switch_off_pushes_are_parrys_rotated_ones() {
             off += 1;
         }
     }
-    euc_physics::faults::set_capsule_pair_off(false);
+    euc_physics::faults::set_capsule_pair_off(was);
     assert!(off >= 20, "only {off} of 72 off with the switch");
 }
 
@@ -2572,9 +2572,9 @@ fn a_capsule_pressed_into_a_wall_by_a_character_ends_outside_it() {
     for (pusher, wall) in pinches() {
         let r = pinch(&[Pusher { ..pusher }], &[Wall { ..wall }], false);
         assert!(inside(r.displacement, &wall) <= 1e-3, "{r:?}");
-        euc_physics::faults::set_static_last_off(true);
+        let was = euc_physics::faults::set_static_last_off(true);
         let old = pinch(&[pusher], &[Wall { ..wall }], false);
-        euc_physics::faults::set_static_last_off(false);
+        euc_physics::faults::set_static_last_off(was);
         if inside(old.displacement, &wall) > 1e-3 {
             before += 1;
         }
@@ -2750,7 +2750,7 @@ fn an_open_field_makes_no_extra_contact_query() {
     let q = world.query();
     let shape = CharacterShape::default();
     let count = |off: bool, q: &SceneQuery, step: Vec3| {
-        euc_physics::faults::set_static_last_off(off);
+        let was = euc_physics::faults::set_static_last_off(off);
         let before = euc_physics::faults::contact_queries();
         move_and_slide(
             q,
@@ -2760,7 +2760,7 @@ fn an_open_field_makes_no_extra_contact_query() {
             &MoveSettings::default(),
             &QueryFilter::default(),
         );
-        euc_physics::faults::set_static_last_off(false);
+        euc_physics::faults::set_static_last_off(was);
         euc_physics::faults::contact_queries() - before
     };
     for step in [

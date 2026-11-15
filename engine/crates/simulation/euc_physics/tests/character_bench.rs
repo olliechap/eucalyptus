@@ -67,11 +67,11 @@ fn wall(world: &mut PhysicsWorld, face_x: f64) {
 
 fn both(name: &str, mut body: impl FnMut()) {
     measure(&format!("euc_physics::{name}"), &mut body);
-    euc_physics::faults::set_static_last_off(true);
-    euc_physics::faults::set_capsule_pair_off(true);
+    let was_static_last = euc_physics::faults::set_static_last_off(true);
+    let was_pair = euc_physics::faults::set_capsule_pair_off(true);
     measure(&format!("euc_physics::{name}_before"), &mut body);
-    euc_physics::faults::set_static_last_off(false);
-    euc_physics::faults::set_capsule_pair_off(false);
+    euc_physics::faults::set_static_last_off(was_static_last);
+    euc_physics::faults::set_capsule_pair_off(was_pair);
 }
 
 fn moves(q: &SceneQuery, from: WorldPos, step: Vec3) {
