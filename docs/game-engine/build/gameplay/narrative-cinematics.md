@@ -262,6 +262,24 @@ world.
 
 **Spec.** Evolution path v3.
 
+### NARR-14 Journal replication follow-ups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NARR-07 | todo |
+
+**Scope.** The non-blocking notes from the delegated review of NARR-07 (PR #436):
+- A test that a client which writes its proxy `NetJournal`, or sends a raw `EventState` for the
+  journal entity, leaves the server's journal unchanged and is refused (N1).
+- A high class priority for `mission_journal`, so a late joiner in a large join has the journal
+  early in its catch-up queue (N2).
+- `narrative_validate` warns when a mission has more than `MAX_NET_OBJECTIVES` objectives, so the
+  bound shows at authoring time (N3).
+- If `euc_replication` re-exports `NetCodec`, `BitReader` and `BitWriter`, use the re-export and
+  drop `euc_narrative`'s direct `euc_transport` edge (N5).
+
+**Spec.** Data formats and schemas, the NARR-07 Resolution.
+
 ## Module rules for implementers
 
 1. Game words come from the game (its pack or its own assets), never from engine code.
