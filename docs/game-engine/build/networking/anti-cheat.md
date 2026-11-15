@@ -879,6 +879,29 @@ tilt rule for the switch matrix. Built in PHYS-25's PR A.
   through `depenetrate` over 384 slanted pinches and fails under that switch (the merged rule
   credits up to 4 cm out of the wall).
 
+### ACHT-13 A ceiling's normal noise never zeroes a slide's credit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ACHT-12, PHYS-25 | todo |
+
+**Goal.** The credit rule's final check judges a steep opposing contact by its normalised
+horizontal direction (`flat_unit`). A ceiling or overhang is steep, and its normal's horizontal
+part is only noise, 1e-6 to 1e-4. The contact still counts as opposing whenever the credit
+points into that noise direction. A later wall's slide out of that direction then zeroes a
+legitimate credit, for example a pawn pushed along a wall under a low ceiling. This predates
+PHYS-25 PR A (the tilt rule did the same). The soak's yard has no ceilings, so it is not on the
+P3b → P4 gate. Filed by the review of PR #442 (F7, `reviews/phys25a-pr442-review.md`).
+
+**Scope.** Compare `r·n_h` unnormalised, the motion out of the surface along its true normal,
+against the same tolerance:
+- unchanged for walls;
+- at most 1.3 times more lenient for steep slopes;
+- removes the ceiling noise.
+
+A test slides a pawn along a wall under a low ceiling, with the credit kept. It needs its own
+security review when built, like ACHT-12's rule.
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.

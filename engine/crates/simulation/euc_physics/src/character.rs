@@ -914,6 +914,68 @@ mod tests {
     }
 
     #[test]
+    fn a_walkable_ramp_in_a_narrow_corner_credits_at_most_its_own_push() {
+        // The bound C6 accepted, pinned on both sides (review of #442, F1): the narrow corner of
+        // `a_narrow_corner_credits_nothing_in_either_order` with a ramp at 49.9° (walkable)
+        // under the capsule, leaning along the push so it takes no part in the pass. Credit out
+        // of a steep wall is at most the walkable contacts' pushes across plus 1e-3 of it:
+        // zeroed when the excess out of the wall is beyond the ramp's push, credited within.
+        let (w1, w2) = (v(1.0, 0.0, 0.0), v(1.0, 0.0, 1.0).normalize());
+        let c = -(w1 + w2).normalize() * 0.02;
+        let d = flat(c).normalize();
+        let a = 49.9f32.to_radians();
+        let ramp_n = d * a.sin() + UP * a.cos();
+        let first = |w: Vector| -c.dot(w);
+        let orders = [
+            [sp(w1, first(w1)), sp(w2, -(c + w1 * first(w1)).dot(w2))],
+            [sp(w2, first(w2)), sp(w1, -(c + w2 * first(w2)).dot(w1))],
+        ];
+        for walls in orders {
+            assert!(!sp(ramp_n, 0.01).steep && walls.iter().all(|w| w.steep));
+            // The excess out of the steep walls after the pass, with no ramp.
+            let (r0, opposing) = across(flat(c), &walls);
+            let excess = walls
+                .iter()
+                .zip(opposing)
+                .filter(|(_, o)| *o)
+                .map(|(w, _)| r0.dot(flat_unit(w.normal)))
+                .fold(0.0f32, f32::max);
+            assert!(excess > 1e-4, "{excess}");
+            let across_per_m = flat(ramp_n).length();
+            for (b_across, credited) in [(0.5 * excess, false), (2.0 * excess, true)] {
+                let ramp = sp(ramp_n, b_across / across_per_m);
+                for statics in [
+                    vec![ramp, walls[0], walls[1]],
+                    vec![walls[0], ramp, walls[1]],
+                    vec![walls[0], walls[1], ramp],
+                ] {
+                    let before = crate::faults::credit_zeroed();
+                    let r = kept_character_push(c, &statics);
+                    let zeroed = crate::faults::credit_zeroed() - before;
+                    assert_eq!(
+                        zeroed == 0,
+                        credited,
+                        "ramp's push across {b_across}, excess {excess}: {r:?}"
+                    );
+                    assert!(flat(r).length() <= flat(c).length() + 1e-6, "{r:?}");
+                    if credited {
+                        assert!(flat(r).length() > 0.0, "{r:?}");
+                        for w in &walls {
+                            let out = flat(r).dot(flat_unit(w.normal));
+                            assert!(
+                                out <= b_across + 1e-3 * flat(r).length() + 1e-6,
+                                "{out} out of {w:?}"
+                            );
+                        }
+                    } else {
+                        assert_eq!(flat(r), Vector::ZERO, "{r:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_floor_alone_changes_nothing_across() {
         let c = v(0.02, 0.0, -0.01);
         assert_eq!(kept_character_push(c, &[wall(0.0, 1.0, 0.0, 0.01)]), c);
@@ -942,10 +1004,12 @@ mod tests {
     }
 
     #[test]
-    fn a_slope_at_the_walkable_limit_changes_the_credit_continuously() {
-        // The rule has no walkable test of its own: a contact at the 50° limit flickering
-        // across it between ticks moves the credit only as far as its normal moves. A wall, a
-        // slope at 50° ± 0.01° under the capsule, and a push into both.
+    fn where_the_final_check_does_not_fire_the_walkable_limit_is_continuous() {
+        // Where the final check does not fire, a contact at the 50° limit flickering across it
+        // between ticks moves the credit only as far as its normal moves. A wall, a slope at
+        // 50° ± 0.01° under the capsule, and a push into both; the slide here never points out
+        // of the wall. Where the final check does fire, the limit is a step: see
+        // `the_walkable_limit_is_where_the_check_starts`.
         let c = v(-0.02, 0.0, -0.03);
         let wall_push = wall(0.0, 0.0, 1.0, 0.025);
         let at = |deg: f32| {
@@ -1121,11 +1185,20 @@ mod tests {
         ([0.06493, 0.0, -0.00867], &[([-1.0, 0.0, -0.00005], 0.03516), ([-1.0, 0.0, 0.00009], 0.03453), ([-0.00001, 1.0, 0.0], 0.00047)]),
     ];
 
-    #[test]
-    fn the_traced_zeroings_are_credited() {
-        // Floor noise and contacts on one face: every case was a slide the final check zeroed.
+    /// Two final-check zeroings from PHYS-25 PR A's own soaks (seed 1's second and third,
+    /// `ci-logs/phys25a-soak-counters-seed1.txt`) that are not among the 51: three contacts on
+    /// one wall whose normals are 1.7e-3 and 4.9e-3 rad apart, as printed (5 decimals).
+    #[rustfmt::skip]
+    const PR_A_SOAK_ZEROINGS: [Traced; 2] = [
+        ([0.07702, 0.0, 0.00432], &[([-1.0, 0.00043, 0.00172], 0.03986), ([-1.0, -0.00046, 0.0], 0.03987), ([0.0, 1.0, 0.0], 0.00046), ([-1.0, 0.0, 0.0], 0.0001)]),
+        ([0.0771, 0.0, 0.00422], &[([-1.0, 0.00098, 0.00196], 0.03988), ([-0.99999, 0.0, 0.00494], 0.03993), ([0.0, 1.0, 0.0], 0.00042), ([-1.0, 0.0, 0.0], 0.00011)]),
+    ];
+
+    /// How many of `cases` the final check zeroes, with `facenoise` set to `off`.
+    fn zeroed(cases: &[Traced], off: bool) -> u64 {
+        let was = crate::faults::set_face_noise_off(off);
         let before = crate::faults::credit_zeroed();
-        for (c, pushes) in TRACED_ZEROINGS {
+        for (c, pushes) in cases {
             let statics: Vec<StaticPush> = pushes
                 .iter()
                 .map(|&(n, amount)| sp(v(n[0], n[1], n[2]), amount))
@@ -1134,25 +1207,31 @@ mod tests {
             let r = kept_character_push(c, &statics);
             assert!(flat(r).length() <= flat(c).length() + 1e-6, "{c:?} {r:?}");
         }
+        let n = crate::faults::credit_zeroed() - before;
+        crate::faults::set_face_noise_off(was);
+        n
+    }
+
+    #[test]
+    fn pr_a_soaks_two_further_zeroings_stay_zeroed() {
+        // Not widened (C13): PHYS-24 replays these with the 51 and reports what clears.
+        assert_eq!(zeroed(&PR_A_SOAK_ZEROINGS, false), 2);
+    }
+
+    #[test]
+    fn the_traced_zeroings_are_credited() {
+        // Floor noise and contacts on one face: every case was a slide the final check zeroed.
         // Three remain: their wall contacts' normals are 1.2e-3, 1.4e-3 and 1.2e-2 rad apart,
         // beyond the 1e-3 angular term (reported with PHYS-25's PR A; not widened, C13).
         assert_eq!(
-            crate::faults::credit_zeroed() - before,
+            zeroed(&TRACED_ZEROINGS, false),
             3,
             "only the three wide spreads"
         );
-        let was = crate::faults::set_face_noise_off(true);
-        let off_before = crate::faults::credit_zeroed();
-        for (c, pushes) in TRACED_ZEROINGS {
-            let statics: Vec<StaticPush> = pushes
-                .iter()
-                .map(|&(n, amount)| sp(v(n[0], n[1], n[2]), amount))
-                .collect();
-            kept_character_push(v(c[0], c[1], c[2]), &statics);
-        }
-        let zeroed_off = crate::faults::credit_zeroed() - off_before;
-        crate::faults::set_face_noise_off(was);
-        assert!(zeroed_off > 0, "the tilt rule zeroes some of them");
+        // The tilt rule (`facenoise`) on the printed, 5-decimal values.
+        // 32 of the 51: the rest were zeroed in the soak at full precision, and round inside the
+        // allowance when printed to 5 decimals.
+        assert_eq!(zeroed(&TRACED_ZEROINGS, true), 32, "the tilt rule");
     }
 
     /// A ramp rising towards -x at `deg` (its normal leans to +x, downhill is +x), pushed a
