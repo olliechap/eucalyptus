@@ -1756,7 +1756,12 @@ it.
   reads 4 MiB at the default.
 - **Review fixes (PR #435).** F1: `widen` treats a step of 2^31 or more as a stale read and keeps
   the count (`concurrent_readers_never_corrupt_the_drop_count`); F5: a forced bench row on a
-  host without `CAP_NET_ADMIN` prints that it is skipped and returns. DEFAULT_ROW
+  host without `CAP_NET_ADMIN` prints that it is skipped and returns. Mutations on cfd9c95d: 16 of 16 caught, the guard's
+  removal by both the unit test and the two-thread test (ci-logs/tran27-mutations-cfd9c95d.log).
+  The default row at cfd9c95d, 5 runs with no `EUC_BENCH_*` overrides, during a pause of the
+  other thread's work (load 1.6 to 2.0 from the build just before and the bench itself; headers
+  now carry `wmem_max`): 4096 KB granted, 0 lost, 0 kernel drops, the flood adding a median
+  0.164 ms (0.154 to 0.168), against the old 4 MB row's 0.178 (ci-logs/tran27-bench-default/).
 
 ## Module rules for implementers
 
