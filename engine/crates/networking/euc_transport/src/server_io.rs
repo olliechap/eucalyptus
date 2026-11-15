@@ -17,9 +17,19 @@ use crate::{IoBackend, NetInstant, TransportConfig, TransportError};
 
 /// Datagrams an IO thread receives per OS call, and datagrams sent per batch.
 const IO_BATCH: usize = 64;
-/// Preallocated `MAX_DATAGRAM` slots per IO thread in total: its receive batch and its inbox.
-/// 1.5 MB per thread, 6 MB at four.
+/// The fewest preallocated `MAX_DATAGRAM` slots per IO thread: its receive batch and an inbox of
+/// 960. 1.5 MB per thread. [`io_slots`] sizes a server's threads from its connections (TRAN-19).
 pub const IO_SLOTS: usize = 1024;
+/// The most preallocated slots per IO thread (TRAN-19): 12.3 MB per thread, 49 MB at four.
+pub const MAX_IO_SLOTS: usize = 8192;
+/// The inbox that TRAN-17's per-source burst and TRAN-18's unconfirmed share are fractions of. A
+/// larger inbox adds room for connected peers only, so a flood costs the endpoint no more.
+const BASE_INBOX: usize = IO_SLOTS - IO_BATCH;
+/// The slowest drain [`io_slots`] assumes: the endpoint takes each inbox once a tick, at least
+/// 60 times a second. A slower tick would hold proportionally fewer connections a thread, so
+/// `euc_netcode`'s tests check that no `netcode.tick_hz` choice is below it (TRAN-19).
+pub const IO_DRAIN_HZ: u32 = 60;
+const DRAIN_HZ: usize = IO_DRAIN_HZ as usize;
 /// How long an IO thread waits for a datagram before it looks at its stop flag. A constant, not
 /// a setting: it bounds how long dropping the IO blocks.
 const IO_WAIT: Duration = Duration::from_millis(50);
@@ -403,6 +413,42 @@ fn source_rate(config: &TransportConfig, inbox_slots: usize) -> (u32, u32) {
     )
 }
 
+/// TRAN-19: the preallocated slots per IO thread for `config` on `threads` threads (receive batch
+/// and inbox; each slot holds `MAX_DATAGRAM` bytes). The inbox holds one drain's worth (a 60 Hz
+/// tick) of datagrams at `net.recv_datagrams_per_s` from an even share of `net.max_connections`,
+/// plus TRAN-18's unconfirmed share of [`BASE_INBOX`]: 5,340 at the defaults on one thread, 1,940
+/// on each of three. An honest client sends at most half that rate at the help's 1,000 fps bound,
+/// so a thread holds twice its even share of such clients. Never fewer than [`IO_SLOTS`] nor
+/// more than [`MAX_IO_SLOTS`].
+pub fn io_slots(config: &TransportConfig, threads: usize) -> usize {
+    wanted_inbox(config, threads).clamp(BASE_INBOX, MAX_IO_SLOTS - IO_BATCH) + IO_BATCH
+}
+
+/// The inbox [`io_slots`] would give a thread before its clamp.
+fn wanted_inbox(config: &TransportConfig, threads: usize) -> usize {
+    let per_thread = (config.max_connections as usize).div_ceil(threads.max(1));
+    let per_drain = (config.recv_datagrams_per_s as usize).div_ceil(DRAIN_HZ);
+    per_thread
+        .saturating_mul(per_drain)
+        .saturating_add(BASE_INBOX / 4)
+}
+
+/// When [`MAX_IO_SLOTS`] cuts a thread's inbox below its connections' drain (TRAN-19 review F2):
+/// the connections a thread was asked to hold, how many fit at `net.recv_datagrams_per_s`, and
+/// how many fit at the help's 1,000 fps bound (once a frame).
+fn capped(config: &TransportConfig, threads: usize) -> Option<(usize, usize, usize)> {
+    if wanted_inbox(config, threads) <= MAX_IO_SLOTS - IO_BATCH {
+        return None;
+    }
+    let room = MAX_IO_SLOTS - IO_BATCH - BASE_INBOX / 4;
+    let per_drain = (config.recv_datagrams_per_s as usize).div_ceil(DRAIN_HZ);
+    Some((
+        (config.max_connections as usize).div_ceil(threads.max(1)),
+        room / per_drain.max(1),
+        room / 1000usize.div_ceil(DRAIN_HZ),
+    ))
+}
+
 /// The IO threads' budgets (TRAN-17 and TRAN-18), fixed at bind.
 #[derive(Clone, Copy)]
 struct Limits {
@@ -418,14 +464,16 @@ struct Limits {
 
 /// The budgets for `config` on inboxes of `inbox_slots`: TRAN-17's per-source rate, and
 /// TRAN-18's unconfirmed share, a quarter of the slots, with each IP's burst clamped to a
-/// quarter of that share (`reviews/tran18-plan-review.md`).
+/// quarter of that share (`reviews/tran18-plan-review.md`). Both are fractions of the inbox up
+/// to [`BASE_INBOX`]: the room [`io_slots`] adds past it is for confirmed peers (TRAN-19).
 fn limits(config: &TransportConfig, inbox_slots: usize) -> Limits {
-    let unconfirmed_cap = (inbox_slots / 4).max(1);
+    let base = inbox_slots.min(BASE_INBOX);
+    let unconfirmed_cap = (base / 4).max(1);
     let ip_burst_cap = u32::try_from(unconfirmed_cap / 4)
         .unwrap_or(u32::MAX)
         .max(1);
     Limits {
-        source: source_rate(config, inbox_slots),
+        source: source_rate(config, base),
         ip: (
             config.io_unconfirmed_ip_per_s,
             config.io_unconfirmed_ip_burst.min(ip_burst_cap),
@@ -452,7 +500,7 @@ impl Drop for Running {
 /// that order. The socket count is fixed at bind; no socket is reopened.
 ///
 /// Each IO thread waits until its socket is readable, receives up to 64 datagrams per OS call
-/// straight into preallocated slots and hands them to its inbox ([`IO_SLOTS`] slots per thread in
+/// straight into preallocated slots and hands them to its inbox ([`io_slots`] slots per thread in
 /// all). A full inbox drops the newest datagram and counts it (`io_dropped`); a truncated one is
 /// dropped and counted (`io_truncated`). The threads never parse or filter a datagram otherwise.
 /// Once between two pumps, [`DatagramIo::recv`] takes each inbox's queued datagrams under one
@@ -491,6 +539,8 @@ pub struct ServerUdpIo {
     dscp: bool,
     /// The send and receive buffers the OS kept, read once at bind.
     buffers: (usize, usize),
+    /// Preallocated slots per IO thread: its receive batch and its inbox (TRAN-19).
+    slots: usize,
     send_dropped: u64,
     /// The confirmed set the IO threads read (TRAN-18), its next table, whether that table is
     /// still to publish, and the keyed hash both sides use.
@@ -522,13 +572,24 @@ impl ServerUdpIo {
             cores,
             reuse_port_balances(),
         );
+        if let Some((asked, fit, fit_at_bound)) = capped(config, threads) {
+            tracing::warn!(
+                target: "euc.transport",
+                "net.max_connections asks each of {threads} IO thread(s) to hold {asked} \
+                 connections; its inbox is capped at {MAX_IO_SLOTS} slots, which fit {fit} at \
+                 net.recv_datagrams_per_s ({}) or {fit_at_bound} sending once a frame at 1,000 \
+                 fps. Past that, a full inbox drops datagrams (io_dropped).",
+                config.recv_datagrams_per_s
+            );
+        }
+        let inbox = io_slots(config, threads) - IO_BATCH;
         Self::open(
             addr,
             threads,
             Some(config.socket_buffer),
             config.dscp,
-            IO_SLOTS - IO_BATCH,
-            limits(config, IO_SLOTS - IO_BATCH),
+            inbox,
+            limits(config, inbox),
         )
     }
 
@@ -603,6 +664,7 @@ impl ServerUdpIo {
             out_len: 0,
             dscp,
             buffers,
+            slots: inbox_slots + IO_BATCH,
             send_dropped: 0,
             confirmed: Arc::new(Confirmed {
                 table: Mutex::new(Vec::with_capacity(limits.confirmed)),
@@ -922,6 +984,7 @@ impl DatagramIo for ServerUdpIo {
             send_buffer,
             recv_buffer,
             dscp: self.dscp,
+            io_slots: self.slots,
             io_dropped: sum(|i| &i.dropped),
             io_source_drops: sum(|i| &i.source_drops),
             io_unconfirmed_drops: sum(|i| &i.unconfirmed_drops),
@@ -1438,5 +1501,200 @@ mod tests {
             crate::io::ConditionedIo::new(io, &crate::NetConditioner::profile("lan").unwrap());
         conditioned.set_confirmed(&mut [SocketAddr::from(([10, 0, 0, 1], 5000))].into_iter());
         assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+    }
+
+    /// TRAN-19: each IO thread's slots come from its even share of the connections, at one 60 Hz
+    /// drain of `net.recv_datagrams_per_s` each, plus the unconfirmed share; the memory per
+    /// thread is reported.
+    #[test]
+    fn io_slots_scale_with_the_connections_a_thread_serves() {
+        let config = TransportConfig::default();
+        let at_config = |max_connections: u32| {
+            let mut c = config.clone();
+            c.max_connections = max_connections;
+            c
+        };
+        let at =
+            |max_connections: u32, threads: usize| io_slots(&at_config(max_connections), threads);
+        // 150 connections at 34 datagrams a drain, plus 240 unconfirmed, plus the batch.
+        assert_eq!(io_slots(&config, 1), 150 * 34 + 240 + 64);
+        assert_eq!(io_slots(&config, 3), 50 * 34 + 240 + 64);
+        assert_eq!(at(16, 1), IO_SLOTS, "never fewer than the old inbox");
+        assert_eq!(at(10_000, 4), MAX_IO_SLOTS, "bounded");
+        assert_eq!(io_slots(&config, 0), io_slots(&config, 1));
+        // The cap warns at bind only when it binds: past 232 connections a thread at the default
+        // rate (7,888 confirmed slots / 34), 464 at the 1,000 fps bound (/ 17).
+        assert_eq!(capped(&config, 1), None);
+        assert_eq!(capped(&at_config(232), 1), None);
+        assert_eq!(capped(&at_config(233), 1), Some((233, 232, 464)));
+        assert_eq!(capped(&at_config(10_000), 4), Some((2500, 232, 464)));
+        for threads in 1..=crate::config::MAX_IO_THREADS {
+            let slots = io_slots(&config, threads);
+            println!(
+                "TRAN-19: 150 connections on {threads} IO thread(s): {slots} slots, {:.1} MB a \
+                 thread, {:.1} MB in all",
+                (slots * MAX_DATAGRAM) as f64 / 1e6,
+                (slots * MAX_DATAGRAM * threads) as f64 / 1e6,
+            );
+        }
+        // The added room is for confirmed peers: the flood budgets are the old inbox's.
+        let big = limits(&config, io_slots(&config, 1) - IO_BATCH);
+        let old = limits(&config, BASE_INBOX);
+        assert_eq!(
+            (big.source, big.ip, big.unconfirmed_cap),
+            (old.source, old.ip, old.unconfirmed_cap)
+        );
+        assert_eq!(old.unconfirmed_cap, 240);
+    }
+
+    /// Delivers `per_s` datagrams a second from each of `sources` for `drains` 60 Hz drains, in
+    /// batches of 64 taken round-robin across the sources, after `flood` unconfirmed datagrams a
+    /// drain from 255 other IPs, and takes the inbox once a drain. Returns the inbox.
+    fn drain_at(
+        config: &TransportConfig,
+        threads: usize,
+        sources: usize,
+        per_s: usize,
+        flood: usize,
+    ) -> Inbox {
+        let inbox_slots = io_slots(config, threads) - IO_BATCH;
+        let l = limits(config, inbox_slots);
+        let inbox = Inbox::new(inbox_slots, l.unconfirmed_cap);
+        let mut admit = admission(l);
+        let honest: Vec<SocketAddr> = (0..sources)
+            .map(|i| SocketAddr::from(([10, 1, (i / 200) as u8, (i % 200) as u8 + 1], 7000)))
+            .collect();
+        confirm(&mut admit, &honest);
+        let (mut taken, mut stamps) = (Vec::with_capacity(inbox_slots), Vec::new());
+        stamps.reserve(inbox_slots);
+        let t0 = Instant::now();
+        let mut pending = Vec::with_capacity(sources * per_s.div_ceil(DRAIN_HZ) + flood);
+        for d in 0..120usize {
+            // Each source's datagrams this drain, on an even schedule, and the flood's.
+            // The flood comes first, so it has taken its share before the honest peers send.
+            pending.clear();
+            pending.extend(
+                (0..flood).map(|k| SocketAddr::from(([10, 2, 0, (k % 255) as u8 + 1], 9000))),
+            );
+            let n = (d + 1) * per_s / DRAIN_HZ - d * per_s / DRAIN_HZ;
+            for _ in 0..n {
+                pending.extend(honest.iter().copied());
+            }
+            for (b, chunk) in pending.chunks(IO_BATCH).enumerate() {
+                let at = t0
+                    + Duration::from_micros((d * 1_000_000 / DRAIN_HZ) as u64)
+                    + Duration::from_micros(b as u64);
+                let mut work = slots(chunk.len(), |i| chunk[i]);
+                inbox.deliver(&mut work, at, &mut admit);
+            }
+            inbox.take(&mut taken, &mut stamps);
+            inbox.give_back(&mut taken);
+        }
+        inbox
+    }
+
+    /// TRAN-19: 150 clients sending once a frame at the help's 1,000 fps bound, on the default
+    /// configuration, never fill an inbox: on one thread (every platform but Linux and Android)
+    /// and on twice an even share of three (Linux's default on four cores). At the full
+    /// `net.recv_datagrams_per_s` on an even share, and with a distributed flood filling the
+    /// unconfirmed share every drain, still none.
+    #[test]
+    fn a_hundred_and_fifty_clients_at_the_bound_never_fill_an_inbox() {
+        let config = TransportConfig::default();
+        let cases = [
+            ("one thread, 1,000 fps", 1, 150, 1000, 0),
+            ("one of three, twice its share, 1,000 fps", 3, 100, 1000, 0),
+            ("one thread, 2,000 a second", 1, 150, 2000, 0),
+            ("one of three, 2,000 a second", 3, 50, 2000, 0),
+            ("one thread, flooded", 1, 150, 1000, 2000),
+        ];
+        for (what, threads, sources, per_s, flood) in cases {
+            let inbox = drain_at(&config, threads, sources, per_s, flood);
+            assert_eq!(
+                inbox.dropped.load(Ordering::Relaxed),
+                0,
+                "{what}: inbox full"
+            );
+            assert_eq!(
+                inbox.source_drops.load(Ordering::Relaxed),
+                0,
+                "{what}: source"
+            );
+            if flood > 0 {
+                assert!(
+                    inbox.unconfirmed_cap_drops.load(Ordering::Relaxed) > 0,
+                    "{what}"
+                );
+            }
+        }
+        // The old inbox of 960 overflows at the help's bound on one thread.
+        let mut old = config.clone();
+        old.max_connections = 16;
+        let inbox_slots = BASE_INBOX;
+        let l = limits(&old, inbox_slots);
+        let inbox = Inbox::new(inbox_slots, l.unconfirmed_cap);
+        let mut admit = admission(l);
+        let honest: Vec<SocketAddr> = (0..150)
+            .map(|i| SocketAddr::from(([10, 1, 0, i as u8 + 1], 7000)))
+            .collect();
+        confirm(&mut admit, &honest);
+        let t0 = Instant::now();
+        for _ in 0..17 {
+            for chunk in honest.chunks(IO_BATCH) {
+                let mut work = slots(chunk.len(), |i| chunk[i]);
+                inbox.deliver(&mut work, t0, &mut admit);
+            }
+        }
+        assert_eq!(inbox.dropped.load(Ordering::Relaxed), 150 * 17 - 960);
+    }
+
+    /// TRAN-19 over real sockets: a server bound with the default configuration queues a drain's
+    /// worth from 150 connected clients at the help's bound (17 datagrams each, one 60 Hz tick
+    /// at 1,000 fps) with no inbox drop, on however many threads this machine gives it.
+    #[test]
+    fn a_default_server_queues_a_drain_from_150_clients_at_the_bound() {
+        let config = TransportConfig::default();
+        let mut io = ServerUdpIo::bind(local(), &config).unwrap();
+        let to = io.local_addr();
+        let clients: Vec<PlatformUdp> = (0..150).map(|_| peer()).collect();
+        io.set_confirmed(&mut clients.iter().map(|c| c.local_addr().unwrap()));
+        let seen = |io: &ServerUdpIo| {
+            let info = io.socket_info().unwrap();
+            io.queued_datagrams() as u64
+                + info.io_dropped
+                + info.io_source_drops
+                + info.io_unconfirmed_drops
+                + info.io_unconfirmed_cap_drops
+        };
+        // A round at a time, so the OS buffer never overflows: the inbox is what is measured.
+        let mut sent = 0u64;
+        for round in 0..17u32 {
+            for c in &clients {
+                c.send_to(&round.to_le_bytes(), to).unwrap();
+                sent += 1;
+            }
+            until("every datagram reached an IO thread", || seen(&io) >= sent);
+        }
+        let info = io.socket_info().unwrap();
+        println!(
+            "TRAN-19: 150 clients x 17 datagrams on {} IO thread(s) of {} slots ({:.1} MB a \
+             thread): {} queued, {} inbox drops",
+            info.threads,
+            info.io_slots,
+            (info.io_slots * MAX_DATAGRAM) as f64 / 1e6,
+            io.queued_datagrams(),
+            info.io_dropped,
+        );
+        assert_eq!(info.io_slots, io_slots(&config, info.threads));
+        assert_eq!(
+            (
+                info.io_dropped,
+                info.io_source_drops,
+                info.io_unconfirmed_drops,
+                info.io_unconfirmed_cap_drops
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(io.queued_datagrams(), 150 * 17);
     }
 }

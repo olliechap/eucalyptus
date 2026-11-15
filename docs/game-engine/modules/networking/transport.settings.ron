@@ -157,7 +157,7 @@
             // the largest session, is the chosen default.
             key: "net.max_connections",
             name: "Connections per server",
-            help: "The most connections one server process accepts. Further requests are refused as server full.",
+            help: "The most connections one server process accepts. Further requests are refused as server full. A server's network threads size their memory from it when it starts, about 54 KB a connection.",
             section: "Sockets and threads",
             kind: Int(min: 1, max: 10000),
             default: 150,
@@ -237,7 +237,7 @@
         (
             key: "net.io_threads",
             name: "Server IO threads",
-            help: "Network IO threads on a server. 0 starts one per 64 connections (net.max_connections), at most 4 and fewer than the CPU count. Only Linux and Android run more than one. Each thread queues at most 960 datagrams a tick, three quarters of them kept for connected clients: about 720 a tick, so 150 clients sending once a frame at 240 fps fit one thread and clients at 1,000 fps need more threads.",
+            help: "Network IO threads on a server. 0 starts one per 64 connections (net.max_connections), at most 4 and fewer than the CPU count. Only Linux and Android run more than one. Each thread's queue holds a 60 Hz tick of net.recv_datagrams_per_s from its share of the connections, up to 8,128 datagrams (12.3 MB): 8.1 MB on one thread at the defaults, room for 150 clients sending once a frame at 1,000 fps twice over.",
             section: "Sockets and threads",
             kind: Int(min: 0, max: 4),
             default: 0,

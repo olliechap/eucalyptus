@@ -27,6 +27,10 @@ pub struct SocketInfo {
     pub recv_buffer: usize,
     /// Whether the sockets mark packets EF.
     pub dscp: bool,
+    /// Preallocated `MAX_DATAGRAM` slots per IO thread, its receive batch and its inbox, sized
+    /// from the connections it serves (TRAN-19); 0 when the endpoint's own thread receives. An IO
+    /// thread's memory is this times 1,500 bytes.
+    pub io_slots: usize,
     /// Datagrams received and dropped because an IO thread's inbox was full.
     pub io_dropped: u64,
     /// Datagrams an IO thread dropped because their source address sent past its budget
@@ -207,6 +211,7 @@ impl DatagramIo for UdpIo {
             send_buffer,
             recv_buffer,
             dscp: self.dscp,
+            io_slots: 0,
             io_dropped: 0,
             io_source_drops: 0,
             io_unconfirmed_drops: 0,

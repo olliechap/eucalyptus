@@ -3153,6 +3153,37 @@ fn a_capture_of_the_duel_matches_its_golden_and_holds_no_secret() {
     }
 }
 
+/// TRAN-19 review F3: a server's IO-thread inboxes are sized for one drain a tick at no fewer
+/// than `euc_transport::IO_DRAIN_HZ` ticks a second, so no tick rate a mode may choose is below
+/// it. A slower choice would silently halve every IO thread's capacity; it fails here instead.
+#[test]
+fn every_tick_rate_choice_drains_the_io_inboxes_often_enough() {
+    use euc_reflect::settings::{Kind, ModuleSettings};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/networking/prediction-lag-compensation.settings.ron"
+    );
+    let module = ModuleSettings::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let setting = module
+        .settings
+        .iter()
+        .find(|s| s.key == "netcode.tick_hz")
+        .expect("netcode.tick_hz is declared");
+    let Kind::Choice(choices) = &setting.kind else {
+        panic!("netcode.tick_hz is a choice");
+    };
+    assert!(!choices.is_empty());
+    for choice in choices {
+        let hz: u32 = choice.value.parse().expect("a tick rate in Hz");
+        assert!(
+            hz >= euc_transport::IO_DRAIN_HZ,
+            "netcode.tick_hz offers {hz} Hz, below the {} Hz drain euc_transport sizes IO-thread \
+             inboxes for (TRAN-19)",
+            euc_transport::IO_DRAIN_HZ
+        );
+    }
+}
+
 /// `netcode.capture_seconds` is read live: a change reallocates the ring once, at the change,
 /// and the ring then records at its new length; 0 records nothing.
 #[test]

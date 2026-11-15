@@ -1050,7 +1050,7 @@ changes, all made).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-18 | todo |
+| P3b | M | TRAN-18 | review |
 
 **Goal.** One IO thread cannot hold 150 clients sending once a frame at the help's 1,000 fps
 bound: about 2,500 datagrams a 60 Hz drain against 960 inbox slots, even with no flood. Filed by
@@ -1077,6 +1077,134 @@ Before any external playtest relies on the batched backend or ACHT-04's rotating
   reject) to tell the bench's 50 ms settle from an IO-thread shortfall.
 
 **Resolution.** Open. If the loss reproduces on quiet hardware, it blocks TRAN-19.
+
+**Resolution (delegated review, 2026-11-15).** The loss reproduced on quiet hardware (5 of 10
+release runs, 8 of 4,000 each) and is the kernel receive buffer overrunning under the bench's
+flood burst, not the IO thread's inbox: 0 inbox drops in all 14 logs, main's included. It does
+not block TRAN-19 and moves to TRAN-27. Source: `reviews/tran19-pr434-review.md` (F7 and its
+ruling).
+
+**Built (2026-11-14).**
+- **Choice: inbox slots sized per thread from the connections it serves** (the first option).
+  The thread count is unchanged: `resolve_io_threads` already gives Linux one thread per 64
+  connections, and every other platform runs one thread, which no thread count can help.
+- **Sizing.** `io_slots(config, threads)` (`server_io.rs`, public): a thread's even share of
+  `net.max_connections` (`div_ceil`) times one 60 Hz drain at `net.recv_datagrams_per_s`
+  (`div_ceil(60)`, 34 at the defaults), plus TRAN-18's unconfirmed share of 240, plus the
+  receive batch of 64, clamped to 1,024 to `MAX_IO_SLOTS` (8,192). Each slot is `MAX_DATAGRAM`
+  (1,500 bytes). Memory per thread at the default 150 connections:
+
+  | IO threads | Slots a thread | MB a thread | MB in all |
+  |---|---|---|---|
+  | 1 | 5,404 | 8.1 | 8.1 |
+  | 2 | 2,854 | 4.3 | 8.6 |
+  | 3 | 2,004 | 3.0 | 9.0 |
+  | 4 | 1,596 | 2.4 | 9.6 |
+
+  About 54 KB a connection; at the cap a thread holds 12.3 MB, 49 MB at four.
+  `SocketInfo::io_slots` reports a server's slots a thread (0 for portable IO).
+- **Why the per-connection figure is `net.recv_datagrams_per_s`, not the 1,000 fps bound.** It is
+  what the endpoint would open from a connection, and it is twice the help's bound at the
+  default 2,000, which covers Linux's uneven `SO_REUSEPORT` hash: a thread holds twice its even
+  share of clients at 1,000 fps. A thread given more than that can still drop; the Risks say so.
+- **Flood budgets unchanged.** The added room is for confirmed peers only. TRAN-17's per-source
+  burst (an eighth, 120), TRAN-18's unconfirmed share (a quarter, 240) and its per-IP burst
+  clamp (60) stay fractions of the 960-slot inbox (`BASE_INBOX`), not of the larger one, so a
+  flood reaches the endpoint no faster than before. This keeps TRAN-18's step 3 at 240 slots
+  rather than a quarter of the new inbox; a reviewer may prefer the quarter.
+- **The drain rate is checked (review F3).** The sizing assumes the endpoint drains each inbox
+  once a tick, at least `IO_DRAIN_HZ` (60, public) times a second. Transport cannot read a
+  netcode setting, so `euc_netcode`'s
+  `every_tick_rate_choice_drains_the_io_inboxes_often_enough` fails if any `netcode.tick_hz`
+  choice is below it (today 60 and 128).
+- **The cap warns (review F2).** When `MAX_IO_SLOTS` cuts a thread's inbox, `bind` logs one
+  warning naming the connections a thread was asked to hold and how many fit: 232 at the default
+  `net.recv_datagrams_per_s`, 464 sending once a frame at 1,000 fps.
+- **Tests.**
+  - Unit (`server_io.rs`):
+    - `io_slots_scale_with_the_connections_a_thread_serves`: the values above, the floor, the
+      cap, and that the flood budgets are the 960-slot inbox's; prints the memory per thread.
+    - `a_hundred_and_fifty_clients_at_the_bound_never_fill_an_inbox`: 120 drains on the default
+      configuration with 0 inbox and 0 source drops for 150 clients at 1,000 a second on one
+      thread, 100 (twice an even share) on a thread of three, 150 at 2,000 a second on one
+      thread, 50 at 2,000 on a thread of three, and 150 at 1,000 behind a distributed flood
+      that fills the unconfirmed share each drain; the old 960-slot inbox drops 1,590 of one
+      such drain.
+    - `a_default_server_queues_a_drain_from_150_clients_at_the_bound`: real loopback sockets,
+      `ServerUdpIo::bind` with the default configuration (3 threads of 2,004 slots on the
+      4-core test host), 150 confirmed clients send 17 datagrams each, one round at a time:
+      2,550 queued, 0 drops at every stage.
+  - ACHT-04's batched UDP bench (`euc_anticheat/tests/bench.rs`, `bench_server_tick_150_udp`)
+    reports, per kind of tick, the drops at each stage (the OS receive buffer, per-source
+    burst, unconfirmed-IP bucket, unconfirmed share, inbox full, AEAD or parse reject), the
+    settles that ran out at 50 ms, the IO slots a thread and the receive buffer the OS kept.
+  - `euc_netcode` (`tests/plugins.rs`): `every_tick_rate_choice_drains_the_io_inboxes_often_enough`.
+  - `bench_full_inbox_150_udp` (`euc_transport/tests/bench.rs`, review F6): the endpoint's
+    poll and flush a tick with one IO thread and 150 connected clients each sending 33 input
+    datagrams a 60 Hz tick (4,950 opened a tick). Three release runs on the quiet host
+    (headers in `ci-logs/tran19-bench/f5/full-*.log`): median 2.73 to 2.77 ms, p99 4.37 to
+    4.81 ms, worst 5.53 to 6.22 ms, against the 12 ms P6 server tick; every datagram reached
+    the endpoint, with 0 drops at every stage. It does not gate TRAN-19; if a game's tick has no
+    room for it, the knob is `net.recv_datagrams_per_s` (a separate ruling).
+  - Mutations (review F1), each caught by the named test (`ci-logs/tran19-mutations-*.log`,
+    on the head tree, restored clean):
+    - `limits` from the full inbox, so the flood budgets scale;
+    - `io_slots` without the unconfirmed share;
+    - the connections not divided by the thread count;
+    - the upper clamp removed;
+    - the lower clamp removed;
+    - `IO_DRAIN_HZ` at 120;
+    - the cap's warning one connection early;
+
+    all caught by `io_slots_scale_with_the_connections_a_thread_serves`;
+    - `bind` with `IO_SLOTS` instead of `io_slots`;
+    - `SocketInfo::io_slots` reported as 0;
+
+    both caught by `a_default_server_queues_a_drain_from_150_clients_at_the_bound`;
+    - a 30 Hz `netcode.tick_hz` choice, caught by
+      `every_tick_rate_choice_drains_the_io_inboxes_often_enough`.
+- **Bench (TRAN-18 review item).** 10 release runs of `bench_server_tick_150_udp` on a quiet
+  4-core host (the other threads held their runs), one IO thread of 5,404 slots; each run has
+  500 ticks of each kind, so each line has 10 runs. Logs: `ci-logs/tran19-bench/` in the
+  project files. `b1` to `b5` and the two `cmp-mine` runs also count the OS receive buffer's
+  drops: Linux's UDP `RcvbufErrors` from `/proc/net/snmp`, which is machine-wide and so valid
+  only on a quiet host. Those 14 logs have no host header; the facts below were recorded after
+  the fact, on the session's container after it restarted, so they describe the machine as it
+  was then, not proven for the runs: Intel Xeon @ 2.10 GHz, 4 cores, kernel 6.18.44,
+  `net.core.rmem_max` 4,194,304. The reruns for review F5 carry a header (below).
+  - **The IO thread never dropped an honest datagram.** 0 inbox drops in every run; the
+    per-source, per-IP and share drops all fell on flood kinds only.
+  - **Cost.** The flood adds 0.155 to 0.177 ms a tick (1.29 to 1.47% of the 12 ms tick, gate
+    2%), the rotating flooder 0.060 to 0.074 ms, the distributed one 0.066 to 0.083 ms. Run back
+    to back with main's build on the same host, main measured the same (0.165 to 0.168, 0.069 to
+    0.072, 0.074 to 0.076 ms), so TRAN-18's 0.044 ms was the other host, not this change.
+  - **The loss reproduces, and it is the OS buffer.** 5 of 10 runs (`run2`, `run4`, `b2`, `b3`,
+    `b5`) lost one tick's inputs from all 8 honest clients (8 of 4,000) in one rotating or
+    distributed tick; clean and flooded ticks never lost one. Each loss in the runs with the OS
+    counter came with OS receive-buffer drops in that kind of tick (`b2` distributed 1,528, `b3`
+    rotating 286, `b5` rotating 2,751) and a settle that ran out at 50 ms; kinds with no OS
+    drops lost nothing, and one kind had OS drops and no loss (`b3` distributed, 101). `run2`
+    and `run4` had no counter, so their attribution is by analogy. The bench sends its 8,192-datagram flood from 255 or 256
+    sockets faster than one IO thread reads (about 1.5 µs a datagram), the kernel buffer fills,
+    and the honest datagrams behind it go with it. It is not an IO-thread shortfall, so the
+    inbox sizing cannot fix it; main's build lost the same way in the comparison (16 and 8 in
+    one run). See the Resolution (delegated review) above and TRAN-27.
+  - **Reruns with host headers (review F5).** 5 more release runs on the quiet host, each log
+    headed with commit and tree, CPU (Intel Xeon @ 2.10 GHz, 4 cores), rustc 1.99.0, kernel
+    6.18.44, `rmem_max` 4,194,304 and `rmem_default` 212,992, and the load; the bench prints the
+    receive buffer the OS kept, 4,096 KB (`ci-logs/tran19-bench/f5/acht-*.log`). The code is
+    the head's; only docs changed after. 0 inbox drops in all 5. The flood adds 0.140 to 0.160
+    ms (1.16 to 1.33%), the rotating flooder 0.051 to 0.069 ms, the distributed one 0.054 to
+    0.073 ms. 4 of 5 runs lost honest inputs, 8 a tick, in 6 ticks: rotating in `acht-2` to
+    `acht-5` (16 in `acht-5`) and distributed in `acht-4`. Every kind that lost had OS
+    receive-buffer drops in it (53 to 3,585) and a settle that ran out; `acht-1`'s flooded
+    ticks had 426 OS drops and no loss.
+- **Settings.** `net.io_threads`'s help states the new sizing, and `net.max_connections`'s says
+  it sizes the IO threads' memory at bind; no setting is added.
+- **Done when.** Its commands pass on the head (`cargo test -p euc_transport`, `xtask ci`). The
+  WP's Resolution said a loss reproduced on quiet hardware blocks TRAN-19; it reproduced, and the
+  delegated review's Resolution above moves it to TRAN-27. The Open Resolution stays as written;
+  TRAN-19 stays at `review` until a person marks it.
 
 ### TRAN-20 Find the malformed packet every honest connection counts
 
@@ -1520,6 +1648,35 @@ still resent within one RTO plus the allowance.
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 
 **Review.** A plan ruling before code.
+
+### TRAN-27 Count and mitigate kernel receive-buffer overruns
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | TRAN-19 | todo |
+
+**Goal.** Filed by TRAN-19's review (F8, `reviews/tran19-pr434-review.md`), on the P3b → P4
+gate. In 5 of 10 runs of ACHT-04's batched UDP bench, one tick's honest inputs were lost behind
+a flood in the OS receive queue: the kernel buffer overran before the one IO thread read it, and
+nothing in the server counted the loss per socket. Count those drops per socket, attribute them,
+and decide the mitigation:
+1. A per-socket kernel drop count: Linux's `SO_RXQ_OVFL`, read as ancillary data on `recvmmsg`,
+   in `SocketInfo` and the `net_*` agent tools, and used by the bench in place of the
+   machine-wide `RcvbufErrors`.
+2. A warning at bind when the OS kept less receive buffer than `net.socket_buffer_kb` asked for
+   (the buffer is already requested from it; `net.core.rmem_max` caps it), and the `sysctl`
+   named in the server deployment docs.
+3. The mitigations weighed with measurements: a raised `rmem_max` as a deployment requirement,
+   `SO_RCVBUFFORCE` where the process has the capability, a faster IO-thread drop path, and more
+   sockets on Linux. XDP or eBPF filtering is a P6 note, not this WP.
+
+**Tests.** The bench's per-kind loss attributed per socket on quiet hardware; a unit test for
+the ancillary count on Linux; the bind warning with a small `rmem_max` where the test can set
+it.
+
+**Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Review.** A plan ruling before code. MCP-23's real-UDP run needs this attribution.
 
 ## Module rules for implementers
 
