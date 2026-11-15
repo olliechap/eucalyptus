@@ -1510,11 +1510,15 @@ dependencies = [
  "euc_ecs",
  "euc_gameplay",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
+ "euc_replication",
+ "euc_transport",
  "euc_verify_harness",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -1655,6 +1659,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_physics",
  "euc_physics_cook",
  "euc_physics_format",
  "euc_reflect",

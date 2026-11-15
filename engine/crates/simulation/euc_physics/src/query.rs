@@ -17,6 +17,7 @@ use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::query::{self as pq, Ray as PRay, ShapeCastOptions, ShapeCastStatus};
 use rapier3d::parry::shape::{FeatureId, Shape, SharedShape};
 
+use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
     BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
@@ -224,6 +225,94 @@ pub struct ColliderTriangle {
 
 /// Segments around a rounded shape when it is cut into triangles.
 const ROUND_SEGMENTS: u32 = 16;
+
+/// Whether two capsules are measured from their segments (PHYS-22). Off only under the
+/// `test-faults` switch that restores parry's general path for pin proofs.
+fn capsule_pairs() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::capsule_pair_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
+}
+
+/// Orders a query against a collider for two capsules whose segments meet: the query is first
+/// when its own body (the filter's first excluded body) has the lower handle, or it has none.
+/// The two are then pushed apart along `+X` and `-X` (PHYS-22, C4).
+fn query_first(filter: &QueryFilter, other: BodyHandle) -> bool {
+    filter.exclude[0].is_none_or(|own| own.to_bits() < other.to_bits())
+}
+
+/// `shape` at `at` against one collider: the surface distance and the unit push-out normal,
+/// out of the collider towards the shape, or `None` beyond `prediction`. Two capsules are
+/// measured from their segments; parry's general path is wrong for level pawns (PHYS-22).
+fn contact_pair(
+    at: &Pose,
+    shape: &dyn Shape,
+    e: &QueryEntry,
+    prediction: f32,
+    filter: &QueryFilter,
+) -> Option<(f32, Vector)> {
+    if capsule_pairs()
+        && let (Some(c1), Some(c2)) = (shape.as_capsule(), e.shape.as_capsule())
+    {
+        let first = query_first(filter, e.body);
+        return capsule_pair::contact(at, c1, &e.pose, c2, prediction, first)
+            .map(|c| (c.dist, c.normal));
+    }
+    // In world space; normal2 points out of the obstacle, towards the shape.
+    match pq::contact(at, shape, &e.pose, &*e.shape, prediction) {
+        Ok(Some(c)) => Some((c.dist, c.normal2.normalize_or_zero())),
+        _ => None,
+    }
+}
+
+/// A sweep's hit on one collider, in the query's frame.
+struct PairHit {
+    toi: f32,
+    normal: Vector,
+    point: Vector,
+    subshape: u32,
+    penetrating: bool,
+}
+
+/// `shape` swept from `start` along the unit `dir` into one collider. Two parallel capsules are
+/// a ray against one capsule (PHYS-22); every other pair is parry's.
+fn cast_pair(
+    start: &Pose,
+    dir: Vector,
+    shape: &dyn Shape,
+    e: &QueryEntry,
+    opts: &ShapeCastOptions,
+    filter: &QueryFilter,
+) -> Option<PairHit> {
+    if capsule_pairs()
+        && let (Some(c1), Some(c2)) = (shape.as_capsule(), e.shape.as_capsule())
+    {
+        let first = query_first(filter, e.body);
+        if let Some(hit) = capsule_pair::cast(start, dir, c1, &e.pose, c2, opts, first) {
+            return hit.map(|h| PairHit {
+                toi: h.toi,
+                normal: h.normal,
+                point: h.point,
+                subshape: 0,
+                penetrating: h.penetrating,
+            });
+        }
+    }
+    let hit =
+        pq::cast_shapes(start, dir, shape, &e.pose, Vector::ZERO, &*e.shape, *opts).ok()??;
+    Some(PairHit {
+        toi: hit.time_of_impact,
+        normal: (e.pose.rotation * hit.normal2).normalize_or_zero(),
+        point: e.pose * hit.witness2,
+        subshape: hit.subshape2,
+        penetrating: hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist,
+    })
+}
 
 /// Calls `push` with every triangle of `shape` placed at `pose`, in the shape's own order.
 fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector; 3])) {
@@ -940,36 +1029,29 @@ impl SceneQuery {
                 if !filter.passes(e) {
                     continue;
                 }
-                let Ok(Some(hit)) =
-                    pq::cast_shapes(start, dir, shape, &e.pose, Vector::ZERO, &*e.shape, opts)
-                else {
+                let Some(hit) = cast_pair(start, dir, shape, e, &opts, filter) else {
                     continue;
                 };
                 let better = match &best {
                     None => true,
-                    Some((toi, c, _)) => {
-                        (hit.time_of_impact, e.collider.to_bits()) < (*toi, c.to_bits())
-                    }
+                    Some((toi, c, _)) => (hit.toi, e.collider.to_bits()) < (*toi, c.to_bits()),
                 };
                 if !better {
                     continue;
                 }
-                let normal = (e.pose.rotation * hit.normal2).normalize_or_zero();
-                let point = e.pose * hit.witness2;
-                let material = e.material_of(hit.subshape2);
                 best = Some((
-                    hit.time_of_impact,
+                    hit.toi,
                     e.collider,
                     SweepHit {
-                        position: self.world(point),
-                        normal: m3(normal),
-                        distance: hit.time_of_impact,
+                        position: self.world(hit.point),
+                        normal: m3(hit.normal),
+                        distance: hit.toi,
                         body: e.body,
                         collider: e.collider,
                         entity: e.entity,
-                        material,
+                        material: e.material_of(hit.subshape),
                         user_tag: e.user_tag,
-                        penetrating: hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist,
+                        penetrating: hit.penetrating,
                     },
                 ));
             }
@@ -1031,6 +1113,8 @@ impl SceneQuery {
         prediction: f32,
         filter: &QueryFilter,
     ) -> Vec<(f32, Vector, ColliderHandle, PushSource)> {
+        #[cfg(feature = "test-faults")]
+        crate::faults::count_contact_query();
         let aabb = shape.compute_aabb(at).loosened(prediction);
         let mut out = Vec::new();
         for tree in self.trees() {
@@ -1038,9 +1122,7 @@ impl SceneQuery {
                 if !filter.passes(e) {
                     continue;
                 }
-                if let Ok(Some(c)) = pq::contact(at, shape, &e.pose, &*e.shape, prediction) {
-                    // In world space; normal2 points out of the obstacle, towards the shape.
-                    let n = c.normal2.normalize_or_zero();
+                if let Some((dist, n)) = contact_pair(at, shape, e, prediction, filter) {
                     let source = if e.character {
                         PushSource::Character
                     } else if e.kind == BodyKind::Kinematic {
@@ -1048,7 +1130,7 @@ impl SceneQuery {
                     } else {
                         PushSource::Static
                     };
-                    out.push((c.dist, n, e.collider, source));
+                    out.push((dist, n, e.collider, source));
                 }
             }
         }

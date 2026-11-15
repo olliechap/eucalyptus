@@ -1,0 +1,151 @@
+//! PHYS-21 and PHYS-22 cost: `move_and_slide` in an open field, along a wall, in a pinch and in
+//! a crowd of 16 pawns in contact, now and as main had it before them (the `test-faults`
+//! switches). Run with `--ignored --nocapture`; each sample is 1,000 moves (the crowd: 100
+//! ticks of 16).
+
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::*;
+use euc_verify_harness::bench::measure;
+
+fn wp(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn world() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let floor = world
+        .create_body(&BodyDesc::fixed(wp(0.0, -0.5, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(
+            floor,
+            &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(50.0, 0.5, 50.0))),
+        )
+        .unwrap();
+    world
+}
+
+fn character(world: &mut PhysicsWorld, x: f64, z: f64) -> BodyHandle {
+    let shape = CharacterShape::default();
+    let b = world
+        .create_body(&BodyDesc::kinematic(wp(
+            x,
+            f64::from(shape.center_height()),
+            z,
+        )))
+        .unwrap();
+    world
+        .attach_collider(
+            b,
+            &ColliderDesc {
+                character: true,
+                ..ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius))
+            },
+        )
+        .unwrap();
+    b
+}
+
+fn wall(world: &mut PhysicsWorld, face_x: f64) {
+    let b = world
+        .create_body(&BodyDesc {
+            rotation: Quat::IDENTITY,
+            ..BodyDesc::fixed(wp(face_x + 0.5, 1.0, 0.0))
+        })
+        .unwrap();
+    world
+        .attach_collider(
+            b,
+            &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.5, 2.0, 20.0))),
+        )
+        .unwrap();
+}
+
+fn both(name: &str, mut body: impl FnMut()) {
+    measure(&format!("euc_physics::{name}"), &mut body);
+    let was_static_last = euc_physics::faults::set_static_last_off(true);
+    let was_pair = euc_physics::faults::set_capsule_pair_off(true);
+    measure(&format!("euc_physics::{name}_before"), &mut body);
+    euc_physics::faults::set_static_last_off(was_static_last);
+    euc_physics::faults::set_capsule_pair_off(was_pair);
+}
+
+fn moves(q: &SceneQuery, from: WorldPos, step: Vec3) {
+    let shape = CharacterShape::default();
+    for _ in 0..1_000 {
+        std::hint::black_box(move_and_slide(
+            q,
+            &shape,
+            from,
+            step,
+            &MoveSettings::default(),
+            &QueryFilter::default(),
+        ));
+    }
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_move_and_slide_open_field() {
+    let w = world();
+    let q = w.query();
+    both("bench_move_and_slide_open_field", || {
+        moves(&q, wp(0.0, 0.0, 0.0), Vec3::new(0.07, 0.0, 0.0))
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_move_and_slide_along_a_wall() {
+    let mut w = world();
+    wall(&mut w, 0.37);
+    let q = w.query();
+    both("bench_move_and_slide_along_a_wall", || {
+        moves(&q, wp(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.07))
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_move_and_slide_pinch() {
+    let mut w = world();
+    wall(&mut w, 0.35);
+    character(&mut w, -0.6, 0.0);
+    let q = w.query();
+    both("bench_move_and_slide_pinch", || {
+        moves(&q, wp(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.07))
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_move_and_slide_crowd_16() {
+    let mut w = world();
+    let mut at = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let (x, z) = (f64::from(i) * 0.65, f64::from(j) * 0.65);
+            at.push((character(&mut w, x, z), wp(x, 0.0, z)));
+        }
+    }
+    let q = w.query();
+    let shape = CharacterShape::default();
+    both("bench_move_and_slide_crowd_16", || {
+        for _ in 0..100 {
+            for (body, from) in &at {
+                std::hint::black_box(move_and_slide(
+                    &q,
+                    &shape,
+                    *from,
+                    Vec3::new(0.05, 0.0, 0.03),
+                    &MoveSettings::default(),
+                    &QueryFilter::default().exclude_body(*body),
+                ));
+            }
+        }
+    });
+}

@@ -1187,29 +1187,37 @@ fn wall_script(i: usize, t: u64) -> &'static [&'static str] {
 /// slide along the wall, in its own motion (the 16-client net soak's six findings).
 #[test]
 fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
-    let mut scene = Scene::with(
-        4,
-        CLEAN,
-        false,
-        with_anticheat(Setup {
-            server: wall_server,
-            client: wall_client,
-            place: Some(wall_place),
-            script_for: Some(wall_script),
-            ..Setup::pawn()
-        }),
-    );
-    scene.connect_and_own();
-    let watch = Watch::attach(&mut scene);
-    let p = pawn(&scene, 0);
-    scene.frames(240);
-    let end = scene
-        .server_world
-        .lock()
-        .unwrap()
-        .get::<ServerMotion>(p)
-        .copied()
-        .unwrap();
+    let end = |static_last_off: bool, pair_off: bool| {
+        let was_static_last = euc_physics::faults::set_static_last_off(static_last_off);
+        let was_pair = euc_physics::faults::set_capsule_pair_off(pair_off);
+        let mut scene = Scene::with(
+            4,
+            CLEAN,
+            false,
+            with_anticheat(Setup {
+                server: wall_server,
+                client: wall_client,
+                place: Some(wall_place),
+                script_for: Some(wall_script),
+                ..Setup::pawn()
+            }),
+        );
+        scene.connect_and_own();
+        let watch = Watch::attach(&mut scene);
+        let p = pawn(&scene, 0);
+        scene.frames(240);
+        euc_physics::faults::set_static_last_off(was_static_last);
+        euc_physics::faults::set_capsule_pair_off(was_pair);
+        let end = scene
+            .server_world
+            .lock()
+            .unwrap()
+            .get::<ServerMotion>(p)
+            .copied()
+            .unwrap();
+        (watch, end)
+    };
+    let (watch, now) = end(false, false);
     // With the whole push reported, 12 samples were over (4.24 m/s against 4.2).
     assert_eq!(
         watch.count(ViolationKind::Movement, Severity::Review),
@@ -1217,26 +1225,50 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
         "{}",
         watch.summary()
     );
-    // Only what is reported changed, never where the pawn went (ACHT-12's C1): it squeezed past
-    // all three to the same place as before the change.
+    // ACHT-12 changed only what is reported, never where the pawn went (its C1). PHYS-21 moves
+    // it: the wall is resolved last, so the pawn ends each pinch outside the wall and squeezes
+    // past all three 1.2 cm less far. As main had it before PHYS-21 and PHYS-22 (the pin
+    // proof's switches) it ends where it did.
     assert_eq!(
-        (end.feet.0.x, end.feet.0.z),
+        (now.feet.0.x, now.feet.0.z),
+        (-3.4365234375, 0.0),
+        "{now:?}"
+    );
+    let (_, before) = end(true, true);
+    assert_eq!(
+        (before.feet.0.x, before.feet.0.z),
         (-3.4248046875, 0.0),
-        "{end:?}"
+        "{before:?}"
     );
 }
 
 /// The abuse cases' geometry (ACHT-12's C4), chosen before a scene is built: 0 to 2 a pawn held
 /// against a wall by a colluding pawn, running along the wall, back towards the pusher's side
 /// along the wall (straight at the pusher it cannot move) and diagonally into the wall; 3 the
-/// pair in a corner, running out along one wall.
+/// pair in a corner, running out along one wall; 4 and 5 the pusher off the axes (PHYS-22), 25°
+/// and 60° west of north, the held pawn running along the wall and diagonally into it.
+/// The scene setup functions read it, so the tests that set it hold `ABUSE_SCENES` while their
+/// scenes run: test threads run in parallel.
 static ABUSE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ABUSE_SCENES: Mutex<()> = Mutex::new(());
 
 fn abuse_case() -> usize {
     ABUSE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// The south wall at z = -0.37 and, in the corner case, an east wall at x = -9.63.
+/// The steepest walkable slope (the default limit is 50°): case 6's ramp under pawn 0.
+const RAMP_DEG: f32 = 49.0;
+
+/// Where case 6's ramp surface meets the floor: it rises towards +X from x = RAMP_FOOT.
+const RAMP_FOOT: f64 = -11.0;
+
+/// The height of case 6's ramp surface at `x`.
+fn ramp_height(x: f64) -> f64 {
+    (x - RAMP_FOOT) * f64::from(RAMP_DEG).to_radians().tan()
+}
+
+/// The south wall at z = -0.37 and, in the corner case, an east wall at x = -9.63; in case 6 a
+/// ramp at [`RAMP_DEG`] rising along the wall from x = [`RAMP_FOOT`], and the wall 12 m tall.
 fn abuse_walls(world: &mut World) {
     let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
     let mut b = euc_gameplay::harness::GreyboxBuilder::new().block(
@@ -1247,7 +1279,44 @@ fn abuse_walls(world: &mut World) {
     if abuse_case() == 3 {
         b = b.block(wp(-9.63, 0.0, -1.37), wp(-8.63, 2.5, 4.0), 0);
     }
+    if abuse_case() == 6 {
+        b = b.block(wp(-16.0, 2.5, -1.37), wp(-4.0, 12.0, -0.37), 0);
+    }
     b.spawn(world);
+    if abuse_case() == 6 {
+        // Turned about +Z so its top face's normal is (-sin, cos, 0): the surface rises towards
+        // +X, along the wall. Half 0.5 m thick, so its centre is half that below the surface.
+        let a = RAMP_DEG.to_radians();
+        let (mid, half) = (-7.5, 7.0 / f64::from(a.cos()) / 2.0);
+        let ramp = world.spawn();
+        let centre = wp(
+            mid + 0.5 * f64::from(a.sin()),
+            ramp_height(mid) - 0.5 * f64::from(a.cos()),
+            0.0,
+        );
+        world
+            .insert(
+                ramp,
+                WorldTransform {
+                    position: centre,
+                    rotation: euc_math::Quat::from_axis_angle(
+                        euc_math::Vec3::new(0.0, 0.0, 1.0),
+                        a,
+                    ),
+                },
+            )
+            .unwrap();
+        world
+            .insert(
+                ramp,
+                euc_physics::Collider::new(euc_physics::ShapeRef::cuboid(euc_math::Vec3::new(
+                    half as f32,
+                    0.5,
+                    3.0,
+                ))),
+            )
+            .unwrap();
+    }
 }
 
 fn abuse_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
@@ -1266,7 +1335,14 @@ fn abuse_dir() -> euc_math::Vec3 {
     match abuse_case() {
         0 => euc_math::Vec3::new(1.0, 0.0, 0.0),
         1 => euc_math::Vec3::new(-1.0, 0.0, 0.0),
-        2 => euc_math::Vec3::new(s, 0.0, -s),
+        2 | 5 => euc_math::Vec3::new(s, 0.0, -s),
+        4 => euc_math::Vec3::new(1.0, 0.0, 0.0),
+        // Up case 6's ramp, along its surface: a gain across alone would sink into the ramp
+        // and the controller would push it back out.
+        6 => {
+            let a = RAMP_DEG.to_radians();
+            euc_math::Vec3::new(a.cos(), a.sin(), 0.0)
+        }
         _ => euc_math::Vec3::new(-1.0, 0.0, 0.0),
     }
 }
@@ -1275,17 +1351,33 @@ fn abuse_dir() -> euc_math::Vec3 {
 /// into it: from the north, or from the north-west at a slant when pawn 0 runs west, back
 /// along the wall under the push, and in the corner.
 ///
-/// Pawn 1 is placed on an axis or at 45° from pawn 0 on purpose: capsule-capsule push normals at
-/// other oblique offsets are rotated until PHYS-22, which adds oblique-pusher versions of these
-/// cases. The corner's walls cover the slanted geometry meanwhile.
+/// Cases 0 to 3 place pawn 1 on an axis or at 45° from pawn 0: until PHYS-22 capsule-capsule
+/// push normals at other offsets were rotated. Cases 4 and 5 are PHYS-22's oblique pushers.
 fn abuse_place(i: usize) -> (euc_math::WorldPos, f32) {
     let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
     let d = abuse_dir();
     let face = (-d.x).atan2(-d.z);
     let south_east = -std::f32::consts::FRAC_PI_4;
     match (abuse_case(), i) {
+        // On the ramp: the capsule's sphere touches the surface, so its feet stand
+        // r / cos(a) - r above the surface's height under its centre.
+        // Pawn 1 a hair inside pawn 0 to its north-west, running up the ramp and into the
+        // wall at once, so it keeps pressing pawn 0 into the wall as both climb.
+        (6, i) => {
+            let (r, a) = (0.35f64, f64::from(RAMP_DEG).to_radians());
+            let (x, z) = if i == 0 { (-10.0, 0.0) } else { (-10.2, 0.66) };
+            let mut at = wp(x, z);
+            at.0.y = ramp_height(x) + r / a.cos() - r + 0.01;
+            (at, if i == 0 { face } else { (-0.9f32).atan2(0.436) })
+        }
         (_, 0) => (wp(-10.0, 0.0), face),
         (1 | 3, _) => (wp(-10.49, 0.49), south_east),
+        (c @ (4 | 5), _) => {
+            // 0.69 m from pawn 0 (a hair inside it), turned to face it.
+            let a = if c == 4 { 25f64 } else { 60f64 }.to_radians();
+            let (x, z) = (-0.69 * a.sin(), 0.69 * a.cos());
+            (wp(-10.0 + x, z), (x as f32).atan2(z as f32))
+        }
         _ => (wp(-10.0, 0.69), 0.0),
     }
 }
@@ -1297,13 +1389,46 @@ fn abuse_script(_: usize, t: u64) -> &'static [&'static str] {
     }
 }
 
+/// Case 6 without the speed gain is clean: the abuse case's finding is the gain, not the ramp.
+#[test]
+fn held_against_a_wall_on_the_steepest_walkable_slope_is_clean() {
+    let _scenes = ABUSE_SCENES.lock().unwrap_or_else(|e| e.into_inner());
+    ABUSE.store(6, std::sync::atomic::Ordering::SeqCst);
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        with_anticheat(Setup {
+            server: abuse_server,
+            client: abuse_client,
+            place: Some(abuse_place),
+            script_for: Some(abuse_script),
+            ..Setup::pawn()
+        }),
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    for _ in 0..180 {
+        scene.frame();
+    }
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+}
+
 /// ACHT-12's abuse cases: the credit for a push may now point along a wall, so a pawn held
 /// against a wall by a colluding pawn and moved half again faster than its walk (a raw write
 /// on top of its step, the way a server fault or a mod would) is still caught, whichever way
-/// it runs: along the wall, back under the push, diagonally into the wall, and out of a corner.
+/// it runs: along the wall, back under the push, diagonally into the wall, and out of a corner,
+/// with the pusher on an axis and off it; and (case 6) standing on the steepest walkable slope
+/// rising into the wall, whose push enters the credit rule's final-check allowance.
 #[test]
 fn a_speed_gain_while_held_against_a_wall_is_still_caught() {
-    for case in 0..4 {
+    let _scenes = ABUSE_SCENES.lock().unwrap_or_else(|e| e.into_inner());
+    for case in 0..7 {
         ABUSE.store(case, std::sync::atomic::Ordering::SeqCst);
         let mut scene = Scene::with(
             2,
@@ -1320,18 +1445,23 @@ fn a_speed_gain_while_held_against_a_wall_is_still_caught() {
         scene.connect_and_own();
         let watch = Watch::attach(&mut scene);
         let (p, d) = (pawn(&scene, 0), abuse_dir());
-        // Half the walk again, 2 m/s, on top of each step: 6 m/s against a 4.2 ceiling.
-        let extra = 0.5 * MovementParams::default().walk_speed / 60.0;
+        // Half the walk again, 2 m/s, on top of each step: 6 m/s against a 4.2 ceiling. Up
+        // case 6's ramp the walk itself is slower and the gain along the surface is only
+        // cos 49° of it across, so there it is two walks, 8 m/s (5.2 m/s across).
+        let gain = if case == 6 { 2.0 } else { 0.5 };
+        let extra = gain * MovementParams::default().walk_speed / 60.0;
         for _ in 0..180 {
             scene.frame();
             let mut w = scene.server_world.lock().unwrap();
             if let Some(mut n) = w.get::<NetPawn>(p).copied() {
                 n.x += d.x * extra;
+                n.y += d.y * extra;
                 n.z += d.z * extra;
                 w.insert(p, n).unwrap();
             }
             if let Some(mut t) = w.get::<WorldTransform>(p).copied() {
                 t.position.0.x += f64::from(d.x * extra);
+                t.position.0.y += f64::from(d.y * extra);
                 t.position.0.z += f64::from(d.z * extra);
                 w.insert(p, t).unwrap();
             }

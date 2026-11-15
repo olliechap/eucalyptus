@@ -27,15 +27,27 @@ euc_ecs = { workspace = true }
 euc_gameplay = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
+# The journal's wire form and its replicated entity (NARR-07).
+euc_replication = { workspace = true }
+euc_transport = { workspace = true }
 serde = { workspace = true }
 # The cooked mission's content hash and replay id.
 blake3 = { workspace = true }
 thiserror = { workspace = true }
+# The warning when a mission is too large to replicate (NARR-07).
+tracing = { workspace = true }
 
 [dev-dependencies]
 # bench_sequence (NARR-05).
 euc_verify_harness = { workspace = true }
 euc_agent_surface = { workspace = true, features = ["host"] }
+# tests/journal_net_alloc.rs counts allocations (NARR-07).
+euc_memory = { workspace = true }
+
+# The allocation count runs alone, without libtest's threads.
+[[test]]
+name = "journal_net_alloc"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"

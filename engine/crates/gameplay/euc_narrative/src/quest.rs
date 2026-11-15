@@ -1070,6 +1070,11 @@ impl MissionJournal {
         }
     }
 
+    /// The content hash of the graph this journal runs on.
+    pub fn graph_hash(&self) -> [u8; 32] {
+        self.graph
+    }
+
     /// Checkpoints that [`MissionJournal::restore`] can go back to, oldest first.
     pub fn checkpoints(&self) -> impl Iterator<Item = CheckpointId> + '_ {
         self.snapshots.iter().map(|s| s.checkpoint)
