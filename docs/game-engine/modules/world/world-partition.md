@@ -26,7 +26,9 @@
 
 Assignment is a loose grid in the usual sense, which differs from the wording under "Cell hierarchy": an object goes to the cell that holds its centre, at the lowest level whose cells are at least as wide as its streaming bounds, so the cell's loose bounds (the cell grown by half a cell on each side) contain it. A slab-0 cell spans ±2^20 m in height.
 
-**Still to do.** Everything else below: the manifest, the state machine, streaming sources and the planner, look-ahead, activation and payload kinds, origin rebasing, HLOD, data layers, level instances, the spatial index, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
+**Done (world manifest, WPART-02, review).** The cooked manifest (`.mwm`, version 1): a 64-byte header with the grid, then sorted fixed-size tables of data layers, payload kinds, cells (in `CellId::morton_key` order), payloads and dependencies. `WorldManifest::open` checks the whole file once and never panics on any bytes; after that `find` (a binary search), `level_range`, `descendants`, `payloads` and `dependencies` read in place over any `AsRef<[u8]>`. `euc_world_cook::ManifestBuilder` takes content in any order and writes the one valid encoding of it, so two cooks give the same bytes. A payload is named by asset id and level, which is what `euc_io` is asked for. Not as sketched under "Data formats and schemas": the reader is not memory-mapped yet (`euc_io` has no mapping API), the writer is not registered as an asset-pipeline processor yet (the pipeline has no such trait), bounds are not stored (they follow from the id; the height range is stored), and the manifest lists the world's layers.
+
+**Still to do.** Everything else below: the state machine, streaming sources and the planner, look-ahead, activation and payload kinds, origin rebasing, HLOD, data layers, level instances, the spatial index, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
 
 ## Purpose and scope
 
