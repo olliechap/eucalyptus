@@ -460,7 +460,7 @@ impl Inner {
                 }
             }
             "reconnect" => {
-                let nth = args["nth"].as_u64().unwrap_or(1);
+                let nth = reconnect_nth(args)?;
                 let now = NetInstant::now();
                 let token = harness::udp_token(key, *server_port, *index as u64 + 1, now, nth);
                 endpoint.connect(now, token).map_err(|err| {
@@ -472,6 +472,16 @@ impl Inner {
         drop(endpoint);
         self.status()
     }
+}
+
+/// A reconnect's `nth`: which connection of its client this is, 1 or more (the first is 0). It
+/// seeds the connection's packet keys, so a missing one is an error, never a default that could
+/// give two connections the same keys (#440 delta review, N1).
+fn reconnect_nth(args: &Value) -> Result<u64, ToolError> {
+    args["nth"]
+        .as_u64()
+        .filter(|&nth| nth >= 1)
+        .ok_or_else(|| ToolError::invalid("/nth", "a reconnect needs its `nth`, 1 or more"))
 }
 
 /// Drops all but the newest [`KEPT_TICKS`] ticks of a per-tick record.
@@ -784,6 +794,19 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reconnect_needs_its_nth() {
+        for args in [
+            json!({}),
+            json!({ "nth": 0 }),
+            json!({ "nth": "1" }),
+            json!({ "nth": -1 }),
+        ] {
+            assert!(reconnect_nth(&args).is_err(), "{args}");
+        }
+        assert_eq!(reconnect_nth(&json!({ "nth": 3 })).unwrap(), 3);
+    }
 
     #[test]
     fn a_record_keeps_only_its_newest_ticks() {

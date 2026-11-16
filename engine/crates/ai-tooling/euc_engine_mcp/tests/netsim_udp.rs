@@ -901,3 +901,115 @@ fn the_udp_session_cap_is_a_constant_the_setting_can_only_lower() {
         0
     );
 }
+
+/// The local UDP ports of a process's sockets, one per socket, from `/proc/<pid>/fd` and `/proc/net/udp`.
+fn udp_ports(pid: u32) -> Vec<u16> {
+    let inodes: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .filter_map(|fd| std::fs::read_link(fd.ok()?.path()).ok())
+        .filter_map(|link| {
+            let link = link.to_string_lossy().into_owned();
+            Some(
+                link.strip_prefix("socket:[")?
+                    .strip_suffix(']')?
+                    .to_string(),
+            )
+        })
+        .collect();
+    std::fs::read_to_string("/proc/net/udp")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|row| {
+            let cols: Vec<&str> = row.split_whitespace().collect();
+            let inode = cols.get(9)?;
+            let port = cols.get(1)?.rsplit(':').next()?;
+            inodes
+                .iter()
+                .any(|i| i == inode)
+                .then(|| u16::from_str_radix(port, 16).ok())?
+        })
+        .collect()
+}
+
+/// The tap records the key the session runs on, so the key test searches for the right bytes:
+/// a client part built here from the tapped key and the server child's port connects to it in
+/// place of a client the session dropped (#440 delta review, N2).
+#[test]
+fn the_tapped_key_is_the_one_the_server_accepts() {
+    use euc_gameplay_net::harness::{ClientPart, Net, Setup, DT};
+
+    let _one = serial();
+    let root = project("tapped");
+    let mut server = host(&root);
+    test_hooks::take_session_keys();
+    let opened = call(&mut server, "netsim_open", open_args(2)).unwrap();
+    let ps = procs(&opened);
+    let _reaper = Reaper(ps.clone());
+    let id = opened["session"].clone();
+    let keys = test_hooks::take_session_keys();
+    assert_eq!(keys.len(), 1);
+    let connections = |server: &mut Registry| {
+        call(server, "netsim_stats", json!({ "session": id })).unwrap()["server"]["connections"]
+            .as_u64()
+            .unwrap()
+    };
+    // Client 1 leaves, so its client id is free for the part built here.
+    call(
+        &mut server,
+        "netsim_disconnect",
+        json!({ "session": id, "client": 1 }),
+    )
+    .unwrap();
+    let by = Instant::now() + Duration::from_secs(30);
+    while connections(&mut server) != 1 {
+        assert!(Instant::now() < by, "the server kept the closed connection");
+        call(
+            &mut server,
+            "session_step",
+            json!({ "session": id, "ticks": 10 }),
+        )
+        .unwrap();
+    }
+    // One port: the server's IO threads share it (a SO_REUSEPORT group).
+    let mut ports = udp_ports(ps[0].pid);
+    ports.dedup();
+    assert_eq!(ports.len(), 1, "the server child's UDP ports: {ports:?}");
+    let net = Net::Udp {
+        server_port: Some(ports[0]),
+        key: keys[0],
+    };
+    let mut part = ClientPart::build(1, Setup::pawn(), net, None, false).unwrap();
+    {
+        // The part connects as the client's first connection; this one is a later connection
+        // of the client (its own `nth`), as the session's own reconnects are.
+        let mut endpoint = part._endpoint.lock().unwrap();
+        let ids: Vec<_> = endpoint.connections().map(|c| c.id()).collect();
+        for c in ids {
+            endpoint.disconnect(c, euc_transport::DisconnectReason::Closed);
+        }
+        let now = euc_transport::NetInstant::now();
+        let token = euc_gameplay_net::harness::udp_token(&keys[0], ports[0], 2, now, 1_000);
+        endpoint.connect(now, token).unwrap();
+    }
+    let by = Instant::now() + Duration::from_secs(30);
+    loop {
+        let connected = part
+            ._endpoint
+            .lock()
+            .unwrap()
+            .connections()
+            .any(|c| c.is_connected());
+        if connected && connections(&mut server) == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < by,
+            "the server did not accept a token from the tapped key"
+        );
+        part.app.step_frames(1, DT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(part);
+    call(&mut server, "netsim_close", json!({ "session": id })).unwrap();
+}

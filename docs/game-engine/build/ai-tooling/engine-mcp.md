@@ -795,11 +795,13 @@ the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP t
   `a_failed_open_leaves_no_child` (a client killed mid-open), `a_dead_host_leaves_no_child`
   (SIGKILL; pids checked with their start time), `the_session_key_is_never_shown` (hex and
   base64 and decimal bytes over argv, environment, answers, call log, audit and stderr),
-  `two_udp_sessions_draw_different_keys`, `a_client_drops_and_comes_back_over_udp`,
+  `two_udp_sessions_draw_different_keys`, `the_tapped_key_is_the_one_the_server_accepts`,
+  `a_client_drops_and_comes_back_over_udp`,
   `a_free_running_child_stops_at_its_wall_time` and `..._at_its_memory_limit`,
   `an_ended_session_frees_its_place`, `the_udp_session_cap_is_a_constant_the_setting_can_only_lower`,
   `a_link_change_moves_the_rtt` and `the_udp_form_refuses_what_it_cannot_do`; `udp_parts.rs`
-  also checks that every connection of a client has its own packet keys. Review fixes:
+  also checks that every connection of a client has its own packet keys, and a child refuses a
+  reconnect without its `nth` (1 or more). Review fixes:
   `reviews/mcp23-pr440-review.md` (F1 to F9).
 - **Not built yet (PR 2).** `xtask soak net --transport udp`, its report and judgement (C8 to
   C11), the flooder (C19), the soak driver's own deadline and signal handling (C16) and
