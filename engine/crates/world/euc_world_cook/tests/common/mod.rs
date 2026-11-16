@@ -145,7 +145,6 @@ pub fn source(
         rotation: Quat::IDENTITY,
         scale: Vec3::ONE,
         materials: vec![WALLS, ROOF],
-        impostor: None,
     }
 }
 
