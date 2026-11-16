@@ -14,6 +14,7 @@ pub mod color;
 pub mod effects;
 pub mod exposure;
 mod feature;
+pub mod output;
 pub mod profile;
 pub mod shaders;
 pub mod stack;
@@ -26,7 +27,8 @@ pub use access::{
 #[cfg(feature = "tools")]
 pub use agent_surface::{PostSurface, MAX_POST_FRAMES};
 pub use color::{
-    aces_fitted, agx, bake_lut, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d, Tonemapper,
+    aces_fitted, agx, bake_lut, fit_rec709, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d,
+    LutSpace, Tonemapper, WorkingSpace,
 };
 pub use effects::{
     apply_grain, default_lens_dirt, grain_noise, DofQuality, DofSettings, LensSettings,
@@ -37,6 +39,7 @@ pub use feature::{
     ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, HISTOGRAM, POST_COLOR,
     REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
 };
+pub use output::{pq_decode, pq_encode, HdrOutput, OutputMode};
 pub use profile::{
     Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES, REDUCED_MOTION_RULES,
 };
