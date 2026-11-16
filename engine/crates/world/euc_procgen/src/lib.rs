@@ -5,10 +5,11 @@
 //! its parameters and a [`GenContext`]; a [`NodeRegistry`] holds the node types, built in or
 //! added by a game plugin, behind the [`ProcNode`] trait.
 //!
-//! What is here so far (PROC-01): the graph asset and its `.procgraph.ron` format, the content
-//! hash caches key on, the node trait and registry, the context with its random streams, and
-//! the sample lattice ([`GridRect`], [`TileKey`]) generation is laid out on. The compiler, the
-//! tiled evaluator and the node library arrive with their work packages.
+//! What is here so far: the graph asset and its `.procgraph.ron` format, the content hash
+//! caches key on, the node trait and registry, the context with its random streams, the sample
+//! lattice ([`GridRect`], [`TileKey`]) generation is laid out on (PROC-01), and the compiler
+//! ([`compile`]), which checks a graph against the registry and orders it for evaluation
+//! (PROC-02). The tiled evaluator and the node library arrive with their work packages.
 //!
 //! # Determinism
 //!
@@ -19,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+mod compile;
 mod context;
 mod domain;
 mod error;
@@ -29,6 +31,10 @@ mod params;
 mod registry;
 mod value;
 
+pub use compile::{
+    compile, diagnose, CompileOptions, CompiledGraph, CompiledNode, InputSource, NodeKey,
+    MAX_HALO_SAMPLES,
+};
 pub use context::{EvalMode, GenContext};
 pub use domain::{GridRect, TileKey};
 pub use error::ProcError;
