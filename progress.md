@@ -120,7 +120,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **World** | | | | | | |
 | 11 | World partition | `euc_world`, `euc_world_cook` | S cell grid | 🟡 | The cell grid: `GridDesc`, `CellId`, cell bounds, loose assignment of objects to cells, the cook's cell sort (WPART-01, review); the world manifest: a checked in-place reader and a deterministic writer (WPART-02, review) | **P4 (v1):** streaming planner, sliced activation, spatial index, HLOD, origin rebasing, data layers, level instances. **P5 (v2):** interiors and portals. **P6:** server interest grid. **P7:** v3 |
 | 12 | Terrain and foliage | — | — | ⚪ | Not started | **P4 (v1):** CDLOD terrain, 8-layer weights, VT, splines, foliage, impostors, collision and nav exports. **P6 (v2):** the world frame, mesh-shader terrain, virtualised foliage, deformation. **P7:** v3 |
-| 13 | Procedural generation | — | — | ⚪ | Not started | **P4 (v1):** graph runtime, tiled evaluator, terrain, erosion, biome, scatter and road nodes. **P5 (v2):** city layout, buildings, interiors. **P7:** v3 |
+| 13 | Procedural generation | `euc_procgen` | — (v1 at P4) | 🟡 | The graph asset (`.procgraph.ron`, structure checks, content hash, `Reflect`), the node trait and registry, parameters, the generation context with per-node random streams, the sample lattice (PROC-01, review) | **P4 (v1):** graph compiler, tiled evaluator, proc DDC, terrain, erosion, biome, scatter and road nodes, bake and overrides. **P5 (v2):** city layout, buildings, interiors. **P7:** v3 |
 | 14a | Tilemaps (new) | `euc_tilemap` | — (v1 for 2D games) | ✅ | Tilesets with per-tile flags and animations, metatile blocks, layers, border patterns, visibility queries, layered maps with below and above passes and parallax, a collision grid with chunks, blockers, circle moves, raycasts, sight and path costs (TILE-06, review), a bucket index so queries test only nearby blockers (TILE-07, review), exploration masks for fog of war with sight-limited reveals, changed-chunk tracking and snapshots (TILE-08, review), queries over moving bodies (circle, arc with or without sight, hitscan; TILE-09, TILE-10, review), draw-in and ragged edges for masks, chunk take and insert, and a streamed region grid for endless maps (TILE-11, TILE-12, review) | **When a 2D game needs it (v2):** object layers, Tiled/LDtk import, chunked streamed layers, a world-editor paint tool, agent surface |
 | 14 | Time and weather | `euc_weather` | S wind field | ✅ | A wind field that rises with height, seeded gusts, a global gust boost; the world clock, calendar and kernel plugin (WTHR-01, review) | **P4 (v1):** sun and moon, weather states and fronts, regions, wetness, snapshot, settings. **P5:** seasons, shelter. **P6:** networked and locked weather, lightning. **P7:** v3 |
 | **Rendering** | | | | | | |
@@ -479,14 +479,14 @@ Roadmap: P1–P3 — · P4 **v1** · P5 ↑ · P6 v2 world frame · P7 v3
 - **P6 (v2):** mesh-shader terrain, GPU VT ranking, virtualised foliage, snow and mud deformation.
 - **P7 (v3):** voxel/SDF patches, micro-displacement, seasonal foliage.
 
-#### 13. Procedural generation: none yet (L3)
+#### 13. Procedural generation: below v1 (L3)
 
 Roadmap: P1–P3 — · P4 **v1** terrain, roads · P5 v2 city, buildings · P6 ↑ · P7 v3
 
-**Done:** not started.
+**Done:** `euc_procgen` has the graph asset (`ProcGraph`: nodes, edges, exposed parameters, editor layout; `.procgraph.ron` with structure checks on load; a content hash that ignores layout and listing order; `Reflect`), the node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`), parameters (`Params`), `GenContext` with a random stream per (seed, node, tile) and a position-keyed stream per node, and the sample lattice (`GridRect`, `TileKey`). `euc_procgen_nodes_offline` exists, empty (PROC-01, review).
 
 **To do**
-- **P4 (v1):** graph runtime, tiled evaluator, proc DDC, terrain, erosion, biome, scatter and road nodes, bake and overrides.
+- **P4 (v1):** graph compiler, tiled evaluator, proc DDC, terrain, erosion, biome, scatter and road nodes, bake and overrides.
 - **P5 (v2):** city layout, shape grammars, interiors (constraints and WFC), dressing, GPU erosion.
 - **P7 (v3):** layout priors from approved districts, agent graph authoring, fast whole-world regeneration.
 

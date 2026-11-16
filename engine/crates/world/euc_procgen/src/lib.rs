@@ -1,0 +1,41 @@
+//! `euc_procgen`: procedural generation as typed node graphs.
+//!
+//! A [`ProcGraph`] is an asset: nodes of registered types, edges between their pins, and
+//! parameters it exposes to the editor and to agents. A node is a pure function of its inputs,
+//! its parameters and a [`GenContext`]; a [`NodeRegistry`] holds the node types, built in or
+//! added by a game plugin, behind the [`ProcNode`] trait.
+//!
+//! What is here so far (PROC-01): the graph asset and its `.procgraph.ron` format, the content
+//! hash caches key on, the node trait and registry, the context with its random streams, and
+//! the sample lattice ([`GridRect`], [`TileKey`]) generation is laid out on. The compiler, the
+//! tiled evaluator and the node library arrive with their work packages.
+//!
+//! # Determinism
+//!
+//! The same graph, seed and inputs give the same bytes on every machine. Nothing here reads a
+//! clock or iterates a hashed container. Random numbers come from [`GenContext::rng`] (one
+//! stream per node and tile) or [`GenContext::hash_rng`] (keyed by lattice position, the form a
+//! tiled node needs so its output does not depend on how the domain was cut into tiles).
+
+#![forbid(unsafe_code)]
+
+mod context;
+mod domain;
+mod error;
+mod graph;
+mod ids;
+mod node;
+mod params;
+mod registry;
+mod value;
+
+pub use context::{EvalMode, GenContext};
+pub use domain::{GridRect, TileKey};
+pub use error::ProcError;
+pub use graph::{Edge, ExposedParam, GraphHash, GraphMode, NodeInstance, ProcGraph};
+pub use ids::{EdgeId, NodeStableId, NodeTypeName, PinRef};
+pub use node::{
+    NodeDesc, NodeInputs, NodeOutputs, NodeScope, ParamDesc, PinData, PinDesc, PinType, ProcNode,
+};
+pub use params::{ParamKind, ParamValue, Params};
+pub use registry::NodeRegistry;
