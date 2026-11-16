@@ -1216,6 +1216,10 @@ recheck before merge.
   with every token off each returns to main's value. The wedge pinch and Class A do not move.
   The composite-scene hash and the shared-feature hash are new in PHYS-29, not pre-existing
   pins that moved; with `rebase` off they give PHYS-24's composite path.
+- Cost (F6, `ci-logs/phys29-f6-back-to-back.log`): on the seed-1 soak, a yard with no
+  composites, the server tick is about 5.6% slower than main at every percentile (p99 1692 µs to
+  1788 µs), so the cost is on single shapes (the hull shift or the enumerator's entry path).
+  PHYS-25 PR B's benches must show where it goes, since the mover multiplies queries.
 
 ### PHYS-30 A single shape's core query down to the exact gap
 
