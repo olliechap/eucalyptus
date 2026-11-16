@@ -873,23 +873,33 @@ fixed-input regression tests; no PR has to change them.
   7.5e-8 m from the clip, each kept under its switch). No other pin in the workspace moved.
   Expected to move again in PHYS-29: none of today's pins (no pinned test has a composite in
   its scene); a pin that moves there goes to the reviewer.
-- Mutations: 9 of 9 on the core query (`ci-logs/phys24-mutations.log`) and 13 of 13 on the
-  clip, the hull frame, the `f32` frame change and the refusal sites
-  (`ci-logs/phys24-pr1-mutations.log`).
+- Mutations: 34 of 34 on the review's fix head, in one run (`ci-logs/phys24-pr1-fix-mutations.log`):
+  C10's nine on the core query, the thirteen on the clip, the hull frame, the `f32` frame
+  change and the refusal sites, and the review's rows (the quaternion not normalised, the
+  adaptive cut removed or on the wrong end, the compound loop removed, its tie order reversed,
+  its cull too tight, its part index dropped, the round shapes' inner-shape route and its point
+  moves, and the clipped path's handover). The two handovers are caught only by the hashes:
+  both sides of each are exact on every measured row, so no accuracy test can tell them apart.
 - Cost, on a quiet host: the clip and frame change add 9% to 62% (0.03 to 0.15 µs) per call
   over the unclipped core query on a single shape, still cheaper than main's whole-capsule
   query (the 1 km box least, 0.85× from the top and 0.99× from the side); a compound of 64 hulls
   seen from the side, its bounds meeting many parts, is 1.12× main's query and 0.84× the
   unclipped core's. `move_and_slide` is below main's in every scene
   (`ci-logs/phys24-cuboid-clip.md`).
-- Soaks (10 minutes, 16 clients, seeds 1 to 3, `ci-logs/phys24-soak-seed*.txt`): 0 `Review`
-  and 0 `Restrict` on every seed, 0 final-check zeroings (PR A's soaks had 4, 0 and 2, of
-  which 2 were new cases), visible snaps 0,
-  pushes over ACHT-11's cap 0, server tick p99 1.46 to 1.54 ms. The yard's largest collider
-  is a 30 m half-extent cuboid; no shape was refused or warned about. Each seed still fails
-  only `unfired_shots` (NETC-25). The 3 and the 2 zeroings kept in `character.rs` are the
-  credit rule's fixed-input regression tests, not PHYS-24 evidence; the attribution is the A/B
-  soak under `EUC_PHYSICS_BEFORE=phys24` (ruling 7).
+- Soaks on the fix head (10 minutes, 16 clients, seeds 1 to 3,
+  `ci-logs/phys24-fix-soak-seed*.txt`): 0 `Review` and 0 `Restrict` on every seed, 0
+  final-check zeroings (PR A's soaks had 4, 0 and 2, of which 2 were new cases), no movement
+  finding on any axis (horizontal, up or down, at any severity), visible snaps 0, pushes over
+  ACHT-11's cap 0, server tick p99 1.43 to 1.46 ms. The yard's largest collider is a 30 m
+  half-extent cuboid; no shape was refused or warned about. Each seed still fails only
+  `unfired_shots` (NETC-25).
+- Attribution (ruling 7), the same head with `EUC_PHYSICS_BEFORE=phys24`
+  (`ci-logs/phys24-fix-ab-before-phys24-seed{1,3}.txt`): seed 1 has 4 final-check zeroings and
+  one horizontal movement `Review` at tick 32234 (2.1806 m/s, limit 2.1), PR A's own; seed 3
+  has 2 zeroings and no `Review`. With PHYS-24 on, both are 0. This attributes them to the
+  contact query; it does not show PHYS-25's mechanism is fixed, which PR B still owns. The 3
+  and the 2 zeroings kept in `character.rs` are the credit rule's fixed-input regression
+  tests, not PHYS-24 evidence.
 
 ### PHYS-25 A move ends outside the skin of what it slid past
 
