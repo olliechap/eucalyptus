@@ -30,6 +30,7 @@ mod ecs;
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub mod faults;
+mod local_frame;
 pub mod planar;
 mod query;
 mod ragdoll;
