@@ -27,6 +27,9 @@ use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
+pub(crate) mod composite;
+pub(crate) use composite::composite_contact;
+
 /// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported
 /// overlap is C5's 0.8 m row for the whole capsule (0.45 m for its core), so 1 m covers it (S1).
 /// Deeper than that, the cut grows with the depth (`SubBox::cut`), so a capsule anywhere inside
@@ -96,11 +99,12 @@ fn rotate(q: Rotation, v: D3, inverse: bool) -> D3 {
     ]
 }
 
-/// A box's sub-box near a segment: its half-extents and its centre in the box's frame.
-/// A query's local frame: a shape's own axes at `pose`, moved to `centre` (in those axes).
+/// A query's local frame: a shape's own axes at `pose`, moved to `centre` (in those axes). A
+/// compound's part has its own axes at `part` within the compound, composed in `f64`.
 struct Frame {
     centre: D3,
     pose: Pose,
+    part: Option<Pose>,
 }
 
 /// The sub-box of a cuboid near a segment, in its [`Frame`].
@@ -120,6 +124,18 @@ impl SubBox {
         let t = d(pose.translation);
         let la = rotate(pose.rotation, sub(wa, t), true);
         let lb = rotate(pose.rotation, sub(wb, t), true);
+        let (sub_box, centre, a, b2) = Self::cut_local(b, la, lb, margin)?;
+        let frame = Frame {
+            centre,
+            pose: *pose,
+            part: None,
+        };
+        Some((sub_box, frame, a, b2))
+    }
+
+    /// As [`SubBox::cut`], with the segment `la`–`lb` already in `b`'s frame: the sub-box, its
+    /// centre in that frame and the segment moved to it.
+    fn cut_local(b: &Cuboid, la: D3, lb: D3, margin: f32) -> Option<(Cuboid, D3, D3, D3)> {
         // Deep inside a thick box every face within `margin` could be a clip face, and the
         // query would push out through one of them. Each real face's push-out is the depth of
         // the segment's deeper end below it; the cut reaches past the smallest of those by
@@ -159,13 +175,9 @@ impl SubBox {
                 };
             }
         }
-        let frame = Frame {
-            centre,
-            pose: *pose,
-        };
         Some((
             Cuboid::new(Vector::new(half[0], half[1], half[2])),
-            frame,
+            centre,
             sub(la, centre),
             sub(lb, centre),
         ))
@@ -182,6 +194,7 @@ impl Frame {
             Frame {
                 centre: [0.0; 3],
                 pose: *pose,
+                part: None,
             },
             la,
             lb,
@@ -189,21 +202,33 @@ impl Frame {
     }
 
     fn point_out(&self, p: Vector) -> Vector {
+        let mut p = add(d(p), self.centre);
+        if let Some(part) = &self.part {
+            p = add(rotate(part.rotation, p, false), d(part.translation));
+        }
         f(add(
-            rotate(self.pose.rotation, add(d(p), self.centre), false),
+            rotate(self.pose.rotation, p, false),
             d(self.pose.translation),
         ))
     }
 
     fn dir_out(&self, n: Vector) -> Vector {
-        self.pose.rotation * n
+        match &self.part {
+            Some(part) => self.pose.rotation * (part.rotation * n),
+            None => self.pose.rotation * n,
+        }
     }
 
     /// `shape` (first) against `other` (second), both in this frame, returned in the caller's
     /// order (`other` first), still in this frame.
     fn contact(shape: &dyn Shape, other: &dyn Shape, prediction: f32) -> Option<pq::Contact> {
         let c = pq::contact(&Pose::IDENTITY, shape, &Pose::IDENTITY, other, prediction).ok()??;
-        Some(pq::Contact {
+        Some(Frame::swapped(c))
+    }
+
+    /// `c` (from the shape to the segment or capsule) seen from the capsule's side.
+    fn swapped(c: pq::Contact) -> pq::Contact {
+        pq::Contact {
             point1: c.point2,
             point2: c.point1,
             normal1: c.normal2,
@@ -211,7 +236,7 @@ impl Frame {
             dist: c.dist,
             subshape1: c.subshape2,
             subshape2: c.subshape1,
-        })
+        }
     }
 
     fn out(&self, c: pq::Contact) -> pq::Contact {
@@ -241,15 +266,44 @@ fn core_steps(
     prediction: f32,
     handover: f32,
 ) -> Option<pq::Contact> {
+    core_steps_with(frame, shape, (a, b), r, prediction, handover, true)
+}
+
+/// As [`core_steps`], handing over only when `hands_over` (a flat-faced shape: `query.rs`'s
+/// `hands_over`); a round part of a compound stays on the core.
+fn core_steps_with(
+    frame: &Frame,
+    shape: &dyn Shape,
+    (a, b): (D3, D3),
+    r: f32,
+    prediction: f32,
+    handover: f32,
+    hands_over: bool,
+) -> Option<pq::Contact> {
+    let query = |other: &dyn Shape, p: f32| Frame::contact(shape, other, p);
+    core_steps_by(frame, &query, (a, b), r, prediction, handover, hands_over)
+}
+
+/// As [`core_steps_with`], with the shape's query given as `query(other, prediction)`, the
+/// contact from the shape to `other` (the segment, or the whole capsule at the handover).
+fn core_steps_by(
+    frame: &Frame,
+    query: &dyn Fn(&dyn Shape, f32) -> Option<pq::Contact>,
+    (a, b): (D3, D3),
+    r: f32,
+    prediction: f32,
+    handover: f32,
+    hands_over: bool,
+) -> Option<pq::Contact> {
     let (a, b) = (f(a), f(b));
-    let mut c = Frame::contact(shape, &Segment::new(a, b), prediction + r)?;
+    let mut c = query(&Segment::new(a, b), prediction + r)?;
     #[cfg(feature = "test-faults")]
     if c.dist < r {
         crate::faults::count_old_epa();
     }
-    if c.dist < handover {
+    if hands_over && c.dist < handover {
         // As `core_contact`: a box or hull hands over to the whole capsule's query.
-        return Some(frame.out(Frame::contact(shape, &Capsule::new(a, b, r), prediction)?));
+        return Some(frame.out(query(&Capsule::new(a, b, r), prediction)?));
     }
     c.dist -= r;
     c.point1 += c.normal1 * r;
@@ -293,12 +347,73 @@ pub(crate) fn hull_contact(
     crate::faults::count_clipped();
     let (wa, wb) = segment_world(at, capsule);
     let (frame, a, b) = Frame::of(pose2, wa, wb);
-    core_steps(&frame, hull, (a, b), capsule.radius, prediction, handover)
+    hull_steps(
+        &frame,
+        hull,
+        (a, b),
+        capsule.radius,
+        prediction,
+        handover,
+        true,
+    )
+}
+
+/// [`core_steps_with`] against a hull in `frame` (its own frame, centred on its origin). Under
+/// D6 the hull is queried through its support map moved to a centre on the query (the
+/// segment's midpoint, rounded to `f32` once): near the contact, each support point minus the
+/// centre is the difference of two nearby `f32` values, so a hull whose points sit far from its
+/// own origin is as exact as one built around it.
+fn hull_steps(
+    frame: &Frame,
+    hull: &dyn Shape,
+    (a, b): (D3, D3),
+    r: f32,
+    prediction: f32,
+    handover: f32,
+    hands_over: bool,
+) -> Option<pq::Contact> {
+    let Some(poly) = hull
+        .as_convex_polyhedron()
+        .filter(|_| composite::hull_shifts())
+    else {
+        return core_steps_with(frame, hull, (a, b), r, prediction, handover, hands_over);
+    };
+    debug_assert_eq!(
+        frame.centre, [0.0; 3],
+        "a hull's frame is centred on its origin"
+    );
+    let c = f([0, 1, 2].map(|i| (a[i] + b[i]) * 0.5));
+    let frame = Frame {
+        centre: d(c),
+        ..*frame
+    };
+    let moved = Moved { shape: poly, by: c };
+    let query = |other: &dyn Shape, p: f32| {
+        let other = other.as_support_map()?;
+        let c = pq::details::contact_support_map_support_map(&Pose::IDENTITY, &moved, other, p)?;
+        Some(Frame::swapped(c))
+    };
+    let (a, b) = (sub(a, frame.centre), sub(b, frame.centre));
+    core_steps_by(&frame, &query, (a, b), r, prediction, handover, hands_over)
+}
+
+/// A hull's support map moved by `-by` (D6), with no copy of its points.
+struct Moved<'a> {
+    shape: &'a rapier3d::parry::shape::ConvexPolyhedron,
+    by: Vector,
+}
+
+impl rapier3d::parry::shape::SupportMap for Moved<'_> {
+    fn local_support_point(&self, dir: Vector) -> Vector {
+        self.shape.local_support_point(dir) - self.by
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod phys29_rows;
 
     #[test]
     fn a_real_face_is_reproduced_bit_for_bit() {
@@ -478,6 +593,169 @@ mod tests {
         (dist - f64::from(R), reference(pose.rotation, n, false))
     }
 
+    fn dot3(a: D3, b: D3) -> f64 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    fn scaled(a: D3, s: f64) -> D3 {
+        [a[0] * s, a[1] * s, a[2] * s]
+    }
+
+    /// The point of the triangle `t` nearest `p`, all in `f64` (Ericson's region test), written
+    /// here so the grader shares no code with the query (D7).
+    fn nearest_on_triangle(p: D3, [a, b, c]: [D3; 3]) -> D3 {
+        let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+        let (d1, d2) = (dot3(ab, ap), dot3(ac, ap));
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return a;
+        }
+        let bp = sub(p, b);
+        let (d3, d4) = (dot3(ab, bp), dot3(ac, bp));
+        if d3 >= 0.0 && d4 <= d3 {
+            return b;
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            return add(a, scaled(ab, d1 / (d1 - d3)));
+        }
+        let cp = sub(p, c);
+        let (d5, d6) = (dot3(ab, cp), dot3(ac, cp));
+        if d6 >= 0.0 && d5 <= d6 {
+            return c;
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            return add(a, scaled(ac, d2 / (d2 - d6)));
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            return add(b, scaled(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+        }
+        let den = 1.0 / (va + vb + vc);
+        add(a, add(scaled(ab, vb * den), scaled(ac, vc * den)))
+    }
+
+    /// The nearest points of segments `p1`–`q1` and `p2`–`q2`, and their distance, in `f64`
+    /// (Ericson's closest points of two segments).
+    fn segment_segment(p1: D3, q1: D3, p2: D3, q2: D3) -> (f64, D3, D3) {
+        let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+        let (a, e, f2) = (dot3(d1, d1), dot3(d2, d2), dot3(d2, r));
+        let (s, t) = if a <= f64::EPSILON && e <= f64::EPSILON {
+            (0.0, 0.0)
+        } else if a <= f64::EPSILON {
+            (0.0, (f2 / e).clamp(0.0, 1.0))
+        } else {
+            let c = dot3(d1, r);
+            if e <= f64::EPSILON {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else {
+                let b = dot3(d1, d2);
+                let den = a * e - b * b;
+                let mut s = if den > 0.0 {
+                    ((b * f2 - c * e) / den).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let mut t = (b * s + f2) / e;
+                if t < 0.0 {
+                    t = 0.0;
+                    s = (-c / a).clamp(0.0, 1.0);
+                } else if t > 1.0 {
+                    t = 1.0;
+                    s = ((b - c) / a).clamp(0.0, 1.0);
+                }
+                (s, t)
+            }
+        };
+        let (c1, c2) = (add(p1, scaled(d1, s)), add(p2, scaled(d2, t)));
+        (dot3(sub(c1, c2), sub(c1, c2)).sqrt(), c1, c2)
+    }
+
+    /// The nearest points of the segment `a`–`b` and the triangle `tri`, and their distance, in
+    /// `f64`: the least of each end against the triangle and the segment against each edge, or
+    /// zero where the segment passes through the triangle.
+    fn segment_triangle(a: D3, b: D3, tri: [D3; 3]) -> (f64, D3, D3) {
+        let point = |p: D3| {
+            let q = nearest_on_triangle(p, tri);
+            (dot3(sub(p, q), sub(p, q)).sqrt(), p, q)
+        };
+        let mut best = point(a);
+        let mut take = |x: (f64, D3, D3)| {
+            if x.0 < best.0 {
+                best = x;
+            }
+        };
+        take(point(b));
+        for i in 0..3 {
+            take(segment_segment(a, b, tri[i], tri[(i + 1) % 3]));
+        }
+        let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+        let (da, db) = (dot3(n, sub(a, tri[0])), dot3(n, sub(b, tri[0])));
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            // Where the segment meets the triangle's plane: inside the triangle when it is on
+            // the inner side of all three edges (a sign test, not a nearest-point comparison,
+            // which rounding defeats; #466's F1 fuzz found that).
+            let p = add(a, scaled(sub(b, a), da / (da - db)));
+            let side = |i: usize| dot3(n, cross(sub(tri[(i + 1) % 3], tri[i]), sub(p, tri[i])));
+            if (0..3).all(|i| side(i) >= 0.0) || (0..3).all(|i| side(i) <= 0.0) {
+                take((0.0, p, p));
+            }
+        }
+        best
+    }
+
+    /// As [`exact`], against the actual triangles of `shape` (a triangle mesh or height field at
+    /// `pose`, its `f32` vertices taken to `f64`), not the box: the least of the segment's
+    /// distances to each nearby triangle ([`segment_triangle`]).
+    /// `None` when `shape` has no triangles. parry is used only to list the nearby triangles.
+    fn exact_triangles(
+        pose: &Pose,
+        shape: &dyn rapier3d::parry::shape::Shape,
+        a: D3,
+        b: D3,
+    ) -> Option<(f64, D3)> {
+        let t = d(pose.translation);
+        let la = reference(pose.rotation, sub(a, t), true);
+        let lb = reference(pose.rotation, sub(b, t), true);
+        let reach = f64::from(R + PREDICTION) + 1.0;
+        let lo = [0, 1, 2].map(|i| (la[i].min(lb[i]) - reach) as f32);
+        let hi = [0, 1, 2].map(|i| (la[i].max(lb[i]) + reach) as f32);
+        let near = rapier3d::parry::bounding_volume::Aabb::new(
+            Vector::new(lo[0], lo[1], lo[2]),
+            Vector::new(hi[0], hi[1], hi[2]),
+        );
+        let mut tris: Vec<[D3; 3]> = Vec::new();
+        if let Some(mesh) = shape.as_trimesh() {
+            for i in mesh.bvh().intersect_aabb(&near) {
+                let tr = mesh.triangle(i);
+                tris.push([d(tr.a), d(tr.b), d(tr.c)]);
+            }
+        } else {
+            shape
+                .as_heightfield()?
+                .map_elements_in_local_aabb(&near, &mut |_, tr| {
+                    tris.push([d(tr.a), d(tr.b), d(tr.c)]);
+                });
+        }
+        let mut best = (f64::INFINITY, [0.0; 3], [0.0; 3]);
+        for tri in tris {
+            let x = segment_triangle(la, lb, tri);
+            if x.0 < best.0 {
+                best = x;
+            }
+        }
+        if !best.0.is_finite() {
+            return Some((f64::INFINITY, [0.0; 3]));
+        }
+        let v = sub(best.1, best.2);
+        let n = if best.0 > 0.0 {
+            scaled(v, 1.0 / best.0)
+        } else {
+            [0.0; 3]
+        };
+        Some((best.0 - f64::from(R), reference(pose.rotation, n, false)))
+    }
+
     #[derive(Default, Debug)]
     struct Worst {
         cases: u32,
@@ -485,6 +763,13 @@ mod tests {
         dist: f64,
         band: f64,
         deg: f64,
+        /// The witness on the shape: how far its distance from the core segment is from the
+        /// exact `dist + R` (a witness that wandered along a face-parallel touch).
+        witness: f64,
+        /// With [`COMPARE`] set: the largest |dist| move from the query with `hullshift` off,
+        /// and that query's own worst |dist error| (Amendment 2, T2's magnitude rule).
+        moved: f64,
+        old: f64,
     }
 
     /// The capsule (upright) placed `gap` off `feature` (a point on the box, box-local) along
@@ -510,16 +795,23 @@ mod tests {
         let fw = *pose * feature + f(shift);
         let ow = pose.rotation * out;
         let reach = R + HH * ow.y.abs();
-        let at = Pose::from_translation(offset + fw + ow * (reach + gap));
+        let at = if END_ON.with(|e| e.get()) {
+            // The end of the core facing the feature at `R + gap` along `out`, the core running
+            // away from it: the feature is then the nearest point of an edge or corner too.
+            let up = if ow.y >= 0.0 { HH } else { -HH };
+            Pose::from_translation(offset + fw + ow * (R + gap) + Vector::Y * up)
+        } else {
+            Pose::from_translation(offset + fw + ow * (reach + gap))
+        };
         let pose2 = Pose::from_parts(offset + pose.translation, pose.rotation);
         let capsule = Capsule::new_y(HH, R);
         let world = |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
-        let (e, n) = exact(
-            &pose2,
-            half,
-            world(capsule.segment.a),
-            world(capsule.segment.b),
-        );
+        let (wa, wb) = (world(capsule.segment.a), world(capsule.segment.b));
+        // A mesh or height field is graded against its own triangles (D7): parry places a
+        // height field's far edge a few ulps off the box it was built to fill.
+        let (e, n) = shape
+            .and_then(|s| exact_triangles(&pose2, s, wa, wb))
+            .unwrap_or_else(|| exact(&pose2, half, wa, wb));
         if e > f64::from(PREDICTION) {
             return;
         }
@@ -534,8 +826,22 @@ mod tests {
             return;
         };
         w.cases += 1;
+        if let Some(part) = PART.with(|p| p.get()) {
+            assert_eq!(c.subshape2, part, "the part's index: {c:?}");
+        }
         let err = (f64::from(c.dist) - e).abs();
         w.dist = w.dist.max(err);
+        #[cfg(feature = "test-faults")]
+        if COMPARE.with(|x| x.get()) {
+            let was = crate::faults::set_hullshift_off(true);
+            let off =
+                crate::query::core_contact(&at, &capsule, &pose2, shape.unwrap_or(&b), PREDICTION);
+            crate::faults::set_hullshift_off(was);
+            if let Some(o) = off {
+                w.moved = w.moved.max((f64::from(c.dist) - f64::from(o.dist)).abs());
+                w.old = w.old.max((f64::from(o.dist) - e).abs());
+            }
+        }
         if (f64::from(SKIN - 2.0 * TAU)..=f64::from(SKIN + TAU)).contains(&e) {
             w.band = w.band.max(err);
         }
@@ -544,6 +850,9 @@ mod tests {
             .acos()
             .to_degrees();
         w.deg = w.deg.max(deg);
+        let p2 = d(c.point2);
+        let off = segment_segment(wa, wb, p2, p2).0 - (e + f64::from(R));
+        w.witness = w.witness.max(off.abs());
     }
 
     /// Every placement of S5 against one box size: the face's middle, near a real edge and over
@@ -925,6 +1234,13 @@ mod tests {
         /// Where the graded shape's own origin is, box-local, from the graded box's centre:
         /// zero but in `far_hull_row`.
         static SHIFT: std::cell::Cell<Vector> = const { std::cell::Cell::new(Vector::ZERO) };
+        /// Whether the capsule is placed by its core's end (PHYS-29's rows), so that an edge or
+        /// corner placement's `out` is the exact normal at every tilt.
+        static END_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The compound part every graded contact must report (PHYS-29's compound row).
+        static PART: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+        /// Whether each case is also queried with `hullshift` off, for the magnitude rule.
+        static COMPARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     #[test]
@@ -1292,7 +1608,25 @@ mod tests {
     fn the_local_frames_hash_the_same_on_every_build() {
         // T1: the frame change's outputs (the segment handed to parry, the sub-box, and the
         // contact brought back) over a seeded S5 set of cuboids and hulls, hashed bit for bit.
-        // The same value in debug and release (and across builds once VER-14 lands).
+        // The same value in debug and release (and across builds once VER-14 lands). PHYS-29's
+        // moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
+        assert_eq!(
+            local_frames_hash(),
+            "54ade386bec24db510912d69bfe89a53478b719e99f92083c94269a580affd6d"
+        );
+        #[cfg(feature = "test-faults")]
+        {
+            let was = crate::faults::set_hullshift_off(true);
+            let before = local_frames_hash();
+            crate::faults::set_hullshift_off(was);
+            assert_eq!(
+                before,
+                "71716cee09ed7907c4e9c25174edb4ba1403c189906ced8b0fbb9ba211fa763d"
+            );
+        }
+    }
+
+    fn local_frames_hash() -> String {
         use rapier3d::parry::shape::ConvexPolyhedron;
         let mut rng = Rng(0x1234_5678_9abc_def1);
         let rotations = seeded_rotations(32);
@@ -1374,10 +1708,7 @@ mod tests {
             }
         }
         assert!(contacts > 1000, "{contacts}");
-        assert_eq!(
-            h.finalize().to_hex().as_str(),
-            "71716cee09ed7907c4e9c25174edb4ba1403c189906ced8b0fbb9ba211fa763d"
-        );
+        h.finalize().to_hex().to_string()
     }
 
     /// C11 and T2's cost row: the helper per pair, clipped against the unclipped core path and
