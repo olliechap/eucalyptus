@@ -529,6 +529,102 @@ impl Aabb {
     }
 }
 
+/// World-space bounds in `f64` metres: cells, regions, cook bounds and anything that is not
+/// inside one local `f32` frame. `min` must not exceed `max` on any axis.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DAabb {
+    pub min: WorldPos,
+    pub max: WorldPos,
+}
+
+impl DAabb {
+    pub fn from_center_half_extents(center: WorldPos, half_extents: DVec3) -> DAabb {
+        DAabb {
+            min: WorldPos(DVec3::new(
+                center.0.x - half_extents.x,
+                center.0.y - half_extents.y,
+                center.0.z - half_extents.z,
+            )),
+            max: WorldPos(DVec3::new(
+                center.0.x + half_extents.x,
+                center.0.y + half_extents.y,
+                center.0.z + half_extents.z,
+            )),
+        }
+    }
+
+    pub fn union(self, rhs: DAabb) -> DAabb {
+        DAabb {
+            min: WorldPos(DVec3::new(
+                self.min.0.x.min(rhs.min.0.x),
+                self.min.0.y.min(rhs.min.0.y),
+                self.min.0.z.min(rhs.min.0.z),
+            )),
+            max: WorldPos(DVec3::new(
+                self.max.0.x.max(rhs.max.0.x),
+                self.max.0.y.max(rhs.max.0.y),
+                self.max.0.z.max(rhs.max.0.z),
+            )),
+        }
+    }
+
+    /// True when `p` is inside or on the surface.
+    pub fn contains_point(self, p: WorldPos) -> bool {
+        p.0.x >= self.min.0.x
+            && p.0.x <= self.max.0.x
+            && p.0.y >= self.min.0.y
+            && p.0.y <= self.max.0.y
+            && p.0.z >= self.min.0.z
+            && p.0.z <= self.max.0.z
+    }
+
+    /// True when every point of `rhs` is inside or on the surface.
+    pub fn contains(self, rhs: DAabb) -> bool {
+        self.contains_point(rhs.min) && self.contains_point(rhs.max)
+    }
+
+    /// True when the boxes overlap or touch.
+    pub fn intersects(self, rhs: DAabb) -> bool {
+        self.min.0.x <= rhs.max.0.x
+            && self.max.0.x >= rhs.min.0.x
+            && self.min.0.y <= rhs.max.0.y
+            && self.max.0.y >= rhs.min.0.y
+            && self.min.0.z <= rhs.max.0.z
+            && self.max.0.z >= rhs.min.0.z
+    }
+
+    pub fn center(self) -> WorldPos {
+        WorldPos(DVec3::new(
+            (self.min.0.x + self.max.0.x) * 0.5,
+            (self.min.0.y + self.max.0.y) * 0.5,
+            (self.min.0.z + self.max.0.z) * 0.5,
+        ))
+    }
+
+    /// Edge lengths on each axis.
+    pub fn size(self) -> DVec3 {
+        DVec3::new(
+            self.max.0.x - self.min.0.x,
+            self.max.0.y - self.min.0.y,
+            self.max.0.z - self.min.0.z,
+        )
+    }
+
+    /// Local `f32` bounds around `origin`. Debug-asserts that both corners are within
+    /// [`WorldPos::MAX_LOCAL_RANGE`] of it.
+    pub fn relative_to(self, origin: WorldPos) -> Aabb {
+        let min = self.min.relative_to(origin);
+        let max = self.max.relative_to(origin);
+        debug_assert!(
+            [min.x, min.y, min.z, max.x, max.y, max.z]
+                .iter()
+                .all(|v| v.abs() <= WorldPos::MAX_LOCAL_RANGE),
+            "DAabb::relative_to: bounds reach past MAX_LOCAL_RANGE of the origin"
+        );
+        Aabb::from_min_max(min, max)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct StreamId(pub u64);
 
@@ -662,6 +758,36 @@ impl HashRng {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daabb_contains_intersects_union_and_local() {
+        let a = DAabb::from_center_half_extents(
+            WorldPos(DVec3::new(100_000.0, 10.0, -50_000.0)),
+            DVec3::new(64.0, 5.0, 64.0),
+        );
+        assert_eq!(a.min, WorldPos(DVec3::new(99_936.0, 5.0, -50_064.0)));
+        assert_eq!(a.center(), WorldPos(DVec3::new(100_000.0, 10.0, -50_000.0)));
+        assert_eq!(a.size(), DVec3::new(128.0, 10.0, 128.0));
+        assert!(a.contains_point(a.min) && a.contains_point(a.max));
+        assert!(!a.contains_point(WorldPos(DVec3::new(100_064.5, 10.0, -50_000.0))));
+        let touching = DAabb {
+            min: WorldPos(DVec3::new(100_064.0, 0.0, -50_064.0)),
+            max: WorldPos(DVec3::new(100_100.0, 20.0, -50_000.0)),
+        };
+        assert!(a.intersects(touching) && touching.intersects(a));
+        let apart = DAabb {
+            min: WorldPos(DVec3::new(100_064.001, 0.0, -50_064.0)),
+            max: WorldPos(DVec3::new(100_100.0, 20.0, -50_000.0)),
+        };
+        assert!(!a.intersects(apart));
+        let u = a.union(apart);
+        assert!(u.contains(a) && u.contains(apart) && !a.contains(u));
+        assert_eq!(u.min.0.y, 0.0);
+        assert_eq!(u.max.0.x, 100_100.0);
+        let local = a.relative_to(WorldPos(DVec3::new(100_000.0, 0.0, -50_000.0)));
+        assert_eq!(local.center, Vec3::new(0.0, 10.0, 0.0));
+        assert_eq!(local.half_extents, Vec3::new(64.0, 5.0, 64.0));
+    }
 
     #[test]
     fn vec2_constants_and_lengths() {
