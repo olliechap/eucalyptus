@@ -11,7 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-use euc_math::{Rng, StreamId, Vec3, WorldPos};
+use euc_math::{HashRng, Rng, StreamId, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
 pub use state::{RegionId, WeatherKind, WeatherState};
@@ -241,7 +241,37 @@ pub struct WindField {
     gust_key: u64,
     turbulence_key: u64,
     gust_boost: f32,
+    /// The weather the field follows, if any.
+    weather: Option<WindWeather>,
+    /// Whether the plugin makes the field follow a grid in the same world.
+    auto_follow: bool,
 }
+
+/// What a weather-driven field keeps of its [`WeatherGrid`]: where the regions are, the
+/// climate's wind rose, and how each region's weather scales the wind now.
+#[derive(Clone, Debug, PartialEq)]
+struct WindWeather {
+    origin_x_m: f64,
+    origin_z_m: f64,
+    cell_m: f64,
+    width: u32,
+    height: u32,
+    seed: u64,
+    rose: WindRose,
+    /// `(speed factor, gust factor)` per region.
+    cells: Vec<(f32, f32)>,
+}
+
+/// Game seconds the prevailing wind holds one draw from the wind rose.
+pub const WIND_EPOCH_S: f64 = 6.0 * 3600.0;
+/// The last share of an epoch over which the wind turns to the next epoch's.
+pub const WIND_TURN_SHARE: f64 = 0.25;
+/// How much faster than the prevailing wind a front travels (the wind aloft).
+pub const FRONT_WIND_FACTOR: f32 = 1.5;
+
+const ROSE_BIN_STREAM: StreamId = StreamId::from_name("euc_weather.wind.rose.bin");
+const ROSE_ANGLE_STREAM: StreamId = StreamId::from_name("euc_weather.wind.rose.angle");
+const ROSE_SPEED_STREAM: StreamId = StreamId::from_name("euc_weather.wind.rose.speed");
 
 impl euc_ecs::Resource for WindField {}
 
@@ -287,6 +317,8 @@ impl WindField {
             gust_key,
             turbulence_key,
             gust_boost: 0.0,
+            weather: None,
+            auto_follow: true,
         }
     }
 
@@ -345,31 +377,96 @@ impl WindField {
 
     /// Wind at `pos`, `altitude_m` above the ground, at game time `t_game_s`.
     ///
-    /// Ground callers pass `0.0`. The stub has no terrain, so height comes from `altitude_m`
+    /// Ground callers pass `0.0`. There is no terrain here, so height comes from `altitude_m`
     /// alone. Gusts and turbulence share one pattern at every height and scale with the height
     /// profile, so the speed at a point never falls as height rises.
+    ///
+    /// Pure: the result depends only on the arguments and the field's state, which is its
+    /// profile and, for a field that [follows the weather](Self::follow), the grid's seed,
+    /// wind rose and region weather. Machines that agree on those compute the same bits.
     pub fn sample(&self, pos: WorldPos, altitude_m: f32, t_game_s: f64) -> WindSample {
         let p = &self.profile;
         let t = if t_game_s.is_finite() { t_game_s } else { 0.0 };
         let (x, z) = (finite_or_zero(pos.0.x), finite_or_zero(pos.0.z));
-        let mean = self.mean_speed_at(altitude_m);
+        let Some(weather) = &self.weather else {
+            return self.flow(
+                self.direction,
+                p.speed_m_s,
+                0,
+                t,
+                t,
+                (x, z),
+                altitude_m,
+                1.0,
+            );
+        };
+        let (speed_factor, gust_factor) = weather.factors_at(x, z);
+        let epoch = (t / WIND_EPOCH_S).floor();
+        let share = t / WIND_EPOCH_S - epoch;
+        let at_epoch = |epoch: f64| {
+            let index = epoch as i64;
+            let (direction, speed) = weather.draw(index);
+            self.flow(
+                direction,
+                speed * speed_factor,
+                index as u64,
+                t - epoch * WIND_EPOCH_S,
+                t,
+                (x, z),
+                altitude_m,
+                gust_factor,
+            )
+        };
+        let now = at_epoch(epoch);
+        let turn = ((share - (1.0 - WIND_TURN_SHARE)) / WIND_TURN_SHARE) as f32;
+        if turn <= 0.0 {
+            return now;
+        }
+        // The wind turns to the next epoch's draw: the two flows cross-fade.
+        let next = at_epoch(epoch + 1.0);
+        let w = turn * turn * (3.0 - 2.0 * turn);
+        WindSample {
+            velocity_m_s: now.velocity_m_s + (next.velocity_m_s - now.velocity_m_s) * w,
+            gust: now.gust + (next.gust - now.gust) * w,
+            turbulence: now.turbulence + (next.turbulence - now.turbulence) * w,
+        }
+    }
+
+    /// One steady flow: wind toward `direction` at `speed_m_s` at the reference height, with
+    /// the profile's gusts and turbulence scaled by `gust_factor`. The gust pattern is keyed
+    /// by `salt` and has travelled with the wind for `travel_s`; it changes with `t`.
+    #[allow(clippy::too_many_arguments)]
+    fn flow(
+        &self,
+        direction: Vec3,
+        speed_m_s: f32,
+        salt: u64,
+        travel_s: f64,
+        t: f64,
+        (x, z): (f64, f64),
+        altitude_m: f32,
+        gust_factor: f32,
+    ) -> WindSample {
+        let p = &self.profile;
+        let mean = speed_m_s * self.height_factor(altitude_m);
         if mean <= 0.0 {
             return WindSample::default();
         }
         // Gusts: a pattern carried along by the reference wind, changing over the gust period.
-        let travel = f64::from(p.speed_m_s) * t;
-        let gx = (x - f64::from(self.direction.x) * travel) / f64::from(p.gust_scale_m);
-        let gz = (z - f64::from(self.direction.z) * travel) / f64::from(p.gust_scale_m);
+        let travel = f64::from(speed_m_s) * travel_s;
+        let gx = (x - f64::from(direction.x) * travel) / f64::from(p.gust_scale_m);
+        let gz = (z - f64::from(direction.z) * travel) / f64::from(p.gust_scale_m);
         let gt = t / f64::from(p.gust_period_s);
-        let (gust_noise, _) = value_noise(self.gust_key, gx, gz, gt);
-        let gust = p.gust_strength * gust_noise + self.gust_boost;
+        let (gust_noise, _) = value_noise(self.gust_key ^ salt, gx, gz, gt);
+        let gust = p.gust_strength * gust_factor * gust_noise + self.gust_boost;
         // Turbulence: a finer pattern that pushes across and up the wind.
         let tx = gx * f64::from(p.gust_scale_m) / f64::from(p.turbulence_scale_m);
         let tz = gz * f64::from(p.gust_scale_m) / f64::from(p.turbulence_scale_m);
-        let (side, up) = value_noise(self.turbulence_key, tx, tz, gt * 2.0);
-        let across = Vec3::new(-self.direction.z, 0.0, self.direction.x);
-        let turbulent = (across * side + Vec3::Y * (up * 0.5)) * (p.turbulence_strength * mean);
-        let along = self.direction * (mean * (1.0 + gust).max(0.0));
+        let (side, up) = value_noise(self.turbulence_key ^ salt, tx, tz, gt * 2.0);
+        let across = Vec3::new(-direction.z, 0.0, direction.x);
+        let turbulent =
+            (across * side + Vec3::Y * (up * 0.5)) * (p.turbulence_strength * gust_factor * mean);
+        let along = direction * (mean * (1.0 + gust).max(0.0));
         WindSample {
             velocity_m_s: along + turbulent,
             gust,
@@ -377,11 +474,157 @@ impl WindField {
         }
     }
 
+    /// Makes the field follow `grid`'s weather, and reads how each region scales the wind
+    /// now. From then on the profile's own direction and speed are not used: the prevailing
+    /// wind is drawn from the climate's wind rose, one draw every [`WIND_EPOCH_S`], and each
+    /// region's weather (fronts and overrides included) scales its speed and its gusts,
+    /// blended between region centres like the weather itself. The plugin calls this each
+    /// tick for a world that has both resources; the cost is one pass over the regions.
+    pub fn follow(&mut self, grid: &WeatherGrid) {
+        let desc = grid.desc();
+        let mut weather = self.weather.take().unwrap_or_else(|| WindWeather {
+            origin_x_m: 0.0,
+            origin_z_m: 0.0,
+            cell_m: 1.0,
+            width: 0,
+            height: 0,
+            seed: 0,
+            rose: grid.climate().wind_rose.clone(),
+            cells: Vec::new(),
+        });
+        weather.origin_x_m = desc.origin_x_m;
+        weather.origin_z_m = desc.origin_z_m;
+        weather.cell_m = f64::from(desc.cell_m);
+        weather.width = desc.width;
+        weather.height = desc.height;
+        weather.seed = desc.seed;
+        if weather.rose != grid.climate().wind_rose {
+            weather.rose = grid.climate().wind_rose.clone();
+        }
+        weather.cells.clear();
+        weather.cells.extend(
+            (0..grid.region_count()).map(|i| grid.region_wind(RegionId(i)).unwrap_or((1.0, 1.0))),
+        );
+        self.weather = Some(weather);
+    }
+
+    /// Stops following the weather: the field is its profile's steady wind again. The plugin
+    /// follows a grid again at its next tick unless [`Self::set_auto_follow`] is off.
+    pub fn unfollow(&mut self) {
+        self.weather = None;
+    }
+
+    /// Whether the plugin makes this field follow a [`WeatherGrid`] in the same world (the
+    /// default). Turn it off for a field that keeps its profile's steady wind, a wind tunnel
+    /// or a test course, in a world that has weather.
+    pub fn set_auto_follow(&mut self, on: bool) {
+        self.auto_follow = on;
+    }
+
+    /// See [`Self::set_auto_follow`].
+    pub fn auto_follow(&self) -> bool {
+        self.auto_follow
+    }
+
+    /// Whether the field follows a weather grid.
+    pub fn follows_weather(&self) -> bool {
+        self.weather.is_some()
+    }
+
+    /// The prevailing wind at game time `t_game_s`, before any region's weather scales it:
+    /// the unit direction it blows toward and its speed at the reference height. For a field
+    /// that does not follow the weather, the profile's.
+    pub fn prevailing(&self, t_game_s: f64) -> (Vec3, f32) {
+        let Some(weather) = &self.weather else {
+            return (self.direction, self.profile.speed_m_s);
+        };
+        let t = if t_game_s.is_finite() { t_game_s } else { 0.0 };
+        let epoch = (t / WIND_EPOCH_S).floor();
+        let share = t / WIND_EPOCH_S - epoch;
+        let (direction, speed) = weather.draw(epoch as i64);
+        let turn = ((share - (1.0 - WIND_TURN_SHARE)) / WIND_TURN_SHARE) as f32;
+        if turn <= 0.0 {
+            return (direction, speed);
+        }
+        let (next_direction, next_speed) = weather.draw(epoch as i64 + 1);
+        let w = turn * turn * (3.0 - 2.0 * turn);
+        let velocity = direction * speed + (next_direction * next_speed - direction * speed) * w;
+        let length = velocity.length();
+        if length > 0.0 {
+            (velocity * (1.0 / length), length)
+        } else {
+            (direction, 0.0)
+        }
+    }
+
+    /// The velocity a front spawned at `t_game_s` travels at: the prevailing wind times
+    /// [`FRONT_WIND_FACTOR`], the wind aloft.
+    pub fn front_velocity(&self, t_game_s: f64) -> Vec3 {
+        let (direction, speed) = self.prevailing(t_game_s);
+        direction * (speed * FRONT_WIND_FACTOR)
+    }
+
     /// Samples many points. Fills `out` up to the shorter of the two slices.
     pub fn sample_batch(&self, queries: &[WindQuery], out: &mut [WindSample]) {
         for (query, slot) in queries.iter().zip(out.iter_mut()) {
             *slot = self.sample(query.pos, query.altitude_m, query.t_game_s);
         }
+    }
+}
+
+impl WindWeather {
+    /// The prevailing wind of one epoch: a compass bin drawn by the rose's weights, a
+    /// direction within that bin, and the bin's speed give or take a quarter. Returns the unit
+    /// direction the wind blows toward and its speed.
+    fn draw(&self, epoch: i64) -> (Vec3, f32) {
+        let rng = HashRng::new(self.seed);
+        let e = epoch as u64;
+        let total: f32 = self.rose.weight.iter().map(|w| w.max(0.0)).sum();
+        let mut at = rng.f32(e, 0, ROSE_BIN_STREAM) * total;
+        let mut bin = 0;
+        for (index, weight) in self.rose.weight.iter().enumerate() {
+            let weight = weight.max(0.0);
+            if weight > 0.0 {
+                bin = index;
+                if at < weight {
+                    break;
+                }
+                at -= weight;
+            }
+        }
+        // The rose names where the wind comes from, clockwise from north; north is -Z.
+        let from =
+            (bin as f32 + rng.f32(e, 0, ROSE_ANGLE_STREAM) - 0.5) * (core::f32::consts::TAU / 8.0);
+        let (sin, cos) = (
+            euc_math::det::soft::sin(from),
+            euc_math::det::soft::cos(from),
+        );
+        let speed =
+            self.rose.speed_m_s[bin].max(0.0) * (0.75 + 0.5 * rng.f32(e, 0, ROSE_SPEED_STREAM));
+        (Vec3::new(-sin, 0.0, cos), speed)
+    }
+
+    /// `(speed factor, gust factor)` at a point: the four nearest regions' blended by the
+    /// distance to their centres, as the weather is.
+    fn factors_at(&self, x: f64, z: f64) -> (f32, f32) {
+        if self.cells.is_empty() {
+            return (1.0, 1.0);
+        }
+        let axis = |value: f64, origin: f64, count: u32| {
+            let c = ((value - origin) / self.cell_m - 0.5).clamp(0.0, f64::from(count - 1));
+            let lo = (c.floor() as u32).min(count - 1);
+            let hi = (lo + 1).min(count - 1);
+            (lo, hi, (c - f64::from(lo)) as f32)
+        };
+        let (x0, x1, tx) = axis(x, self.origin_x_m, self.width);
+        let (z0, z1, tz) = axis(z, self.origin_z_m, self.height);
+        let cell = |x: u32, z: u32| self.cells[(z * self.width + x) as usize];
+        let (a, b, c, d) = (cell(x0, z0), cell(x1, z0), cell(x0, z1), cell(x1, z1));
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        (
+            mix(mix(a.0, b.0, tx), mix(c.0, d.0, tx), tz),
+            mix(mix(a.1, b.1, tx), mix(c.1, d.1, tx), tz),
+        )
     }
 }
 

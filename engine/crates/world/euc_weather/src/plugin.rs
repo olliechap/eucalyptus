@@ -9,6 +9,7 @@ use crate::celestial::{celestial, CelestialSettings, CelestialState};
 use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
 use crate::grid::WeatherGrid;
 use crate::EnvError;
+use crate::WindField;
 
 /// The plugin's name in the app.
 pub const WEATHER_PLUGIN: &str = "weather";
@@ -37,8 +38,20 @@ fn update_grid(world: &mut World, clock: &WorldClock) {
         .resource::<SeasonCalendar>()
         .copied()
         .unwrap_or_default();
-    if let Some(grid) = world.resource_mut::<WeatherGrid>() {
-        grid.update(clock, &calendar);
+    let Some(grid) = world.resource_mut::<WeatherGrid>() else {
+        return;
+    };
+    grid.update(clock, &calendar);
+    // A wind field in the same world follows the grid. It is taken out for the pass so the
+    // grid can be read while the field is written.
+    if let Some(mut wind) = world.remove_resource::<WindField>() {
+        if let Some(grid) = world
+            .resource::<WeatherGrid>()
+            .filter(|_| wind.auto_follow())
+        {
+            wind.follow(grid);
+        }
+        world.insert_resource(wind);
     }
 }
 
