@@ -323,7 +323,10 @@ mod tests {
         assert!(answer_line(r#"{"error": {"code": "failed"}}"#).is_some());
         assert!(answer_line(r#"{"other": 1}"#).is_none());
         assert!(answer_line("hello from a game").is_none());
-        assert_eq!(record_line(r#"{"record": {"a": 1}}"#), Some(json!({ "a": 1 })));
+        assert_eq!(
+            record_line(r#"{"record": {"a": 1}}"#),
+            Some(json!({ "a": 1 }))
+        );
         assert!(record_line(r#"{"ok": 1}"#).is_none());
     }
 

@@ -312,7 +312,7 @@ impl ServerTrack {
         }
         drop(world);
         self.os_dropped0 = os_dropped(part);
-        self.wall_at = Some(Instant::now());
+        self.wall_at = Some(wall_now());
         self.measuring = true;
     }
 
@@ -332,7 +332,8 @@ impl ServerTrack {
                     _ => self.counts.restrict += 1,
                 }
                 if event.severity >= Severity::Review && self.counts.first.len() < MAX_FIRST {
-                    let client = client_of(conn).map_or("?".to_string(), |i| i.to_string());
+                    let client =
+                        client_of(ConnectionId(conn)).map_or("?".to_string(), |i| i.to_string());
                     self.counts.first.push(format!(
                         "tick {} client {client} {:?} {:?}",
                         event.at_tick, event.kind, event.detail
@@ -401,7 +402,7 @@ impl ServerTrack {
             .wall_at
             .is_some_and(|at| at.elapsed().as_secs_f64() >= 1.0)
         {
-            self.wall_at = Some(Instant::now());
+            self.wall_at = Some(wall_now());
             for (i, conn) in conns.iter().enumerate() {
                 let now = conn_counters(part, &world, *conn).down;
                 self.peak_wall[i] = self.peak_wall[i].max(now.saturating_sub(self.wall_edge[i]));
@@ -489,8 +490,8 @@ impl ServerTrack {
         let socket = lock(&part.endpoint).socket_info().map(|info| SocketRecord {
             backend: format!("{:?}", info.backend).to_lowercase(),
             io_threads: info.threads,
-            recv_buffer_granted: info.recv_buffer_granted,
-            send_buffer_granted: info.send_buffer_granted,
+            recv_buffer_granted: Some(info.recv_buffer_granted),
+            send_buffer_granted: Some(info.send_buffer_granted),
             os_dropped: total.map(|t| t.saturating_sub(total0.unwrap_or(0))),
             os_dropped_per_thread: threads
                 .iter()
@@ -716,10 +717,7 @@ impl ClientTrack {
             return;
         }
         let frame = self.frame;
-        let synced = client
-            .netcode
-            .clock_sync()
-            .is_some_and(|s| s.is_synced());
+        let synced = client.netcode.clock_sync().is_some_and(|s| s.is_synced());
         let connected = lock(&client._endpoint)
             .connections()
             .any(|c| c.is_connected());
@@ -786,7 +784,8 @@ impl ClientTrack {
             self.second.up_bytes = now.up_wire.saturating_sub(self.edge.up_wire);
             self.second.rollbacks = now.rollbacks.saturating_sub(self.edge.rollbacks);
             self.second.resimulated_ticks = now.resimulated.saturating_sub(self.edge.resimulated);
-            self.second.starved_frames = now.interp_starved.saturating_sub(self.edge.interp_starved);
+            self.second.starved_frames =
+                now.interp_starved.saturating_sub(self.edge.interp_starved);
             self.edge = now;
             push_capped(&mut self.record.seconds, std::mem::take(&mut self.second));
         }
@@ -931,7 +930,6 @@ pub fn end_distance(server: &[[f64; 3]], client: &[[f64; 3]]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-
 // ---------- record lines ----------
 
 /// Items of one list a record line carries, at most: every line stays far below
@@ -984,6 +982,13 @@ pub const SERVER_LISTS: [&str; 2] = ["clients", "windows"];
 /// The long lists of a [`ClientRecord`].
 pub const CLIENT_LISTS: [&str; 3] = ["shots", "corrected_m", "seconds"];
 
+/// The wall clock, for a client's per-wall-second rows (C9). Nothing simulated reads it: the
+/// rows only say how the session looked from outside, second by second.
+#[allow(clippy::disallowed_methods)]
+fn wall_now() -> Instant {
+    Instant::now()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,7 +1023,13 @@ mod tests {
         let shots = pair_shots(&fired(&[(0, 950, 0)]), 1000, |_| None, |_| None, &[]);
         assert!(shots.is_empty());
         // A verdict the client heard only after the end.
-        let shots = pair_shots(&fired(&[(0, 990, 0)]), 1000, |_| Some(5), |_| Some(1001), &[]);
+        let shots = pair_shots(
+            &fired(&[(0, 990, 0)]),
+            1000,
+            |_| Some(5),
+            |_| Some(1001),
+            &[],
+        );
         assert!(shots.is_empty());
     }
 
@@ -1065,7 +1076,10 @@ mod tests {
     #[test]
     fn the_end_distance_is_the_worst_nearest_player() {
         let server = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
-        assert_eq!(end_distance(&server, &[[10.0, 0.0, 0.0], [0.0, 0.0, 0.5]]), 0.5);
+        assert_eq!(
+            end_distance(&server, &[[10.0, 0.0, 0.0], [0.0, 0.0, 0.5]]),
+            0.5
+        );
         assert!(end_distance(&server, &[[0.0, 0.0, 0.0]]).is_infinite());
     }
 }

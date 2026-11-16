@@ -523,7 +523,7 @@ fn step_forever(
                     clients: start.clients,
                     times: TickTimes::default(),
                 },
-                json!({ "role": "server", "port": port }),
+                json!({ "role": "server", "port": port, "build": euc_verify_scenes::BUILD_IDENTITY }),
             )
         }),
         Role::Client {
@@ -554,7 +554,7 @@ fn step_forever(
                     settled: 0,
                     ready: false,
                 },
-                json!({ "role": "client", "client": index }),
+                json!({ "role": "client", "client": index, "build": euc_verify_scenes::BUILD_IDENTITY }),
             )
         }),
     };
