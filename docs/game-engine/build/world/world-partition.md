@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); HLOD proxies as merged meshes, cached per cell (WPART-08 and WPART-19, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -22,13 +22,15 @@ three together. The spatial index is built too
 (WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
 one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and lists both in the
 manifest. `HlodCooker` (WPART-19, review) cooks the same proxies through the derived-data
-cache, one step per proxy, so an edit rebuilds only the proxies above it; nothing selects or
-draws a proxy yet. The
+cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
+with an impostor asset is placed in the descriptor, not merged (WPART-20, review); geometry's
+baker (GEOM-05) is not built, so no such asset exists yet. Nothing selects or draws a proxy
+yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 23 keys, none live. Each WP makes the keys it reads live.
+Settings: 24 keys, none live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -1232,16 +1234,138 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-19 | todo |
+| P4 | M | WPART-19 | review |
 
-**Scope.** From level 2 up, an object that has an impostor asset is drawn as an impostor, not
-merged: the proxy's descriptor lists its impostor placements by `AssetId`, and the merged mesh
-holds only what has no impostor. Geometry is the only impostor baker (GEOM-05, not built);
-this cook never bakes, it references, so the bake is a named dependency of the content, not of
-this code. Terrain skirts are the terrain module's.
+**Goal.** From the impostor level up (level 2 by default), an object that has an impostor
+asset is drawn as that impostor: the proxy's descriptor lists where, and the merged mesh holds
+only what has no impostor. The cook names impostor assets by `AssetId` and never bakes one.
 
-**Spec.** What to build item 10; "HLOD" ("Geometry bakes the impostors; this cook only
-references them by `AssetId`").
+**Read first.** Module spec: What to build item 10, "HLOD" ("Geometry bakes the impostors;
+this cook only references them by `AssetId`"), the geometry row of Integration points.
+WPART-08 and WPART-19 above. Geometry's build spec, GEOM-05 (the impostor baker: an outline,
+not built). `euc_world/src/hlod.rs`, `euc_world_cook/src/hlod.rs` and `hlod_cache.rs`.
+
+**Change.**
+- `euc_world/src/hlod.rs`, `lib.rs`: `HlodImpostor`; `HlodDesc` version 2 with the impostor
+  list, and a descriptor with no mesh.
+- `euc_world_cook/src/hlod.rs`: `HlodSource::impostor`, `HlodSettings::impostor_level`,
+  `HlodProxyStats::impostors`, placement in `build_proxy`, the second build below the impostor
+  level in `walk_levels`, the manifest's dependencies. `hlod_cache.rs`: the recipe's flag and
+  each object's impostor; `HLOD_STEP_VERSION` 2.
+- `euc_world_cook/tests/hlod_impostors.rs` (new); `tests/common/mod.rs`.
+- `world-partition.settings.ron`: `world.hlod_impostor_level`.
+
+No crate edge to geometry, and no new dependency.
+
+**API.**
+
+```rust
+// euc_world
+pub const HLOD_DESC_VERSION: u16 = 2;
+pub struct HlodImpostor {
+    pub asset: AssetId,
+    pub position: [f32; 3], // from the cell's hlod_origin
+    pub rotation: [f32; 4], // unit quaternion, x y z w
+    pub scale: [f32; 3],
+}
+impl HlodImpostor {
+    /// By asset, then position, rotation and scale: the order a descriptor stores them in.
+    pub fn order(&self, other: &HlodImpostor) -> std::cmp::Ordering;
+}
+pub struct HlodDesc { /* as WPART-08, and: */ pub impostors: Vec<HlodImpostor> }
+// HlodDesc::mesh is AssetId::NONE for a proxy of impostors alone.
+
+// euc_world_cook
+pub struct HlodSource { /* as WPART-08, and: */ pub impostor: Option<AssetId> }
+pub struct HlodSettings { /* as WPART-08, and: */ pub impostor_level: u8 } // default 2
+pub struct HlodProxyStats { /* as WPART-08, and: */ pub impostors: u32 }
+// HlodProxy::mesh is empty for a proxy of impostors alone.
+```
+
+**Steps.**
+1. An object says whether it has an impostor (`HlodSource::impostor`); what bakes it, and
+   which objects get one, is geometry's and the content's business. `Some(AssetId::NONE)` is
+   refused.
+2. A proxy at or above `impostor_level` places each such object: asset, position from the
+   cell's `hlod_origin` (subtracted in `f64`), rotation and scale. The object's triangles stay
+   out of the mesh. The size floor of WPART-08 applies before either. The object still counts
+   in `source_count`, and the eight corners of its mesh's box, placed, widen the proxy's
+   bounds.
+3. A parent copies its children's impostors, moved by the difference of the two origins, and
+   widens its bounds by each such child's bounds. Impostors are sorted by
+   `HlodImpostor::order`, so the list does not depend on the order of objects or children.
+4. Below `impostor_level` a proxy merges everything, so it cannot hand its parent the objects
+   apart. A cell below the level with an impostor object under it is therefore built twice:
+   the proxy that is shown (children's shown proxies, everything merged) and the proxy its
+   parent is built from (children's upward proxies, impostors placed). The second is never
+   listed in the manifest. With the default level that is level 1 only, and only where such an
+   object is.
+5. A proxy whose content is all impostors has no mesh: `HlodProxy::mesh` is empty,
+   `HlodDesc::mesh` is the zero id with no triangle and no material, and the manifest lists
+   the descriptor alone. Impostor assets are added to the cell's dependencies beside the
+   materials, each once.
+6. `HlodDesc` version 2: the reserved field is the impostor count, and 56 bytes per impostor
+   follow the materials. `decode` checks the length in `u64`, every asset, every number
+   finite, and the order.
+7. The cache: the recipe carries each object's impostor and one flag, whether this proxy
+   places impostors. The level itself is not in the recipe, so moving it keeps every step it
+   does not change. The two builds of one cell are two steps that differ in the flag.
+   `HlodCook::rebuilt` lists a cell once if either was cooked.
+
+**Tests.** `euc_world/src/hlod.rs` (extended): the round trip with impostors and with no mesh,
+the faults refused both ways (no mesh and no impostor, triangles without a mesh, an impostor
+with no asset, a number that is not finite, impostors out of order, a count past the bytes),
+truncation and 20,000 seeded cases. `euc_world_cook/tests/hlod_impostors.rs`:
+`below_the_impostor_level_everything_is_merged`,
+`from_the_impostor_level_up_an_object_with_an_impostor_is_placed_not_merged`,
+`a_proxy_of_impostors_alone_has_no_mesh`, `the_impostor_level_is_a_setting`,
+`every_proxy_places_each_impostor_object_below_it_once` (a seeded town of 300, against a scan,
+at every level), `small_objects_are_left_out_as_impostors_too`,
+`impostors_do_not_depend_on_the_order_of_the_sources`,
+`the_cached_cook_places_the_same_impostors_and_rebuilds_only_the_chain_above_an_edit` (also
+the double cook, the step count of the second builds, and moving the level),
+`an_impostor_keeps_its_place_through_every_level` (52 km from the origin).
+
+**Settings.** New, not live: `world.hlod_impostor_level` (1 to 16, default 2).
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook` and `cargo run -p xtask -- ci`
+pass.
+
+**Review.** `euc_world_cook` gains no dependency and names nothing of geometry's. An object
+is never both merged and placed in one proxy, nor dropped between levels. The descriptor's
+reader cannot be made to index past its bytes by any count.
+
+**Built (review).** As above. Provisional on: WPART-19 (review). Choices made here, for a
+person to confirm:
+- **The bake is a dependency of the content, not of this code.** Geometry's impostor baker
+  (GEOM-05) is an outline and nothing bakes an impostor today. This cook works without it: an
+  object with no impostor asset is merged at every level, as in WPART-08. When GEOM-05 lands,
+  whatever lists a world's objects fills in `HlodSource::impostor` with the baked asset's id,
+  and the proxies above pick it up. Until then the impostor path is proved on asset ids alone.
+- **Impostors are placements in the descriptor, not an atlas of the cell.** The spec's "HLOD"
+  section says level 2+ is "octahedral impostors for buildings and trees"; one impostor asset
+  per kind of object, placed many times, shares its atlas across the world and needs no
+  per-cell bake. A runtime that wants one draw per cell can batch by asset: the list is
+  sorted by it.
+- **Impostors are kept to the top of the grid**, with no thinning by distance or size above
+  the level where they enter. A 16 km proxy lists every impostor object under it (56 bytes
+  each). Dropping small ones at high levels needs each impostor's size in the descriptor and
+  is left for when WPART-09 shows what it costs.
+- **Two builds below the impostor level**, only for cells with an impostor object under them.
+  The alternative, keeping every proxy's impostor objects apart at every level, would make
+  level 1 proxies carry a second mesh in the shipped data.
+- **`world.hlod_impostor_level` may be 1**, though the spec has merged meshes at level 1: a
+  sparse world of large objects can use impostors one level sooner. Above the grid's top it
+  means never.
+- **Terrain skirts** ("merged terrain skirts" at level 2+) are not here: terrain is not an
+  HLOD source, and its tiles' own LODs are the terrain module's.
+- The descriptor moved to version 2 with no reader for version 1: nothing shipped version 1.
+
+Still open:
+- Person check: the `MHLD` version 2 format (the impostor record and the mesh-less proxy),
+  with WPART-08's format check.
+- Person check: once GEOM-05 bakes impostors, cook a world whose objects name them and look at
+  a level 2 proxy in WPART-09's runtime; nothing draws an impostor yet.
 
 ### WPART-09 HLOD runtime
 
