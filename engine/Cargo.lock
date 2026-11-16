@@ -1739,6 +1739,7 @@ name = "euc_procgen"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "euc_kernel",
  "euc_math",
  "euc_reflect",
  "euc_verify_harness",
@@ -1920,6 +1921,19 @@ dependencies = [
  "euc_terrain",
  "euc_world",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_terrain_render"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_math",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_rhi",
+ "euc_terrain",
+ "euc_world",
 ]
 
 [[package]]

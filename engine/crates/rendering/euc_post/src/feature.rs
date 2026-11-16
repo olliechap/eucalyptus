@@ -18,25 +18,26 @@ use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc,
     InsertionPoint, PassBuilder, PassContext, PassKind, PrepareContext, QualityTier, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
-    GBUFFER_DEPTH, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
+    RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
+    ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
     ComputePassDesc, ComputePipelineDesc, Device, Format, FormatClass, GraphicsPipelineDesc,
     LoadOp, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind,
-    ShaderStages, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
-    TextureUsage, ViewDimension,
+    ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension,
+    TextureRegion, TextureState, TextureUsage, ViewDimension,
 };
 
 use crate::access::FLASH_MAX_RISE;
-use crate::color::{bake_lut, ColorGrade};
+use crate::color::{ColorGrade, CubeLut, Lut3d};
 use crate::effects::{default_lens_dirt, DofQuality};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
+use crate::output::OutputMode;
 use crate::shaders::{
     BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL,
-    LENS_WGSL, MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
+    LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, SETTINGS};
 use crate::timing::GpuTimer;
@@ -71,7 +72,12 @@ pub const MOTION_BLUR_COLOR: &str = "post.mblur";
 /// HDR after the lens effects (Rgba16Float), when any runs.
 pub const LENS_COLOR: &str = "post.lens";
 
-const PARAMS_BYTES: u64 = 256;
+/// The grading LUT (a 3D `Rgba16Float` texture, baked on the GPU when the grade changes).
+pub const GRADE_LUT: &str = "post.grade_lut";
+
+const PARAMS_BYTES: u64 = 272;
+/// `GradeParams` in the bake shader: seven `vec4`s.
+const GRADE_PARAMS_BYTES: u64 = 112;
 /// Pixels a side of a motion blur tile (`TILE` in the shader).
 const MOTION_TILE: u32 = 16;
 /// Texels a side of the built-in lens dirt mask.
@@ -269,6 +275,15 @@ struct Gpu {
     dummy: Texture,
     lut: Option<(Texture, u32)>,
     encode_srgb: bool,
+    /// The output's format, which decides the HDR modes it can carry.
+    format: Format,
+    bake: PipelineHandle,
+    bake_layout: BindGroupLayout,
+    grade_params: Buffer,
+    /// The authored LUT as a 3D texture (a two-texel identity when the grade has none), and
+    /// the LUT it was made from.
+    look: Texture,
+    look_source: Option<Arc<CubeLut>>,
 }
 
 struct ViewState {
@@ -287,6 +302,8 @@ pub struct PostFeature {
     reset_frame: bool,
     /// Frames prepared, for the grain's noise.
     frame: u32,
+    /// The grade changed: the next view built bakes the LUT.
+    bake_pending: bool,
 }
 
 impl Default for PostFeature {
@@ -330,6 +347,7 @@ impl PostFeature {
             baked: None,
             reset_frame: false,
             frame: 0,
+            bake_pending: false,
         }
     }
 
@@ -353,6 +371,14 @@ impl PostFeature {
         let fixed = e.fixed_ev100();
         let lut = self.baked.as_ref().map_or(33, |(_, n)| *n) as f32;
         let encode = self.gpu.as_ref().is_some_and(|g| g.encode_srgb);
+        // The output encoding: an HDR mode where the target can carry it, else what it was.
+        let format = self.gpu.as_ref().map(|g| g.format);
+        let encoding = match format.map(|f| s.output.mode_for(f)) {
+            Some(OutputMode::ScRgb) => 2.0,
+            Some(OutputMode::Hdr10Pq) => 3.0,
+            _ if encode => 1.0,
+            _ => 0.0,
+        };
         let debug = match s.debug {
             PostDebug::Off => 0.0,
             PostDebug::History => 1.0,
@@ -361,7 +387,7 @@ impl PostFeature {
         let m = a.filter_matrix();
         let (dof, blur, lens) = (&s.dof, &s.motion_blur, &s.lens);
         let on = |flag: bool, value: f32| if flag { value.max(0.0) } else { 0.0 };
-        let values: [f32; 64] = [
+        let values: [f32; 68] = [
             HISTOGRAM_MIN_EV,
             1.0 / (HISTOGRAM_MAX_EV - HISTOGRAM_MIN_EV),
             e.metering.code() as f32,
@@ -388,7 +414,7 @@ impl PostFeature {
             0.0,
             (lut - 1.0) / lut,
             0.5 / lut,
-            if encode { 1.0 } else { 0.0 },
+            encoding,
             debug,
             a.sharpen,
             if a.flash_limiter { FLASH_MAX_RISE } else { 0.0 },
@@ -429,6 +455,10 @@ impl PostFeature {
             },
             blur.object_scale.clamp(0.0, 1.0),
             (self.frame & 0x00ff_ffff) as f32,
+            0.0,
+            s.output.paper_white(),
+            s.output.headroom(),
+            0.0,
             0.0,
         ];
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -644,6 +674,44 @@ fn effect_pass(
     });
 }
 
+/// A 3D `Rgba16Float` texture for the grading LUT (`storage`) or an authored one.
+fn lut_texture(
+    device: &Device,
+    label: &str,
+    n: u32,
+    storage: bool,
+) -> Result<Texture, RenderError> {
+    let usage = if storage {
+        TextureUsage::SAMPLED | TextureUsage::STORAGE
+    } else {
+        TextureUsage::SAMPLED | TextureUsage::COPY_DST
+    };
+    let mut desc = TextureDesc::d2(label, n, n, Format::Rgba16Float, usage);
+    desc.dimension = TextureDimension::D3;
+    desc.extent = [n, n, n];
+    Ok(device.create_texture(&desc)?)
+}
+
+/// Uploads an authored LUT's table as a 3D texture.
+fn upload_look(device: &Device, table: &Lut3d) -> Result<Texture, RenderError> {
+    let n = table.size;
+    let texture = lut_texture(device, "post.look_lut", n, false)?;
+    let region = TextureRegion {
+        extent: [n, n, n],
+        ..TextureRegion::full(n, n)
+    };
+    device.write_texture(texture, &region, &table.to_rgba16f(), None)?;
+    Ok(texture)
+}
+
+/// The LUT that changes nothing: two texels a side.
+fn identity_look() -> Lut3d {
+    let data = (0..8)
+        .map(|i| [(i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32])
+        .collect();
+    Lut3d { size: 2, data }
+}
+
 /// A one-byte-a-texel mask as RGBA8 texels.
 fn dirt_texels(mask: &[u8]) -> Vec<u8> {
     mask.iter().flat_map(|v| [*v, *v, *v, 255]).collect()
@@ -765,6 +833,32 @@ impl RenderFeature for PostFeature {
             &dirt_texels(&default_lens_dirt(DIRT_SIZE)),
             None,
         )?;
+        let bake_layout = layout(
+            device,
+            "post.lut_bake",
+            comp,
+            &[
+                BindingType::StorageTexture {
+                    format: Format::Rgba16Float,
+                    access: StorageAccess::WriteOnly,
+                    dimension: ViewDimension::D3,
+                },
+                TEXTURE_3D,
+                LINEAR,
+                uniform,
+            ],
+        )?;
+        let bake = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: "post.lut_bake".to_string(),
+                shader: ctx.shaders.stage(LUT_BAKE_WGSL, "cs_bake"),
+                layouts: vec![bake_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let look = upload_look(device, &identity_look())?;
         let hdr = ColorTarget::new(Format::Rgba16Float);
         let format = ctx.output_format;
         let encode_srgb = !format.is_srgb()
@@ -942,6 +1036,16 @@ impl RenderFeature for PostFeature {
             dummy,
             lut: None,
             encode_srgb,
+            format,
+            bake,
+            bake_layout,
+            grade_params: device.create_buffer(&BufferDesc::new(
+                "post.grade_params",
+                GRADE_PARAMS_BYTES,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
+            look,
+            look_source: None,
         };
         self.gpu = Some(gpu);
         self.shared.lock().timer = GpuTimer::new(device);
@@ -982,31 +1086,36 @@ impl RenderFeature for PostFeature {
         }
         let wanted = (self.frame_stack.grade.clone(), self.frame_stack.lut_size);
         if self.baked.as_ref() != Some(&wanted) || gpu.lut.is_none() {
-            let lut = bake_lut(&wanted.0, wanted.1);
-            let n = lut.size;
+            // The grade changed: the first view built this frame bakes it on the GPU
+            // (`post.lut_bake`). Here only the textures and the parameters are made ready.
+            let n = wanted.1.clamp(2, CubeLut::MAX_SIZE);
             if gpu.lut.is_none_or(|(_, size)| size != n) {
                 if let Some((old, _)) = gpu.lut.take() {
                     ctx.device.destroy_texture(old);
                 }
-                let mut desc = TextureDesc::d2(
-                    "post.grade_lut",
-                    n,
-                    n,
-                    Format::Rgba16Float,
-                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-                );
-                desc.dimension = TextureDimension::D3;
-                desc.extent = [n, n, n];
-                gpu.lut = Some((ctx.device.create_texture(&desc)?, n));
+                gpu.lut = Some((lut_texture(ctx.device, GRADE_LUT, n, true)?, n));
             }
-            if let Some((texture, _)) = gpu.lut {
-                let region = TextureRegion {
-                    extent: [n, n, n],
-                    ..TextureRegion::full(n, n)
+            let same_look = match (&gpu.look_source, &wanted.0.lut) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                (None, None) => true,
+                _ => false,
+            };
+            if !same_look {
+                ctx.device.destroy_texture(gpu.look);
+                gpu.look = match &wanted.0.lut {
+                    Some(cube) => upload_look(ctx.device, &cube.table)?,
+                    None => upload_look(ctx.device, &identity_look())?,
                 };
-                ctx.device
-                    .write_texture(texture, &region, &lut.to_rgba16f(), None)?;
+                gpu.look_source = wanted.0.lut.clone();
             }
+            let params: Vec<u8> = wanted
+                .0
+                .gpu_params(n)
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            ctx.device.write_buffer(gpu.grade_params, 0, &params)?;
+            self.bake_pending = true;
             self.baked = Some((wanted.0, n));
             self.shared.lock().stats.lut_bakes += 1;
         }
@@ -1045,8 +1154,11 @@ impl RenderFeature for PostFeature {
         let Some((exposure_buffer, flags, teleported)) = self.view_state(ctx.device, view) else {
             return;
         };
+        let bake = std::mem::take(&mut self.bake_pending);
         let Some(gpu) = &self.gpu else { return };
-        let Some((lut, _)) = gpu.lut else { return };
+        let Some((lut, lut_size)) = gpu.lut else {
+            return;
+        };
         let stack = &self.frame_stack;
         // The scene is at the render size; TAA, bloom and the tonemap run at the output size.
         let (w, h) = (view.width, view.height);
@@ -1623,6 +1735,59 @@ impl RenderFeature for PostFeature {
             graded_source = LENS_COLOR.to_string();
         }
 
+        // The grading LUT: baked by one compute dispatch when the grade changed, read as it is
+        // otherwise.
+        let lut_state = if bake {
+            TextureState::Undefined
+        } else {
+            TextureState::ShaderRead
+        };
+        graph.import_texture(GRADE_LUT, lut, lut_state);
+        if bake {
+            let (pipeline, layout) = (gpu.bake, gpu.bake_layout);
+            let (look, grade_params, sampler) = (gpu.look, gpu.grade_params, gpu.sampler);
+            let t = timer.clone();
+            graph.add_pass(
+                "post.lut_bake",
+                InsertionPoint::Post,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    let target = pass
+                        .texture(GRADE_LUT)
+                        .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                    Box::new(move |ctx| {
+                        let Some(target) = target.and_then(|t| ctx.texture(t)) else {
+                            return;
+                        };
+                        let slot = {
+                            let name = ctx.pass_name().to_string();
+                            t.begin(ctx.encoder, &name)
+                        };
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new("post.lut_bake"));
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "post.lut_bake",
+                                layout,
+                                vec![
+                                    BindingResource::Texture(target),
+                                    BindingResource::Texture(look),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::buffer(grade_params),
+                                ],
+                            ),
+                        );
+                        let groups = lut_size.div_ceil(4);
+                        ctx.encoder.dispatch(groups, groups, groups);
+                        ctx.encoder.end_compute_pass();
+                        t.end(ctx.encoder, slot);
+                    })
+                },
+            );
+        }
+
         // Exposure, grade and tonemap into the view's output.
         let (tonemap, tonemap_layout) = (gpu.tonemap, gpu.tonemap_layout);
         let t = timer.clone();
@@ -1633,6 +1798,7 @@ impl RenderFeature for PostFeature {
             PassKind::Raster,
             move |pass| {
                 let color = read(pass, &source);
+                let lut = read(pass, GRADE_LUT);
                 if let Some(b) = pass.buffer(EXPOSURE) {
                     pass.read_buffer(b, BufferRead::Storage);
                 }
@@ -1640,7 +1806,7 @@ impl RenderFeature for PostFeature {
                     pass.color_target(0, out, LoadOp::Clear([0.0, 0.0, 0.0, 1.0]), StoreOp::Store);
                 }
                 Box::new(move |ctx| {
-                    let Some(color) = texture(ctx, color) else {
+                    let (Some(color), Some(lut)) = (texture(ctx, color), texture(ctx, lut)) else {
                         return;
                     };
                     let slot = {
@@ -1654,7 +1820,7 @@ impl RenderFeature for PostFeature {
                         tonemap_layout,
                         vec![
                             color,
-                            BindingResource::Texture(lut),
+                            lut,
                             BindingResource::Sampler(env.sampler),
                             BindingResource::buffer(env.exposure),
                             BindingResource::buffer(env.params),
