@@ -2653,7 +2653,7 @@ review, 2026-11-13).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-03, MCP-23 | doing |
+| P3b | M | NETC-03, MCP-23 | review |
 
 MCP-23 (its PR 2b, #465) is a dependency for the soak's `prediction` row only; the netcode
 change stands on NETC-03 alone.
@@ -2711,3 +2711,64 @@ unchanged.
 
 **Review.** Plan and conditions: `reviews/netc28-plan-review.md` (delegated review,
 2026-11-16). Every pin in its Class A list is unchanged.
+
+### NETC-29 The history window against the lead bound
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-28 | todo |
+
+**Goal.** Nothing checks that the history ring covers the lag at which server states reach a
+client. Filed by NETC-28's review (`reviews/netc28-plan-review.md`, N11 (i)); not fixed there.
+
+**Numbers at filing (2026-11-16, `prediction-lag-compensation.settings.ron`).**
+`netcode.max_rewind_ms` is Int 50 to 250, default 250, so `ring_ticks = ms·hz/1000 + 1` is 16
+at 60 Hz and 33 at 128 Hz. `netcode.max_lead_ms` is Int 50 to 1000, default 300. A server state
+reaches the client about RTT plus the server's input-buffer target behind its newest predicted
+tick: 8 or 9 ticks at 100 ms and 60 Hz, 7 ticks inside the window. Above about 200 ms RTT the
+lag passes 15 ticks, so every state is older than the window and snaps (NETC-28 counts and names
+it in the soak's `prediction` row, and a client stays playable, but it never reconciles). The
+lead bound allows 300 ms, more than the 250 ms window.
+
+**Scope.** Either a check when the plugin is built (and on a settings change) that refuses or
+warns when `max_lead_ms` is above `max_rewind_ms`, or a window derived from the lead bound; and
+the module spec's statement of the round trip it supports. A setting that changes goes in
+`prediction-lag-compensation.settings.ron`.
+
+**Tests.** The check refuses or warns on the default pair as it stands, or the derived window
+covers a 250 ms round trip in the loopback scene with no `too_old`.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** Whether to refuse, warn or derive is a person's decision; the WP's plan says what
+each costs.
+
+### NETC-30 Clock sync's connect start differs between clients
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-28 | todo |
+
+**Goal.** Explain, and make consistent, the lead a client has when its prediction starts at the
+connect `Resync`. Filed by NETC-28's review (`reviews/netc28-plan-review.md`, N11 (ii)); not
+fixed there. This must not land before NETC-28: without NETC-28, a client that starts with its
+lead built snaps on every state for the session, so a consistent start would stick every client.
+
+**What was seen.** MCP-23's 16-client UDP runs at seed 1 (2026-11-16): 15 clients began
+predicting with a lead near 0, so their first states were at or ahead of their newest tick
+(`ahead` snaps at start, then early late inputs); client 9 began at tick 64 with its lead
+already about 8 ticks, so its first compared state (tick 63) was older than its first predicted
+tick.
+
+**Scope.** Measure, per client at the connect `Resync`: `server_estimate`,
+`lead_target_ticks`, whether `srtt` was known and how many timing reports had been taken. Say
+why 15 of 16 start near 0 and why seed 1 picks client 9, then make the start consistent (the
+lead built before the first predicted tick is the correct start).
+
+**Tests.** A deterministic connect in which every client starts with its lead built, with
+NETC-28's `before_history` above 0 and no `too_old` or `ahead` after the start.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`; a 16-client UDP soak
+with the `prediction` row green and no start-up `ahead` snaps.
+
+**Review.** The measurements are recorded in the PR before any change.
