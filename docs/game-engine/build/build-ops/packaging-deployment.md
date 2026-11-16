@@ -397,8 +397,8 @@ crate, as it refuses `tools` and `editor`, and names the crate. `FeatureProof` r
 The same check covers the `test-hooks` of `euc_engine_mcp` and of `euc_verify_scenes`, where the
 tap now compiles (MCP-23, #440 delta review N3, #446 review F5: it records each UDP session's key
 for tests), and `xtask ci` runs it on the builds without dev-dependencies of `eucalyptus-mcp`,
-`eucalyptus-session`, `net-soak` and `euc-verify`, which the server closure does not hold; today
-only MCP-23's mutation harness and feature-tree logs check it.
+`eucalyptus-session`, `net-soak` and `euc-verify`, which the server closure does not hold:
+`xtask check-test-hooks` (MCP-23 PR 2b), a step of `xtask ci`.
 
 **Tests.** A closure with `euc_physics/test-faults` is refused; one with `euc_platform/test-net`
 is refused; the shipping closure packs.
