@@ -256,12 +256,43 @@ pub(crate) fn composite_contact(
     prediction: f32,
     handover: f32,
 ) -> Option<Option<pq::Contact>> {
+    let mut best: Option<pq::Contact> = None;
+    let composite = each_part_contact(
+        at,
+        capsule,
+        pose2,
+        shape2,
+        prediction,
+        handover,
+        &mut |i, got| {
+            if let Some(c) = got
+                && best.is_none_or(|b| c.dist < b.dist)
+            {
+                best = Some(pq::Contact { subshape2: i, ..c });
+            }
+        },
+    );
+    composite.then_some(best)
+}
+
+/// Every part of `shape2` near the capsule with its index and its own contact (`None` beyond
+/// the prediction), in [`for_each_part`]'s order; `composite_contact` is the minimum over them.
+/// `false` when `shape2` is not a triangle mesh, height field or compound, or the rebase is off.
+pub(crate) fn each_part_contact(
+    at: &Pose,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape2: &dyn Shape,
+    prediction: f32,
+    handover: f32,
+    each: &mut dyn FnMut(u32, Option<pq::Contact>),
+) -> bool {
     if !rebases()
         || (shape2.as_trimesh().is_none()
             && shape2.as_heightfield().is_none()
             && shape2.as_compound().is_none())
     {
-        return None;
+        return false;
     }
     let r = capsule.radius;
     let (wa, wb) = segment_world(at, capsule);
@@ -282,7 +313,6 @@ pub(crate) fn composite_contact(
         [0, 1, 2].map(|i| seg.0[i].min(seg.1[i]) - m),
         [0, 1, 2].map(|i| seg.0[i].max(seg.1[i]) + m),
     );
-    let mut best: Option<pq::Contact> = None;
     for_each_part(shape2, &query, &mut |i, part| {
         #[cfg(feature = "test-faults")]
         crate::faults::count_rebased();
@@ -307,13 +337,8 @@ pub(crate) fn composite_contact(
                 part_contact(pose2, pose, shape, (la, lb), r, prediction, handover)
             }
         };
-        if let Some(c) = got
-            && best.is_none_or(|b| c.dist < b.dist)
-        {
-            best = Some(pq::Contact { subshape2: i, ..c });
-        }
-    });
-    Some(best)
+        each(i, got);
+    })
 }
 
 /// A compound's part at `part` (in the compound at `pose2`) against the segment `la`–`lb` (the

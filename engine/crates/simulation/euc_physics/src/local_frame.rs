@@ -27,7 +27,7 @@ use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
-mod composite;
+pub(crate) mod composite;
 pub(crate) use composite::composite_contact;
 
 /// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported

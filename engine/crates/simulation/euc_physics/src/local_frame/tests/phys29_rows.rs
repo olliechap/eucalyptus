@@ -415,3 +415,85 @@ fn near_the_origin_the_rebase_agrees_with_parrys_composite_path() {
         assert!(cases > 2_000 && worst <= 4e-7, "{label}: {cases} {worst:e}");
     }
 }
+
+/// Each part's distance under `capsule` at `at` over `shape` (at the identity), in the
+/// enumerator's order, and the part `core_contact` reports.
+fn parts_and_choice(shape: &dyn Shape, at: &Pose) -> (Vec<(u32, f32)>, u32) {
+    let capsule = Capsule::new_y(HH, R);
+    let mut parts = Vec::new();
+    crate::local_frame::composite::each_part_contact(
+        at,
+        &capsule,
+        &Pose::IDENTITY,
+        shape,
+        PREDICTION,
+        crate::query::CORE_HANDOVER,
+        &mut |i, c| {
+            if let Some(c) = c {
+                parts.push((i, c.dist));
+            }
+        },
+    );
+    let chosen = crate::query::core_contact(at, &capsule, &Pose::IDENTITY, shape, PREDICTION)
+        .expect("a contact")
+        .subshape2;
+    (parts, chosen)
+}
+
+#[test]
+fn a_tie_between_parts_is_bit_equal_and_the_lowest_index_wins() {
+    // D3: one frame per query, and each shared vertex rebased once, so the parts that share
+    // the nearest feature give the same distance to the bit, and the strict `<` keeps the
+    // lowest index. Over the shared edge of two coplanar triangles, and over a vertex shared
+    // by six, at every gap and at offsets along the edge, far from the mesh's origin.
+    let far = Vector::new(300.0, 0.0, -400.0);
+    let edge = TriMesh::new(
+        vec![
+            far + Vector::new(-3.0, 0.0, 0.0),
+            far + Vector::new(0.0, 0.0, -3.0),
+            far + Vector::new(3.0, 0.0, 0.0),
+            far + Vector::new(0.0, 0.0, 3.0),
+        ],
+        // The second triangle first, so the lowest index is not the first one built.
+        vec![[0, 3, 2], [0, 2, 1]],
+    )
+    .unwrap();
+    let ring: Vec<Vector> = (0..6)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::TAU / 6.0;
+            far + Vector::new(3.0 * a.cos(), 0.0, 3.0 * a.sin())
+        })
+        .collect();
+    let mut fan_points = vec![far];
+    fan_points.extend(ring);
+    let fan = TriMesh::new(
+        fan_points,
+        (0..6u32).map(|k| [0, 1 + (k + 1) % 6, 1 + k]).collect(),
+    )
+    .unwrap();
+    let mut ties = 0;
+    for (label, shape, over) in [
+        ("shared edge", &edge, vec![-1.3f32, 0.0, 0.37, 2.1]),
+        ("vertex of six", &fan, vec![0.0]),
+    ] {
+        for x in over {
+            for gap in GAPS {
+                let at = Pose::from_translation(far + Vector::new(x, HH + R + gap, 0.0));
+                let (parts, chosen) = parts_and_choice(shape, &at);
+                let least = parts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                let tied: Vec<u32> = parts.iter().filter(|p| p.1 == least).map(|p| p.0).collect();
+                assert!(
+                    tied.len() == if label == "shared edge" { 2 } else { 6 },
+                    "{label} at {x}, gap {gap}: {parts:?}"
+                );
+                assert_eq!(
+                    chosen,
+                    *tied.iter().min().unwrap(),
+                    "{label} at {x}, gap {gap}"
+                );
+                ties += 1;
+            }
+        }
+    }
+    assert_eq!(ties, 5 * GAPS.len());
+}

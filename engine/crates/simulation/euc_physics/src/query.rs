@@ -241,7 +241,7 @@ fn capsule_pairs() -> bool {
 
 /// The core segment's distance below which `core_contact` hands over to parry's general path:
 /// both are exact from 1e-3 m to 0.1 m, and the handover sits in the middle of that range.
-const CORE_HANDOVER: f32 = 1e-2;
+pub(crate) const CORE_HANDOVER: f32 = 1e-2;
 
 /// Whether `core_contact` hands a deep contact against `shape` over to parry's general path.
 /// The rule: shapes with flat faces hand over, and every other shape stays on the core.
