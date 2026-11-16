@@ -1755,6 +1755,8 @@ dependencies = [
 name = "euc_procgen_nodes_offline"
 version = "0.1.0"
 dependencies = [
+ "euc_kernel",
+ "euc_math",
  "euc_procgen",
 ]
 
@@ -2220,6 +2222,7 @@ name = "euc_world_cook"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_math",
  "euc_reflect",
  "euc_world",

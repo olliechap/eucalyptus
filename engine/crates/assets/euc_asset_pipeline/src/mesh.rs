@@ -497,6 +497,148 @@ pub fn optimize_mesh(mesh: &MeshIr) -> Result<(MeshIr, MeshStats), AssetError> {
     Ok((out, stats))
 }
 
+/// How [`simplify_mesh`] reduces a mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimplifySettings {
+    /// Most triangles to keep, over every submesh.
+    pub max_triangles: usize,
+    /// The largest distance a surface may move, as a share of the mesh's extent (0.01 is 1%).
+    pub max_error: f32,
+    /// What to do when `max_error` stops the careful pass above `max_triangles`: `true` finishes
+    /// with meshoptimizer's sloppy pass, which ignores topology and always reaches the count;
+    /// `false` keeps the triangles the error bound protects.
+    pub force_count: bool,
+}
+
+/// What [`simplify_mesh`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SimplifyStats {
+    pub triangles_in: usize,
+    pub triangles_out: usize,
+    /// The largest error any submesh reports, as a share of the mesh's extent.
+    pub error: f32,
+    /// Submeshes the sloppy pass finished.
+    pub sloppy_submeshes: usize,
+}
+
+/// Reduces a mesh to at most `settings.max_triangles` triangles with meshoptimizer's simplifier.
+/// [`optimize_mesh`] runs before, to weld vertices that are the same in every stream, and after,
+/// to drop the vertices no triangle uses.
+///
+/// Each submesh keeps its material and gets a share of the triangle budget in proportion to its
+/// size; a submesh left with no triangle is dropped. Submeshes are simplified one at a time, so
+/// an edge two materials share can open by up to the error. Vertices are never moved or made:
+/// every stream of a kept vertex (skin and blend shapes too) is what it was. A mesh already
+/// within the budget is only optimised. The same mesh and settings give the same result.
+#[cfg(feature = "mesh")]
+pub fn simplify_mesh(
+    mesh: &MeshIr,
+    settings: &SimplifySettings,
+) -> Result<(MeshIr, SimplifyStats), AssetError> {
+    mesh.validate()?;
+    if !settings.max_error.is_finite() || settings.max_error < 0.0 {
+        return Err(AssetError::Mesh(format!(
+            "{}: the simplifier's error bound must be zero or more",
+            mesh.name
+        )));
+    }
+    let triangles_in = mesh.triangle_count();
+    let mut stats = SimplifyStats {
+        triangles_in,
+        triangles_out: triangles_in,
+        ..SimplifyStats::default()
+    };
+    // Weld first: the simplifier treats two vertices at one position as a seam it must keep,
+    // so a mesh with a vertex per corner would not reduce at all.
+    let (welded, _) = optimize_mesh(mesh)?;
+    if triangles_in <= settings.max_triangles {
+        return Ok((welded, stats));
+    }
+    let mesh = &welded;
+    let whole = [Submesh {
+        first_index: 0,
+        index_count: mesh.indices.len() as u32,
+        material: None,
+    }];
+    let ranges = if mesh.submeshes.is_empty() {
+        &whole[..]
+    } else {
+        &mesh.submeshes[..]
+    };
+    if ranges.iter().any(|s| !s.index_count.is_multiple_of(3)) {
+        return Err(AssetError::Mesh(format!(
+            "{}: a submesh's index count is not a multiple of 3",
+            mesh.name
+        )));
+    }
+    let bytes: Vec<u8> = mesh
+        .positions
+        .iter()
+        .flat_map(|p| p.iter().flat_map(|c| c.to_le_bytes()))
+        .collect();
+    let adapter = meshopt::VertexDataAdapter::new(&bytes, 12, 0)
+        .map_err(|e| AssetError::Mesh(format!("{}: {e}", mesh.name)))?;
+    // Triangles the submeshes cover; the budget is shared out over these, in whole triangles.
+    let covered: u64 = ranges.iter().map(|s| u64::from(s.index_count / 3)).sum();
+    let mut indices = Vec::new();
+    let mut submeshes = Vec::new();
+    for sub in ranges {
+        let start = sub.first_index as usize;
+        let source = &mesh.indices[start..start + sub.index_count as usize];
+        let triangles = u64::from(sub.index_count / 3);
+        if triangles == 0 {
+            continue;
+        }
+        let share = (settings.max_triangles as u64 * triangles / covered.max(1)) as usize;
+        let target = share * 3;
+        let mut error = 0.0f32;
+        let mut kept = if source.len() <= target {
+            source.to_vec()
+        } else {
+            meshopt::simplify(
+                source,
+                &adapter,
+                target,
+                settings.max_error,
+                meshopt::SimplifyOptions::None,
+                Some(&mut error),
+            )
+        };
+        if kept.len() > target && settings.force_count {
+            let mut sloppy_error = 0.0f32;
+            kept = if target == 0 {
+                Vec::new()
+            } else {
+                meshopt::simplify_sloppy(&kept, &adapter, target, 1.0, Some(&mut sloppy_error))
+            };
+            // The sloppy pass may stop a triangle or two over; the budget is a hard cap.
+            kept.truncate(target);
+            error = error.max(sloppy_error);
+            stats.sloppy_submeshes += 1;
+        }
+        stats.error = stats.error.max(error);
+        if kept.is_empty() {
+            continue;
+        }
+        submeshes.push(Submesh {
+            first_index: indices.len() as u32,
+            index_count: kept.len() as u32,
+            material: sub.material,
+        });
+        indices.extend(kept);
+    }
+    let mut reduced = mesh.clone();
+    reduced.indices = indices;
+    reduced.submeshes = if mesh.submeshes.is_empty() {
+        Vec::new()
+    } else {
+        submeshes
+    };
+    let (out, _) = optimize_mesh(&reduced)?;
+    stats.triangles_out = out.triangle_count();
+    Ok((out, stats))
+}
+
 #[cfg(feature = "mesh")]
 fn vertex_key(mesh: &MeshIr, v: usize, key: &mut Vec<u32>) {
     let bits = |key: &mut Vec<u32>, values: &[f32]| {
@@ -916,6 +1058,176 @@ mod tests {
             material: Some(0),
         });
         mesh
+    }
+
+    /// The largest distance from a vertex of `mesh` to the plane y = 0.
+    fn off_plane(mesh: &MeshIr) -> f32 {
+        mesh.positions.iter().fold(0.0, |m, p| m.max(p[1].abs()))
+    }
+
+    #[test]
+    fn simplify_reaches_the_triangle_budget_and_keeps_the_shape() {
+        let mesh = grid(32);
+        assert_eq!(mesh.triangle_count(), 2048);
+        let settings = SimplifySettings {
+            max_triangles: 200,
+            max_error: 0.01,
+            force_count: false,
+        };
+        let (out, stats) = simplify_mesh(&mesh, &settings).unwrap();
+        out.validate().unwrap();
+        assert_eq!(stats.triangles_in, 2048);
+        assert_eq!(stats.triangles_out, out.triangle_count());
+        // A flat grid loses nothing, so the careful pass gets there on its own.
+        assert!(out.triangle_count() <= 200, "{}", out.triangle_count());
+        assert!(out.triangle_count() >= 2);
+        assert_eq!(stats.sloppy_submeshes, 0);
+        assert!(stats.error <= 0.01);
+        // Still the same square, still flat, and no vertex nothing draws.
+        assert_eq!(out.bounds(), mesh.bounds());
+        assert_eq!(off_plane(&out), 0.0);
+        let used: std::collections::BTreeSet<u32> = out.indices.iter().copied().collect();
+        assert_eq!(used.len(), out.vertex_count());
+        assert_eq!(out.normals.len(), out.vertex_count());
+        assert_eq!(out.uv0.len(), out.vertex_count());
+        assert_eq!(out.submeshes.len(), 1);
+        assert_eq!(out.submeshes[0].material, Some(0));
+        assert_eq!(out.submeshes[0].index_count as usize, out.indices.len());
+    }
+
+    #[test]
+    fn simplify_shares_the_budget_between_submeshes() {
+        // Two grids side by side, one four times the triangles of the other.
+        let mut mesh = grid(16);
+        let small = grid(8);
+        let base = mesh.positions.len() as u32;
+        let first = mesh.indices.len() as u32;
+        mesh.positions
+            .extend(small.positions.iter().map(|p| [p[0] + 100.0, p[1], p[2]]));
+        mesh.normals.extend(&small.normals);
+        mesh.tangents.extend(&small.tangents);
+        mesh.uv0.extend(&small.uv0);
+        mesh.indices.extend(small.indices.iter().map(|i| i + base));
+        mesh.submeshes.push(Submesh {
+            first_index: first,
+            index_count: small.indices.len() as u32,
+            material: Some(7),
+        });
+        let settings = SimplifySettings {
+            max_triangles: 100,
+            max_error: 0.05,
+            force_count: true,
+        };
+        let (out, stats) = simplify_mesh(&mesh, &settings).unwrap();
+        out.validate().unwrap();
+        assert!(stats.triangles_out <= 100);
+        assert_eq!(out.submeshes.len(), 2);
+        assert_eq!(out.submeshes[0].material, Some(0));
+        assert_eq!(out.submeshes[1].material, Some(7));
+        // 512 and 128 triangles share 100 as 80 and 20.
+        assert!(out.submeshes[0].index_count / 3 <= 80);
+        assert!(out.submeshes[1].index_count / 3 <= 20);
+        assert!(out.submeshes[1].index_count >= 3);
+        // The second submesh still draws the second grid.
+        let s = out.submeshes[1];
+        let range = s.first_index as usize..(s.first_index + s.index_count) as usize;
+        assert!(out.indices[range]
+            .iter()
+            .all(|i| out.positions[*i as usize][0] >= 100.0));
+    }
+
+    /// A grid with a bump on every other vertex: nothing can go without moving the surface.
+    fn bumpy(n: usize) -> MeshIr {
+        let mut mesh = MeshIr::default();
+        for y in 0..=n {
+            for x in 0..=n {
+                let h = if (x + y) % 2 == 0 { 0.0 } else { 0.5 };
+                mesh.positions.push([x as f32, h, y as f32]);
+            }
+        }
+        let at = |x: usize, y: usize| (y * (n + 1) + x) as u32;
+        for y in 0..n {
+            for x in 0..n {
+                mesh.indices.extend([
+                    at(x, y),
+                    at(x + 1, y + 1),
+                    at(x + 1, y),
+                    at(x, y),
+                    at(x, y + 1),
+                    at(x + 1, y + 1),
+                ]);
+            }
+        }
+        mesh.normals = generate_normals(&mesh.positions, &mesh.indices);
+        mesh
+    }
+
+    #[test]
+    fn simplify_stops_at_the_error_bound_unless_the_count_is_forced() {
+        let mesh = bumpy(16);
+        let careful = SimplifySettings {
+            max_triangles: 40,
+            max_error: 0.001,
+            force_count: false,
+        };
+        let (kept, stats) = simplify_mesh(&mesh, &careful).unwrap();
+        assert!(kept.triangle_count() > 40, "{}", kept.triangle_count());
+        assert!(stats.error <= 0.001);
+        assert_eq!(stats.sloppy_submeshes, 0);
+        let forced = SimplifySettings {
+            force_count: true,
+            ..careful
+        };
+        let (out, stats) = simplify_mesh(&mesh, &forced).unwrap();
+        out.validate().unwrap();
+        assert!(out.triangle_count() <= 40, "{}", out.triangle_count());
+        assert!(out.triangle_count() > 0);
+        assert_eq!(stats.sloppy_submeshes, 1);
+        assert!(stats.error > 0.001);
+        // No submesh list in, none out.
+        assert!(out.submeshes.is_empty());
+    }
+
+    #[test]
+    fn simplify_only_optimises_a_mesh_within_the_budget() {
+        let mesh = grid(4);
+        let settings = SimplifySettings {
+            max_triangles: 32,
+            max_error: 0.5,
+            force_count: true,
+        };
+        let (out, stats) = simplify_mesh(&mesh, &settings).unwrap();
+        assert_eq!(out, optimize_mesh(&mesh).unwrap().0);
+        assert_eq!((stats.triangles_in, stats.triangles_out), (32, 32));
+        assert_eq!(stats.error, 0.0);
+    }
+
+    #[test]
+    fn simplify_repeats_and_refuses_bad_input() {
+        let mesh = grid(24);
+        let settings = SimplifySettings {
+            max_triangles: 150,
+            max_error: 0.02,
+            force_count: true,
+        };
+        let first = simplify_mesh(&mesh, &settings).unwrap();
+        assert_eq!(simplify_mesh(&mesh, &settings).unwrap(), first);
+        let bad = SimplifySettings {
+            max_error: f32::NAN,
+            ..settings
+        };
+        assert!(simplify_mesh(&mesh, &bad).is_err());
+        let mut broken = mesh.clone();
+        broken.indices.push(0);
+        assert!(simplify_mesh(&broken, &settings).is_err());
+        // A budget of nothing leaves nothing.
+        let none = SimplifySettings {
+            max_triangles: 0,
+            ..settings
+        };
+        let (out, stats) = simplify_mesh(&mesh, &none).unwrap();
+        assert_eq!((out.triangle_count(), out.vertex_count()), (0, 0));
+        assert_eq!(stats.triangles_out, 0);
     }
 
     #[test]
