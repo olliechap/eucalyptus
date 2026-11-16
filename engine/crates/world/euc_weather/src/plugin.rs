@@ -7,6 +7,7 @@ use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::celestial::{celestial, CelestialSettings, CelestialState};
 use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
+use crate::grid::WeatherGrid;
 use crate::EnvError;
 
 /// The plugin's name in the app.
@@ -27,6 +28,18 @@ pub fn tick_weather(world: &mut World, nominal_tick_dt: f64) {
     clock.advance(nominal_tick_dt);
     let clock = *clock;
     refresh_sky(world, &clock);
+    update_grid(world, &clock);
+}
+
+/// Moves the [`WeatherGrid`], where the world has one, to `clock`'s time.
+fn update_grid(world: &mut World, clock: &WorldClock) {
+    let calendar = world
+        .resource::<SeasonCalendar>()
+        .copied()
+        .unwrap_or_default();
+    if let Some(grid) = world.resource_mut::<WeatherGrid>() {
+        grid.update(clock, &calendar);
+    }
 }
 
 /// Sets [`CelestialState`] to the sky of `clock`, where the world has a place under the sky.
@@ -55,6 +68,7 @@ pub fn install_weather(world: &mut World, clock: WorldClock) {
     }
     if let Some(clock) = world.resource::<WorldClock>().copied() {
         refresh_sky(world, &clock);
+        update_grid(world, &clock);
     }
     world.register_reflect_resource::<WorldClock>();
     world.register_reflect_resource::<SeasonCalendar>();
