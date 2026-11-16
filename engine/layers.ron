@@ -96,6 +96,9 @@
         "euc_env_render": 3,
         "euc_voxel": 3,
         "euc_animation": 3,
+        // Vehicles: the `VehicleDesc` schema and the API skeleton, and later the wheel, tyre,
+        // drivetrain and LOD modules over physics (vehicles spec, Crate(s); VEH-01).
+        "euc_vehicles": 3,
         "euc_nav": 3,
         "euc_nav_build": 3,
         "euc_behavior": 3,
