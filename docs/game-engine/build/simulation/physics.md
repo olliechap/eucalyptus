@@ -919,7 +919,7 @@ fixed-input regression tests; no PR has to change them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21, PHYS-24, PHYS-29 | doing |
+| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | doing |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -1300,6 +1300,70 @@ outside a spawn, it moves onto the gate.
 **Pins.** Its own `test-faults` token: it moves the core-results and local-frame hashes,
 PHYS-24's tripwires and PHYS-29's shared-feature hash, and lists the hashes that move before
 the PR.
+
+### PHYS-32 A precise mode of the core contact query, with a certificate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | PHYS-29 | todo |
+
+**Goal.** A caller that uses a contact's normal as the gradient of its gap, and its gap as a
+bound, gets both with a per-query proof of their error. The default query finds the closest
+points only to its gap tolerance Δ, and a closest point found to Δ in distance is off by up to
+√(2Δ/D) in direction at core distance D: PHYS-25 PR B's measurement found triangle normals
+8.9e-4 rad from the gradient of an `f64` reference whose gap agreed to 1e-7, already at 0 m,
+and cuboid normals 1.4e-4 rad off (`ci-logs/phys25-prb-measure-m1-m5.log`, "Addendum: R21").
+The default normal meets its 0.1° contract; only a proof needs more. Filed by R31 of
+`reviews/phys25-prb-measurement-plan-review.md` (Addendum 4, delegated review, 2026-11-16).
+**A prerequisite of PHYS-25, so on the P3b → P4 gate.**
+
+**Scope (R31).**
+- An opt-in precise mode of the core contact query. In the rebased frame and in `f64`, either a
+  closest-point iteration to a relative tolerance of about 1e-14, or a closed form for a capsule
+  against one triangle or a cuboid. It returns d (`f32`), d_lo (a certified lower bound on the
+  gap), n, θ_q (a certified bound on the angle between n and the gap's gradient) and the
+  feature.
+- The certificate comes from the final iterate. For a closest-point iterate v and the support
+  point w of its last step, the true core distance lies in [v·w/|v|, |v|], so
+  θ_q = arccos(v·w/|v|²) and d_lo = v·w/|v| − r, up to stated `f64` rounding.
+- Every convex part class: triangles of meshes and height fields, cuboids, hulls, capsules and
+  convex compound children.
+- The default mode stays bit-identical: every existing pin test passes unchanged, including the
+  core-result and local-frame hashes. A tolerance is a proof constant, not a setting.
+
+**Tests (R31(c)).** At least 10⁵ queries per class (triangle, field triangle, cuboid, hull,
+capsule), over faces, edges and vertices, every gap bucket, and origins 0 to 1,088 m, against
+an `f64` reference and the central-difference gradient of its gap:
+- soundness: 0 cases with |n − grad| over θ_q plus the `f32` floor (about 2·2⁻²⁴·√3), and 0
+  cases with d_lo above the reference gap;
+- tightness: θ_q ≤ 2e-6 rad, |d − d_ref| ≤ 1e-7 m and d_ref − d_lo ≤ 2e-7 m, maxima printed;
+- cost: time per query in each mode and class, single-threaded, release build (R31(d)).
+
+**Pins.** None move. A change to the default mode would be a Class B change behind its own
+fault token and is not in this WP (R33).
+
+**Done when.** `cargo test -p euc_physics`; the pin tests unchanged; `cargo run -p xtask -- ci`.
+
+### PHYS-33 Callers that use a query normal as a gradient
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-32 | todo |
+
+**Goal.** Every caller whose correctness argument treats a core-query normal as the gradient of
+the gap, or the gap as a bound, either holds with the default normal's accuracy (θ ≤ √(2Δ/D))
+or uses PHYS-32's precise mode. Filed with PHYS-32 by Addendum 4 of
+`reviews/phys25-prb-measurement-plan-review.md`. **Off the P3b → P4 gate.**
+
+**Scope.** Audit swept CCD, the ground snap, the slope limit, navigation bakes and the callers
+of PHYS-24, PHYS-29 and PHYS-30's paths. For each, the audit records whether it uses the
+normal as a gradient or in a bound, and moves each that needs it to the precise mode. Solver
+contacts and the credit rule need no change (Addendum 4 (d)). A change to the default mode is
+a Class B change behind a fault token reproducing today's normal bit for bit, with its own pin
+list.
+
+**Done when.** The audit table is in the PR. Each moved caller has a test showing its bound
+holds with the certificate. `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers
 
