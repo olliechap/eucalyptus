@@ -16,6 +16,10 @@
 //! query interface over it: the cell at a point, the cells a box or a ray touches, and the
 //! entities in a sphere, a box or a [`WorldFrustum`] or nearest a point, always in entity order.
 //!
+//! HLOD (WPART-08): [`HlodDesc`] is the cooked descriptor of the proxy that stands in for a
+//! cell's descendants, and [`HLOD_MESH_KIND`] and [`HLOD_DESC_KIND`] are the proxy's two
+//! payloads in the manifest. The cook writes them; nothing here selects or draws one yet.
+//!
 //! Axes: the grid lies on the ground plane. A cell's `x` runs along world X and its `y` along
 //! world Z; world Y is up and only vertical slabs divide it.
 
@@ -23,6 +27,7 @@
 
 mod bridge;
 mod grid;
+mod hlod;
 pub mod manifest;
 mod planner;
 mod scripted;
@@ -32,6 +37,9 @@ mod types;
 
 pub use bridge::IoBridge;
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
+pub use hlod::{
+    hlod_origin, HlodDesc, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION, HLOD_MESH_KIND,
+};
 pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
     MANIFEST_VERSION, MAX_LAYERS,

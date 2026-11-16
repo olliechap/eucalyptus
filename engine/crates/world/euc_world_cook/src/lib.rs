@@ -1,17 +1,23 @@
 //! `euc_world_cook`: the cook side of world partition. It turns a world's placed objects into
 //! cells, and later into the cell manifest, cell payloads and HLOD proxies.
 //!
-//! Built so far: [`assign_objects`], which sorts placed objects into cells (WPART-01), and
-//! [`ManifestBuilder`], which writes the world manifest (WPART-02). The cell payload writer and
-//! the HLOD builder (WPART-08) come later.
+//! Built so far: [`assign_objects`], which sorts placed objects into cells (WPART-01),
+//! [`ManifestBuilder`], which writes the world manifest (WPART-02), and [`build_hlod`], which
+//! builds the HLOD proxy of every cell that has content below it (WPART-08). The cell payload
+//! writer comes later.
 //!
 //! Cook output is deterministic: the same objects give the same result whatever order they
 //! arrive in.
 
 #![forbid(unsafe_code)]
 
+mod hlod;
 mod manifest;
 
+pub use hlod::{
+    build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
+    HlodSettings, HlodSource,
+};
 pub use manifest::{ManifestBuilder, ManifestError};
 
 use euc_math::DAabb;
