@@ -16,6 +16,7 @@ members = [
     "crates/assets/euc_io",
     "crates/assets/euc_compress",
     "crates/assets/euc_asset_format",
+    "crates/assets/euc_ddc",
     "crates/assets/euc_asset_pipeline",
     "crates/rendering/euc_rhi",
     "crates/rendering/euc_renderer",
@@ -32,8 +33,12 @@ members = [
     "crates/rendering/euc_voxel",
     "crates/world/euc_weather",
     "crates/world/euc_tilemap",
+    "crates/world/euc_procgen",
+    "crates/world/euc_procgen_nodes_offline",
     "crates/world/euc_world",
     "crates/world/euc_world_cook",
+    "crates/world/euc_terrain",
+    "crates/world/euc_terrain_cook",
     "crates/simulation/euc_physics",
     "crates/simulation/euc_physics_format",
     "crates/simulation/euc_physics_cook",
@@ -109,6 +114,7 @@ euc_asset_db = { path = "crates/assets/euc_asset_db" }
 euc_io = { path = "crates/assets/euc_io" }
 euc_compress = { path = "crates/assets/euc_compress" }
 euc_asset_format = { path = "crates/assets/euc_asset_format" }
+euc_ddc = { path = "crates/assets/euc_ddc" }
 # Opus is a default feature of the audio crates and the asset pipeline (AUD-12); each workspace
 # crate names the features it needs, so a game that turns Opus off is not overruled here.
 euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline", default-features = false }
@@ -127,8 +133,12 @@ euc_env_render = { path = "crates/rendering/euc_env_render" }
 euc_voxel = { path = "crates/rendering/euc_voxel" }
 euc_weather = { path = "crates/world/euc_weather" }
 euc_tilemap = { path = "crates/world/euc_tilemap" }
+euc_procgen = { path = "crates/world/euc_procgen" }
+euc_procgen_nodes_offline = { path = "crates/world/euc_procgen_nodes_offline" }
 euc_world = { path = "crates/world/euc_world" }
 euc_world_cook = { path = "crates/world/euc_world_cook" }
+euc_terrain = { path = "crates/world/euc_terrain" }
+euc_terrain_cook = { path = "crates/world/euc_terrain_cook" }
 euc_physics = { path = "crates/simulation/euc_physics" }
 euc_physics_format = { path = "crates/simulation/euc_physics_format" }
 euc_physics_cook = { path = "crates/simulation/euc_physics_cook" }

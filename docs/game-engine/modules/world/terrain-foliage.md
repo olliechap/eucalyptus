@@ -22,9 +22,35 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** The cooked tile and height sampling (TERR-01, review): `HeightfieldTile` (129² or
+513² quantised heights, octahedral normals, two RGBA8 weight planes for up to 8 layers, a hole bit
+and a dominant layer per quad), its `MTRT` payload writer and reader, the `Terrain` resource with
+`sample` and `sample_batch` over resident tiles, and the cook's `SourceSet` in `euc_terrain_cook`,
+which quantises float source tiles so that neighbouring tiles decode their shared edge to the same
+bits. The plain-data types (`TerrainLayerId`, `TerrainSample`, `FoliageInstanceId`, `SplinePoint`,
+`TerrainError` and the small enums) are in place.
 
-**Still to do.** This module, as specified below.
+Roads at cook time (TERR-07, review): `SplineRoad` with its lanes and inline `RoadProfile`; the
+cook's `RoadCurve` (centripetal Catmull-Rom, stations every 0.5 m), `SourceSet::apply_roads`
+(height conform to the banked surface with a smoothstep falloff, surface and shoulder paint, by
+priority), `find_junctions` (crossings and road ends, clustered, with arms and a radius),
+`extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
+with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
+navigation reads as data.
+
+Where the code differs from the text below (build spec, TERR-01, for a person to confirm):
+`sample` interpolates over the two triangles of a quad, not bilinearly; a tile's heights are on a
+power-of-two lattice (scale exponent and whole-step offset, not free `f32` values); the tile has
+private fields with accessors and a `spacing_m`; `TerrainSample` has a `hole` flag. For roads
+(TERR-07): the conform keeps 1.5 samples beyond a road's edge on its surface before the falloff;
+`SplineRoad` has an `id` and an inline profile instead of a profile asset id; junctions are
+generated fan pads, not placed templates; lane metadata carries each lane's centre line.
+
+**Still to do.** Everything else: cell payload kinds and HLOD heightfields, colliders, the render
+features, layers as assets, the virtual texture, foliage, the exports, editing and the agent
+surface. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
+from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
+re-cook.
 
 ## Purpose and scope
 
@@ -212,8 +238,9 @@ persistence patches and, in multiplayer, replicated as server events.
 ### Height sampling on CPU
 
 Some systems need ground height without physics (procgen validation, cooks, editor tools).
-`Terrain::sample` reads resident cooked tiles with bilinear interpolation (exact
-match to the rendered triangle interpolation at LOD 0); for non-resident cells it falls back to
+`Terrain::sample` reads resident cooked tiles and interpolates over the two triangles of
+each quad, split along the diagonal from `(i + 1, j)` to `(i, j + 1)` (an exact
+match to the rendered triangles at LOD 0 and to the collider); for non-resident cells it falls back to
 the HLOD heightfield and reports the reduced precision in the result.
 
 ### Threading and memory
@@ -384,9 +411,13 @@ pub enum TerrainError {
 - **Brush stroke log**: RON list of `BrushStroke` per editing session, kept for collaboration
   replay and as the undo stack's persistent form; squashed into source tiles on save.
 - **Cooked tile payload** (`CellPayloadKind` name `"terrain"`): `{magic "MTRT", version u16,
-  cell, resolution u16, height_offset f32, height_scale f32}` + heights (`u16`, row-major),
-  normals (oct RG8), weights (2× RGBA8 planes), layer ids `[u16; 8]`, holes bitmask, quad material
-  indices; ≈ 220 KB per 129² tile before zstd (weights alone are 133 KB), ≈ 60 KB after.
+  resolution u16, cell u64, spacing f32, height_scale_log2 i8, layer_count u8, reserved u16,
+  height_offset_steps i32, layer ids [u16; 8]}` + heights (`u16`, row-major),
+  normals (oct RG8), weights (2× RGBA8 planes), holes bitmask, quad material
+  indices; 218,168 B per 129² tile before zstd (weights alone are 133 KB), ≈ 60 KB after. A
+  sample's world height is `(height_offset_steps + q) × 2^height_scale_log2` metres, so two tiles
+  can store a shared edge sample as the same height (TERR-01; the exact layout is in
+  `euc_terrain/src/format.rs`).
 - **Foliage payload** (`"foliage"`): per cell, sorted by type then Morton order:
   `{type u16, offset [f32;3], rot QuantizedQuat (u32), scale u8 (log-encoded), flags u8}`
   = 20 B per instance. A dense forest cell (128 m, ~8,000 trees and bushes) ≈ 160 KB.

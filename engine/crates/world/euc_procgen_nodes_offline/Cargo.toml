@@ -1,0 +1,24 @@
+[package]
+name = "euc_procgen_nodes_offline"
+description = "Cook-only procedural generation nodes (erosion, city layout): tools and the cook farm link it, a game never does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+[dependencies]
+euc_procgen = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Offline nodes must give the same bytes on every machine, so the determinism lints apply here
+# as they do in a shared crate.
+disallowed_methods = "deny"
+disallowed_types = "deny"

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use euc_ecs::World;
 use euc_kernel::{App, EnginePlugin, FramePhase};
 
+use crate::celestial::{celestial, CelestialSettings, CelestialState};
 use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
+use crate::grid::WeatherGrid;
 use crate::EnvError;
 
 /// The plugin's name in the app.
@@ -17,11 +19,38 @@ pub const WEATHER_PLUGIN: &str = "weather";
 pub const WEATHER_TICK_ORDER: i32 = -50;
 
 /// One fixed tick of time and weather on `world`: the clock moves by `nominal_tick_dt` seconds
-/// of tick time (`1 / tick_rate`). This is what the plugin calls; a world stepped without a
+/// of tick time (`1 / tick_rate`) and the sky follows it. This is what the plugin calls; a world stepped without a
 /// kernel app (a headless ECS run, a test) calls it once a tick before its schedule.
 pub fn tick_weather(world: &mut World, nominal_tick_dt: f64) {
-    if let Some(clock) = world.resource_mut::<WorldClock>() {
-        clock.advance(nominal_tick_dt);
+    let Some(clock) = world.resource_mut::<WorldClock>() else {
+        return;
+    };
+    clock.advance(nominal_tick_dt);
+    let clock = *clock;
+    refresh_sky(world, &clock);
+    update_grid(world, &clock);
+}
+
+/// Moves the [`WeatherGrid`], where the world has one, to `clock`'s time.
+fn update_grid(world: &mut World, clock: &WorldClock) {
+    let calendar = world
+        .resource::<SeasonCalendar>()
+        .copied()
+        .unwrap_or_default();
+    if let Some(grid) = world.resource_mut::<WeatherGrid>() {
+        grid.update(clock, &calendar);
+    }
+}
+
+/// Sets [`CelestialState`] to the sky of `clock`, where the world has a place under the sky.
+fn refresh_sky(world: &mut World, clock: &WorldClock) {
+    let Some(settings) = world.resource::<CelestialSettings>().copied() else {
+        return;
+    };
+    let sky = celestial(clock, &settings);
+    match world.resource_mut::<CelestialState>() {
+        Some(state) => *state = sky,
+        None => world.insert_resource(sky),
     }
 }
 
@@ -34,8 +63,17 @@ pub fn install_weather(world: &mut World, clock: WorldClock) {
     if world.resource::<SeasonCalendar>().is_none() {
         world.insert_resource(SeasonCalendar::default());
     }
+    if world.resource::<CelestialSettings>().is_none() {
+        world.insert_resource(CelestialSettings::default());
+    }
+    if let Some(clock) = world.resource::<WorldClock>().copied() {
+        refresh_sky(world, &clock);
+        update_grid(world, &clock);
+    }
     world.register_reflect_resource::<WorldClock>();
     world.register_reflect_resource::<SeasonCalendar>();
+    world.register_reflect_resource::<CelestialSettings>();
+    world.register_reflect_resource::<CelestialState>();
 }
 
 /// Time and weather under the kernel's frame loop. Servers and clients both install it.

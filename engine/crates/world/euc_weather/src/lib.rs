@@ -1,4 +1,5 @@
 //! Time and weather: the world clock and calendar ([`WorldClock`], [`SeasonCalendar`]), the
+//! sun, moon and stars ([`celestial`], [`CelestialState`]), the
 //! kernel plugin that moves the clock on the fixed tick ([`WeatherPlugin`]), and the
 //! [`WindField`].
 //!
@@ -13,12 +14,31 @@
 use euc_math::{Rng, StreamId, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
-mod clock;
-mod plugin;
+pub use state::{RegionId, WeatherKind, WeatherState};
 
+mod celestial;
+mod climate;
+mod clock;
+mod grid;
+mod plugin;
+mod state;
+
+pub use celestial::{
+    celestial, celestial_at_julian_day, CelestialSettings, CelestialState, SkyPosition,
+    AXIAL_TILT_SETTING, DEFAULT_AXIAL_TILT_DEG, LATITUDE_SETTING, LONGITUDE_SETTING,
+    REFERENCE_JULIAN_DAY, TROPICAL_YEAR_DAYS,
+};
+pub use climate::{
+    ClimateProfile, Curve24h, SeasonTable, WindRose, CLIMATE_PROFILE_VERSION, HOUR_BUCKETS,
+};
 pub use clock::{
     Season, SeasonCalendar, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE, MAX_TIME_SCALE,
     SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
+};
+pub use grid::{
+    WeatherGrid, WeatherGridDesc, CATCH_UP_LIMIT_S, CELL_SETTING, DEFAULT_CELL_M,
+    DEFAULT_TRANSITION_MAX_S, DEFAULT_TRANSITION_MIN_S, MAX_REGIONS, REWIND_TOLERANCE_S,
+    TRANSITION_MAX_SETTING, TRANSITION_MIN_SETTING,
 };
 pub use plugin::{
     install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
@@ -39,6 +59,12 @@ pub enum EnvError {
     /// A value is out of range.
     #[error("bad wind profile: {0}")]
     BadProfile(String),
+    /// A climate profile breaks its rules.
+    #[error("bad climate profile: {0}")]
+    BadClimate(String),
+    /// A weather grid description breaks its rules.
+    #[error("bad weather grid: {0}")]
+    BadGrid(String),
     /// A season calendar breaks its rules.
     #[error("bad season calendar: {0}")]
     BadCalendar(String),
