@@ -109,6 +109,10 @@
         // Terrain's cook side: source tiles quantised into cooked tiles with shared edges, and
         // later HLOD heightfields, roads and the foliage bake (terrain spec, Crate(s); TERR-01).
         "euc_terrain_cook": 3,
+        // Terrain's client side: the GPU tile pool and the CDLOD render feature (terrain spec,
+        // Crate(s) and Depends on, "only with the client feature"; TERR-04). A crate of its own
+        // because a shared crate may not depend on the renderer, even optionally.
+        "euc_terrain_render": 3,
         // The audio engine's world adapter: listener and emitters from the ECS, and acoustic rays
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
@@ -257,6 +261,12 @@
         // Crate(s)). Neither depends on the cook.
         ("euc_terrain_cook", "euc_terrain"),
         ("euc_terrain_cook", "euc_world"),
+        // The terrain feature draws euc_terrain's tiles, placed on euc_world's grid, as a render
+        // feature of euc_renderer (terrain spec, Integration points; renderer spec, RenderFeature).
+        // None of the three depends on it.
+        ("euc_terrain_render", "euc_terrain"),
+        ("euc_terrain_render", "euc_world"),
+        ("euc_terrain_render", "euc_renderer"),
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
