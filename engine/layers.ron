@@ -86,6 +86,12 @@
         "euc_behavior": 3,
         "euc_weather": 3,
         "euc_tilemap": 3,
+        // Procedural generation: the graph asset, node registry, compiler and tiled evaluator
+        // (procedural-generation spec, Crate(s); PROC-01).
+        "euc_procgen": 3,
+        // Cook-only generation nodes (erosion, city layout); tools and the cook farm link it, a
+        // game never does (procedural-generation spec, Crate(s); PROC-01).
+        "euc_procgen_nodes_offline": 3,
         // World partition: the cell grid, and later streaming, HLOD and origin rebasing (world
         // partition spec, Crate(s); WPART-01).
         "euc_world": 3,
@@ -229,6 +235,9 @@
         // Iso frames draw the tilemap's exploration masks as a dither (iso spec, Integration
         // points; ISO-06). The tilemap never depends on euc_iso.
         ("euc_iso", "euc_tilemap"),
+        // The offline nodes implement euc_procgen's ProcNode and register into its NodeRegistry
+        // (procedural-generation spec, Crate(s); PROC-01). euc_procgen never depends on them.
+        ("euc_procgen_nodes_offline", "euc_procgen"),
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),

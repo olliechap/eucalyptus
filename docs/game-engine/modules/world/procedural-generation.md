@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-10-15 |
+| Last updated | 2026-11-16 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -22,9 +22,21 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** Below v1. `euc_procgen` (PROC-01, review) has the graph asset: `ProcGraph` with nodes, edges,
+exposed parameters and editor layout, saved as `.procgraph.ron`, with structure checks on load, a
+BLAKE3 content hash that ignores layout and listing order, and a hand-written `Reflect`. It has the
+node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`), parameters as a closed set of kinds
+(`Params`, `ParamValue`), `GenContext` with a stream per (seed, node, tile) and a position-keyed
+`HashRng` per node, and the sample lattice (`GridRect`, `TileKey`) regions and tiles are measured in.
+`euc_procgen_nodes_offline` exists and registers no nodes yet.
 
-**Still to do.** This module, as specified below.
+**Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
+a lattice `GridRect` (`region`) in place of `bounds: DAabb`, and has no `layer`, `cells` or
+`terrain()` yet; `ProcNode` has `halo_samples` beside `halo_m`. The build spec's PROC-01 gives the
+reasons.
+
+**Still to do.** The compiler, the tiled evaluator, the proc DDC, the node library, the bake,
+overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
 
