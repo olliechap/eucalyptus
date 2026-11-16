@@ -1,4 +1,5 @@
 //! Time and weather: the world clock and calendar ([`WorldClock`], [`SeasonCalendar`]), the
+//! sun, moon and stars ([`celestial`], [`CelestialState`]), the
 //! kernel plugin that moves the clock on the fixed tick ([`WeatherPlugin`]), and the
 //! [`WindField`].
 //!
@@ -13,9 +14,15 @@
 use euc_math::{Rng, StreamId, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
 
+mod celestial;
 mod clock;
 mod plugin;
 
+pub use celestial::{
+    celestial, celestial_at_julian_day, CelestialSettings, CelestialState, SkyPosition,
+    AXIAL_TILT_SETTING, DEFAULT_AXIAL_TILT_DEG, LATITUDE_SETTING, LONGITUDE_SETTING,
+    REFERENCE_JULIAN_DAY, TROPICAL_YEAR_DAYS,
+};
 pub use clock::{
     Season, SeasonCalendar, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE, MAX_TIME_SCALE,
     SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
