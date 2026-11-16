@@ -351,14 +351,9 @@ pub(crate) fn core_contact(
     }
     // A triangle mesh, height field or compound: part by part in a frame centred on the query
     // (PHYS-29).
-    if let Some(c) = crate::local_frame::composite_contact(
-        at,
-        capsule,
-        pose2,
-        shape2,
-        prediction,
-        CORE_HANDOVER,
-    ) {
+    if let Some(c) =
+        crate::local_frame::composite_contact(at, capsule, pose2, shape2, prediction, CORE_HANDOVER)
+    {
         return c;
     }
     if crate::local_frame::rebases(shape2) {

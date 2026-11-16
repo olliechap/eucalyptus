@@ -25,7 +25,7 @@ use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Shape, Triangle};
 
 use super::{
-    core_steps_with, d, f, rotate, segment_world, sub, Frame, SubBox, D3, M_DEEP,
+    core_steps_with, d, f, hull_steps, rotate, segment_world, sub, Frame, SubBox, D3, M_DEEP,
 };
 
 /// Whether composites' parts are queried in a query-centred frame: always, except under the
@@ -37,6 +37,16 @@ pub(crate) fn rebases() -> bool {
         return false;
     }
     super::clips()
+}
+
+/// Whether a hull is queried through its support map moved to the query's centre (D6): always
+/// with the rebase, except under the `test-faults` switch `hullshift`.
+pub(crate) fn hull_shifts() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::hullshift_off() {
+        return false;
+    }
+    rebases()
 }
 
 /// Whether a triangle reaching past the query's neighbourhood is cut to it (D4): always with the
@@ -54,7 +64,10 @@ pub(crate) enum Part<'a> {
     /// A triangle of a mesh or height field, in the composite's frame.
     Triangle(Triangle),
     /// A compound's part with its pose in the compound.
-    Shape { pose: &'a Pose, shape: &'a dyn Shape },
+    Shape {
+        pose: &'a Pose,
+        shape: &'a dyn Shape,
+    },
 }
 
 thread_local! {
@@ -68,11 +81,19 @@ thread_local! {
 pub(crate) fn outward(lo: D3, hi: D3) -> Aabb {
     let down = |x: f64| {
         let v = x as f32;
-        if f64::from(v) > x { v.next_down() } else { v }
+        if f64::from(v) > x {
+            v.next_down()
+        } else {
+            v
+        }
     };
     let up = |x: f64| {
         let v = x as f32;
-        if f64::from(v) < x { v.next_up() } else { v }
+        if f64::from(v) < x {
+            v.next_up()
+        } else {
+            v
+        }
     };
     Aabb::new(
         Vector::new(down(lo[0]), down(lo[1]), down(lo[2])),
@@ -94,7 +115,11 @@ fn rebase(v: Vector, centre: D3) -> Vector {
 }
 
 fn rebase_triangle(t: &Triangle, centre: D3) -> Triangle {
-    Triangle::new(rebase(t.a, centre), rebase(t.b, centre), rebase(t.c, centre))
+    Triangle::new(
+        rebase(t.a, centre),
+        rebase(t.b, centre),
+        rebase(t.c, centre),
+    )
 }
 
 /// A box in the query frame, `f64`: `(lo, hi)`.
@@ -202,11 +227,8 @@ pub(crate) fn for_each_part(
         });
         true
     } else if let Some(compound) = shape.as_compound() {
-        for (i, ((pose, part), bounds)) in compound
-            .shapes()
-            .iter()
-            .zip(compound.aabbs())
-            .enumerate()
+        for (i, ((pose, part), bounds)) in
+            compound.shapes().iter().zip(compound.aabbs()).enumerate()
         {
             if bounds.intersects(query) {
                 each(
@@ -288,10 +310,7 @@ pub(crate) fn composite_contact(
         if let Some(c) = got
             && best.is_none_or(|b| c.dist < b.dist)
         {
-            best = Some(pq::Contact {
-                subshape2: i,
-                ..c
-            });
+            best = Some(pq::Contact { subshape2: i, ..c });
         }
     });
     Some(best)
@@ -334,7 +353,15 @@ fn in_part_frame(
             .map(|s| (&s.inner_shape as &dyn Shape, s.border_radius))
     };
     if let Some((inner, border)) = round {
-        let mut c = in_part_frame(pose2, part, inner, (pa, pb), r + border, prediction, handover)?;
+        let mut c = in_part_frame(
+            pose2,
+            part,
+            inner,
+            (pa, pb),
+            r + border,
+            prediction,
+            handover,
+        )?;
         c.point1 -= c.normal1 * border;
         c.point2 += c.normal2 * border;
         return Some(c);
@@ -360,5 +387,5 @@ fn in_part_frame(
         part: Some(*part),
     };
     let flat = crate::query::hands_over(shape);
-    core_steps_with(&frame, shape, (pa, pb), r, prediction, handover, flat)
+    hull_steps(&frame, shape, (pa, pb), r, prediction, handover, flat)
 }

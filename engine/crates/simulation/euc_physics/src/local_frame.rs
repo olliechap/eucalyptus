@@ -223,7 +223,12 @@ impl Frame {
     /// order (`other` first), still in this frame.
     fn contact(shape: &dyn Shape, other: &dyn Shape, prediction: f32) -> Option<pq::Contact> {
         let c = pq::contact(&Pose::IDENTITY, shape, &Pose::IDENTITY, other, prediction).ok()??;
-        Some(pq::Contact {
+        Some(Frame::swapped(c))
+    }
+
+    /// `c` (from the shape to the segment or capsule) seen from the capsule's side.
+    fn swapped(c: pq::Contact) -> pq::Contact {
+        pq::Contact {
             point1: c.point2,
             point2: c.point1,
             normal1: c.normal2,
@@ -231,7 +236,7 @@ impl Frame {
             dist: c.dist,
             subshape1: c.subshape2,
             subshape2: c.subshape1,
-        })
+        }
     }
 
     fn out(&self, c: pq::Contact) -> pq::Contact {
@@ -275,15 +280,30 @@ fn core_steps_with(
     handover: f32,
     hands_over: bool,
 ) -> Option<pq::Contact> {
+    let query = |other: &dyn Shape, p: f32| Frame::contact(shape, other, p);
+    core_steps_by(frame, &query, (a, b), r, prediction, handover, hands_over)
+}
+
+/// As [`core_steps_with`], with the shape's query given as `query(other, prediction)`, the
+/// contact from the shape to `other` (the segment, or the whole capsule at the handover).
+fn core_steps_by(
+    frame: &Frame,
+    query: &dyn Fn(&dyn Shape, f32) -> Option<pq::Contact>,
+    (a, b): (D3, D3),
+    r: f32,
+    prediction: f32,
+    handover: f32,
+    hands_over: bool,
+) -> Option<pq::Contact> {
     let (a, b) = (f(a), f(b));
-    let mut c = Frame::contact(shape, &Segment::new(a, b), prediction + r)?;
+    let mut c = query(&Segment::new(a, b), prediction + r)?;
     #[cfg(feature = "test-faults")]
     if c.dist < r {
         crate::faults::count_old_epa();
     }
     if hands_over && c.dist < handover {
         // As `core_contact`: a box or hull hands over to the whole capsule's query.
-        return Some(frame.out(Frame::contact(shape, &Capsule::new(a, b, r), prediction)?));
+        return Some(frame.out(query(&Capsule::new(a, b, r), prediction)?));
     }
     c.dist -= r;
     c.point1 += c.normal1 * r;
@@ -327,7 +347,66 @@ pub(crate) fn hull_contact(
     crate::faults::count_clipped();
     let (wa, wb) = segment_world(at, capsule);
     let (frame, a, b) = Frame::of(pose2, wa, wb);
-    core_steps(&frame, hull, (a, b), capsule.radius, prediction, handover)
+    hull_steps(
+        &frame,
+        hull,
+        (a, b),
+        capsule.radius,
+        prediction,
+        handover,
+        true,
+    )
+}
+
+/// [`core_steps_with`] against a hull in `frame` (its own frame, centred on its origin). Under
+/// D6 the hull is queried through its support map moved to a centre on the query (the
+/// segment's midpoint, rounded to `f32` once): near the contact, each support point minus the
+/// centre is the difference of two nearby `f32` values, so a hull whose points sit far from its
+/// own origin is as exact as one built around it.
+fn hull_steps(
+    frame: &Frame,
+    hull: &dyn Shape,
+    (a, b): (D3, D3),
+    r: f32,
+    prediction: f32,
+    handover: f32,
+    hands_over: bool,
+) -> Option<pq::Contact> {
+    let Some(poly) = hull
+        .as_convex_polyhedron()
+        .filter(|_| composite::hull_shifts())
+    else {
+        return core_steps_with(frame, hull, (a, b), r, prediction, handover, hands_over);
+    };
+    debug_assert_eq!(
+        frame.centre, [0.0; 3],
+        "a hull's frame is centred on its origin"
+    );
+    let c = f([0, 1, 2].map(|i| (a[i] + b[i]) * 0.5));
+    let frame = Frame {
+        centre: d(c),
+        ..*frame
+    };
+    let moved = Moved { shape: poly, by: c };
+    let query = |other: &dyn Shape, p: f32| {
+        let other = other.as_support_map()?;
+        let c = pq::details::contact_support_map_support_map(&Pose::IDENTITY, &moved, other, p)?;
+        Some(Frame::swapped(c))
+    };
+    let (a, b) = (sub(a, frame.centre), sub(b, frame.centre));
+    core_steps_by(&frame, &query, (a, b), r, prediction, handover, hands_over)
+}
+
+/// A hull's support map moved by `-by` (D6), with no copy of its points.
+struct Moved<'a> {
+    shape: &'a rapier3d::parry::shape::ConvexPolyhedron,
+    by: Vector,
+}
+
+impl rapier3d::parry::shape::SupportMap for Moved<'_> {
+    fn local_support_point(&self, dir: Vector) -> Vector {
+        self.shape.local_support_point(dir) - self.by
+    }
 }
 
 #[cfg(test)]
@@ -580,12 +659,12 @@ mod tests {
                 let tr = mesh.triangle(i);
                 tris.push([d(tr.a), d(tr.b), d(tr.c)]);
             }
-        } else if let Some(field) = shape.as_heightfield() {
-            field.map_elements_in_local_aabb(&near, &mut |_, tr| {
-                tris.push([d(tr.a), d(tr.b), d(tr.c)]);
-            });
         } else {
-            return None;
+            shape
+                .as_heightfield()?
+                .map_elements_in_local_aabb(&near, &mut |_, tr| {
+                    tris.push([d(tr.a), d(tr.b), d(tr.c)]);
+                });
         }
         let mut best = (f64::INFINITY, [0.0; 3], [0.0; 3]);
         for tri in tris {
@@ -613,7 +692,11 @@ mod tests {
             return Some((f64::INFINITY, [0.0; 3]));
         }
         let v = sub(best.1, best.2);
-        let n = if best.0 > 0.0 { scaled(v, 1.0 / best.0) } else { [0.0; 3] };
+        let n = if best.0 > 0.0 {
+            scaled(v, 1.0 / best.0)
+        } else {
+            [0.0; 3]
+        };
         Some((best.0 - f64::from(R), reference(pose.rotation, n, false)))
     }
 

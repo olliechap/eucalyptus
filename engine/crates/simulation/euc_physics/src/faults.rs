@@ -15,7 +15,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`) names `change`: every thread then starts with that change switched off, so
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
 fn before(change: &str) -> bool {
@@ -38,6 +38,8 @@ thread_local! {
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("triclip"));
     static REBASED: Cell<u64> = const { Cell::new(0) };
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
+    static HULLSHIFT_OFF: Cell<bool> =
+        Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -206,4 +208,14 @@ pub fn triclipped_parts() -> u64 {
 
 pub(crate) fn count_triclipped() {
     TRICLIPPED.with(|c| c.set(c.get() + 1));
+}
+
+/// Turns PHYS-29's moved hull support map off on this thread (`true`), or back on: a hull is
+/// queried in its own frame as PHYS-24 left it (D6).
+pub fn set_hullshift_off(off: bool) -> bool {
+    HULLSHIFT_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn hullshift_off() -> bool {
+    HULLSHIFT_OFF.with(Cell::get)
 }
