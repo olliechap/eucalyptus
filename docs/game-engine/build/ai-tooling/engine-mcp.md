@@ -926,7 +926,14 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   1.88 to 1.96 ms with at most 5 late ticks, children's peak RSS 810 MB summed. The host probe
   stayed clear (p99 overshoot under 1 ms, steal under 0.7%, the session using a quarter of the
   host), so no run was inconclusive. Scratch-counter runs (`mcp23-pr2b-zeroing-scratch.diff`,
-  not committed) counted 0 final-check zeroings on every seed, server and clients.
+  not committed) counted 0 final-check zeroings on every seed, server and clients; a scratch
+  build that runs one traced zeroing through the real credit rule in every child printed it from
+  all 17 children, so those zeros are true (#465 F8). After the #465 fixes (a42836d3, one
+  10-minute seed-1 run and a 2-minute flood run) the floors, unheard verdicts, findings by kind and
+  IO counters read as expected, but a red row the first runs did not show appeared: the server
+  never fired about 85% of client 9's shots (1,428 unexplained, `FireRate` unmatched claims each
+  window). It also appears in about half of fresh seed-1 runs at 99b09031, so the fixes did not
+  cause it; it has no owner WP yet and is not known red (`ci-logs/mcp23-pr2b-soak-summary.md`).
 - **The nightly cost (C12, ruled on #465 ask 2).** The gate: a run takes 609 s; the release
   build of the two binaries about 9 minutes cold and under a second warm, so about 10 minutes
   warm and 19 cold; its timeout is 3,600 s and the driver's own deadline 1,080 s. The disk: 1.9
