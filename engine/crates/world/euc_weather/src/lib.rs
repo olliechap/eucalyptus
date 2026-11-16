@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 pub use state::{RegionId, WeatherKind, WeatherState};
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod celestial;
 mod climate;
 mod clock;
@@ -25,6 +27,8 @@ mod plugin;
 mod state;
 mod wetness;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{EnvSurface, ENV_INVARIANTS};
 pub use celestial::{
     celestial, celestial_at_julian_day, CelestialSettings, CelestialState, SkyPosition,
     AXIAL_TILT_SETTING, DEFAULT_AXIAL_TILT_DEG, LATITUDE_SETTING, LONGITUDE_SETTING,

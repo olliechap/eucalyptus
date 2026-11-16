@@ -15,6 +15,7 @@
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
 //! | `kernel` | a session's kernel: status, job stats, latency markers, plugins; pause, resume, step ticks or frames, tick rate, time scale | `world.read`, `session.manage` |
 //! | `physics` | a session's physics: stats, a raycast, a dump of every body; spawn a test body | `world.read`, `world.write` |
+//! | `env` | a session's time and weather: set it up, read and set the clock, weather at a point and by region, fronts, overrides, wind and wetness samples, fast-forward to a game time | `world.read`, `world.write`, `session.manage` |
 //! | `light` | a session's lights, a tier's shadow and GI settings, lighting pass timings on this machine's GPU | `world.read` |
 //! | `mat` | the project's materials and instances, their parameters, graph compiles with errors by node and pin, permutation counts against the budgets; writes change instance files in `content/materials/` | `asset.read`, `asset.write` |
 //! | `vfx` | effects and their emitters' bounds, effects admitted in a session against the heap and category budgets, debug-view captures of an effect on this machine's GPU | `asset.read`, `world.read`, `world.write`, `capture` |
@@ -94,6 +95,7 @@ pub use euc_settings::SettingsSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
+pub use euc_weather::EnvSurface;
 pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
 pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
@@ -210,6 +212,7 @@ fn with_surfaces(
     registry.register(KernelSurface::new(sessions.clone()))?;
     registry.register(MemorySurface)?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
+    registry.register(EnvSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
