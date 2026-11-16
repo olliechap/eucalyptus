@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [core/math.md](../../modules/core/math.md) |
 | Crates | `euc_math` (L0) |
-| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, review) |
+| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, review); frustum, plane and sphere types and 8-wide SoA batch kernels (MATH-12, review) |
 | Next level | v1 complete (M1), deterministic transcendentals (P3b), `f64` world and SoA kernels (P4) |
 | Checked against | `main` at `7ae8947` |
 
@@ -433,17 +433,175 @@ endpoints exact, the short arc, a small-angle pair, and each caller's existing t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MATH-01, MATH-06 | todo |
+| P4 | M | MATH-01, MATH-06 | review |
 
-**Scope.** The half of the old MATH-06 that is not about `f64` positions: `Plane`, `Sphere`,
-`Frustum` (from a view-projection matrix, with plane masks for hierarchical culling) and
-`Containment`; the 8-wide SoA types `Vec3x8` and `Aabbx8`; and batch kernels over them for
-frustum culling, sphere overlap, union and transform of bounds, and packing world-space `DAabb`s
-into a local frame. Every batch kernel gives the same answer as its scalar reference, bit for
-bit, on every platform. `bench_frustum_batch` records the budget row.
+**Goal.** A view frustum, a plane and a sphere exist as math types, a box can be tested against
+them one at a time, and batch kernels do the same for eight boxes per pass over SoA data, giving
+the scalar answer bit for bit on every platform. World partition, the renderer and lighting can
+cull, range-query and merge bounds through one implementation.
 
-**Spec.** Task slicing step 4; What to build items 5, 6 and 7; "SIMD strategy"; the culling row
-of Testing; [Evolution path](../../modules/core/math.md#evolution-path) v2.
+This is the half of the old MATH-06 that is not about `f64` positions (see MATH-06).
+
+**Read first.** Module spec: What to build items 5, 6 and 7, "SIMD strategy", the API sketch
+(Bounds and queries), the frustum row of the performance budgets, the culling row of Testing,
+invariants 3 and 5, and the trap about benchmarks the optimiser removes. `euc_math/src/lib.rs`
+(`Aabb`, `DAabb`), `src/matrix.rs` (`Mat4`, the reverse-Z projections and `look_to_rh`),
+`src/det.rs` (what strict mode promises), `euc_world/src/spatial.rs` (`WorldFrustum`, the `f64`
+frustum world partition wrote because this crate had none; it stays). An existing budget bench:
+`euc_world/tests/bench_sphere_query.rs`.
+
+**Change.** In `crates/core/euc_math`:
+- `src/volumes.rs` (new): `Plane`, `Sphere`, `Containment`, `Frustum`, `Aabb::transformed`.
+- `src/soa.rs` (new): `Vec3x8`, `Aabbx8`, `pack_aabbs`, `pack_world_aabbs`, `world_aabb_local`.
+- `src/query.rs` (new): the batch kernels and their scalar references.
+- `src/lib.rs`: `mod` lines and re-exports.
+- `tests/bench_frustum_batch.rs` (new): the budget bench and a test of its scene.
+- `Cargo.toml`: `euc_verify_harness` as a dev-dependency without its fixtures, for
+  `bench::record`. `Cargo.lock` follows.
+
+**API.**
+
+```rust
+// volumes
+pub struct Plane { pub normal: Vec3, pub d: f32 } // inside: normal · p + d >= 0
+impl Plane {
+    pub const fn new(normal: Vec3, d: f32) -> Plane;
+    pub fn from_point_normal(point: Vec3, normal: Vec3) -> Plane;
+    pub fn signed_distance(&self, p: Vec3) -> f32;
+    pub fn normalized(&self) -> Plane;
+}
+pub struct Sphere { pub center: Vec3, pub radius: f32 }
+impl Sphere {
+    pub const fn new(center: Vec3, radius: f32) -> Sphere;
+    pub fn intersects_aabb(&self, aabb: &Aabb) -> bool;
+}
+pub enum Containment { Outside, Intersecting, Inside }
+pub struct Frustum { pub planes: [Plane; 6] }
+impl Frustum {
+    pub const LEFT: usize = 0; pub const RIGHT: usize = 1; pub const BOTTOM: usize = 2;
+    pub const TOP: usize = 3; pub const NEAR: usize = 4; pub const FAR: usize = 5;
+    pub const ALL_PLANES: u8 = 0b11_1111;
+    pub fn from_view_proj(view_proj: &Mat4) -> Frustum; // reverse Z, clip 0 <= z <= w
+    pub fn test_aabb(&self, aabb: &Aabb) -> Containment;
+    pub fn test_aabb_masked(&self, aabb: &Aabb, mask: &mut u8) -> Containment;
+    pub fn test_sphere(&self, sphere: &Sphere) -> Containment;
+    pub fn contains_point(&self, p: Vec3) -> bool;
+}
+impl Aabb { pub fn transformed(self, m: &Mat4) -> Aabb; } // Arvo; m affine
+
+// soa
+pub const LANES: usize = 8;
+#[repr(C, align(32))] pub struct Vec3x8 { pub x: [f32; 8], pub y: [f32; 8], pub z: [f32; 8] }
+#[repr(C, align(32))] pub struct Aabbx8 { pub center: Vec3x8, pub half_extents: Vec3x8 }
+impl Aabbx8 {
+    pub const EMPTY: Aabbx8; // NaN centres: outside everything, in no union
+    pub const fn splat(aabb: Aabb) -> Aabbx8;
+    pub fn lane(&self, lane: usize) -> Option<Aabb>;
+    pub fn set_lane(&mut self, lane: usize, aabb: Aabb);
+    pub fn clear_lane(&mut self, lane: usize);
+    pub fn occupied(&self) -> u8;
+}
+pub const fn batches_for(count: usize) -> usize;
+pub fn pack_aabbs(src: &[Aabb], out: &mut [Aabbx8]) -> usize;
+pub fn pack_world_aabbs(src: &[DAabb], origin: WorldPos, out: &mut [Aabbx8]) -> usize;
+pub fn world_aabb_local(b: DAabb, origin: WorldPos) -> Aabb;
+
+// query
+pub fn frustum_cull_batch(f: &Frustum, bounds: &[Aabbx8], out_visible: &mut [u8]);
+pub fn frustum_classify_batch(f: &Frustum, plane_mask: u8, bounds: &[Aabbx8],
+    out_visible: &mut [u8], out_inside: &mut [u8]);
+pub fn sphere_overlap_batch(sphere: &Sphere, bounds: &[Aabbx8], out: &mut [u8]);
+pub fn union_batch(bounds: &[Aabbx8]) -> Option<Aabb>;
+pub fn union_of(boxes: &[Aabb]) -> Option<Aabb>;
+pub fn bounds_of_points(points: &[Vec3]) -> Option<Aabb>;
+pub fn transform_batch(m: &Mat4, bounds: &[Aabbx8], out: &mut [Aabbx8]);
+```
+
+**Steps.**
+1. `Plane`, `Sphere` and `Frustum` in the local `f32` frame. `from_view_proj` takes the planes
+   from sums and differences of the matrix's rows (Gribb and Hartmann) for the engine's clip
+   volume, reverse Z with depth 1 at the near plane, and normalises them. The far plane of an
+   infinite projection has no direction: it becomes "holds everything". A NaN anywhere makes a
+   box outside, never visible.
+2. The scalar tests are the reference. A box against a plane is two numbers: the centre's
+   signed distance and the box's reach along the normal. `test_aabb_masked` tests only the
+   planes in the mask and returns the planes the box straddles, for hierarchical culling.
+3. The batch types are plain arrays, 32-byte aligned, eight lanes. A lane with no box has a NaN
+   centre, which every kernel reads as outside everything, so a batch that is not full needs no
+   count.
+4. The kernels are loops over the eight lanes in safe Rust that the compiler vectorises for the
+   target. No `core::arch` intrinsics: they need `unsafe`, which this crate forbids, and the
+   same Rust source gives the same IEEE operations everywhere, which is what strict mode
+   promises. Each kernel writes the scalar reference's expression term for term (Rust does not
+   reorder or fuse float operations), and the tests compare bits. Results are a `u8` per batch,
+   a bit per lane.
+5. `pack_world_aabbs` takes `DAabb`s into a local frame: the centre is subtracted in `f64` and
+   only then rounded, and half extents round up, so a box 100 km out packs as precisely as one
+   at the world origin and never shrinks.
+6. `bench_frustum_batch`: a million boxes against five planes (the far plane masked out), both
+   answers taken, recorded per box through `euc_verify_harness::bench::record`.
+
+**Tests.** `src/volumes.rs`: `plane_distance_and_normalisation`,
+`frustum_planes_of_a_perspective_camera_face_inwards`,
+`frustum_of_an_orthographic_box_is_that_box`,
+`boxes_classify_as_outside_intersecting_or_inside` (NaN boxes and NaN frustums too),
+`the_plane_mask_keeps_only_straddled_planes`,
+`masked_and_unmasked_tests_agree_down_a_hierarchy` (20,000 parent and child boxes),
+`a_box_test_is_never_wrong_about_a_point_it_holds`,
+`spheres_classify_against_the_frustum_and_overlap_boxes` and
+`a_transformed_box_holds_every_transformed_corner`. `src/soa.rs`: `layouts_are_pinned`,
+`lanes_read_back_and_empty_lanes_are_none`,
+`packing_fills_batches_in_order_and_pads_with_empty_lanes`,
+`world_bounds_pack_precisely_far_from_the_world_origin` and
+`packed_half_extents_never_round_below_the_world_box`. `src/query.rs`:
+`frustum_batch_matches_the_scalar_test_for_every_box` (the gate: 100,003 boxes, three views),
+`masked_batch_matches_the_masked_scalar_test_for_every_mask` (all 64 masks),
+`sphere_batch_matches_the_scalar_test_for_every_box`,
+`union_batch_matches_the_scalar_union_bit_for_bit`, `bounds_of_points_is_their_tight_box`,
+`transform_batch_matches_the_scalar_transform_bit_for_bit`, `culling_results_are_pinned` (a
+golden hash of the masks of a fixed scene) and `short_outputs_take_what_fits`.
+`tests/bench_frustum_batch.rs`: `the_bench_scene_has_every_verdict` and the ignored
+`bench_frustum_batch`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_math`,
+`cargo test --release -p euc_math --test bench_frustum_batch -- --ignored --nocapture` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No `unsafe` and no intrinsic. No allocation in any kernel. The golden scene is built
+without a platform `tan` or `sin`. A kernel and its scalar reference cannot drift apart without
+a test failing. The bench does work the optimiser cannot remove (`black_box` on inputs and
+outputs).
+
+**Built (review).** As above. Provisional on: MATH-01 (review), MATH-06 (review). Choices made
+here:
+- **Portable kernels, no intrinsics** (step 4). The module spec's "SIMD strategy" plans runtime
+  AVX2 dispatch through `core::arch`; that needs `unsafe`, and `euc_math` is not on README
+  §7.3's list. On x86-64 the compiler uses SSE2, four lanes at a time. In this container the
+  bench measured about 4 ns per box with the machine busy, against the budget's 1.2 ns target
+  and 2.5 ns hard limit, which the spec states for AVX2. Meeting it is either a build with
+  AVX2 enabled for the target or a person's decision to allow intrinsics here; the kernels'
+  results would not change either way, and the tests would hold a faster kernel to the same
+  bits.
+- **The batch unit is `Aabbx8`, not a growable SoA container**, so no math function allocates
+  (invariant 5); callers keep a `Vec<Aabbx8>`.
+- **Empty lanes are NaN centres** rather than a count per batch.
+- **`Frustum` is `f32` and local**; `euc_world::WorldFrustum` stays the `f64` one for queries
+  in world space. `pack_world_aabbs` is the bridge from world bounds to a local cull.
+- **`Aabb::transformed` takes a `Mat4`** (its bottom row unread): there is no `Affine3` yet.
+- `Aabb` keeps `Vec3` fields; `Vec3x4`, `Obb`, `Ray`, the ray queries and the conservative cone
+  of the spec's lists are not built. `bounds_of_points` and `union_of` skip a NaN coordinate on
+  its own axis only.
+- No consumer is moved onto the kernels here: the renderer's and the spatial index's culling
+  loops are theirs to change (REND and WPART-16 respectively).
+
+Still open:
+- Person check: run `bench_frustum_batch` on the reference machine and record its baseline in
+  `verify/baselines/reference/euc_math.json` (the row exists, with no samples); decide whether
+  the 2.5 ns hard limit is to be met by building with AVX2 or by allowing intrinsics in
+  `euc_math`.
+- Person check: approve the golden hash in `culling_results_are_pinned`.
 
 ## Module rules for implementers
 
