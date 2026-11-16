@@ -1924,6 +1924,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_terrain_render"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_math",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_rhi",
+ "euc_terrain",
+ "euc_world",
+]
+
+[[package]]
 name = "euc_tilemap"
 version = "0.1.0"
 dependencies = [
