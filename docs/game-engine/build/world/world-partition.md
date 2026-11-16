@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid and the manifest (WPART-01, WPART-02, review) |
+| Level now | the cell grid, the manifest and the cell state machine (WPART-01 to WPART-03, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,7 +12,8 @@
 
 The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, loose assignment and
 the cook's `assign_objects`, with the plain-data types of the API sketch. So is the world manifest
-(WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. Nothing streams yet. The
+(WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
+(WPART-03, review) runs on a scripted IO and a fake activator; no planner drives it yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -359,12 +360,139 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-02, IO-01 | todo |
+| P4 | M | WPART-02, IO-01 | review |
 
-**Scope.** Every cell state and transition with timeouts, cancellation and retry, driven by IO
-requests, tested against `euc_io`'s simulated device.
+**Goal.** `CellStreamer` moves every wanted cell of a manifest through `Unloaded → Requested →
+Loaded → Activating → Active` and every unwanted one back through `Deactivating → Unloading →
+Unloaded`, once per tick, with timeouts, cancellation and retry. It does no IO and touches no
+entity itself: reads go through the `CellIo` trait and activation through `CellActivator`.
 
-**Spec.** Task slicing step 4; What to build item 7.
+**Read first.** Module spec: What to build item 7, "Cell state machine", invariants 1 to 3,
+Testing (the fake-IO integration row), the Known traps on instant fake IO and on spawning a
+whole cell at once. `euc_world/src/manifest.rs`; `euc_io/src/sched.rs` (`Io`, `IoRequest`,
+`RequestHandle`, `Deadline`) and `sim.rs` (`SimulatedBackend`).
+
+**Change.** `euc_world`: `src/stream.rs` (the machine and its traits), `src/scripted.rs`
+(`ScriptedIo`), `src/bridge.rs` (`IoBridge` over `euc_io`), `tests/streaming.rs`; new dependency
+`euc_io` (L1) and dev-dependency `euc_world_cook` (the tests build manifests with the writer).
+
+**API.**
+
+```rust
+pub struct IoTicket(pub u64);
+pub struct PayloadRequest { pub cell: CellId, pub asset: AssetId, pub level: u8,
+    pub stored_bytes: u32, pub due_tick: Option<u64> }
+pub enum IoPoll { Pending, Ready(Vec<u8>), Failed(String) }
+pub trait CellIo {
+    fn request(&mut self, request: &PayloadRequest) -> IoTicket;
+    fn poll(&mut self, ticket: IoTicket) -> IoPoll; // never called again after Ready or Failed
+    fn cancel(&mut self, ticket: IoTicket);
+}
+
+pub struct LoadedPayload { pub record: PayloadRecord, pub bytes: Vec<u8> }
+pub struct ActivationBudget { pub entities_left: u32 }
+pub enum StepProgress { Working, Done }
+pub trait CellActivator {
+    fn activate(&mut self, cell: CellId, payloads: &[LoadedPayload], budget: &mut ActivationBudget)
+        -> Result<StepProgress, WorldError>;
+    fn deactivate(&mut self, cell: CellId, budget: &mut ActivationBudget) -> StepProgress;
+    fn may_deactivate(&self, cell: CellId) -> bool { true } // the HLOD gate (WPART-09)
+}
+
+pub struct StreamConfig { pub request_timeout_ticks: u32, pub max_retries: u8,
+    pub retry_backoff_ticks: u32, pub activate_slice_entities: u32 } // 600, 3, 30, 2,000
+pub struct CellTransition { pub tick: u64, pub cell: CellId, pub from: CellState, pub to: CellState }
+pub struct StreamCounters { /* requests, reads_done, cancelled, read_failures, timeouts,
+    cells_failed, activated, deactivated */ }
+
+pub struct CellStreamer<B = Vec<u8>> { /* manifest, per-cell entries */ }
+impl<B: AsRef<[u8]>> CellStreamer<B> {
+    pub fn new(manifest: WorldManifest<B>, config: StreamConfig) -> Self;
+    pub fn manifest(&self) -> &WorldManifest<B>;
+    pub fn config(&self) -> &StreamConfig;
+    pub fn set_wanted(&mut self, cell: CellId, wanted: bool, due_tick: Option<u64>) -> bool;
+    pub fn is_wanted(&self, cell: CellId) -> bool;
+    pub fn set_layer_loaded(&mut self, layer: DataLayerId, loaded: bool);
+    pub fn state(&self, cell: CellId) -> CellState;
+    pub fn failure(&self, cell: CellId) -> Option<&str>;
+    pub fn cells_in_state(&self, state: CellState) -> impl Iterator<Item = CellId> + '_;
+    pub fn resident_cells(&self) -> usize;
+    pub fn in_flight_bytes(&self) -> u64;
+    pub fn counters(&self) -> StreamCounters;
+    pub fn drain_transitions(&mut self) -> std::vec::Drain<'_, CellTransition>;
+    pub fn update(&mut self, tick: u64, io: &mut dyn CellIo, activator: &mut dyn CellActivator);
+}
+
+pub struct ScriptedIo; // new(seed), insert, set_latency(base, jitter), fail_next, set_stalled,
+                       // set_tick, outstanding, log, requests_for; impl CellIo
+pub enum IoEvent { Requested { .. }, Delivered { .. }, Failed { .. }, Cancelled { .. } }
+pub struct IoBridge;   // new(Arc<euc_io::Io>), set_time(tick, now, tick_len), outstanding; impl CellIo
+```
+
+**Steps.**
+1. Time is the tick `update` is given; cells are visited by due tick, then id; a cell makes one
+   transition a tick (a cell with nothing to read goes `Unloaded → Requested → Loaded` at once).
+   Nothing waits, and no `HashMap` is iterated.
+2. `Requested`: every payload of the cell that is base content or in a loaded layer is one
+   read. Unwanted before the reads are back: cancel them, back to `Unloaded`. A failed read, or
+   reads not all back after `request_timeout_ticks`, cancels the rest, drops what came back and
+   returns the cell to `Unloaded`; it is asked again after `retry_backoff_ticks`, doubling each
+   time, and after `max_retries` retries it stays `Unloaded` with a `failure` until it is
+   unwanted and wanted again.
+3. `Activating` and `Deactivating` call the activator every tick with one shared
+   `ActivationBudget`; the soonest-due cell is served first. An activator error marks the cell
+   failed and deactivates what was done. An unwanted `Active` cell starts to go only when
+   `may_deactivate` allows it. A cell wanted again while it deactivates finishes going, then
+   loads again.
+4. `ScriptedIo`: no threads, no clock; reads come back after a set number of ticks plus seeded
+   jitter (so out of order), and can fail or stall. Public, because every payload kind's own
+   tests need it.
+5. `IoBridge`: one `IoRequest` in the `World` category per read, polled through its handle.
+   `set_time` gives it the tick's wall time so a due tick becomes a `Deadline`; it reads no
+   clock.
+
+**Tests.** `tests/streaming.rs`: `a_wanted_cell_walks_every_state_and_back`,
+`a_cell_the_manifest_does_not_have_is_never_wanted`,
+`a_cell_with_nothing_to_read_goes_straight_to_loaded`,
+`a_layers_payloads_are_read_only_while_the_layer_is_on`,
+`unwanting_a_requested_cell_cancels_its_reads`, `unwanting_a_loaded_cell_drops_it_without_activating`,
+`unwanting_an_activating_cell_undoes_the_part_done`,
+`wanting_a_cell_again_while_it_deactivates_reloads_it_afterwards`,
+`activation_is_sliced_and_the_soonest_cell_goes_first`,
+`a_failed_read_is_retried_with_a_doubling_backoff`,
+`a_cell_out_of_retries_fails_until_it_is_wanted_again`,
+`a_read_that_never_comes_back_times_out_and_is_retried`, `a_held_cell_stays_active_until_it_may_go`,
+`a_cell_the_activator_refuses_is_undone_and_not_retried`,
+`a_thousand_runs_on_slow_jittery_failing_io_never_double_spawn_or_leak` (the spec's gate: 1,000
+seeded runs of 24 cells over 50 to 500 ms latency, out-of-order completion, failures and a stall,
+with what is live checked against the states every tick) and
+`the_same_seed_gives_the_same_transitions`. `src/bridge.rs`:
+`reads_come_back_through_the_simulated_device`,
+`a_missing_asset_fails_and_a_cancelled_ticket_is_forgotten`,
+`due_ticks_become_deadlines_once_the_time_is_set`.
+
+**Settings.** None change. `StreamConfig::default()` carries `world.activate_slice_entities`'
+default; the timeout, retry and backoff values have no setting yet.
+
+**Done when.** `cargo test -p euc_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No blocking call in `stream.rs` or `bridge.rs`. Every path out of `Requested`
+leaves no ticket outstanding. The soak fails if a cancel is dropped or a cell activates twice.
+
+**Built (review).** As above. Provisional on: WPART-02 (review), IO-01 (review). Choices made
+here:
+- **The machine sees IO through a trait, not `euc_io` directly.** `euc_io` completes reads on
+  real threads against wall-clock deadlines, so a state machine written on it cannot be tested
+  deterministically. The deterministic gate runs on `ScriptedIo`; `IoBridge` is the thin
+  `euc_io` side, tested on `euc_io`'s simulated device.
+- **Activation is a trait too** (`CellActivator`), with a fake in the tests. WPART-06 builds the
+  real one (decode, sliced `spawn_batch`, payload kinds, the `CellActivated` event from the
+  transition log).
+- **The HLOD rule is a gate on leaving `Active`** (`may_deactivate`), not on `Unloading`: the
+  invariant is that visible content stays until its stand-in is resident.
+- A failed cell is not retried for ever: it waits for the planner to unwant and want it.
+- Payload bytes are owned `Vec<u8>` for now (`euc_io` hands them out that way); the spec's
+  `StreamHandle` and frame-allocator staging come with WPART-06.
 
 ### WPART-04 Streaming sources and the planner
 
