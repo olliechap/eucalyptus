@@ -998,6 +998,13 @@ loss over 1%, no push credited, no `Review` in the scripted crossing. The yard s
 exercise a seam, so the scripted lane D crossing joins PR B's gate evidence. PR B picks a remedy
 only after that measurement, with one function for client and server.
 
+**Poses inside a solid (PHYS-29's M3, Amendment 4).** PHYS-29's M3 found one step-up shape cast
+in yard seed 3 starting with its core 4 cm inside a single cuboid
+(`ci-logs/phys29-m3-band-entries.log`). PR B's measurement shows that no step-up, probe or move
+evaluation is accepted from a pose whose core is inside a solid, with a counter that is 0 on
+the three seeds, and reports how often a hypothetical probe pose is inside one. Every line it
+prints carries the tick and the client.
+
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
 | Milestone | Size | Depends on | Status |
