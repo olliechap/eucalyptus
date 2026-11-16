@@ -984,6 +984,20 @@ capsule-against-box normals near an edge (PHYS-24) are the suspect. Tests in `ch
 Mutations: walkable contacts checked again, the walkable sum or the angular term dropped, and
 steep decided by another threshold, each caught (`ci-logs/phys25a-mutations.log`).
 
+**Seam crossing (PHYS-29's D26).** Between separate colliders the query is exact: in the core
+regime every per-collider contact is exact for its collider. At a coplanar seam the
+neighbour's edge contact is never more binding than the face contact, but a per-contact
+velocity plane sees a ghost slope of at most acos((r + g)/(r + s)) toward the seam (about
+13.9° at s = 1 cm and 19.4° at 2 cm for r = 0.33, g = 0). That is PR B's to handle, as the
+consumer of contacts. PR B's pre-code measurement adds a seam crossing: cuboid and hull pairs
+and lane D's floor seam at z = −3, 24 yaws at walk and run speed, per-collider contacts at gaps
+from skin − τ to skin + prediction with their tilt against the bound, the horizontal speed
+lost, the vertical displacement, the pushes reported to the credit rule, and a spawn 5 cm into
+a seam. Suggested bars, for the reviewer to set: no vertical displacement over 1e-4 m, no speed
+loss over 1%, no push credited, no `Review` in the scripted crossing. The yard soak cannot
+exercise a seam, so the scripted lane D crossing joins PR B's gate evidence. PR B picks a remedy
+only after that measurement, with one function for client and server.
+
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
 | Milestone | Size | Depends on | Status |
@@ -1148,6 +1162,42 @@ stops the work and goes to the reviewer. Class A does not move.
 
 **Evidence.** Full CI on a fresh target, debug-on, the mutations above, and the reviewer's
 recheck before merge.
+
+### PHYS-30 Edges and vertices in the touch band, for every shape
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-29 | todo |
+
+**Goal.** A character capsule's contact is exact when its core segment is within 1 cm of an
+edge or a vertex, on single shapes and composite parts alike. Below 1 cm of core gap, PHYS-24
+hands a flat-faced shape over to parry's whole-capsule query, and at an edge or vertex that
+query is 5° to 89° off with depth errors up to 0.3 m (h = 1e-2 to 1e-5); the band was measured
+only in face regions (`ci-logs/phys29-m1-mechanism.log`, a lone box and hull with the low end
+over their own edge and corner). Filed by D23 of `reviews/phys29-plan-review.md` (Addendum 2,
+shared features, delegated review, 2026-11-16).
+
+**Scope (D23).**
+- The core query above a small ε for single shapes. M2 measured the core path alone (clip and
+  hull frame, no handover): single-shape edges and corners meet PR 1's bars down to 3e-4 and
+  not at 1e-4 (a cuboid edge 82°, a triangle edge 0.58° with 5 of 72 through), so ε is at
+  least 3e-4 on today's core (`ci-logs/phys29-m2-rule-and-epsilon.log`).
+- Under ε, an `f64` closest-feature re-solve: from GJK's closest features, recompute the
+  closest points in `f64` from the `f32` inputs with `+ − × ÷ sqrt` only. A face gives the
+  face normal; an edge or a vertex the exact difference.
+- A segment inside a solid: a depenetration result with its own bar (never through, finite,
+  deterministic, no worse than today). A union-aware depth over overlapping parts is a
+  candidate to measure. Today compound parts entered at a seam go through in 1 to 33 of 72
+  cases at −1e-3 to −r/2, on main and under PHYS-29's D21 alike.
+- Rejected by the ruling: a lifted query, and a blanket face-normal fallback.
+
+**Milestone.** P4, off the P3b → P4 gate, as the reviewer recommends (a capsule reaches the
+band only when sunk by at least r − 1 cm; PHYS-25 PR B's mover queries at a core gap of about
+r; the soak yard has no reachable flush pair). The coordinator sets it. If PHYS-29's M3 finds a
+band entry in normal play, outside a spawn, it moves onto the gate.
+
+**Pins.** Its own `test-faults` token: it moves the core-results and local-frame hashes,
+PHYS-24's tripwires, and lists the hashes that move before the PR.
 
 ## Module rules for implementers
 

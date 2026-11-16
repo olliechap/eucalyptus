@@ -305,8 +305,9 @@ pub(crate) fn each_part_contact(
     };
     let seg = (sub(la, centre), sub(lb, centre));
     let cut = triclips();
-    let deep = if cut { f64::from(M_DEEP) } else { 0.0 };
-    let query = query_box(la, lb, f64::from(r + prediction) + deep);
+    // A part farther than the radius and the prediction from the segment's box has no contact
+    // within the prediction, clipped or not.
+    let query = query_box(la, lb, f64::from(r + prediction));
     // D4's box: the segment's box in the query frame, loosened as the cuboid clip is.
     let m = f64::from(r + prediction + M_DEEP);
     let k: Box64 = (
@@ -413,4 +414,71 @@ fn in_part_frame(
     };
     let flat = crate::query::hands_over(shape);
     hull_steps(&frame, shape, (pa, pb), r, prediction, handover, flat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_query_box_is_rounded_outward() {
+        // Bounds not representable in `f32` round away from the box, never into it, so no part
+        // within reach is culled by the rounding.
+        let lo = [0.1f64, -1e3 - 1e-6, 123.456_789_012];
+        let hi = [0.3f64, 1e3 + 1e-6, 987.654_321_098];
+        let b = outward(lo, hi);
+        for i in 0..3 {
+            assert!(
+                f64::from(b.mins[i]) <= lo[i] && f64::from(b.maxs[i]) >= hi[i],
+                "{b:?}"
+            );
+            assert!(
+                f64::from(b.mins[i].next_up()) > lo[i],
+                "not the nearest below: {b:?}"
+            );
+            assert!(
+                f64::from(b.maxs[i].next_down()) < hi[i],
+                "not the nearest above: {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shared_edge_is_cut_at_the_same_point_from_both_triangles() {
+        // Two triangles share the edge p–q, walked in opposite directions; the box's plane cuts
+        // it. Both clipped polygons must put the crossing at the same point, bit for bit (D4),
+        // so the mesh stays watertight after the clip.
+        let p = Vector::new(-3.1, 0.0, -0.7);
+        let q = Vector::new(2.9, 0.0, 0.53);
+        let a = Triangle::new(p, q, Vector::new(0.3, 0.0, 2.2));
+        let b = Triangle::new(q, p, Vector::new(-0.2, 0.0, -2.4));
+        let centre = [0.013, 0.0, -0.021];
+        let k: Box64 = ([-1.7, -1.0, -5.0], [1.3, 1.0, 5.0]);
+        let on_edge = |t: &Triangle| {
+            let mut pts = Vec::new();
+            clip_triangle(t, centre, &k, &mut |piece| {
+                for v in [piece.a, piece.b, piece.c] {
+                    pts.push(v);
+                }
+            });
+            // The crossings: points at the box's x planes.
+            let mut x: Vec<[u32; 3]> = pts
+                .into_iter()
+                .filter(|v| {
+                    (f64::from(v.x) - k.0[0]).abs() < 1e-6 || (f64::from(v.x) - k.1[0]).abs() < 1e-6
+                })
+                .map(|v| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()])
+                .collect();
+            x.sort_unstable();
+            x.dedup();
+            x
+        };
+        let (ea, eb) = (on_edge(&a), on_edge(&b));
+        let shared: Vec<_> = ea.iter().filter(|v| eb.contains(v)).collect();
+        assert_eq!(
+            shared.len(),
+            2,
+            "both crossings of p–q shared bit for bit: {ea:?} {eb:?}"
+        );
+    }
 }
