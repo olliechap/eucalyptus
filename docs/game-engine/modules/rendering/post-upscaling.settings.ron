@@ -332,6 +332,7 @@
             scope: Game,
             player: Machine,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -361,6 +362,7 @@
             scope: Game,
             player: Machine,
             phase: 4,
+            live: true,
             spec: "Public API sketch",
         ),
         (

@@ -18,10 +18,11 @@
   rule winning (POST-04, review). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
-  each off by default (POST-07, review). 19 of 30 settings live.
+  each off by default (POST-07, review).
+  scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
+  (POST-08, review). 21 of 30 settings live.
 - **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
-  generation, DRS, HDR output, wider-gamut grading and a GPU LUT
-  bake, post volumes, the rest of the `post.*` surface (`set_stack`,
+  generation, DRS, a wide-gamut display transform, post volumes, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter against the Harding test and the colour-vision matrices, from the
   [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
@@ -373,12 +374,170 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
-**Scope.** HDR10 and scRGB output, grading in a wider working space, a GPU LUT bake, authored LUTs in
-log space.
+**Goal.** The graded image can be sent to an HDR display, as scRGB on a float target or HDR10 on
+a 10-bit one, with white at paper white and highlights up to the display's peak. The grade is
+baked on the GPU, so a grade that changes every frame costs one compute dispatch; an authored
+LUT can work on scene light in log space; and contrast and saturation can work in Rec. 2020.
 
-**Spec.** Task slicing step 10.
+**Read first.**
+- Module spec: [Exposure and colour](../../modules/rendering/post-upscaling.md#exposure-and-colour),
+  `HdrOutput` and `ColorGrade` in the API sketch, What to build's grade and output items, task
+  slicing step 10.
+- `euc_post/src/color.rs` (`ColorGrade`, `grade_with_gains`, `bake_lut`, `CubeLut`, the
+  tonemappers), `feature.rs` (`prepare`'s LUT upload, `params_bytes`, the tonemap pass),
+  `shaders.rs` (`TONEMAP_WGSL`), `stack.rs` (`PAPER_WHITE`).
+- `euc_renderer`: `RendererDesc::output_format`, `Renderer::paper_white_nits`, the graph's
+  `import_texture` and `TextureWrite::Storage`.
+
+**Change.**
+- New `euc_post/src/output.rs`: `OutputMode`, `HdrOutput`, the PQ curve, the primaries matrices.
+- `color.rs`: `WorkingSpace`, `LutSpace`, two fields on `ColorGrade`, `fit_rec709`, the grade's
+  GPU parameters.
+- `shaders.rs`: `LUT_BAKE_WGSL`; the output transform and `pq_encode` in the tonemap pass; one
+  `vec4` on `PostParams`.
+- `feature.rs`: the bake pipeline and pass, the authored LUT as a 3D texture, the LUT as an
+  imported graph texture, the output encoding per target format.
+- `stack.rs`: `PostStack::output`; `r.post.hdr_mode`, `r.post.hdr_peak_nits` and
+  `r.post.paper_white`.
+- `agent_surface.rs`: `post_get_stack` reports the output.
+- `post-upscaling.settings.ron`: `r.post.hdr_mode` and `r.post.hdr_peak_nits` go live.
+- Docs: the module spec's Implementation status, `progress.md`.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **The mode follows the target.** HDR10 needs an `Rgb10a2Unorm` output and scRGB a float one;
+  asking for a mode the target cannot carry gives SDR, unchanged. Post never picks the target's
+  format: the client that owns the swapchain does.
+- **HDR is the SDR picture with its highlights expanded.** The grade and tonemapper still make a
+  display-linear image in 0..1. For HDR that image sits at paper white and is multiplied by
+  `1 + (headroom − 1)·m⁴` of its largest channel `m`, with `headroom` the peak over paper
+  white. So the dark and middle of the image are the SDR image exactly (middle grey moves by
+  under half a percent at a headroom of five), SDR white reaches the peak, hue holds, and "the
+  grade is the same in every mode" stays true. The spec's separate display-referred tone curve
+  is not built: none of the three tonemappers has an HDR form, and a second curve would make
+  the HDR and SDR pictures diverge in the midtones.
+- **The picture's gamut stays Rec. 709**, inside the Rec. 2020 container for HDR10. A
+  wide-gamut display transform needs a tonemapper that works in the wider space.
+- **The peak** is `r.post.hdr_peak_nits`, or the display's when that is 0. The RHI does not
+  report a display's HDR range yet, so `HdrOutput::display_peak_nits` is 1000 until whoever
+  owns the swapchain sets it.
+- **The LUT is baked only on the GPU.** `bake_lut` stays as the CPU reference and the test
+  oracle. The bake is a graph pass that writes the LUT as an imported texture, so the graph
+  orders it before the tonemap pass and culls nothing.
+- **A log LUT is log in, log out** over the grade's own shaper (−10 to +6.5 stops around middle
+  grey), applied before the tonemapper; a display LUT stays as it was, after it. The `.cube`
+  file does not say which it is, so `ColorGrade::lut_space` does.
+- **The wide working space is Rec. 2020**, not ACEScg: same white point as the scene and the
+  HDR10 container, so greys stay grey with no adaptation. Coming back, a colour outside
+  Rec. 709 is drawn to the gamut's edge along its own hue (`fit_rec709`) instead of each
+  channel clipping. The default stays Rec. 709, so every existing picture is unchanged.
+
+**API.**
+```rust
+// euc_post::output
+pub enum OutputMode { Sdr, Hdr10Pq, ScRgb }           // key(), parse(), fits(Format)
+pub struct HdrOutput { pub mode: OutputMode, pub peak_nits: f32, pub paper_white_nits: f32,
+    pub display_peak_nits: f32 }
+impl HdrOutput {
+    pub fn mode_for(&self, format: Format) -> OutputMode;
+    pub fn peak(&self) -> f32;
+    pub fn paper_white(&self) -> f32;
+    pub fn headroom(&self) -> f32;
+    pub fn expand(&self, c: [f32; 3]) -> [f32; 3];
+    pub fn nits(&self, c: [f32; 3]) -> [f32; 3];
+    pub fn encode(&self, mode: OutputMode, c: [f32; 3]) -> [f32; 3];
+}
+pub fn pq_encode(nits: f32) -> f32;
+pub fn pq_decode(signal: f32) -> f32;
+pub const REC709_TO_REC2020: [[f32; 3]; 3];
+pub const REC2020_TO_REC709: [[f32; 3]; 3];
+
+// euc_post::color
+pub enum WorkingSpace { Rec709, Rec2020 }
+pub enum LutSpace { Display, Log }
+pub struct ColorGrade { /* … */ pub lut_space: LutSpace, pub working_space: WorkingSpace }
+pub fn fit_rec709(c: [f32; 3]) -> [f32; 3];
+
+// euc_post
+pub struct PostStack { /* … */ pub output: HdrOutput }
+pub const GRADE_LUT: &str = "post.grade_lut";
+```
+
+**Steps.**
+1. `output.rs` with the CPU reference of the output transform.
+2. `ColorGrade`: the two fields (defaults keep today's behaviour), the log LUT before the
+   tonemapper, the wide space around contrast and saturation with `fit_rec709` on the way back.
+3. `LUT_BAKE_WGSL`: `grade_color` in WGSL, one compute dispatch of `ceil(n / 4)³` groups into a
+   3D `Rgba16Float` storage texture; the authored LUT is a 3D texture sampled between texel
+   centres. `ColorGrade::gpu_params` fills its uniform.
+4. `PostFeature`: when the grade or the LUT size changes, `prepare` readies the textures and
+   parameters and the first view built adds `post.lut_bake`; the tonemap pass reads the LUT
+   through the graph. `PostStats::lut_bakes` counts bakes as before.
+5. The tonemap pass's encoding becomes a code: linear, sRGB, scRGB or HDR10, from the output's
+   format and `HdrOutput::mode_for`.
+6. Settings, `post_get_stack`, docs.
+
+**Tests.**
+- `output.rs`: `pq_matches_the_standards_reference_points_and_round_trips`,
+  `the_primaries_matrices_keep_white_and_invert_each_other`,
+  `modes_parse_and_fall_back_to_sdr_on_a_target_that_cannot_carry_them`,
+  `the_expansion_keeps_the_middle_and_reaches_the_peak`, `each_mode_encodes_for_its_target`.
+- `color.rs`: `a_log_lut_works_on_scene_light_before_the_tonemapper` (one stop up in a log LUT is
+  twice the exposure), `the_wide_working_space_clips_saturated_colours_later`,
+  `fit_rec709_holds_luminance_and_leaves_colours_in_gamut_alone`, `gpu_params_carry_the_grade`.
+- `stack.rs`: `hdr_output_settings_apply_by_key`.
+- `tests/gpu.rs`:
+  - `the_gpu_bake_matches_the_cpu_grade`: six grades (each tonemapper, white balance, lift,
+    gamma and gain, a display LUT, a log LUT, the wide space) over swatches of four hues,
+    against the CPU bake of the same table, within 0.01 in sRGB;
+  - `the_lut_is_baked_only_when_the_grade_changes`;
+  - `scrgb_output_puts_white_at_paper_white_and_highlights_at_the_peak` (a float target);
+  - `hdr10_output_is_rec2020_with_the_pq_curve` (a 10-bit target, its texels unpacked in the
+    test);
+  - `hdr_asked_for_on_an_sdr_target_changes_nothing` (texel for texel), with the settings path.
+- Every earlier test passes unchanged, the grade test against the direct CPU grade included.
+
+**Settings.** `r.post.hdr_mode` and `r.post.hdr_peak_nits` get `live: true`
+(`r.post.paper_white` already is; post now reads it too).
+
+**Done when.**
+- `cargo test -p euc_post --features tools`
+- `cargo run -p xtask -- check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With the defaults (SDR, Rec. 709, a display LUT) the output is what it was.
+- The WGSL grade and the Rust grade are the same formulas, constant for constant.
+- The bake runs only when the grade or the size changes, never every frame for a steady grade.
+- No budget row changes: the spec's LUT bake figure (0.05 ms) has no bench yet.
+
+**Follow-ups (named, not in this WP).**
+- The UI on an HDR10 target: the renderer gives the UI a paper white only on a float output,
+  so the UI would be drawn un-encoded over a PQ image. Until the UI composite encodes for PQ, a
+  game should use scRGB.
+- The display's reported peak and primaries from the swapchain (the spec's interface request
+  to the RHI); `min_nits` and `display_primaries` on `HdrOutput`.
+- A wide-gamut display transform and tonemapper, and the spec's `GradeCurves`.
+- An HDR calibration page in player settings reads `HdrOutput`; nothing here draws one.
+
+**Built (review).** As above. The tonemap pass and the CPU reference agree on a float target
+within 0.03 plus 6% of the value across swatches from deep shadow to four stops over middle
+grey, and on a 10-bit target within 0.02 of the PQ signal; the brightest swatches reach between
+5 and 12.5 in scRGB (paper white is 2.5) and a PQ signal near the 1000 nit peak's 0.752. The
+GPU bake is within 0.01 (sRGB) of the CPU bake of the same table for all six grades.
+
+Differences from the text and limits:
+- Everything under "Decisions made here"; in particular HDR is highlight expansion of the SDR
+  picture, not a separate tone curve, and the gamut is Rec. 709.
+- The LUT is still one for the feature, shared by every view; a grade per view is POST-09's.
+- Run on lavapipe only. No HDR display has shown this output.
+
+Still open:
+- Person check: look at scRGB and HDR10 output on a real HDR display against the SDR picture,
+  and confirm the highlight expansion (its power of 4) or ask for a display-referred curve.
+- Person check: confirm the bounds of the HDR tests, which are lavapipe measurements with a
+  margin.
 
 ### POST-09 Post volumes and cinematic overrides
 

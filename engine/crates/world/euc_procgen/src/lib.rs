@@ -9,7 +9,9 @@
 //! caches key on, the node trait and registry, the context with its random streams, the sample
 //! lattice ([`GridRect`], [`TileKey`]) generation is laid out on (PROC-01), and the compiler
 //! ([`compile`]), which checks a graph against the registry and orders it for evaluation
-//! (PROC-02). The tiled evaluator and the node library arrive with their work packages.
+//! (PROC-02), and the tiled [`Evaluator`], which runs a compiled graph over a region on kernel
+//! jobs with an in-memory [`ProcCache`] (PROC-03). The node library arrives with its work
+//! packages.
 //!
 //! # Determinism
 //!
@@ -24,6 +26,8 @@ mod compile;
 mod context;
 mod domain;
 mod error;
+mod evaluator;
+mod field;
 mod graph;
 mod ids;
 mod node;
@@ -38,6 +42,11 @@ pub use compile::{
 pub use context::{EvalMode, GenContext};
 pub use domain::{GridRect, TileKey};
 pub use error::ProcError;
+pub use evaluator::{
+    CancelToken, EvalConfig, EvalRequest, Evaluator, GenOutput, GenStats, NodeStats, ProcCache,
+    TILE_SIZE_M,
+};
+pub use field::{Field, MAX_FIELD_SAMPLES};
 pub use graph::{Edge, ExposedParam, GraphHash, GraphMode, NodeInstance, ProcGraph};
 pub use ids::{EdgeId, NodeStableId, NodeTypeName, PinRef};
 pub use node::{

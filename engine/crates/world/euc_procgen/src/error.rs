@@ -65,4 +65,12 @@ pub enum ProcError {
     OfflineGraphAtRuntime,
     #[error("a resolution of {0} m is not a positive finite number")]
     BadResolution(f32),
+    #[error("field: {0}")]
+    Field(String),
+    #[error("node {node} would need {samples} samples in one piece; use smaller tiles, a smaller region or a coarser resolution")]
+    TooLarge { node: NodeStableId, samples: u64 },
+    #[error("the requested region is empty")]
+    EmptyRegion,
+    #[error("the run was cancelled")]
+    Cancelled,
 }

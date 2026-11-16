@@ -15,6 +15,7 @@ use crate::effects::{
 };
 use crate::exposure::ExposureSettings;
 use crate::exposure::{ExposureMode, PhysicalCamera};
+use crate::output::{HdrOutput, OutputMode, HDR_MODE, HDR_PEAK_NITS};
 use crate::profile::{PostProfileRules, ProfileViolation};
 
 /// `r.post.taa_gamma`: width of the TAA history clip box in standard deviations.
@@ -37,7 +38,7 @@ pub const SCALE: &str = "r.post.scale";
 
 /// `r.post.paper_white`: white in HDR, in nits. The renderer reads it
 /// (`euc_renderer::settings::PAPER_WHITE`) and hands it to the UI on a float output; the
-/// stack's own HDR output, which would scale paper-white scene values by it, is not built.
+/// stack's HDR output puts the graded image's white at it ([`HdrOutput`]).
 pub const PAPER_WHITE: &str = "r.post.paper_white";
 
 /// Every setting key the post feature reads.
@@ -62,6 +63,9 @@ pub const SETTINGS: &[&str] = &[
     VIGNETTE,
     LENS_FLARE,
     LENS_DIRT,
+    HDR_MODE,
+    HDR_PEAK_NITS,
+    PAPER_WHITE,
 ];
 
 /// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
@@ -170,6 +174,8 @@ pub struct PostStack {
     pub motion_blur: MotionBlurSettings,
     /// Chromatic aberration, vignette, flare, dirt and grain, each off by default.
     pub lens: LensSettings,
+    /// How the graded image is sent to the display (`r.post.hdr_mode`), SDR by default.
+    pub output: HdrOutput,
     pub grade: ColorGrade,
     /// Texels per side of the baked grading LUT (`r.post.lut_size`).
     pub lut_size: u32,
@@ -195,6 +201,7 @@ impl Default for PostStack {
             dof: DofSettings::default(),
             motion_blur: MotionBlurSettings::default(),
             lens: LensSettings::default(),
+            output: HdrOutput::default(),
             grade: ColorGrade::default(),
             lut_size: 33,
             debug: PostDebug::Off,
@@ -320,6 +327,18 @@ impl PostStack {
         match key {
             DOF_QUALITY => value.as_str().and_then(DofQuality::parse).is_some_and(|q| {
                 self.dof.quality = q;
+                true
+            }),
+            HDR_MODE => value.as_str().and_then(OutputMode::parse).is_some_and(|m| {
+                self.output.mode = m;
+                true
+            }),
+            HDR_PEAK_NITS => value.as_f64().is_some_and(|v| {
+                self.output.peak_nits = (v as f32).clamp(0.0, 10_000.0);
+                true
+            }),
+            PAPER_WHITE => value.as_f64().is_some_and(|v| {
+                self.output.paper_white_nits = (v as f32).clamp(80.0, 500.0);
                 true
             }),
             TAA_GAMMA => value.as_f64().is_some_and(|v| {
@@ -520,6 +539,34 @@ mod tests {
         stack.set_camera(camera);
         assert_eq!(stack.exposure.mode, ExposureMode::PhysicalCamera(camera));
         assert_eq!(stack.dof.camera, camera);
+    }
+
+    #[test]
+    fn hdr_output_settings_apply_by_key() {
+        let mut stack = PostStack::default();
+        assert_eq!(stack.output.mode, OutputMode::Sdr);
+        for key in [HDR_MODE, HDR_PEAK_NITS, PAPER_WHITE] {
+            assert!(SETTINGS.contains(&key), "{key}");
+        }
+        assert!(stack.apply_setting(HDR_MODE, &SettingValue::Text("hdr10".into())));
+        assert_eq!(stack.output.mode, OutputMode::Hdr10Pq);
+        assert!(stack.apply_setting(HDR_MODE, &SettingValue::Text("scrgb".into())));
+        assert_eq!(stack.output.mode, OutputMode::ScRgb);
+        assert!(!stack.apply_setting(HDR_MODE, &SettingValue::Text("dolby".into())));
+        assert!(stack.apply_setting(HDR_PEAK_NITS, &SettingValue::Float(1500.0)));
+        assert_eq!(stack.output.peak(), 1500.0);
+        assert!(stack.apply_setting(HDR_PEAK_NITS, &SettingValue::Float(0.0)));
+        assert_eq!(stack.output.peak(), stack.output.display_peak_nits);
+        assert!(stack.apply_setting(PAPER_WHITE, &SettingValue::Float(300.0)));
+        assert_eq!(stack.output.paper_white_nits, 300.0);
+        assert!(stack.apply_setting(PAPER_WHITE, &SettingValue::Float(5000.0)));
+        assert_eq!(
+            stack.output.paper_white_nits, 500.0,
+            "clamped to the setting's range"
+        );
+        // The competitive profile has no rule about the output: HDR stays the player's choice.
+        stack.set_profile(PostProfile::Competitive);
+        assert_eq!(stack.output.mode, OutputMode::ScRgb);
     }
 
     #[test]
