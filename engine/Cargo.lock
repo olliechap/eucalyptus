@@ -992,6 +992,7 @@ dependencies = [
  "euc_asset_db",
  "euc_asset_format",
  "euc_audio_codec",
+ "euc_ddc",
  "euc_io",
  "euc_kernel",
  "euc_memory",
@@ -1167,6 +1168,14 @@ dependencies = [
  "zstd",
  "zstd-safe",
  "zstd-sys",
+]
+
+[[package]]
+name = "euc_ddc"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

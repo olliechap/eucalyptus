@@ -2764,3 +2764,221 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
         "3ddbff73a0afb637405c61c962215f0c722214b2dacf065b17681e22ac82e662"
     );
 }
+
+/// A cooker for `project` with the shared cache at `share` (APIPE-09).
+#[cfg(feature = "mesh")]
+fn shared_cooker(project: &Project, share: &str, write: bool) -> Result<Cooker, crate::AssetError> {
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        ddc_local_max_gb: 1,
+        ddc_shared_url: share.into(),
+        ddc_shared_write: write,
+        ..PipelineSettings::default()
+    };
+    Cooker::with_settings(&project.0, &project.content(), settings)
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn shared_cache_serves_a_second_machine() {
+    // Two projects stand in for two machines with the same content and their own local caches.
+    let ci = Project::new("shared-ci");
+    let dev = Project::new("shared-dev");
+    let share = Project::new("shared-share");
+    fill(&ci);
+    let url = share.0.to_str().unwrap().to_string();
+    let cook = |cooker: &Cooker, project: &Project| {
+        cooker
+            .cook(
+                &mut project.db(),
+                &CookTarget::pc_client(),
+                CookMode::Development,
+                None,
+            )
+            .unwrap()
+    };
+
+    // The CI machine writes: every entry it stores goes to the share.
+    let first = cook(&shared_cooker(&ci, &url, true).unwrap(), &ci);
+    assert!(first.errors().is_empty(), "{:?}", first.errors());
+    assert!(first.ddc.puts > 0);
+    assert_eq!(first.ddc.shared_puts, first.ddc.puts);
+    assert_eq!(first.shared_cache, Some((url.clone(), true)));
+    assert!(first.lines().iter().any(|l| l.contains("read and write")));
+
+    // The developer machine has the same checkout: the sources and their `.meta` files, which
+    // carry the asset ids the keys are built from.
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    copy_dir(&ci.content(), &dev.content());
+
+    // It reads: nothing cooks, every entry comes down, nothing goes up.
+    let count = |dir: &Path| -> usize {
+        std::fs::read_dir(dir.join("v1/entries"))
+            .unwrap()
+            .flatten()
+            .map(|shard| std::fs::read_dir(shard.path()).unwrap().count())
+            .sum()
+    };
+    let before = count(&share.0);
+    let second = cook(&shared_cooker(&dev, &url, false).unwrap(), &dev);
+    assert!(second.errors().is_empty(), "{:?}", second.errors());
+    assert_eq!(second.ddc.misses, 0, "{:?}", second.ddc);
+    assert_eq!(second.ddc.puts, 0);
+    assert_eq!(second.ddc.shared_hits, first.ddc.puts);
+    assert_eq!(second.ddc.shared_puts, 0);
+    assert!(second.ddc.bytes_down > 0);
+    assert_eq!(count(&share.0), before);
+    assert!(second.artifacts().all(|a| a.cache_hit));
+    let hashes = |report: &crate::CookReport| -> Vec<ContentHash> {
+        report.artifacts().map(|a| a.hash).collect()
+    };
+    assert_eq!(hashes(&first), hashes(&second));
+
+    // The entries are local now: a third cook does not touch the share.
+    let third = cook(&shared_cooker(&dev, &url, false).unwrap(), &dev);
+    assert_eq!((third.ddc.misses, third.ddc.shared_hits), (0, 0));
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn shared_cache_write_policy() {
+    let project = Project::new("shared-policy");
+    fill(&project);
+    let missing = project.0.join("no-such-share");
+    let missing = missing.to_str().unwrap();
+
+    // A read-only machine that cannot reach the share cooks locally and says so.
+    let cooker = shared_cooker(&project, missing, false).unwrap();
+    assert!(cooker.shared_cache_warning().unwrap().contains("not there"));
+    let report = cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    assert!(report.errors().is_empty());
+    assert_eq!(report.shared_cache, None);
+    assert!(report
+        .lines()
+        .iter()
+        .any(|l| l.starts_with("warning shared cache:")));
+    assert!(
+        !Path::new(missing).exists(),
+        "a reader does not make the share"
+    );
+
+    // An address this build cannot open is the same warning for a reader, and an error for a
+    // writer, as is writing with no address.
+    let s3 = shared_cooker(&project, "s3://bucket/ddc", false).unwrap();
+    assert!(s3.shared_cache_warning().unwrap().contains("not built"));
+    assert!(shared_cooker(&project, "s3://bucket/ddc", true).is_err());
+    assert!(shared_cooker(&project, "", true).is_err());
+
+    // A writer makes a missing folder share.
+    shared_cooker(&project, missing, true).unwrap();
+    assert!(Path::new(missing).is_dir());
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn double_cook_passes_the_built_in_steps_and_writes_nothing() {
+    let project = Project::new("double");
+    fill(&project);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let report = cooker
+        .double_cook(&mut db, &CookTarget::pc_client())
+        .unwrap();
+    assert!(report.ok(), "{:?}", report.mismatches);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.sources, 6);
+    assert!(report.artifacts >= report.sources);
+    assert!(report.lines()[0].contains("0 determinism mismatches"));
+    let stats = cooker.ddc().stats();
+    assert_eq!((stats.puts, stats.hits, stats.entries), (0, 0, 0));
+
+    // A source that fails both times is a content error, not a determinism one.
+    project.write("props/broken.gltf", b"{ not gltf");
+    let report = cooker
+        .double_cook(&mut db, &CookTarget::pc_client())
+        .unwrap();
+    assert!(report.ok());
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(report.errors[0].starts_with("props/broken.gltf"));
+}
+
+/// The harness gate: a step whose output is not a function of its inputs is caught.
+#[test]
+fn a_nondeterministic_processor_is_caught() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::{CookCtx, CookStep, StepError, StepInputs};
+
+    /// Appends how many times it has run: what a clock or an unseeded RNG does to a cook.
+    struct Drifts(AtomicU64);
+    impl CookStep for Drifts {
+        fn name(&self) -> &'static str {
+            "test.drifts"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
+            let mut out = ctx.input("mesh")?.to_vec();
+            out.extend(self.0.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+            Ok(out)
+        }
+    }
+    struct Honest;
+    impl CookStep for Honest {
+        fn name(&self) -> &'static str {
+            "test.honest"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String> {
+            let doubled = ctx.par_map(ctx.input("mesh")?, |b| b.wrapping_mul(2));
+            Ok(doubled)
+        }
+    }
+
+    let project = Project::new("drift");
+    let settings = PipelineSettings {
+        local_parallelism: 3,
+        verify_sample_pct: 100,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let runner = cooker.step_runner();
+    let mesh: Vec<u8> = (0..200).collect();
+    let inputs = StepInputs::new().with("mesh", &mesh);
+
+    let err = runner.run(&Drifts(AtomicU64::new(0)), &inputs).unwrap_err();
+    assert!(matches!(err, StepError::NonDeterministic { .. }), "{err}");
+    assert_eq!(cooker.ddc().stats().puts, 0, "a bad step is never cached");
+    assert!(!runner
+        .double_cook(&Drifts(AtomicU64::new(0)), &inputs)
+        .unwrap()
+        .same());
+    let as_cook_error: crate::AssetError = err.into();
+    assert!(as_cook_error.to_string().contains("not deterministic"));
+
+    // The honest step passes, lands in the cooker's cache and is served from it.
+    let out = runner.run(&Honest, &inputs).unwrap();
+    assert_eq!((out.cache_hit, out.verified), (false, Some(true)));
+    assert!(cooker.ddc().contains(&out.key));
+    assert!(runner.run(&Honest, &inputs).unwrap().cache_hit);
+}

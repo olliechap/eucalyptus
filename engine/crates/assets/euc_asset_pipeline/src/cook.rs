@@ -36,7 +36,7 @@ use crate::collider_cook::{
     collider_host_math_hex, collider_key, cook_collider, ColliderAssetSettings,
     ColliderCookSettings, CollisionMode,
 };
-use crate::ddc::{CacheKey, DdcStats, DerivedDataCache};
+use crate::ddc::{open_shared, CacheKey, DdcStats, DerivedDataCache, StepRunner};
 use crate::ir::{AlphaMode, MaterialIr, NodeIr, SkeletonIr, TextureRef, TextureUsage};
 #[cfg(feature = "mesh")]
 use crate::ir::{SceneIr, TextureSource};
@@ -254,6 +254,10 @@ pub struct CookReport {
     pub validation: ValidationReport,
     /// Cache counters for this cook.
     pub ddc: DdcStats,
+    /// The shared cache this cook read (`ddc.shared_url`), and whether it wrote to it.
+    pub shared_cache: Option<(String, bool)>,
+    /// Why the shared cache was not used, when `ddc.shared_url` is set and it could not be.
+    pub shared_cache_warning: Option<String>,
     pub package: Option<PathBuf>,
     /// The runtime registry beside the package ([`REGISTRY_FILE`]).
     pub registry: Option<PathBuf>,
@@ -267,6 +271,40 @@ pub struct CookReport {
     /// The host maths fingerprint the hull and decompose collider steps were keyed on
     /// (APIPE-15), in hex.
     pub host_math_collider: String,
+}
+
+/// What [`Cooker::double_cook`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DoubleCookReport {
+    pub target: String,
+    /// Sources cooked twice.
+    pub sources: usize,
+    /// Artifacts the first cook produced.
+    pub artifacts: usize,
+    /// One line per source whose two cooks differ. Any line blocks a release.
+    pub mismatches: Vec<String>,
+    /// Sources that failed the same way both times: content errors, not determinism ones.
+    pub errors: Vec<String>,
+}
+
+impl DoubleCookReport {
+    pub fn ok(&self) -> bool {
+        self.mismatches.is_empty()
+    }
+
+    /// Short lines for a terminal.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!(
+            "double cook for {}: {} sources, {} artifacts, {} determinism mismatches",
+            self.target,
+            self.sources,
+            self.artifacts,
+            self.mismatches.len()
+        )];
+        out.extend(self.mismatches.iter().map(|m| format!("mismatch {m}")));
+        out.extend(self.errors.iter().map(|e| format!("error {e}")));
+        out
+    }
 }
 
 impl CookReport {
@@ -292,6 +330,26 @@ impl CookReport {
             self.ddc.hits,
             self.ddc.misses
         )];
+        if let Some((address, write)) = &self.shared_cache {
+            out.push(format!(
+                "shared cache {address} ({}): {} hits, {} misses, {} uploads, {} bytes down, \
+                 {} bytes up, {} errors",
+                if *write {
+                    "read and write"
+                } else {
+                    "read only"
+                },
+                self.ddc.shared_hits,
+                self.ddc.shared_misses,
+                self.ddc.shared_puts,
+                self.ddc.bytes_down,
+                self.ddc.bytes_up,
+                self.ddc.shared_errors + self.ddc.shared_corrupt
+            ));
+        }
+        if let Some(warning) = &self.shared_cache_warning {
+            out.push(format!("warning shared cache: {warning}"));
+        }
         let paths: BTreeMap<AssetId, &str> = self
             .sources
             .iter()
@@ -422,6 +480,8 @@ pub struct Cooker {
     content_root: PathBuf,
     ddc: Arc<DerivedDataCache>,
     settings: PipelineSettings,
+    /// Why `ddc.shared_url` is set but not in use (a read-only machine that cannot reach it).
+    shared_warning: Option<String>,
     jobs: JobSystem,
     gate: Arc<MemoryGate>,
     #[cfg(feature = "mesh")]
@@ -572,11 +632,31 @@ impl Cooker {
         content_root: &Path,
         settings: PipelineSettings,
     ) -> Result<Self, AssetError> {
-        let ddc = DerivedDataCache::open_project(project_root, settings.ddc_max_bytes())?;
+        let mut ddc = DerivedDataCache::open_project(project_root, settings.ddc_max_bytes())?;
+        // A machine that writes to the shared cache needs it: a CI cook that silently filled
+        // nothing would look healthy. A machine that only reads cooks locally without it and
+        // says so in the report.
+        let mut shared_warning = None;
+        match open_shared(
+            &settings.ddc_shared_url,
+            project_root,
+            settings.ddc_shared_write,
+        ) {
+            Ok(Some(shared)) => ddc = ddc.with_shared(shared, settings.ddc_shared_write),
+            Ok(None) if settings.ddc_shared_write => {
+                return Err(AssetError::Ddc(
+                    "ddc.shared_write is on, but ddc.shared_url is empty".into(),
+                ))
+            }
+            Ok(None) => {}
+            Err(err) if settings.ddc_shared_write => return Err(err.into()),
+            Err(err) => shared_warning = Some(format!("{err}; cooking with the local cache")),
+        }
         Ok(Self {
             project_root: project_root.to_path_buf(),
             content_root: content_root.to_path_buf(),
             ddc: Arc::new(ddc),
+            shared_warning,
             jobs: JobSystem::new(settings.workers()),
             gate: Arc::new(MemoryGate::new(settings.memory_cap_bytes())),
             settings,
@@ -614,6 +694,29 @@ impl Cooker {
 
     pub fn ddc(&self) -> &DerivedDataCache {
         &self.ddc
+    }
+
+    /// Why the shared cache `ddc.shared_url` names is not in use, if it is set and could not
+    /// be opened.
+    pub fn shared_cache_warning(&self) -> Option<&str> {
+        self.shared_warning.as_deref()
+    }
+
+    /// A runner for cook and bake steps outside the built-in ones (procedural generation
+    /// nodes, HLOD, lightmaps, impostors, cluster builds): it shares this cooker's cache, local
+    /// and shared, its workers and `cook.verify_sample_pct`, and keys per-host steps on this
+    /// host's triple and maths fingerprint.
+    pub fn step_runner(&self) -> StepRunner {
+        let host = format!(
+            "{}-{} {}",
+            std::env::consts::ARCH,
+            std::env::consts::OS,
+            host_math_hex()
+        );
+        StepRunner::new(Arc::clone(&self.ddc))
+            .with_verify_pct(self.settings.verify_sample_pct)
+            .with_workers(self.settings.workers())
+            .with_host_tag(host.as_bytes())
     }
 
     /// The memory gate's peak and waits since the cooker opened (`cook.max_memory_gb`).
@@ -763,14 +866,14 @@ impl Cooker {
             mode,
             sources,
             validation,
-            ddc: DdcStats {
-                hits: after.hits - before.hits,
-                misses: after.misses - before.misses,
-                puts: after.puts - before.puts,
-                corrupt: after.corrupt - before.corrupt,
-                evictions: after.evictions - before.evictions,
-                ..after
-            },
+            ddc: after.since(&before),
+            shared_cache: self.ddc.shared(),
+            shared_cache_warning: self.shared_warning.clone().or_else(|| {
+                self.ddc.shared_offline().then(|| {
+                    "it stopped answering during the cook; the rest cooked with the local cache"
+                        .to_string()
+                })
+            }),
             package: None,
             registry: None,
             manifest: None,
@@ -857,14 +960,8 @@ impl Cooker {
         plain.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// Cooks the given sources (already registered) and records the results in the
-    /// database: sub-assets, reference edges, metrics and cooked hashes.
-    pub fn cook_sources(
-        &self,
-        db: &mut AssetDb,
-        ids: &[AssetId],
-        target: &CookTarget,
-    ) -> Result<Vec<SourceCook>, AssetError> {
+    /// The cook jobs for the given sources: each with its bytes read.
+    fn jobs_for(&self, db: &AssetDb, ids: &[AssetId]) -> Result<Vec<Job>, AssetError> {
         let mut jobs = Vec::new();
         for id in ids {
             let Some(record) = db.get(*id) else { continue };
@@ -884,6 +981,81 @@ impl Cooker {
                 bytes,
             });
         }
+        Ok(jobs)
+    }
+
+    /// The determinism job: cooks every source for `target` twice past the cache, once on one
+    /// thread and once across the cook workers, and lists every source whose artifacts
+    /// differ. It reads and writes no cache entry and records nothing in the database, so it
+    /// checks the steps themselves and not what an earlier cook left behind.
+    /// `cook.verify_sample_pct` does the same for a share of the sources inside a normal cook.
+    pub fn double_cook(
+        &self,
+        db: &mut AssetDb,
+        target: &CookTarget,
+    ) -> Result<DoubleCookReport, AssetError> {
+        let ids = self.register_sources(db)?;
+        let fresh = Arc::new(Ctx {
+            fresh: true,
+            ..self.context(db, target)
+        });
+        // Only the hashes are kept: two whole cooks of a large project would not fit in memory.
+        type Hashes = (String, Vec<(AssetId, ContentHash)>, Option<String>);
+        let pass = |serial: bool| -> Result<Vec<Hashes>, AssetError> {
+            let ctx = Arc::clone(&fresh);
+            Ok(self
+                .jobs
+                .for_each_chunk(self.jobs_for(db, &ids)?, 1, serial, move |chunk| {
+                    chunk
+                        .into_iter()
+                        .map(|job| {
+                            let cooked = cook_one(&ctx, job);
+                            let hashes = cooked.artifacts.iter().map(|a| (a.id, a.hash)).collect();
+                            (cooked.path, hashes, cooked.error)
+                        })
+                        .collect()
+                }))
+        };
+        let first = pass(true)?;
+        let second = pass(false)?;
+        let mut report = DoubleCookReport {
+            target: target.name.clone(),
+            sources: first.len(),
+            artifacts: first.iter().map(|(_, hashes, _)| hashes.len()).sum(),
+            mismatches: Vec::new(),
+            errors: Vec::new(),
+        };
+        for ((path, a, a_err), (_, b, b_err)) in first.into_iter().zip(second) {
+            match (a_err, b_err) {
+                (None, None) if a == b => {}
+                (None, None) => {
+                    let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count()
+                        + a.len().abs_diff(b.len());
+                    report.mismatches.push(format!(
+                        "{path}: {differ} of {} artifacts differ between two cooks",
+                        a.len().max(b.len())
+                    ));
+                }
+                (Some(x), Some(y)) if x == y => report.errors.push(format!("{path}: {x}")),
+                (x, y) => report.mismatches.push(format!(
+                    "{path}: one cook {}, the other {}",
+                    x.map_or("passed".into(), |e| format!("failed ({e})")),
+                    y.map_or("passed".into(), |e| format!("failed ({e})")),
+                )),
+            }
+        }
+        Ok(report)
+    }
+
+    /// Cooks the given sources (already registered) and records the results in the
+    /// database: sub-assets, reference edges, metrics and cooked hashes.
+    pub fn cook_sources(
+        &self,
+        db: &mut AssetDb,
+        ids: &[AssetId],
+        target: &CookTarget,
+    ) -> Result<Vec<SourceCook>, AssetError> {
+        let jobs = self.jobs_for(db, ids)?;
         if self.settings.execution == CookExecution::Farm {
             return Err(AssetError::Cook(
                 "cook.execution is farm, but no cook farm is set up; use auto or local".into(),
@@ -1028,7 +1200,7 @@ impl Record {
             w.str(name);
             w.put(sub);
             w.put(&id.to_bytes());
-            w.put(&key.0 .0);
+            w.put(&key.0);
         }
         w.len(self.metrics.len());
         for (k, v) in &self.metrics {
@@ -1054,7 +1226,7 @@ impl Record {
                 r.str()?,
                 r.get()?,
                 AssetId::from_bytes(r.get()?),
-                CacheKey(ContentHash(r.get()?)),
+                CacheKey(r.get()?),
             ));
         }
         let n = r.len(12)?;
@@ -1081,7 +1253,7 @@ fn source_key(ctx: &Ctx, job: &Job) -> CacheKey {
         .flat_map(|(k, v)| format!("{k}={v:?};").into_bytes())
         .collect();
     let mut key = CacheKey::builder("cook", COOK_VERSION)
-        .hash("source", ContentHash::of(&job.bytes))
+        .hash("source", ContentHash::of(&job.bytes).0)
         // Output ids derive from the asset id, and a texture's usage from its path.
         .input("asset", job.id.to_bytes().as_slice())
         .input("path", job.path.as_bytes())

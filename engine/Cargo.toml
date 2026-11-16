@@ -16,6 +16,7 @@ members = [
     "crates/assets/euc_io",
     "crates/assets/euc_compress",
     "crates/assets/euc_asset_format",
+    "crates/assets/euc_ddc",
     "crates/assets/euc_asset_pipeline",
     "crates/rendering/euc_rhi",
     "crates/rendering/euc_renderer",
@@ -113,6 +114,7 @@ euc_asset_db = { path = "crates/assets/euc_asset_db" }
 euc_io = { path = "crates/assets/euc_io" }
 euc_compress = { path = "crates/assets/euc_compress" }
 euc_asset_format = { path = "crates/assets/euc_asset_format" }
+euc_ddc = { path = "crates/assets/euc_ddc" }
 # Opus is a default feature of the audio crates and the asset pipeline (AUD-12); each workspace
 # crate names the features it needs, so a game that turns Opus off is not overruled here.
 euc_asset_pipeline = { path = "crates/assets/euc_asset_pipeline", default-features = false }
