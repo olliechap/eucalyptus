@@ -18,6 +18,11 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
+///
+/// PHYS-29's four tokens nest. `rebase` off turns off the whole of PHYS-29: a composite takes
+/// PHYS-24's path, so `triclip`, `hullshift` and `handover` are off with it (each asks
+/// `rebases()` first). `triclip`, `hullshift` and `handover` each turn off only their own change,
+/// with the other two and the rebase on. PHYS-24's `phys24` and `clip` imply `rebase`.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }

@@ -871,10 +871,13 @@ fixed-input regression tests; no PR has to change them.
   local-frame hash and the new trimesh core hash (each the same in debug and release) and
   the wedge pinch (5.4e-7 m in x and 3.0e-6 m in z from the core query, then 2.2e-8 and
   7.5e-8 m from the clip, each kept under its switch). No other pin in the workspace moved.
-  Expected to move in PHYS-29: only the trimesh core hash, under `rebase` (and under `triclip`
+  (Superseded by PHYS-29's matrix:) Expected to move in PHYS-29: only the trimesh core hash, under `rebase` (and under `triclip`
   if T4's triangle clip lands), and under `handover` only the hashes D13 lists in advance; with
   `rebase` and `triclip` on, the core-results hash, the local-frame hash, the wedge pin and
   Class A do not move. Any other pin that moves goes to the reviewer.
+  Corrected by PHYS-29 (`ci-logs/phys29-pin-matrix.log`): the pins that move in PHYS-29 are
+  the trimesh core hash, and under `hullshift` the core-results and local-frame hashes; the
+  wedge pinch and Class A do not move.
 - Mutations (`ci-logs/phys24-pr1-fix-mutations.log`): 33 of 34 on `43c53e50`; the miss,
   `core_contact`'s own handover, was closed by adding a trimesh wall to the core-results hash
   in `e14a054c`, where both handover rows were rerun and caught by the hashes only; the other
@@ -1193,8 +1196,13 @@ recheck before merge.
   ε, the crossing rule in `f64`, and no ShapeRef or cooked shape becoming a half-space or a lone
   triangle. Mutations: `ci-logs/phys29-mutations.log`. Measurements M1 to M4 and D14/D31 are
   in `ci-logs/phys29-*.log`.
-- Pins: only the trimesh core hash moves, attributed per token, and the new shared-feature
-  hash; the matrix is in the PR.
+- Tokens (`EUC_PHYSICS_BEFORE`) nest: `rebase` off is the whole of PHYS-29 off, so `triclip`,
+  `hullshift` and `handover` go with it; each of those three alone turns off only its own change.
+- Pins (`ci-logs/phys29-pin-matrix.log`): the trimesh core hash moves (under `rebase`,
+  `triclip` and `handover`), and under `hullshift` the core-results and local-frame hashes;
+  with every token off each returns to main's value. The wedge pinch and Class A do not move.
+  The composite-scene hash and the shared-feature hash are new in PHYS-29, not pre-existing
+  pins that moved; with `rebase` off they give PHYS-24's composite path.
 
 ### PHYS-30 A single shape's core query down to the exact gap
 
