@@ -26,7 +26,9 @@
   both inside the grid.
 - Weather-driven `WindField` (WTHR-05, review): a prevailing wind drawn from the climate's wind
   rose each six game hours, scaled per region by the weather, cross-faded between epochs; pure.
-- **Missing:** wetness, snow, replication, the agent surface. Settings: 15 keys, 7 live (there
+- `SurfaceWetness` (WTHR-07, review): per-region wetness, puddles, snow depth and mud that build
+  up under the grid's weather and dry under sun, wind and warmth; a pure `WetnessModel::step`.
+- **Missing:** the wetness clipmap and shelter, replication, the agent surface. Settings: 15 keys, 7 live (there
   are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
@@ -720,11 +722,111 @@ its own.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-04 | todo |
+| P4 | S | WTHR-04 | review |
 
-**Scope.** Per-region wetness that accumulates and dries. Gate: unit tests.
+**Goal.** The ground remembers the weather: per region, how wet, puddled, snowy and muddy it is,
+building up under rain and snow and drying under sun, wind and warmth.
 
-**Spec.** Task slicing step 7.
+**Read first.** Module spec: "Surface wetness, puddles and snow", "What to build" item 10, the
+surfaces block of "Public API sketch", the wetness note under "Performance budgets" (P4 is the
+coarse path), ENV-D4. Code: `euc_weather/src/grid.rs`, `plugin.rs`.
+
+**Change.** `euc_weather`: new `src/wetness.rs`, re-exported; `plugin.rs` updates a
+`SurfaceWetness` resource after the grid and the wind. New `tests/wetness.rs`.
+
+**API.**
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct SurfaceSample { pub wetness: f32, pub puddle: f32, pub snow_m: f32, pub mud: f32, pub exposure: f32 }
+pub struct WetnessDrivers { pub sun_elevation_deg: f32, pub wind_speed_m_s: f32 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+pub struct WetnessModel { pub saturation_mm, puddle_capacity_mm, puddle_drain_mm_per_h,
+    evaporation_mm_per_h, shade_evaporation, snow_below_c, snow_m_per_mm, snow_cap_m,
+    melt_mm_per_h_per_c, mud_rise_h, mud_fall_h: f32 }
+impl WetnessModel {
+    pub fn evaporation_mm_per_h(&self, weather: &WeatherState, wind_speed_m_s: f32,
+                                sun_elevation_deg: f32, exposure: f32) -> f32;
+    pub fn step(&self, surface: SurfaceSample, weather: &WeatherState, wind_speed_m_s: f32,
+                sun_elevation_deg: f32, dt_s: f32) -> SurfaceSample;
+}
+pub const WETNESS_STEP_MIN_S: f64 = 1.0; pub const WETNESS_STEP_MAX_S: f64 = 300.0;
+pub const WETNESS_CATCH_UP_LIMIT_S: f64 = 7.0 * 86_400.0;
+pub struct SurfaceWetness { /* one SurfaceSample per region */ }   // Resource
+impl SurfaceWetness {
+    pub fn new(model: WetnessModel) -> Self;   pub fn model(&self) -> &WetnessModel;
+    pub fn update(&mut self, grid: &WeatherGrid, drivers: WetnessDrivers);
+    pub fn region(&self, id: RegionId) -> Option<SurfaceSample>;
+    pub fn set_region(&mut self, id: RegionId, surface: SurfaceSample);
+    pub fn sample(&self, pos: WorldPos) -> SurfaceSample;
+    pub fn sample_coarse(&self, pos: WorldPos) -> SurfaceSample;
+    pub fn at_s(&self) -> f64;
+}
+```
+
+**Steps.**
+1. `WetnessModel::step` is the whole model, pure, in millimetres of water: precipitation times
+   exposure falls as water above `snow_below_c` and as snow at or below it; lying snow melts by
+   degrees above it; water soaks the ground up to `saturation_mm`, then fills puddles up to
+   `puddle_capacity_mm`; puddles drain; evaporation (dry air, sun under the cloud, wind,
+   warmth; a share of it in shade) takes water from puddles first; mud follows soaked ground
+   slowly and firms up more slowly.
+2. `SurfaceWetness::update` integrates every region from its time to the grid's, under the grid's
+   weather now (fronts and overrides included) and each region's wind factor: nothing until
+   `WETNESS_STEP_MIN_S` has passed, steps of at most `WETNESS_STEP_MAX_S`, and no integration
+   over a jump of more than a week or back in time.
+3. `sample_coarse` blends the four nearest regions like the weather. `sample` is the same until
+   the clipmap (WTHR-09). Exposure is 1 everywhere until the shelter mask (WTHR-09).
+4. The plugin updates a `SurfaceWetness` in the world after the grid and the wind, with the sun's
+   elevation from `CelestialState` and the prevailing wind speed from a following `WindField`.
+
+**Tests.** `tests/wetness.rs`:
+- `rain_wets_the_ground_then_fills_puddles` (gate, accumulation).
+- `the_ground_dries_when_the_rain_stops` (gate, drying): puddles first, then the ground; each of
+  sun, wind, warmth and dry air speeds it; cloud and night slow it.
+- `sheltered_ground_stays_dry_and_dries_in_the_shade` (the spec's exposure 0 case).
+- `snow_lies_below_freezing_and_melts_into_the_ground`.
+- `a_step_is_pure_and_in_range_whatever_it_is_given`: 20k seeded cases with NaN and infinities.
+- `regions_under_a_storm_get_wet_and_the_rest_stay_dry`.
+- `the_surface_integrates_the_same_whatever_the_update_rate`.
+- `a_set_clock_does_not_flood_or_bake_the_ground`.
+- `the_model_reads_from_ron_and_keeps_its_defaults`.
+- `the_plugin_wets_the_ground_under_the_grids_rain`.
+
+**Settings.** None. `env.wetness_hz` and `env.server_precise_wetness` are the clipmap's (WTHR-09).
+
+**Done when.** `cargo test -p euc_weather` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `step` is pure; no clipmap, no shelter payload and no terrain dependency arrived early.
+
+**Built (review).** As the text. Provisional on: WTHR-01 to WTHR-05 (review).
+- **Wetness is integrated state, not a pure function of the snapshot.** ENV-D4 and the spec's
+  networking section say wetness is not sent because it is a function of replicated state. It
+  is a function of the weather's history, so a client that joins late, or a server restored
+  from a save without it, starts dry and only converges as the ground wets and dries. The
+  coarse values are small (five numbers a region); WTHR-06 should decide whether the snapshot
+  or the join message carries them. `set_region` and serde on `SurfaceSample` are there for
+  it. This is the one place the spec's claim does not hold as built.
+- **The model's numbers are data, not settings or constants.** `WetnessModel` is a serde and
+  `Reflect` struct with temperate defaults, so a game with other ground sets its own; no key
+  was added to the settings file.
+- **Game seconds, with a floor on the step.** At a 1:1 clock the surface integrates once a game
+  second (the spec's 1 Hz region rate); on a fast clock every tick. Results for one tick
+  sequence are bit-identical; different cadences agree to about 1e-3 under steady weather
+  (tested), not to the bit, because each step reads the weather as it is at the update.
+- **Every region is stepped on each integration**, so the cost grows with the region count: fine
+  for P4 maps (64 to a few hundred regions); the 10,240-region grid needs the dirty-region
+  treatment WTHR-11 gives the wind. Not measured against the 0.05 ms row.
+- **Exposure is carried per region** and is 1 until WTHR-09 reads the shelter mask; `step`
+  already honours it (rain and sun scale with it), which is what the spec's "drying under
+  exposure 0" unit case tests.
+- **Dust**, which the spec's scope lists beside mud, is not built: no WP or API names it.
+- **Mutations run, with the tests that fail:** rain ignoring exposure (`sheltered_ground_…`); no
+  evaporation (`the_ground_dries_…`, `regions_under_a_storm_…`, `sheltered_ground_…`); no
+  snow threshold (`snow_lies_…`, `sheltered_ground_…`).
+- **Still open.** `bench_wetness` is not written. The model's defaults are plausible, not
+  calibrated: a person should look at drying times in the P4 game (about a day for full
+  puddles in fair weather).
 
 ### WTHR-08 Agent surface
 
