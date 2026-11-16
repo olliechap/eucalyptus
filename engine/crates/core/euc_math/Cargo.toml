@@ -12,6 +12,10 @@ ships = true
 
 [dependencies]
 
+[dev-dependencies]
+# For `bench::record` in tests/bench_frustum_batch.rs. Without the fixtures, which need the ECS.
+euc_verify_harness = { workspace = true, default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 

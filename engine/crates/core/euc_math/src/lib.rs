@@ -1,5 +1,6 @@
 //! `euc_math`: vectors, matrices ([`matrix`]), transforms, AABBs, world positions, PCG streams
-//! derived with SplitMix64, a stateless hashing RNG, quantisers ([`quant`]), a bit writer and
+//! derived with SplitMix64, a stateless hashing RNG, planes, spheres and frustums ([`volumes`]),
+//! 8-wide batch types ([`soa`]) and culling kernels ([`query`]), quantisers ([`quant`]), a bit writer and
 //! reader ([`bits`]), deterministic transcendentals ([`det`]), Poisson-disc sampling
 //! ([`distributions`]), seeded noise ([`noise`]), splines ([`spline`]), cell-relative world positions ([`world_quant`]) and fixed-size glyph
 //! layout ([`glyph_grid`]).
@@ -18,8 +19,11 @@ pub mod glyph_grid;
 pub mod matrix;
 pub mod noise;
 pub mod quant;
+pub mod query;
 pub mod sight;
+pub mod soa;
 pub mod spline;
+pub mod volumes;
 pub mod world_quant;
 
 pub use bits::{BitError, BitReader, BitWriter};
@@ -31,7 +35,9 @@ pub use matrix::{Mat3, Mat4, Vec3A, Vec4};
 pub use noise::Noise;
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
 pub use sight::{SightShape, SightVolume};
+pub use soa::{Aabbx8, Vec3x8};
 pub use spline::{MathError, Spline, SplineKind};
+pub use volumes::{Containment, Frustum, Plane, Sphere};
 pub use world_quant::{CellFrame, QuantBits, QuantizedWorldPos};
 
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Range, Sub, SubAssign};

@@ -12,7 +12,11 @@ side = "tool"
 ships = false
 
 [dependencies]
+euc_math = { workspace = true }
 euc_procgen = { workspace = true }
+
+[dev-dependencies]
+euc_kernel = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -7,13 +7,15 @@
 //! [`Terrain`] resource that holds resident tiles and answers [`Terrain::sample`] and
 //! [`Terrain::sample_batch`] (TERR-01); terrain splines as data ([`SplineRoad`], its lanes and
 //! profile) and the per-cell road data the cook writes for navigation ([`RoadCellData`];
-//! magic `MTRD`) (TERR-07). The plain-data types the rest of the module is written against
-//! are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
+//! magic `MTRD`) (TERR-07); the cell payload kinds `"terrain"`, `"terrain_hlod"` and
+//! `"foliage"` ([`register_payload_kinds`]), far heightfields that sampling falls back to,
+//! and persistent foliage instances as data ([`FoliageCellData`]; magic `MTFL`;
+//! [`FoliageInstances`]) (TERR-02). The plain-data types the rest of the module is written
+//! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
-//! Nothing streams or draws yet: cell payload kinds, colliders, the render features, layers as
-//! assets, foliage and editing are later work packages, and the types that need them
-//! (`TerrainLayer`, `FoliageType`, `ScatterRule`, `TerrainEditor`, `TerrainPlugin`) arrive
-//! with them.
+//! Colliders, layers as assets, the foliage bake and editing are later work packages, and
+//! the types that need them (`TerrainLayer`, `FoliageType`, `ScatterRule`, `TerrainEditor`,
+//! `TerrainPlugin`) arrive with them. Drawing is `euc_terrain_render`'s.
 //!
 //! Axes follow the world partition: world Y is up, a tile's `x` runs along world X and its `z`
 //! along world Z. Sample `(i, j)` of a tile is `i` steps along X and `j` along Z from the
@@ -25,13 +27,23 @@
 
 #![forbid(unsafe_code)]
 
+mod foliage;
 mod format;
+mod payload;
 mod road;
 mod terrain;
 mod tile;
 mod types;
 
+pub use foliage::{
+    encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
+    FOLIAGE_VERSION,
+};
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
+pub use payload::{
+    register_payload_kinds, FoliageKind, TerrainTileKind, FOLIAGE_KIND, TERRAIN_HLOD_KIND,
+    TERRAIN_KIND,
+};
 pub use road::{
     JunctionArmRecord, JunctionRecord, LaneDesc, LaneDirection, LaneKind, LaneRecord, ProfilePoint,
     RoadCellData, RoadProfile, SplineRoad, MAX_SPLINE_BANK_RAD, MAX_SPLINE_POINTS,
