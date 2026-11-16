@@ -68,7 +68,7 @@ impl ColorImages {
 pub const FARM_BATCH_MISSES: usize = 500;
 
 /// Pipeline settings from a project's saved values. Unset keys keep the spec's defaults.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PipelineSettings {
     /// `cook.max_memory_gb`: memory the cook steps running at once may use, by their
     /// estimates; 0 uses half of this machine's RAM.
@@ -86,6 +86,12 @@ pub struct PipelineSettings {
     pub ddc_local_max_gb: u64,
     /// `cook.color_images`.
     pub color_images: ColorImages,
+    /// `ddc.shared_url`: the team's shared cache, a folder every machine can reach (a path or
+    /// `file:///path`). Empty uses the local cache only.
+    pub ddc_shared_url: String,
+    /// `ddc.shared_write`: whether this machine writes to the shared cache. CI and farm
+    /// workers do; developer and agent machines read it only.
+    pub ddc_shared_write: bool,
 }
 
 impl Default for PipelineSettings {
@@ -98,6 +104,8 @@ impl Default for PipelineSettings {
             hot_reload_debounce_ms: 100,
             ddc_local_max_gb: 200,
             color_images: ColorImages::Filtered,
+            ddc_shared_url: String::new(),
+            ddc_shared_write: false,
         }
     }
 }
@@ -141,6 +149,12 @@ impl PipelineSettings {
             _ => None,
         }) {
             out.color_images = color_images;
+        }
+        if let Some(SettingValue::Text(url)) = values.get("ddc.shared_url") {
+            out.ddc_shared_url = url.trim().to_string();
+        }
+        if let Some(SettingValue::Bool(write)) = values.get("ddc.shared_write") {
+            out.ddc_shared_write = *write;
         }
         out
     }
@@ -214,5 +228,13 @@ mod tests {
         assert_eq!(s.execution, CookExecution::Local);
         assert_eq!(s.verify_sample_pct, 100);
         assert!(PipelineSettings::default().memory_cap_bytes() > 0);
+        assert_eq!(s.ddc_shared_url, "");
+        assert!(!s.ddc_shared_write);
+        let shared =
+            Values::from_ron(r#"{"ddc.shared_url": " /mnt/team/ddc ", "ddc.shared_write": true}"#)
+                .unwrap();
+        let s = PipelineSettings::from_values(&shared);
+        assert_eq!(s.ddc_shared_url, "/mnt/team/ddc");
+        assert!(s.ddc_shared_write);
     }
 }
