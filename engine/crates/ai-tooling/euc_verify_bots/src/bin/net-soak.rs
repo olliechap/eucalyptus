@@ -5,8 +5,10 @@
 //! - `--transport udp` runs [`euc_verify_bots::net_soak_udp::run`]: a server and its clients as
 //!   `eucalyptus-session` processes on 127.0.0.1, `gate.net_soak_udp`. The children are the
 //!   `eucalyptus-session` beside this binary, built from the same tree (L4): this binary refuses
-//!   a dirty tree's build unless `--scratch` says the run is not evidence, and a child of another
-//!   build is refused (exit 2). SIGINT and SIGTERM close the session and kill every child before
+//!   a dirty tree's build unless `--scratch` says the run is not evidence, refuses to be any
+//!   build but the one xtask names in `EUC_EXPECT_BUILD` (and, without `--scratch`, to run with
+//!   none named), and a child of another build is refused (exit 2). A run over UDP is at most
+//!   an hour. SIGINT and SIGTERM close the session and kill every child before
 //!   it exits 128 plus the signal's number; the run has its own deadline too (C16).
 //!
 //! Prints a screen of text, writes the report as JSON (at most 1 MB, overwritten each run) and
@@ -102,6 +104,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     if !(1..=36_000).contains(&parsed.seconds) {
         return Err("the run must be from 1 second to 600 minutes".into());
     }
+    if parsed.transport == Transport::Udp && parsed.seconds > net_soak_udp::MAX_UDP_SECONDS {
+        return Err(format!(
+            "a run over UDP is at most {} minutes: each child keeps its lists for an hour",
+            net_soak_udp::MAX_UDP_SECONDS / 60
+        ));
+    }
     if parsed.transport == Transport::Loopback && (parsed.flood.is_some() || parsed.scratch) {
         return Err("--flood and --scratch are for --transport udp".into());
     }
@@ -153,16 +161,14 @@ fn loopback(args: &Args, budgets: &SoakBudgets) -> ExitCode {
 
 fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
     let build = euc_verify_bots::scenes::BUILD_IDENTITY;
-    // A gate run is evidence only when both binaries came from one committed tree (L4).
-    if (build == "unset" || build.ends_with("-dirty")) && !args.scratch {
-        eprintln!(
-            "net-soak was built from {}: run it through `cargo run -p xtask -- soak net --transport udp` from a committed tree, or pass --scratch for a run that is not evidence",
-            if build == "unset" {
-                "no named tree (EUC_BUILD_IDENTITY was not set)".to_string()
-            } else {
-                format!("a tree with uncommitted changes ({build})")
-            }
-        );
+    // A gate run is evidence only when both binaries came from one committed tree that xtask
+    // just built (L4, #465 F2): xtask names the build it made in EUC_EXPECT_BUILD.
+    let expected = std::env::var("EUC_EXPECT_BUILD").ok();
+    if let Err(why) = net_soak_udp::check_build(build, expected.as_deref(), args.scratch) {
+        eprintln!("{why}");
+        if why.starts_with("REFUSED") {
+            println!("{why}");
+        }
         return ExitCode::from(2);
     }
     // SIGINT and SIGTERM only set a flag: the run sees it within 100 ms, closes the session and

@@ -7,6 +7,8 @@
 //! - A host killed with SIGKILL leaves no child within 2 s.
 //! - Two sessions draw different keys.
 //! - A bare child dropped is killed and reaped (#446 review F3).
+//! - A child that floods its stdout unasked, or writes one line over `MAX_LINE_BYTES`, is
+//!   killed and reaped by the next call, which names the bound (#465 F1).
 //! - A session outside its bounds is refused before any key is drawn or child started (F4).
 //!
 //! Children are named by pid and start time (`euc_verify_scenes::process::start_time`), so a
@@ -270,6 +272,71 @@ fn dropping_a_child_kills_and_reaps_it() {
         start_time(proc.pid).filter(|&s| s == proc.start),
         None,
         "not reaped"
+    );
+}
+
+/// A stand-in child: a shell script that ignores its arguments and runs `body`.
+fn stand_in(name: &str, body: &str) -> (PathBuf, Launcher) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("euc_udp_runtime_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("stand-in");
+    std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launcher = Launcher {
+        exe,
+        root: dir.clone(),
+        workers: 1,
+    };
+    (dir, launcher)
+}
+
+/// #465 F1: the reader bounds what it queues itself, so a child that floods stdout while the
+/// host is not reading is stopped by the next call, which names the bound.
+fn a_bad_child_is_stopped_by_the_next_call(name: &str, body: &str, bound: &str) {
+    let _one = serial();
+    let (dir, launcher) = stand_in(name, body);
+    let mut child = Child::spawn(&launcher, None, 4096).expect("a child");
+    let proc = Proc::of(child.pid());
+    let _reaper = Reaper(vec![proc]);
+    // The child writes before anyone asks.
+    std::thread::sleep(Duration::from_secs(1));
+    let err = child
+        .call(
+            "x",
+            &json!({}),
+            Instant::now() + Duration::from_secs(10),
+            4096,
+        )
+        .expect_err("the child is stopped");
+    assert!(err.contains(bound), "{err}");
+    assert_eq!(
+        start_time(proc.pid).filter(|&s| s == proc.start),
+        None,
+        "not killed and reaped"
+    );
+    drop(child);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_child_flooding_stdout_unasked_is_stopped() {
+    a_bad_child_is_stopped_by_the_next_call(
+        "flood",
+        // 5,000 lines, more than the reader holds unread, then quiet: without the bound the
+        // call would read them all and wait out its deadline.
+        "yes '{\"x\":1}' | head -n 5000; exec sleep 60",
+        "more than 1024 lines or 64 MiB that were not read",
+    );
+}
+
+#[test]
+fn a_child_writing_a_line_over_the_limit_is_stopped() {
+    a_bad_child_is_stopped_by_the_next_call(
+        "long",
+        "head -c 5000000 /dev/zero | tr '\\0' a; echo; exec sleep 60",
+        "a line over 4194304 bytes",
     );
 }
 
