@@ -13,6 +13,8 @@ ships = true
 [dependencies]
 euc_math = { workspace = true }
 euc_world = { workspace = true }
+euc_asset_db = { workspace = true }
+thiserror = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

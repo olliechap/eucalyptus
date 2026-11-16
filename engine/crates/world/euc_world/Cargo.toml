@@ -13,6 +13,7 @@ ships = true
 [dependencies]
 euc_math = { workspace = true }
 euc_ecs = { workspace = true }
+euc_asset_db = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

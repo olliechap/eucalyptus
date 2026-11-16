@@ -4,14 +4,15 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid (WPART-01, review); the spatial index and queries (WPART-12, review) |
+| Level now | the cell grid and the manifest (WPART-01, WPART-02, review); the spatial index and queries (WPART-12, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
 The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, loose assignment and
-the cook's `assign_objects`, with the plain-data types of the API sketch. The spatial index is
+the cook's `assign_objects`, with the plain-data types of the API sketch. So is the world manifest
+(WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. The spatial index is
 built too (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and
 the `SpatialQuery` trait over it; nothing feeds it from the ECS yet. Nothing streams yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
@@ -213,13 +214,148 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-01 | todo |
+| P4 | L | WPART-01 | review |
 
-**Scope.** The cooked manifest (cell → bounds, data layers, payload list, sizes, dependency ids),
-written by `euc_world_cook` as an asset-pipeline processor and memory-mapped at boot. Golden manifest
-bit-identical across cooks; a random-bytes robustness test on the reader.
+**Goal.** A world has one cooked manifest (`.mwm`) that lists every cell with content: its
+payloads by asset id with their sizes, the assets it depends on, its data layers, height range
+and flags. The cook writes it with the same bytes on every cook; the runtime checks it once at
+open and then reads it in place.
 
-**Spec.** Task slicing step 3; What to build item 2; invariant 6.
+**Read first.** Module spec: What to build item 2, "Data formats and schemas" (world manifest),
+invariant 6, the first Known trap, Testing (the golden and fuzz rows), Human review required.
+`euc_world/src/grid.rs` (`CellId::morton_key`); `AssetId` in `euc_asset_db/src/id.rs`;
+`IoSource::Asset` in `euc_io/src/sched.rs` (how a payload is asked for); `engine/fuzz`.
+
+**Change.**
+- `euc_world/src/manifest.rs` (the layout, the reader and its tests), `src/types.rs`
+  (`WorldError::BadManifest`), `src/lib.rs`; new dependency `euc_asset_db` (L1).
+- `euc_world_cook/src/manifest.rs` (the writer), `tests/manifest.rs`; new dependencies
+  `euc_asset_db` and `thiserror`.
+- `engine/fuzz`: target `world_manifest` and its seed.
+
+**API.**
+
+```rust
+// euc_world::manifest (re-exported from the crate root except `layout`)
+pub const MANIFEST_MAGIC: [u8; 4] = *b"MWMF";
+pub const MANIFEST_VERSION: u16 = 1;
+pub const MANIFEST_SCHEMA_HASH: u64;
+pub const MAX_LAYERS: usize = 64;
+pub const CELL_FLAG_VERTICAL: u16 = 1;
+pub mod layout { /* record sizes and field offsets, shared with the writer */ }
+pub const fn payload_kind_hash(name: &str) -> u64; // FNV-1a 64
+pub fn layer_kind_to_u8(kind: DataLayerKind) -> u8;
+
+pub struct ManifestLayer { pub id: DataLayerId, pub kind: DataLayerKind, pub priority: i16, pub replicated: bool }
+pub struct PayloadRecord {
+    pub kind: u64, pub layer: Option<DataLayerId>, pub asset: AssetId, pub level: u8,
+    pub stored_bytes: u32, pub raw_bytes: u32,
+}
+pub struct CellRecord {
+    pub index: u32, pub id: CellId, pub layers_mask: u64, pub flags: u16,
+    pub min_y: f32, pub max_y: f32, pub bytes: u32, /* ranges */
+}
+impl CellRecord {
+    pub fn payload_count(&self) -> u16;
+    pub fn dependency_count(&self) -> u16;
+    pub fn content_bounds(&self, grid: &GridDesc) -> DAabb;
+}
+
+pub struct WorldManifest<B = Vec<u8>> { /* bytes and section offsets */ }
+impl<B: AsRef<[u8]>> WorldManifest<B> {
+    pub fn open(bytes: B) -> Result<Self, WorldError>; // checks everything; never panics
+    pub fn as_bytes(&self) -> &[u8];
+    pub fn grid(&self) -> &GridDesc;
+    pub fn cell_count(&self) -> u32;
+    pub fn layer_count(&self) -> u16;
+    pub fn payload_count(&self) -> u32;
+    pub fn dependency_count(&self) -> u32;
+    pub fn layer(&self, index: u16) -> Option<ManifestLayer>;
+    pub fn layers(&self) -> impl ExactSizeIterator<Item = ManifestLayer> + '_;
+    pub fn layer_index(&self, id: DataLayerId) -> Option<u16>;
+    pub fn kinds(&self) -> impl ExactSizeIterator<Item = u64> + '_;
+    pub fn cell(&self, index: u32) -> Option<CellRecord>;
+    pub fn cells(&self) -> impl ExactSizeIterator<Item = CellRecord> + '_;
+    pub fn find(&self, id: CellId) -> Option<CellRecord>;            // binary search
+    pub fn level_range(&self, level: u8) -> Range<u32>;
+    pub fn descendants(&self, ancestor: CellId, level: u8) -> Range<u32>;
+    pub fn payloads(&self, cell: &CellRecord) -> impl ExactSizeIterator<Item = PayloadRecord> + '_;
+    pub fn dependencies(&self, cell: &CellRecord) -> impl ExactSizeIterator<Item = AssetId> + '_;
+}
+
+// euc_world_cook
+pub struct ManifestBuilder { /* grid, layers, cells */ }
+impl ManifestBuilder {
+    pub fn new(grid: GridDesc) -> Self;
+    pub fn add_layer(&mut self, layer: ManifestLayer) -> &mut Self;
+    pub fn add_payload(&mut self, cell: CellId, payload: PayloadRecord) -> &mut Self;
+    pub fn add_dependency(&mut self, cell: CellId, asset: AssetId) -> &mut Self;
+    pub fn include_height(&mut self, cell: CellId, min_y: f32, max_y: f32) -> &mut Self;
+    pub fn add_flags(&mut self, cell: CellId, flags: u16) -> &mut Self;
+    pub fn cell_count(&self) -> usize;
+    pub fn finish(&self) -> Result<Vec<u8>, ManifestError>;
+}
+pub enum ManifestError { BadGrid, LayerConflict, TooManyLayers, CellOutsideGrid, UnknownLayer,
+    NoAsset, PayloadConflict, BadHeight, TooManyEntries, CellTooLarge, TooMany, Unreadable }
+```
+
+**Steps.**
+1. The layout (version 1, little-endian), documented at the top of `manifest.rs`: a 64-byte
+   header (magic, version, header length, schema hash, the grid, five counts), then fixed-size
+   tables: layers (8 B, ascending by id, at most 64), payload kinds (8 B hashes, ascending),
+   cells (48 B, ascending by `morton_key`), payloads (32 B, grouped by cell in cell order) and
+   dependencies (16 B, grouped by cell in cell order). A file has one valid encoding of its
+   content: sorted tables, contiguous ranges, zero padding, exact length.
+2. `open` checks all of it once, in u64 arithmetic so no count overflows: every index in
+   range, every order strict, every cell in the grid, each cell's layer mask and byte total
+   equal to what its payloads say. After that the accessors have no error path.
+3. A payload is `(kind hash, data layer or none, asset id, level, stored and raw bytes)`. The
+   runtime asks `euc_io` for `IoSource::Asset { id, level }`; the manifest holds no file
+   offsets, so repacking a package never invalidates it.
+4. `ManifestBuilder` takes content in any order and checks nothing until `finish`, which sorts
+   everything, writes, and opens its own output with the reader before returning it.
+5. The fuzz target walks whatever opens; its seed is an empty world.
+
+**Tests.** `euc_world/src/manifest.rs`: `an_empty_manifest_opens_and_has_nothing`,
+`header_faults_are_refused_with_a_reason`, `random_bytes_never_panic` (20,000 cases, half with a
+valid start), `payload_kind_hash_is_fnv1a_and_const`, `layer_kinds_round_trip_through_their_byte`.
+`euc_world_cook/tests/manifest.rs`: `a_manifest_reads_back_what_was_written`,
+`the_bytes_do_not_depend_on_the_order_of_the_cook` (200 shuffles, with repeats),
+`grid_test_manifest_is_bit_identical_across_cooks` (the golden: a checked-in hash of a generated
+world's bytes), `find_level_range_and_descendants_match_a_scan`,
+`bad_content_is_refused_with_the_cell_named`, `a_damaged_manifest_never_panics_the_reader`
+(30,000 cases of bit flips, random bytes, truncation and filled runs on a real manifest),
+`every_single_byte_truncation_is_refused`, `the_fuzz_seed_is_current`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `HashMap` in the writer. No slice index in the reader that `open` has not
+bounded. The golden hash changes only on purpose.
+
+**Built (review).** As above. Provisional on: WPART-01 (review). Differences from the module
+spec's sketch of the format, each chosen here:
+- **No memory map yet.** `euc_io` has no mapping API, so the reader is generic over
+  `AsRef<[u8]>` and decodes nothing up front; it reads a `Vec<u8>` now and a map later with no
+  change. About 48 B a cell plus 32 B a payload, against the spec's ≈ 64 B a cell.
+- **No asset-pipeline processor yet.** The pipeline has no `Processor` trait to register with;
+  the writer is a plain builder that a processor will call.
+- **Payloads are named by `AssetId` and level, not by `PackageEntry`**, so the manifest does
+  not depend on package layout.
+- **Bounds are not stored.** A cell's ground bounds follow from its id and the grid; the
+  record keeps the height range. HLOD is a payload kind, not a field.
+- **Layers are in the manifest** (id, kind, priority, replicated), at most 64, so
+  `layers_mask` has a meaning without loading layer assets.
+- `WorldError::BadManifest` carries a reason, not an `AssetId`: the reader sees bytes, not the
+  asset they came from.
+
+Still open:
+- Person check: the manifest format (module spec, Human review required: format changes
+  invalidate cooks).
+- Person check: run the `world_manifest` fuzz target for its nightly hour
+  (`cargo fuzz run world_manifest fuzz/seeds/world_manifest` on the pinned nightly). Here it
+  was only type-checked on stable; the seeded tests above cover the same paths.
 
 ### WPART-03 Cell state machine on fake IO
 
@@ -460,8 +596,8 @@ impl SpatialQuery for SpatialIndex { /* ... */ }
    with a `perspective` constructor.
 7. The trait carries the queries the grid and the index can answer. `interior_at`, `portals`
    and `portal_openness` arrive with WPART-15 and `cell_membership` with WPART-17. The
-   manifest half of "what is near X" (unloaded cells) waits for WPART-02's manifest and is
-   joined by the WP that owns `WorldPartition` (WPART-04 or WPART-06), as is the system that
+   manifest half of "what is near X" (unloaded cells) is WPART-02's manifest, joined to the
+   index by the WP that owns `WorldPartition` (WPART-04 or WPART-06), as is the system that
    feeds the index from the ECS.
 8. `bench_sphere_query` in `tests/bench_sphere_query.rs`, recorded through
    `euc_verify_harness::bench::record` in µs per query.
