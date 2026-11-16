@@ -1327,6 +1327,23 @@ impl PhysicsWorld {
             ShapeRef::Cooked(cooked) => self.cooked_shape(cooked)?,
             shape => shared_shape(shape)?,
         };
+        // PHYS-24: a hull over the cap is refused, logged with the same text; a composite or
+        // hull far from its origin is only warned about. Both name the entity and the body.
+        let whose = || format!("entity {:?}, body {:?}", desc.entity, body);
+        if let Err(e) = crate::convert::check_hulls(&*shape) {
+            let why = format!("{}: {e}", whose());
+            tracing::warn!("physics refused a collider: {why}");
+            return Err(PhysicsError::InvalidShape(why));
+        }
+        if let Some(reach) = crate::convert::composite_reach(&*shape)
+            && reach > crate::convert::COMPOSITE_WARN_M
+        {
+            tracing::warn!(
+                "physics: a collider ({}) reaches {reach} m from its own origin; contacts on it lose about 3e-7 m per metre past {} m until its parts are queried in a local frame (PHYS-29)",
+                whose(),
+                crate::convert::COMPOSITE_WARN_M
+            );
+        }
         // A cooked trimesh brings its own triangle materials when the collider gives none.
         let triangle_materials = desc
             .triangle_materials
@@ -1425,6 +1442,20 @@ impl PhysicsWorld {
         self.cooked_shapes.retain(|_, w| w.strong_count() > 0);
         self.cooked_shapes.insert(hash, Arc::downgrade(&shape.0));
         Ok(shape)
+    }
+
+    /// How many of the world's colliders are triangle meshes, height fields, compounds or hulls
+    /// that reach past `COMPOSITE_WARN_M` (35 m, to the farthest corner of their local bounds)
+    /// from their own origin: each drew a load-time warning (PHYS-24, until PHYS-29).
+    pub fn far_composites(&self) -> usize {
+        self.state
+            .colliders
+            .iter()
+            .filter(|(_, c)| {
+                crate::convert::composite_reach(c.shape())
+                    .is_some_and(|r| r > crate::convert::COMPOSITE_WARN_M)
+            })
+            .count()
     }
 
     /// How many distinct cooked backend shapes the world's colliders hold.

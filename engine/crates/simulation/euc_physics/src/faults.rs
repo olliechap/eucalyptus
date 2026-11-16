@@ -1,4 +1,4 @@
-//! Test-only fault switches and counters (PHYS-22, PHYS-21, ACHT-12's credit rule and PHYS-25's C6). Compiled only with the `test-faults` feature,
+//! Test-only fault switches and counters (PHYS-22, PHYS-21, ACHT-12's credit rule, PHYS-25's C6 and PHYS-24). Compiled only with the `test-faults` feature,
 //! which no shipped build turns on. Each is per thread: character moves run on the thread that
 //! calls them.
 
@@ -14,9 +14,10 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// value back, never `false`: under `EUC_PHYSICS_BEFORE` the thread started with the change off,
 /// and with one test thread a later test would otherwise run with it on.
 ///
-/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`) names `change`: every
-/// thread then starts with that change switched off, so a whole test run shows the values main
-/// had before it (the pin proof's matrix). The switches below still set it per thread.
+/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
+/// `phys24`, `clip`) names `change`: every thread then starts with that change switched off, so
+/// a whole test run shows the values main had before it (the pin proof's matrix). The switches
+/// below still set it per thread.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -28,6 +29,10 @@ thread_local! {
     static WALL_CREDIT_OFF: Cell<bool> = Cell::new(before("credit"));
     static CREDIT_ZEROED: Cell<u64> = const { Cell::new(0) };
     static FACE_NOISE_OFF: Cell<bool> = Cell::new(before("facenoise"));
+    static CORE_QUERY_OFF: Cell<bool> = Cell::new(before("phys24"));
+    static OLD_EPA: Cell<u64> = const { Cell::new(0) };
+    static CUBOID_CLIP_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip"));
+    static CLIPPED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -111,4 +116,49 @@ pub(crate) fn note_allowance(a: f32) {
     if a > 0.0 {
         ALLOWANCE_MAX_BITS.fetch_max(a.to_bits(), Ordering::Relaxed);
     }
+}
+
+/// Restores the behaviour before PHYS-24 on this thread (`true`), or turns it back off: a
+/// character capsule's contact with anything but another capsule goes through parry's general
+/// path on the whole capsule (GJK, then EPA at any overlap), which can be up to 90° off at a
+/// near touch. Only for the pin proofs and the tests that show what PHYS-24 fixed.
+pub fn set_core_query_off(off: bool) -> bool {
+    CORE_QUERY_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn core_query_off() -> bool {
+    CORE_QUERY_OFF.with(Cell::get)
+}
+
+/// How many core-segment contact queries on this thread found the whole capsule overlapping:
+/// the queries parry's general path would have sent to EPA (PHYS-24's magnitude report).
+pub fn old_epa_queries() -> u64 {
+    OLD_EPA.with(Cell::get)
+}
+
+pub(crate) fn count_old_epa() {
+    OLD_EPA.with(|c| c.set(c.get() + 1));
+}
+
+/// Turns PHYS-24's cuboid clip off on this thread (`true`), or back on: a cuboid is queried
+/// whole, as the core path did before Addendum 2. It also turns off the hull's `f64` frame and
+/// the compound's part-by-part loop, which read the same switch: hulls and compounds go back to
+/// parry's dispatch in the shape's own frame. For the attribution test and the pin proofs
+/// (Addendum 3, T2).
+pub fn set_cuboid_clip_off(off: bool) -> bool {
+    CUBOID_CLIP_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn cuboid_clip_off() -> bool {
+    CUBOID_CLIP_OFF.with(Cell::get)
+}
+
+/// How many core contact queries on this thread were answered on a clipped sub-box (the
+/// magnitude report's third split, S3).
+pub fn clipped_queries() -> u64 {
+    CLIPPED.with(Cell::get)
+}
+
+pub(crate) fn count_clipped() {
+    CLIPPED.with(|c| c.set(c.get() + 1));
 }
