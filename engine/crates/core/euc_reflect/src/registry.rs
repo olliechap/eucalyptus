@@ -141,6 +141,9 @@ pub struct TypeInfo {
     /// An enum's variants; empty for other kinds.
     pub variants: &'static [VariantInfo],
     pub attrs: &'static [Attr],
+    /// The type's version, from `#[reflect(version = N)]`; 1 unless it says otherwise. It
+    /// goes up when old data needs a [`crate::Migration`] to load (REFL-05).
+    pub version: u16,
 }
 
 impl TypeInfo {
@@ -153,7 +156,14 @@ impl TypeInfo {
             fields: &[],
             variants: &[],
             attrs: &[],
+            version: 1,
         }
+    }
+
+    /// The same type at `version`. 0 is not a version and is kept as 1.
+    pub const fn with_version(mut self, version: u16) -> Self {
+        self.version = if version == 0 { 1 } else { version };
+        self
     }
 
     pub const fn with_path(mut self, path: &'static str) -> Self {

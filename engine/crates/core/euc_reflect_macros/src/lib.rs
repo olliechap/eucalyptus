@@ -272,6 +272,8 @@ struct TypeAttrs {
     attrs: Vec<AttrArg>,
     /// `path = "..."`, checked.
     path: Option<LitStr>,
+    /// `version = N`; 1 without it.
+    version: u16,
 }
 
 /// The `#[reflect(...)]` and `#[replicated(...)]` on the type itself, in source order. `ident` is
@@ -279,6 +281,7 @@ struct TypeAttrs {
 fn type_attrs(attrs: &[Attribute], type_name: &str, ident: &str) -> Result<TypeAttrs> {
     let mut out = Vec::new();
     let mut path: Option<LitStr> = None;
+    let mut version: Option<u16> = None;
     let mut foreign = foreign::Reader::new(Place::Type(type_name));
     for attr in attrs {
         if let Some(entries) = foreign.read(attr)? {
@@ -302,16 +305,37 @@ fn type_attrs(attrs: &[Attribute], type_name: &str, ident: &str) -> Result<TypeA
                 check_path(&pin, ident)?;
                 path = Some(pin);
                 Ok(())
+            } else if meta.path.is_ident("version") {
+                let lit = meta.value()?.parse::<syn::LitInt>()?;
+                let parsed = lit.base10_parse::<u16>()?;
+                if parsed == 0 {
+                    return Err(Error::new_spanned(
+                        &lit,
+                        format!("`{type_name}` has `version = 0`; versions start at 1"),
+                    ));
+                }
+                if version.is_some() {
+                    return Err(Error::new_spanned(
+                        &lit,
+                        format!("`{type_name}` has `version` twice; a type has one version"),
+                    ));
+                }
+                version = Some(parsed);
+                Ok(())
             } else {
                 Err(meta.error(format!(
-                    "unknown reflect attribute `{}` on a type; a type takes `attr(...)` and \
-                     `path = \"...\"`",
+                    "unknown reflect attribute `{}` on a type; a type takes `attr(...)`, \
+                     `path = \"...\"` and `version = N`",
                     path_text(&meta.path)
                 )))
             }
         })?;
     }
-    Ok(TypeAttrs { attrs: out, path })
+    Ok(TypeAttrs {
+        attrs: out,
+        path,
+        version: version.unwrap_or(1),
+    })
 }
 
 fn path_text(path: &syn::Path) -> String {
@@ -519,6 +543,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let attrs = attr_tokens(&type_attrs.attrs);
     // The one path (ECS-22): the pin, or the module path and the unraw ident. `TypeInfo::path`
     // and `TypePath::PATH` are these same tokens.
+    let version = type_attrs.version;
     let path = match &type_attrs.path {
         Some(pin) => quote!(#pin),
         None => quote!(::core::concat!(::core::module_path!(), "::", #unraw)),
@@ -672,7 +697,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                         .with_path(#path)
                         .with_fields(#info_fields)
                         .with_variants(#info_variants)
-                        .with_attrs(#attrs);
+                        .with_attrs(#attrs)
+                        .with_version(#version);
                 &INFO
             }
 
@@ -741,6 +767,33 @@ mod tests {
                 format!("`{ns}` is reserved for `#[{ns}]`; reflect `attr` keys cannot use it")
             );
         }
+    }
+
+    #[test]
+    fn a_type_takes_one_version_starting_at_one() {
+        let none: Attribute = parse_quote!(#[reflect(attr(a))]);
+        assert_eq!(type_attrs(&[none], "Health", "Health").unwrap().version, 1);
+        let three: Attribute = parse_quote!(#[reflect(version = 3)]);
+        assert_eq!(type_attrs(&[three], "Health", "Health").unwrap().version, 3);
+        for (attr, expected) in [
+            (
+                parse_quote!(#[reflect(version = 0)]),
+                "`Health` has `version = 0`; versions start at 1",
+            ),
+            (
+                parse_quote!(#[reflect(version = 2, version = 3)]),
+                "`Health` has `version` twice; a type has one version",
+            ),
+        ] {
+            let attr: Attribute = attr;
+            let message = type_attrs(&[attr], "Health", "Health")
+                .err()
+                .expect("bad version accepted")
+                .to_string();
+            assert_eq!(message, expected);
+        }
+        let big: Attribute = parse_quote!(#[reflect(version = 70000)]);
+        assert!(type_attrs(&[big], "Health", "Health").is_err());
     }
 
     #[test]

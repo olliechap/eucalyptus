@@ -257,3 +257,89 @@ mod road_data {
         assert!(refused > 800, "{refused}");
     }
 }
+
+mod foliage {
+    use euc_math::{Quat, Rng, StreamId};
+    use euc_terrain::{FoliageCellData, FoliageInstance, TerrainError, FOLIAGE_MAGIC};
+    use euc_world::CellId;
+
+    fn exercise(bytes: &[u8]) -> bool {
+        match FoliageCellData::decode(bytes) {
+            Ok(data) => {
+                assert_eq!(data.encode(), bytes);
+                for instance in &data.instances {
+                    assert!(instance.scale() > 0.0);
+                    let r = instance.rotation();
+                    assert!(r.x.is_finite() && r.w.is_finite());
+                }
+                true
+            }
+            Err(err) => {
+                assert!(matches!(err, TerrainError::PayloadDecode(_)), "{err:?}");
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn random_and_damaged_bytes_never_panic_the_foliage_reader() {
+        let mut rng = Rng::stream(0x7E44_0201, StreamId::from_name("reader_robustness"));
+        let good = FoliageCellData {
+            cell: CellId::new(0, 9, 9, 0).unwrap(),
+            instances: (0..40u16)
+                .map(|i| {
+                    FoliageInstance::new(
+                        i / 8,
+                        [
+                            rng.f32() * 128.0 - 64.0,
+                            rng.f32() * 90.0,
+                            rng.f32() * 128.0 - 64.0,
+                        ],
+                        Quat::IDENTITY,
+                        0.5 + rng.f32(),
+                    )
+                })
+                .collect(),
+        }
+        .encode();
+        assert!(exercise(&good));
+        let (mut accepted, mut refused) = (0, 0);
+        for case in 0..6000 {
+            let mut bytes = good.clone();
+            match case % 5 {
+                // Random bytes, most of them past the magic and version.
+                0 => {
+                    bytes = (0..rng.range_u32(0..200))
+                        .map(|_| rng.next_u32() as u8)
+                        .collect();
+                    if bytes.len() >= 8 && case % 10 == 0 {
+                        bytes[..4].copy_from_slice(&FOLIAGE_MAGIC);
+                        bytes[4..8].copy_from_slice(&[1, 0, 0, 0]);
+                    }
+                }
+                1 => {
+                    let at = rng.range_u32(0..bytes.len() as u32) as usize;
+                    bytes[at] ^= 1 << rng.range_u32(0..8);
+                }
+                2 => {
+                    let at = rng.range_u32(0..bytes.len() as u32) as usize;
+                    let run = (rng.range_u32(1..24) as usize).min(bytes.len() - at);
+                    for b in &mut bytes[at..at + run] {
+                        *b = rng.next_u32() as u8;
+                    }
+                }
+                3 => bytes.truncate(rng.range_u32(0..bytes.len() as u32) as usize),
+                _ => bytes.extend((0..rng.range_u32(1..30)).map(|_| 0x33)),
+            }
+            if exercise(&bytes) {
+                accepted += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        // Damage to rotations, scales and flags still reads; damage to lengths, the header,
+        // the type order or an offset's bits mostly does not.
+        assert!(accepted > 300, "{accepted}");
+        assert!(refused > 3000, "{refused}");
+    }
+}
