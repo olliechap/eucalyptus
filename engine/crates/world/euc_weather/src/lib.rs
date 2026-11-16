@@ -1,4 +1,6 @@
-//! Time and weather, stub level: the [`WindField`].
+//! Time and weather: the world clock and calendar ([`WorldClock`], [`SeasonCalendar`]), the
+//! kernel plugin that moves the clock on the fixed tick ([`WeatherPlugin`]), and the
+//! [`WindField`].
 //!
 //! The wind is a pure function of world position, height above the ground, game time and a
 //! [`WindProfile`]. It has a prevailing direction and speed, a height profile that picks up with
@@ -10,6 +12,17 @@
 
 use euc_math::{Rng, StreamId, Vec3, WorldPos};
 use serde::{Deserialize, Serialize};
+
+mod clock;
+mod plugin;
+
+pub use clock::{
+    Season, SeasonCalendar, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE, MAX_TIME_SCALE,
+    SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
+};
+pub use plugin::{
+    install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
+};
 
 /// The [`WindProfile`] format this build reads.
 pub const WIND_PROFILE_VERSION: u16 = 1;
@@ -26,6 +39,12 @@ pub enum EnvError {
     /// A value is out of range.
     #[error("bad wind profile: {0}")]
     BadProfile(String),
+    /// A season calendar breaks its rules.
+    #[error("bad season calendar: {0}")]
+    BadCalendar(String),
+    /// A resolved setting has the wrong type or is out of range.
+    #[error("setting {key} has a bad value: {value}")]
+    BadSetting { key: &'static str, value: String },
 }
 
 /// Tunable wind for one world. Stored as RON.
