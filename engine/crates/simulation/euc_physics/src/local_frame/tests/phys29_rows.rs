@@ -756,3 +756,96 @@ fn a_height_field_contact_names_the_triangle_holding_its_witness() {
     }
     assert!(checked > 150, "{checked}");
 }
+
+/// D10's cost table: a capsule 1 cm over a composite's face, PHYS-29 (every token on) against
+/// PHYS-24's composite path (`rebase` off), 10,000 calls a sample. Run on a quiet host with
+/// `cargo test --release -p euc_physics --features test-faults -- --ignored --nocapture
+/// composite_cost`.
+#[cfg(feature = "test-faults")]
+#[test]
+#[ignore = "a benchmark"]
+fn composite_cost_against_phys24() {
+    use euc_verify_harness::bench::measure;
+    use rapier3d::parry::shape::{Compound, SharedShape};
+    let capsule = Capsule::new_y(HH, R);
+    let hull = |h: f32| {
+        let p: Vec<Vector> = (0..8)
+            .map(|i| {
+                let s = |bit: i32| if i & bit == 0 { -h } else { h };
+                Vector::new(s(1), s(2), s(4))
+            })
+            .collect();
+        ConvexPolyhedron::from_convex_hull(&p).unwrap()
+    };
+    let over =
+        |x: f32, top: f32, z: f32| Pose::from_translation(Vector::new(x, top + HH + R + 0.01, z));
+    let compound = Compound::new(
+        (0..64)
+            .map(|k| {
+                let at = Vector::new((k % 8 - 3) as f32 * 1.2, 0.0, (k / 8 - 3) as f32 * 1.2);
+                (Pose::from_translation(at), SharedShape::new(hull(0.5)))
+            })
+            .collect(),
+    );
+    let cases: Vec<(&str, Box<dyn Shape>, Pose)> = vec![
+        (
+            "trimesh 2 m at 0 m",
+            Box::new(patch(20, 2.0, Vector::ZERO)),
+            over(0.37, 0.0, -0.81),
+        ),
+        (
+            "trimesh 2 m at 500 m",
+            Box::new(patch(20, 2.0, Vector::new(500.0, 0.0, 0.0))),
+            over(500.37, 0.0, -0.81),
+        ),
+        (
+            "height field 2 m at 0 m",
+            Box::new(field(600, 2.0)),
+            over(0.37, 0.0, -0.81),
+        ),
+        (
+            "height field 2 m at 500 m",
+            Box::new(field(600, 2.0)),
+            over(499.37, 0.0, -0.81),
+        ),
+        (
+            "trimesh 0.25 m (dense)",
+            Box::new(patch(40, 0.25, Vector::ZERO)),
+            over(0.07, 0.0, -0.11),
+        ),
+        (
+            "compound of 64 hulls, top",
+            Box::new(compound.clone()),
+            over(0.1, 0.5, 0.2),
+        ),
+        (
+            "compound of 64 hulls, side",
+            Box::new(compound),
+            Pose::from_translation(Vector::new(4.8 + 0.5 + R + 0.01, 0.0, 0.2)),
+        ),
+        (
+            "1 km triangle",
+            Box::new(two_triangles(1000.0).0),
+            over(100.37, 0.0, -50.81),
+        ),
+    ];
+    for (name, shape, at) in &cases {
+        let pose2 = Pose::IDENTITY;
+        let run = || {
+            for _ in 0..10_000 {
+                std::hint::black_box(crate::query::core_contact(
+                    at, &capsule, &pose2, &**shape, PREDICTION,
+                ));
+            }
+        };
+        assert!(
+            crate::query::core_contact(at, &capsule, &pose2, &**shape, PREDICTION).is_some(),
+            "{name}"
+        );
+        let label = format!("euc_physics::composite_cost::{name}");
+        measure(&format!("{label}::phys29"), run);
+        let was = crate::faults::set_rebase_off(true);
+        measure(&format!("{label}::phys24"), run);
+        crate::faults::set_rebase_off(was);
+    }
+}
