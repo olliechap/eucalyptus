@@ -202,6 +202,11 @@ Three choices the module spec leaves open, made here and for a person to confirm
 - `GridDesc` keeps the spec's `world_half_extent_m` field; `new` takes `size_log2` and
   `validate` requires the side to be a power-of-two number of leaves.
 
+Still open:
+- Person check: approve `verify/baselines/reference/euc_world.json`, the empty baseline row for
+  `bench_sphere_query` that `budgets-sync --write` made when the crate appeared (the bench is
+  WPART-12's); `verify/baselines` is a protected path.
+
 ### WPART-02 Cell manifest format, writer and reader
 
 | Milestone | Size | Depends on | Status |
