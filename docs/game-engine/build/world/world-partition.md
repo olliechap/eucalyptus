@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); data layers (WPART-10, review); the spatial index and queries (WPART-12, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,7 +16,8 @@ the cook's `assign_objects`, with the plain-data types of the API sketch. So is 
 (WPART-03, review) runs on a scripted IO and a fake activator, and the planner (WPART-04, review)
 drives it from streaming sources, looking ahead of moving ones (WPART-05, review). Activation (WPART-06, review) spawns a
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
-three together. The spatial index is built too
+three together. Data layers (WPART-10, review) have three states, conditions and an override
+order, and switch on active cells as a diff. The spatial index is built too
 (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
@@ -916,12 +917,227 @@ screenshots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06 | todo |
+| P4 | M | WPART-06 | review |
 
-**Scope.** `DataLayer` assets with runtime states, priority order and conditions; switches stream as
-diffs. Gate: a night layer toggles without a full reload.
+**Goal.** A data layer has a record (`DataLayer`: name, kind, priority, replicated, condition) and
+one of three run-time states (inactive, loaded, active), set by hand, by a condition or, for a
+replicated layer, by the server. Changing a layer's state on cells that are already active is a
+diff: only that layer's payloads are read and activated, or deactivated and dropped; the cell
+stays `Active` and its base content is neither despawned nor read again. Layers that hold the same
+object override it in priority order, and what is live depends only on which layers are on.
 
-**Spec.** Task slicing step 11; What to build item 9.
+**Read first.** Module spec: What to build item 9, the `DataLayer` block of the API sketch,
+"Network messages" under Data formats, WORLD-D8, invariants 3 and 7. `euc_world/src/stream.rs`
+(the request-time layer filter of WPART-03), `src/activate.rs` and `src/entities.rs` (WPART-06),
+`src/manifest.rs` (`ManifestLayer`, a cell's `layers_mask`), `src/partition.rs`.
+
+**Change.** `euc_world`: new `src/layers.rs` (records, conditions, the table), `src/stream/layers.rs`
+(the per-cell layer slots of the state machine), `src/activate/layers.rs` (what each layer has
+live, and overrides), `tests/layers.rs`; edits to `src/stream.rs` (layer states in place of the
+loaded set, two defaulted `CellActivator` methods, the slot hooks), `src/activate.rs` (three
+defaulted `CellPayloadKind` methods, per-layer bookkeeping), `src/partition.rs` (the table and its
+hand-over to the streamer), `src/types.rs` (`WorldError::BadLayers`, serde on three types),
+`src/lib.rs` (a `mod` line and re-exports); new dependency `serde`. No manifest or payload format
+change, and no cook change.
+
+**API.**
+
+```rust
+// ---------- layers.rs ----------
+pub const LAYER_SEASONS: usize = 4;  pub const MAX_CONDITION_DEPTH: usize = 8;
+pub enum LayerCondition { Manual, Always, HourRange { from: f32, to: f32 },
+    Seasons { in_season: [bool; LAYER_SEASONS] }, Flag(String), Not(Box<LayerCondition>),
+    All(Vec<LayerCondition>), Any(Vec<LayerCondition>) }
+impl LayerCondition { pub fn holds(&self, context: &LayerContext) -> bool; }
+pub struct LayerContext { pub hour: f32, pub season: u8, pub flags: BTreeSet<String> }
+pub struct DataLayer { pub id: DataLayerId, pub name: String, pub kind: DataLayerKind,
+    pub priority: i16, pub replicated: bool, pub condition: LayerCondition }
+impl DataLayer { pub fn from_manifest(layer: ManifestLayer) -> Self;
+    pub fn manifest_layer(&self) -> ManifestLayer; }
+pub struct LayerStateMsg { pub layer: DataLayerId, pub state: LayerState, pub tick: u64 }
+pub struct DataLayerTable;
+impl DataLayerTable {
+    pub fn new(role: PartitionRole, layers: Vec<DataLayer>) -> Result<Self, WorldError>;
+    pub fn from_manifest<B: AsRef<[u8]>>(role: PartitionRole, manifest: &WorldManifest<B>) -> Self;
+    pub fn from_ron(role: PartitionRole, text: &str) -> Result<Self, WorldError>;
+    pub fn to_ron(&self) -> Result<String, WorldError>;
+    pub fn check_against<B: AsRef<[u8]>>(&self, manifest: &WorldManifest<B>) -> Result<(), WorldError>;
+    pub fn role(&self) -> PartitionRole;  pub fn len(&self) -> usize;  pub fn is_empty(&self) -> bool;
+    pub fn get(&self, id: DataLayerId) -> Option<&DataLayer>;
+    pub fn by_name(&self, name: &str) -> Option<&DataLayer>;
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&DataLayer, LayerState)> + '_;
+    pub fn state(&self, id: DataLayerId) -> LayerState;
+    pub fn is_overridden(&self, id: DataLayerId) -> bool;
+    pub fn revision(&self) -> u64;
+    pub fn override_order(&self) -> Vec<DataLayerId>;   // lowest first: priority, then id
+    pub fn winner(&self, a: DataLayerId, b: DataLayerId) -> Option<DataLayerId>;
+    pub fn priorities(&self) -> BTreeMap<DataLayerId, i16>;
+    pub fn set_state(&mut self, id: DataLayerId, state: LayerState, tick: u64) -> Result<(), WorldError>;
+    pub fn clear_override(&mut self, id: DataLayerId);
+    pub fn evaluate(&mut self, tick: u64, context: &LayerContext) -> usize;
+    pub fn drain_messages(&mut self) -> std::vec::Drain<'_, LayerStateMsg>;  // server
+    pub fn replicated_states(&self, tick: u64) -> Vec<LayerStateMsg>;        // server, for a joiner
+    pub fn apply_message(&mut self, message: LayerStateMsg) -> bool;         // client
+}
+
+// ---------- stream.rs, stream/layers.rs ----------
+pub trait CellActivator { /* as before, plus, both defaulted to Done: */
+    fn activate_layer(&mut self, cell: CellId, layer: DataLayerId, payloads: &[LoadedPayload],
+        budget: &mut ActivationBudget) -> Result<StepProgress, WorldError>;
+    fn deactivate_layer(&mut self, cell: CellId, layer: DataLayerId,
+        budget: &mut ActivationBudget) -> StepProgress;
+}
+pub struct LayerChange { pub tick: u64, pub cell: CellId, pub layer: DataLayerId, pub state: LayerState }
+pub struct LayerCounters { /* requests, reads_done, cancelled, read_failures, failed, activated,
+    deactivated */ }
+impl<B: AsRef<[u8]>> CellStreamer<B> {
+    pub fn set_layer_state(&mut self, layer: DataLayerId, state: LayerState);
+    pub fn set_layer_loaded(&mut self, layer: DataLayerId, loaded: bool); // Active or Inactive
+    pub fn layer_state(&self, layer: DataLayerId) -> LayerState;
+    pub fn layer_states(&self) -> impl Iterator<Item = (DataLayerId, LayerState)> + '_;
+    pub fn cell_layer_state(&self, cell: CellId, layer: DataLayerId) -> LayerState;
+    pub fn layer_failure(&self, cell: CellId, layer: DataLayerId) -> Option<&str>;
+    pub fn layers_settled(&self) -> bool;
+    pub fn layer_counters(&self) -> LayerCounters;
+    pub fn drain_layer_changes(&mut self) -> std::vec::Drain<'_, LayerChange>;
+}
+
+// ---------- activate.rs, activate/layers.rs ----------
+pub trait CellPayloadKind { /* as before, plus: */
+    fn on_layer_activate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World); // default: on_activate
+    fn on_layer_deactivate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World); // default: nothing
+    fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, world: &mut World);   // default: nothing
+}
+pub struct CellLayerActivated { pub cell: CellId, pub layer: DataLayerId }    // Event
+pub struct CellLayerDeactivated { pub cell: CellId, pub layer: DataLayerId }  // Event
+pub struct ActivationCounters { /* as before, plus overrides_applied, overrides_restored,
+    override_components_skipped */ }
+impl Activation {
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16);
+    pub fn layer_entities(&self, cell: CellId, layer: DataLayerId) -> &[Entity];
+    pub fn overridden_entities(&self, cell: CellId) -> usize;
+}
+
+// ---------- partition.rs, types.rs ----------
+impl<B: AsRef<[u8]>> WorldPartition<B> {
+    pub fn set_layer_table(&mut self, table: DataLayerTable) -> Result<(), WorldError>;
+    pub fn layers(&self) -> &DataLayerTable;
+    pub fn layers_mut(&mut self) -> &mut DataLayerTable;
+    pub fn set_layer_state(&mut self, layer: DataLayerId, state: LayerState, tick: u64) -> Result<(), WorldError>;
+    pub fn layer_state(&self, layer: DataLayerId) -> LayerState;
+    pub fn evaluate_layers(&mut self, tick: u64, context: &LayerContext) -> usize;
+    pub fn layers_settled(&self) -> bool;
+}
+pub enum WorldError { /* as before, plus */ BadLayers(String) }
+```
+
+**Steps.**
+1. **States.** The streamer keeps a state per layer. A cell requested afterwards reads the
+   payloads of every layer that is `Loaded` or `Active` with its base content. When it starts
+   activating, what was read is sorted: base content, then each active layer by priority then
+   id, goes to the activator in one call, as before; a `Loaded` layer's bytes are kept staged;
+   a layer switched off since the request is dropped.
+2. **The diff.** An `Active` cell whose layers are stale (a layer epoch says so, so an idle cell
+   costs one comparison a tick) walks the layers in its `layers_mask`. Per cell and layer a slot
+   goes `Reading → Staged → Activating → Active` and back through `Deactivating`; `Staged` is
+   the `Loaded` state. Reads are cancelled when the layer goes off or the cell goes, time out and
+   retry with the cell machine's backoff, and a layer out of retries or refused by the activator
+   is failed on that cell until it is switched off and on. An active layer keeps no bytes, so
+   `Active → Loaded` reads that layer again. The cell makes no transition for any of it.
+3. **Activation.** `Activation` records what each layer spawned on a cell. `activate_layer` stages
+   the layer's payloads with their kinds (`on_loaded`, then `on_layer_activate`), spawns its
+   entities within the budget and sends `CellLayerActivated`; `deactivate_layer` is the reverse.
+   A whole cell going takes its layers with it through the cell callbacks alone.
+4. **Overrides.** For each guid, the sources are the base payload and the active layers of the
+   cell that hold it, in override order. The lowest source owns the entity, which has exactly
+   that source's components; each higher source's values win on the components the entity has.
+   A component the owner lacks is not added (the ECS cannot remove a component by path, so it
+   could not be undone) and is counted. When the owner leaves or a source arrives below it, the
+   entity is spawned again from the new owner, so the result is what a fresh load gives. An
+   entity that is live but not the cell's is left alone, as in WPART-06.
+5. **Records and conditions.** `DataLayerTable` holds the records and states. `evaluate` sets
+   every conditioned layer from a caller-filled `LayerContext` (hour, season, flags);
+   `set_state` on a conditioned layer is an override until `clear_override`. A replicated layer
+   is the server's: on a client its condition is not evaluated and `set_state` is refused; the
+   server queues a `LayerStateMsg` per change and a client applies them, ignoring one older than
+   the last. `WorldPartition` builds the table from the manifest, takes a richer one from RON
+   after `check_against`, and hands its states to the streamer whenever they change.
+
+**Tests.** `tests/layers.rs`. The table: `conditions_hold_by_hour_season_and_flag`,
+`a_table_refuses_records_it_cannot_run`, `a_table_round_trips_and_is_checked_against_the_manifest`,
+`conditions_switch_layers_and_an_override_holds_until_cleared`,
+`a_replicated_layer_is_the_servers_to_decide`, `the_override_order_is_priority_then_id`. On live
+cells: `a_night_layer_toggles_without_the_base_being_despawned_or_read_again` (the gate: three
+toggles, the same base entities alive with their values, the base asset read once, no cell
+transition, only the layer's entities ever despawned),
+`a_cell_requested_with_the_layer_on_comes_up_with_it_in_one_load`,
+`a_loaded_layer_is_staged_and_goes_live_without_another_read`,
+`a_layer_the_cell_has_nothing_in_costs_nothing`,
+`an_override_changes_an_entity_of_the_cell_and_is_put_back`,
+`the_highest_active_layer_wins_whatever_the_order_of_switches`,
+`an_override_does_not_add_a_component_the_entity_lacks`,
+`a_layer_does_not_override_an_entity_that_is_not_the_cells`,
+`a_layer_switch_is_sliced_by_the_activation_budget`,
+`switching_off_while_the_layer_is_coming_cancels_or_undoes_it`,
+`a_failed_layer_read_is_retried_then_fails_until_switched_off_and_on`,
+`a_layer_payload_that_does_not_decode_fails_the_layer_not_the_cell`,
+`a_cell_that_goes_takes_its_layers_with_it`,
+`a_payload_kind_is_told_when_a_layer_comes_and_goes_on_a_live_cell`,
+`random_layer_switches_end_where_a_fresh_load_does` (property: 60 seeded runs of cells coming and
+going and three layers moving between all three states on slow, jittery, failing IO with a small
+slice; what is live at the end equals a fresh load of the same cells and states, no guid is ever
+live twice, and no wanted cell leaves `Active`), `the_same_seed_gives_the_same_layer_changes`,
+`the_partition_switches_layers_by_condition_around_a_source`.
+
+**Settings.** None: the module has no layer setting, and no key becomes live.
+
+**Done when.** `cargo test -p euc_world`, `cargo run -p xtask -- check-server` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The gate fails if a layer switch sends the cell through `Deactivating`. `euc_world`
+still names no component type: overrides go through `get_value` and `set_value` by path. No
+`HashMap` and no clock in the new files. A cell with no stale layer does no layer work.
+
+**Built (review).** As above. Provisional on: WPART-06 (review). Differences from the module
+spec's sketch and choices made here:
+- **A layer's records come from two places.** The manifest already lists id, kind, priority and
+  replicated; it has no room for a name or a condition, and its format is not changed here. The
+  rest is a RON list of `DataLayer` records (`DataLayerTable::from_ron`), checked against the
+  manifest. `DataLayer` is not a `Reflect` asset yet: nothing in this module is, and the
+  condition tree needs `Box`, which reflection does not have.
+- **Conditions read plain data.** `euc_world` has no clock and may not depend on time-weather or
+  gameplay (both depend on it), so the caller fills a `LayerContext`. Seasons are four indices
+  the caller maps its calendar onto.
+- **Loaded means staged bytes, nothing live**, per cell. An active layer keeps no bytes, so
+  going back to `Loaded` costs one read of that layer; keeping every active layer's bytes would
+  double its memory for a rare switch.
+- **Overrides are order-independent by construction** (step 4), which costs a respawn of a
+  shared entity when its owner changes: its guid stays and its `Entity` id changes. The
+  alternative, first-come ownership, made the world depend on the order of switches.
+- **An override changes components and does not add them.** Lifting that needs
+  `World::remove_value` by path in `euc_ecs`. A layer cannot hide a base object either; put the
+  object in a layer that is on when it should show.
+- **Payload kinds get three new callbacks with defaults**, so the kinds other modules already
+  have keep compiling: by default a layer that arrives on a live cell is made live with
+  `on_activate`, and its data stays until the cell goes. A kind whose data must leave with its
+  layer implements all three.
+- **`CellActivated` is not sent for a layer switch**; `CellLayerActivated` and
+  `CellLayerDeactivated` are, and `LayerChange` is the streamer's log of the same.
+- **The table decides, the streamer follows.** `WorldPartition` hands the table's states over
+  each time they change, so a state set on its streamer directly is replaced; standalone
+  streamers still use `set_layer_state`.
+- `LayerStateMsg` is plain data: replication carries it (the spec's server event), and
+  `replicated_states` gives a joining client the current states. Nothing in `euc_replication`
+  sends it yet.
+- Not built: `StreamingSource::layers` (extra layers one source needs) is still not read by
+  the planner; it needs per-cell wanted layers and is left to a later package. A layer switch
+  has no IO priority of its own: its reads carry the cell's due tick.
+
+Still open:
+- Person check: the three-state semantics and the override rule above are design the module
+  spec leaves open ("layer override resolution"); read them before games author layers on them.
+- The `ECS` request: `World::remove_value` by component path, so an override can add a
+  component and take it away again.
 
 ### WPART-11 Level instances
 
