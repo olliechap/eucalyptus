@@ -202,30 +202,58 @@ pub(crate) fn check_hulls(
     }
 }
 
-/// A composite collider's parts, and a hull's points, are queried in the shape's own frame
-/// until PHYS-29's rebase, and lose about 3e-7 m of contact accuracy per metre from its
-/// origin (`ci-logs/phys24-cuboid-clip.md`): past this distance a load-time warning names it.
-pub(crate) const COMPOSITE_WARN_M: f32 = 35.0;
-
-/// How far a triangle mesh, height field, compound or hull reaches from its own origin (the
-/// farthest corner of its local AABB), or `None` for any other shape. A small hull far from its
-/// own origin, as a level-chunk export leaves it, has the same effect as a large composite
-/// (PR #443's review, F3).
-pub(crate) fn composite_reach(shape: &dyn rapier3d::parry::shape::Shape) -> Option<f32> {
-    if shape.as_trimesh().is_none()
-        && shape.as_heightfield().is_none()
-        && shape.as_compound().is_none()
-        && shape.as_convex_polyhedron().is_none()
-        && shape.as_round_convex_polyhedron().is_none()
-    {
-        return None;
+/// PHYS-29's triangle cap at registration (`reviews/phys29-plan-review.md`, D5): a triangle
+/// mesh's or height field's triangle with an edge over `euc_physics_format::MAX_TRIANGLE_EDGE_M`,
+/// by the same check the cooker makes, here for every collider in every build.
+pub(crate) fn check_triangles(
+    shape: &dyn rapier3d::parry::shape::Shape,
+) -> Result<(), euc_physics_format::TriangleTooLarge> {
+    use euc_physics_format::{check_triangle, TriangleAt};
+    let v = |p: rapier3d::math::Vector| [p.x, p.y, p.z];
+    if let Some(mesh) = shape.as_trimesh() {
+        for i in 0..mesh.num_triangles() as u32 {
+            let t = mesh.triangle(i);
+            check_triangle([v(t.a), v(t.b), v(t.c)], TriangleAt::Mesh(i))?;
+        }
+    } else if let Some(field) = shape.as_heightfield() {
+        // No cell can be over the cap when one spanning the whole height range is not.
+        let b = field.root_aabb();
+        let d = [field.cell_width(), b.maxs.y - b.mins.y, field.cell_height()].map(f64::from);
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            <= f64::from(euc_physics_format::MAX_TRIANGLE_EDGE_M)
+        {
+            return Ok(());
+        }
+        // parry's `nrows` and `ncols` count cells, not samples.
+        for row in 0..field.nrows() {
+            for col in 0..field.ncols() {
+                let (a, b) = field.triangles_at(row, col);
+                let at = TriangleAt::Cell {
+                    row: row as u32,
+                    col: col as u32,
+                };
+                for t in [a, b].into_iter().flatten() {
+                    check_triangle([v(t.a), v(t.b), v(t.c)], at)?;
+                }
+            }
+        }
     }
-    let aabb = shape.compute_local_aabb();
-    let far = |lo: f32, hi: f32| lo.abs().max(hi.abs());
-    let (x, y, z) = (
-        far(aabb.mins.x, aabb.maxs.x),
-        far(aabb.mins.y, aabb.maxs.y),
-        far(aabb.mins.z, aabb.maxs.z),
-    );
-    Some((x * x + y * y + z * z).sqrt())
+    Ok(())
+}
+
+/// Every cap a collider's shape must meet at registration: PHYS-24's hulls, PHYS-29's
+/// triangles. The error's text is what `attach_collider` logs and returns.
+pub(crate) fn check_caps(shape: &dyn rapier3d::parry::shape::Shape) -> Result<(), String> {
+    check_hulls(shape).map_err(|e| e.to_string())?;
+    check_triangles(shape).map_err(|e| e.to_string())
+}
+
+/// How far from the physics origin contacts are measured (PHYS-24's S5 and PHYS-29's rows run
+/// world offsets up to 1 km): a collider reaching past it draws a load-time warning (S8). Not a
+/// setting: it is what the rows measured.
+pub(crate) const WORLD_EXTENT_M: f32 = 1000.0;
+
+/// Whether `aabb` (physics frame) reaches past [`WORLD_EXTENT_M`] on any axis.
+pub(crate) fn beyond_world_extent(aabb: &rapier3d::parry::bounding_volume::Aabb) -> bool {
+    (0..3).any(|i| aabb.mins[i] < -WORLD_EXTENT_M || aabb.maxs[i] > WORLD_EXTENT_M)
 }

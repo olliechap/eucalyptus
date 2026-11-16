@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [core/math.md](../../modules/core/math.md) |
 | Crates | `euc_math` (L0) |
-| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers |
+| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, review) |
 | Next level | v1 complete (M1), deterministic transcendentals (P3b), `f64` world and SoA kernels (P4) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,7 +17,8 @@
 - **Missing:** `Vec3A`, `Vec4`, matrices (the renderer keeps its own in
   `euc_renderer/src/math.rs`), `DAabb`, SIMD and SoA kernels, deterministic `exp`/`ln`/`pow`, reading
   `math.strict` at boot, the FP-environment assertion, fixed point, `QuantizedWorldPos`, `f16`, noise,
-  splines, the agent surface. Settings: 2 keys, none live.
+  splines, the agent surface. (Since built: see each WP's Built paragraph; `QuantizedWorldPos` is
+  MATH-06, and the SoA kernels are MATH-12.) Settings: 2 keys, none live.
 
 > **From NETC-04's review.** `Quat` has `inverse` but no product. Netcode keeps local
 > quaternion product, normalise and nlerp helpers in `euc_netcode/src/smooth.rs` until
@@ -195,17 +196,140 @@ one function reports every approximation's tested error bound.
 - Not built: the `math.error_bounds` agent tool and the `xtask math-report` table. Both can
   read `error_bounds()`.
 
-### MATH-06 `f64` world v2: `DAabb`, `QuantizedWorldPos`, SoA kernels
+### MATH-06 `f64` world v2: cell-relative `QuantizedWorldPos` and the precision soak
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MATH-01, WPART-01 | todo |
+| P4 | M | MATH-01, WPART-01 | review |
 
-**Scope.** Cell-relative `QuantizedWorldPos`, SoA batch kernels for culling and bounds, and
-the precision soak (≤ 0.1 mm anywhere in a 100 km world). `DAabb` itself was built with WPART-01,
-which needed it for cell bounds; this WP adds what the module spec lists beyond that.
+**Goal.** A world position packs into 54 or 78 bits relative to a streaming cell and unpacks to
+within half a step, with the same bits on every platform; and a test flies a 100 km world and
+shows that the local `f32` frame and the packed form keep a tenth of a millimetre everywhere.
 
-**Spec.** Task slicing steps 3 and 4; [Evolution path](../../modules/core/math.md#evolution-path) v2.
+This WP was outlined as "`DAabb`, `QuantizedWorldPos`, SoA kernels" at size L. `DAabb` was built
+with WPART-01, which needed it for cell bounds. Expanding the rest showed two halves with no code
+in common, so the SoA batch kernels for culling and bounds are now MATH-12 and this WP is size M.
+
+**Read first.** Module spec: What to build items 3 and 14, "Coordinate spaces and precision" (the
+table), "Network quantisation" (world positions), the wire-format table in "Data formats and
+schemas", the API sketch (`QuantizedWorldPos`), invariants 2, 4 and 7. `euc_math/src/quant.rs`
+(how the other quantisers stay in `f64` basic operations), `src/bits.rs` (`write_quat`,
+`read_quat`), `src/bounds.rs` (the error-bound report), `WorldPos` and `DAabb` in `src/lib.rs`.
+`euc_world/src/grid.rs` (`CellId::bounds`: what a cell's corner and size are), to read only:
+`euc_math` is L0 and takes no dependency on it.
+
+**Change.**
+- `crates/core/euc_math/src/world_quant.rs` (new): `QuantBits`, `CellFrame`,
+  `QuantizedWorldPos`, `WorldPos::encode`, `BitWriter::write_world_pos` and
+  `BitReader::read_world_pos`, with unit tests.
+- `src/lib.rs`: the `mod` line and re-exports.
+- `src/bounds.rs`: `BoundUnit::Metres` and one row per width in `error_bounds()`.
+- `crates/core/euc_math/tests/precision_soak.rs` (new): the soak.
+
+**API.**
+
+```rust
+pub enum QuantBits { U16, U24 }
+impl QuantBits {
+    pub const fn horizontal_bits(self) -> u32; // 16, 24
+    pub const fn vertical_bits(self) -> u32;   // 22, 30
+    pub const fn total_bits(self) -> u32;      // 54, 78
+}
+
+/// A cell on the ground plane and a vertical range around a reference height. `origin` is the
+/// cell's minimum corner on X and Z and the reference height on Y.
+pub struct CellFrame { /* origin, size_m, vertical_half_range_m */ }
+impl CellFrame {
+    pub const VERTICAL_HALF_RANGE_M: f64 = 2048.0;
+    pub fn new(origin: WorldPos, size_m: f64) -> Result<CellFrame, MathError>;
+    pub fn with_vertical_half_range(self, half_range_m: f64) -> Result<CellFrame, MathError>;
+    pub fn origin(&self) -> WorldPos;
+    pub fn size_m(&self) -> f64;
+    pub fn vertical_half_range_m(&self) -> f64;
+    pub fn contains(&self, pos: WorldPos) -> bool; // half open on every axis
+    pub fn horizontal_step_m(&self, bits: QuantBits) -> f64;
+    pub fn vertical_step_m(&self, bits: QuantBits) -> f64;
+    pub fn max_error_m(&self, bits: QuantBits) -> DVec3; // half a step per axis
+}
+
+pub struct QuantizedWorldPos { pub horizontal: [u32; 2], pub vertical: u32, pub bits: QuantBits }
+impl QuantizedWorldPos {
+    pub fn encode(pos: WorldPos, frame: &CellFrame, bits: QuantBits) -> QuantizedWorldPos;
+    pub fn decode(self, frame: &CellFrame) -> WorldPos;
+}
+impl WorldPos { pub fn encode(self, frame: &CellFrame, bits: QuantBits) -> QuantizedWorldPos; }
+impl BitWriter<'_> { pub fn write_world_pos(&mut self, q: QuantizedWorldPos) -> Result<(), BitError>; }
+impl BitReader<'_> { pub fn read_world_pos(&mut self, bits: QuantBits) -> Result<QuantizedWorldPos, BitError>; }
+
+pub enum BoundUnit { Ulp, Degrees, Metres }
+```
+
+**Steps.**
+1. `CellFrame` takes the cell as numbers: `CellId` and `GridDesc` live in `euc_world`, above this
+   crate. Its fields are private and `new` refuses a non-finite origin and a size that is not
+   finite and positive, so `encode` and `decode` have no bad frame to guard against.
+2. A step is `size_m / 2^bits` horizontally and `2 × vertical_half_range_m / 2^bits` vertically:
+   1/512 m and 0.98 mm at `U16` in a 128 m cell, the spec's table. Encoding takes the step that
+   holds the position (floor); decoding returns the middle of the step. Then the error is at
+   most half a step everywhere, a decoded position is inside the cell it was encoded in, and
+   encoding a decoded position gives the same bits. Round-to-nearest over `2^bits` steps would
+   put the last half step of a cell in the neighbouring cell or clamp it a whole step back.
+3. `encode` never panics: a position outside the frame clamps to the nearest face, a NaN
+   coordinate is step 0. `decode` clamps step numbers past the width, which untrusted bits can
+   hold. Only `f64` add, subtract, multiply and divide, and an integer cast of a clamped value.
+4. The bit stream form is X, Z, then Y, each with its width; the cell id is the caller's.
+5. Two rows in `error_bounds()`, in metres, measured like the others at 10⁶ inputs.
+6. The soak, as an integration test on the public API. It flies seven paths across a 100 km
+   world (both diagonals, the four edges, a climb through the middle) in 37.3 m steps with a
+   local origin that follows the viewer the way WPART-07's policy will (snap to a 1 km grid
+   point, move when the viewer is 2 km away), and at each step checks the viewer and twelve
+   points within 64 m of it.
+
+**Tests.** `src/world_quant.rs`: `bit_widths_match_the_spec_table`,
+`steps_of_a_128_m_cell_match_the_spec_table`, `round_trip_error_is_at_most_half_a_step` (five
+frames out to 100 km, 128 m, 100 m and 1,024 m cells, both widths, 20,000 positions each),
+`a_decoded_position_stays_in_its_cell_and_encodes_to_the_same_bits`,
+`positions_outside_the_frame_clamp_and_nan_encodes_as_step_zero`,
+`a_frame_refuses_sizes_and_origins_it_cannot_use`, `encoded_bits_are_pinned` (golden wire bits)
+and `a_position_round_trips_through_the_bit_stream`. `src/bounds.rs`: the existing
+`every_bound_holds_at_a_million_inputs` measures the two new rows. `tests/precision_soak.rs`:
+`a_flight_across_a_100_km_world_keeps_a_tenth_of_a_millimetre` (the gate),
+`a_million_positions_anywhere_in_the_world_keep_the_bound`,
+`local_coordinates_do_not_depend_on_where_in_the_world_they_are` and
+`world_positions_hold_far_more_than_the_bound_at_the_worlds_edge`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_math` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `f32` in the encoder. No dependency added to `euc_math`. The soak's worst case
+is reached, not only bounded (it asserts a floor on the worst error it saw, so a soak that only
+samples the easy middle of the frame fails). The golden bits are wire format: a change to them
+is a person's to approve.
+
+**Built (review).** As above. Provisional on: MATH-01 (review), WPART-01 (review).
+What the soak measured, over 272,396 points and 443 origin moves: the local `f32` round trip is
+off by at most 0.061 mm on an axis (half an ulp of an `f32` between 1,024 and 2,048), `U16` by
+0.977 mm and `U24` by 3.8 µm. Choices made here:
+- **The 0.1 mm promise is per axis, inside 2,048 m of the local origin on each axis.** In 3D the
+  worst point was 0.101 mm off, when all three coordinates are past 1,024 m. Past 2,048 m an
+  `f32` rounds to 0.12 mm, so the promise needs the origin kept within about 2 km of what is
+  looked at closely; WPART-07's defaults do that. The module spec's precision table already
+  says 0.12 mm at 2 km; nothing there changes.
+- **Floor and mid-step, not round to nearest** (step 2). A position on a whole metre does not
+  decode to exactly itself; it decodes to within half a step, like any other.
+- **`CellFrame` in place of the sketch's `cell_origin: WorldPos`**: the size is a parameter
+  too, because `world.leaf_size_m` is a setting and replication may pack against a coarser
+  level. The vertical range defaults to the spec's ±2,048 m and can be widened.
+- **`QuantBits`, the sketch's name**, though only this type uses it.
+- The spec's `OutOfRange` error is not built: `encode` clamps, as the other quantisers do, and
+  `CellFrame::contains` is the check for a caller that must not clamp.
+- Follow-up, not built here: `euc_world` has no `CellId` to `CellFrame` helper yet (three lines
+  over `CellId::bounds`); the first replication WP that sends a `QuantizedWorldPos` adds it.
+
+Still open:
+- Person check: approve the golden wire bits in `encoded_bits_are_pinned` (a quantiser's bit
+  layout is a wire format, module spec "Human review required").
 
 ### MATH-07 Fixed-point types
 
@@ -222,7 +346,7 @@ rollback mode is.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | L | MATH-06 | todo |
+| P7 | L | MATH-06, MATH-12 | todo |
 
 **Scope.** Determinism across PC, consoles, ARM and WASM; wider SIMD where present; GPU header
 generation; auto-tuned quantisation from replication telemetry.
@@ -304,6 +428,22 @@ starts). Each caller's results stay bit for bit, or its goldens are listed and r
 endpoints exact, the short arc, a small-angle pair, and each caller's existing tests unchanged.
 
 **Spec.** This module's spec; physics spec (REND-17's note on the shared slerp).
+
+### MATH-12 SoA batch kernels for culling and bounds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MATH-01, MATH-06 | todo |
+
+**Scope.** The half of the old MATH-06 that is not about `f64` positions: `Plane`, `Sphere`,
+`Frustum` (from a view-projection matrix, with plane masks for hierarchical culling) and
+`Containment`; the 8-wide SoA types `Vec3x8` and `Aabbx8`; and batch kernels over them for
+frustum culling, sphere overlap, union and transform of bounds, and packing world-space `DAabb`s
+into a local frame. Every batch kernel gives the same answer as its scalar reference, bit for
+bit, on every platform. `bench_frustum_batch` records the budget row.
+
+**Spec.** Task slicing step 4; What to build items 5, 6 and 7; "SIMD strategy"; the culling row
+of Testing; [Evolution path](../../modules/core/math.md#evolution-path) v2.
 
 ## Module rules for implementers
 

@@ -33,7 +33,9 @@ Weather regions (WTHR-03, review): `WeatherGrid` is a rectangle of regions (2,04
 
 Fronts and overrides (WTHR-04, review): the grid holds up to 32 `WeatherFront`s (a `FrontId` each, not ECS entities). A front moves by its velocity in game time, builds over ten game minutes, blends the regions under it toward its profile with a smooth falloff from centre to rim, and is dropped when its lifetime ends, when it has crossed the grid and left, or when it is off the grid and not closing in. `push_override` and `pop_override` keep a stack of `WeatherOverride`s: the highest rank covering a region replaces its state whole (sim 0, match 10, mission 20, cinematic 30; the later push of equals), and `hold` stops the region's chain underneath until the override is popped.
 
-**Still to do.** Weather-driven wind, wetness and snow cover, replication, the agent surface, and the other settings. There are no wind settings yet.
+Wind from the weather (WTHR-05, review): a `WindField` that follows a `WeatherGrid` (the plugin does this each tick unless the field opts out) takes its prevailing wind from the climate's `WindRose`, one seeded draw per six game hours, and scales its mean speed and gusts by each region's weather, fronts and overrides included, blended between region centres. Each epoch is a steady flow with its own gust pattern and the last quarter of an epoch cross-fades to the next, so `sample(pos, altitude_m, t)` is still a pure closed form: two fields built from the same seed and clock history agree bit for bit. Gusts are the stub's travelling noise, scaled per region, not the per-region Ornstein–Uhlenbeck process in "Wind field" below, which would be hidden state. A field that follows nothing is the P2 wind unchanged.
+
+**Still to do.** Wetness and snow cover, replication, the agent surface, and the other settings. There are no wind settings yet.
 
 ## Purpose and scope
 

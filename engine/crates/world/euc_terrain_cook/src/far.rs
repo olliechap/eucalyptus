@@ -65,7 +65,10 @@ impl SourceSet {
         let quads = n - 1;
         // Fine lattice units between far samples: a leaf sample is four units.
         let step = 4i64 << level;
-        let (x0, y0) = (i64::from(x) * FINE << level, i64::from(y) * FINE << level);
+        let (x0, y0) = (
+            (i64::from(x) * FINE) << level,
+            (i64::from(y) * FINE) << level,
+        );
         let mut heights = vec![f32::NAN; n * n];
         let mut layers: BTreeMap<TerrainLayerId, Vec<u8>> = BTreeMap::new();
         let mut known = None;

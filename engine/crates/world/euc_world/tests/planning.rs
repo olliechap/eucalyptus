@@ -110,9 +110,8 @@ impl Rig {
 
 fn player(x: f64, z: f64) -> PlannerSource {
     PlannerSource {
-        position: pos(x, z),
-        priority: SourcePriority::Player,
         radius_scale: 1.0,
+        ..PlannerSource::new(pos(x, z), SourcePriority::Player)
     }
 }
 
@@ -205,10 +204,10 @@ fn radius_scale_grows_and_shrinks_the_set() {
     let mut rig = Rig::new(two_levels(384.0, -1.0), 32, 0, 1_000);
     let mut source = player(0.0, 0.0);
     source.radius_scale = 2.0;
-    rig.step(&[source]);
+    rig.step(std::slice::from_ref(&source));
     assert_eq!(rig.wanted(), in_radius(&rig, 0, pos(0.0, 0.0), 768.0));
     source.radius_scale = 0.0;
-    rig.step(&[source]);
+    rig.step(std::slice::from_ref(&source));
     // Radius 0 still wants the cells the source stands in (loose bounds overlap).
     assert_eq!(rig.wanted(), in_radius(&rig, 0, pos(0.0, 0.0), 0.0));
     assert_eq!(rig.wanted().len(), 4);
@@ -265,7 +264,7 @@ fn the_in_flight_budget_holds_back_all_but_the_cells_under_the_source() {
     let mut rig = Rig::new(config, 32, 0, 1_000);
     rig.io.set_latency(1_000, 0);
     let source = player(10.0, 10.0);
-    rig.step(&[source]);
+    rig.step(std::slice::from_ref(&source));
     let total = in_radius(&rig, 0, pos(10.0, 10.0), 384.0).len() as u32;
     // The four cells whose loose bounds hold the source go regardless, and they alone fill
     // the budget.
@@ -276,7 +275,7 @@ fn the_in_flight_budget_holds_back_all_but_the_cells_under_the_source() {
         assert!(rig.wanted().contains(&cell));
     }
     // Nothing more while the reads are out.
-    rig.run(&[source], 10);
+    rig.run(std::slice::from_ref(&source), 10);
     assert_eq!(rig.last.requested, 0);
     assert_eq!(rig.wanted().len(), 4);
 }
@@ -301,7 +300,7 @@ fn new_cells_are_asked_for_nearest_first_as_reads_come_back() {
     let mut order: Vec<CellId> = Vec::new();
     for _ in 0..200 {
         let before = rig.wanted();
-        rig.step(&[source]);
+        rig.step(std::slice::from_ref(&source));
         let new: Vec<CellId> = rig.wanted().difference(&before).copied().collect();
         if !new.is_empty() {
             asked.push(new.iter().map(distance).collect());
@@ -328,7 +327,7 @@ fn the_resident_budget_caps_the_wanted_cells() {
     config.max_resident_cells = 10;
     let mut rig = Rig::new(config, 32, 0, 1_000);
     let source = player(10.0, 10.0);
-    rig.run(&[source], 10);
+    rig.run(std::slice::from_ref(&source), 10);
     assert_eq!(rig.wanted().len(), 10);
     assert!(rig.last.deferred > 0);
     // The ten are the nearest ten.
@@ -353,14 +352,12 @@ fn a_player_is_served_before_a_camera_or_an_editor() {
     let mut rig = Rig::new(config, 64, 0, 1_000);
     rig.io.set_latency(2, 0);
     let editor = PlannerSource {
-        position: pos(-3_000.0, 10.0),
-        priority: SourcePriority::Editor,
         radius_scale: 1.0,
+        ..PlannerSource::new(pos(-3_000.0, 10.0), SourcePriority::Editor)
     };
     let camera = PlannerSource {
-        position: pos(3_000.0, 10.0),
-        priority: SourcePriority::Camera,
         radius_scale: 1.0,
+        ..PlannerSource::new(pos(3_000.0, 10.0), SourcePriority::Camera)
     };
     let sources = [editor, camera, player(10.0, 10.0)];
     let near = |rig: &Rig, x: f64| -> usize {
