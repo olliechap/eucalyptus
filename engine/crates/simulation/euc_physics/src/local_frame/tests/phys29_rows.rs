@@ -715,3 +715,44 @@ fn a_height_field_hole_gives_no_contact() {
     let c = over(-2.5, 2.5).expect("the neighbour's face");
     assert!((c.dist - 0.01).abs() <= 2e-7, "{c:?}");
 }
+
+#[test]
+fn a_height_field_contact_names_the_triangle_holding_its_witness() {
+    // D19(b): parry reports part 0 for every height-field contact; the rebased path reports
+    // the triangle's id. Checked independently: the witness on the field lies on the triangle
+    // `triangle_at_id` gives for that id, and not off it by more than the rounding.
+    use rapier3d::parry::query::PointQuery;
+    use rapier3d::parry::utils::Array2;
+    let heights: Vec<f32> = (0..64).map(|i| ((i * 37 % 11) as f32) * 0.07).collect();
+    let field = HeightField::new(Array2::new(8, 8, heights), Vector::new(14.0, 1.0, 14.0));
+    let pose2 = Pose::from_translation(Vector::new(300.0, -0.4, -200.0));
+    let capsule = Capsule::new_y(HH, R);
+    let mut seed = 0x1d19_b00du32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let mut checked = 0;
+    for _ in 0..400 {
+        let x = next() * 12.0 - 6.0;
+        let z = next() * 12.0 - 6.0;
+        let at = Pose::from_translation(pose2.translation + Vector::new(x, HH + R + 0.45, z));
+        let Some(c) = crate::query::core_contact(&at, &capsule, &pose2, &field, PREDICTION) else {
+            continue;
+        };
+        let local = pose2.inverse() * c.point2;
+        let t = field
+            .triangle_at_id(c.subshape2)
+            .expect("an id the field has");
+        let d = t.distance_to_local_point(local, true);
+        assert!(
+            d <= 1e-4,
+            "id {} is {d} m from the witness: {c:?}",
+            c.subshape2
+        );
+        checked += 1;
+    }
+    assert!(checked > 150, "{checked}");
+}

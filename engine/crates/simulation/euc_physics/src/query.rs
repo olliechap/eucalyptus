@@ -2933,6 +2933,18 @@ mod core_tests {
         for s in &shapes {
             let built = crate::convert::shared_shape(s).unwrap();
             assert_eq!(hands_over(&*built), group(s), "{s:?}");
+            // PHYS-29's D19(c) and Amendment 3: no shape becomes a half-space (parry's contact
+            // with one second takes the pose the wrong way round) or a lone triangle (not
+            // rebased; it lost 0.6° at 500 m in `ci-logs/phys29-m4-epsilon.log`). The cooked
+            // kinds are checked in `cooked.rs`.
+            use rapier3d::parry::shape::TypedShape as T;
+            assert!(
+                !matches!(
+                    built.as_typed_shape(),
+                    T::HalfSpace(_) | T::Triangle(_) | T::RoundTriangle(_)
+                ),
+                "{s:?}"
+            );
         }
         // Parry's own shapes the rule names, built directly.
         let rc = RoundCuboid {

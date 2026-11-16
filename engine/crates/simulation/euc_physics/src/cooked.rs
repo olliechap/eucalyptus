@@ -368,4 +368,72 @@ mod tests {
         ];
         assert!(check_hull(&dented).is_err());
     }
+
+    #[test]
+    fn no_cooked_shape_becomes_a_half_space_or_a_lone_triangle() {
+        // PHYS-29's D19(c) and Amendment 3: parry's contact with a half-space second takes the
+        // pose the wrong way round, and a lone triangle is not rebased; neither is reachable.
+        // Every cooked kind is built here and its backend shape, and every part of it, checked.
+        use euc_physics_format::{encode, ConvexHull, HeightField, TriMesh};
+        use rapier3d::parry::shape::TypedShape as T;
+        let cube = |o: f32| ConvexHull {
+            vertices: vec![
+                [o, 0.0, 0.0],
+                [o + 1.0, 0.0, 0.0],
+                [o + 1.0, 1.0, 0.0],
+                [o, 1.0, 0.0],
+                [o, 0.0, 1.0],
+                [o + 1.0, 0.0, 1.0],
+                [o + 1.0, 1.0, 1.0],
+                [o, 1.0, 1.0],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [1, 2, 6],
+                [1, 6, 5],
+                [0, 4, 7],
+                [0, 7, 3],
+            ],
+        };
+        let shapes = [
+            CookedShape::Convex(cube(0.0)),
+            CookedShape::Compound(vec![cube(0.0), cube(2.0)]),
+            CookedShape::TriMesh(TriMesh {
+                vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                triangles: vec![[0, 2, 1]],
+                materials: None,
+            }),
+            CookedShape::HeightField(HeightField {
+                rows: 3,
+                cols: 3,
+                scale: [4.0, 1.0, 4.0],
+                height_min: 0.0,
+                height_step: 0.5,
+                heights: vec![0; 9],
+                holes: None,
+                materials: None,
+            }),
+        ];
+        let neither = |s: &dyn rapier3d::parry::shape::Shape| {
+            !matches!(
+                s.as_typed_shape(),
+                T::HalfSpace(_) | T::Triangle(_) | T::RoundTriangle(_)
+            )
+        };
+        for shape in &shapes {
+            let bytes = encode(shape, [0; 16]).unwrap();
+            let built = backend_shape(&CookedShapeRef::decode(&bytes).unwrap()).unwrap();
+            assert!(neither(&*built), "{shape:?}");
+            if let Some(c) = built.as_compound() {
+                assert!(c.shapes().iter().all(|(_, p)| neither(&**p)), "{shape:?}");
+            }
+        }
+    }
 }
