@@ -444,6 +444,27 @@ mod tests {
     }
 
     #[test]
+    fn an_edge_crossing_is_the_same_point_from_either_end() {
+        // D4's rule in `f64`, before any rounding: the crossing of p–q with a plane is computed
+        // from the same end whichever way round the edge is walked. Seeded edges across a plane.
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64 * 20.0 - 10.0
+        };
+        for _ in 0..1000 {
+            let p = [next(), next(), next()];
+            let q = [next(), next(), next()];
+            let axis = (next().abs() as usize) % 3;
+            let at = p[axis] + (q[axis] - p[axis]) * 0.37;
+            let (x, y) = (crossing(p, q, axis, at), crossing(q, p, axis, at));
+            assert_eq!(x.map(f64::to_bits), y.map(f64::to_bits), "{p:?} {q:?}");
+        }
+    }
+
+    #[test]
     fn a_shared_edge_is_cut_at_the_same_point_from_both_triangles() {
         // Two triangles share the edge p–q, walked in opposite directions; the box's plane cuts
         // it. Both clipped polygons must put the crossing at the same point, bit for bit (D4),
