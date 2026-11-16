@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook` |
-| Level now | cooked tiles and sampling (TERR-01, review) |
+| Level now | cooked tiles and sampling (TERR-01, review), roads (TERR-07, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,8 +12,10 @@
 
 The cooked tile is built (TERR-01, review): `HeightfieldTile` with its `MTRT` payload writer and
 reader, the `Terrain` resource with `sample` and `sample_batch`, and the cook's `SourceSet`, which
-quantises float source tiles so neighbours agree on their shared edge bit for bit. Nothing
-streams, collides or draws yet. The other work packages are outlines; each is expanded into a
+quantises float source tiles so neighbours agree on their shared edge bit for bit. Roads are
+built at cook time (TERR-07, review): `SplineRoad` and its curve, the height conform and paint
+on source tiles, junctions, road and junction meshes per cell, and the `MTRD` road data (lane
+runs and junctions) per cell. Nothing streams, collides or draws yet. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
 Settings: 10 keys, none live. Each WP makes the keys it reads live.
@@ -362,12 +364,235 @@ budgets and miss ratio in `drive_300`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-01, MATH-04 | todo |
+| P4 | L | TERR-01, MATH-04 | review |
 
-**Scope.** Spline sampling, height conform, paint, mesh extrusion, junction templates and lane
-metadata for vehicles' lane graph. Gate: the road conform property test.
+**Goal.** A `SplineRoad` cooks into the world: the source tiles under it are flattened to its
+banked surface and painted, roads that meet get a junction, each cell gets its chunk of the road
+and junction meshes, and each cell gets a road data payload with its lane runs and junctions for
+navigation's lane graph.
 
-**Spec.** Task slicing step 8.
+**Read first.** Module spec: What to build items 6 and 7, "Splines", the API sketch (Splines),
+"Data formats and schemas" (spline assets), the navigation row of Integration points,
+TERRAIN-D6, Testing (the road conform property row), invariant 4 and the first Known trap; the
+navigation spec's "Lane and sidewalk graphs". `Spline` in `euc_math/src/spline.rs` and
+`det::soft` in `euc_math/src/det.rs`; `SourceSet` in `euc_terrain_cook/src/lib.rs`;
+`euc_terrain/src/format.rs` for the form of a payload reader.
+
+**Change.**
+- `euc_terrain`: `src/road.rs` (the spline types and the road data payload), `TerrainError::BadSpline`,
+  and road data cases in `tests/reader_robustness.rs`.
+- `euc_terrain_cook`: `src/roads.rs` (`RoadCurve`, `SourceSet::apply_roads`), `src/junctions.rs`,
+  `src/road_mesh.rs` (meshes and road data), `TerrainCookError::Spline`, `tests/road_conform.rs`.
+- No new crate, dependency or layer edge.
+
+**API.**
+
+```rust
+// euc_terrain
+pub const MAX_SPLINE_POINTS: usize = 4096;
+pub const MAX_SPLINE_WIDTH_M: f32 = 256.0;
+pub const MAX_SPLINE_BANK_RAD: f32 = 0.6;
+pub enum LaneDirection { Forward, Backward, Both }
+pub enum LaneKind { Car, Bus, Bike, Tram, Rail, Sidewalk, Parking }
+pub struct LaneDesc {
+    pub offset_m: f32, // lane centre, metres right of the spline
+    pub width_m: f32,
+    pub direction: LaneDirection,
+    pub speed_limit_mps: f32,
+    pub kind: LaneKind,
+}
+pub struct ProfilePoint { pub edge: f32, pub offset_m: f32, pub height_m: f32, pub u: f32 }
+pub struct RoadProfile { pub points: Vec<ProfilePoint>, pub v_length_m: f32 }
+impl RoadProfile { pub fn flat(lift_m: f32) -> RoadProfile; }
+pub struct SplineRoad {
+    pub id: u32,
+    pub kind: SplineKind,
+    pub points: Vec<SplinePoint>,
+    pub profile: RoadProfile,
+    pub lanes: Vec<LaneDesc>,
+    pub surface_layer: TerrainLayerId,
+    pub shoulder_layer: Option<TerrainLayerId>,
+    pub flatten_falloff_m: f32,
+    pub priority: i16,
+}
+impl SplineRoad { pub fn validate(&self) -> Result<(), TerrainError>; }
+
+pub const ROAD_DATA_MAGIC: [u8; 4] = *b"MTRD";
+pub const ROAD_DATA_VERSION: u16 = 1;
+pub struct LaneRecord {
+    pub spline_id: u32, pub lane: u8, pub kind: LaneKind, pub direction: LaneDirection,
+    pub width_m: f32, pub speed_limit_mps: f32, pub s_start_m: f32, pub s_end_m: f32,
+    pub points: Vec<[f32; 3]>, // the lane's centre line, offsets from the cell origin
+}
+pub struct JunctionArmRecord { pub spline_id: u32, pub s_m: f32, pub leaves: bool }
+pub struct JunctionRecord { pub id: u32, pub pos: [f32; 3], pub radius_m: f32, pub arms: Vec<JunctionArmRecord> }
+pub struct RoadCellData { pub cell: CellId, pub lanes: Vec<LaneRecord>, pub junctions: Vec<JunctionRecord> }
+impl RoadCellData {
+    pub fn origin(cell: CellId, grid: &GridDesc) -> WorldPos; // cell centre on the ground, height 0
+    pub fn encode(&self) -> Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Result<RoadCellData, TerrainError>;
+}
+// TerrainError gains BadSpline { id: u32, reason: &'static str }
+
+// euc_terrain_cook
+pub const STATION_SPACING_M: f32 = 0.5;
+pub struct Station {
+    pub s_m: f32, pub pos: WorldPos, pub dir_x: f64, pub dir_z: f64,
+    pub half_width_m: f64, pub tan_bank: f64,
+}
+impl Station {
+    pub fn right(&self) -> (f64, f64);
+    pub fn surface(&self, lateral_m: f64) -> WorldPos;
+}
+pub struct RoadCurve { /* the road and its stations */ }
+impl RoadCurve {
+    pub fn new(road: SplineRoad) -> Result<RoadCurve, TerrainCookError>;
+    pub fn road(&self) -> &SplineRoad;
+    pub fn stations(&self) -> &[Station];
+    pub fn length_m(&self) -> f32;
+    pub fn at(&self, s_m: f32) -> Station;
+    pub fn max_half_width_m(&self) -> f64;
+    pub fn reach_m(&self) -> f64;
+    pub fn bounds(&self) -> DAabb;
+    pub fn conforms_height(&self) -> bool; // every kind but Path
+}
+impl SourceSet {
+    /// Returns the cells whose tiles changed, ascending.
+    pub fn apply_roads(&mut self, roads: &[RoadCurve]) -> Vec<CellId>;
+}
+
+pub struct JunctionParams { pub max_height_gap_m: f32 } // default 1.5
+pub struct JunctionArm { pub road: usize, pub s_m: f32, pub leaves: bool, pub angle_rad: f64 }
+pub struct JunctionSpan { pub road: usize, pub from_m: f32, pub to_m: f32 }
+pub struct Junction {
+    pub pos: WorldPos, pub radius_m: f32, pub dominant_road: usize,
+    pub arms: Vec<JunctionArm>, pub spans: Vec<JunctionSpan>,
+}
+pub fn find_junctions(roads: &[RoadCurve], params: &JunctionParams) -> Vec<Junction>;
+pub fn open_spans(road: usize, length_m: f32, junctions: &[Junction]) -> Vec<(f32, f32)>;
+
+pub struct RoadMeshParams { pub spacing_m: f32 } // default 2.0
+pub struct RoadMeshChunk {
+    pub cell: CellId, pub positions: Vec<[f32; 3]>, pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>, pub indices: Vec<u32>,
+}
+pub fn extrude_roads(grid: &GridDesc, roads: &[RoadCurve], junctions: &[Junction],
+    params: &RoadMeshParams) -> Vec<RoadMeshChunk>; // ascending cells
+pub fn cook_road_data(grid: &GridDesc, roads: &[RoadCurve], junctions: &[Junction],
+    params: &RoadMeshParams) -> Vec<RoadCellData>;  // ascending cells
+// TerrainCookError gains Spline(TerrainError)
+```
+
+**Steps.**
+1. The data types and `SplineRoad::validate` (2 to 4,096 finite points, no two in a row above
+   one another, widths up to 256 m, banks up to 0.6 rad, sane lanes and profile).
+2. `RoadCurve`: a centripetal Catmull-Rom `euc_math::Spline` through the points, built relative
+   to the first point, sampled into evenly spaced stations at most 0.5 m apart; width and bank
+   run linearly between control points; the bank's tangent comes from `det::soft`, so the cook
+   is the same on every machine. Everything between stations is linear.
+3. `apply_roads`: roads in ascending `(priority, id)`. For each tile the road's bounds touch,
+   every sample finds its nearest centre-line point, then: under the road and for 1.5 samples
+   beyond its edge and ends the height is the road surface (centre height minus lateral distance
+   times the bank's tangent); beyond that it blends back to the ground over `flatten_falloff_m`
+   with a smoothstep. The shoulder layer is painted with the same weight, then the surface
+   layer over the road's width with a one-sample soft edge; painting scales the other layers
+   down. A `Path` paints only.
+4. `find_junctions`: only `Road` splines meet. Centre-line segments are sorted into 8 m squares;
+   crossings of different roads and road ends inside another road's width are meetings, unless
+   the surfaces are more than `max_height_gap_m` apart; meetings within 1.5 half-widths join
+   one junction. Arms are sorted by angle (`det::soft::atan2_64`); the radius is the half width
+   over the tangent of half the narrowest gap between arms, between one and six half widths,
+   plus 0.5 m. No extra conform: the higher-priority road already wins the ground.
+5. `extrude_roads`: the profile placed every `spacing_m` along each stretch outside junctions,
+   cut where the centre line crosses a cell edge, with face normals that include grade and
+   bank and hard edges where two profile points coincide; a fan pad per junction from its
+   centre to the arms' mouth cross-sections. Rivers get no mesh.
+6. `cook_road_data`: per cell, each lane's run (centre line points every `spacing_m`, cut at
+   cell edges, stopped at junction mouths) and the junctions centred in the cell; and the
+   `MTRD` payload with a reader that checks every count against the bytes left.
+
+**Tests.** In `euc_terrain/src/road.rs`:
+`validate_accepts_a_plain_road_and_names_what_is_wrong_with_others`,
+`road_data_round_trips_through_its_payload`, `every_lane_kind_and_direction_has_a_code`,
+`decode_refuses_damaged_road_data` and `the_origin_is_the_cell_centre_on_the_ground`. In
+`euc_terrain/tests/reader_robustness.rs`: `random_bytes_never_panic_the_road_data_reader`
+(5,000 seeded cases and a count of `u32::MAX`) and
+`damaged_road_data_is_refused_or_read_back_the_same`. In `euc_terrain_cook/src/roads.rs`:
+`stations_are_evenly_spaced_along_the_curve`, `width_and_bank_run_linearly_between_points`,
+`new_refuses_roads_it_cannot_sample`, `a_straight_road_flattens_the_ground_under_it`,
+`a_banked_road_tilts_across_its_width`,
+`paint_puts_the_surface_under_the_road_and_the_shoulder_beside_it`,
+`a_path_paints_but_does_not_move_the_ground`,
+`the_higher_priority_road_wins_where_two_overlap` and `roads_off_the_tiles_change_nothing`. In
+`junctions.rs`: `two_roads_that_cross_make_one_junction_with_four_arms`,
+`a_road_that_ends_on_another_makes_a_tee`, `roads_at_different_heights_pass_without_meeting`,
+`parallel_roads_and_other_kinds_do_not_meet`, `a_skew_crossing_sets_its_mouths_further_out` and
+`three_roads_through_one_point_share_a_junction`. In `road_mesh.rs`:
+`cuts_fall_on_the_ends_and_on_whole_spacings`,
+`a_road_extrudes_to_a_strip_on_its_surface_cut_at_cell_edges`,
+`a_profile_with_a_kerb_gets_hard_edges_and_side_faces`,
+`a_crossing_gets_a_pad_that_meets_the_roads_at_their_mouths` (every triangle faces up, every pad
+ring vertex is a road vertex), `rivers_get_no_mesh`,
+`lanes_are_cut_at_cell_edges_and_stop_at_junction_mouths` and
+`roads_without_lanes_write_no_lane_records`. In `euc_terrain_cook/tests/road_conform.rs`, the
+gate: `the_ground_under_a_road_is_the_road_surface_to_a_centimetre` (24 seeded roads of four to
+seven points with grades up to 7%, banks up to 0.08 rad and widths of 5 to 12 m over bumpy
+tilted ground; 400 probes each anywhere across the width, sampled through `Terrain` after the
+cook, plus the centre line at stations and the painted layer) and
+`applying_roads_twice_gives_the_same_tiles_and_far_ground_is_untouched`.
+
+**Settings.** None change; no terrain setting is about roads.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook` and `cargo run -p xtask -- ci`
+pass.
+
+**Review.** No `HashMap`, `f32::sin`/`cos`/`tan`/`atan2` or other platform maths in the cook
+(only `det::soft`). `RoadCellData::decode` cannot panic or allocate from an unchecked count. The
+conform test fails if the flat margin beyond the road's edge is removed or the bank's sign is
+flipped. Road meshes hold no vertex inside a junction's radius.
+
+**Built (review).** As above. Provisional on: TERR-01 (review), MATH-04 (review).
+Choices the module spec leaves open or that differ from its text, made here and for a person to
+confirm:
+- **Flat margin.** The ground is kept on the road's surface for 1.5 samples beyond the road's
+  edge and ends before the falloff starts. Without it the outer strip of the road sits on quads
+  that already slope away to the untouched ground (the gate test failed by 1.5 cm there), and
+  the road mesh would float or sink along its edges.
+- **Bank sign.** Positive `bank_rad` lowers the right edge, facing the way the spline was drawn.
+- **Curve.** Centripetal Catmull-Rom only. The spec also names Bézier; `SplineRoad` has no
+  field to choose it and no author needs it yet. The curve is `f32` relative to its first
+  point, about 1 mm at 8 km from the start; longer roads should be split.
+- **`SplineRoad`** carries an `id` (lane records name it) and its `RoadProfile` inline instead
+  of an `AssetId` of a profile mesh; `lanes` is a `Vec`. The asset wrapper, its RON source and
+  `terrain.spline_create` come with the editor data model (TERR-12). No `Reflect` derives yet.
+- **Junctions are generated, not templates.** A junction is a fan pad between the arms' mouths,
+  enough for T, cross and star junctions between `Road` splines. Authored templates
+  (roundabouts, slip roads, multi-level interchanges) and hand overrides are not built; the
+  spec's Risks lists junction complexity as open. Roads more than 1.5 m apart in height where
+  they cross are taken to pass over one another, but the conform still flattens the ground
+  under both: a bridge needs a way to switch the conform off for a stretch, which is not built.
+- **Junction ids** are indices in the cook's junction list, which depends on the roads and
+  their order: stable for one cook, not across edits.
+- **Road data payload** (`MTRD` v1): lane runs carry their centre line as points, so
+  navigation can build lanes from the payload alone with no crate edge and no spline maths.
+  The spec's `lane_id` is the pair `(spline_id, lane)`. Lane change permissions, signal slots
+  and parking spots are navigation's and population's to add.
+- **Meshes** are plain indexed triangles per cell (`RoadMeshChunk`), not cluster meshes:
+  geometry's cook does that when a WP wires it in. Nothing simplifies them (`meshopt` is not a
+  dependency); `spacing_m` sets the density.
+- **Rivers** conform and paint like roads (the spline is the bed) and get no mesh; emitting
+  `WaterBody` input is environment rendering's and is not built. Rail conforms and extrudes
+  like a road.
+- **Incremental re-cook.** `apply_roads` returns the cells it changed; nothing yet diffs two
+  versions of a road. The asset-pipeline processor that owns that comes with the WP that reads
+  sources from disk.
+- The payload kind's name and registration with world partition are TERR-02's.
+
+Still open:
+- Person check: the `MTRD` version 1 layout (the module spec asks for human review of payload
+  format changes), with navigation's lane graph build (NAV) as its first reader.
+- Person check: look at a cooked road in a viewport once TERR-04 draws terrain; no test here
+  judges how the paint edge, the shoulder or a junction pad look.
 
 ### TERR-08 Persistent foliage
 

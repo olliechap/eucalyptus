@@ -124,3 +124,136 @@ fn damaged_payloads_are_refused_or_read_safely() {
     assert!(accepted > 50, "{accepted}");
     assert!(refused > 300, "{refused}");
 }
+
+mod road_data {
+    use euc_math::{Rng, StreamId};
+    use euc_terrain::{
+        JunctionArmRecord, JunctionRecord, LaneDirection, LaneKind, LaneRecord, RoadCellData,
+        TerrainError, ROAD_DATA_MAGIC,
+    };
+    use euc_world::CellId;
+
+    fn random_data(rng: &mut Rng) -> RoadCellData {
+        let lanes = (0..rng.range_u32(0..6))
+            .map(|_| {
+                let start = rng.f32() * 500.0;
+                LaneRecord {
+                    spline_id: rng.next_u32(),
+                    lane: rng.next_u32() as u8,
+                    kind: [
+                        LaneKind::Car,
+                        LaneKind::Bike,
+                        LaneKind::Sidewalk,
+                        LaneKind::Rail,
+                    ][rng.range_u32(0..4) as usize],
+                    direction: [
+                        LaneDirection::Forward,
+                        LaneDirection::Backward,
+                        LaneDirection::Both,
+                    ][rng.range_u32(0..3) as usize],
+                    width_m: 1.0 + rng.f32() * 4.0,
+                    speed_limit_mps: rng.f32() * 40.0,
+                    s_start_m: start,
+                    s_end_m: start + rng.f32() * 100.0,
+                    points: (0..rng.range_u32(2..40))
+                        .map(|_| [rng.f32() * 128.0 - 64.0, rng.f32() * 50.0, rng.f32()])
+                        .collect(),
+                }
+            })
+            .collect();
+        let junctions = (0..rng.range_u32(0..3))
+            .map(|id| JunctionRecord {
+                id,
+                pos: [rng.f32(), rng.f32(), rng.f32()],
+                radius_m: 1.0 + rng.f32() * 20.0,
+                arms: (0..rng.range_u32(2..7))
+                    .map(|_| JunctionArmRecord {
+                        spline_id: rng.next_u32(),
+                        s_m: rng.f32() * 900.0,
+                        leaves: rng.chance(0.5),
+                    })
+                    .collect(),
+            })
+            .collect();
+        RoadCellData {
+            cell: CellId::new(0, rng.range_u32(0..1 << 27), rng.range_u32(0..1 << 27), 0).unwrap(),
+            lanes,
+            junctions,
+        }
+    }
+
+    /// Decodes; whatever is accepted must encode back to the same bytes.
+    fn exercise(bytes: &[u8]) -> bool {
+        match RoadCellData::decode(bytes) {
+            Ok(data) => {
+                assert_eq!(data.encode(), bytes);
+                true
+            }
+            Err(err) => {
+                assert!(matches!(err, TerrainError::PayloadDecode(_)), "{err:?}");
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn random_bytes_never_panic_the_road_data_reader() {
+        let mut rng = Rng::stream(0x7E44_0711, StreamId::from_name("reader_robustness"));
+        for case in 0..5000 {
+            let len = rng.range_u32(0..300) as usize;
+            let mut bytes: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
+            // Most cases get past the magic, version and cell, into the counts and records,
+            // with small counts so the records themselves are read.
+            if case % 4 != 0 && len >= 24 {
+                bytes[..4].copy_from_slice(&ROAD_DATA_MAGIC);
+                bytes[4..8].copy_from_slice(&[1, 0, 0, 0]);
+                bytes[14..16].copy_from_slice(&[0, 0]);
+                bytes[16..24].copy_from_slice(&[rng.range_u32(0..3) as u8, 0, 0, 0, 0, 0, 0, 0]);
+            }
+            exercise(&bytes);
+        }
+        // Counts that would ask for gigabytes are refused, not allocated.
+        let mut huge = Vec::new();
+        huge.extend_from_slice(&ROAD_DATA_MAGIC);
+        huge.extend_from_slice(&[1, 0, 0, 0]);
+        huge.extend_from_slice(&[0; 8]);
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(!exercise(&huge));
+    }
+
+    #[test]
+    fn damaged_road_data_is_refused_or_read_back_the_same() {
+        let mut rng = Rng::stream(0x7E44_0712, StreamId::from_name("reader_robustness"));
+        let (mut accepted, mut refused) = (0, 0);
+        for _ in 0..200 {
+            let good = random_data(&mut rng).encode();
+            assert!(exercise(&good));
+            for case in 0..8 {
+                let mut bytes = good.clone();
+                match case % 4 {
+                    0 => {
+                        let at = rng.range_u32(0..bytes.len() as u32) as usize;
+                        bytes[at] ^= 1 << rng.range_u32(0..8);
+                    }
+                    1 => {
+                        let at = rng.range_u32(0..bytes.len() as u32) as usize;
+                        let run = (rng.range_u32(1..16) as usize).min(bytes.len() - at);
+                        for b in &mut bytes[at..at + run] {
+                            *b = rng.next_u32() as u8;
+                        }
+                    }
+                    2 => bytes.truncate(rng.range_u32(0..bytes.len() as u32) as usize),
+                    _ => bytes.extend((0..rng.range_u32(1..9)).map(|_| 0x5A)),
+                }
+                if exercise(&bytes) {
+                    accepted += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        assert!(accepted > 100, "{accepted}");
+        assert!(refused > 800, "{refused}");
+    }
+}
