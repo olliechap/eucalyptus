@@ -16,7 +16,7 @@ struct PostParams {
     taa: vec4<f32>,
     // Threshold, knee, intensity, 0 (the view's level count is in its flags).
     bloom: vec4<f32>,
-    // LUT scale, LUT offset, 1 to encode sRGB, debug view.
+    // LUT scale, LUT offset, output encoding (0 linear, 1 sRGB, 2 scRGB, 3 HDR10), debug view.
     tone: vec4<f32>,
     // Sharpen strength, flash limiter's most rise per frame (0 off), 1 to apply the colour
     // filter, 0.
@@ -38,6 +38,8 @@ struct PostParams {
     lens1: vec4<f32>,
     // Bokeh highlight weight, how much of objects' motion blurs, frame number, 0.
     fx: vec4<f32>,
+    // HDR output: paper white in nits, headroom (peak over paper white), 0, 0.
+    hdr: vec4<f32>,
 };
 struct ViewFlags {
     // History valid, exposure snap, reactive mask bound, bloom levels.
@@ -619,6 +621,12 @@ fn proxy_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
     return c / (vec3<f32>(1.0) + c);
 }
 
+// The PQ (SMPTE ST 2084) signal for a luminance in nits (`output::pq_encode`).
+fn pq_encode(nits: vec3<f32>) -> vec3<f32> {
+    let y = pow(clamp(nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.15930176));
+    return pow((vec3<f32>(0.8359375) + 18.851563 * y) / (vec3<f32>(1.0) + 18.6875 * y), vec3<f32>(78.84375));
+}
+
 // The grain's noise for a pixel and a frame, in -1..1 (`effects::grain_noise`).
 fn grain_noise(p: vec2<u32>, frame: u32) -> f32 {
     var h = (p.x * 0x9E3779B1u) ^ (p.y * 0x85EBCA77u) ^ (frame * 0xC2B2AE3Du);
@@ -677,7 +685,22 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (params.tone.w == 1.0) {
         out = vec3<f32>(clamp(texel.a / max(params.taa.y, 1.0), 0.0, 1.0));
     }
-    if (params.tone.z > 0.5) {
+    // The output transform (`output::HdrOutput::encode`).
+    if (params.tone.z > 1.5) {
+        // HDR: the graded image at paper white, its highlights expanded to the peak.
+        let m = max(out.r, max(out.g, out.b));
+        let m2 = m * m;
+        let nits = out * (1.0 + (params.hdr.y - 1.0) * m2 * m2) * params.hdr.x;
+        if (params.tone.z > 2.5) {
+            out = pq_encode(vec3<f32>(
+                dot(vec3<f32>(0.6274039, 0.329283, 0.04331306), nits),
+                dot(vec3<f32>(0.06909729, 0.9195404, 0.01136232), nits),
+                dot(vec3<f32>(0.01639144, 0.08801331, 0.8955953), nits),
+            ));
+        } else {
+            out = nits / 80.0;
+        }
+    } else if (params.tone.z > 0.5) {
         out = srgb_encode(out);
     }
     return vec4<f32>(out, 1.0);
@@ -1021,5 +1044,210 @@ fn fs_lens(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         c = c * (1.0 - params.lens0.y * pow(r, params.lens0.z));
     }
     return vec4<f32>(c, centre.a);
+}
+"#;
+
+/// The grade baked on the GPU (POST-08): one compute dispatch writes the whole grading LUT, so a
+/// grade that changes every frame (a post volume blend) costs no CPU bake and no upload. It is
+/// `color::grade_color` in WGSL; the CPU bake stays as its reference.
+pub const LUT_BAKE_WGSL: &str = r#"
+struct GradeParams {
+    // White balance gains, contrast.
+    gains: vec4<f32>,
+    // Lift per channel (the shared lift added in), saturation.
+    lift: vec4<f32>,
+    // One over gamma per channel (the shared gamma multiplied in), authored LUT weight.
+    inv_gamma: vec4<f32>,
+    // Gain per channel (the shared gain multiplied in), tonemapper (0 AgX, 1 ACES, 2 Neutral).
+    gain: vec4<f32>,
+    // The authored LUT's domain minimum, its size in texels.
+    lut_min: vec4<f32>,
+    // One over the authored LUT's domain range, where it applies (0 none, 1 display, 2 log).
+    lut_inv_range: vec4<f32>,
+    // Working space (0 Rec. 709, 1 Rec. 2020), texels a side of the baked LUT, 0, 0.
+    misc: vec4<f32>,
+};
+@group(0) @binding(0) var out_lut: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(1) var look_lut: texture_3d<f32>;
+@group(0) @binding(2) var lin: sampler;
+@group(0) @binding(3) var<uniform> grade: GradeParams;
+
+const MIDDLE_GREY: f32 = 0.18;
+const LUT_MIN_EV: f32 = -10.0;
+const LUT_MAX_EV: f32 = 6.5;
+const LUMA_709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const LUMA_2020: vec3<f32> = vec3<f32>(0.2627, 0.6780, 0.0593);
+
+fn shaper_encode(x: vec3<f32>) -> vec3<f32> {
+    let ev = log2(max(x, vec3<f32>(1e-10)) / MIDDLE_GREY);
+    return clamp((ev - LUT_MIN_EV) / (LUT_MAX_EV - LUT_MIN_EV), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn shaper_decode(u: vec3<f32>) -> vec3<f32> {
+    return MIDDLE_GREY * exp2(LUT_MIN_EV + clamp(u, vec3<f32>(0.0), vec3<f32>(1.0)) * (LUT_MAX_EV - LUT_MIN_EV));
+}
+
+// A matrix given by its rows, times a vector.
+fn rows(r0: vec3<f32>, r1: vec3<f32>, r2: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(r0, v), dot(r1, v), dot(r2, v));
+}
+
+fn to_rec2020(c: vec3<f32>) -> vec3<f32> {
+    return rows(
+        vec3<f32>(0.6274039, 0.329283, 0.04331306),
+        vec3<f32>(0.06909729, 0.9195404, 0.01136232),
+        vec3<f32>(0.01639144, 0.08801331, 0.8955953),
+        c,
+    );
+}
+
+fn to_rec709(c: vec3<f32>) -> vec3<f32> {
+    return rows(
+        vec3<f32>(1.660491, -0.5876411, -0.07284986),
+        vec3<f32>(-0.1245505, 1.1329, -0.00834942),
+        vec3<f32>(-0.01815076, -0.1005789, 1.1187297),
+        c,
+    );
+}
+
+fn agx(c: vec3<f32>) -> vec3<f32> {
+    let v = rows(
+        vec3<f32>(0.84247906, 0.0784336, 0.079223745),
+        vec3<f32>(0.042328242, 0.8784686, 0.07916613),
+        vec3<f32>(0.042375655, 0.0784336, 0.879143),
+        max(c, vec3<f32>(0.0)),
+    );
+    let t = shaper_encode(v);
+    let t2 = t * t;
+    let t4 = t2 * t2;
+    let s = 15.5 * t4 * t2 - 40.14 * t4 * t + 31.96 * t4 - 6.868 * t2 * t + 0.4298 * t2
+        + 0.1191 * t - vec3<f32>(0.00232);
+    let o = rows(
+        vec3<f32>(1.196879, -0.09802088, -0.09902974),
+        vec3<f32>(-0.05289685, 1.1519031, -0.09896118),
+        vec3<f32>(-0.052971635, -0.09804345, 1.1510737),
+        s,
+    );
+    return min(pow(max(o, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(1.0));
+}
+
+fn aces_fitted(c: vec3<f32>) -> vec3<f32> {
+    let v = rows(
+        vec3<f32>(0.59719, 0.35458, 0.04823),
+        vec3<f32>(0.076, 0.90834, 0.01566),
+        vec3<f32>(0.0284, 0.13383, 0.83777),
+        max(c, vec3<f32>(0.0)),
+    );
+    let f = (v * (v + vec3<f32>(0.0245786)) - vec3<f32>(0.000090537))
+        / (v * (0.983729 * v + vec3<f32>(0.432951)) + vec3<f32>(0.238081));
+    return clamp(
+        rows(
+            vec3<f32>(1.60475, -0.53108, -0.07367),
+            vec3<f32>(-0.10208, 1.10813, -0.00605),
+            vec3<f32>(-0.00327, -0.07276, 1.07602),
+            f,
+        ),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+    );
+}
+
+fn pbr_neutral(color: vec3<f32>) -> vec3<f32> {
+    let start = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var c = max(color, vec3<f32>(0.0));
+    let x = min(c.r, min(c.g, c.b));
+    var offset = 0.04;
+    if (x < 0.08) {
+        offset = x - 6.25 * x * x;
+    }
+    c = c - vec3<f32>(offset);
+    let peak = max(c.r, max(c.g, c.b));
+    if (peak < start) {
+        return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let d = 1.0 - start;
+    let new_peak = 1.0 - d * d / (peak + d - start);
+    c = c * (new_peak / peak);
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return clamp(c + (vec3<f32>(new_peak) - c) * g, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
+    let c = clamp(x, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+
+fn srgb_decode(x: vec3<f32>) -> vec3<f32> {
+    let c = clamp(x, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// The authored LUT at `c` in its domain, trilinear between texel centres.
+fn look(c: vec3<f32>) -> vec3<f32> {
+    let n = grade.lut_min.w;
+    let coord = clamp((c - grade.lut_min.xyz) * grade.lut_inv_range.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+    return textureSampleLevel(look_lut, lin, (coord * (n - 1.0) + vec3<f32>(0.5)) / n, 0.0).rgb;
+}
+
+fn grade_color(exposed: vec3<f32>) -> vec3<f32> {
+    var c = max(exposed * grade.gains.xyz, vec3<f32>(0.0));
+    let wide = grade.misc.x > 0.5;
+    var luma = LUMA_709;
+    if (wide) {
+        c = max(to_rec2020(c), vec3<f32>(0.0));
+        luma = LUMA_2020;
+    }
+    let contrast = grade.gains.w;
+    if (contrast != 1.0) {
+        c = MIDDLE_GREY * pow(max(c / MIDDLE_GREY, vec3<f32>(0.0)), vec3<f32>(max(contrast, 0.0)));
+    }
+    let saturation = grade.lift.w;
+    if (saturation != 1.0) {
+        let l = dot(c, luma);
+        c = vec3<f32>(l) + (c - vec3<f32>(l)) * max(saturation, 0.0);
+        if (!wide) {
+            c = max(c, vec3<f32>(0.0));
+        }
+    }
+    let weight = clamp(grade.inv_gamma.w, 0.0, 1.0);
+    let space = grade.lut_inv_range.w;
+    if (space > 1.5) {
+        // A log LUT: scene light in, scene light out, both through the shaper.
+        let enc = shaper_encode(c);
+        c = shaper_decode(mix(enc, look(enc), weight));
+    }
+    if (wide) {
+        // `color::fit_rec709`: back to the gamut's edge along the colour's own hue.
+        c = to_rec709(c);
+        let low = min(c.r, min(c.g, c.b));
+        if (low < 0.0) {
+            let l = max(dot(c, LUMA_709), 0.0);
+            c = max(vec3<f32>(l) + (c - vec3<f32>(l)) * (l / (l - low)), vec3<f32>(0.0));
+        }
+    }
+    var display = agx(c);
+    let tonemapper = grade.gain.w;
+    if (tonemapper > 1.5) {
+        display = pbr_neutral(c);
+    } else if (tonemapper > 0.5) {
+        display = aces_fitted(c);
+    }
+    var enc = clamp(srgb_encode(display) + grade.lift.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+    enc = clamp(pow(enc, grade.inv_gamma.xyz) * grade.gain.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (space > 0.5 && space < 1.5) {
+        enc = clamp(mix(enc, look(enc), weight), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return srgb_decode(enc);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn cs_bake(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = u32(grade.misc.y);
+    if (id.x >= n || id.y >= n || id.z >= n) {
+        return;
+    }
+    let u = vec3<f32>(id) / f32(n - 1u);
+    textureStore(out_lut, vec3<i32>(id), vec4<f32>(grade_color(shaper_decode(u)), 1.0));
 }
 "#;

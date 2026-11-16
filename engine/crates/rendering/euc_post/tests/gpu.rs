@@ -6,12 +6,12 @@
 use std::sync::{Arc, Mutex};
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_post::color::{grade_color, srgb_decode, srgb_encode};
+use euc_post::color::{bake_lut, grade_color, lut_encode, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
     cas_sharpen, cas_sharpen_hdr, AccessSettings, ColorGrade, ColorVision, CubeLut, DofQuality,
-    ExposureMode, PhysicalCamera, PostDebug, PostFeature, PostHandle, PostProfile, PostStack,
-    Stage, Tonemapper,
+    ExposureMode, HdrOutput, LutSpace, OutputMode, PhysicalCamera, PostDebug, PostFeature,
+    PostHandle, PostProfile, PostStack, Stage, Tonemapper, WorkingSpace,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -110,8 +110,27 @@ impl Rig {
         before: Vec<Box<dyn RenderFeature>>,
         after: Vec<Box<dyn RenderFeature>>,
     ) -> Option<Self> {
+        Self::build(source, stack, before, after, RendererDesc::default())
+    }
+
+    /// As [`Rig::new`], with the view's output in `format`.
+    fn with_format(source: bool, stack: PostStack, format: Format) -> Option<Self> {
+        let desc = RendererDesc {
+            output_format: format,
+            ..RendererDesc::default()
+        };
+        Self::build(source, stack, Vec::new(), Vec::new(), desc)
+    }
+
+    fn build(
+        source: bool,
+        stack: PostStack,
+        before: Vec<Box<dyn RenderFeature>>,
+        after: Vec<Box<dyn RenderFeature>>,
+        desc: RendererDesc,
+    ) -> Option<Self> {
         let device = Device::headless().ok()?;
-        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+        let mut r = Renderer::new(&device, desc).expect("renderer");
         let image: Image = Arc::default();
         if source {
             r.add_feature(Box::new(HdrSource {
@@ -1893,4 +1912,285 @@ fn camera_effects_add_passes_only_when_on() {
     // The competitive profile turns every one of them off again.
     rig.post.update(|s| s.set_profile(PostProfile::Competitive));
     assert!(!textures(&mut rig).iter().any(|(name, _)| effect(name)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// HDR output, the GPU LUT bake, log LUTs and the wide working space (POST-08).
+
+/// A `.cube` LUT of `n` texels a side from a function of its input coordinate.
+fn cube_from(n: u32, f: impl Fn([f32; 3]) -> [f32; 3]) -> Arc<CubeLut> {
+    let mut text = format!("LUT_3D_SIZE {n}\n");
+    let at = |i: u32| i as f32 / (n - 1) as f32;
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let out = f([at(r), at(g), at(b)]);
+                text.push_str(&format!("{} {} {}\n", out[0], out[1], out[2]));
+            }
+        }
+    }
+    Arc::new(CubeLut::parse(&text).unwrap())
+}
+
+/// Colours from deep shadow to four stops over middle grey, in several hues: what the image
+/// holds in nits at EV100 3 (an exposure of 0.18).
+fn swatches(x: u32, y: u32) -> [f32; 3] {
+    let level = 0.05 * 1.1f32.powi(x as i32);
+    match y / 16 {
+        0 => [level; 3],
+        1 => [level, level * 0.5, level * 0.15],
+        2 => [level * 0.2, level, level * 0.4],
+        _ => [level * 0.3, level * 0.3, level],
+    }
+}
+
+// Against the same table baked on the CPU and sampled the same way, in sRGB, on an 8-bit
+// output.
+const BAKE_TOLERANCE: f32 = 0.01;
+
+#[test]
+fn the_gpu_bake_matches_the_cpu_grade() {
+    let Some(mut rig) = Rig::new(true, manual(3.0)) else {
+        return;
+    };
+    rig.show(swatches);
+    let stop = 1.0 / 16.5;
+    let grades = [
+        ColorGrade::default(),
+        ColorGrade {
+            tonemapper: Tonemapper::AcesFitted,
+            contrast: 1.2,
+            saturation: 0.8,
+            white_balance_k: 4500.0,
+            tint: 0.3,
+            ..ColorGrade::default()
+        },
+        ColorGrade {
+            tonemapper: Tonemapper::Neutral,
+            lift: [0.02, 0.0, 0.0, 0.01],
+            gamma: [1.0, 1.3, 1.0, 0.9],
+            gain: [1.0, 1.0, 0.8, 0.95],
+            ..ColorGrade::default()
+        },
+        // A display LUT that swaps red and blue, at half weight.
+        ColorGrade {
+            lut: Some(cube_from(2, |c| [c[2], c[1], c[0]])),
+            lut_weight: 0.5,
+            ..ColorGrade::default()
+        },
+        // A log LUT that lifts scene light a stop and tints it.
+        ColorGrade {
+            lut: Some(cube_from(17, |c| {
+                [(c[0] + stop).min(1.0), c[1], (c[2] - stop).max(0.0)]
+            })),
+            lut_space: LutSpace::Log,
+            ..ColorGrade::default()
+        },
+        ColorGrade {
+            working_space: WorkingSpace::Rec2020,
+            saturation: 1.5,
+            contrast: 1.1,
+            ..ColorGrade::default()
+        },
+    ];
+    let mut bakes = rig.post.stats().lut_bakes;
+    for grade in grades {
+        rig.post.update(|s| s.grade = grade.clone());
+        rig.render(1, 1.0 / 60.0);
+        bakes += 1;
+        assert_eq!(rig.post.stats().lut_bakes, bakes, "one bake a change");
+        let image = rig.read(Stage::Final);
+        // The reference is the CPU bake of the same table: the test is of the bake, not of how
+        // closely 33 texels a side follow the grade (`baked_lut_matches_direct_evaluation`).
+        let table = bake_lut(&grade, 33);
+        let mut worst = 0.0f32;
+        for y in (4..SIZE).step_by(8) {
+            for x in 0..SIZE {
+                let exposed = swatches(x, y).map(|c| c * 0.18);
+                let want = table.sample(exposed.map(lut_encode)).map(srgb_encode);
+                let got = px(&image, x, y);
+                for i in 0..3 {
+                    worst = worst.max((got[i] - want[i]).abs());
+                }
+            }
+        }
+        assert!(worst < BAKE_TOLERANCE, "{grade:?}: worst {worst}");
+    }
+}
+
+#[test]
+fn the_lut_is_baked_only_when_the_grade_changes() {
+    let Some(mut rig) = Rig::new(true, manual(3.0)) else {
+        return;
+    };
+    rig.show(|_, _| [1.0; 3]);
+    let baked = |rig: &mut Rig| -> bool {
+        let v = view();
+        let report = rig
+            .r
+            .render(&FrameInput {
+                views: std::slice::from_ref(&v),
+                time: 1.0,
+            })
+            .expect("frame");
+        report.passes.iter().any(|p| p.ends_with("post.lut_bake"))
+    };
+    assert!(baked(&mut rig), "the first frame bakes");
+    assert!(
+        !baked(&mut rig) && !baked(&mut rig),
+        "a steady grade does not"
+    );
+    assert_eq!(rig.post.stats().lut_bakes, 1);
+    rig.post.update(|s| s.grade.saturation = 1.2);
+    assert!(baked(&mut rig));
+    assert!(!baked(&mut rig));
+    // A new size is a new LUT.
+    rig.post.update(|s| s.lut_size = 65);
+    assert!(baked(&mut rig));
+    assert_eq!(rig.post.stats().lut_bakes, 3);
+    // Something that is not the grade changes nothing.
+    rig.post.update(|s| s.bloom.enabled = true);
+    assert!(!baked(&mut rig));
+}
+
+fn hdr_stack(mode: OutputMode) -> PostStack {
+    let mut stack = manual(3.0);
+    stack.output = HdrOutput {
+        mode,
+        peak_nits: 1000.0,
+        paper_white_nits: 200.0,
+        ..HdrOutput::default()
+    };
+    stack
+}
+
+#[test]
+fn scrgb_output_puts_white_at_paper_white_and_highlights_at_the_peak() {
+    let stack = hdr_stack(OutputMode::ScRgb);
+    let hdr = stack.output;
+    let Some(mut rig) = Rig::with_format(true, stack, Format::Rgba16Float) else {
+        return;
+    };
+    rig.show(swatches);
+    rig.render(1, 1.0 / 60.0);
+    let image = rig.read(Stage::Final);
+    let grade = ColorGrade::default();
+    let mut brightest = 0.0f32;
+    for y in (4..SIZE).step_by(8) {
+        for x in 0..SIZE {
+            let graded = grade_color(&grade, swatches(x, y).map(|c| c * 0.18));
+            let want = hdr.encode(OutputMode::ScRgb, graded);
+            let got = px(&image, x, y);
+            for i in 0..3 {
+                // The LUT's error in the graded image, carried through the expansion.
+                assert!(
+                    (got[i] - want[i]).abs() < 0.03 + 0.06 * want[i],
+                    "({x}, {y}): {got:?} against {want:?}"
+                );
+                brightest = brightest.max(got[i]);
+            }
+        }
+    }
+    // Paper white is 200 / 80 = 2.5 in scRGB and the peak 12.5: the brightest swatches are well
+    // over paper white and none is over the peak.
+    assert!(brightest > 5.0 && brightest <= 12.5 + 0.1, "{brightest}");
+    // The same target in SDR mode holds the graded image, linear, within 0..1.
+    rig.post.update(|s| s.output.mode = OutputMode::Sdr);
+    rig.render(1, 1.0 / 60.0);
+    let sdr = rig.read(Stage::Final);
+    let top = sdr
+        .iter()
+        .flat_map(|p| p[..3].to_vec())
+        .fold(0.0f32, f32::max);
+    assert!(top <= 1.0 && top > 0.8, "{top}");
+    // Mid-tones are the SDR image at paper white: a mid swatch differs by the 2.5 only.
+    let (x, y) = (14, 4);
+    let ratio = px(&image, x, y)[1] / px(&sdr, x, y)[1];
+    assert!((ratio - 2.5).abs() < 0.05, "{ratio}");
+}
+
+/// The three 10-bit channels of an `Rgb10a2Unorm` texel, 0..1.
+fn unpack_10(bytes: &[u8], x: u32, y: u32) -> [f32; 3] {
+    let i = ((y * SIZE + x) * 4) as usize;
+    let word = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    [0, 10, 20].map(|shift| ((word >> shift) & 0x3ff) as f32 / 1023.0)
+}
+
+#[test]
+fn hdr10_output_is_rec2020_with_the_pq_curve() {
+    let stack = hdr_stack(OutputMode::Hdr10Pq);
+    let hdr = stack.output;
+    let Some(mut rig) = Rig::with_format(true, stack, Format::Rgb10a2Unorm) else {
+        return;
+    };
+    rig.show(swatches);
+    rig.render(1, 1.0 / 60.0);
+    let data = rig
+        .post
+        .read_capture(rig.r.device(), ViewId(0), Stage::Final)
+        .expect("capture");
+    assert_eq!(data.format, Format::Rgb10a2Unorm);
+    let grade = ColorGrade::default();
+    let mut top = 0.0f32;
+    for y in (4..SIZE).step_by(8) {
+        for x in 0..SIZE {
+            let graded = grade_color(&grade, swatches(x, y).map(|c| c * 0.18));
+            let want = hdr.encode(OutputMode::Hdr10Pq, graded);
+            let got = unpack_10(&data.bytes, x, y);
+            for i in 0..3 {
+                assert!(
+                    (got[i] - want[i]).abs() < 0.02,
+                    "({x}, {y}): {got:?} against {want:?}"
+                );
+                top = top.max(got[i]);
+            }
+        }
+    }
+    // The brightest signal is near the 1000 nit peak's (0.752) and far over SDR white's
+    // (0.58 for 200 nits).
+    assert!(top > 0.68 && top < 0.76, "{top}");
+    // A scRGB request does not fit a 10-bit target: the image is the SDR one, sRGB encoded.
+    rig.post.update(|s| s.output.mode = OutputMode::ScRgb);
+    rig.render(1, 1.0 / 60.0);
+    let data = rig
+        .post
+        .read_capture(rig.r.device(), ViewId(0), Stage::Final)
+        .expect("capture");
+    let (x, y) = (30, 4);
+    let want = grade_color(&grade, swatches(x, y).map(|c| c * 0.18)).map(srgb_encode);
+    let got = unpack_10(&data.bytes, x, y);
+    assert!((got[1] - want[1]).abs() < 0.02, "{got:?} against {want:?}");
+}
+
+#[test]
+fn hdr_asked_for_on_an_sdr_target_changes_nothing() {
+    let image = |mode: OutputMode| -> Option<Vec<[f32; 4]>> {
+        let mut rig = Rig::new(true, hdr_stack(mode))?;
+        rig.show(swatches);
+        rig.render(1, 1.0 / 60.0);
+        Some(rig.read(Stage::Final))
+    };
+    let Some(sdr) = image(OutputMode::Sdr) else {
+        return;
+    };
+    assert_eq!(image(OutputMode::ScRgb).unwrap(), sdr);
+    assert_eq!(image(OutputMode::Hdr10Pq).unwrap(), sdr);
+    // And the settings path reaches the stack.
+    let mut rig = Rig::new(true, manual(3.0)).unwrap();
+    let applied = rig.r.apply_settings(&|key| match key {
+        "r.post.hdr_mode" => Some(SettingValue::Text("scrgb".into())),
+        "r.post.hdr_peak_nits" => Some(SettingValue::Float(800.0)),
+        "r.post.paper_white" => Some(SettingValue::Float(250.0)),
+        _ => None,
+    });
+    for key in [
+        "r.post.hdr_mode",
+        "r.post.hdr_peak_nits",
+        "r.post.paper_white",
+    ] {
+        assert!(applied.iter().any(|k| k == key), "{key}: {applied:?}");
+    }
+    let output = rig.post.stack().output;
+    assert_eq!(output.mode, OutputMode::ScRgb);
+    assert_eq!((output.peak(), output.paper_white()), (800.0, 250.0));
 }
