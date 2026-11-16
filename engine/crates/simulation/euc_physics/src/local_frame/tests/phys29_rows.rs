@@ -353,7 +353,7 @@ fn phys29_full_grids_table() {
 /// queried with the rebase and through parry's composite path (`rebase` off). Returns the
 /// largest |dist| difference, how many cases, and how many reported another part.
 #[cfg(feature = "test-faults")]
-fn against_parry(shape: &dyn Shape) -> (f64, usize, usize) {
+fn against_parry(shape: &dyn Shape) -> (f64, usize, usize, f64, f64) {
     let capsule = Capsule::new_y(HH, R);
     let mut rotations = Vec::new();
     for tilt in [0.0f32, 30.0, 60.0, 90.0] {
@@ -364,6 +364,10 @@ fn against_parry(shape: &dyn Shape) -> (f64, usize, usize) {
     }
     rotations.extend(seeded_rotations(16));
     let (mut worst, mut cases, mut other_part) = (0.0f64, 0, 0);
+    // F7: the rebased path against the independent reference, and how far the sweep reaches.
+    let (mut worst_exact, mut farthest) = (0.0f64, 0.0f64);
+    let mut tie_gap = 0.0f64;
+    let mesh = shape.as_trimesh().is_some();
     for rot in rotations {
         let pose2 = Pose::from_parts(Vector::ZERO, rot);
         let up = rot * Vector::Y;
@@ -382,7 +386,49 @@ fn against_parry(shape: &dyn Shape) -> (f64, usize, usize) {
                     (Some(a), Some(b)) => {
                         cases += 1;
                         worst = worst.max((f64::from(a.dist) - f64::from(b.dist)).abs());
-                        other_part += usize::from(a.subshape2 != b.subshape2);
+                        farthest = farthest.max(f64::from(a.point2.length()));
+                        let world =
+                            |v: Vector| add(reference(at.rotation, d(v), false), d(at.translation));
+                        let (wa, wb) = (world(capsule.segment.a), world(capsule.segment.b));
+                        if let Some((e, _)) = exact_triangles(&pose2, shape, wa, wb)
+                            && e <= f64::from(PREDICTION)
+                        {
+                            worst_exact = worst_exact.max((f64::from(a.dist) - e).abs());
+                        }
+                        // A part reported differently on a mesh is a tie: under the rebased
+                        // path, parry's part is no nearer than the chosen one and within the
+                        // 2e-7 bar of it. Not one ulp: at a shared vertex under a tilt each
+                        // triangle's rebased distance rounds differently, by up to a few 1e-8.
+                        // (On a height field parry reports part 0 for every contact.)
+                        if a.subshape2 != b.subshape2 {
+                            other_part += 1;
+                            if mesh {
+                                let mut theirs = None;
+                                crate::local_frame::composite::each_part_contact(
+                                    &at,
+                                    &capsule,
+                                    &pose2,
+                                    shape,
+                                    PREDICTION,
+                                    f32::NEG_INFINITY,
+                                    &mut |i, c| {
+                                        if i == b.subshape2 {
+                                            theirs = c.map(|c| c.dist);
+                                        }
+                                    },
+                                );
+                                let theirs = theirs.expect("parry's part is enumerated");
+                                tie_gap = tie_gap.max(f64::from(theirs - a.dist));
+                                assert!(
+                                    theirs >= a.dist && f64::from(theirs - a.dist) <= 2e-7,
+                                    "not a tie: part {} at {} against part {} at {} ({p:?}, gap {gap})",
+                                    a.subshape2,
+                                    a.dist,
+                                    b.subshape2,
+                                    theirs
+                                );
+                            }
+                        }
                     }
                     (None, None) => {}
                     (a, b) => panic!("one path found a contact: {a:?} {b:?} at {p:?} gap {gap}"),
@@ -390,7 +436,8 @@ fn against_parry(shape: &dyn Shape) -> (f64, usize, usize) {
             }
         }
     }
-    (worst, cases, other_part)
+    println!("  largest rebased distance between the chosen part and parry's part: {tie_gap:.2e}");
+    (worst, cases, other_part, worst_exact, farthest)
 }
 
 #[cfg(feature = "test-faults")]
@@ -401,8 +448,11 @@ fn near_the_origin_the_rebase_agrees_with_parrys_composite_path() {
     // path takes, so near the origin the two agree. Each is within about 1.6e-7 m of the
     // exact value (the rows), so they agree within twice that, 4e-7 (the review asked 2e-7;
     // the measured worst is 3.6e-7). A part reported differently is a tie on a shared edge or
-    // vertex (parry keeps the first in BVH order, the rebase the lowest index). On a height
-    // field parry's path reports part 0 for every contact; the rebase reports the triangle.
+    // vertex (parry keeps the first in BVH order, the rebase the lowest index): asserted, on the
+    // mesh, as parry's part no nearer under the rebased path and within 2e-7 of the chosen one. On a height field parry's
+    // path reports part 0 for every contact; the rebase reports the triangle. The rebased path
+    // is also graded against the independent reference on the same cases, at 2e-7 (#466's F7).
+    // The sweep is on a 20 m patch centred on its origin: its contacts reach about 3 m from it.
     for (label, shape) in [
         (
             "2 m grid",
@@ -410,9 +460,13 @@ fn near_the_origin_the_rebase_agrees_with_parrys_composite_path() {
         ),
         ("height field, 2 m cells", Box::new(field(10, 2.0))),
     ] {
-        let (worst, cases, other_part) = against_parry(&*shape);
-        println!("{label}: {cases} cases, worst {worst:.2e}, another part {other_part}");
+        let (worst, cases, other_part, exact, farthest) = against_parry(&*shape);
+        println!(
+            "{label}: {cases} cases, worst {worst:.2e} against parry, {exact:.2e} against the \
+             reference, another part {other_part}, farthest contact {farthest:.2} m from the origin"
+        );
         assert!(cases > 2_000 && worst <= 4e-7, "{label}: {cases} {worst:e}");
+        assert!(exact <= 2e-7, "{label}: {exact:e} against the reference");
     }
 }
 
