@@ -512,6 +512,111 @@ mod tests {
         (dist - f64::from(R), reference(pose.rotation, n, false))
     }
 
+    fn dot3(a: D3, b: D3) -> f64 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    fn scaled(a: D3, s: f64) -> D3 {
+        [a[0] * s, a[1] * s, a[2] * s]
+    }
+
+    /// The point of the triangle `t` nearest `p`, all in `f64` (Ericson's region test), written
+    /// here so the grader shares no code with the query (D7).
+    fn nearest_on_triangle(p: D3, [a, b, c]: [D3; 3]) -> D3 {
+        let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+        let (d1, d2) = (dot3(ab, ap), dot3(ac, ap));
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return a;
+        }
+        let bp = sub(p, b);
+        let (d3, d4) = (dot3(ab, bp), dot3(ac, bp));
+        if d3 >= 0.0 && d4 <= d3 {
+            return b;
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            return add(a, scaled(ab, d1 / (d1 - d3)));
+        }
+        let cp = sub(p, c);
+        let (d5, d6) = (dot3(ab, cp), dot3(ac, cp));
+        if d6 >= 0.0 && d5 <= d6 {
+            return c;
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            return add(a, scaled(ac, d2 / (d2 - d6)));
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            return add(b, scaled(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+        }
+        let den = 1.0 / (va + vb + vc);
+        add(a, add(scaled(ab, vb * den), scaled(ac, vc * den)))
+    }
+
+    /// As [`exact`], against the actual triangles of `shape` (a triangle mesh or height field at
+    /// `pose`, its `f32` vertices taken to `f64`), not the box: the segment's nearest distance to
+    /// each nearby triangle by a ternary search (convex per triangle), the least of them.
+    /// `None` when `shape` has no triangles. parry is used only to list the nearby triangles.
+    fn exact_triangles(
+        pose: &Pose,
+        shape: &dyn rapier3d::parry::shape::Shape,
+        a: D3,
+        b: D3,
+    ) -> Option<(f64, D3)> {
+        let t = d(pose.translation);
+        let la = reference(pose.rotation, sub(a, t), true);
+        let lb = reference(pose.rotation, sub(b, t), true);
+        let reach = f64::from(R + PREDICTION) + 1.0;
+        let lo = [0, 1, 2].map(|i| (la[i].min(lb[i]) - reach) as f32);
+        let hi = [0, 1, 2].map(|i| (la[i].max(lb[i]) + reach) as f32);
+        let near = rapier3d::parry::bounding_volume::Aabb::new(
+            Vector::new(lo[0], lo[1], lo[2]),
+            Vector::new(hi[0], hi[1], hi[2]),
+        );
+        let mut tris: Vec<[D3; 3]> = Vec::new();
+        if let Some(mesh) = shape.as_trimesh() {
+            for i in mesh.bvh().intersect_aabb(&near) {
+                let tr = mesh.triangle(i);
+                tris.push([d(tr.a), d(tr.b), d(tr.c)]);
+            }
+        } else if let Some(field) = shape.as_heightfield() {
+            field.map_elements_in_local_aabb(&near, &mut |_, tr| {
+                tris.push([d(tr.a), d(tr.b), d(tr.c)]);
+            });
+        } else {
+            return None;
+        }
+        let mut best = (f64::INFINITY, [0.0; 3], [0.0; 3]);
+        for tri in tris {
+            let at = |u: f64| -> (f64, D3, D3) {
+                let p = add(la, scaled(sub(lb, la), u));
+                let q = nearest_on_triangle(p, tri);
+                (dot3(sub(p, q), sub(p, q)).sqrt(), p, q)
+            };
+            let (mut lo, mut hi) = (0.0f64, 1.0f64);
+            for _ in 0..200 {
+                let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                if at(m1).0 <= at(m2).0 {
+                    hi = m2;
+                } else {
+                    lo = m1;
+                }
+            }
+            for x in [at(0.0), at(1.0), at((lo + hi) * 0.5)] {
+                if x.0 < best.0 {
+                    best = x;
+                }
+            }
+        }
+        if !best.0.is_finite() {
+            return Some((f64::INFINITY, [0.0; 3]));
+        }
+        let v = sub(best.1, best.2);
+        let n = if best.0 > 0.0 { scaled(v, 1.0 / best.0) } else { [0.0; 3] };
+        Some((best.0 - f64::from(R), reference(pose.rotation, n, false)))
+    }
+
     #[derive(Default, Debug)]
     struct Worst {
         cases: u32,
@@ -548,12 +653,12 @@ mod tests {
         let pose2 = Pose::from_parts(offset + pose.translation, pose.rotation);
         let capsule = Capsule::new_y(HH, R);
         let world = |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
-        let (e, n) = exact(
-            &pose2,
-            half,
-            world(capsule.segment.a),
-            world(capsule.segment.b),
-        );
+        let (wa, wb) = (world(capsule.segment.a), world(capsule.segment.b));
+        // A mesh or height field is graded against its own triangles (D7): parry places a
+        // height field's far edge a few ulps off the box it was built to fill.
+        let (e, n) = shape
+            .and_then(|s| exact_triangles(&pose2, s, wa, wb))
+            .unwrap_or_else(|| exact(&pose2, half, wa, wb));
         if e > f64::from(PREDICTION) {
             return;
         }

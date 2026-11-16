@@ -37,6 +37,7 @@ thread_local! {
     static TRICLIP_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("triclip"));
     static REBASED: Cell<u64> = const { Cell::new(0) };
+    static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -196,4 +197,13 @@ pub fn rebased_parts() -> u64 {
 
 pub(crate) fn count_rebased() {
     REBASED.with(|c| c.set(c.get() + 1));
+}
+
+/// How many composite triangles on this thread were cut to the query's neighbourhood (D4).
+pub fn triclipped_parts() -> u64 {
+    TRICLIPPED.with(Cell::get)
+}
+
+pub(crate) fn count_triclipped() {
+    TRICLIPPED.with(|c| c.set(c.get() + 1));
 }

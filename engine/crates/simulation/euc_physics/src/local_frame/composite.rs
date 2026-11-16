@@ -39,9 +39,19 @@ pub(crate) fn rebases() -> bool {
     super::clips()
 }
 
+/// Whether a triangle reaching past the query's neighbourhood is cut to it (D4): always with the
+/// rebase, except under the `test-faults` switch `triclip` (and those that imply it).
+pub(crate) fn triclips() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::triclip_off() {
+        return false;
+    }
+    rebases()
+}
+
 /// One part of a composite, as [`for_each_part`] hands it over.
 pub(crate) enum Part<'a> {
-    /// A triangle of a mesh or height field, already in the query frame.
+    /// A triangle of a mesh or height field, in the composite's frame.
     Triangle(Triangle),
     /// A compound's part with its pose in the compound.
     Shape { pose: &'a Pose, shape: &'a dyn Shape },
@@ -87,13 +97,89 @@ fn rebase_triangle(t: &Triangle, centre: D3) -> Triangle {
     Triangle::new(rebase(t.a, centre), rebase(t.b, centre), rebase(t.c, centre))
 }
 
+/// A box in the query frame, `f64`: `(lo, hi)`.
+type Box64 = (D3, D3);
+
+/// At most 3 vertices plus one per clipping plane.
+const MAX_POLY: usize = 9;
+
+/// `true` when `p` sorts before `q` (lexicographically on x, y, z): the order an edge's crossing
+/// is computed in, so that both triangles sharing the edge get the same point (D4).
+fn before(p: D3, q: D3) -> bool {
+    (p[0], p[1], p[2]) < (q[0], q[1], q[2])
+}
+
+/// Where the edge `p`–`q` crosses the plane `axis = at`, computed from the edge's first end
+/// in [`before`]'s order whichever way round the polygon walks it.
+fn crossing(p: D3, q: D3, axis: usize, at: f64) -> D3 {
+    let (a, b) = if before(q, p) { (q, p) } else { (p, q) };
+    let t = (at - a[axis]) / (b[axis] - a[axis]);
+    let mut x = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+    x[axis] = at;
+    x
+}
+
+/// One Sutherland–Hodgman step: the polygon `src[..n]` cut to the side of `axis = at` that
+/// `keep` names (`true`: at or above), into `dst`; returns its vertex count.
+fn cut_plane(src: &[D3], dst: &mut [D3; MAX_POLY], axis: usize, at: f64, above: bool) -> usize {
+    let inside = |p: &D3| if above { p[axis] >= at } else { p[axis] <= at };
+    let mut m = 0;
+    for (i, &p) in src.iter().enumerate() {
+        let q = src[(i + 1) % src.len()];
+        let (pin, qin) = (inside(&p), inside(&q));
+        if pin {
+            dst[m] = p;
+            m += 1;
+        }
+        if pin != qin {
+            dst[m] = crossing(p, q, axis, at);
+            m += 1;
+        }
+    }
+    m
+}
+
+/// `t` (composite frame) in the query frame centred on `centre`, cut to the box `k` there when
+/// it reaches outside it (D4), then fanned into triangles from the polygon's first vertex; each
+/// piece's vertices are rounded to `f32` once. A triangle inside `k` is only rebased. Calls
+/// `each` per piece.
+fn clip_triangle(t: &Triangle, centre: D3, k: &Box64, each: &mut dyn FnMut(Triangle)) {
+    let v = [t.a, t.b, t.c].map(|p| sub(d(p), centre));
+    let inside = v
+        .iter()
+        .all(|p| (0..3).all(|i| p[i] >= k.0[i] && p[i] <= k.1[i]));
+    if inside {
+        each(Triangle::new(f(v[0]), f(v[1]), f(v[2])));
+        return;
+    }
+    #[cfg(feature = "test-faults")]
+    crate::faults::count_triclipped();
+    let mut a = [[0.0; 3]; MAX_POLY];
+    let mut b = [[0.0; 3]; MAX_POLY];
+    a[..3].copy_from_slice(&v);
+    let mut n = 3;
+    for axis in 0..3 {
+        n = cut_plane(&a[..n], &mut b, axis, k.0[axis], true);
+        if n < 3 {
+            return;
+        }
+        n = cut_plane(&b[..n], &mut a, axis, k.1[axis], false);
+        if n < 3 {
+            return;
+        }
+    }
+    let first = f(a[0]);
+    for i in 1..n - 1 {
+        each(Triangle::new(first, f(a[i]), f(a[i + 1])));
+    }
+}
+
 /// Every part of `shape` (a triangle mesh, height field or compound) that may meet `query` (a
-/// box in the composite's frame), in a fixed order, with its index; triangles are moved to the
-/// frame centred on `centre`. `false` when `shape` is not one of those.
+/// box in the composite's frame), in a fixed order, with its index. `false` when `shape` is not
+/// one of those.
 pub(crate) fn for_each_part(
     shape: &dyn Shape,
     query: &Aabb,
-    centre: D3,
     each: &mut dyn FnMut(u32, Part),
 ) -> bool {
     if let Some(mesh) = shape.as_trimesh() {
@@ -104,7 +190,7 @@ pub(crate) fn for_each_part(
         // property of how the BVH was built (D2).
         leaves.sort_unstable();
         for &i in &leaves {
-            each(i, Part::Triangle(rebase_triangle(&mesh.triangle(i), centre)));
+            each(i, Part::Triangle(mesh.triangle(i)));
         }
         LEAVES.set(leaves);
         true
@@ -112,7 +198,7 @@ pub(crate) fn for_each_part(
         // Cell by cell as parry walks them, each cell's two triangles in parry's order and with
         // parry's ids; removed cells and triangles are skipped there.
         field.map_elements_in_local_aabb(query, &mut |i, t| {
-            each(i, Part::Triangle(rebase_triangle(t, centre)));
+            each(i, Part::Triangle(*t));
         });
         true
     } else if let Some(compound) = shape.as_compound() {
@@ -165,13 +251,36 @@ pub(crate) fn composite_contact(
         part: None,
     };
     let seg = (sub(la, centre), sub(lb, centre));
-    let query = query_box(la, lb, f64::from(r + prediction));
+    let cut = triclips();
+    let deep = if cut { f64::from(M_DEEP) } else { 0.0 };
+    let query = query_box(la, lb, f64::from(r + prediction) + deep);
+    // D4's box: the segment's box in the query frame, loosened as the cuboid clip is.
+    let m = f64::from(r + prediction + M_DEEP);
+    let k: Box64 = (
+        [0, 1, 2].map(|i| seg.0[i].min(seg.1[i]) - m),
+        [0, 1, 2].map(|i| seg.0[i].max(seg.1[i]) + m),
+    );
     let mut best: Option<pq::Contact> = None;
-    for_each_part(shape2, &query, centre, &mut |i, part| {
+    for_each_part(shape2, &query, &mut |i, part| {
         #[cfg(feature = "test-faults")]
         crate::faults::count_rebased();
         let got = match part {
-            Part::Triangle(t) => core_steps_with(&frame, &t, seg, r, prediction, handover, true),
+            Part::Triangle(t) if cut => {
+                let mut near: Option<pq::Contact> = None;
+                clip_triangle(&t, centre, &k, &mut |piece| {
+                    if let Some(c) =
+                        core_steps_with(&frame, &piece, seg, r, prediction, handover, true)
+                        && near.is_none_or(|b| c.dist < b.dist)
+                    {
+                        near = Some(c);
+                    }
+                });
+                near
+            }
+            Part::Triangle(t) => {
+                let t = rebase_triangle(&t, centre);
+                core_steps_with(&frame, &t, seg, r, prediction, handover, true)
+            }
             Part::Shape { pose, shape } => {
                 part_contact(pose2, pose, shape, (la, lb), r, prediction, handover)
             }
