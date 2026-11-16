@@ -2218,6 +2218,7 @@ version = "0.1.0"
 dependencies = [
  "euc_asset_db",
  "euc_asset_pipeline",
+ "euc_ddc",
  "euc_math",
  "euc_reflect",
  "euc_world",
