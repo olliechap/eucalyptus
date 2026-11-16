@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review), hydrology and biomes (PROC-07, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review), hydrology and biomes (PROC-07, review), scatter (PROC-08, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,7 +16,8 @@ parameters (`Params`, `ParamValue`), the context (`GenContext` with its random s
 sample lattice (`GridRect`, `TileKey`), and the compiler (`compile`, `diagnose`, `CompiledGraph` with
 halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`).
 The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
-a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`.
+a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`, scatter
+nodes in `nodes::scatter`, with point sets and placements in `points.rs`.
 `euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, and hydrology. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
 library and the bake. WPs from PROC-04 on are outlines until the session that builds each expands
@@ -782,12 +783,128 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-07 | todo |
+| P4 | M | PROC-07 | review |
 
-**Scope.** Poisson and rule-based scatter of props and foliage with exclusion, written as terrain's
-persistent foliage input.
+**Goal.** Graphs can scatter props and foliage: evenly spaced points thinned by density and
+exclusion masks and by other scatters, filtered by rules, and turned into placements with stable
+ids, the same for any tiling.
 
-**Spec.** Task slicing step 5d.
+**Read first.** Module spec: What to build items 7 and 15, Overrides and stable IDs, Invariants 3 and
+5, Human review required (stable-ID rules). Code: `euc_procgen` `evaluator.rs` (`gather`),
+`context.rs` (`hash_rng`), `gate.rs`.
+
+**Change.** `euc_procgen`: new `src/points.rs` and `src/nodes/scatter.rs`; `PinData` gains point sets
+and placements; the evaluator stitches them; `tests/scatter.rs`.
+
+**API.**
+
+```rust
+// points.rs
+pub struct OutputElementId(pub u64);
+impl OutputElementId {
+    pub fn in_cell(node: NodeStableId, x: i64, z: i64, index: u32) -> Self;
+    pub fn derived(self, node: NodeStableId) -> Self;
+}
+pub trait Located: Clone + PartialEq { fn id(&self) -> OutputElementId; fn ground(&self) -> [f64; 2]; fn write_bits(&self, out: &mut Vec<u8>); }
+pub struct ScatterPoint { pub id: OutputElementId, pub x: f64, pub z: f64, pub yaw: f32, pub scale: f32, pub variant: u32 }
+pub struct Placement { pub id: OutputElementId, pub template: String, pub pos: [f64; 3], pub yaw: f32, pub scale: f32 }
+pub struct SpatialSet<T: Located> { /* rect, resolution, items in canonical order */ }
+pub type PointSet = SpatialSet<ScatterPoint>;
+pub type PlacementSet = SpatialSet<Placement>;
+impl<T: Located> SpatialSet<T> {
+    pub fn new(rect: GridRect, resolution_m: f32, items: Vec<T>) -> Result<Self, ProcError>;
+    pub fn empty(rect: GridRect, resolution_m: f32) -> Self;
+    pub fn gather<'a>(rect: GridRect, resolution_m: f32, parts: impl IntoIterator<Item = &'a Self>) -> Result<Self, ProcError>;
+    pub fn rect(&self) -> GridRect;  pub fn resolution_m(&self) -> f32;  pub fn bounds(&self) -> ([f64; 2], [f64; 2]);
+    pub fn items(&self) -> &[T];     pub fn len(&self) -> usize;         pub fn is_empty(&self) -> bool;
+    pub fn same_bits(&self, other: &Self) -> bool;  pub fn content_hash(&self) -> [u8; 32];
+}
+
+// node.rs
+pub enum PinData { /* ... */ PointSet(Arc<PointSet>), Placements(Arc<PlacementSet>) }
+impl NodeInputs<'_> { pub fn points(&self, pin: &str) -> Result<&PointSet, ProcError>; }
+
+// nodes/scatter.rs
+pub const MAX_SCATTER_CELLS: u64 = 1 << 26;
+pub struct Poisson; pub struct Filter; pub struct Exclude; pub struct Merge; pub struct Place;
+```
+
+| Type | Inputs | Output | Parameters | Halo |
+|---|---|---|---|---|
+| `scatter.poisson@1` | optional `density`, `exclude` masks, `avoid` points | `points` | `spacing_m`, `rounds`, `density`, `exclude_level`, `avoid_radius_m`, `scale_min`, `scale_max`, `variants` | `(2 · rounds + 1) · spacing_m + avoid_radius_m` |
+| `scatter.filter@1` | `points`, `mask` | `points` | `min`, `max`, `by_chance` | 0 |
+| `scatter.exclude@1` | `points`, `other` | `points` | `radius_m` | `radius_m` |
+| `scatter.merge@1` | `a`, `b` | `points` | — | 0 |
+| `scatter.place@1` | `points`, optional `height` | `placements` | `templates`, `sink_m` | 1 sample |
+
+**Steps.**
+1. `SpatialSet`: elements inside a rectangle's world bounds, sorted by `z`, then `x`, then id, with
+   unique ids. `gather` crops parts to a rectangle and merges them; the evaluator uses it wherever a
+   reader needs a point set or placements across pieces.
+2. Poisson: a lattice in world metres with cells `spacing / √2` across, one candidate per cell at a
+   hashed position with a hashed priority. Candidates are dropped by density (by chance), by the
+   exclude mask and near avoid points. Then per round, judged on the state the round began with: a
+   live candidate with no live neighbour of higher priority within the spacing is kept; candidates
+   within the spacing of a kept one die. A round's decision reaches two spacings, hence the halo.
+3. A point's id is `OutputElementId::in_cell(node, cell x, cell z, 0)`; its rotation, scale and
+   variant are hashed from the cell. A placement's id is its point's id derived with the place node.
+4. Filter, exclude, merge and place.
+
+**Tests.** Unit tests in `points.rs`:
+`a_set_is_in_canonical_order_whatever_order_it_was_given`,
+`elements_outside_not_finite_or_with_a_repeated_id_are_refused`,
+`gather_stitches_parts_and_crops_to_the_rectangle`, `element_ids_depend_on_the_node_and_cell_only`.
+In `tests/scatter.rs`: `points_keep_their_spacing_and_fill_the_region`,
+`more_rounds_fill_more_and_never_break_the_spacing`,
+`the_scatter_is_the_same_for_any_tiling_and_resolution`,
+`a_point_set_stitched_from_a_window_is_the_whole_sets_window`,
+`points_get_a_rotation_a_scale_and_a_variant`, `the_seed_moves_the_points_and_other_nodes_do_not`,
+`a_density_mask_thins_the_scatter`,
+`excluded_ground_and_the_surroundings_of_other_points_stay_empty`,
+`ids_name_lattice_cells_and_survive_a_parameter_change`,
+`a_spacing_too_fine_for_the_piece_is_refused`, `scatter_output_is_pinned`,
+`filter_keeps_the_points_a_mask_allows`,
+`exclude_drops_points_near_another_set_and_merge_joins_two`,
+`place_puts_named_things_on_the_ground`. The five nodes also run through
+`every_built_in_node_passes_the_tiling_gate`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_procgen` in debug and release; `cargo run -p xtask -- ci`.
+
+**Review.** No point depends on the tile it was computed in; ids are unique within a set and do not
+contain the seed or the tile; nothing iterates a hashed container (the buckets are `BTreeMap`s).
+
+**Built (review).** Provisional on: PROC-07 (review). Point sets, placements and five scatter
+nodes. Choices:
+
+- **Stable ids name a cell of the node's own lattice, not a tile and a local index.** The module spec
+  derives an id from `(node, tile, local index)` with the index sorted by position. A tile is a
+  setting (`procgen.tile_size_m`), so changing it would re-number every element, and a position-sorted
+  index shifts when a neighbour appears or goes. Here an id is a hash of the node's stable id and the
+  lattice cell the element came from: it survives a change of tile size, seed, density or masks, and
+  changes only when the spacing (the lattice) or the node's id does. This is a change to the
+  stable-ID rule, which the spec lists for human review.
+- **A local-maximum Poisson scatter, not dart throwing.** Dart throwing and Bridson's algorithm grow
+  outward from where they start, so a tile's result depends on the tile. Keeping the candidates that
+  beat their neighbours' priority is a purely local rule: a fixed number of rounds has a fixed reach,
+  and the tiling gate holds to the bit. Three rounds reach about 0.5 to 0.6 points per spacing²
+  (Bridson reaches about 0.7).
+- **The scatter is laid out in world metres**, so the same world rectangle gives the same points on a
+  1 m and a 0.25 m lattice (masks aside). Masks are read at the sample whose square holds the point.
+- **Placements name templates by text.** `Placement::template` is a name the bake resolves to an asset
+  id (PROC-10); the spec's `cell` and `tags` fields are filled there too, from the world partition
+  grid. Terrain has no persistent foliage input or `ScatterRule` yet (TERR-08), so the output here
+  is the placement set itself; writing it as terrain's foliage input is the bake's (PROC-10).
+- **`by_chance` filtering is decided by a hash of the point's id**, so the same points survive every
+  run and in every tile.
+- Not built: alignment to the ground's slope, clustering, and density by more than one mask (chain
+  blends before the scatter).
+
+Still open:
+- Person check: approve the stable-ID rule (ids from the node's lattice cell) against the module
+  spec's "Overrides and stable IDs", which a person must update or reject.
+- Person check: approve the pinned scatter hash in `tests/scatter.rs`.
 
 ### PROC-09 Spline and highway nodes
 

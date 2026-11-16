@@ -35,6 +35,7 @@ mod ids;
 mod node;
 pub mod nodes;
 mod params;
+mod points;
 mod registry;
 mod value;
 
@@ -56,4 +57,7 @@ pub use node::{
     NodeDesc, NodeInputs, NodeOutputs, NodeScope, ParamDesc, PinData, PinDesc, PinType, ProcNode,
 };
 pub use params::{ParamKind, ParamValue, Params};
+pub use points::{
+    Located, OutputElementId, Placement, PlacementSet, PointSet, ScatterPoint, SpatialSet,
+};
 pub use registry::NodeRegistry;
