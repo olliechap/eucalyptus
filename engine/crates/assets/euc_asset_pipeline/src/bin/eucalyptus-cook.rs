@@ -8,6 +8,7 @@
 //! eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX
 //!     [--project DIR] [--content DIR] PATH...
 //! eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
+//! eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target T]
 //! eucalyptus-cook ddc-stats [--project DIR]
 //! eucalyptus-cook fbx-worker
 //! ```
@@ -31,6 +32,7 @@ const USAGE: &str = "usage:
   eucalyptus-cook provenance import|check [--project DIR] [--content DIR] [--list FILE]
   eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX [--project DIR] [--content DIR] PATH...
   eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
+  eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server]
   eucalyptus-cook ddc-stats [--project DIR]
   eucalyptus-cook fbx-worker
 
@@ -292,6 +294,24 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
             );
             Ok(!report.blocks())
         }
+        "double-cook" => {
+            // The determinism job: every source twice past the cache, on one thread and then
+            // across the workers. A mismatch fails the command.
+            let target = CookTarget::preset(&args.target).ok_or_else(|| {
+                AssetError::Cook(format!(
+                    "unknown target {}; one of {}",
+                    args.target,
+                    CookTarget::PRESETS.join(", ")
+                ))
+            })?;
+            let cooker = Cooker::new(&args.project, &content)?;
+            let mut db = AssetDb::open(&content, DbSettings::load(&args.project)?)?;
+            let report = cooker.double_cook(&mut db, &target)?;
+            for line in report.lines() {
+                println!("{line}");
+            }
+            Ok(report.ok())
+        }
         "ddc-stats" => {
             let settings = PipelineSettings::load(&args.project)?;
             let ddc = DerivedDataCache::open_project(&args.project, settings.ddc_max_bytes())?;
@@ -303,6 +323,19 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
                 stats.bytes,
                 ddc.max_bytes()
             );
+            if settings.ddc_shared_url.is_empty() {
+                println!("shared cache: none (ddc.shared_url is empty)");
+            } else {
+                println!(
+                    "shared cache: {} ({})",
+                    settings.ddc_shared_url,
+                    if settings.ddc_shared_write {
+                        "read and write"
+                    } else {
+                        "read only"
+                    }
+                );
+            }
             Ok(true)
         }
         other => Err(AssetError::Cook(format!("unknown command {other}"))),

@@ -1,0 +1,24 @@
+[package]
+name = "euc_ddc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+blake3 = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Cook steps are pure functions of their inputs: no wall clock, unseeded RNG or default-hasher
+# containers. The one wall-clock use (entry recency for eviction) is allowed where it is.
+disallowed_methods = "deny"
+disallowed_types = "deny"
