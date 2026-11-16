@@ -293,6 +293,10 @@ pub struct UdpSoakReport {
     pub config: Option<UdpSoakConfig>,
     pub budgets: Option<SoakBudgets>,
     pub not_started: Option<String>,
+    /// A child of another build answered (L4): refused, exit 2, never judged.
+    pub refused: Option<String>,
+    /// The signal that stopped the run, if one did: the exit code is 128 plus its number.
+    pub signal: Option<i32>,
     /// Why the run stopped early: a signal, the deadline, or a side that ended.
     pub stopped: Option<String>,
     /// Set when the host, not the session, was overloaded (C8): the run is neither green nor
@@ -326,7 +330,9 @@ pub struct UdpSoakReport {
 impl UdpSoakReport {
     /// The process exit code: 0 green, 1 red, 2 inconclusive (C8).
     pub fn exit_code(&self) -> u8 {
-        if self.inconclusive.is_some() {
+        if let Some(n) = self.signal {
+            128u8.saturating_add(u8::try_from(n).unwrap_or(0))
+        } else if self.refused.is_some() || self.inconclusive.is_some() {
             2
         } else if self.passed {
             0
@@ -338,6 +344,9 @@ impl UdpSoakReport {
     /// A screen of text. An inconclusive run's first line says so (C8).
     pub fn summary(&self) -> String {
         let mut out = String::new();
+        if let Some(why) = &self.refused {
+            out += &format!("REFUSED: {why}\n");
+        }
         if let Some(why) = &self.inconclusive {
             out += &format!("INCONCLUSIVE: host {why}\n");
         }
@@ -774,14 +783,19 @@ fn percentile<T: Copy + Default + Ord>(sorted: &[T], p: usize) -> T {
 
 /// What stops a run early: the driver's own stop flag (a signal) and its deadline (C16).
 pub struct Stop<'a> {
-    /// A signal asked the driver to stop: its name.
-    pub requested: &'a dyn Fn() -> Option<String>,
+    /// A signal asked the driver to stop: its name and number.
+    pub requested: &'a dyn Fn() -> Option<(&'static str, i32)>,
     pub deadline: Instant,
+}
+
+/// The wall-clock instant `after` from now: a [`Stop`]'s deadline.
+pub fn from_now(after: Duration) -> Instant {
+    Instant::now() + after
 }
 
 impl Stop<'_> {
     fn why(&self) -> Option<String> {
-        if let Some(signal) = (self.requested)() {
+        if let Some((signal, _)) = (self.requested)() {
             return Some(format!("{signal}: the session was closed"));
         }
         (Instant::now() >= self.deadline)
@@ -873,6 +887,9 @@ pub fn run(
     let mut session = match UdpSession::open(launcher, &udp_config, &scene) {
         Ok(session) => session,
         Err(err) => {
+            if matches!(err, UdpError::Identity { .. }) {
+                report.refused = Some(err.to_string());
+            }
             report.not_started = Some(err.to_string());
             report.host = probe.finish(rule);
             report.wall_s = wall.elapsed().as_secs_f64();
@@ -915,6 +932,7 @@ pub fn run(
     report.host = probe.finish(rule);
     assemble(&mut report, collected, n);
     report.wall_s = wall.elapsed().as_secs_f64();
+    report.signal = (stop.requested)().map(|(_, n)| n);
     report.inconclusive = host_verdict(&report.host);
     judge(&mut report);
     report
