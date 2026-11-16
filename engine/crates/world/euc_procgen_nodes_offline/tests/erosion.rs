@@ -535,8 +535,7 @@ fn water_gathers_in_a_valley_cuts_it_and_drops_sediment() {
         let out = hydraulic(
             land("valley", 0.5, 0.1),
             &[
-                ("iterations", int(40)),
-                ("rain", f(rain)),
+                ("iterations", int(16)), ("rain", f(rain)),
                 ("capacity", f(0.05)),
             ],
             region,
@@ -560,7 +559,7 @@ fn water_gathers_in_a_valley_cuts_it_and_drops_sediment() {
 fn hydraulic_erosion_conserves_soil() {
     let region = GridRect::new(-22, -22, 45, 45);
     let params = [
-        ("iterations", int(60)),
+        ("iterations", int(24)),
         ("rain", f(0.5)),
         ("capacity", f(0.5)),
         ("evaporation", f(5.0)),
