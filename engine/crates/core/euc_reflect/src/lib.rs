@@ -11,6 +11,7 @@
 extern crate self as euc_reflect;
 
 mod loc;
+mod migrate;
 pub mod patch;
 mod registry;
 pub mod settings;
@@ -232,6 +233,9 @@ pub mod settings;
 /// ```
 pub use euc_reflect_macros::Reflect;
 pub use loc::LocKey;
+pub use migrate::{
+    decode_versioned, encode_versioned, Migration, MigrationSet, VERSIONED_FORMAT, VERSIONED_MAGIC,
+};
 pub use patch::{Patch, PatchOp, Path, PathSeg};
 pub use registry::{
     resolve_name, short_name, Attr, EditorHint, FieldInfo, NameError, TypeInfo, TypeKind,
@@ -258,6 +262,20 @@ pub enum ReflectError {
     Json(String),
     /// A patch that does not fit the value it is applied to.
     Patch(String),
+    /// Stored data is at a version with no migration to the next one. Never skipped.
+    MissingMigration {
+        type_name: String,
+        from: u16,
+        to: u16,
+    },
+    /// Stored data is at a version newer than this build's.
+    FutureVersion {
+        type_name: String,
+        found: u16,
+        current: u16,
+    },
+    /// A migration that cannot be registered or run.
+    Migration(String),
 }
 
 impl std::fmt::Display for ReflectError {
@@ -275,6 +293,20 @@ impl std::fmt::Display for ReflectError {
             Self::Binary(msg) => write!(f, "binary: {msg}"),
             Self::Json(msg) => write!(f, "json: {msg}"),
             Self::Patch(msg) => write!(f, "patch: {msg}"),
+            Self::MissingMigration {
+                type_name,
+                from,
+                to,
+            } => write!(f, "no migration {type_name} {from} -> {to}"),
+            Self::FutureVersion {
+                type_name,
+                found,
+                current,
+            } => write!(
+                f,
+                "{type_name} is stored at version {found}, newer than this build's {current}"
+            ),
+            Self::Migration(msg) => write!(f, "migration: {msg}"),
         }
     }
 }

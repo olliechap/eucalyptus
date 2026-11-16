@@ -28,7 +28,7 @@ BLAKE3 content hash that ignores layout and listing order, and a hand-written `R
 node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`), parameters as a closed set of kinds
 (`Params`, `ParamValue`), `GenContext` with a stream per (seed, node, tile) and a position-keyed
 `HashRng` per node, and the sample lattice (`GridRect`, `TileKey`) regions and tiles are measured in.
-`euc_procgen_nodes_offline` exists and registers no nodes yet.
+`euc_procgen_nodes_offline` holds the cook-only nodes (below).
 
 The compiler (PROC-02, review) checks a graph against the registry: node types exist, edges join an
 output to an input of the same type, each input has one source, required inputs are connected, there
@@ -56,14 +56,23 @@ constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_heigh
 `mask.curvature@1` and `mask.distance@1` (exact Euclidean distance). `euc_procgen::gate::check_tiling`
 is the tiled-equals-whole check as a function; one test runs it over every built-in node.
 
+Erosion (PROC-06, review) is in `euc_procgen_nodes_offline`, offline only: `terrain.erode_thermal@1`
+(material slides until no slope exceeds the talus angle) and `terrain.erode_hydraulic@1` (the
+virtual pipe model: rain, flow, erosion and deposition toward a capacity set by discharge and tilt,
+with outputs for the eroded height, where sediment settled, where water moved, and the soil still
+suspended). Both are fixed-iteration stencils in plain arithmetic, so they are bit-exact, conserve
+material, have an exact halo (1 and 3 samples per iteration) and pass the tiling gate. They are the
+CPU reference; there is no GPU version yet.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
 `halo_m`; `Evaluator::evaluate` is synchronous with a cancel token, and `GenOutput` holds the
-requested pins. `GlobalThenTiled` nodes are refused for now. The build spec's PROC-01 to PROC-03 give
+requested pins. `GlobalThenTiled` nodes are refused for now. Hydraulic erosion is the grid (pipe)
+model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The proc DDC, the rest of the node library (erosion, hydrology, biomes, scatter,
+**Still to do.** The proc DDC, the rest of the node library (GPU erosion, hydrology, biomes, scatter,
 roads), the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
