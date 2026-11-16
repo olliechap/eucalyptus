@@ -201,8 +201,9 @@ one function reports every approximation's tested error bound.
 |---|---|---|---|
 | P4 | L | MATH-01, WPART-01 | todo |
 
-**Scope.** `DAabb`, cell-relative `QuantizedWorldPos`, SoA batch kernels for culling and bounds, and
-the precision soak (≤ 0.1 mm anywhere in a 100 km world).
+**Scope.** Cell-relative `QuantizedWorldPos`, SoA batch kernels for culling and bounds, and
+the precision soak (≤ 0.1 mm anywhere in a 100 km world). `DAabb` itself was built with WPART-01,
+which needed it for cell bounds; this WP adds what the module spec lists beyond that.
 
 **Spec.** Task slicing steps 3 and 4; [Evolution path](../../modules/core/math.md#evolution-path) v2.
 
