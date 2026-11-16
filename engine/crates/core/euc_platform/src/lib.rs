@@ -46,6 +46,7 @@ mod raw_mouse;
 mod raw_mouse_evdev;
 #[cfg(windows)]
 mod raw_mouse_windows;
+mod stop;
 mod storage;
 mod watchdog;
 #[cfg(feature = "window")]
@@ -73,6 +74,7 @@ pub use raw_mouse::{
     decode_raw_mouse, event_ring, EventConsumer, EventProducer, MouseBackend, RawMouseThread,
     RawOpener, RawSink, RawSource, BACKLOG_LIMIT,
 };
+pub use stop::{install_stop_signals, stop_requested, StopSignal};
 pub use storage::{known_dir, load_or_quarantine, read_file, write_atomic, KnownDir, Loaded};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
