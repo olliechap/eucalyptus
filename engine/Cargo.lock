@@ -2112,6 +2112,7 @@ name = "euc_weather"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_kernel",
  "euc_math",
  "euc_reflect",
  "serde",

@@ -25,7 +25,9 @@
 
 **Done.** `WindField` in `euc_weather`: a base direction and speed, a height profile that rises with height (a 1/7 power law by default), and deterministic gusts and turbulence that move with the wind. `sample` and `sample_batch` are pure functions of position, altitude and game time. `WindProfile` loads from versioned RON. `set_gust_boost` adds a gust everywhere at once on top of the field's own, so a game or script can run a gust schedule that every reader of the field feels.
 
-**Still to do.** The clock and calendar, sun and moon, weather states and fronts, wetness and snow cover, replication, and settings. There are no wind settings yet.
+`WorldClock` (WTHR-01, review): `game_seconds` since midnight of day 1 of year 0, a time scale clamped to `env.time_scale`'s range, and pause; hour, day of year (365-day years), year and season are derived. `SeasonCalendar` is a resource holding each season's start day, with northern (the default) and southern constructors; `WorldClock::season` takes it as an argument. `WeatherPlugin` installs both and advances the clock once a fixed tick, before netcode and gameplay, by the nominal tick length (`1 / tick_rate`), so a client whose kernel clock is nudged for clock sync agrees with its server about the game time of a tick. `env.time_scale` is live through `WeatherPlugin::from_settings`.
+
+**Still to do.** Sun and moon, weather states and fronts, wetness and snow cover, replication, the agent surface, and the other settings. There are no wind settings yet.
 
 ## Purpose and scope
 
