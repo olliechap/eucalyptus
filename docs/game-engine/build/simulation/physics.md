@@ -871,8 +871,9 @@ fixed-input regression tests; no PR has to change them.
   in debug and release) and
   the wedge pinch (5.4e-7 m in x and 3.0e-6 m in z from the core query, then 2.2e-8 and
   7.5e-8 m from the clip, each kept under its switch). No other pin in the workspace moved.
-  Expected to move again in PHYS-29: none of today's pins (no pinned test has a composite in
-  its scene); a pin that moves there goes to the reviewer.
+  Expected to move again in PHYS-29: only the core-results hash, whose scene gained a
+  trimesh wall at the fix head (it covers `core_contact`'s own handover), as PHYS-29 rebases
+  trimesh parts; any other pin that moves there goes to the reviewer.
 - Mutations: 34 of 34 on the review's fix head, in one run (`ci-logs/phys24-pr1-fix-mutations.log`):
   C10's nine on the core query, the thirteen on the clip, the hull frame, the `f32` frame
   change and the refusal sites, and the review's rows (the quaternion not normalised, the
