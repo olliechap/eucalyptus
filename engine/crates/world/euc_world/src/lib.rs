@@ -21,19 +21,28 @@
 
 #![forbid(unsafe_code)]
 
+mod bridge;
 mod grid;
 pub mod manifest;
+mod scripted;
 mod spatial;
+mod stream;
 mod types;
 
+pub use bridge::IoBridge;
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
     MANIFEST_VERSION, MAX_LAYERS,
 };
+pub use scripted::{IoEvent, ScriptedIo};
 pub use spatial::{
     distance_squared_to_bounds, CellRayHit, QueryMask, SpatialEntry, SpatialIndex,
     SpatialIndexStats, SpatialQuery, WorldFrustum, WorldPlane,
+};
+pub use stream::{
+    ActivationBudget, CellActivator, CellIo, CellStreamer, CellTransition, IoPoll, IoTicket,
+    LoadedPayload, PayloadRequest, StepProgress, StreamConfig, StreamCounters,
 };
 pub use types::{
     CellActivated, CellDeactivated, CellState, DataLayerId, DataLayerKind, Fidelity, InteriorId,

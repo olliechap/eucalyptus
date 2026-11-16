@@ -106,12 +106,13 @@
         (
             key: "ddc.shared_url",
             name: "Shared cache address",
-            help: "Address of the team's shared derived-data cache. Empty uses the local cache only.",
+            help: "The team's shared derived-data cache: a folder every machine can reach, as a path or file:///path. Empty uses the local cache only.",
             section: "Derived-data cache",
             kind: Text,
             default: "",
             scope: Project,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -123,6 +124,7 @@
             default: false,
             scope: Project,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
     ],
