@@ -312,7 +312,7 @@ pub const LENS_COLOR: &str = "post.lens";
   `settings_apply_by_key`, which used `r.post.dof` as its example of a key post does not read
   and now uses `r.post.framegen`. `euc_settings`' `menu_lists_live_player_rows_and_draws_with_ui_widgets`
   used `r.post.grain` as its example of a row the engine does not read; it now expects grain in
-  the menu and uses `r.post.framegen` for the hidden row.
+  the menu and uses `r.post.upscaler` for the hidden and the greyed row.
 
 **Settings.** `r.post.dof`, `r.post.dof_quality`, `r.post.mblur`, `r.post.grain`,
 `r.post.chromatic_aberration`, `r.post.vignette`, `r.post.lens_flare` and `r.post.lens_dirt` get
