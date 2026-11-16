@@ -2179,6 +2179,7 @@ dependencies = [
  "euc_ecs",
  "euc_io",
  "euc_math",
+ "euc_reflect",
  "euc_verify_harness",
  "euc_world_cook",
  "thiserror 2.0.21",
@@ -2190,6 +2191,7 @@ version = "0.1.0"
 dependencies = [
  "euc_asset_db",
  "euc_math",
+ "euc_reflect",
  "euc_world",
  "thiserror 2.0.21",
 ]
