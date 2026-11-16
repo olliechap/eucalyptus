@@ -240,7 +240,7 @@ way to run, and a double-cook job catches a step whose output is not a function 
 
 **Change.**
 - New `engine/crates/assets/euc_ddc/` (L0, `side = "shared"`, `unsafe_code = "forbid"`, the
-  shared-crate clippy denies; dependencies `euc_math`, `blake3`, `thiserror`): `key.rs`,
+  shared-crate clippy denies; dependencies `blake3` and `thiserror`, no `euc_*` crate): `key.rs`,
   `cache.rs`, `shared.rs`, `step.rs`. `euc_asset_pipeline/src/ddc.rs` moves there.
 - `engine/Cargo.toml` (member and `[workspace.dependencies]`), `engine/layers.ron` (a row; a
   protected file, so a person approves it).
@@ -343,7 +343,7 @@ pub struct StepInputs<'a>;                   // new(), with(name, bytes), get(na
 impl CookCtx<'_> {
     pub fn input(&self, name: &str) -> Result<&[u8], String>;
     pub fn input_names(&self) -> impl Iterator<Item = &str>;
-    pub fn rng(&self, stream: u64) -> euc_math::Rng;
+    pub fn rng_seed(&self, stream: u64) -> u64;   // for euc_math::Rng::stream
     pub fn par_map<T: Sync, R: Send>(&self, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>;
     pub fn warn(&mut self, message: impl Into<String>);
 }
@@ -431,7 +431,7 @@ pub struct CookReport { /* … */ pub shared_cache: Option<(String, bool)>,
 **Done when.**
 - `cargo test -p euc_ddc` and `cargo test -p euc_asset_pipeline`, and
   `cargo test -p euc_asset_pipeline --no-default-features --lib`
-- `cargo tree -p euc_ddc -e normal --prefix none | grep -c '^euc_'` prints 2 (itself and `euc_math`)
+- `cargo tree -p euc_ddc -e normal --prefix none | grep -c '^euc_'` prints 1 (the crate itself)
 - `cargo run -p xtask -- check-deps`, `check-server` and `check-settings`
 - `cargo run -p xtask -- ci`
 
@@ -458,8 +458,8 @@ pub struct CookReport { /* … */ pub shared_cache: Option<(String, bool)>,
 - Shared-cache retention (time since last access, pins for release builds) is the share's
   owner's job until the cache service of APIPE-12.
 
-**Built (review).** `engine/crates/assets/euc_ddc` (L0, shared; `euc_math`, `blake3`,
-`thiserror`) holds the cache and the harness as the API block gives them, and
+**Built (review).** `engine/crates/assets/euc_ddc` (L0, shared; `blake3` and
+`thiserror`, no `euc_*` crate) holds the cache and the harness as the API block gives them, and
 `euc_asset_pipeline::ddc` re-exports it. The local cache moved with its frame, layout and key
 bytes unchanged. `Cooker` opens `ddc.shared_url` behind its cache under the write policy above,
 and `CookReport::lines` gains a shared line (hits, misses, uploads, bytes each way, errors) and a
@@ -474,6 +474,9 @@ Differences from the text and choices:
 - `PipelineSettings` is no longer `Copy` (it holds the address).
 - The cooker's own verify sample still picks sources by asset id, as APIPE-04 built it;
   `euc_ddc::verify_picks` picks steps by key. Both are stable across machines.
+- `CookCtx::rng_seed` hands out a seed instead of the spec's `rng(stream) -> Rng`: an L0
+  crate may not depend on `euc_math` without a peer edge, and a seed keeps `euc_ddc` free of
+  every engine crate. A step makes `euc_math::Rng::stream(seed, ..)` from it.
 - `CookCtx::par_map` runs on scoped threads of its own, not the kernel job system, whose jobs
   must be `'static`; the result order is the input order for any worker count.
 - No budget row changed: `bench_ddc_remote_batch` belongs to the object-store backend.

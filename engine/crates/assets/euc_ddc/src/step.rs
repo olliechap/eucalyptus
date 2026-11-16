@@ -3,8 +3,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use euc_math::{Rng, StreamId};
-
 use crate::cache::{DdcError, DerivedDataCache};
 use crate::key::CacheKey;
 
@@ -62,7 +60,7 @@ impl<'a> StepInputs<'a> {
     }
 }
 
-/// What a step can see while it runs: its inputs, a seeded RNG and a parallel map. There is no
+/// What a step can see while it runs: its inputs, seeds for random streams and a parallel map. There is no
 /// clock, environment or file system here, and a step must not reach for them elsewhere.
 pub struct CookCtx<'a> {
     step: &'static str,
@@ -85,10 +83,19 @@ impl<'a> CookCtx<'a> {
         self.inputs.names()
     }
 
-    /// A random stream seeded from the step's key: the same inputs give the same sequence on
-    /// every machine and every run.
-    pub fn rng(&self, stream: u64) -> Rng {
-        Rng::stream(self.key.prefix_u64(), StreamId(stream))
+    /// The seed of random stream `stream`, from the step's key: the same inputs give the same
+    /// seed on every machine and every run. Feed it to a seeded generator
+    /// (`euc_math::Rng::stream(seed, ..)`); a step never uses an unseeded one.
+    pub fn rng_seed(&self, stream: u64) -> u64 {
+        // SplitMix64 over the key and the stream, so neighbouring streams are unrelated.
+        let mut z = self
+            .key
+            .prefix_u64()
+            .wrapping_add(stream.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
 
     /// Maps `items` on the runner's workers and returns the results in input order, whatever
@@ -489,7 +496,8 @@ mod tests {
             let data = ctx.input("data")?;
             let squares = ctx.par_map(data, |b| u32::from(*b) * u32::from(*b));
             let mut out: Vec<u8> = squares.iter().flat_map(|s| s.to_le_bytes()).collect();
-            out.extend(ctx.rng(1).next_u64().to_le_bytes());
+            out.extend(ctx.rng_seed(1).to_le_bytes());
+            assert_ne!(ctx.rng_seed(1), ctx.rng_seed(2));
             if data.is_empty() {
                 ctx.warn("no data");
             }

@@ -11,8 +11,6 @@ side = "shared"
 ships = true
 
 [dependencies]
-# Seeded streams for cook steps (`CookCtx::rng`).
-euc_math = { workspace = true }
 blake3 = { workspace = true }
 thiserror = { workspace = true }
 

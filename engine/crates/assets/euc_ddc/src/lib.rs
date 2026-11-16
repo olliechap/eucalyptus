@@ -7,11 +7,11 @@
 //!   (`ddc.shared_write`).
 //! - [`StepRunner`], [`CookStep`] and [`CookCtx`]: how a bake or cook step outside the asset
 //!   pipeline's built-in steps (procedural generation nodes, HLOD, lightmaps, impostors, cluster
-//!   builds) gets cached. A step sees its declared inputs, a seeded RNG and an order-preserving
+//!   builds) gets cached. A step sees its declared inputs, seeds for random streams and an order-preserving
 //!   parallel map, and nothing else; the runner keys it, caches it, and cooks a sample twice with
 //!   different worker counts to catch a step whose output is not a function of its inputs.
 //!
-//! The crate depends on no engine crate but `euc_math`, so a module at any layer can cache
+//! The crate depends on no engine crate, so a module at any layer can cache
 //! through it without linking the importers.
 
 mod cache;

@@ -32,7 +32,7 @@
         "euc_asset_format": 0,
         // The derived-data cache and the cook step harness: keyed cooked bytes on disk, the
         // shared cache behind them and the double-cook, for the asset pipeline and for any
-        // module's bake steps. Depends on no euc_* crate but euc_math; owned by the
+        // module's bake steps. Depends on no euc_* crate; owned by the
         // asset-pipeline spec (APIPE-09).
         "euc_ddc": 0,
         // TLS for every module: rustls with the ring provider, the platform verifier, pinned and
