@@ -241,7 +241,18 @@ fn capsule_pairs() -> bool {
 
 /// The core segment's distance below which `core_contact` hands over to parry's general path:
 /// both are exact from 1e-3 m to 0.1 m, and the handover sits in the middle of that range.
-const CORE_HANDOVER: f32 = 1e-2;
+pub(crate) const CORE_HANDOVER: f32 = 1e-2;
+
+/// The core gap above which the core query is exact at faces, edges and corners alike (PHYS-29,
+/// D29 and Amendment 3 of `reviews/phys29-plan-review.md`): three times the smallest gap at which
+/// every measured row met PHYS-24's bars against an independent `f64` reference
+/// (`ci-logs/phys29-m4-epsilon.log`: cuboids 0.5 m to 5 km, a hull at the 10 m cap, hulls in a
+/// compound, both round forms, a mesh triangle's face, edge and corner, offsets 0 and 500 m,
+/// tilts 0 to 60°, 24 yaws, predictions 0.04 and 0.1). Every row passes at 1e-3; the first to
+/// miss below it is the hull at the 10 m cap, 0.11° to 0.18° at 5e-4. A composite whose nearest
+/// part's core is at least this far takes its parts' core results (D28); PHYS-30 is to use the
+/// same constant for single shapes (D30).
+pub(crate) const CORE_EXACT_GAP: f32 = 3e-3;
 
 /// Whether `core_contact` hands a deep contact against `shape` over to parry's general path.
 /// The rule: shapes with flat faces hand over, and every other shape stays on the core.
@@ -254,7 +265,7 @@ const CORE_HANDOVER: f32 = 1e-2;
 ///   That covers a ball, a cylinder and a cone: there the core is exact until its segment is
 ///   inside, and the whole capsule's query is no better (a level cylinder is 90° off at every
 ///   depth on it; `ci-logs/phys24-round-inside.txt`).
-fn hands_over(shape: &dyn Shape) -> bool {
+pub(crate) fn hands_over(shape: &dyn Shape) -> bool {
     use rapier3d::parry::shape::TypedShape as T;
     match shape.as_typed_shape() {
         T::Cuboid(_)
@@ -348,6 +359,36 @@ pub(crate) fn core_contact(
             prediction,
             CORE_HANDOVER,
         );
+    }
+    // A triangle mesh, height field or compound: part by part in a frame centred on the query
+    // (PHYS-29). Each part's core result while the nearest part's core is at least
+    // `CORE_EXACT_GAP` away; nearer than that, or with the segment inside a part, PHYS-24's
+    // composite path unchanged, with no rebase (D28). PHYS-24's whole-capsule query is wrong at
+    // a part's edges and corners within its 1 cm band (`ci-logs/phys29-m1-mechanism.log`), and
+    // the core is exact above `CORE_EXACT_GAP` there; below it the core can go through at a
+    // shared vertex, so the composite keeps PHYS-24's result there (owned by PHYS-31).
+    if crate::local_frame::composite::hands_over_by_composite() {
+        if let Some(c) = crate::local_frame::composite_contact(
+            at,
+            capsule,
+            pose2,
+            shape2,
+            prediction,
+            f32::NEG_INFINITY,
+        ) {
+            return match c {
+                Some(c) if c.dist + capsule.radius < CORE_EXACT_GAP => {
+                    crate::local_frame::composite::as_pr1(|| {
+                        core_contact(at, capsule, pose2, shape2, prediction)
+                    })
+                }
+                c => c,
+            };
+        }
+    } else if let Some(c) =
+        crate::local_frame::composite_contact(at, capsule, pose2, shape2, prediction, CORE_HANDOVER)
+    {
+        return c;
     }
     if crate::local_frame::rebases(shape2) {
         return crate::local_frame::hull_contact(
@@ -1538,6 +1579,9 @@ mod core_tests {
         // PR #443's review, F4: two hulls and a cuboid in a compound. The result is the minimum
         // over the parts queried alone, bit for bit, with the part's index as `subshape2`; on an
         // exact tie (parts 0 and 2 are the same hull at the same pose) the lower index wins.
+        // PHYS-24's loop composes each part's pose in `f32`, as this reference does; PHYS-29's
+        // rebase composes it in `f64`, and its own tests cover that path.
+        let was = crate::faults::set_rebase_off(true);
         use rapier3d::parry::shape::{Compound, SharedShape};
         let hull = || {
             SharedShape::new(
@@ -1596,6 +1640,7 @@ mod core_tests {
             seen[0] > 100 && seen[1] > 100 && seen[2] == 0,
             "{seen:?} {ties}"
         );
+        crate::faults::set_rebase_off(was);
     }
 
     fn box_points(half: Vector) -> Vec<Vector> {
@@ -2513,22 +2558,241 @@ mod core_tests {
             ),
             (Box::new(Cylinder::new(HH, 0.5)), 0.5),
         ];
+        // PHYS-29's moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
         assert_eq!(
             seeded_core_hash(&shapes),
-            "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
+            "dc93207221ff4341445270a0610f62af971b2386db2702d81c2b0a7d962d7468"
         );
+        #[cfg(feature = "test-faults")]
+        {
+            let was = crate::faults::set_hullshift_off(true);
+            let before = seeded_core_hash(&shapes);
+            crate::faults::set_hullshift_off(was);
+            assert_eq!(
+                before,
+                "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
+            );
+        }
     }
 
     #[test]
     fn the_trimesh_core_hash_the_same_on_every_build() {
         // A trimesh wall alone: it takes `core_contact`'s own handover, which no accuracy test
-        // can tell apart (both sides of it are exact there). The one pin PHYS-29's rebase is
-        // expected to move (PR #443's delta review, G5).
+        // can tell apart (both sides of it are exact there). The one existing pin PHYS-29 moves
+        // (PR #443's delta review, G5; PHYS-29's D10 and D25): under `rebase`, `triclip` and
+        // `handover`, recorded with each token off in turn; with `rebase` off it is PHYS-24's.
         let shapes: [(Box<dyn Shape>, f32); 1] = [(Box::new(wall_mesh(4.0)), 0.0)];
         assert_eq!(
             seeded_core_hash(&shapes),
-            "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
+            "0bb74a5b4cbcb05d1f5a22ce11142b35e6b59afa77e2ef934b4a43e417209405"
         );
+        #[cfg(feature = "test-faults")]
+        {
+            let off = |set: fn(bool) -> bool| {
+                let was = set(true);
+                let h = seeded_core_hash(&shapes);
+                set(was);
+                h
+            };
+            assert_eq!(
+                off(crate::faults::set_handover_off),
+                "b0e4c6161e7d4b9b854d184075c5ecde1241a53cc9bb0a4b4d40ce606a2aed61"
+            );
+            assert_eq!(
+                off(crate::faults::set_triclip_off),
+                "7739e2a1a99f6ae0ff77920bf28fb8c2ac3807d955aff09354bb20147dc08a40"
+            );
+            assert_eq!(
+                off(crate::faults::set_hullshift_off),
+                "0bb74a5b4cbcb05d1f5a22ce11142b35e6b59afa77e2ef934b4a43e417209405"
+            );
+            assert_eq!(
+                off(crate::faults::set_rebase_off),
+                "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
+            );
+        }
+    }
+
+    /// PHYS-29's composite scene (`reviews/phys29-plan-review.md`, D1 and D10): a 2 m grid patch
+    /// 500 m from its own origin, a height field of 50 m cells, a two-triangle mesh with 1.5 km
+    /// edges, and a compound whose cuboid and hull parts sit 300 m from its origin (the hull's
+    /// points 20 m from the part's own). 2,000 seeded upright capsules over them, from 5 cm
+    /// clear to 25 cm deep, each shape at `offset` in x and z plus up to 50 m: the bits of every
+    /// contact, with its part index.
+    fn composite_scene_hash(offset: f32) -> String {
+        use rapier3d::parry::shape::{Compound, SharedShape};
+        let grid = {
+            let (n, cell, at) = (10u32, 2.0f32, Vector::new(300.0, 0.0, -400.0));
+            let mut v = Vec::new();
+            for i in 0..=n {
+                for j in 0..=n {
+                    let x = -10.0 + j as f32 * cell;
+                    let z = -10.0 + i as f32 * cell;
+                    v.push(Vector::new(at.x + x, 0.0, at.z + z));
+                }
+            }
+            let mut t = Vec::new();
+            let id = |i: u32, j: u32| i * (n + 1) + j;
+            for i in 0..n {
+                for j in 0..n {
+                    t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                    t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+                }
+            }
+            TriMesh::new(v, t).unwrap()
+        };
+        let field = HeightField::new(Array2::repeat(11, 11, 0.0), Vector::new(500.0, 1.0, 500.0));
+        let s = 1500.0 / (2.0 * std::f32::consts::SQRT_2);
+        let big = TriMesh::new(
+            vec![
+                Vector::new(-s, 0.0, -s),
+                Vector::new(s, 0.0, -s),
+                Vector::new(s, 0.0, s),
+                Vector::new(-s, 0.0, s),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        )
+        .unwrap();
+        let hull_points: Vec<Vector> = box_points(Vector::new(2.0, 0.5, 2.0))
+            .into_iter()
+            .map(|p| p + Vector::new(20.0, -0.5, 0.0))
+            .collect();
+        let compound = Compound::new(vec![
+            (
+                Pose::from_translation(Vector::new(290.0, -0.5, 0.0)),
+                SharedShape::cuboid(5.0, 0.5, 5.0),
+            ),
+            (
+                Pose::from_parts(Vector::new(300.0, 0.0, 0.0), yaw(0.3)),
+                SharedShape::convex_hull(&hull_points).unwrap(),
+            ),
+        ]);
+        // Each shape with points on its top face, in its own frame.
+        let shapes: [(&dyn Shape, [Vector; 2]); 4] = [
+            (
+                &grid,
+                [
+                    Vector::new(300.37, 0.0, -400.81),
+                    Vector::new(302.0, 0.0, -398.0),
+                ],
+            ),
+            (
+                &field,
+                [Vector::new(100.0, 0.0, 60.0), Vector::new(-37.0, 0.0, 81.0)],
+            ),
+            (
+                &big,
+                [
+                    Vector::new(37.0, 0.0, -81.0),
+                    Vector::new(-300.0, 0.0, 200.0),
+                ],
+            ),
+            (
+                &compound,
+                [
+                    Vector::new(290.0, 0.0, 1.0),
+                    Pose::from_parts(Vector::new(300.0, 0.0, 0.0), yaw(0.3))
+                        * Vector::new(20.5, 0.0, 0.5),
+                ],
+            ),
+        ];
+        let mut seed = 0x0029_c0e5u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let mut h = blake3::Hasher::new();
+        let mut contacts = 0;
+        for i in 0..2_000 {
+            let (shape, points) = shapes[i % shapes.len()];
+            let p = points[(i / shapes.len()) % 2];
+            let depth = next() * 0.3 - 0.05;
+            let rot = yaw(next() * std::f32::consts::TAU);
+            let pose = Pose::from_parts(
+                Vector::new(
+                    offset + next() * 100.0 - 50.0,
+                    next() * 5.0,
+                    offset + next() * 100.0 - 50.0,
+                ),
+                rot,
+            );
+            let slide = Vector::new(next() - 0.5, 0.0, next() - 0.5);
+            let at = Pose::from_translation(
+                pose * (p + slide) + Vector::new(0.0, HH + (R - SKIN) - depth, 0.0),
+            );
+            if let Some(c) = core(&at, shape, &pose) {
+                contacts += 1;
+                h.update(&c.subshape2.to_le_bytes());
+                for v in [
+                    c.dist,
+                    c.normal1.x,
+                    c.normal1.y,
+                    c.normal1.z,
+                    c.normal2.x,
+                    c.normal2.y,
+                    c.normal2.z,
+                    c.point1.x,
+                    c.point1.y,
+                    c.point1.z,
+                    c.point2.x,
+                    c.point2.y,
+                    c.point2.z,
+                ] {
+                    h.update(&v.to_bits().to_le_bytes());
+                }
+            }
+        }
+        assert!(contacts > 1_500, "{contacts}");
+        h.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_composite_scene_hashes_the_same_on_every_build() {
+        // PHYS-29's new pin (D10), at the world offsets of S5. With each switch off it is the
+        // value before that change; with `rebase` off, PHYS-24's (246e61f8, the same scene
+        // run there), bit for bit at every offset (D1).
+        let pins = [
+            (
+                0.0,
+                "90e562873286ec48d491899419982101486df7d77074be24db8d9e0d3195707f",
+                "bf99b696fae6a7b601f68d9dec0b05f1408e2e3f953c11e248a2e0332e4fdcf9",
+                "db4d8a6cb03a00891b959c860c1c7144304ed0dddb4758b1cd3efb6efce489f0",
+                "354e3af83ea161a40caa4e28be87724eb397fac20807b543c2497813ed12e344",
+            ),
+            (
+                100.0,
+                "38a8383f783797f288907735de8793b17067f4f21d4b65e7da2c13c152244b1a",
+                "db9f62672ed7edabaa808d4d405bd52f6435b445c54f7923da7e2525472810db",
+                "d0fbdaabd7a95aaf1e3ff24980f9ea146b2eed2dd92264d49c27265abe2fc678",
+                "ae64dd864318e9e6dbbe7149d6674ea28c6a7d2cce23f7b04789a6bb1efd6ad9",
+            ),
+            (
+                1000.0,
+                "78df5017104e59ced425432a2be0f60f7de2df8f0e42c95bfd1c48e8808e6732",
+                "37644e133ed301a3e5deb2cbc00e5b43767240127c4c618fa53a3dc27b5cbd3a",
+                "c20ee08e6b6eae83a80d887d1f675ba104b50beef3ab41a0900f380914acd3f4",
+                "8bf152433454e6425042be623a843c3adc142512a274f412950b8cd910fb37ac",
+            ),
+        ];
+        for (offset, on, _no_triclip, _no_hullshift, _before) in pins {
+            assert_eq!(composite_scene_hash(offset), on, "at {offset} m");
+            #[cfg(feature = "test-faults")]
+            for (off, want) in [
+                (
+                    crate::faults::set_triclip_off as fn(bool) -> bool,
+                    _no_triclip,
+                ),
+                (crate::faults::set_hullshift_off, _no_hullshift),
+                (crate::faults::set_rebase_off, _before),
+            ] {
+                let was = off(true);
+                let got = composite_scene_hash(offset);
+                off(was);
+                assert_eq!(got, want, "at {offset} m");
+            }
+        }
     }
 
     #[test]
@@ -2669,6 +2933,18 @@ mod core_tests {
         for s in &shapes {
             let built = crate::convert::shared_shape(s).unwrap();
             assert_eq!(hands_over(&*built), group(s), "{s:?}");
+            // PHYS-29's D19(c) and Amendment 3: no shape becomes a half-space (parry's contact
+            // with one second takes the pose the wrong way round) or a lone triangle (not
+            // rebased; it lost 0.6° at 500 m in `ci-logs/phys29-m4-epsilon.log`). The cooked
+            // kinds are checked in `cooked.rs`.
+            use rapier3d::parry::shape::TypedShape as T;
+            assert!(
+                !matches!(
+                    built.as_typed_shape(),
+                    T::HalfSpace(_) | T::Triangle(_) | T::RoundTriangle(_)
+                ),
+                "{s:?}"
+            );
         }
         // Parry's own shapes the rule names, built directly.
         let rc = RoundCuboid {
@@ -2728,5 +3004,331 @@ mod core_tests {
             worst > 10.0,
             "PHYS-24: parry's general path is now within {worst}° at 1 mm"
         );
+    }
+
+    /// D25's composite floors: a 1 m grid mesh with a vertex shared by six triangles at the
+    /// spot (0, 0), a height field of 1 m cells with the same vertex, and two flush cuboid parts
+    /// with their seam there; each with its top at y = 0 and `offset` added.
+    fn shared_feature_floors(offset: Vector) -> Vec<(&'static str, Box<dyn Shape>, Pose)> {
+        use rapier3d::parry::shape::{Compound, SharedShape};
+        let mut v = Vec::new();
+        for i in 0..=6 {
+            for j in 0..=6 {
+                v.push(Vector::new(-3.0 + j as f32, 0.0, -3.0 + i as f32));
+            }
+        }
+        let id = |i: u32, j: u32| i * 7 + j;
+        let mut t = Vec::new();
+        for i in 0..6 {
+            for j in 0..6 {
+                t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            }
+        }
+        let at = Pose::from_translation(offset);
+        vec![
+            ("trimesh", Box::new(TriMesh::new(v, t).unwrap()), at),
+            (
+                "height field",
+                Box::new(HeightField::new(
+                    Array2::repeat(7, 7, 0.0),
+                    Vector::new(6.0, 1.0, 6.0),
+                )),
+                at,
+            ),
+            (
+                "compound",
+                Box::new(Compound::new(vec![
+                    (
+                        Pose::from_translation(Vector::new(-1.25, -0.5, 0.0)),
+                        SharedShape::cuboid(1.25, 0.5, 2.5),
+                    ),
+                    (
+                        Pose::from_translation(Vector::new(1.25, -0.5, 0.0)),
+                        SharedShape::cuboid(1.25, 0.5, 2.5),
+                    ),
+                ])),
+                at,
+            ),
+        ]
+    }
+
+    /// The capsule over `spot` (relative to the floor's offset) with the lowest end of its core
+    /// `gap` above the top, at tilts 0, 30 and 60° and 24 yaws.
+    fn over_spot(offset: Vector, spot: Vector, gap: f32) -> impl Iterator<Item = Pose> {
+        [0.0f32, 30.0, 60.0].into_iter().flat_map(move |tilt| {
+            (0..24).map(move |k| {
+                let rot = yaw(k as f32 * std::f32::consts::TAU / 24.0)
+                    * Rotation::from_rotation_z(tilt.to_radians());
+                Pose::from_parts(
+                    offset + spot + Vector::Y * (HH * tilt.to_radians().cos() + gap),
+                    rot,
+                )
+            })
+        })
+    }
+
+    const SPOTS: [(&str, Vector); 3] = [
+        ("shared feature", Vector::new(0.0, 0.0, 0.0)),
+        ("face", Vector::new(0.37, 0.0, -0.81)),
+        ("face 2", Vector::new(1.2, 0.0, 0.3)),
+    ];
+
+    #[test]
+    fn composite_rows_near_shared_features_are_exact() {
+        // PHYS-29's D22 and D25 rows: at a core gap of `CORE_EXACT_GAP` and more, every spot
+        // (the vertex of six, the height field's vertex, the compound's seam, two face spots)
+        // at offsets 0 and 500 m meets PHYS-24's bars: the normal straight up within 0.1° (the
+        // floor is flat, so that is exact whatever the f32 placement), the distance within
+        // 2e-7 m of the gap less the radius. PHYS-24's whole-capsule handover was 5° to 67° off
+        // here within 1 cm (`ci-logs/phys29-d14-trace.log`).
+        let mut failed = Vec::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            for (label, shape, pose2) in shared_feature_floors(offset) {
+                // Just above `CORE_EXACT_GAP`: exactly at it, a case whose core distance rounds under
+                // it takes PHYS-24's path, as at any threshold.
+                for gap in [1e-1f32, 3e-2, 1e-2, 5e-3, CORE_EXACT_GAP * 1.01] {
+                    for (spot_label, spot) in SPOTS {
+                        let (mut deg, mut dist) = (0.0f32, 0.0f32);
+                        for at in over_spot(offset, spot, gap) {
+                            let Some(c) = core(&at, &*shape, &pose2) else {
+                                failed.push(format!("{label} {spot_label} {gap}: none"));
+                                continue;
+                            };
+                            let n = c.normal2.normalize_or_zero();
+                            deg = deg.max(n.y.clamp(-1.0, 1.0).acos().to_degrees());
+                            dist = dist.max((c.dist - (gap - (R - SKIN))).abs());
+                        }
+                        if deg > 0.1 || dist > 2e-7 {
+                            failed.push(format!(
+                                "{label} {spot_label} gap {gap} offset {}: {deg}°, {dist} m",
+                                offset.length()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[test]
+    fn below_a_sheet_the_contact_is_finite_deterministic_and_along_the_face() {
+        // D17 (#466's F2): the core's low end under a sheet, the segment crossing it, at
+        // −1e-5, −1e-3, −1 cm and −r/2, tilts 0, 30 and 60°, 24 yaws, at the shared feature and
+        // two face spots, offsets 0 and 500 m: a one-triangle mesh, the 1 m grid mesh and the
+        // height field. Below `CORE_EXACT_GAP` these take PHYS-24's composite path (D28), so this
+        // records main's behaviour under the bar: finite, the same bits on a second query, the
+        // normal within 0.1° of ±the face normal, and |distance| at most r + |h| (+ 1e-5). A
+        // sheet has no inside, so which side the push goes to is a recorded limit, printed. The
+        // angle bar is reported per row, not asserted: on the grid mesh and the height field it
+        // is broken by main's path (up to 90° at the shared vertex and deeper than 1 cm), which
+        // is PHYS-31's input (`ci-logs/phys29-d17-below-a-sheet.log`).
+        let r = R - SKIN;
+        let mut failed = Vec::new();
+        let (mut up, mut down) = (0usize, 0usize);
+        let mut bar = std::collections::BTreeMap::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let mut floors: Vec<(&str, Box<dyn Shape>, Pose)> = shared_feature_floors(offset)
+                .into_iter()
+                .filter(|(label, ..)| *label != "compound")
+                .collect();
+            floors.push((
+                "one triangle",
+                Box::new(
+                    TriMesh::new(
+                        vec![
+                            Vector::new(-6.0, 0.0, -4.0),
+                            Vector::new(0.0, 0.0, 8.0),
+                            Vector::new(6.0, 0.0, -4.0),
+                        ],
+                        vec![[0, 1, 2]],
+                    )
+                    .unwrap(),
+                ),
+                Pose::from_translation(offset),
+            ));
+            for (label, shape, pose2) in &floors {
+                for h in [-1e-5f32, -1e-3, -1e-2, -r / 2.0] {
+                    for (spot_label, spot) in SPOTS {
+                        for at in over_spot(offset, spot, h) {
+                            let case =
+                                format!("{label} {spot_label} h {h} offset {}", offset.length());
+                            let Some(c) = core(&at, &**shape, pose2) else {
+                                failed.push(format!("{case}: none"));
+                                continue;
+                            };
+                            let again = core(&at, &**shape, pose2).unwrap();
+                            // And it is main's result (PHYS-24's composite path), bit for bit.
+                            #[cfg(feature = "test-faults")]
+                            {
+                                let was = crate::faults::set_rebase_off(true);
+                                let main = core(&at, &**shape, pose2);
+                                crate::faults::set_rebase_off(was);
+                                let main = main.map(|m| {
+                                    (m.dist.to_bits(), m.normal2.to_array().map(f32::to_bits))
+                                });
+                                if main
+                                    != Some((
+                                        c.dist.to_bits(),
+                                        c.normal2.to_array().map(f32::to_bits),
+                                    ))
+                                {
+                                    failed.push(format!("{case}: not main's result"));
+                                }
+                            }
+                            let n = c.normal2.normalize_or_zero();
+                            let deg = n.y.abs().clamp(-1.0, 1.0).acos().to_degrees();
+                            if !(c.dist.is_finite() && n.is_finite())
+                                || c.dist.to_bits() != again.dist.to_bits()
+                                || c.normal2.to_array().map(f32::to_bits)
+                                    != again.normal2.to_array().map(f32::to_bits)
+                            {
+                                failed.push(format!("{case}: not finite or not deterministic"));
+                            }
+                            let key = format!(
+                                "{label:13} {spot_label:14} h {h:<9} {:>3} m",
+                                offset.length() as u32
+                            );
+                            let e = bar.entry(key).or_insert((0usize, 0usize, 0.0f32, 0.0f32));
+                            e.0 += 1;
+                            if deg > 0.1 || c.dist.abs() > r + h.abs() + 1e-5 {
+                                e.1 += 1;
+                            }
+                            e.2 = e.2.max(deg);
+                            e.3 = e.3.max(c.dist.abs() - (r + h.abs()));
+                            if n.y > 0.0 {
+                                up += 1;
+                            } else {
+                                down += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("below a sheet: {up} pushed up (out of the face's top), {down} down");
+        println!("floor         spot           h           offset | cases | over the bar | worst angle off ±face (°) | worst |dist| over r + |h| (m)");
+        for (k, (n, over, deg, ex)) in &bar {
+            println!("{k} | {n} | {over} | {deg:.3} | {ex:.3e}");
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[cfg(feature = "test-faults")]
+    #[test]
+    fn below_the_exact_gap_a_composite_is_phys24s_bit_for_bit() {
+        // D28's attribution: with the nearest part's core under `CORE_EXACT_GAP`, a composite's
+        // contact is PHYS-24's composite path exactly (here: with PHYS-29's rebase switched off,
+        // which is main's), at the shared features and faces, at 0 and 500 m, and with the
+        // compound's parts entered. Bit for bit: distance, normals, points and part index.
+        let bits = |c: Option<pq::Contact>| {
+            c.map(|c| {
+                (
+                    c.dist.to_bits(),
+                    [c.normal1, c.normal2, c.point1, c.point2]
+                        .map(|v| v.to_array().map(f32::to_bits)),
+                    c.subshape1,
+                    c.subshape2,
+                )
+            })
+        };
+        let mut cases = 0;
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            for (label, shape, pose2) in shared_feature_floors(offset) {
+                let mut gaps = vec![2.9e-3f32, 1e-3, 1e-4, 3e-5, 1e-5, 1e-6, 0.0];
+                if label == "compound" {
+                    gaps.extend([-1e-5f32, -1e-3, -1e-2, -(R - SKIN) / 2.0]);
+                }
+                for gap in gaps {
+                    for (spot_label, spot) in SPOTS {
+                        for at in over_spot(offset, spot, gap) {
+                            let now = core(&at, &*shape, &pose2);
+                            let was = crate::faults::set_rebase_off(true);
+                            let pr1 = core(&at, &*shape, &pose2);
+                            crate::faults::set_rebase_off(was);
+                            assert_eq!(
+                                bits(now),
+                                bits(pr1),
+                                "{label} {spot_label} {gap} {offset:?}"
+                            );
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 2 * 3 * 72 * (7 * 3) + 2 * 72 * 3 * 4);
+    }
+
+    /// D25's shared-feature rows for the composite pins: the floors of
+    /// `shared_feature_floors` at `offset`, every spot, gaps from 1 cm through `CORE_EXACT_GAP`
+    /// to 1e-5 (and the compound's parts entered), tilts 0, 30, 60 at 8 yaws: the bits of
+    /// every contact with its part index.
+    fn shared_feature_hash(offset: Vector) -> String {
+        let mut h = blake3::Hasher::new();
+        for (label, shape, pose2) in shared_feature_floors(offset) {
+            let mut gaps = vec![1e-2f32, 5e-3, CORE_EXACT_GAP * 1.01, 1e-3, 1e-4, 1e-5];
+            if label == "compound" {
+                gaps.extend([-1e-3f32, -(R - SKIN) / 2.0]);
+            }
+            for gap in gaps {
+                for (_, spot) in SPOTS {
+                    for at in over_spot(offset, spot, gap).step_by(3) {
+                        let Some(c) = core(&at, &*shape, &pose2) else {
+                            h.update(b"none");
+                            continue;
+                        };
+                        h.update(&c.subshape2.to_le_bytes());
+                        h.update(&c.dist.to_bits().to_le_bytes());
+                        for v in [c.normal1, c.normal2, c.point1, c.point2] {
+                            for x in v.to_array() {
+                                h.update(&x.to_bits().to_le_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        h.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_shared_feature_rows_hash_the_same_on_every_build() {
+        // PHYS-29's D25 pin. Only `handover` (D28) moves it among PHYS-29's switches (the
+        // floors' triangles lie inside the clip box, and there are no hulls); with `rebase` off
+        // it is PHYS-24's (246e61f8, the same rows run there).
+        let pins = [
+            (
+                Vector::ZERO,
+                "2a13b0a2b9a060f78283134ceb4edbd636eac433de63d1f39bdaaf465998f90b",
+                "ef7a9665e0d002564db41a8b338ea8276c0d3f4a326c0a64079e1f698694eec8",
+                "6db762aec171c1fcdebd822f7d8bef606c618f704990156ede439daeb471901f",
+            ),
+            (
+                Vector::new(400.0, 0.0, -300.0),
+                "6fe7c1d8f145beca8323438742c9e6594627555b1b2ca9077b5a03667ecea406",
+                "3274c488ba4669ce5884d29b305114eae373bc62d72a9342ffcc81db65f224e6",
+                "272f0fa7785a79a8287f5174a9d2e904e746cec6a461d2f002f58a7f5c824349",
+            ),
+        ];
+        for (offset, on, _no_handover, _before) in pins {
+            assert_eq!(shared_feature_hash(offset), on, "at {offset}");
+            #[cfg(feature = "test-faults")]
+            for (off, want) in [
+                (
+                    crate::faults::set_handover_off as fn(bool) -> bool,
+                    _no_handover,
+                ),
+                (crate::faults::set_triclip_off, on),
+                (crate::faults::set_hullshift_off, on),
+                (crate::faults::set_rebase_off, _before),
+            ] {
+                let was = off(true);
+                let got = shared_feature_hash(offset);
+                off(was);
+                assert_eq!(got, want, "at {offset}");
+            }
+        }
     }
 }

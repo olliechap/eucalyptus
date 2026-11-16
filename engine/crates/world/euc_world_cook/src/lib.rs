@@ -3,17 +3,19 @@
 //!
 //! Built so far: [`assign_objects`], which sorts placed objects into cells (WPART-01),
 //! [`ManifestBuilder`], which writes the world manifest (WPART-02), and [`build_hlod`], which
-//! builds the HLOD proxy of every cell that has content below it (WPART-08). The cell payload
-//! writer comes later.
+//! builds the HLOD proxy of every cell that has content below it (WPART-08).
+//! [`EntityPayloadBuilder`] writes a cell's entity payload.
 //!
 //! Cook output is deterministic: the same objects give the same result whatever order they
 //! arrive in.
 
 #![forbid(unsafe_code)]
 
+mod entities;
 mod hlod;
 mod manifest;
 
+pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
     HlodSettings, HlodSource,

@@ -17,6 +17,7 @@ euc_asset_db = { workspace = true }
 # The HLOD builder merges cooked meshes and cuts them down with the pipeline's mesh code, the
 # engine's one wrapper over meshoptimizer (WPART-08).
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
+euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]

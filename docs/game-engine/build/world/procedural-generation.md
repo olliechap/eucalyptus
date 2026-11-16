@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph asset, node registry, context and compiler (PROC-01 and PROC-02, review) |
+| Level now | below v1: the graph asset, node registry, compiler and tiled evaluator (PROC-01 to PROC-03, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -14,11 +14,11 @@
 content hash and hand-written `Reflect`), the node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`),
 parameters (`Params`, `ParamValue`), the context (`GenContext` with its random streams) and the
 sample lattice (`GridRect`, `TileKey`), and the compiler (`compile`, `diagnose`, `CompiledGraph` with
-halo propagation and node keys). `euc_procgen_nodes_offline` exists with an empty `register`.
-There is no evaluator or node library yet. The graph editor UI is a graph-tools concern
+halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`).
+`euc_procgen_nodes_offline` exists with an empty `register`. There is no node library yet. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
-library and the bake. WPs from PROC-03 on are outlines until the session that builds each expands
-it. Settings: 6 keys, none live.
+library and the bake. WPs from PROC-04 on are outlines until the session that builds each expands
+it. Settings: 6 keys, `procgen.tile_size_m` live.
 
 ## Work packages
 
@@ -95,7 +95,7 @@ impl GenContext {
     pub fn rng(&self, node: NodeStableId) -> Rng;          // per (node, tile)
     pub fn hash_rng(&self, node: NodeStableId) -> HashRng; // per node, keyed by position
     pub fn world_bounds(&self) -> ([f64; 2], [f64; 2]);
-}
+}   // PROC-03 moved the node into the context: `ctx.node`, `rng()`, `hash_rng()`
 
 // node.rs, registry.rs
 pub enum PinType { Scalar, Seed, Heightfield, Mask, PointSet, SplineSet, Polygons, Mesh, Placements, CityLayout, Interior, Findings }
@@ -313,12 +313,150 @@ machine), against the 20 ms target. Choices:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-02, KERN-03 | todo |
+| P4 | L | PROC-02, KERN-03 | review |
 
-**Scope.** Tile-by-tile evaluation on kernel jobs with in-memory memoisation. Gate: tiled output equals
-whole-world output for three toy nodes (property test).
+**Goal.** A compiled graph runs over a region tile by tile on kernel jobs, with results memoised in
+memory, and gives the same bits for any tile size, worker count and job order.
 
-**Spec.** Task slicing step 3.
+**Read first.** Module spec: Evaluation model, What to build items 2 to 4, Threading and memory,
+Invariants 1 to 5, Known traps (halos, `f32` reductions). Code: `euc_procgen` `compile.rs`
+(`CompiledGraph::margins`), `context.rs`, `domain.rs`; `euc_kernel` `scope.rs` (`JobSystem::scope`,
+`parallel_for`) and `JobMode`.
+
+**Change.** `euc_procgen`: new `src/field.rs` and `src/evaluator.rs`; `PinData` gains height fields
+and masks; `GenContext` gains `node`; `euc_kernel` as a dependency; `tests/eval.rs` and
+`tests/eval_toys/mod.rs`. `procedural-generation.settings.ron`: `procgen.tile_size_m` live.
+
+**API.**
+
+```rust
+// field.rs
+pub const MAX_FIELD_SAMPLES: u64 = 1 << 28;
+pub struct Field { /* rect, one f32 per sample, row by row */ }
+impl Field {
+    pub fn new(rect: GridRect, fill: f32) -> Self;
+    pub fn from_fn(rect: GridRect, f: impl FnMut(i64, i64) -> f32) -> Self;
+    pub fn from_data(rect: GridRect, data: Vec<f32>) -> Result<Self, ProcError>;
+    pub fn rect(&self) -> GridRect;
+    pub fn data(&self) -> &[f32];
+    pub fn data_mut(&mut self) -> &mut [f32];
+    pub fn get(&self, x: i64, z: i64) -> Option<f32>;
+    pub fn at(&self, x: i64, z: i64) -> f32;        // panics outside: "needs a larger halo"
+    pub fn set(&mut self, x: i64, z: i64, value: f32);
+    pub fn crop(&self, rect: GridRect) -> Option<Field>;
+    pub fn copy_from(&mut self, other: &Field);
+    pub fn same_bits(&self, other: &Field) -> bool;
+    pub fn content_hash(&self) -> [u8; 32];
+}
+
+// node.rs
+pub enum PinData { Scalar(f64), Seed(u64), Heightfield(Arc<Field>), Mask(Arc<Field>) }  // non_exhaustive
+impl PinData { pub fn field(&self) -> Option<&Arc<Field>>; pub fn rect(&self) -> Option<GridRect>; pub fn byte_size(&self) -> u64; }
+impl NodeInputs<'_> { pub fn heightfield(&self, pin: &str) -> Result<&Field, ProcError>; pub fn mask(&self, pin: &str) -> Result<&Field, ProcError>; }
+
+// context.rs
+pub struct GenContext { pub seed: u64, pub node: NodeStableId, pub region: GridRect, pub tile: Option<TileKey>, pub resolution_m: f32, pub mode: EvalMode }
+impl GenContext { pub fn node_seed(&self) -> u64; pub fn rng(&self) -> Rng; pub fn hash_rng(&self) -> HashRng; }
+
+// evaluator.rs
+pub const TILE_SIZE_M: &str = "procgen.tile_size_m";
+pub struct EvalConfig { pub tile_size_m: f32 }                       // Default 512
+impl EvalConfig {
+    pub fn with_tile_size(self, value: &SettingValue) -> Self;
+    pub fn tile_samples(&self, resolution_m: f32) -> u32;
+}
+pub struct EvalRequest { pub outputs: Vec<PinRef>, pub region: GridRect, pub seed: u64, pub mode: EvalMode }
+pub struct CancelToken { /* cancel, is_cancelled */ }
+pub struct NodeStats { pub node: NodeStableId, pub pieces: u32, pub cache_hits: u32 }
+pub struct GenStats { pub nodes: Vec<NodeStats> }                    // computed(), cache_hits()
+pub struct GenOutput { pub outputs: Vec<(PinRef, PinData)>, pub stats: GenStats }
+pub struct ProcCache { /* new, with_limit(bytes), len, is_empty, bytes, clear */ }
+pub struct Evaluator<'r> { /* registry, cache, config */ }
+impl<'r> Evaluator<'r> {
+    pub fn new(registry: &'r NodeRegistry, cache: ProcCache, config: EvalConfig) -> Self;
+    pub fn evaluate(&self, jobs: &JobSystem, graph: &CompiledGraph, request: &EvalRequest) -> Result<GenOutput, ProcError>;
+    pub fn evaluate_with_cancel(&self, jobs: &JobSystem, graph: &CompiledGraph, request: &EvalRequest, cancel: &CancelToken) -> Result<GenOutput, ProcError>;
+    pub fn cache(&self) -> &ProcCache;
+    pub fn config(&self) -> EvalConfig;
+}
+
+// ProcError gains: Field(String), TooLarge { node, samples }, EmptyRegion, Cancelled
+```
+
+**Steps.**
+1. `Field`, and the spatial `PinData` kinds.
+2. Plan: `margins` gives each needed node the rectangle it must produce (the region grown by its
+   margin). A `Tiled` node's rectangle is cut along the tile grid into pieces, each a tile clipped to
+   the rectangle; a `Global` node is one piece with no tile. A piece that would read more than
+   `MAX_FIELD_SAMPLES` is refused before anything runs.
+3. Run nodes sources first, one node's pieces through `JobSystem::parallel_for`, each result stored
+   by piece index. A piece's inputs are stitched from the upstream pieces that meet its rectangle
+   grown by the node's halo. Errors are read back in piece order, so the first error is the same
+   every run. A panic inside a node is caught and becomes `NodeFailed`.
+4. Check every piece's outputs: exactly the declared pins, of their types, over the rectangle asked.
+5. Memoise by BLAKE3 of the node key, seed, resolution, mode, tile and rectangle, and of the
+   rectangles the global nodes upstream ran over (a global node's output changes with its domain). Trim to the
+   cache's byte limit after each run, least recently used first.
+6. Gather the requested pins over the requested region.
+
+**Tests.** In `tests/eval.rs`: `tiled_output_equals_whole_domain_output` (the gate: 24 seeded rounds
+over a stack of five toy nodes, random region, halos and three tile sizes each, against plain loops
+over one rectangle), `output_is_the_same_for_any_worker_count_and_job_order` (0, 1 and 7 workers,
+deterministic and shuffled job modes), `a_tile_dependent_node_is_caught_by_the_gate`,
+`an_under_declared_halo_fails_the_run`,
+`a_second_run_comes_from_the_cache_and_a_change_recomputes_only_what_reads_it`,
+`a_cache_limit_drops_old_results_and_changes_no_output`,
+`adding_an_unrelated_node_changes_no_output` (seed stability),
+`a_global_node_runs_once_over_the_region_and_its_readers_margin`,
+`the_cache_tells_one_global_domain_from_another`,
+`scalars_flow_between_tiled_nodes`, `only_the_nodes_an_output_depends_on_run`,
+`a_failing_node_fails_the_run_with_its_reason`, `bad_requests_are_refused`,
+`a_cancelled_run_stops`, `the_tile_size_setting_sets_the_tile_in_samples`. Unit tests in
+`field.rs`: `samples_are_addressed_by_lattice_coordinates`,
+`reading_outside_panics_with_the_reason`, `crop_and_copy_keep_positions`,
+`from_data_checks_the_length_and_same_bits_tells_zeros_apart`.
+
+**Settings.** `procgen.tile_size_m` gets `live: true`.
+
+**Done when.** `cargo test -p euc_procgen`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No result depends on which job finished first; the cache changes timing only; a node
+never sees a tile edge in its inputs; nothing reads a clock.
+
+**Built (review).** Provisional on: PROC-02 (review), KERN-03 (review). `field.rs` and `evaluator.rs`, as
+the API block says. Choices and differences from the module spec's sketch:
+
+- **Synchronous.** `evaluate` waits for the run inside a kernel job scope and returns the result; a
+  `CancelToken` stops it from another thread. The spec's `EvalHandle` with `poll` suits an editor
+  preview and can wrap this call in a job when the preview is built (PROC-12 or the studio).
+  `explain` waits for output element ids (PROC-08, PROC-10).
+- **`GenOutput` is the requested pins over the region**, plus per-node statistics. The spec's
+  per-cell height patches, splines and placements are what the bake makes of them (PROC-10), through
+  terrain's source tiles and the world partition's cells.
+- **Pieces are tiles clipped to what is needed**, not whole tiles. A global node's domain is then the
+  region grown by its readers' margin and nothing else, so no output depends on the tile size, as
+  the setting's help text promises. Cache keys carry the clipped rectangle; pieces away from the
+  boundary are whole tiles and are shared between overlapping requests.
+- **`GenContext::node`.** The context names the node being run, and `rng()` and `hash_rng()` take no
+  argument, so a node cannot draw from another node's stream. This replaces PROC-01's
+  `rng(node)` before any node used it.
+- **Limits are checked before anything is allocated.** A requested region must hold at most
+  `MAX_FIELD_SAMPLES` (its outputs are stitched into one value), start within 2^40 samples of the
+  origin, and cut no node into more than 2^22 pieces; otherwise the run returns `TooLarge` or a
+  `Field` error.
+- **`GlobalThenTiled` is refused** with a clear error until a node needs the two-level protocol
+  (road networks, PROC-09).
+- **A tiled node that returns a value with no place** (a scalar) is run per piece like any other and
+  readers take the first piece's value; a scalar that depends on spatial input must come from a
+  `Global` node.
+- **The cache is in memory only** and counts sample data against an optional byte limit. The shared
+  derived-data cache is PROC-04; `MemTag::Procgen` arenas are left until terrain-scale bakes show
+  what to pool (fields are plain `Vec<f32>` behind `Arc` now).
+- **One resolution per run.** A graph whose stages work at different resolutions (8 m macro shape, 1 m
+  tiles) needs resampling nodes and per-pin resolutions; that is not built.
+- `EvalMode::Runtime`'s budget is carried but not enforced: enforcing it needs kernel time and is the
+  runtime payload's job (PROC-16). A runtime run does refuse offline-only nodes.
 
 ### PROC-04 Proc DDC
 

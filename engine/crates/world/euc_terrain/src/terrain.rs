@@ -17,7 +17,10 @@ pub struct Terrain {
     inv_leaf_size: f64,
     table: TileTable,
     tiles: Vec<Option<HeightfieldTile>>,
+    /// The value of `revision` when each slot's tile was put in.
+    stamps: Vec<u64>,
     free: Vec<u32>,
+    revision: u64,
 }
 
 impl Resource for Terrain {}
@@ -31,7 +34,9 @@ impl Terrain {
             inv_leaf_size: 1.0 / grid.leaf_size_m,
             table: TileTable::default(),
             tiles: Vec::new(),
+            stamps: Vec::new(),
             free: Vec::new(),
+            revision: 0,
         }
     }
 
@@ -55,16 +60,20 @@ impl Terrain {
             ));
         }
         let key = tile.cell().to_bits();
+        self.revision += 1;
         if let Some(slot) = self.table.get(key) {
+            self.stamps[slot as usize] = self.revision;
             return Ok(self.tiles[slot as usize].replace(tile));
         }
         let slot = match self.free.pop() {
             Some(slot) => {
                 self.tiles[slot as usize] = Some(tile);
+                self.stamps[slot as usize] = self.revision;
                 slot
             }
             None => {
                 self.tiles.push(Some(tile));
+                self.stamps.push(self.revision);
                 (self.tiles.len() - 1) as u32
             }
         };
@@ -75,6 +84,7 @@ impl Terrain {
     /// Takes a resident tile out.
     pub fn remove_tile(&mut self, cell: CellId) -> Option<HeightfieldTile> {
         let slot = self.table.remove(cell.to_bits())?;
+        self.revision += 1;
         self.free.push(slot);
         self.tiles[slot as usize].take()
     }
@@ -83,6 +93,19 @@ impl Terrain {
     pub fn tile(&self, cell: CellId) -> Option<&HeightfieldTile> {
         let slot = self.table.get(cell.to_bits())?;
         self.tiles[slot as usize].as_ref()
+    }
+
+    /// A counter that grows every time a tile is put in, replaced or taken out. A reader that
+    /// mirrors the tiles (the render feature's GPU tile pool) checks it to see whether
+    /// anything changed.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The value [`Terrain::revision`] had just after the cell's resident tile was put in.
+    pub fn tile_revision(&self, cell: CellId) -> Option<u64> {
+        let slot = self.table.get(cell.to_bits())?;
+        Some(self.stamps[slot as usize])
     }
 
     pub fn tile_count(&self) -> usize {
@@ -361,8 +384,14 @@ mod tests {
         assert_eq!(terrain.tile_count(), 1);
         assert_eq!(terrain.tile(cell(1, 2)), Some(&b));
         assert_eq!(terrain.tile(cell(2, 1)), None);
+        // Every change moves the revision on, and a tile remembers the one it came in at.
+        assert_eq!(terrain.revision(), 2);
+        assert_eq!(terrain.tile_revision(cell(1, 2)), Some(2));
+        assert_eq!(terrain.tile_revision(cell(2, 1)), None);
         assert_eq!(terrain.remove_tile(cell(1, 2)), Some(b));
+        assert_eq!(terrain.revision(), 3);
         assert_eq!(terrain.remove_tile(cell(1, 2)), None);
+        assert_eq!(terrain.revision(), 3);
         assert_eq!(terrain.tile_count(), 0);
         assert!(terrain.resident_cells().is_empty());
     }

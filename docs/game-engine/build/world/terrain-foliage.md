@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
-| Crates | `euc_terrain`, `euc_terrain_cook` |
-| Level now | cooked tiles and sampling (TERR-01, review), roads (TERR-07, review) |
+| Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
+| Level now | cooked tiles and sampling (TERR-01, review), roads (TERR-07, review), CDLOD drawing (TERR-04, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -15,10 +15,13 @@ reader, the `Terrain` resource with `sample` and `sample_batch`, and the cook's 
 quantises float source tiles so neighbours agree on their shared edge bit for bit. Roads are
 built at cook time (TERR-07, review): `SplineRoad` and its curve, the height conform and paint
 on source tiles, junctions, road and junction meshes per cell, and the `MTRD` road data (lane
-runs and junctions) per cell. Nothing streams, collides or draws yet. The other work packages are outlines; each is expanded into a
+runs and junctions) per cell. Terrain draws (TERR-04, review): `euc_terrain_render`'s
+`TerrainFeature` mirrors resident tiles into a GPU tile pool and draws CDLOD patches into the
+G-buffer and shadow depth, a plain grey until layers are drawn. Nothing streams or collides yet. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
-Settings: 10 keys, none live. Each WP makes the keys it reads live.
+Settings: 10 keys, 3 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
+`terrain.tile_pool_slots`). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -332,12 +335,216 @@ integration test.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-01, REND-06 | todo |
+| P4 | L | TERR-01, REND-06 | review |
 
-**Scope.** GPU tile pool, quadtree selection and morphing as a renderer feature. Gate: crack-free
-golden views and the GPU budget.
+**Goal.** A renderer with the terrain feature draws the resident tiles of a `Terrain`: one
+instanced draw per view of patches whose level of detail follows distance, blended between
+levels so nothing pops and no crack opens where levels meet, into the G-buffer and the shadow
+depth, with holes cut out.
 
-**Spec.** Task slicing step 5.
+**Read first.** Module spec: What to build items 2, 5 and 18, "Heightfield and LOD", "Threading
+and memory", the renderer row of Integration points, the terrain GPU and CPU rows of the budget
+table, TERRAIN-D2 and TERRAIN-D7, invariants 1, 5 and 7 and the first Known trap; Strugar's
+CDLOD paper (2010). `RenderFeature`, `PrepareContext` and `BuildContext` in
+`euc_renderer/src/feature.rs`; the G-buffer layout in `euc_renderer/src/deferred.rs`;
+`euc_char_render/src/feature.rs` (a feature that draws into the G-buffer and the shadow depth
+with raw `euc_rhi` pipelines); `euc_env_render/tests/gpu.rs` (a headless GPU test);
+`euc_terrain/src/tile.rs`; `xtask/src/sides.rs` (why the feature is a crate of its own).
+
+**Change.**
+- New crate `crates/rendering/euc_terrain_render` (`side = "client"`, `ships = true`,
+  `unsafe_code = "forbid"`; dependencies `euc_ecs`, `euc_math`, `euc_reflect`, `euc_renderer`,
+  `euc_rhi`, `euc_terrain`, `euc_world`): `src/lib.rs`, `src/select.rs`, `src/shader.rs`,
+  `src/feature.rs`, `tests/gpu.rs`.
+- Workspace member and `[workspace.dependencies]` entry; `layers.ron`: the crate at L3 with
+  peer edges to `euc_terrain`, `euc_world` and `euc_renderer`.
+- `euc_terrain`: `Terrain::revision` and `Terrain::tile_revision`, so a mirror of the tiles
+  can tell what changed.
+- Module spec: `euc_terrain_render` in Crate(s), which is also where the settings check looks
+  for the crates that read the module's settings.
+
+**API.**
+
+```rust
+// euc_terrain
+impl Terrain {
+    pub fn revision(&self) -> u64;                         // grows on every insert and remove
+    pub fn tile_revision(&self, cell: CellId) -> Option<u64>;
+}
+
+// euc_terrain_render
+pub const PATCH_QUADS: i32 = 16;
+pub const LEAF_NODE_SAMPLES: i32 = 32;
+pub const MAX_LOD_LEVELS: usize = 8;
+pub struct LodConfig { /* ranges, levels, morph ratio */ }
+impl Default for LodConfig { /* the settings' defaults */ }
+impl LodConfig {
+    pub fn new(ranges_m: &[f32], morph_ratio: f32) -> Option<LodConfig>;
+    pub fn parse(text: &str, morph_ratio: f32) -> Option<LodConfig>; // "[32, 64, 128]"
+    pub fn levels(&self) -> usize;
+    pub fn ranges_m(&self) -> &[f32];
+    pub fn morph_ratio(&self) -> f32;
+    pub fn with_morph_ratio(self, morph_ratio: f32) -> LodConfig;
+    pub fn range_m(&self, level: usize) -> f32;
+    pub fn top_node_samples(&self) -> i32;
+    pub fn morph(&self, level: usize, distance_m: f32) -> f32;
+}
+pub struct Patch { pub x: i32, pub z: i32, pub level: u32 }
+impl Patch { pub fn size(&self) -> i32; }
+pub trait PatchSource {
+    fn height_bounds(&self, x: i32, z: i32, size: i32) -> Option<(f32, f32)>;
+    fn visible(&self, min: [f32; 3], max: [f32; 3]) -> bool { true }
+}
+pub fn select_patches<S: PatchSource>(cfg: &LodConfig, spacing_m: f32, eye: [f32; 3],
+    window_samples: i32, source: &S, out: &mut Vec<Patch>);
+pub fn morphed_vertex(cfg: &LodConfig, spacing_m: f32, eye: [f32; 3], level: u32, x: i32,
+    z: i32, height: &impl Fn(i32, i32) -> Option<f32>) -> Option<[f32; 3]>;
+
+pub const TERRAIN_PASS: &str = "terrain.draw";
+pub const TERRAIN_SHADOW_PASS: &str = "terrain.shadow_depth";
+pub const KEYS: &[&str]; // the settings the feature reads
+pub const PATCH_VERTICES: u32 = 1536;
+pub const TERRAIN_WGSL: &str;
+pub enum TerrainDebugView { Off, Lod }
+pub struct TerrainRenderConfig {
+    pub pool_slots: u32, // default 1024
+    pub lod: LodConfig,
+    pub debug_view: TerrainDebugView,
+}
+pub struct TerrainFeature { /* the pool mirror, this frame's window, scratch buffers */ }
+impl TerrainFeature {
+    pub fn new(config: TerrainRenderConfig) -> TerrainFeature;
+    pub fn config(&self) -> &TerrainRenderConfig;
+    pub fn set_lod(&mut self, lod: LodConfig);
+    pub fn set_debug_view(&mut self, view: TerrainDebugView);
+    pub fn sync(&mut self, terrain: &Terrain); // extract calls it with the world's Terrain
+    pub fn pooled_tiles(&self) -> usize;
+    pub fn dropped_tiles(&self) -> u64;
+}
+impl RenderFeature for TerrainFeature { /* name "terrain" */ }
+```
+
+**Steps.**
+1. The crate. It is separate from `euc_terrain` because the side check refuses a shared crate
+   any dependency on a client crate, optional ones included, so the module spec's `client`
+   feature cannot be built as written.
+2. Selection (`select.rs`), on the CPU as in Strugar's paper. The terrain around the eye is a
+   window of samples. A patch is 16 × 16 quads of `2^level` samples; a level-`L` node is 2 × 2
+   patches. From each coarsest node down: a node beyond its level's range is refused; a node
+   within the finer level's range hands each quarter to that level, and any quarter that level
+   refuses is drawn as one patch of this level. Bounds come from each tile's lowest and highest
+   height, so a patch of level `L` lies wholly beyond range `L - 1`. A frustum test drops
+   patches out of view.
+3. Morphing (`morphed_vertex`, and the same code in WGSL). A vertex blends towards the vertex
+   it merges into on the next level's grid by how far its distance from the eye is through
+   the last `morph_ratio` of its level's band. Once fully blended it **is** that coarser
+   vertex and blends on by that vertex's own distance. A vertex's place therefore depends on
+   its sample and its distance alone, not on the patch that draws it, which is what closes the
+   seams between levels whatever the ranges are. The blend ends at 0.999 of the range so
+   rounding cannot leave a boundary vertex a hair short.
+4. The tile pool: three texture arrays with one layer per tile (`R16Uint` 129² heights,
+   `Rg8Unorm` 129² octahedral normals, `R8Unorm` 128² quad flags: layer slot and hole bit).
+   `sync` diffs the terrain against the pool by revision and stages changed tiles; `prepare`
+   uploads them. A hero tile is drawn at the standard density (every fourth sample).
+5. Each frame `prepare` places the window (whole coarsest nodes and whole cells around the
+   main view's cell, at most 128 cells a side), writes the tile table (window cell to pool
+   slot) and each slot's height offset relative to the scene origin, so the shader works in
+   small `f32` numbers anywhere in the world. Levels are measured from the main view for
+   every view of the frame.
+6. `build`, per view: select into a reused vector, write the patches after the previous
+   view's in one buffer, and add one raster pass at `VisibilityBuffer` that draws
+   `PATCH_VERTICES` vertices per instance with no vertex buffer. The vertex shader finds a
+   sample's tile through the table (a sample on a tile edge belongs to any resident tile it
+   touches) and loads its height. The fragment shader discards off-tile and hole fragments,
+   blends the four cooked normals around the fragment and writes the G-buffer; shadow views
+   use a depth-only pipeline with the same discards.
+7. Settings: `terrain.lod_ranges_m`, `terrain.morph_ratio` and `terrain.tile_pool_slots`
+   through `apply_setting`; the pool size is fixed once the feature is registered.
+
+**Tests.** In `select.rs`: `ranges_parse_from_the_settings_text`,
+`morph_is_zero_before_the_zone_and_one_at_the_range`,
+`patches_cover_the_terrain_in_range_exactly_once` (40 seeded eyes over hills with missing
+tiles, against an independent count), `a_patch_is_no_coarser_or_finer_than_its_distance_allows`,
+`patches_out_of_view_are_dropped`,
+`neighbouring_patches_share_their_edge_vertices_after_morphing` (the crack proof: 30 seeded
+cases over 60 m hills with three sets of ranges, some far shorter than the nodes; every border
+vertex of every patch must be, bit for bit, where a no-finer patch that touches it puts one of
+its own) and `a_vertex_far_inside_its_level_does_not_move`. In `feature.rs`:
+`sync_mirrors_the_terrain_and_reuses_slots`, `a_full_pool_drops_tiles_and_counts_them`,
+`tiles_are_staged_as_the_pool_stores_them` (hero tiles included),
+`the_window_is_whole_nodes_around_the_eye_relative_to_the_origin`,
+`the_default_window_fits_the_tile_table` and
+`settings_change_the_levels_and_the_pool_until_it_exists`. In `tests/gpu.rs`, on whatever
+adapter is present (lavapipe here; they return early with none):
+`terrain_fills_the_view_without_gaps_across_levels_of_detail` (five views over hills that
+cross all four levels and their blend zones: no empty pixel, and at least four level colours
+in the level view), `holes_and_missing_tiles_are_where_the_terrain_says` (world points
+projected on the CPU: a hole and a missing tile are empty to their edges, the ground around
+them is drawn), `a_view_from_below_and_an_empty_terrain_draw_nothing` and
+`a_shadow_view_beside_the_main_view_renders`. In `euc_terrain/src/terrain.rs`:
+`insert_replace_and_remove` also checks the revisions.
+
+**Settings.** `terrain.lod_ranges_m`, `terrain.morph_ratio` and `terrain.tile_pool_slots`
+become `live: true`. `terrain.debug_view` stays as it is: only its level view is drawn, and
+only through `set_debug_view`.
+
+**Done when.** `cargo test -p euc_terrain_render -p euc_terrain` and `cargo run -p xtask --
+ci` pass, with the GPU tests run on an adapter, not skipped.
+
+**Review.** `euc_terrain` and `euc_terrain_cook` gained no dependency (`xtask check-server`,
+the side check). `terrain_vertex` in WGSL and `morphed_vertex` are the same steps in the same
+order. The crack test fails if a vertex blends by its patch's level only (drop the loop) or if
+the distance is not taken again from the coarser vertex. Nothing in `prepare` or `build`
+allocates once the scratch buffers have grown, except the pass closure the graph requires
+and the seven-entry binding list it owns.
+
+**Built (review).** As above. Provisional on: TERR-01 (review), REND-06 (review).
+Choices the module spec leaves open or that differ from its text, made here and for a person to
+confirm:
+- **A client crate, not a `client` feature**, for the reason in step 1; it follows
+  `euc_weather` and `euc_env_render`.
+- **Selection on the CPU.** The spec has the quadtree walked on the GPU. The walk is a few
+  hundred nodes a view, written into a reused buffer and drawn with one instanced call, which
+  is how the CDLOD paper does it; a GPU walk would need a compute pass and an indirect count
+  for no gain at this size. If the CPU budget (0.2 ms) is ever at risk it can move.
+- **Continuous morph.** The paper blends a vertex by its patch's level only, which is
+  crack-free only when every range is much longer than its nodes; the settings' defaults
+  (32 m range, 32 m nodes) break that. Blending on through the levels by distance holds for
+  any ranges, at the cost of a few more height loads for far vertices.
+- **Triangle split** is TERR-01's (from `(i + 1, j)` to `(i, j + 1)`), so LOD 0 is the surface
+  `sample` returns. Normals come from the cooked normal map, blended per pixel, so shading
+  does not change with the level.
+- **The ground is plain grey** (albedo 0.35, roughness 0.9) until TERR-05 draws layers. The
+  G-buffer id is 0: terrain is not an instance of the GPU scene, so picking does not see it.
+- **Hero tiles** draw at 1 m: the pool holds 129² layers only. Their finer samples wait for a
+  second pool or the mesh-shader path (TERR-13).
+- **The pool is first come, first served.** Tiles past `terrain.tile_pool_slots` are not
+  drawn and are counted (`terrain.tiles_dropped`); evicting by distance comes with streaming
+  (TERR-02), which decides what is resident.
+- **Far terrain stops at the last range**: HLOD heightfields that carry the quadtree to the
+  horizon come with TERR-02's `terrain_hlod` kind.
+- **No client wiring.** Nothing adds the feature to `euc_client` or a plugin yet, because no
+  world has a `Terrain` resource until TERR-02 streams one; `TerrainPlugin` does both. Until
+  then the lean-build table in `xtask check-server` needs no row for the crate.
+- **Motion vectors** take the ground as still, and do not account for a scene origin rebase
+  between two frames (REND-10 owns rebasing).
+- A few triangles at the very end of a blend zone are almost collapsed and can face
+  backwards; they are hidden by back-face culling from above and can show as single pixels
+  from under the ground.
+- The window is rebuilt every frame (a table of at most 16,384 entries and one entry per pool
+  slot), which keeps origin changes and tile changes out of the bookkeeping.
+
+Still open:
+- Person check: measure `terrain.draw` on the reference GPU against the budget (0.6 ms, hard
+  limit 1.0 ms) and the CPU cost of `prepare` and `build` against 0.2 ms; a software adapter
+  cannot.
+- Person check: golden views. The gate's "crack-free golden views" is met here by the crack
+  proof on the CPU and the no-empty-pixel GPU test; image goldens need a scene with lighting
+  and a person's approval (`goldens` is a protected area), and are better taken once TERR-05
+  draws layers.
+- Person check: look at the blend between levels in motion (`drive_300`, `fly_500` do not
+  exist yet): popping is a matter of the eye, not of a test.
+- Person check: approve the `layers.ron` rows for `euc_terrain_render` (protected path).
 
 ### TERR-05 Material layers and weight maps
 

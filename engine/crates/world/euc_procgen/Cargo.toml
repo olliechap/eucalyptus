@@ -13,6 +13,7 @@ ships = true
 
 [dependencies]
 blake3 = { workspace = true }
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }

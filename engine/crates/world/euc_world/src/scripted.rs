@@ -17,6 +17,8 @@ pub enum IoEvent {
         cell: CellId,
         asset: AssetId,
         tick: u64,
+        /// The tick the planner said the cell is needed by.
+        due_tick: Option<u64>,
     },
     Delivered {
         ticket: IoTicket,
@@ -157,6 +159,7 @@ impl CellIo for ScriptedIo {
             cell: request.cell,
             asset: request.asset,
             tick: self.tick,
+            due_tick: request.due_tick,
         });
         ticket
     }

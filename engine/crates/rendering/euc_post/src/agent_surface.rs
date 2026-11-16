@@ -134,6 +134,11 @@ fn stack_json(name: &str, s: &PostStack) -> Value {
             "flare": s.lens.flare,
             "dirt": s.lens.dirt
         },
+        "output": {
+            "mode": s.output.mode.key(),
+            "peak_nits": s.output.peak(),
+            "paper_white_nits": s.output.paper_white_nits
+        },
         "rules_hash": s.rules.as_ref().map(|r| format!("{:016x}", r.hash()))
     })
 }
