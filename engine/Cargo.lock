@@ -2051,6 +2051,7 @@ dependencies = [
  "euc_physics",
  "euc_replication",
  "euc_transport",
+ "serde_json",
 ]
 
 [[package]]

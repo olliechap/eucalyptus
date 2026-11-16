@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [ai-tooling/verification.md](../../modules/ai-tooling/verification.md) |
-| Crates | `euc_verify` (L6, the `euc-verify` binary), `euc_verify_harness` and `euc_verify_harness_macros`, `euc_verify_bots` (playtest bots and the net soak), and `euc_verify_scenes` (L5 tool crate: the soak scene `harness:soak`, shared by the net soak and `eucalyptus-session`, MCP-23) |
+| Crates | `euc_verify` (L6, the `euc-verify` binary), `euc_verify_harness` and `euc_verify_harness_macros`, `euc_verify_bots` (playtest bots and the net soak), and `euc_verify_scenes` (L5 tool crate: the soak scene `harness:soak`, and the networked-session process runtime, the one launcher of `eucalyptus-session` children and the UDP session's host side, shared by `euc_engine_mcp` and the net soak; MCP-23 C3, C4 as amended by the PR 2 layering addendum) |
 | Level now | v1 partial |
 | Next level | determinism double-run in `xtask ci` (M0), flake quarantine (M1), bots and hit-registration scenarios (P3a), the 16-client soak (P3b) |
 | Checked against | `main` at `7ae8947` |
