@@ -37,6 +37,75 @@ pub const MAX_COMPOUND_PARTS: usize = 256;
 pub const MIN_HEIGHTFIELD_SIDE: u32 = 2;
 pub const MAX_HEIGHTFIELD_SIDE: u32 = 4097;
 
+/// The largest convex hull a collider may have: half the largest side of its points' box, in
+/// its own frame, in metres. Contacts against larger hulls are not queried exactly (PHYS-24,
+/// `reviews/phys24-plan-review.md` Addendum 3, T5: a cube hull crosses 1e-5 m between 25 and
+/// 32 m, so 10 m keeps a 2.5× margin). Not a setting: a game cannot raise it safely. Cuboids
+/// are never capped; a larger hull is built from boxes or as a triangle mesh.
+pub const MAX_HULL_HALF_EXTENT_M: f32 = 10.0;
+
+/// A collider part over PHYS-24's hull cap.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HullTooLarge {
+    /// The compound part, when the collider has parts.
+    pub part: Option<usize>,
+    /// The hull's half-extent ([`hull_half_extent`]).
+    pub half_extent: f32,
+}
+
+impl std::fmt::Display for HullTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(part) = self.part {
+            write!(f, "part {part}: ")?;
+        }
+        write!(
+            f,
+            "convex hull half-extent {} m is over the {} m cap; contacts against it would not be exact, so build it from boxes or as a triangle mesh",
+            self.half_extent, MAX_HULL_HALF_EXTENT_M
+        )
+    }
+}
+
+impl std::error::Error for HullTooLarge {}
+
+/// A hull's half-extent: half the largest side of its points' box, in its own frame.
+pub fn hull_half_extent(points: impl IntoIterator<Item = [f32; 3]>) -> f32 {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in points {
+        for i in 0..3 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    (0..3).map(|i| (hi[i] - lo[i]) * 0.5).fold(0.0, f32::max)
+}
+
+/// `Err` when a hull with these points is over [`MAX_HULL_HALF_EXTENT_M`] (or its size is not
+/// a number).
+pub fn check_hull(
+    points: impl IntoIterator<Item = [f32; 3]>,
+    part: Option<usize>,
+) -> Result<(), HullTooLarge> {
+    let half_extent = hull_half_extent(points);
+    if half_extent <= MAX_HULL_HALF_EXTENT_M {
+        Ok(())
+    } else {
+        Err(HullTooLarge { part, half_extent })
+    }
+}
+
+/// Checks a cooked shape's hulls, part by part, against [`MAX_HULL_HALF_EXTENT_M`].
+pub fn check_hulls(shape: &CookedShape) -> Result<(), HullTooLarge> {
+    match shape {
+        CookedShape::Convex(h) => check_hull(h.vertices.iter().copied(), None),
+        CookedShape::Compound(parts) => parts
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, h)| check_hull(h.vertices.iter().copied(), Some(i))),
+        CookedShape::TriMesh(_) | CookedShape::HeightField(_) => Ok(()),
+    }
+}
+
 /// The triangle mesh has a material per triangle.
 pub const TRIANGLE_MATERIALS: u32 = 1;
 /// The height field has a hole bitset over its cells.

@@ -32,6 +32,8 @@ blake3 = { workspace = true }
 rapier3d = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+# PHYS-24: the load-time warning for a composite far from its origin and the logged hull refusal.
+tracing = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -539,3 +539,30 @@ fn parry_version_matches_workspace_pin() {
     assert!(line.contains("enhanced-determinism"));
     assert!(!line.contains("parallel") && !line.contains("simd8"));
 }
+
+#[test]
+fn a_hull_over_the_cap_is_refused_alone_or_as_a_part() {
+    // PHYS-24 (`reviews/phys24-plan-review.md`, Addendum 3, T5 and T8): contacts against a hull
+    // whose largest half-extent is over 10 m are not exact, so the cooker refuses it.
+    let b = CookBudgets::default();
+    let at = Mesh::boxes(&[([-10.0, 0.0, -1.0], [10.0, 2.0, 1.0])]);
+    cook_convex(&at.input(), &ConvexMode::Hull, &b).unwrap();
+    let over = Mesh::boxes(&[([-10.5, 0.0, -1.0], [10.5, 2.0, 1.0])]);
+    let err = cook_convex(&over.input(), &ConvexMode::Hull, &b).unwrap_err();
+    assert!(matches!(err, CookError::HullTooLarge(_)), "{err}");
+    assert!(
+        err.to_string()
+            .contains("half-extent 10.5 m is over the 10 m cap"),
+        "{err}"
+    );
+    // A decomposition whose one part is over the cap.
+    let parts = Mesh::boxes(&[
+        ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+        ([0.0, 5.0, -12.0], [1.0, 6.0, 12.0]),
+    ]);
+    let err = cook_convex(&parts.input(), &decompose(8), &b).unwrap_err();
+    assert!(err.to_string().contains("part "), "{err}");
+    // A triangle mesh is not a hull and is not capped here (PHYS-24's composite rebase).
+    let floor = Mesh::boxes(&[([-200.0, -1.0, -200.0], [200.0, 0.0, 200.0])]);
+    cook_trimesh(&floor.input(), &b).unwrap();
+}

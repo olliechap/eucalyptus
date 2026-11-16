@@ -182,7 +182,8 @@ pub enum ShapeRef {
         #[serde(with = "serde_math::vec3")]
         half_extents: Vec3,
     },
-    /// Along local Y.
+    /// Along local Y. The cooker never emits one, but a game's code or data can place one, and a
+    /// capsule's contact with a level cylinder whose axis lies inside it is not exact (PHYS-26).
     Cylinder {
         half_height: f32,
         radius: f32,
@@ -228,9 +229,10 @@ impl ShapeRef {
         Self::Box { half_extents }
     }
 
-    /// Checks sizes and point data without building anything.
+    /// Checks sizes, point data and PHYS-24's hull cap, as `attach_collider` does.
     pub fn validate(&self) -> Result<(), PhysicsError> {
-        crate::convert::shared_shape(self).map(|_| ())
+        let shape = crate::convert::shared_shape(self)?;
+        crate::convert::check_hulls(&*shape).map_err(|e| PhysicsError::InvalidShape(e.to_string()))
     }
 }
 
