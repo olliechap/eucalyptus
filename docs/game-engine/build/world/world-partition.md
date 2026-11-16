@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest and the cell state machine (WPART-01 to WPART-03, review); the spatial index and queries (WPART-12, review) |
+| Level now | the cell grid, the manifest, the cell state machine and the planner (WPART-01 to WPART-04, review); the spatial index and queries (WPART-12, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -13,9 +13,10 @@
 The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, loose assignment and
 the cook's `assign_objects`, with the plain-data types of the API sketch. So is the world manifest
 (WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
-(WPART-03, review) runs on a scripted IO and a fake activator; no planner drives it yet. The spatial
-index is built too (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds,
-and the `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The
+(WPART-03, review) runs on a scripted IO and a fake activator, and the planner (WPART-04, review)
+drives it from streaming sources, without look-ahead yet. The spatial index is built too
+(WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
+`SpatialQuery` trait over it; nothing feeds it from the ECS yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -500,14 +501,110 @@ here:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-03 | todo |
+| P4 | L | WPART-03 | review |
 
-**Scope.** `StreamingSource` components with per-payload radii and priorities; the per-tick planner
-that unions sources, chooses each cell's fidelity, ranks by deadline and importance and issues
-requests within byte and count budgets. No prediction yet. Gate: the hole property test with
-unlimited IO.
+**Goal.** `StreamingSource` marks what the world streams around, and `StreamingPlanner` decides
+each tick which cells the `CellStreamer` should hold: the cells of each level within that
+level's load radius of any source, asked for nearest and highest priority first, within the
+in-flight byte and resident cell budgets. No prediction and no HLOD yet.
 
-**Spec.** Task slicing step 5; What to build items 4 and 6.
+**Read first.** Module spec: What to build items 4 and 6, "Streaming loop" steps 1 and 3 to 5,
+the "Cell hierarchy" table (radii), module rule 6, the Known trap on inflating radii, Testing
+(the hole property row). `euc_world/src/stream.rs`, `grid.rs` (`cell_range`, `loose_bounds`),
+`manifest.rs` (`find`, `level_range`).
+
+**Change.** `euc_world`: `src/planner.rs`, `tests/planning.rs`, `src/lib.rs`.
+
+**API.**
+
+```rust
+pub enum MotionModel { Static, Ground { max_speed_mps: f32 },
+    Air { max_speed_mps: f32, max_turn_rate_rad_s: f32 } } // read by WPART-05
+
+pub struct StreamingSource { // Component
+    pub position: WorldPos, pub velocity_m_s: Vec3, pub priority: SourcePriority,
+    pub motion: MotionModel, pub radius_scale: f32, pub layers: Vec<DataLayerId>,
+}
+impl StreamingSource {
+    pub fn new(position: WorldPos, priority: SourcePriority) -> Self;
+    pub fn planner_source(&self) -> PlannerSource;
+}
+pub struct PlannerSource { pub position: WorldPos, pub priority: SourcePriority, pub radius_scale: f32 }
+pub fn gather_sources(world: &mut World, out: &mut Vec<PlannerSource>);
+
+pub struct PlannerConfig {
+    pub load_radius_m: [f32; 16],   // per level; INFINITY = the level is always loaded
+    pub keep_margin: f32,           // 0.25
+    pub max_resident_cells: u32,    // 6,000
+    pub stream_inflight_bytes: u64, // 512 MiB
+}
+pub struct PlanStats { pub examined: u32, pub desired: u32, pub requested: u32,
+    pub deferred: u32, pub released: u32, pub wanted: u32 }
+
+pub struct StreamingPlanner { /* wanted set, scratch */ }
+impl StreamingPlanner {
+    pub fn new(config: PlannerConfig) -> Self;
+    pub fn config(&self) -> &PlannerConfig;
+    pub fn wanted(&self) -> impl ExactSizeIterator<Item = CellId> + '_;
+    pub fn plan<B: AsRef<[u8]>>(&mut self, tick: u64, sources: &[PlannerSource],
+        streamer: &mut CellStreamer<B>) -> PlanStats;
+}
+```
+
+**Steps.**
+1. For each source and each level with a finite radius: the candidate cells are
+   `grid.cell_range` over the source's keep radius plus half a cell (a cell's content reaches
+   its loose bounds), each one binary search in the manifest. The distance is on the ground
+   plane, from the source to the cell's loose bounds. Within the load radius the cell is
+   desired; within the keep radius (`load × (1 + keep_margin)`) a cell already wanted stays.
+2. Levels with an infinite radius are always loaded; their cells are listed once, on the first
+   plan, and rank ahead of everything but the cells under a source.
+3. A cell's score is (under a source or not, the best source's priority, distance). The target
+   set is the cells under a source plus the best of the rest up to `max_resident_cells`. Wanted
+   cells outside the target are released; target cells not yet wanted are asked for best
+   first, and stop while `stream_inflight_bytes` are in flight. The cells under a source ignore
+   both budgets and get the current tick as due tick; nothing else has a due tick until
+   WPART-05.
+4. Player and server sources outrank cinematics, then cameras, then the editor.
+5. `StreamingSource` carries its own position and velocity. World partition has no crate edge
+   to anything that owns transforms, and a camera is no physics body, so whoever moves the
+   entity writes them.
+
+**Tests.** `tests/planning.rs`: `the_planner_wants_exactly_the_cells_within_each_levels_radius`
+(against a scan), `no_sources_and_bad_sources_want_nothing`,
+`radius_scale_grows_and_shrinks_the_set`, `a_cell_is_kept_until_it_is_past_the_margin`,
+`levels_with_an_infinite_radius_are_always_loaded`,
+`the_in_flight_budget_holds_back_all_but_the_cells_under_the_source`,
+`new_cells_are_asked_for_nearest_first_as_reads_come_back`,
+`the_resident_budget_caps_the_wanted_cells`, `a_player_is_served_before_a_camera_or_an_editor`,
+`planning_cost_does_not_grow_with_the_world` (the same cells examined in a world 64 times
+larger) and `ten_thousand_random_paths_leave_no_hole` (the gate). `src/planner.rs`:
+`gather_collects_every_source_in_the_world`,
+`ground_distance_is_zero_inside_and_euclidean_outside`, `default_config_matches_the_spec_table`.
+
+**Settings.** None change. `PlannerConfig::default()` carries the defaults of
+`world.load_radius_l0_m` to `l3_m`, `world.max_resident_cells` and `world.stream_inflight_mb`;
+no key is live until a WP reads it from a game's resolved values (WPART-14 wires the plugin).
+
+**Done when.** `cargo test -p euc_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No loop over all the manifest's cells per tick. The radii are the spec's, not
+inflated. Sorting uses scores and ids only, so the plan is the same for any source order.
+
+**Built (review).** As above. Provisional on: WPART-03 (review). Choices made here:
+- **The hole gate is stated for a source that has stood still for eight ticks**, on unlimited
+  IO: three for a cell that was on its way out to finish leaving, then requested, loaded,
+  activating, active. For a source that keeps moving, the same promise needs look-ahead, which
+  is WPART-05; until then a moving source sees a cell a few ticks after it comes into range.
+- **Fidelity is full or nothing.** "Evict to HLOD" under budget pressure becomes "release the
+  farthest cells" until WPART-09.
+- **The planner is a plain struct called once a tick**, not yet a kernel job in `PreTick`;
+  WPART-14 adds the plugin, the `euc.world.plan` span and its budget monitor.
+- `StreamingSource` has position and velocity fields the spec's sketch does not, and
+  `MotionModel` has no `Path` or `Cinematic` variant yet (they name a spline asset and a camera
+  entity; WPART-05 adds them with the prediction that reads them). `layers` is a `Vec`, not a
+  `SmallVec`: the workspace has no `smallvec`, and a source is not on a hot path.
+- Prefetch hints (streaming loop step 6) wait for the look-ahead band of WPART-05.
 
 ### WPART-05 Predictive look-ahead
 

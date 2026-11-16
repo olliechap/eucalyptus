@@ -24,6 +24,7 @@
 mod bridge;
 mod grid;
 pub mod manifest;
+mod planner;
 mod scripted;
 mod spatial;
 mod stream;
@@ -34,6 +35,10 @@ pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
     MANIFEST_VERSION, MAX_LAYERS,
+};
+pub use planner::{
+    gather_sources, MotionModel, PlanStats, PlannerConfig, PlannerSource, StreamingPlanner,
+    StreamingSource,
 };
 pub use scripted::{IoEvent, ScriptedIo};
 pub use spatial::{
