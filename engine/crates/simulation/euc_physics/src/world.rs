@@ -1339,7 +1339,7 @@ impl PhysicsWorld {
             && reach > crate::convert::COMPOSITE_WARN_M
         {
             tracing::warn!(
-                "physics: a collider ({}) reaches {reach} m from its own origin; contacts on it lose about 2.9e-7 m per metre past {} m until its parts are queried in a local frame (PHYS-29)",
+                "physics: a collider ({}) reaches {reach} m from its own origin; contacts on it lose about 3e-7 m per metre past {} m until its parts are queried in a local frame (PHYS-29)",
                 whose(),
                 crate::convert::COMPOSITE_WARN_M
             );

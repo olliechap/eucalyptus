@@ -1069,7 +1069,7 @@ scope.
 **Goal.** A capsule's contact with a triangle mesh, a height field or a compound is as exact
 anywhere on it as near its local origin. PHYS-24 clips every cuboid and queries every hull in
 an `f64` frame (`local_frame.rs`), but a composite's parts are still queried in the
-composite's own frame: their contacts lose about 2.9e-7 m per metre from that origin, so past
+composite's own frame: their contacts lose about 3e-7 m per metre from that origin, so past
 about 35 m they miss S4's 1e-5 bar (`ci-logs/phys24-cuboid-clip.md`; PHYS-24's Resolution has
 the table). PHYS-24 warns at load for a composite that reaches past 35 m and counts it
 (`PhysicsWorld::far_composites`). **On the P3b → P4 gate** beside PHYS-24 and PHYS-25; PHYS-25

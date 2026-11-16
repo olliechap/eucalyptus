@@ -203,7 +203,7 @@ pub(crate) fn check_hulls(
 }
 
 /// A composite collider's parts, and a hull's points, are queried in the shape's own frame
-/// until PHYS-29's rebase, and lose about 2.9e-7 m of contact accuracy per metre from its
+/// until PHYS-29's rebase, and lose about 3e-7 m of contact accuracy per metre from its
 /// origin (`ci-logs/phys24-cuboid-clip.md`): past this distance a load-time warning names it.
 pub(crate) const COMPOSITE_WARN_M: f32 = 35.0;
 
