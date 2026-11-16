@@ -592,7 +592,7 @@ mod tests {
         let ok = json!({ "role": "server", "port": 1, "build": crate::BUILD_IDENTITY });
         assert_eq!(check_identity(&ok), Ok(()));
         for other in [json!({ "build": "0123abcd" }), json!({ "role": "server" })] {
-            let err = check_identity(&other).err().expect("refused");
+            let err = check_identity(&other).expect_err("refused");
             assert!(matches!(err, UdpError::Identity { .. }), "{err:?}");
         }
     }
