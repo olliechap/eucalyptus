@@ -419,3 +419,27 @@ fn mutated_valid_files_never_panic() {
         }
     }
 }
+
+/// #466's F3: a triangle whose size is not a number is refused, not passed on its finite edges:
+/// a NaN vertex, and an out-of-range index (which `check_triangles` reads as NaN).
+#[test]
+fn a_triangle_with_a_nan_or_missing_vertex_is_refused() {
+    let t = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0]];
+    assert!(longest_edge(t).is_nan());
+    assert!(check_triangle(t, TriangleAt::Mesh(0)).is_err());
+    let mesh = |vertices: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>| {
+        CookedShape::TriMesh(TriMesh {
+            vertices,
+            triangles,
+            materials: None,
+        })
+    };
+    let ok = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    assert!(check_triangles(&mesh(ok.to_vec(), vec![[0, 1, 2]])).is_ok());
+    assert!(check_triangles(&mesh(
+        vec![ok[0], ok[1], [f32::NAN, 0.0, 0.0]],
+        vec![[0, 1, 2]]
+    ))
+    .is_err());
+    assert!(check_triangles(&mesh(ok.to_vec(), vec![[0, 1, 7]])).is_err());
+}
