@@ -932,15 +932,36 @@ pub fn end_distance(server: &[[f64; 3]], client: &[[f64; 3]]) -> f64 {
 
 // ---------- record lines ----------
 
-/// Items of one list a record line carries, at most: every line stays far below
-/// [`crate::udp::MAX_RECORD_LINE_BYTES`].
+/// Items of one list a record line carries, at most.
 pub const ITEMS_PER_LINE: usize = 500;
+/// The JSON a record line's items may take, about: every line stays well below
+/// [`crate::udp::MAX_RECORD_LINE_BYTES`]. An item over it goes alone on its line.
+pub const LINE_ITEM_BYTES: usize = 96 * 1024;
+
+/// `items` in parts of at most [`ITEMS_PER_LINE`] items and about [`LINE_ITEM_BYTES`] bytes.
+fn parts(items: Vec<Value>) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    let (mut part, mut bytes) = (Vec::new(), 0);
+    for item in items {
+        let size = item.to_string().len();
+        if !part.is_empty() && (part.len() >= ITEMS_PER_LINE || bytes + size > LINE_ITEM_BYTES) {
+            out.push(std::mem::take(&mut part));
+            bytes = 0;
+        }
+        bytes += size;
+        part.push(item);
+    }
+    if !part.is_empty() {
+        out.push(part);
+    }
+    out
+}
 
 /// A record as the lines a child writes (L6): its head, with the long lists `lists` taken out,
-/// then each list in parts of at most [`ITEMS_PER_LINE`] items.
+/// then each list in parts ([`ITEMS_PER_LINE`], [`LINE_ITEM_BYTES`]).
 pub fn to_lines(record: &impl Wire, lists: &[&str]) -> Vec<Value> {
     let mut head = record.to_json();
-    let mut parts = Vec::new();
+    let mut lines = Vec::new();
     for &list in lists {
         let items = head
             .as_object_mut()
@@ -950,13 +971,31 @@ pub fn to_lines(record: &impl Wire, lists: &[&str]) -> Vec<Value> {
                 _ => None,
             })
             .unwrap_or_default();
-        for chunk in items.chunks(ITEMS_PER_LINE) {
-            parts.push(json!({ "list": list, "items": chunk }));
+        for chunk in parts(items) {
+            lines.push(json!({ "list": list, "items": chunk }));
         }
     }
-    let mut lines = vec![json!({ "head": head, "lists": lists })];
-    lines.extend(parts);
+    lines.insert(0, json!({ "head": head, "lists": lists }));
     lines
+}
+
+/// Detector rows as record lines: `{"obs": [row, ...]}` in parts.
+pub fn obs_lines(rows: &[ObsRow]) -> Vec<Value> {
+    parts(rows.iter().map(Wire::to_json).collect())
+        .into_iter()
+        .map(|chunk| json!({ "obs": chunk }))
+        .collect()
+}
+
+/// The rows [`obs_lines`] wrote; `None` when a line is not one.
+pub fn obs_from_lines(lines: &[Value]) -> Option<Vec<ObsRow>> {
+    let mut rows = Vec::new();
+    for line in lines {
+        for row in line.get("obs")?.as_array()? {
+            rows.push(ObsRow::from_json(row)?);
+        }
+    }
+    Some(rows)
 }
 
 /// The record [`to_lines`] wrote, read back; `None` when the lines are not one.
@@ -1071,6 +1110,35 @@ mod tests {
         assert!(lines.iter().all(|l| l.to_string().len() < 64 * 1024));
         assert_eq!(from_lines::<ClientRecord>(&lines), Some(record));
         assert_eq!(from_lines::<ClientRecord>(&lines[1..]), None);
+    }
+
+    #[test]
+    fn a_large_server_record_splits_by_size_and_detector_rows_cross() {
+        // 16 clients of ten minutes' verdicts: far over one line's bound together.
+        let client = ServerClient {
+            verdicts: (0..6000).map(|s| (s, u64::from(s) * 6)).collect(),
+            synthesized_at: (0..2000).collect(),
+            ..ServerClient::default()
+        };
+        let record = ServerRecord {
+            clients: vec![client; 16],
+            windows: vec![ServerWindow::default(); 600],
+            ..ServerRecord::default()
+        };
+        let lines = to_lines(&record, &SERVER_LISTS);
+        let longest = lines.iter().map(|l| l.to_string().len()).max().unwrap();
+        assert!(longest < crate::udp::MAX_RECORD_LINE_BYTES, "{longest}");
+        assert_eq!(from_lines::<ServerRecord>(&lines), Some(record));
+        let rows: Vec<ObsRow> = (0..1200)
+            .map(|tick| ObsRow {
+                tick,
+                feet_mm: vec![[1, -2, 3]; 16],
+            })
+            .collect();
+        let lines = obs_lines(&rows);
+        assert!(lines.len() > 1);
+        assert_eq!(obs_from_lines(&lines), Some(rows));
+        assert_eq!(obs_from_lines(&[json!({ "head": 1 })]), None);
     }
 
     #[test]
