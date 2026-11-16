@@ -7,8 +7,8 @@
 //! the part of it near the capsule: the box cut, in its own axes, to the capsule's segment
 //! loosened by the radius, the prediction and [`M_DEEP`]. That part is a box too, and every
 //! point of the real box a reportable contact can reach is in it, so the result is the real
-//! box's. Clipped, a box of any size from 0.5 m to 5 km is within 2.2e-7 m; unclipped, even a
-//! 2 m cube is at 8.3e-7 (`ci-logs/phys24-cuboid-clip.md`), so there is no size threshold
+//! box's. Clipped, a box of any size from 0.5 m to 5 km is within 2.1e-7 m; unclipped, even a
+//! 2 m cube is at 5.6e-7 (`ci-logs/phys24-cuboid-clip.md`), so there is no size threshold
 //! (Addendum 3, T2).
 //!
 //! The frame change is done in `f64` (T1): the segment's endpoints go into the box's frame and

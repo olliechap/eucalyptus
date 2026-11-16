@@ -141,7 +141,9 @@ pub(crate) fn count_old_epa() {
 }
 
 /// Turns PHYS-24's cuboid clip off on this thread (`true`), or back on: a cuboid is queried
-/// whole, as the core path did before Addendum 2. For the attribution test and the pin proofs
+/// whole, as the core path did before Addendum 2. It also turns off the hull's `f64` frame and
+/// the compound's part-by-part loop, which read the same switch: hulls and compounds go back to
+/// parry's dispatch in the shape's own frame. For the attribution test and the pin proofs
 /// (Addendum 3, T2).
 pub fn set_cuboid_clip_off(off: bool) -> bool {
     CUBOID_CLIP_OFF.with(|c| c.replace(off))

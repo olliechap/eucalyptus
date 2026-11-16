@@ -826,30 +826,39 @@ in exactly that state. On the P3b → P4 gate. Filed by PHYS-22's measurements; 
 through parry's normal dispatch, and the radius taken off: GJK distance on the core is not
 degenerate until the depth passes the radius. Capsule pairs keep PHYS-22's segment helper; a
 ball query stays on parry. Every contact and sweep row exact
-(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling. Its evidence also
-replays PHYS-25 PR A's 51 traced zeroings (`TRACED_ZEROINGS` in `character.rs`) and the two
-from PR A's own soaks (`PR_A_SOAK_ZEROINGS`: seed 1's `c = (0.07702, 0, 0.00432)` and
-`c = (0.07710, 0, 0.00422)`) on its head, and reports how many of the 3 and the 2 that stay
-zeroed clear once capsule-against-box normals come from the core query; any that remain are
-filed then, with the trace.
+(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling. Its attribution of
+final-check zeroings is an A/B soak, seeds 1 and 3 on its head with `EUC_PHYSICS_BEFORE=phys24`
+on and off (ruling 7 of `reviews/phys24-pr443-review.md`, superseding this scope's earlier
+replay of the 51 traced and 2 PR A zeroings and that line of Addendum 1 §7: the traces hold
+recorded normals, not geometry, so no contact-query change can move them).
+`TRACED_ZEROINGS` and `PR_A_SOAK_ZEROINGS` in `character.rs` stay as the credit rule's
+fixed-input regression tests; no PR has to change them.
 
 **Built (PR 1; plan ruled with Addenda 1 to 3, the composite rebase split to PHYS-29).**
 - The core query (C1 to C6): a character capsule against anything but a capsule is queried on
   its core segment with the prediction plus its radius, and the radius taken off; below 1 cm
-  from the core a box or hull hands over to the whole capsule. Every C5 contact and sweep row
-  exact (`ci-logs/phys24-core-measure.md`). PHYS-23's level cylinder is closed by it; a level
+  from the core a box or hull hands over to the whole capsule. Every C5 contact row is exact
+  (`every_measured_wall_row_is_exact_on_the_core` and the tests beside it in `query.rs`);
+  sweeps and casts are unchanged and not exact, measured as canaries (`cast_by_size_table`,
+  `ci-logs/phys24-c5-*.log`). PHYS-23's level cylinder is closed by it; a level
   cylinder whose axis lies inside the capsule is PHYS-26. C7 (the cast rows) is withdrawn by
   Addendum 1: casts are measured as a canary (`cast_by_size_table`), and the controller makes
   no shape cast after PHYS-25 PR B (T7).
 - Size (Addenda 2 and 3, T1, T2, T5, T6, T8): every cuboid is clipped to the box near the
   segment, loosened by the radius, the prediction and `M_DEEP` (1 m), with the real faces
-  exact; every hull is queried in its own frame built in `f64` (`local_frame.rs`). Boxes from
-  0.5 m to 5 km are within 2.2e-7 m and hulls at the 10 m cap within 2.3e-6 m
-  (`ci-logs/phys24-cuboid-clip.md`). Hulls over 10 m of half-extent are refused at cook and
-  at `attach_collider`, compound parts included, with the same message; the repository had
-  one, the C8 test wall, now at the cap. Cuboids are never capped. A composite reaching past
-  35 m from its origin draws a load warning and is counted (`far_composites`); the interim
-  limit is in the spec's Resolution.
+  exact, widened deep inside a box to the nearest real face; every hull is queried in its
+  own frame built in `f64` with the rotation normalised (`local_frame.rs`), and a compound's
+  parts one by one, culled by their bounds, the nearest reported with its part index. Boxes
+  from 0.5 m to 5 km are within 2.1e-7 m and hulls at the 10 m cap within 2.6e-6 m, graded
+  against an independent reference rotation (`ci-logs/phys24-cuboid-clip.md`). Hulls over
+  10 m of half-extent are refused at cook, by `ShapeRef::validate` and at `attach_collider`,
+  compound parts included, with the same message (registration's naming the entity and body);
+  this PR's own C8 wall was the only one, now at the cap; main had none. Cuboids are never
+  capped. A cook cache from before this PR can still serve an over-cap hull, as the cook
+  fingerprint is unchanged (bumping it would move the cook goldens); registration refuses it
+  at load. A hull or composite whose farthest bounds corner is past 35 m from its origin draws
+  a load warning and is counted (`far_composites`); the interim limits are in the spec's
+  Resolution.
 - Entry points (C8): projectile sweeps and overlaps unchanged and measured
   (`ci-logs/phys24-entry-points.md`); filed as PHYS-27 and PHYS-28.
 - A thin trimesh wall can still be pushed through from a deep overlap, as before; the core
@@ -863,20 +872,23 @@ filed then, with the trace.
   clip, the hull frame, the `f32` frame change and the refusal sites
   (`ci-logs/phys24-pr1-mutations.log`).
 - Cost: the clip and frame change add 7% to 55% (0.02 to 0.16 µs) per call over the unclipped
-  core query, still cheaper than main's whole-capsule query; `move_and_slide` is at or below
-  main's in every scene (`ci-logs/phys24-cuboid-clip.md`).
+  core query, still cheaper than main's whole-capsule query except the 1 km box from the top,
+  level with it; `move_and_slide` is at or below main's in every scene
+  (`ci-logs/phys24-cuboid-clip.md`).
 - Soaks (10 minutes, 16 clients, seeds 1 to 3, `ci-logs/phys24-soak-seed*.txt`): 0 `Review`
-  and 0 `Restrict` on every seed, 0 final-check zeroings (PR A's soaks had 2, and their replay
-  in `character.rs` keeps them zeroed, as recorded values do not change), visible snaps 0,
+  and 0 `Restrict` on every seed, 0 final-check zeroings (PR A's soaks had 4, 0 and 2, of
+  which 2 were new cases), visible snaps 0,
   pushes over ACHT-11's cap 0, server tick p99 1.46 to 1.54 ms. The yard's largest collider
   is a 30 m half-extent cuboid; no shape was refused or warned about. Each seed still fails
-  only `unfired_shots` (NETC-25).
+  only `unfired_shots` (NETC-25). The 3 and the 2 zeroings kept in `character.rs` are the
+  credit rule's fixed-input regression tests, not PHYS-24 evidence; the attribution is the A/B
+  soak under `EUC_PHYSICS_BEFORE=phys24` (ruling 7).
 
 ### PHYS-25 A move ends outside the skin of what it slid past
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21, PHYS-29 | doing |
+| P3b | M | PHYS-21, PHYS-24, PHYS-29 | doing |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -911,7 +923,11 @@ character sliding along a wall move. Class A as in PHYS-21.
 **Plan ruled** (`reviews/phys25-plan-review.md`, GO with conditions C1 to C14): two PRs, each
 squash-merged. PR A, the credit rule's final check (C6), first; PR B, the controller casting
 to `skin − τ` (C1 to C5), with the gate soaks. PR B depends on PHYS-29, and by PHYS-24's Addendum 3
-(T7) makes no shape cast in the controller.
+(T7) makes no shape cast in the controller. On PR B's head the gate's zeroing evidence is every
+final-check zeroing printed with tick and client, none within the validator window of a
+`Review`, plus the same A/B soak under `EUC_PHYSICS_BEFORE=phys25` (ruling 7 of
+`reviews/phys24-pr443-review.md`); PHYS-24's 0 `Review` does not stand in for PR B's own
+attribution of the two `Review`s at ticks 32234 and 13721.
 
 **Built (PR A, the credit rule, C6).** The final check covers only steep opposing contacts
 (`StaticPush::steep`, set by `depenetrate` from the controller's walkable test), with tolerance
