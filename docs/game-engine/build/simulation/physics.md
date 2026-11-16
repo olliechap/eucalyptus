@@ -878,8 +878,10 @@ fixed-input regression tests; no PR has to change them.
 - Mutations (`ci-logs/phys24-pr1-fix-mutations.log`): 33 of 34 on `43c53e50`; the miss,
   `core_contact`'s own handover, was closed by adding a trimesh wall to the core-results hash
   in `e14a054c`, where both handover rows were rerun and caught by the hashes only; the other
-  32 rows' code is unchanged between the two. At the final head the trimesh is its own hash
-  (G5) and the rows G1 and G5 touch are rerun. The rows: C10's nine on the core query, the
+  32 rows' code is unchanged between the two. At the final head, with the trimesh in its own
+  hash (G5) and the round shapes' witnesses tested (G1), all 34 were rerun in one run and all
+  are caught (`e85364e4`; the earlier log is kept as `phys24-pr1-fix-mutations.43c53e50.log`).
+  The rows: C10's nine on the core query, the
   thirteen on the clip, the hull frame, the `f32` frame change and the refusal sites, and the
   review's (the quaternion not normalised, the adaptive cut removed or on the wrong end, the
   compound loop removed, its tie order reversed, its cull too tight, its part index dropped,
