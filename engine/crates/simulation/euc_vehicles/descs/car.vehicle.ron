@@ -1,0 +1,85 @@
+// A neutral front-engined, rear-wheel-drive car: the engine's example of a `VehicleDesc`.
+// Every field a section leaves out takes the default the schema documents.
+(
+    name: "example_car",
+    class: Car,
+    chassis: (
+        mass_kg: 1350.0,
+        inertia: (1900.0, 2200.0, 550.0),
+        com_offset: (0.0, -0.1, 0.1),
+        half_extents_m: (0.9, 0.55, 2.15),
+    ),
+    axles: [
+        (
+            position: (0.0, -0.25, 1.3),
+            half_track_m: 0.78,
+            max_steer_rad: 0.6,
+            brake_torque_nm: 1800.0,
+            anti_roll_n_per_m: 14000.0,
+        ),
+        (
+            position: (0.0, -0.25, -1.35),
+            half_track_m: 0.78,
+            drive_share: 1.0,
+            brake_torque_nm: 1100.0,
+            handbrake: true,
+            anti_roll_n_per_m: 9000.0,
+        ),
+    ],
+    engine: Some((
+        torque_curve: [
+            (x: 1000.0, y: 150.0),
+            (x: 2500.0, y: 210.0),
+            (x: 4500.0, y: 240.0),
+            (x: 6000.0, y: 215.0),
+            (x: 7000.0, y: 170.0),
+        ],
+        idle_rpm: 850.0,
+        redline_rpm: 7000.0,
+        inertia: 0.22,
+        engine_brake_nm: 55.0,
+    )),
+    gearbox: Some((
+        ratios: [3.6, 2.1, 1.45, 1.1, 0.87, 0.7],
+        reverse_ratio: 3.4,
+        final_drive: 3.7,
+        shift_time_s: 0.2,
+        automatic: true,
+        upshift_rpm: 6200.0,
+        downshift_rpm: 2400.0,
+    )),
+    differentials: [
+        (location: Axle(1), kind: LimitedSlip, preload_nm: 60.0, lock_ratio: 0.35),
+    ],
+    aero: (
+        drag_coefficient: 0.31,
+        frontal_area_m2: 2.1,
+        lift_by_speed: [(x: 0.0, y: 0.0), (x: 60.0, y: -0.15)],
+        centre_of_pressure: (0.0, 0.1, -0.2),
+    ),
+    damage: (
+        components: [
+            (name: "engine", part: Engine, max_health: 100.0),
+            (name: "tyre_front_left", part: Tyre(0), max_health: 40.0, impulse_threshold: 2500.0),
+            (name: "tyre_front_right", part: Tyre(1), max_health: 40.0, impulse_threshold: 2500.0),
+            (name: "tyre_rear_left", part: Tyre(2), max_health: 40.0, impulse_threshold: 2500.0),
+            (name: "tyre_rear_right", part: Tyre(3), max_health: 40.0, impulse_threshold: 2500.0),
+            (name: "steering", part: Steering, max_health: 60.0, function_at_zero: 0.3),
+        ],
+    ),
+    seats: [
+        (
+            name: "driver",
+            role: Driver,
+            position: (-0.38, 0.0, 0.1),
+            exit_position: (-1.5, -0.3, 0.1),
+            camera_offset: (0.0, 1.4, -5.5),
+        ),
+        (
+            name: "passenger",
+            position: (0.38, 0.0, 0.1),
+            exit_position: (1.5, -0.3, 0.1),
+            camera_offset: (0.0, 1.4, -5.5),
+        ),
+    ],
+)
