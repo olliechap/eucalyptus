@@ -19,7 +19,10 @@ pub mod audio_cook;
 pub mod collider_cook;
 pub mod content;
 pub mod cook;
-pub mod ddc;
+/// The derived-data cache and the cook step harness, from `euc_ddc` (APIPE-09).
+pub mod ddc {
+    pub use euc_ddc::*;
+}
 #[cfg(feature = "mesh")]
 mod fbx_import;
 #[cfg(feature = "mesh")]
@@ -48,7 +51,10 @@ pub use cook::{
     MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
     LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
 };
-pub use ddc::{CacheKey, DdcStats, DerivedDataCache, DDC_DIR};
+pub use ddc::{
+    CacheKey, CookCtx, CookStep, DdcError, DdcStats, DerivedDataCache, Determinism, StepError,
+    StepInputs, StepOutput, StepRunner, DDC_DIR,
+};
 /// The wire codec, which moved to `euc_asset_format` (APIPE-21).
 pub use euc_asset_format::wire;
 use euc_asset_format::wire as codec;
@@ -153,6 +159,21 @@ pub enum AssetError {
     /// Validation blocked a cook; each line is one blocking result.
     #[error("validation blocked the cook: {}", .0.join("; "))]
     Blocked(Vec<String>),
+}
+
+impl From<euc_ddc::DdcError> for AssetError {
+    fn from(err: euc_ddc::DdcError) -> Self {
+        AssetError::Ddc(err.to_string())
+    }
+}
+
+impl From<euc_ddc::StepError> for AssetError {
+    fn from(err: euc_ddc::StepError) -> Self {
+        match err {
+            euc_ddc::StepError::Ddc(err) => err.into(),
+            other => AssetError::Cook(other.to_string()),
+        }
+    }
 }
 
 /// A runtime format's error keeps its variant and text.
