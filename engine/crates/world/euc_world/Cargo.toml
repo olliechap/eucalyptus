@@ -19,6 +19,7 @@ euc_reflect = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+euc_verify_harness = { workspace = true }
 # The streaming tests build their manifests with the cook's writer.
 euc_world_cook = { workspace = true }
 

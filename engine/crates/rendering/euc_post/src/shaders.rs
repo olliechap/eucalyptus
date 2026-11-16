@@ -25,6 +25,19 @@ struct PostParams {
     filter0: vec4<f32>,
     filter1: vec4<f32>,
     filter2: vec4<f32>,
+    // Depth of field: focus distance in metres, the circle of confusion at infinity and its
+    // cap (diameters, in shares of the view height), gather rings.
+    dof: vec4<f32>,
+    // Motion blur: half the share of the frame the shutter is open, the longest blur (share of
+    // the view height), how much of the camera's motion blurs, taps.
+    mblur: vec4<f32>,
+    // Chromatic aberration strength, vignette intensity, vignette falloff, grain intensity
+    // (each 0 when off).
+    lens0: vec4<f32>,
+    // Flare intensity, flare threshold, dirt intensity, flare ghosts.
+    lens1: vec4<f32>,
+    // Bokeh highlight weight, how much of objects' motion blurs, frame number, 0.
+    fx: vec4<f32>,
 };
 struct ViewFlags {
     // History valid, exposure snap, reactive mask bound, bloom levels.
@@ -606,6 +619,17 @@ fn proxy_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
     return c / (vec3<f32>(1.0) + c);
 }
 
+// The grain's noise for a pixel and a frame, in -1..1 (`effects::grain_noise`).
+fn grain_noise(p: vec2<u32>, frame: u32) -> f32 {
+    var h = (p.x * 0x9E3779B1u) ^ (p.y * 0x85EBCA77u) ^ (frame * 0xC2B2AE3Du);
+    h = h ^ (h >> 15u);
+    h = h * 0x2C1B3C6Du;
+    h = h ^ (h >> 12u);
+    h = h * 0x297A2D39u;
+    h = h ^ (h >> 15u);
+    return f32(h >> 8u) / 8388608.0 - 1.0;
+}
+
 // The graded colour of a proxy value, in linear display values: the one LUT read a pixel.
 fn grade_proxy(y: vec3<f32>) -> vec3<f32> {
     let c = max(y / max(vec3<f32>(1.0) - y, vec3<f32>(1e-6)), vec3<f32>(1e-10));
@@ -644,6 +668,12 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             dot(params.filter2.xyz, out),
         ), vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    // Film grain (`effects::apply_grain`): strongest in the midtones, none at black or white.
+    if (params.lens0.w > 0.0) {
+        let l = clamp(dot(out, LUMA), 0.0, 1.0);
+        let n = grain_noise(vec2<u32>(pos.xy), u32(params.fx.z));
+        out = clamp(out + vec3<f32>(n * params.lens0.w * 2.0 * sqrt(l * (1.0 - l))), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if (params.tone.w == 1.0) {
         out = vec3<f32>(clamp(texel.a / max(params.taa.y, 1.0), 0.0, 1.0));
     }
@@ -651,5 +681,345 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         out = srgb_encode(out);
     }
     return vec4<f32>(out, 1.0);
+}
+"#;
+
+/// View distance and camera reprojection for the depth of field and motion blur passes. TAA
+/// carries its own copies, so its source is unchanged.
+pub const DEPTH_WGSL: &str = r#"
+// View distance of a reverse-Z depth; very large for the sky.
+fn view_distance(d: f32) -> f32 {
+    if (d <= 0.0) {
+        return 1e30;
+    }
+    let near = u_view.params.x;
+    let far = u_view.params.y;
+    if (u_view.camera_pos.w == 0.0) {
+        return near + (1.0 - d) * (far - near);
+    }
+    if (far == 0.0) {
+        return near / d;
+    }
+    return near * far / (near + d * (far - near));
+}
+
+fn ndc_of(uv: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+}
+
+fn uv_of(ndc: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+// Screen-UV motion of a point at `depth` that moves only with the camera.
+fn camera_motion(uv: vec2<f32>, depth: f32) -> vec2<f32> {
+    let p = u_view.inv_view_proj * vec4<f32>(ndc_of(uv), depth, 1.0);
+    let prev = u_view.prev_view_proj * p;
+    if (abs(prev.w) < 1e-12) {
+        return vec2<f32>(0.0);
+    }
+    return uv - uv_of(prev.xy / prev.w);
+}
+"#;
+
+/// Depth of field: a half-resolution prefilter that keeps the nearest circle of confusion, a
+/// ring gather in which a sample only counts where its own circle reaches, and a composite
+/// over the sharp image. Circles of confusion are signed diameters in output pixels: negative
+/// in front of the focus plane.
+pub const DOF_WGSL: &str = r#"
+@group(1) @binding(0) var color_tex: texture_2d<f32>;
+@group(1) @binding(1) var depth_tex: texture_depth_2d;
+@group(1) @binding(2) var blur_tex: texture_2d<f32>;
+@group(1) @binding(3) var lin: sampler;
+@group(1) @binding(4) var<uniform> params: PostParams;
+
+const TAU: f32 = 6.2831853;
+
+// The signed circle of confusion at `uv`, as a diameter in output pixels
+// (`DofSettings::coc` times the view height).
+fn coc_px(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    let d = view_distance(textureLoad(depth_tex, p, 0));
+    let c = params.dof.y * (d - params.dof.x) / max(d, 1e-4);
+    return clamp(c, -params.dof.z, params.dof.z) * u_view.output.y;
+}
+
+// Half resolution: the mean of the four texels, with the circle of confusion of the nearest of
+// them, so a sharp foreground texel keeps its half-resolution texel sharp.
+@fragment
+fn fs_dof_prefilter(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let full = vec2<f32>(textureDimensions(color_tex));
+    let half_size = max(floor(full * 0.5), vec2<f32>(1.0));
+    let uv = pos.xy / half_size;
+    let t = 0.5 / full;
+    var color = vec3<f32>(0.0);
+    var coc = 1e30;
+    for (var i = 0; i < 4; i = i + 1) {
+        let o = vec2<f32>(f32(i & 1) * 2.0 - 1.0, f32(i >> 1u) * 2.0 - 1.0) * t;
+        color = color + textureSampleLevel(color_tex, lin, uv + o, 0.0).rgb * 0.25;
+        coc = min(coc, coc_px(uv + o));
+    }
+    return vec4<f32>(color, coc);
+}
+
+// The gather, at half resolution over the prefiltered image. Radii are in output pixels.
+@fragment
+fn fs_dof_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(color_tex));
+    let t = 1.0 / size;
+    let uv = pos.xy / size;
+    let centre = textureSampleLevel(color_tex, lin, uv, 0.0);
+    let coc_c = centre.a;
+    let max_r = 0.5 * params.dof.z * u_view.output.y;
+    // How far this pixel gathers: its own blur radius, or that of a nearer, blurrier neighbour
+    // whose circle reaches it (a blurred foreground spreads over a sharp background).
+    var reach = abs(coc_c) * 0.5;
+    for (var i = 0; i < 16; i = i + 1) {
+        let r = max_r * select(0.4, 0.8, i >= 8);
+        let a = (f32(i) + select(0.0, 0.5, i >= 8)) * TAU / 8.0;
+        let s = textureSampleLevel(color_tex, lin, uv + vec2<f32>(cos(a), sin(a)) * r * 0.5 * t, 0.0);
+        let rs = abs(s.a) * 0.5;
+        if (s.a < coc_c && rs >= r * 0.9) {
+            reach = max(reach, rs);
+        }
+    }
+    if (reach < 0.5) {
+        return vec4<f32>(centre.rgb, abs(coc_c));
+    }
+    let rings = max(i32(params.dof.w), 1);
+    let luma_c = dot(centre.rgb, LUMA) + 1e-4;
+    var sum = centre.rgb;
+    var coc_sum = abs(coc_c);
+    var weight = 1.0;
+    for (var ring = 1; ring <= rings; ring = ring + 1) {
+        let r = reach * f32(ring) / f32(rings);
+        let n = 8 * ring;
+        for (var k = 0; k < n; k = k + 1) {
+            let a = (f32(k) + 0.5 * f32(ring & 1)) * TAU / f32(n);
+            let s = textureSampleLevel(color_tex, lin, uv + vec2<f32>(cos(a), sin(a)) * r * 0.5 * t, 0.0);
+            var rs = abs(s.a) * 0.5;
+            // A sample behind this pixel blurs no further than this pixel does, so a blurred
+            // background never spreads over a sharp foreground. Behind a blurred foreground it
+            // shows through the foreground's own circle, so the foreground's edge is soft on
+            // both sides.
+            if (s.a > coc_c) {
+                rs = select(min(rs, abs(coc_c) * 0.5), abs(coc_c) * 0.5, coc_c < 0.0);
+            }
+            // Counts where the sample's own circle reaches this pixel.
+            var w = clamp(rs - r + 1.0, 0.0, 1.0);
+            // Bokeh: a sample brighter than the centre weighs more, so highlights keep a disc.
+            w = w * (1.0 + params.fx.x * clamp(dot(s.rgb, LUMA) / luma_c - 1.0, 0.0, 4.0));
+            sum = sum + s.rgb * w;
+            coc_sum = coc_sum + abs(s.a) * w;
+            weight = weight + w;
+        }
+    }
+    return vec4<f32>(sum / weight, coc_sum / weight);
+}
+
+// Full resolution: the sharp image where the circle of confusion is under a pixel, the gather
+// where it is over two.
+@fragment
+fn fs_dof_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let sharp = textureLoad(color_tex, vec2<i32>(pos.xy), 0);
+    let uv = pos.xy / u_view.output.xy;
+    let blur = textureSampleLevel(blur_tex, lin, uv, 0.0);
+    let radius = max(abs(coc_px(uv)), blur.a) * 0.5;
+    return vec4<f32>(mix(sharp.rgb, blur.rgb, smoothstep(0.5, 2.0, radius)), sharp.a);
+}
+"#;
+
+/// Motion blur after McGuire et al. 2012: each pixel's blur vector in output pixels, the longest
+/// vector of each 16 pixel tile, the longest of each tile's neighbours, then a gather along it
+/// that weighs each tap by depth order and by whether the tap's or the pixel's own blur
+/// reaches.
+pub const MOTION_BLUR_WGSL: &str = r#"
+@group(1) @binding(0) var color_tex: texture_2d<f32>;
+@group(1) @binding(1) var depth_tex: texture_depth_2d;
+// The G-buffer motion (velocity pass), the per-pixel blur vectors (tile and gather passes) or
+// the tile maxima (neighbour pass).
+@group(1) @binding(2) var vector_tex: texture_2d<f32>;
+@group(1) @binding(3) var tile_tex: texture_2d<f32>;
+@group(1) @binding(4) var lin: sampler;
+@group(1) @binding(5) var<uniform> params: PostParams;
+
+const TILE: i32 = 16;
+
+// The blur vector of a pixel, in output pixels either side of it: half its motion while the
+// shutter is open, with the camera's and objects' shares scaled, capped in length.
+@fragment
+fn fs_mblur_velocity(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / u_view.output.xy;
+    let size = vec2<i32>(textureDimensions(vector_tex));
+    let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    let depth = textureLoad(depth_tex, p, 0);
+    let camera = camera_motion(uv, depth);
+    var total = textureLoad(vector_tex, p, 0).xy;
+    if (depth <= 0.0) {
+        total = camera;
+    }
+    let motion = (total - camera) * params.fx.y + camera * params.mblur.z;
+    var v = motion * u_view.output.xy * params.mblur.x;
+    let len = length(v);
+    let cap = params.mblur.y * u_view.output.y;
+    if (len > cap) {
+        v = v * (cap / len);
+    }
+    return vec4<f32>(v, 0.0, 0.0);
+}
+
+@fragment
+fn fs_mblur_tiles(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let last = vec2<i32>(textureDimensions(vector_tex)) - vec2<i32>(1);
+    let base = vec2<i32>(pos.xy) * TILE;
+    var best = vec2<f32>(0.0);
+    var best_len = 0.0;
+    for (var y = 0; y < TILE; y = y + 1) {
+        for (var x = 0; x < TILE; x = x + 1) {
+            let v = textureLoad(vector_tex, min(base + vec2<i32>(x, y), last), 0).xy;
+            let l = dot(v, v);
+            if (l > best_len) {
+                best_len = l;
+                best = v;
+            }
+        }
+    }
+    return vec4<f32>(best, 0.0, 0.0);
+}
+
+@fragment
+fn fs_mblur_neighbors(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let last = vec2<i32>(textureDimensions(vector_tex)) - vec2<i32>(1);
+    let p = vec2<i32>(pos.xy);
+    var best = vec2<f32>(0.0);
+    var best_len = 0.0;
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let v = textureLoad(vector_tex, clamp(p + vec2<i32>(x, y), vec2<i32>(0), last), 0).xy;
+            let l = dot(v, v);
+            if (l > best_len) {
+                best_len = l;
+                best = v;
+            }
+        }
+    }
+    return vec4<f32>(best, 0.0, 0.0);
+}
+
+fn distance_at(q: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let uv = q / u_view.output.xy;
+    let p = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    return view_distance(textureLoad(depth_tex, p, 0));
+}
+
+// 1 when `a` is nearer than `b` or level with it, falling to 0 as it drops behind.
+fn in_front(a: f32, b: f32) -> f32 {
+    return clamp(1.0 - (a - b) / (0.05 * min(a, b) + 0.01), 0.0, 1.0);
+}
+
+fn cone(d: f32, v: f32) -> f32 {
+    return clamp(1.0 - d / max(v, 1e-3), 0.0, 1.0);
+}
+
+fn cylinder(d: f32, v: f32) -> f32 {
+    return 1.0 - smoothstep(0.95 * v, 1.05 * v, d);
+}
+
+// Interleaved gradient noise: a fixed offset per pixel that hides the tap spacing.
+fn tap_offset(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y)) - 0.5;
+}
+
+@fragment
+fn fs_mblur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(pos.xy);
+    let centre = textureLoad(color_tex, p, 0);
+    let tiles = vec2<i32>(textureDimensions(tile_tex));
+    let longest = textureLoad(tile_tex, clamp(p / TILE, vec2<i32>(0), tiles - vec2<i32>(1)), 0).xy;
+    if (dot(longest, longest) < 0.25) {
+        return centre;
+    }
+    let size = vec2<f32>(textureDimensions(color_tex));
+    let last = vec2<i32>(size) - vec2<i32>(1);
+    let own = length(textureLoad(vector_tex, p, 0).xy);
+    let z = distance_at(pos.xy);
+    let n = max(i32(params.mblur.w), 1);
+    let offset = tap_offset(pos.xy);
+    var weight = 1.0 / max(own, 1.0);
+    var sum = centre.rgb * weight;
+    for (var i = 0; i < n; i = i + 1) {
+        let t = mix(-1.0, 1.0, (f32(i) + 0.5 + offset) / f32(n));
+        let q = pos.xy + longest * t;
+        let qi = clamp(vec2<i32>(q), vec2<i32>(0), last);
+        let theirs = length(textureLoad(vector_tex, qi, 0).xy);
+        let zs = distance_at(q);
+        let d = length(q - pos.xy);
+        // A nearer tap blurs over this pixel by its own motion; a farther one shows through
+        // this pixel's own blur; two that both reach count twice.
+        let w = in_front(zs, z) * cone(d, theirs) + in_front(z, zs) * cone(d, own)
+            + cylinder(d, theirs) * cylinder(d, own) * 2.0;
+        sum = sum + textureSampleLevel(color_tex, lin, q / size, 0.0).rgb * w;
+        weight = weight + w;
+    }
+    return vec4<f32>(sum / weight, centre.a);
+}
+"#;
+
+/// Lens effects on the HDR image after bloom: chromatic aberration, flare ghosts and lens dirt
+/// from the blurred bright image, and the vignette (`LensSettings` has the CPU references).
+pub const LENS_WGSL: &str = r#"
+@group(1) @binding(0) var color_tex: texture_2d<f32>;
+// A blurred copy of the image from the bloom chain, for the flare and the dirt.
+@group(1) @binding(1) var bright_tex: texture_2d<f32>;
+@group(1) @binding(2) var dirt_tex: texture_2d<f32>;
+@group(1) @binding(3) var lin: sampler;
+@group(1) @binding(4) var<storage, read> state: ExposureState;
+@group(1) @binding(5) var<uniform> params: PostParams;
+@group(1) @binding(6) var<uniform> view_flags: ViewFlags;
+
+// The part of the blurred image whose exposed luminance is over the flare threshold.
+fn bright_at(uv: vec2<f32>) -> vec3<f32> {
+    // The chain's second level holds the sum of the levels below it.
+    let levels = max(f32(view_flags.flags.w) - 1.0, 1.0);
+    let s = textureSampleLevel(bright_tex, lin, uv, 0.0).rgb / levels;
+    let l = dot(s, LUMA) * max(state.exposure, 1e-12);
+    return s * (max(l - params.lens1.y, 0.0) / max(l, 1e-6));
+}
+
+@fragment
+fn fs_lens(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / u_view.output.xy;
+    let centre = textureLoad(color_tex, vec2<i32>(pos.xy), 0);
+    var c = centre.rgb;
+    let from_centre = uv - vec2<f32>(0.5);
+    if (params.lens0.x > 0.0) {
+        let o = from_centre * params.lens0.x * 2.0;
+        c.r = textureSampleLevel(color_tex, lin, uv - o, 0.0).r;
+        c.b = textureSampleLevel(color_tex, lin, uv + o, 0.0).b;
+    }
+    if (params.lens1.x > 0.0) {
+        var scales = array<f32, 4>(1.0, 0.55, 1.6, 0.3);
+        let ghosts = clamp(i32(params.lens1.w), 1, 4);
+        var flare = vec3<f32>(0.0);
+        for (var i = 0; i < ghosts; i = i + 1) {
+            let g = vec2<f32>(0.5) - from_centre * scales[i];
+            // A ghost fades toward the edge of the image it reads, so none pops in.
+            let fade = clamp(1.0 - length(g - vec2<f32>(0.5)) * 2.0, 0.0, 1.0);
+            flare = flare + bright_at(g) * fade * fade;
+        }
+        c = c + flare * params.lens1.x;
+    }
+    if (params.lens1.z > 0.0) {
+        let mask = textureSampleLevel(dirt_tex, lin, uv, 0.0).r;
+        c = c + bright_at(uv) * mask * params.lens1.z;
+    }
+    if (params.lens0.y > 0.0) {
+        let n = from_centre * 2.0;
+        let r = min(sqrt(dot(n, n) * 0.5), 1.0);
+        c = c * (1.0 - params.lens0.y * pow(r, params.lens0.z));
+    }
+    return vec4<f32>(c, centre.a);
 }
 "#;

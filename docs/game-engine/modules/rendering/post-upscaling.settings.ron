@@ -168,6 +168,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -185,6 +186,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -198,6 +200,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -210,6 +213,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -222,6 +226,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -234,6 +239,7 @@
             scope: Game,
             player: Machine,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -247,6 +253,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (
@@ -259,6 +266,7 @@
             default: false,
             scope: Game,
             phase: 2,
+            live: true,
             spec: "What to build",
         ),
         (

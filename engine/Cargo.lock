@@ -2180,6 +2180,7 @@ dependencies = [
  "euc_io",
  "euc_math",
  "euc_reflect",
+ "euc_verify_harness",
  "euc_world_cook",
  "thiserror 2.0.21",
 ]

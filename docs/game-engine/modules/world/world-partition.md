@@ -34,7 +34,11 @@ Assignment is a loose grid in the usual sense, which differs from the wording un
 
 **Done (activation and payload kinds, WPART-06, review).** The cell entity payload (`MCEL`, version 1): entities ascending by guid, each with its components as `euc_reflect` binary values under their registered type paths; `EntityPayload::parse` checks it once and never panics, and `euc_world_cook::EntityPayloadBuilder` writes the one valid encoding. `Activation` is the real `CellActivator`: it spawns a cell's entities within the tick's entity budget (`spawn`, `assign_guid`, `set_value` by path, so this crate names no component type), skips an authored entity whose guid is already live, and despawns newest first on the way out. Other modules register a `CellPayloadKind` (`on_loaded`, `on_activate`, `on_deactivate`, `on_unloaded`, each with `&mut World`), called in registration order around the entities; a server skips kinds that are not server-relevant. `CellActivated` and `CellDeactivated` are sent. `WorldPartition` runs the planner, the state machine and activation once a tick and answers `is_region_ready`. Not as sketched: callbacks take the world instead of `Commands`, entities are spawned one at a time through reflection (the ECS has no batch spawn), the slice is counted in entities instead of milliseconds, and positions are not re-based to the cell centre.
 
-**Still to do.** Everything else below: streaming sources and the planner, look-ahead, activation and payload kinds, origin rebasing, HLOD, data layers, level instances, the spatial index, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
+The spatial index (WPART-12, review), in `euc_world`: `SpatialIndex` is a loose quadtree of `(Entity, DAabb, QueryMask)` entries on the cell grid with its leaves halved `world.index_subdivisions` times (32 m under 128 m cells by default), in pooled nodes with no hash container, with incremental insert, move and remove that allocate nothing once its buffers fit the working set. It is in-house from the start, not the `rstar` wrapper that "Evolution path" v1 and "Open-source starting points" name. `SpatialQuery` has the queries the grid and the index can answer: `cell_at`, `cells_overlapping`, `entities_in_sphere`, `entities_in_box`, `entities_in_frustum`, `nearest` and `cells_along_ray` (the ray against cell bounds). Entity lists come back sorted by `Entity::to_bits`, the same for any order of inserts, moves and removals. `bench_sphere_query` measures the budget row; its baseline is not recorded yet.
+
+Where the index differs from the API sketch: `QueryMask` is 32 game-defined bits and a filter matches an entry that shares one; `Frustum` is `WorldFrustum`, six planes in `f64` world space, because `euc_math` has no frustum type; `entities_in_box` and `cells_along_ray` are added; `interior_at`, `portals`, `portal_openness` (WPART-15) and `cell_membership` (WPART-17) are not on the trait yet. Nothing feeds the index from the ECS, and it does not cover unloaded cells: both come when `WorldPartition` joins the index to the manifest.
+
+**Still to do.** Everything else below: look-ahead, origin rebasing, HLOD, data layers, level instances, the index over unloaded cells and its ECS feed, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
 
 ## Purpose and scope
 
@@ -478,6 +482,7 @@ CVars owned:
 | `world.rebase_distance_m` | 2,000 | Client only |
 | `world.hlod_hysteresis` | 0.1 | Screen-size ratio |
 | `world.interior_stream_radius_m` | 40 | Portal distance |
+| `world.index_subdivisions` | 2 | Spatial index leaves: the leaf cell halved this many times (32 m) |
 | `world.debug_draw_cells` | false | Overlay |
 
 ## Integration points
