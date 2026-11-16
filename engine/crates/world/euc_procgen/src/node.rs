@@ -1,8 +1,10 @@
 //! The node contract: what a node type declares about itself and how it is run.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{GenContext, NodeTypeName, ParamValue, Params, ProcError};
+use crate::{Field, GenContext, GridRect, NodeTypeName, ParamValue, Params, ProcError};
 
 /// The type of a pin. An edge joins two pins of the same type.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
@@ -21,13 +23,17 @@ pub enum PinType {
     Findings,
 }
 
-/// A value on a pin. The spatial kinds (height fields, masks, point sets and the rest of
-/// [`PinType`]) arrive with the work packages that produce them.
+/// A value on a pin. Spatial values are shared, not copied, when they pass between nodes. The
+/// kinds of [`PinType`] not listed here arrive with the work packages that produce them.
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub enum PinData {
     Scalar(f64),
     Seed(u64),
+    /// Heights in metres.
+    Heightfield(Arc<Field>),
+    /// Weights, by convention 0 to 1.
+    Mask(Arc<Field>),
 }
 
 impl PinData {
@@ -35,6 +41,29 @@ impl PinData {
         match self {
             PinData::Scalar(_) => PinType::Scalar,
             PinData::Seed(_) => PinType::Seed,
+            PinData::Heightfield(_) => PinType::Heightfield,
+            PinData::Mask(_) => PinType::Mask,
+        }
+    }
+
+    /// The field of a height field or mask.
+    pub fn field(&self) -> Option<&Arc<Field>> {
+        match self {
+            PinData::Heightfield(field) | PinData::Mask(field) => Some(field),
+            _ => None,
+        }
+    }
+
+    /// The samples a spatial value covers; `None` for a value with no place.
+    pub fn rect(&self) -> Option<GridRect> {
+        self.field().map(|field| field.rect())
+    }
+
+    /// The memory the value's data takes, for cache accounting.
+    pub fn byte_size(&self) -> u64 {
+        match self.field() {
+            Some(field) => field.data().len() as u64 * 4,
+            None => 8,
         }
     }
 }
@@ -177,6 +206,22 @@ impl<'a> NodeInputs<'a> {
             other => Err(wrong_type(pin, PinType::Seed, other)),
         }
     }
+
+    /// A height field input. It covers the region asked for grown by the node's halo.
+    pub fn heightfield(&self, pin: &str) -> Result<&'a Field, ProcError> {
+        match self.require(pin)? {
+            PinData::Heightfield(field) => Ok(field),
+            other => Err(wrong_type(pin, PinType::Heightfield, other)),
+        }
+    }
+
+    /// A mask input. It covers the region asked for grown by the node's halo.
+    pub fn mask(&self, pin: &str) -> Result<&'a Field, ProcError> {
+        match self.require(pin)? {
+            PinData::Mask(field) => Ok(field),
+            other => Err(wrong_type(pin, PinType::Mask, other)),
+        }
+    }
 }
 
 pub(crate) fn wrong_type(pin: &str, want: PinType, found: &PinData) -> ProcError {
@@ -229,8 +274,8 @@ impl NodeOutputs {
 /// The rules every implementation keeps:
 /// 1. `evaluate` is a pure function of its inputs, parameters and the context. It reads
 ///    nothing else: no clock, no thread id, no global.
-/// 2. Random numbers come only from [`GenContext::rng`] or [`GenContext::hash_rng`] with the
-///    node's own stable id.
+/// 2. Random numbers come only from [`GenContext::rng`] or [`GenContext::hash_rng`], which are
+///    the node's own streams.
 /// 3. A [`NodeScope::Tiled`] node gives the same value at a sample for any tiling that
 ///    respects its halo.
 /// 4. No iteration over a hashed container, and no reduction whose order can change.
