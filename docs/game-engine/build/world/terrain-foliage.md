@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, review), cell payloads (TERR-02, review), CDLOD drawing (TERR-04, review), roads (TERR-07, review) |
+| Level now | cooked tiles and sampling (TERR-01, review), cell payloads (TERR-02, review), CDLOD drawing (TERR-04, review), layers drawn (TERR-05, review), roads (TERR-07, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,7 +17,8 @@ built at cook time (TERR-07, review): `SplineRoad` and its curve, the height con
 on source tiles, junctions, road and junction meshes per cell, and the `MTRD` road data (lane
 runs and junctions) per cell. Terrain draws (TERR-04, review): `euc_terrain_render`'s
 `TerrainFeature` mirrors resident tiles into a GPU tile pool and draws CDLOD patches into the
-G-buffer and shadow depth, a plain grey until layers are drawn. Terrain streams (TERR-02,
+G-buffer and shadow depth. Layers are drawn (TERR-05, review): a world's `TerrainLayer`
+table and each tile's weight maps blend per pixel into colour and roughness. Terrain streams (TERR-02,
 review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, far heightfields
 and foliage instances into the world with their cells. Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
@@ -727,11 +728,123 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-04 | todo |
+| P4 | M | TERR-04 | review |
 
-**Scope.** Eight weighted layers shaded directly (no virtual texture yet). Gate: golden views.
+**Goal.** Painted ground shows. A world has a table of up to 16 `TerrainLayer`s, each tile
+blends up to eight of them by its weight maps, and the terrain feature writes the blend's
+colour and roughness into the G-buffer for every pixel, with no virtual texture.
 
-**Spec.** Task slicing step 6.
+**Read first.** Module spec: What to build item 4, "Terrain virtual texture" (what this WP
+does without), the API sketch (Layers), TERRAIN-D3 and the eight-layer Known trap. The layer
+slots of `HeightfieldTile` in `euc_terrain/src/tile.rs`; the cook's layer packing in
+`euc_terrain_cook/src/lib.rs`; `euc_terrain_render/src/feature.rs` and `shader.rs`.
+
+**Change.**
+- `euc_terrain`: `src/layer.rs` (`TerrainLayer`), the layer table on `Terrain`,
+  `TerrainError::BadLayer`.
+- `euc_terrain_render`: `src/layers.rs` (`blend_layers`, the shader's CPU twin); two weight
+  texture arrays and a layer table buffer in the feature; the blend in the fragment shader;
+  `TerrainDebugView::Weights`; layer cases in `tests/gpu.rs`.
+
+**API.**
+
+```rust
+// euc_terrain
+pub const MAX_WORLD_LAYERS: usize = 16;
+pub struct TerrainLayer {
+    pub id: TerrainLayerId,
+    pub name: String,
+    pub base_color: [f32; 3],          // linear RGB, 0 to 1
+    pub roughness: f32,                // 0 to 1
+    pub tiling_m: f32,
+    pub height_blend_contrast: f32,    // 0 to 1
+    pub accepts_wetness: bool,
+    pub accepts_snow: bool,
+}
+impl TerrainLayer {
+    pub fn new(id: TerrainLayerId, name: &str, base_color: [f32; 3]) -> TerrainLayer;
+    pub fn validate(&self) -> Result<(), TerrainError>;
+}
+impl Terrain {
+    pub fn set_layers(&mut self, layers: Vec<TerrainLayer>) -> Result<(), TerrainError>;
+    pub fn layers(&self) -> &[TerrainLayer];
+    pub fn layer(&self, id: TerrainLayerId) -> Option<&TerrainLayer>;
+}
+// TerrainError gains BadLayer(&'static str)
+
+// euc_terrain_render
+pub const UNPAINTED_COLOUR: [f32; 3] = [0.35, 0.35, 0.35];
+pub const UNPAINTED_ROUGHNESS: f32 = 0.9;
+pub const CONTRAST_POWER: f32 = 8.0;
+pub fn blend_layers(weights: [f32; 8], layers: [Option<&TerrainLayer>; 8]) -> ([f32; 3], f32);
+// TerrainDebugView gains Weights
+```
+
+**Steps.**
+1. `TerrainLayer` as plain data and the world's table on `Terrain` (at most 16 valid layers,
+   no id twice; setting it moves the revision on).
+2. The blend: each layer counts with its weight raised to `1 + 8 × contrast`, and the surface
+   is the average of the layers' colours and roughnesses by those shares; no weight at all is
+   the unpainted grey. A slot whose layer the table lacks counts for nothing.
+3. The feature: two more texture arrays in the pool (`Rgba8Unorm` 129², one per weight plane),
+   uploaded with the tile; the layer table in a uniform buffer written every frame; each
+   slot's eight layer indices into the table packed as bytes into the spare half of its
+   parameters, rewritten every frame, so a new table needs no tile to be uploaded again.
+4. The fragment shader blends each weight plane's four texels around the fragment, as it does
+   normals, and reads the second plane only for tiles that use it.
+5. `TerrainDebugView::Weights` shows the first plane's first three slots as red, green, blue.
+
+**Tests.** In `euc_terrain/src/layer.rs`:
+`a_plain_layer_is_valid_and_bad_numbers_are_named` and
+`a_table_holds_sixteen_layers_with_different_ids`. In `terrain.rs`:
+`the_layer_table_is_checked_and_found_by_id`. In `euc_terrain_render/src/layers.rs`:
+`layers_without_contrast_blend_by_their_weights`,
+`contrast_holds_a_layer_back_until_its_weight_is_high` and
+`unpainted_ground_and_layers_the_world_lacks_are_grey`. In `feature.rs`:
+`layers_reach_the_shader_by_their_place_in_the_worlds_table`, and
+`tiles_are_staged_as_the_pool_stores_them` also checks the weights. In `tests/gpu.rs`:
+`layers_blend_by_their_weights_into_the_albedo` (a tile painted in both weight planes, with
+slots the table lacks; seven points against `blend_layers` in sRGB),
+`contrast_sharpens_a_layers_edge` and `the_weights_view_shows_the_first_plane`.
+
+**Settings.** None change. `terrain.debug_view` stays not live: its `weights` and `lod` views
+are drawn but only through `set_debug_view`, and its `surface` and `density` views are not
+built.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_render` and `cargo run -p xtask --
+ci` pass, with the GPU tests run on an adapter.
+
+**Review.** The WGSL `blend_layers` and the Rust one are the same sum. A tile whose layer the
+world lacks draws without it and without reading past the table. The pool's memory: the two
+weight arrays add 133 KB a slot.
+
+**Built (review).** As above. Provisional on: TERR-04 (review).
+Choices the module spec leaves open or that differ from its text, made here and for a person to
+confirm:
+- **A layer's surface is a colour and a roughness.** The spec's `TerrainLayer` has a material
+  and a physics material by asset reference. The terrain material domain is MAT-10 (not
+  built) and the physics material comes with the collider export (TERR-03), so the layer
+  carries inline surface values until then; `tiling_m` is kept and uploaded but nothing
+  samples a texture yet. It is plain data on `Terrain`, not an asset, and has no `Reflect`
+  derive.
+- **Blend contrast by weight, not by a height texture.** The spec's height-based blending
+  needs each layer's height map. Until layers have textures, contrast raises the layer's
+  weight to a power, which sharpens its edge the same way and is the same on every machine.
+- **Weights are not reconciled across tile edges** (TERR-01 left this here): a tile shades
+  with its own weights, so two tiles agree on an edge when their sources do, which the road
+  paint and any one writer guarantee. Taking the owner's weights, as heights do, could add a
+  ninth layer to a tile.
+- **The pool costs 218 KB a slot** with the weights (224 MB at 1,024 slots), inside the
+  module's GPU budget; the second plane is stored for every tile though most use four layers
+  or fewer.
+- **Golden views** are again not taken here: the gate's images need a lit scene and a
+  person's approval. The albedo is checked against the CPU blend instead.
+
+Still open:
+- Person check: golden views of painted terrain under lighting (`goldens` is a protected
+  area), for this WP and TERR-04.
+- Person check: confirm the inline layer surface as the stand-in until MAT-10's terrain
+  domain, and the weight-power contrast until layers have height maps.
 
 ### TERR-06 Virtual texture composer
 

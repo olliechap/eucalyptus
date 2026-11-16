@@ -6,7 +6,10 @@ use euc_ecs::Resource;
 use euc_math::{mix64, WorldPos};
 use euc_world::{CellId, GridDesc};
 
-use crate::{HeightfieldTile, SamplePrecision, TerrainError, TerrainSample};
+use crate::layer::validate_layers;
+use crate::{
+    HeightfieldTile, SamplePrecision, TerrainError, TerrainLayer, TerrainLayerId, TerrainSample,
+};
 
 /// World-level resource: the resident cooked tiles of one world, and sampling over them.
 ///
@@ -24,6 +27,7 @@ pub struct Terrain {
     free: Vec<u32>,
     /// Far (HLOD) heightfields, by their cell of level 1 or higher.
     far: BTreeMap<CellId, HeightfieldTile>,
+    layers: Vec<TerrainLayer>,
     revision: u64,
 }
 
@@ -41,6 +45,7 @@ impl Terrain {
             stamps: Vec::new(),
             free: Vec::new(),
             far: BTreeMap::new(),
+            layers: Vec::new(),
             revision: 0,
         }
     }
@@ -170,7 +175,26 @@ impl Terrain {
         TerrainSample::MISSING
     }
 
-    /// A counter that grows every time a tile is put in, replaced or taken out. A reader that
+    /// Sets the world's layer table: at most 16 valid layers with different ids. Tiles name
+    /// their layers by id; a tile's layer that is not in the table draws as nothing.
+    pub fn set_layers(&mut self, layers: Vec<TerrainLayer>) -> Result<(), TerrainError> {
+        validate_layers(&layers)?;
+        self.layers = layers;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// The world's layers, in table order.
+    pub fn layers(&self) -> &[TerrainLayer] {
+        &self.layers
+    }
+
+    pub fn layer(&self, id: TerrainLayerId) -> Option<&TerrainLayer> {
+        self.layers.iter().find(|layer| layer.id == id)
+    }
+
+    /// A counter that grows every time a tile is put in, replaced or taken out, or the layer
+    /// table is set. A reader that
     /// mirrors the tiles (the render feature's GPU tile pool) checks it to see whether
     /// anything changed.
     pub fn revision(&self) -> u64 {
@@ -602,6 +626,26 @@ mod tests {
             .remove_far_tile(CellId::new(1, 4, 4, 0).unwrap())
             .is_some());
         assert!(terrain.far_tile(CellId::new(1, 4, 4, 0).unwrap()).is_none());
+        assert_eq!(terrain.revision(), before + 1);
+    }
+
+    #[test]
+    fn the_layer_table_is_checked_and_found_by_id() {
+        let mut terrain = Terrain::new(grid());
+        assert!(terrain.layers().is_empty());
+        let grass = TerrainLayer::new(TerrainLayerId(3), "grass", [0.1, 0.4, 0.05]);
+        let rock = TerrainLayer::new(TerrainLayerId(1), "rock", [0.4, 0.4, 0.4]);
+        let before = terrain.revision();
+        terrain
+            .set_layers(vec![grass.clone(), rock.clone()])
+            .unwrap();
+        assert_eq!(terrain.revision(), before + 1);
+        assert_eq!(terrain.layers(), &[grass.clone(), rock]);
+        assert_eq!(terrain.layer(TerrainLayerId(3)), Some(&grass));
+        assert_eq!(terrain.layer(TerrainLayerId(9)), None);
+        // A bad table is refused and the old one stays.
+        assert!(terrain.set_layers(vec![grass.clone(), grass]).is_err());
+        assert_eq!(terrain.layers().len(), 2);
         assert_eq!(terrain.revision(), before + 1);
     }
 }

@@ -51,6 +51,10 @@ cell of a higher level, the same `MTRT` payload) that `sample` falls back to wit
 `SamplePrecision::Hlod`, cooked by `SourceSet::cook_far`; and persistent foliage as data
 (`FoliageInstance`, 20 bytes; the `MTFL` payload; stable ids by index).
 
+Layers (TERR-05, review): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
+and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
+eight weighted layers per pixel into the G-buffer, with no virtual texture.
+
 Where the code differs from the text below (build spec, TERR-01, for a person to confirm):
 `sample` interpolates over the two triangles of a quad, not bilinearly; a tile's heights are on a
 power-of-two lattice (scale exponent and whole-step offset, not free `f32` values); the tile has
@@ -60,11 +64,14 @@ private fields with accessors and a `spacing_m`; `TerrainSample` has a `hole` fl
 generated fan pads, not placed templates; lane metadata carries each lane's centre line. For
 drawing (TERR-04): the render features are in a client crate of their own, not behind a `client`
 feature of `euc_terrain`; the quadtree is walked on the CPU; a vertex blends on through the
-levels by distance, not by its patch's level alone.
+levels by distance, not by its patch's level alone. For layers (TERR-05): a layer is plain data
+with an inline colour and roughness, not an asset with material references; blend contrast acts
+on the weight, not on a height map.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
-the kinds and adds the render feature, layers as assets and drawn, the virtual texture, foliage and its render features, the exports,
+the kinds and adds the render feature, layers as assets with materials, textures and physics
+materials, the virtual texture, foliage and its render features, the exports,
 editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
