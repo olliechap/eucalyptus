@@ -394,6 +394,10 @@ refuses one that does.
 
 **Scope.** `server_image::build_closure` refuses a `test-faults` or `test-net` feature on any
 crate, as it refuses `tools` and `editor`, and names the crate. `FeatureProof` records it.
+The same check covers `euc_engine_mcp`'s `test-hooks` (MCP-23, #440 delta review N3: it records
+each UDP session's key for tests), and `xtask ci` runs it on the builds without dev-dependencies
+of `eucalyptus-mcp` and `eucalyptus-session`, which the server closure does not hold; today only
+MCP-23's mutation harness checks it.
 
 **Tests.** A closure with `euc_physics/test-faults` is refused; one with `euc_platform/test-net`
 is refused; the shipping closure packs.

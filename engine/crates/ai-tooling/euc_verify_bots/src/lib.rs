@@ -39,6 +39,8 @@ pub use detect::{
 };
 pub use euc_input::InputFrame;
 pub use euc_verify::{FindingDraft, FindingKind};
+/// The verification scenes (MCP-23), for this crate's tests.
+pub use euc_verify_scenes as scenes;
 pub use explorer::{cell_of, ExplorerBot};
 pub use run::{BotReport, BotRun};
 pub use scripted::{BotScript, ScriptedBot, Waypoint};

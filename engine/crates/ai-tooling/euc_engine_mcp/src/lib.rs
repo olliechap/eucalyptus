@@ -48,6 +48,7 @@ mod games;
 mod http;
 mod mcp;
 mod net_session;
+mod net_udp;
 mod process;
 mod resources;
 mod sessions;
@@ -55,6 +56,10 @@ pub mod studio;
 mod sync_lane;
 mod tasks;
 pub mod token;
+mod udp_session;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use udp_session::test_hooks;
 
 use std::path::Path;
 
@@ -92,7 +97,10 @@ pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use net_session::{
     NetSimSurface, MAX_NET_CLIENTS, MAX_NET_SESSIONS, MAX_NET_STEP, NET_CALL_BUDGET_S,
 };
-pub use process::{replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY};
+pub use net_udp::EXIT_WALL;
+pub use process::{
+    replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY, MAX_UDP_SESSIONS,
+};
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
     ComponentType, EcsSurface, Name, Objective, Pawn, RecordedCall, SessionSurface, SessionSystem,

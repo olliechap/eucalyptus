@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [ai-tooling/verification.md](../../modules/ai-tooling/verification.md) |
-| Crates | `euc_verify` (L6, the `euc-verify` binary), `euc_verify_harness` and `euc_verify_harness_macros`; `euc_verify_bots` is specified, not built |
+| Crates | `euc_verify` (L6, the `euc-verify` binary), `euc_verify_harness` and `euc_verify_harness_macros`, `euc_verify_bots` (playtest bots and the net soak), and `euc_verify_scenes` (L5 tool crate: the soak scene `harness:soak`, shared by the net soak and `eucalyptus-session`, MCP-23) |
 | Level now | v1 partial |
 | Next level | determinism double-run in `xtask ci` (M0), flake quarantine (M1), bots and hit-registration scenarios (P3a), the 16-client soak (P3b) |
 | Checked against | `main` at `7ae8947` |
@@ -168,7 +168,8 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   one simulated clock, through `euc_gameplay_net`'s harness with the production plugins. Each
   client is behind its own conditioner: `SoakConfig::gate` gives 50 ms each way, 2 ms jitter
   and 1% loss. The clients are never server seats.
-- **The scene** (`harness:soak`). A walled yard with the clients placed in pairs. Each client
+- **The scene** (`harness:soak`, moved to `euc_verify_scenes` by MCP-23 so `eucalyptus-session`
+  can run it over UDP; `euc_verify_bots` re-exports it as `scenes`). A walled yard with the clients placed in pairs. Each client
   follows a 600-tick script that walks, strafes, turns, aims at the nearest remote pawn it
   draws, fires a rifle (`hitreg`'s arsenal) and walks into its partner. An idle soak fails:
   the criteria need shots, corrections and pushes.
