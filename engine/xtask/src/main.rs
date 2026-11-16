@@ -11,6 +11,7 @@ mod proto;
 mod provenance;
 mod server;
 mod sides;
+mod soak;
 mod starter;
 
 fn main() {
@@ -20,6 +21,7 @@ fn main() {
         Some("check-deps") => check_deps(),
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
+        Some("check-test-hooks") => check_test_hooks(),
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
         Some("determinism") => check_determinism(),
@@ -41,8 +43,9 @@ fn main() {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!(
-                "       cargo run -p xtask -- soak net [--minutes N] [--clients N] [--seed S]"
+                "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
+            eprintln!("       cargo run -p xtask -- check-test-hooks");
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
@@ -827,31 +830,28 @@ fn verify(command: &[&str], args: Vec<String>) {
 /// target the perf gate already builds.
 fn soak(args: Vec<String>) {
     let Some((kind, rest)) = args.split_first() else {
-        eprintln!("usage: cargo run -p xtask -- soak net [--minutes N] [--clients N] [--seed S]");
+        eprintln!("usage: cargo run -p xtask -- soak net [--transport loopback|udp] [net-soak's arguments]");
         std::process::exit(2);
     };
     if kind != "net" {
         eprintln!("unknown soak {kind}; use net");
         std::process::exit(2);
     }
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = std::process::Command::new(cargo);
-    command.args(["run", "-q"]);
-    if !cfg!(debug_assertions) {
-        command.arg("--release");
-    }
-    let status = command
-        .arg("--manifest-path")
-        .arg(workspace_root().join("Cargo.toml"))
-        .args(["-p", "euc_verify_bots", "--bin", "net-soak", "--"])
-        .args(rest)
-        .status();
-    match status {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+    match soak::soak(&workspace_root(), rest) {
+        Ok(code) => std::process::exit(code),
         Err(err) => {
-            eprintln!("could not run cargo: {err}");
+            eprintln!("{err}");
             std::process::exit(1);
         }
+    }
+}
+
+/// No session host's normal build has the test-hooks tap; net-soak's has no tools below it
+/// (MCP-23 L7, #446 review).
+fn check_test_hooks() {
+    if let Err(err) = soak::check_test_hooks(&workspace_root()) {
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 }
 

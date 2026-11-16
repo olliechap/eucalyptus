@@ -120,4 +120,21 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "soak", "net", "--minutes", "10", "--clients", "16", "--seed", "1"]),
     ),
+    // Added in MCP-23, approved in the delegated qa-lead review (2026-11-15,
+    // reviews/mcp23-plan-review.md). The 16-client net soak over real sockets (P3b): a server and
+    // 16 bot clients as separate eucalyptus-session processes on 127.0.0.1 UDP, each client behind
+    // its own conditioner at 100 ms RTT and 1% loss, for 10 wall minutes. Not deterministic: the
+    // seed fixes the bots' inputs and the links' random streams only. Judged on VER-05's budgets,
+    // convergence and 0 server kernel drops (no flooder); tick time and late frames are recorded,
+    // not judged; an overloaded host makes the run inconclusive (exit 2), never green.
+    (
+        id: "gate.net_soak_udp",
+        kind: NetSoak,
+        scope: (crates: ["euc_transport", "euc_replication", "euc_netcode", "euc_gameplay_net", "euc_anticheat", "euc_engine_mcp"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 3600,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "soak", "net", "--transport", "udp", "--minutes", "10", "--clients", "16", "--seed", "1"]),
+    ),
 ]

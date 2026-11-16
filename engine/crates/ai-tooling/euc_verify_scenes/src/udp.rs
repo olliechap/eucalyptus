@@ -526,6 +526,8 @@ impl UdpSession {
         let (line, records) = child
             .receive_records(deadline, memory_mb, limits)
             .map_err(ended)?;
+        #[cfg(feature = "test-hooks")]
+        test_hooks::record_lines(&records);
         Ok((answer(line)?, records))
     }
 
@@ -563,6 +565,25 @@ pub mod test_hooks {
         KEYS.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(*key);
+    }
+
+    static RECORD_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The record lines a session read, as text (the key test greps them, L7).
+    pub(crate) fn record_lines(records: &[serde_json::Value]) {
+        let mut lines = RECORD_LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lines.extend(records.iter().map(serde_json::Value::to_string));
+    }
+
+    /// Every record line read in this process since the last call, oldest first.
+    pub fn take_record_lines() -> Vec<String> {
+        std::mem::take(
+            &mut *RECORD_LINES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Every key drawn in this process since the last call, oldest first.
