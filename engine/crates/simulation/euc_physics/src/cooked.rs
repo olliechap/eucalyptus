@@ -436,4 +436,67 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_cooker_splits_a_height_field_cell_as_the_backend_does() {
+        // #466's F3: the cook's triangle cap (`euc_physics_format::cell_triangles`) and
+        // registration's (the backend's `triangles_at`) must see the same two triangles in every
+        // cell. A seeded non-planar field; each backend vertex is mapped back to its (row, col)
+        // and height, and the cell's two triangles compared as sets of corners.
+        use euc_physics_format::{cell_triangles, encode, HeightField};
+        let (rows, cols) = (6u32, 7u32);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let heights = (0..rows * cols)
+            .map(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 52) as u16
+            })
+            .collect();
+        let field = HeightField {
+            rows,
+            cols,
+            scale: [12.0, 1.0, 10.0],
+            height_min: -1.0,
+            height_step: 0.01,
+            heights,
+            holes: None,
+            materials: None,
+        };
+        let (dx, dz) = (12.0 / (cols - 1) as f32, 10.0 / (rows - 1) as f32);
+        let bytes = encode(&CookedShape::HeightField(field.clone()), [0; 16]).unwrap();
+        let built = backend_shape(&CookedShapeRef::decode(&bytes).unwrap()).unwrap();
+        let backend = built.as_heightfield().unwrap();
+        let corner_of = |v: Vector| {
+            let c = ((v.x + 6.0) / dx).round() as u32;
+            let r = ((v.z + 5.0) / dz).round() as u32;
+            assert!(
+                (v.y - field.height(r, c)).abs() <= 1e-5,
+                "{v:?} at ({r}, {c})"
+            );
+            (r, c)
+        };
+        let set = |t: [(u32, u32); 3]| {
+            let mut t = t;
+            t.sort_unstable();
+            t
+        };
+        for row in 0..rows - 1 {
+            for col in 0..cols - 1 {
+                let (a, b) = backend.triangles_at(row as usize, col as usize);
+                let mut got: Vec<_> = [a, b]
+                    .into_iter()
+                    .flatten()
+                    .map(|t| set([t.a, t.b, t.c].map(corner_of)))
+                    .collect();
+                // The cook's corners, encoding (row, col) in x and z.
+                let mut want: Vec<_> = cell_triangles(row, col, |r, c| [c as f32, 0.0, r as f32])
+                    .into_iter()
+                    .map(|t| set(t.map(|p| (p[2] as u32, p[0] as u32))))
+                    .collect();
+                got.sort_unstable();
+                want.sort_unstable();
+                assert_eq!(got, want, "cell ({row}, {col})");
+            }
+        }
+    }
 }

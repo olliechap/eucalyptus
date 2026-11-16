@@ -155,7 +155,13 @@ pub fn longest_edge(t: [[f32; 3]; 3]) -> f32 {
             .sum::<f64>()
             .sqrt()
     };
-    edge(t[0], t[1]).max(edge(t[1], t[2])).max(edge(t[2], t[0])) as f32
+    // NaN-propagating: `f64::max` drops a NaN operand, which would let a triangle with a NaN
+    // (or, through `check_triangles`, an out-of-range) vertex pass on its one finite edge.
+    let (a, b, c) = (edge(t[0], t[1]), edge(t[1], t[2]), edge(t[2], t[0]));
+    if a.is_nan() || b.is_nan() || c.is_nan() {
+        return f32::NAN;
+    }
+    a.max(b).max(c) as f32
 }
 
 /// `Err` when the triangle `t` at `at` is over [`MAX_TRIANGLE_EDGE_M`] (or its size is not a
