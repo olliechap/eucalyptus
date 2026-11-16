@@ -1,10 +1,13 @@
 //! `euc_terrain_cook`: the cook side of terrain. It turns float **source tiles** into the
 //! quantised cooked tiles `euc_terrain` reads.
 //!
-//! Built so far (TERR-01): [`SourceTile`], [`SourceSet`] and the tile cook
-//! ([`SourceSet::cook`], [`SourceSet::cook_all`]): heights quantised onto each tile's height
-//! lattice, normals, packed layer weights, the hole mask and each quad's dominant layer. HLOD
-//! heightfields, roads, the foliage bake and the exports are later work packages, as are the
+//! Built so far: [`SourceTile`], [`SourceSet`] and the tile cook ([`SourceSet::cook`],
+//! [`SourceSet::cook_all`]): heights quantised onto each tile's height lattice, normals,
+//! packed layer weights, the hole mask and each quad's dominant layer (TERR-01). Roads
+//! (TERR-07): a [`RoadCurve`] sampled from a `SplineRoad`, [`SourceSet::apply_roads`], which
+//! flattens and paints the source tiles under them, [`find_junctions`], [`extrude_roads`]
+//! for the road and junction meshes, and [`cook_road_data`] for each cell's lane records.
+//! HLOD heightfields, the foliage bake and the exports are later work packages, as are the
 //! source files on disk and the asset-pipeline processors that wrap this.
 //!
 //! # Shared edges
@@ -29,6 +32,10 @@
 
 #![forbid(unsafe_code)]
 
+mod junctions;
+mod road_mesh;
+mod roads;
+
 use std::collections::BTreeMap;
 
 use euc_math::{OctNormal16, Vec3};
@@ -37,6 +44,12 @@ use euc_terrain::{
     MAX_HEIGHT_SCALE_LOG2, MAX_TILE_LAYERS, MIN_HEIGHT_SCALE_LOG2, TILE_RESOLUTION,
 };
 use euc_world::{CellId, GridDesc};
+
+pub use junctions::{
+    find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
+};
+pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
+pub use roads::{RoadCurve, Station, STATION_SPACING_M};
 
 /// Greatest source height, up or down, the cook accepts: the grid's vertical half extent.
 pub const MAX_SOURCE_HEIGHT_M: f32 = GridDesc::VERTICAL_HALF_EXTENT_M as f32;
@@ -104,6 +117,9 @@ pub enum TerrainCookError {
     /// The tile's heights span more than the coarsest height step can hold (about 65 km).
     #[error("heights of cell {cell} span {range_m} m, more than a tile can hold")]
     HeightRange { cell: CellId, range_m: f64 },
+    /// A spline the cook cannot use.
+    #[error(transparent)]
+    Spline(TerrainError),
     #[error("cooked tile for cell {cell} is not valid: {source}")]
     Tile { cell: CellId, source: TerrainError },
 }

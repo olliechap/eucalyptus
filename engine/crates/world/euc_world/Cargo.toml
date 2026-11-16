@@ -14,7 +14,12 @@ ships = true
 euc_math = { workspace = true }
 euc_ecs = { workspace = true }
 euc_asset_db = { workspace = true }
+euc_io = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The streaming tests build their manifests with the cook's writer.
+euc_world_cook = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
