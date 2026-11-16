@@ -20,6 +20,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::climate::{pick, ClimateProfile};
 use crate::clock::{Season, SeasonCalendar, WorldClock};
+use crate::front::{
+    FrontId, OverrideId, WeatherFront, WeatherOverride, FRONT_RADIUS_MAX_M, FRONT_RADIUS_MIN_M,
+    MAX_FRONTS,
+};
 use crate::state::{RegionId, WeatherKind, WeatherState};
 use crate::EnvError;
 
@@ -257,6 +261,22 @@ pub struct WeatherGrid {
     started: bool,
     /// How many decisions [`Self::update`] has processed since the grid was made.
     decisions_taken: u64,
+    /// Live fronts in spawn order.
+    fronts: Vec<FrontSlot>,
+    next_front: u32,
+    /// The override stack in push order.
+    overrides: Vec<(OverrideId, WeatherOverride)>,
+    next_override: u32,
+    /// Regions whose decision came due under a holding override, in the order they came due.
+    parked: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrontSlot {
+    id: FrontId,
+    front: WeatherFront,
+    /// Its footprint has touched the grid.
+    entered: bool,
 }
 
 impl Resource for WeatherGrid {}
@@ -287,6 +307,11 @@ impl WeatherGrid {
             calendar: SeasonCalendar::default(),
             started: false,
             decisions_taken: 0,
+            fronts: Vec::new(),
+            next_front: 0,
+            overrides: Vec::new(),
+            next_override: 0,
+            parked: Vec::new(),
         })
     }
 
@@ -366,6 +391,9 @@ impl WeatherGrid {
     pub fn update(&mut self, clock: &WorldClock, calendar: &SeasonCalendar) {
         let t = clock.seconds();
         self.calendar = *calendar;
+        if self.started && t > self.now_s {
+            self.move_fronts(t - self.now_s);
+        }
         if !self.started || t - self.now_s > CATCH_UP_LIMIT_S || self.now_s - t > REWIND_TOLERANCE_S
         {
             self.start(t);
@@ -377,7 +405,13 @@ impl WeatherGrid {
                 }
                 self.schedule.pop();
                 // An entry `set_region` left behind no longer matches its region: drop it.
-                if self.regions[index as usize].next_decision_s.to_bits() == due_bits {
+                if self.regions[index as usize].next_decision_s.to_bits() != due_bits {
+                    continue;
+                }
+                if self.held(RegionId(index)) {
+                    // A holding override covers the region: the decision waits for its pop.
+                    self.parked.push(index);
+                } else {
                     self.decide(index, due);
                 }
             }
@@ -397,6 +431,7 @@ impl WeatherGrid {
         let rng = HashRng::new(self.desc.seed ^ t.to_bits().rotate_left(17));
         let weights = *self.climate.probabilities.row(season, hour);
         self.schedule.clear();
+        self.parked.clear();
         for index in 0..self.regions.len() as u32 {
             let id = u64::from(index);
             let kind = pick(&weights, rng.f32(id, 0, KIND_STREAM), WeatherKind::Clear);
@@ -480,9 +515,189 @@ impl WeatherGrid {
         }
     }
 
-    /// The state of a region now. `None` for an id outside the grid.
+    /// The state of a region now: the chain's, blended toward each front whose footprint
+    /// covers the region's centre, then replaced by the winning override if one covers it.
+    /// `None` for an id outside the grid.
     pub fn region_state(&self, id: RegionId) -> Option<WeatherState> {
-        self.region_base(id)
+        let region = self.regions.get(id.0 as usize)?;
+        if let Some(over) = self.winning_override(id) {
+            return Some(over.state.cleaned());
+        }
+        let mut look = region_look(region, self.now_s);
+        if !self.fronts.is_empty() {
+            let centre = self.region_centre(id)?;
+            for slot in &self.fronts {
+                let front = &slot.front;
+                let (dx, dz) = (centre.0.x - front.centre.0.x, centre.0.z - front.centre.0.z);
+                let weight = front.weight_at((dx * dx + dz * dz).sqrt());
+                if weight > 0.0 {
+                    let mut carried = Look::of(&front.profile.cleaned());
+                    carried.temperature_offset_c += front.kind.temperature_delta_c();
+                    look = look.lerp(&carried, weight);
+                }
+            }
+        }
+        Some(self.dress(&look))
+    }
+
+    // ---------- Fronts ----------
+
+    /// Adds a front. Its radius is held to `2_000..=15_000` m and its age starts at 0. Fails
+    /// when the grid already has [`MAX_FRONTS`], or the front's centre, velocity or radius is
+    /// not finite.
+    pub fn spawn_front(&mut self, front: WeatherFront) -> Result<FrontId, EnvError> {
+        if self.fronts.len() >= MAX_FRONTS {
+            return Err(EnvError::TooManyFronts(MAX_FRONTS));
+        }
+        let (c, v) = (front.centre.0, front.velocity_m_s);
+        if !(c.x.is_finite() && c.z.is_finite() && v.x.is_finite() && v.z.is_finite())
+            || !front.radius_m.is_finite()
+        {
+            return Err(EnvError::BadFront(
+                "centre, velocity and radius must be finite".into(),
+            ));
+        }
+        let id = FrontId(self.next_front);
+        self.next_front = self.next_front.wrapping_add(1);
+        let front = WeatherFront {
+            radius_m: front.radius_m.clamp(FRONT_RADIUS_MIN_M, FRONT_RADIUS_MAX_M),
+            profile: front.profile.cleaned(),
+            age_s: 0.0,
+            lifetime_s: if front.lifetime_s.is_finite() {
+                front.lifetime_s.max(0.0)
+            } else {
+                0.0
+            },
+            ..front
+        };
+        let entered = self.footprint_distance(&front) <= 0.0;
+        self.fronts.push(FrontSlot { id, front, entered });
+        Ok(id)
+    }
+
+    /// Removes a front. False when the grid has no such front.
+    pub fn despawn_front(&mut self, id: FrontId) -> bool {
+        let before = self.fronts.len();
+        self.fronts.retain(|slot| slot.id != id);
+        self.fronts.len() != before
+    }
+
+    /// A live front.
+    pub fn front(&self, id: FrontId) -> Option<&WeatherFront> {
+        self.fronts
+            .iter()
+            .find(|slot| slot.id == id)
+            .map(|slot| &slot.front)
+    }
+
+    /// The live fronts in spawn order.
+    pub fn fronts(&self) -> impl Iterator<Item = (FrontId, &WeatherFront)> + '_ {
+        self.fronts.iter().map(|slot| (slot.id, &slot.front))
+    }
+
+    /// How far a front's footprint is from the grid's rectangle, in metres: 0 or less when
+    /// they overlap.
+    fn footprint_distance(&self, front: &WeatherFront) -> f64 {
+        let (nx, nz) = self.nearest_point(front.centre);
+        let (dx, dz) = (nx - front.centre.0.x, nz - front.centre.0.z);
+        (dx * dx + dz * dz).sqrt() - f64::from(front.radius_m)
+    }
+
+    /// The point of the grid's rectangle nearest to `pos`.
+    fn nearest_point(&self, pos: WorldPos) -> (f64, f64) {
+        let cell = f64::from(self.desc.cell_m);
+        let (x0, z0) = (self.desc.origin_x_m, self.desc.origin_z_m);
+        let (x1, z1) = (
+            x0 + f64::from(self.desc.width) * cell,
+            z0 + f64::from(self.desc.height) * cell,
+        );
+        (pos.0.x.clamp(x0, x1), pos.0.z.clamp(z0, z1))
+    }
+
+    /// Moves every front by `dt` game seconds and drops the ones that are done: past their
+    /// lifetime, or off the grid after crossing it, or off the grid and not heading for it.
+    fn move_fronts(&mut self, dt: f64) {
+        if self.fronts.is_empty() {
+            return;
+        }
+        let mut fronts = std::mem::take(&mut self.fronts);
+        fronts.retain_mut(|slot| {
+            let front = &mut slot.front;
+            front.centre.0.x += f64::from(front.velocity_m_s.x) * dt;
+            front.centre.0.z += f64::from(front.velocity_m_s.z) * dt;
+            front.age_s = (f64::from(front.age_s) + dt) as f32;
+            if front.lifetime_s > 0.0 && front.age_s >= front.lifetime_s {
+                return false;
+            }
+            if self.footprint_distance(front) <= 0.0 {
+                slot.entered = true;
+                return true;
+            }
+            if slot.entered {
+                return false;
+            }
+            // Not on the grid yet: keep it only while it is closing in.
+            let (nx, nz) = self.nearest_point(front.centre);
+            let closing = (nx - front.centre.0.x) * f64::from(front.velocity_m_s.x)
+                + (nz - front.centre.0.z) * f64::from(front.velocity_m_s.z);
+            closing > 0.0
+        });
+        self.fronts = fronts;
+    }
+
+    // ---------- Overrides ----------
+
+    /// Pushes authored weather onto the stack. It shows at once in every region it covers
+    /// where no override of a higher rank does.
+    pub fn push_override(&mut self, over: WeatherOverride) -> OverrideId {
+        let id = OverrideId(self.next_override);
+        self.next_override = self.next_override.wrapping_add(1);
+        self.overrides.push((id, over));
+        id
+    }
+
+    /// Takes an override off the stack, wherever it is in it. Regions it was holding carry
+    /// on: a decision that came due under the hold is taken at the next update. An id that
+    /// is not on the stack is ignored.
+    pub fn pop_override(&mut self, id: OverrideId) {
+        let before = self.overrides.len();
+        self.overrides.retain(|(other, _)| *other != id);
+        if self.overrides.len() == before || self.parked.is_empty() {
+            return;
+        }
+        let parked = std::mem::take(&mut self.parked);
+        for index in parked {
+            if self.held(RegionId(index)) {
+                self.parked.push(index);
+            } else {
+                self.regions[index as usize].next_decision_s = self.now_s;
+                self.schedule.push(Reverse((self.now_s.to_bits(), index)));
+            }
+        }
+    }
+
+    /// The override stack in push order.
+    pub fn overrides(&self) -> impl Iterator<Item = (OverrideId, &WeatherOverride)> + '_ {
+        self.overrides.iter().map(|(id, over)| (*id, over))
+    }
+
+    /// The override a region shows: the highest rank that covers it, the latest pushed of
+    /// equals.
+    pub fn winning_override(&self, region: RegionId) -> Option<&WeatherOverride> {
+        let mut best: Option<&WeatherOverride> = None;
+        for (_, over) in &self.overrides {
+            if over.covers(region) && best.is_none_or(|b| over.rank >= b.rank) {
+                best = Some(over);
+            }
+        }
+        best
+    }
+
+    /// Whether any override covering `region` holds its chain.
+    fn held(&self, region: RegionId) -> bool {
+        self.overrides
+            .iter()
+            .any(|(_, over)| over.hold && over.covers(region))
     }
 
     /// Sets a region's weather now (server or editor). The chain carries on from it: the

@@ -19,6 +19,7 @@ pub use state::{RegionId, WeatherKind, WeatherState};
 mod celestial;
 mod climate;
 mod clock;
+mod front;
 mod grid;
 mod plugin;
 mod state;
@@ -34,6 +35,11 @@ pub use climate::{
 pub use clock::{
     Season, SeasonCalendar, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE, MAX_TIME_SCALE,
     SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
+};
+pub use front::{
+    FrontId, FrontKind, OverrideId, WeatherFront, WeatherOverride, FRONT_FADE_S,
+    FRONT_RADIUS_MAX_M, FRONT_RADIUS_MIN_M, MAX_FRONTS, RANK_CINEMATIC, RANK_MATCH, RANK_MISSION,
+    RANK_SIM,
 };
 pub use grid::{
     WeatherGrid, WeatherGridDesc, CATCH_UP_LIMIT_S, CELL_SETTING, DEFAULT_CELL_M,
@@ -65,6 +71,12 @@ pub enum EnvError {
     /// A weather grid description breaks its rules.
     #[error("bad weather grid: {0}")]
     BadGrid(String),
+    /// A front has a value that is not finite.
+    #[error("bad weather front: {0}")]
+    BadFront(String),
+    /// The grid already holds as many fronts as it may.
+    #[error("the grid already has {0} fronts")]
+    TooManyFronts(usize),
     /// A season calendar breaks its rules.
     #[error("bad season calendar: {0}")]
     BadCalendar(String),
