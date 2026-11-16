@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review) and the noise and mask nodes (PROC-05, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,7 +16,8 @@ parameters (`Params`, `ParamValue`), the context (`GenContext` with its random s
 sample lattice (`GridRect`, `TileKey`), and the compiler (`compile`, `diagnose`, `CompiledGraph` with
 halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`).
 The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
-a public function (`euc_procgen::gate`). `euc_procgen_nodes_offline` exists with an empty `register`. The graph editor UI is a graph-tools concern
+a public function (`euc_procgen::gate`). `euc_procgen_nodes_offline` holds thermal and hydraulic
+erosion, the CPU reference. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
 library and the bake. WPs from PROC-04 on are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
@@ -577,12 +578,99 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-05 | todo |
+| P4 | L | PROC-05 | review |
 
-**Scope.** Hydraulic and thermal erosion: the CPU reference first, then a GPU version tested against
-it. The GPU version may slip to P5 (Evolution path v2).
+**Goal.** Thermal and hydraulic erosion as offline nodes: the bit-exact CPU reference a later GPU
+version must reproduce, tiled with exact halos.
 
-**Spec.** Task slicing step 5b.
+**Read first.** Module spec: Terrain stages (erosion), Evaluation model (determinism rules: GPU nodes
+need a bit-exact CPU reference), Known traps, Evolution path v2. Mei, Decaudin and Hu 2007, "Fast
+hydraulic erosion simulation and visualization on GPU" (the virtual pipe model). Code:
+`euc_procgen` `gate.rs`, `nodes/masks.rs` (a stencil node), `euc_procgen_nodes_offline`.
+
+**Change.** `euc_procgen_nodes_offline`: new `src/erosion.rs`, `register` adds the two nodes,
+`tests/erosion.rs`; `euc_math` as a dependency and `euc_kernel` as a dev-dependency.
+
+**API.**
+
+```rust
+pub mod erosion {
+    pub struct ThermalErosion;      // terrain.erode_thermal@1
+    pub struct HydraulicErosion;    // terrain.erode_hydraulic@1
+    pub const HYDRAULIC_STENCIL: u32 = 3;
+}
+```
+
+| Type | Inputs | Outputs | Parameters | Halo |
+|---|---|---|---|---|
+| `terrain.erode_thermal@1` | `height` | `height` | `iterations`, `talus_deg`, `rate` | `iterations` samples |
+| `terrain.erode_hydraulic@1` | `height`, optional `rain` mask | `height`, `sediment` mask, `flow` mask, `suspended` height | `iterations`, `time_step`, `rain`, `evaporation`, `capacity`, `erosion`, `deposition`, `min_tilt`, `max_step_m`, `mask_scale_m`, `flow_scale` | 3 × `iterations` samples |
+
+Both are `Tiled` and not `runtime_allowed`.
+
+**Steps.**
+1. Thermal: per iteration, each cell gains from each side neighbour `rate / 4` of the height
+   difference beyond what the talus angle allows over one sample (negative when it is the higher).
+   The difference seen from the other side is the exact negative, so material is conserved.
+2. Hydraulic, per iteration: rain; outflow flux per pipe grows with the water-surface drop and is
+   scaled so a cell gives no more water than it holds; water moves; discharge is speed times mean
+   depth; capacity is `capacity · tilt · discharge`; the bed erodes or sediment settles toward it, at
+   most `max_step_m`; sediment moves with the share of water that leaves through each pipe;
+   evaporation.
+3. Both run over the region grown by the halo, reading the buffer's edge repeated outward. The
+   error that makes moves inward one stencil radius per iteration and stops short of the region.
+4. Only `+ − × ÷` and `sqrt` per cell, in a fixed order; the talus tangent is computed once through
+   `euc_math::det`.
+
+**Tests.** In `tests/erosion.rs`: `the_erosion_nodes_register_as_offline_only`,
+`the_halo_is_the_stencil_times_the_iterations`, `erosion_passes_the_tiling_gate` (thermal, hydraulic,
+and hydraulic with a rain mask; three tile sizes; two resolutions),
+`thermal_erosion_leaves_ground_below_the_talus_angle_alone`,
+`thermal_erosion_brings_slopes_down_to_the_talus_angle_and_keeps_the_material`,
+`rain_on_flat_ground_and_no_rain_at_all_change_nothing`,
+`water_gathers_in_a_valley_cuts_it_and_drops_sediment`, `hydraulic_erosion_conserves_soil`,
+`erosion_output_is_pinned` (two golden hashes).
+
+**Settings.** None. `procgen.gpu_nodes` stays not live: there is no GPU node yet.
+
+**Done when.** `cargo test -p euc_procgen_nodes_offline` in debug and release (the pinned hashes hold
+in both); `cargo run -p xtask -- check-server` (no client or server links the crate);
+`cargo run -p xtask -- ci`.
+
+**Review.** No operation in the per-cell loops other than `+ − × ÷`, `min`, `max` and `sqrt`; the
+halo matches the stencil; a graph marked `RuntimeAllowed` cannot hold either node.
+
+**Built (review).** Provisional on: PROC-05 (review). The two nodes, as above. The GPU version is
+not built: it slips to P5 as the outline allowed, and these are the reference it will be tested
+against. Choices:
+
+- **Grid erosion with a fixed iteration count, not droplets.** The module spec names droplet
+  simulation with a 256 m halo. Droplets wander an unbounded distance and change the terrain other
+  droplets see, so no halo makes tiles agree with a whole-world run. The pipe model of the paper the
+  spec cites is a stencil: after `n` iterations a cell depends on cells within `3n`, so the halo is
+  exact and the node passes the same tiling gate as every other node. 64 iterations at 2 m is a 384 m
+  halo, the same order as the spec's figure. It is also the form that maps onto a GPU compute pass.
+- **Sediment moves with the water's flux, not by tracing back along the velocity.** The paper's
+  back-trace loses sediment wherever water converges (a valley floor reads its own, still-clean
+  cell), so nothing settled where it should. Moving each pipe's share of the cell's sediment with its
+  share of the water conserves soil: `hydraulic_erosion_conserves_soil` checks that bed plus
+  suspended load equals the input to 1 part in 10,000 of what moved.
+- **Capacity follows discharge** (speed times depth), not speed alone. With speed alone a film of
+  water a millimetre deep, moving at the grid's speed limit, eroded as much as a river, and the
+  amount of rain made no difference.
+- **`suspended` output.** The soil still in the water when the run ends, so the accounting closes
+  and a graph can settle it (add it back) or drop it.
+- **`flow` is the mean discharge over the run**, a transient measure. Over a few dozen iterations
+  water has not gathered from a whole catchment, so it marks where water moved, not river courses;
+  those come from flow accumulation over the whole domain (PROC-07).
+- **The defaults are a starting point, not tuned art.** The tests check behaviour (flat stays flat, a
+  spike relaxes to the talus angle, a valley floor fills, soil is conserved), not looks.
+- A cell whose terms sum to nothing keeps its exact bits, so ground erosion does not touch is
+  unchanged to the bit (a `−0` stays `−0`).
+
+Still open:
+- Person check: approve the two pinned erosion hashes in `tests/erosion.rs` as the CPU reference.
+- Person check: look at eroded terrain once a preview exists and tune the hydraulic defaults.
 
 ### PROC-07 Hydrology and biomes
 

@@ -164,12 +164,117 @@ are reserved as reflect `attr` keys. Provisional on: REFL-02 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-02 | todo |
+| P4 | L | REFL-02 | review |
 
-**Scope.** Versioned types (`#[reflect(version = 3)]`) with registered migration functions from each
-older version, applied when saves, scenes and cooked assets load; the v1 → v3 fixture from the spec.
+**Goal.** A reflected type has a version, a change that old data cannot load through has a
+registered migration from each older version, and data stored with its versions loads through
+the chain. A missing step is an error, never a silent drop.
 
-**Spec.** Task slicing step 5.
+**Read first.** Module spec: What to build item 8, "Versioning", the `Migration` sketch, the
+errors `MissingMigration` and `FutureVersion`, REFL-D3, Testing (the migration row), invariant
+"a missing migration is a hard error". `euc_reflect/src/lib.rs` (`Value`, `to_binary`,
+`from_binary`, `ReflectError`), `registry.rs` (`TypeInfo`, `TypeRegistry`),
+`euc_reflect_macros/src/lib.rs` (`type_attrs`).
+
+**Change.** `euc_reflect`: `src/migrate.rs` (new), `src/registry.rs` (`TypeInfo::version`),
+`src/lib.rs` (errors, exports), `tests/migrations.rs`. `euc_reflect_macros`: `version = N` on
+a type.
+
+**API.**
+
+```rust
+// #[reflect(version = N)] on a type; 1 without it.
+pub struct TypeInfo { /* ... */ pub version: u16 }
+impl TypeInfo { pub const fn with_version(self, version: u16) -> Self; }
+
+pub struct Migration {
+    pub type_path: &'static str,
+    pub from: u16,                                   // writes from + 1
+    pub apply: fn(&mut Value) -> Result<(), ReflectError>,
+    pub writes: &'static [(&'static str, u16)],      // nested values the step creates
+}
+
+pub struct MigrationSet { /* steps by (type path, from) */ }
+impl MigrationSet {
+    pub fn new() -> Self;
+    pub fn add(&mut self, migration: Migration) -> Result<(), ReflectError>;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn missing_steps(&self, info: &TypeInfo) -> Vec<u16>;
+    pub fn check(&self, registry: &TypeRegistry) -> Vec<String>;
+    pub fn migrate(&self, info: &TypeInfo, from: u16, value: &mut Value) -> Result<(), ReflectError>;
+}
+
+pub const VERSIONED_MAGIC: [u8; 4] = *b"MERV";
+pub const VERSIONED_FORMAT: u8 = 1;
+pub fn encode_versioned(info: &'static TypeInfo, value: &Value, registry: &TypeRegistry)
+    -> Result<Vec<u8>, ReflectError>;
+pub fn decode_versioned(bytes: &[u8], info: &'static TypeInfo, registry: &TypeRegistry,
+    migrations: &MigrationSet) -> Result<Value, ReflectError>;
+
+// ReflectError gains
+MissingMigration { type_name: String, from: u16, to: u16 },
+FutureVersion { type_name: String, found: u16, current: u16 },
+Migration(String),
+```
+
+**Steps.**
+1. `TypeInfo::version` (1 by default) and the derive's `version = N`: one per type, never 0.
+2. `MigrationSet`: a value owned by whoever loads data, not a process-wide table. `add`
+   refuses a second step from the same version. `migrate` runs each step from the stored
+   version to the current one; a gap is `MissingMigration`, a stored version above the
+   build's is `FutureVersion`.
+3. `check` is the review rule as a function: every registered type above version 1 has its
+   whole chain, and no step names an unregistered type or a version the type has not reached.
+4. The versioned form: magic `MERV`, format, a sorted table of `(type path, version)` for the
+   root type and every registered struct type nested in its fields, then the value's binary
+   encoding. `decode_versioned` migrates the root, then walks the current layout's fields and
+   migrates each nested registered type from its stored version.
+5. A step that creates a nested value (a new field of another versioned type) names the
+   version it wrote in `writes`, so that value is migrated on as the nested type changes.
+6. A field added with `#[reflect(default)]` needs no version bump: old data loads with the
+   default, as it already did.
+
+**Tests.** `euc_reflect/tests/migrations.rs`, on a door that changed twice and holds a lock
+that changed once: `the_derive_carries_the_version`, `a_v1_door_loads_through_both_steps` (the
+spec's v1 → v3 fixture, against a hand-written expectation),
+`a_v2_door_loads_through_the_last_step`, `a_current_door_with_an_old_lock_migrates_only_the_lock`,
+`current_data_round_trips_untouched`, `a_missing_step_is_an_error_not_a_guess`,
+`data_from_a_newer_build_is_refused`, `a_value_of_another_type_or_version_zero_is_refused`,
+`a_migration_that_fails_stops_the_load`, `the_set_refuses_a_second_step_from_the_same_version`,
+`the_check_finds_a_version_bump_without_its_migration`, `damaged_bytes_never_panic` (every
+truncation and 20,000 mutations). `euc_reflect_macros`:
+`a_type_takes_one_version_starting_at_one`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_reflect -p euc_reflect_macros` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No path loads old data without its chain. `decode_versioned` cannot panic or
+over-allocate on any bytes. Nothing existing changes meaning: a type without `version` is at 1
+and encodes as before through `to_binary`.
+
+**Built (review).** As above. Provisional on: REFL-02 (review). Where this differs from the
+module spec, each chosen here:
+- **The versioned form wraps today's `Value` encoding.** The spec's MERF (field ids, presence
+  bits, a schema hash, nested blobs) is not built; `MERV` records versions beside the existing
+  named-field encoding, which is what saves and cell payloads use now. When MERF is built it
+  carries the same versions.
+- **No process-wide registration.** The spec sketches `Migration::register`; a `MigrationSet`
+  the loader owns keeps two worlds, a hot reload and tests apart, and needs no global state.
+- **Nested types are found through struct fields only.** A value inside `Vec<T>`, `Option<T>`
+  or an enum variant is not reached, because their `TypeInfo` does not name the element type
+  (ECS-21); until then the type that holds the container migrates such a change.
+- **`writes` on a step** is new: without it a value an old step creates could not be told
+  apart from a current one.
+- Nothing calls this yet: saves (`euc_gameplay`), scenes, the ECS's snapshots and the cook
+  still write unversioned values. Each adopts it in its own work package (WPART-13 is the
+  first), and `check` belongs in a registry-wide test once game crates register migrations.
+
+Still open:
+- Person check: migration code and the versioned header are human-reviewed (module spec,
+  Human review required).
 
 ### REFL-06 `LocKey` hashes and the collision check
 
