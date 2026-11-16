@@ -548,3 +548,55 @@ fn moving_the_hull_support_map_moves_no_result_more_than_twice_the_old_error() {
         assert!(w.moved <= 2.0 * w.old, "{label}: {w:?}");
     }
 }
+
+/// Amendment 2, term 7: two flat height fields 1 km across meeting edge to edge at x = 0, the
+/// first centred at x = -500 and the second at x = +500. parry builds a field's far edge as the
+/// last cell's start plus a cell width, so the first field's +x edge is not exactly at 0. For
+/// each cell size: that edge's offset from the second field's -x edge (positive: overlap), and
+/// what an upright capsule sees walking across the seam at S5's gaps: the worst |dist error|
+/// and normal (degrees off +Y) of the nearer contact of the two.
+fn seam(cell: f32) -> (f64, f64, f64) {
+    let n = (1000.0 / cell) as usize;
+    let a = field(n, cell);
+    let b = field(n, cell);
+    let pa = Pose::from_translation(Vector::new(-500.0, 0.0, 0.0));
+    let pb = Pose::from_translation(Vector::new(500.0, 0.0, 0.0));
+    let near = rapier3d::parry::bounding_volume::Aabb::new(
+        Vector::new(499.0, -1.0, -1.0),
+        Vector::new(501.0, 1.0, 1.0),
+    );
+    let mut edge = f64::NEG_INFINITY;
+    a.map_elements_in_local_aabb(&near, &mut |_, t| {
+        for v in [t.a, t.b, t.c] {
+            edge = edge.max(f64::from(v.x) - 500.0);
+        }
+    });
+    let capsule = Capsule::new_y(HH, R);
+    let (mut dist, mut deg) = (0.0f64, 0.0f64);
+    for k in -50..=50 {
+        let x = k as f32 * 0.01;
+        for gap in GAPS {
+            let at = Pose::from_translation(Vector::new(x, HH + R + gap, 0.37));
+            let c = [(&pa, &a), (&pb, &b)]
+                .into_iter()
+                .filter_map(|(p, f)| crate::query::core_contact(&at, &capsule, p, f, PREDICTION))
+                .min_by(|u, v| u.dist.total_cmp(&v.dist))
+                .expect("a contact over the seam");
+            dist = dist.max((f64::from(c.dist) - f64::from(gap)).abs());
+            let n = c.normal2.normalize_or_zero();
+            deg = deg.max(f64::from(n.y.clamp(-1.0, 1.0)).acos().to_degrees());
+        }
+    }
+    (edge, dist, deg)
+}
+
+#[test]
+fn two_height_fields_meeting_edge_to_edge_show_a_pawn_no_seam() {
+    for cell in [1.0f32, 2.0, 5.0, 25.0, 100.0, 200.0] {
+        let (edge, dist, deg) = seam(cell);
+        println!(
+            "{cell} m cells: first field's edge {edge:+.2e} m past the second's; worst |dist error| {dist:.2e}, normal {deg:.3}°"
+        );
+        assert!(dist <= 1e-5 && deg <= 0.1, "{cell}: {edge} {dist} {deg}");
+    }
+}
