@@ -2648,3 +2648,66 @@ real UDP, MCP-23), which carries `known_red: "NETC-25"` until then.
 
 **Review.** Filed by VER-05's ruling (`reviews/mcp10-ver05-plan-review.md`, section 8, delegated
 review, 2026-11-13).
+
+### NETC-28 A snap to a too-old server state never recovers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-03, MCP-23 | doing |
+
+MCP-23 (its PR 2b, #465) is a dependency for the soak's `prediction` row only; the netcode
+change stands on NETC-03 alone.
+
+**Goal.** A client whose reconciler snaps to a server state older than the history ring, or
+whose history starts again at a resync or at its first predicted tick, compares server states
+with its history again within two lags, instead of snapping on every state for the rest of the
+session. The P3b to P4 gate depends on this WP: one latency spike over 250 ms ends
+reconciliation for the rest of a session, and the honest player it hits then draws a FireRate
+`Review` every window and an anti-cheat case.
+
+**What was seen.** MCP-23's 16-client UDP soak at seed 1: client 9 began predicting with its
+lead already built (about 8 ticks), so its first compared state was older than its first
+predicted tick. That state had no slot and snapped; the snap dropped the ring and kept only the
+newest tick; every later state, a lag (8 or 9 ticks) older than the newest, had no slot either
+and snapped again. Client 9 then had 0 rollbacks and `too_old` equal to `compared` for the
+session (7 of 11 two-minute seed-1 runs on 2026-11-16). A 400 ms spike in the loopback scene
+gives the same loop deterministically (`ci-logs/netc28-loopback-repro.log`). A resync drops
+the ring too, so a forward resync, the connect resync with the lead built and a reconnect loop
+the same way.
+
+**Scope (the A′ rule, `reviews/netc28-plan-review.md` N1 to N3).**
+- `PredictionClient` keeps `history_from`, the first tick of the current unbroken history: the
+  newest tick at a `too_old` or `ahead` snap, and the first tick predicted after a resync or at
+  the start.
+- Per entity: a state newer than the newest predicted tick snaps (`ahead`); one older than the
+  ring snaps (`too_old`); one inside the window but before `history_from` is skipped and
+  counted `before_history`, neither compared nor snapped; the rest compare with the slot as
+  before, and a missing slot at or after `history_from` is still `too_old`. The skip region is
+  inside the ring, so it empties `ring_ticks` after the mark.
+- A skip has no side effects: it comes before `compared`, before the `ServerStateTick` label
+  and before a predicted despawn's overrule, and writes nothing.
+- A skipped state's values are kept and compared, whole, with the first state inside the
+  history. Snapshot-stream states carry every component each time, but an event-stream
+  predicted component is sent only on a change.
+- `before_history` and `snaps` in `ReconcileReport`/`PredictionStats` and `netcode_prediction`;
+  one `warn` line a snap streak, at most one a second in predicted ticks. The capture record
+  layout does not change.
+- The soak's `prediction` row (UDP and loopback) and a loopback spike scenario apart from the
+  default.
+
+**Tests.** `tests/prediction.rs`, each failing before the change:
+`prediction_that_starts_with_its_lead_built_skips_the_older_states`,
+`a_latency_spike_snaps_once_and_the_client_compares_again`,
+`a_resync_mid_session_skips_the_states_in_flight` (two resyncs, the second standing for a
+reconnect), `two_latency_spikes_each_recover`,
+`the_first_state_of_the_history_is_compared_and_the_one_before_is_skipped` (the boundary and
+a skip's lack of side effects) and `a_value_in_a_skipped_state_is_not_lost`. The two 4-tick-ring
+cases (`a_state_older_than_the_ring_snaps`, `reconcile_labels_each_server_state`) are
+unchanged.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`; six two-minute
+16-client seed-1 UDP runs with the `prediction` row green, no FireRate `Review` and
+`before_history` above 0 at start on at least one client.
+
+**Review.** Plan and conditions: `reviews/netc28-plan-review.md` (delegated review,
+2026-11-16). Every pin in its Class A list is unchanged.
