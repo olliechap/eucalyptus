@@ -49,6 +49,13 @@ same bits for any tile size, worker count and job order, and equals plain loops 
 adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
 beyond its declared halo fails the run with the reason.
 
+The node library's first batch (PROC-05, review) is in `euc_procgen::nodes`: `terrain.noise@1` and
+`mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),
+constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_height@1`,
+`terrain.from_mask@1`), `terrain.blend@1` and `mask.blend@1`, `terrain.terrace@1`, `mask.slope@1`,
+`mask.curvature@1` and `mask.distance@1` (exact Euclidean distance). `euc_procgen::gate::check_tiling`
+is the tiled-equals-whole check as a function; one test runs it over every built-in node.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
@@ -56,7 +63,8 @@ no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `ha
 requested pins. `GlobalThenTiled` nodes are refused for now. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The proc DDC, the node library, the bake,
+**Still to do.** The proc DDC, the rest of the node library (erosion, hydrology, biomes, scatter,
+roads), the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope

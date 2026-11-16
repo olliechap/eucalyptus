@@ -73,7 +73,7 @@ What each crate does today. L0 is the foundation; L6 is tooling that never ships
 | `euc_weather` | L3 | A wind field that rises with height, with seeded gusts |
 | `euc_voxel` | L3 | Pixel art as voxel meshes: height fields meshed with merged tops and walls and UVs into the image, oblique boxes for top-down buildings, extruded sprite figures with per-frame geometry, and a nearest-sampled pixel material |
 | `euc_tilemap` | L3 | 2D tilesets with per-tile flags and animations, metatile blocks, tile layers, repeating border patterns, visibility queries, a collision grid with blockers, raycasts and sight, circle, arc and hitscan queries over moving bodies, exploration masks with draw-in, and a streamed region grid for endless maps |
-| `euc_procgen` | L3 | Procedural generation graphs: the `.procgraph.ron` asset with a content hash, the node trait and registry, parameters, the generation context with per-node random streams, the graph compiler (checks, evaluation order, halo propagation, node keys), and the tiled evaluator on kernel jobs with an in-memory cache |
+| `euc_procgen` | L3 | Procedural generation graphs: the `.procgraph.ron` asset with a content hash, the node trait and registry, parameters, the generation context with per-node random streams, the graph compiler (checks, evaluation order, halo propagation, node keys), the tiled evaluator on kernel jobs with an in-memory cache, and noise and mask nodes |
 | `euc_procgen_nodes_offline` | L3 | Cook-only generation nodes for tools and the cook farm; none yet |
 | `euc_nav` | L3 | An offline navmesh bake from 3D triangles, saved `.mnav` files, nearest point, funnel paths, random points |
 | `euc_behavior` | L3 | A crowd score with response curves (no combat) |
