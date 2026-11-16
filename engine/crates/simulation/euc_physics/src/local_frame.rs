@@ -763,6 +763,10 @@ mod tests {
         /// The witness on the shape: how far its distance from the core segment is from the
         /// exact `dist + R` (a witness that wandered along a face-parallel touch).
         witness: f64,
+        /// With [`COMPARE`] set: the largest |dist| move from the query with `hullshift` off,
+        /// and that query's own worst |dist error| (Amendment 2, T2's magnitude rule).
+        moved: f64,
+        old: f64,
     }
 
     /// The capsule (upright) placed `gap` off `feature` (a point on the box, box-local) along
@@ -821,6 +825,17 @@ mod tests {
         w.cases += 1;
         let err = (f64::from(c.dist) - e).abs();
         w.dist = w.dist.max(err);
+        #[cfg(feature = "test-faults")]
+        if COMPARE.with(|x| x.get()) {
+            let was = crate::faults::set_hullshift_off(true);
+            let off =
+                crate::query::core_contact(&at, &capsule, &pose2, shape.unwrap_or(&b), PREDICTION);
+            crate::faults::set_hullshift_off(was);
+            if let Some(o) = off {
+                w.moved = w.moved.max((f64::from(c.dist) - f64::from(o.dist)).abs());
+                w.old = w.old.max((f64::from(o.dist) - e).abs());
+            }
+        }
         if (f64::from(SKIN - 2.0 * TAU)..=f64::from(SKIN + TAU)).contains(&e) {
             w.band = w.band.max(err);
         }
@@ -1216,6 +1231,8 @@ mod tests {
         /// Whether the capsule is placed by its core's end (PHYS-29's rows), so that an edge or
         /// corner placement's `out` is the exact normal at every tilt.
         static END_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether each case is also queried with `hullshift` off, for the magnitude rule.
+        static COMPARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     #[test]

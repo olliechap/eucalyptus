@@ -497,3 +497,54 @@ fn a_tie_between_parts_is_bit_equal_and_the_lowest_index_wins() {
     }
     assert_eq!(ties, 5 * GAPS.len());
 }
+
+/// Amendment 2's hull rows: hulls of 2 m, at the 10 m cap (slab, cube, ramp) and the 2 m cube
+/// 10 to 80 m from its own origin, each case queried with `hullshift` on and off.
+#[cfg(feature = "test-faults")]
+fn hull_shift_rows() -> Vec<Row> {
+    let cap = euc_physics_format::MAX_HULL_HALF_EXTENT_M;
+    let mut rows = Vec::new();
+    COMPARE.with(|x| x.set(true));
+    for (label, half) in [
+        ("2 m cube", Vector::splat(1.0)),
+        ("10 m slab", Vector::new(cap, 0.5, cap)),
+        ("10 m cube", Vector::splat(cap)),
+        ("10 m ramp", Vector::new(cap, 0.25, 1.0)),
+    ] {
+        let hull = ConvexPolyhedron::from_convex_hull(&box_points(half)).unwrap();
+        rows.push((format!("hull: {label}"), sweep_on(Some(&hull), half, 3)));
+    }
+    for far in [10.0f32, 20.0, 40.0, 80.0] {
+        let c = Vector::new(far * 0.6, 0.0, -far * 0.8);
+        let half = Vector::splat(1.0);
+        let points: Vec<Vector> = box_points(half).into_iter().map(|p| p + c).collect();
+        let hull = ConvexPolyhedron::from_convex_hull(&points).unwrap();
+        SHIFT.with(|s| s.set(c));
+        rows.push((
+            format!("hull: 2 m cube {far} m from its origin"),
+            sweep_on(Some(&hull), half, 3),
+        ));
+        SHIFT.with(|s| s.set(Vector::ZERO));
+    }
+    COMPARE.with(|x| x.set(false));
+    rows
+}
+
+#[cfg(feature = "test-faults")]
+#[test]
+fn moving_the_hull_support_map_moves_no_result_more_than_twice_the_old_error() {
+    // Amendment 2, term 3 (T2's magnitude rule): with the support map moved to the query, no
+    // hull contact moves by more than twice the worst error the old path had on that row, and
+    // every row meets S4 with it.
+    let rows = hull_shift_rows();
+    for (label, w) in &rows {
+        println!(
+            "{label}: worst {:.2e}, old path's worst {:.2e}, largest move {:.2e}",
+            w.dist, w.old, w.moved
+        );
+    }
+    assert_bars(&rows);
+    for (label, w) in &rows {
+        assert!(w.moved <= 2.0 * w.old, "{label}: {w:?}");
+    }
+}
