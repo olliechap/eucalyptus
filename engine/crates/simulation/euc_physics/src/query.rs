@@ -2427,8 +2427,10 @@ mod core_tests {
 
     #[test]
     fn the_core_results_hash_the_same_on_every_build() {
-        // Determinism: a seeded sweep of contacts against a box, a hull, a round cuboid and a
-        // cylinder, at depths on both sides of the radius (both paths), hashed bit for bit.
+        // Determinism: a seeded sweep of contacts against a box, a hull, a round cuboid, a
+        // cylinder and a trimesh wall, at depths on both sides of the radius (both paths), hashed
+        // bit for bit. The trimesh takes `core_contact`'s own handover, which no accuracy test
+        // can tell apart: both sides of it are exact there (PR #443's recheck).
         let mut seed = 0x0024_c0e5u32;
         let mut next = move || {
             seed ^= seed << 13;
@@ -2436,7 +2438,7 @@ mod core_tests {
             seed ^= seed << 5;
             seed as f32 / u32::MAX as f32
         };
-        let shapes: [(Box<dyn Shape>, f32); 4] = [
+        let shapes: [(Box<dyn Shape>, f32); 5] = [
             (Box::new(Cuboid::new(Vector::new(0.5, 2.0, 2.0))), 0.5),
             (
                 Box::new(
@@ -2453,10 +2455,11 @@ mod core_tests {
                 0.5,
             ),
             (Box::new(Cylinder::new(HH, 0.5)), 0.5),
+            (Box::new(wall_mesh(4.0)), 0.0),
         ];
         let (mut h, mut deep_side, mut shallow_side) = (blake3::Hasher::new(), 0, 0);
         for i in 0..2_000 {
-            let (shape, half_x) = &shapes[i % 4];
+            let (shape, half_x) = &shapes[i % 5];
             let depth = next() * 0.8 - 0.03;
             let rot = yaw(next() * std::f32::consts::TAU);
             let at = Pose::from_translation(Vector::new(
@@ -2497,7 +2500,7 @@ mod core_tests {
         );
         assert_eq!(
             h.finalize().to_hex().as_str(),
-            "9a58046c777e1cbf5b74eff851d7906a6ab6d24e3e2e7c21e945529bd277f2c6"
+            "7b5d384e04199c22ebe9865b8eb20e6db6a4d973b1cc69a1ca28609cdc88cfb4"
         );
     }
 
