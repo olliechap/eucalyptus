@@ -9,8 +9,9 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_post::color::{grade_color, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
-    cas_sharpen, cas_sharpen_hdr, AccessSettings, ColorGrade, ColorVision, CubeLut, ExposureMode,
-    PostDebug, PostFeature, PostHandle, PostProfile, PostStack, Stage, Tonemapper,
+    cas_sharpen, cas_sharpen_hdr, AccessSettings, ColorGrade, ColorVision, CubeLut, DofQuality,
+    ExposureMode, PhysicalCamera, PostDebug, PostFeature, PostHandle, PostProfile, PostStack,
+    Stage, Tonemapper,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -1351,3 +1352,545 @@ const NATIVE_WIRES_SPREAD: f32 = 0.0028;
 const NATIVE_MOVING_GHOST: f32 = 0.01;
 const NATIVE_MOVING_FLIP: f32 = 0.0091;
 const NATIVE_PAN_FLIP: f32 = 0.027;
+
+// ---------------------------------------------------------------------------------------------
+// Camera effects (POST-07): depth of field, motion blur and the lens effects. Each test checks
+// measured properties of the image, not a stored picture; the bounds are lavapipe measurements
+// with a margin, for a person to confirm at review.
+
+/// A fast portrait lens, so a 64 pixel view shows a clear circle of confusion.
+fn dof_stack(focus_m: f32, aperture_f: f32) -> PostStack {
+    let mut stack = manual(3.0);
+    stack.dof.enabled = true;
+    stack.dof.focus_distance_m = focus_m;
+    stack.dof.camera = PhysicalCamera {
+        aperture_f,
+        focal_length_mm: 85.0,
+        sensor_mm: [36.0, 24.0],
+        ..PhysicalCamera::default()
+    };
+    stack.dof.max_coc = 0.25;
+    stack
+}
+
+const DOF_NEAR_M: f32 = 2.0;
+const DOF_FAR_M: f32 = 20.0;
+
+/// A box whose front face is `DOF_NEAR_M` away over the left half of the view, and a wall
+/// `DOF_FAR_M` away behind everything. Colour comes from [`Rig::show`]; these give the depth.
+fn dof_rig(stack: PostStack) -> Option<Rig> {
+    let mut rig = Rig::new(true, stack)?;
+    rig.add_box(
+        Vec3::new(0.0, 0.0, -DOF_FAR_M - 0.5),
+        Vec3::new(200.0, 200.0, 1.0),
+        0.5,
+    );
+    rig.add_box(
+        Vec3::new(-10.0, 0.0, -DOF_NEAR_M - 0.5),
+        Vec3::new(20.0, 40.0, 1.0),
+        0.5,
+    );
+    Some(rig)
+}
+
+/// Stripes two pixels wide, so a blur of a few pixels flattens them.
+fn stripes(x: u32, _y: u32) -> [f32; 3] {
+    if x % 4 < 2 {
+        [1.0; 3]
+    } else {
+        [0.0; 3]
+    }
+}
+
+/// How much of the stripes' contrast is left in columns `x0..x1` (rows 20 to 44): 1 for the
+/// stripes as drawn, 0 for flat grey.
+fn stripe_contrast(image: &[[f32; 4]], x0: u32, x1: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for y in 20..44 {
+        for x in x0..x1 {
+            sum += (px(image, x, y)[1] - px(image, x + 2, y)[1]).abs();
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+fn mean_green(image: &[[f32; 4]], x0: u32, x1: u32) -> f32 {
+    let mut sum = 0.0;
+    for y in 20..44 {
+        for x in x0..x1 {
+            sum += px(image, x, y)[1];
+        }
+    }
+    sum / ((x1 - x0) * 24) as f32
+}
+
+fn dof_image(stack: PostStack, pattern: fn(u32, u32) -> [f32; 3]) -> Option<Vec<[f32; 4]>> {
+    let mut rig = dof_rig(stack)?;
+    rig.show(pattern);
+    rig.render(1, 1.0 / 60.0);
+    Some(rig.read(Stage::PreGrade))
+}
+
+// Lavapipe: 1.000 in focus on either side; 0.030 (the wall) and 0.017 (the box) out of focus at
+// f/1.2.
+const DOF_SHARP_CONTRAST: f32 = 0.98;
+const DOF_BLURRED_CONTRAST: f32 = 0.08;
+
+#[test]
+fn dof_blurs_what_is_out_of_focus_and_keeps_the_focus_plane() {
+    // Focused on the near box: the box's stripes are untouched and the wall's are flattened.
+    let Some(near) = dof_image(dof_stack(DOF_NEAR_M, 1.2), stripes) else {
+        return;
+    };
+    let (box_c, wall_c) = (
+        stripe_contrast(&near, 6, 22),
+        stripe_contrast(&near, 40, 56),
+    );
+    assert!(box_c > DOF_SHARP_CONTRAST, "box in focus {box_c}");
+    assert!(wall_c < DOF_BLURRED_CONTRAST, "wall out of focus {wall_c}");
+    // The blur keeps the wall's mean: stripes become grey, not darker or brighter.
+    let wall_mean = mean_green(&near, 40, 56);
+    assert!((wall_mean - 0.5).abs() < 0.06, "{wall_mean}");
+    // Focused on the wall: the other way round.
+    let far = dof_image(dof_stack(DOF_FAR_M, 1.2), stripes).unwrap();
+    let (box_c, wall_c) = (stripe_contrast(&far, 6, 22), stripe_contrast(&far, 40, 56));
+    assert!(box_c < DOF_BLURRED_CONTRAST, "box out of focus {box_c}");
+    assert!(wall_c > DOF_SHARP_CONTRAST, "wall in focus {wall_c}");
+    // Off: the image is the source, texel for texel.
+    let mut off = dof_stack(DOF_NEAR_M, 1.2);
+    off.dof.enabled = false;
+    let off = dof_image(off, stripes).unwrap();
+    for (i, p) in off.iter().enumerate() {
+        let (x, y) = (i as u32 % SIZE, i as u32 / SIZE);
+        assert_eq!(p[1], stripes(x, y)[1], "({x}, {y})");
+    }
+}
+
+#[test]
+fn dof_blur_follows_the_aperture_and_every_quality_blurs() {
+    // A smaller aperture (a larger f-number) leaves more of the wall's stripes.
+    let mut contrasts = Vec::new();
+    for f in [1.2, 2.8, 8.0] {
+        let Some(image) = dof_image(dof_stack(DOF_NEAR_M, f), stripes) else {
+            return;
+        };
+        contrasts.push(stripe_contrast(&image, 40, 56));
+    }
+    assert!(
+        contrasts[0] + 0.1 < contrasts[1] && contrasts[1] + 0.1 < contrasts[2],
+        "{contrasts:?}"
+    );
+    assert!(contrasts[2] > 0.8, "f/8 is nearly sharp: {contrasts:?}");
+    // One ring, two rings, and three with bokeh weights: each flattens the stripes and keeps
+    // their mean.
+    for quality in [DofQuality::Gaussian, DofQuality::Gather, DofQuality::Bokeh] {
+        let mut stack = dof_stack(DOF_NEAR_M, 1.2);
+        stack.dof.quality = quality;
+        let image = dof_image(stack, stripes).unwrap();
+        let contrast = stripe_contrast(&image, 40, 56);
+        let mean = mean_green(&image, 40, 56);
+        assert!(contrast < DOF_GAUSSIAN_CONTRAST, "{quality:?} {contrast}");
+        assert!((mean - 0.5).abs() < 0.08, "{quality:?} mean {mean}");
+    }
+}
+
+// Lavapipe: one ring leaves 0.064 of the contrast, two 0.030 and three with bokeh weights 0.012;
+// f/1.2, f/2.8 and f/8 leave 0.030, 0.238 and 0.996.
+const DOF_GAUSSIAN_CONTRAST: f32 = 0.12;
+
+/// The left half (the near box) bright, the wall black.
+fn bright_box(x: u32, _y: u32) -> [f32; 3] {
+    if x < SIZE / 2 {
+        [1.0; 3]
+    } else {
+        [0.0; 3]
+    }
+}
+
+#[test]
+fn dof_spreads_a_blurred_foreground_but_not_a_sharp_one() {
+    // In focus, the bright box stays inside its edge: two pixels into the blurred wall there
+    // is none of it. (The first wall pixel shares a half-resolution texel's filter with it.)
+    let Some(sharp) = dof_image(dof_stack(DOF_NEAR_M, 1.2), bright_box) else {
+        return;
+    };
+    for x in 34..SIZE {
+        assert!(
+            px(&sharp, x, 32)[1] < 0.02,
+            "x {x}: {}",
+            px(&sharp, x, 32)[1]
+        );
+    }
+    assert_eq!(px(&sharp, 20, 32)[1], 1.0, "the box itself is untouched");
+    // Out of focus, its blur spreads over the sharp wall behind it, and only as far as its
+    // circle of confusion (about 3.6 pixels of radius here).
+    let soft = dof_image(dof_stack(DOF_FAR_M, 1.2), bright_box).unwrap();
+    // Lavapipe: 0.59 one pixel past the edge, 0.71 one pixel inside it.
+    let spread = px(&soft, 33, 32)[1];
+    assert!(spread > 0.3, "{spread}");
+    for x in 40..SIZE {
+        assert!(px(&soft, x, 32)[1] < 0.02, "x {x}: {}", px(&soft, x, 32)[1]);
+    }
+    // And the box's own edge is soft: a few pixels inside it is no longer full.
+    let inside = px(&soft, 30, 32)[1];
+    assert!(inside < 0.95 && inside > 0.4, "{inside}");
+}
+
+/// A dark wall and a bright box in front of it; returns the rig and the box.
+fn motion_rig(stack: PostStack) -> Option<(Rig, InstanceId)> {
+    let mut rig = Rig::new(false, stack)?;
+    rig.add_box(Vec3::new(0.0, 0.0, -10.5), Vec3::new(60.0, 60.0, 1.0), 0.02);
+    let cube = rig.add_box(Vec3::new(-1.5, 0.0, -8.0), MOTION_BOX, 0.9);
+    Some((rig, cube))
+}
+
+const MOTION_BOX: Vec3 = Vec3::new(2.0, 2.0, 0.2);
+/// World units the box moves a frame: about 8 output pixels at its depth.
+const MOTION_STEP: f64 = 1.08;
+
+fn motion_stack(shutter_angle_deg: f32) -> PostStack {
+    let mut stack = quiet();
+    stack.motion_blur.enabled = true;
+    stack.motion_blur.shutter_angle_deg = shutter_angle_deg;
+    stack.motion_blur.max_blur = 0.25;
+    stack.motion_blur.samples = 16;
+    stack
+}
+
+/// Renders the box at rest and then one frame after a step to the right (or with no step);
+/// returns the second frame before grading.
+fn moved_frame(stack: PostStack, step: f64) -> Option<Vec<[f32; 4]>> {
+    let (mut rig, cube) = motion_rig(stack)?;
+    rig.render(1, 1.0 / 60.0);
+    rig.r
+        .scene_mut()
+        .set_transform(cube, at(-1.5 + step, 0.0, -8.0), Quat::IDENTITY, MOTION_BOX)
+        .expect("box");
+    rig.render(1, 1.0 / 60.0);
+    Some(rig.read(Stage::PreGrade))
+}
+
+/// Pixels along a line whose green is between the darkest and brightest of the line, by more
+/// than a tenth of their difference: the width of its soft edges.
+fn soft_pixels(values: &[f32]) -> usize {
+    let lo = values.iter().copied().fold(f32::MAX, f32::min);
+    let hi = values.iter().copied().fold(f32::MIN, f32::max);
+    let band = (hi - lo) * 0.1;
+    values
+        .iter()
+        .filter(|v| **v > lo + band && **v < hi - band)
+        .count()
+}
+
+fn row(image: &[[f32; 4]], y: u32) -> Vec<f32> {
+    (0..SIZE).map(|x| px(image, x, y)[1]).collect()
+}
+
+fn column(image: &[[f32; 4]], x: u32) -> Vec<f32> {
+    (0..SIZE).map(|y| px(image, x, y)[1]).collect()
+}
+
+/// The column through the middle of the bright box in `image`'s middle row.
+fn box_centre(image: &[[f32; 4]]) -> u32 {
+    let r = row(image, SIZE / 2);
+    let hi = r.iter().copied().fold(f32::MIN, f32::max);
+    let lit: Vec<u32> = (0..SIZE).filter(|x| r[*x as usize] > hi * 0.9).collect();
+    (lit[0] + lit[lit.len() - 1]) / 2
+}
+
+#[test]
+fn motion_blur_smears_along_the_motion_only() {
+    let mut off = motion_stack(360.0);
+    off.motion_blur.enabled = false;
+    let Some(sharp) = moved_frame(off, MOTION_STEP) else {
+        return;
+    };
+    let blurred = moved_frame(motion_stack(360.0), MOTION_STEP).unwrap();
+    // Along the motion the box's two edges go from hard to several pixels wide each.
+    let (hard, soft) = (
+        soft_pixels(&row(&sharp, SIZE / 2)),
+        soft_pixels(&row(&blurred, SIZE / 2)),
+    );
+    // Lavapipe: 0 soft pixels without blur, 8 by the tenth-of-the-range measure with it (the
+    // ramps are about 8 pixels long at each edge).
+    assert!(hard <= 2, "without blur the edges are hard: {hard}");
+    assert!(soft >= 6, "with blur they are soft: {soft}");
+    // Across the motion (the box's top and bottom edges) nothing changes.
+    let x = box_centre(&sharp);
+    // (To a half-float step: the blur pass writes the texel through another target.)
+    for (y, (a, b)) in column(&sharp, x)
+        .iter()
+        .zip(column(&blurred, x))
+        .enumerate()
+    {
+        assert!((a - b).abs() < 1e-3, "column {x}, row {y}: {a} against {b}");
+    }
+    // The blur moves light and makes little: a bright box smeared over a dark wall gains 11%
+    // at a fully open shutter on lavapipe (the gather weighs a nearer tap by its own motion),
+    // 4% at 180 degrees.
+    let total = |image: &[[f32; 4]]| image.iter().map(|p| p[1]).sum::<f32>();
+    let (a, b) = (total(&sharp), total(&blurred));
+    assert!((a - b).abs() < 0.15 * a, "{a} {b}");
+}
+
+#[test]
+fn motion_blur_follows_the_shutter_and_leaves_a_still_scene_alone() {
+    let width = |angle: f32| {
+        moved_frame(motion_stack(angle), MOTION_STEP).map(|i| soft_pixels(&row(&i, SIZE / 2)))
+    };
+    let Some(full) = width(360.0) else { return };
+    let half = width(180.0).unwrap();
+    let closed = width(0.0).unwrap();
+    assert!(
+        closed <= 2 && closed < half && half < full,
+        "{closed} {half} {full}"
+    );
+    // Nothing moved: the image is the unblurred one, texel for texel.
+    let mut off = motion_stack(360.0);
+    off.motion_blur.enabled = false;
+    let still_off = moved_frame(off, 0.0).unwrap();
+    let still_on = moved_frame(motion_stack(360.0), 0.0).unwrap();
+    assert_eq!(still_off, still_on);
+    // Objects' share turned off: the moving box is not blurred either.
+    let mut camera_only = motion_stack(360.0);
+    camera_only.motion_blur.object_scale = 0.0;
+    let moved = moved_frame(camera_only, MOTION_STEP).unwrap();
+    assert!(soft_pixels(&row(&moved, SIZE / 2)) <= 2);
+}
+
+#[test]
+fn motion_blur_separates_the_cameras_motion_from_objects() {
+    // The camera steps sideways past a still box.
+    let pan = |stack: PostStack| -> Option<Vec<[f32; 4]>> {
+        let (mut rig, _) = motion_rig(stack)?;
+        let v = |x: f64| {
+            View::perspective(ViewId(0), at(x, 0.0, 0.0), 1.0, SIZE, SIZE)
+                .looking_at(at(x, 0.0, -1.0))
+        };
+        rig.render_view(&v(0.0), 1, 1.0 / 60.0);
+        rig.render_view(&v(-MOTION_STEP), 1, 1.0 / 60.0);
+        Some(rig.read(Stage::PreGrade))
+    };
+    let mut off = motion_stack(360.0);
+    off.motion_blur.enabled = false;
+    let Some(sharp) = pan(off) else { return };
+    let blurred = pan(motion_stack(360.0)).unwrap();
+    assert!(soft_pixels(&row(&sharp, SIZE / 2)) <= 2);
+    assert!(soft_pixels(&row(&blurred, SIZE / 2)) >= 6);
+    // With the camera's share off, a still world under a moving camera is not blurred.
+    let mut objects_only = motion_stack(360.0);
+    objects_only.motion_blur.camera_scale = 0.0;
+    let image = pan(objects_only).unwrap();
+    assert!(soft_pixels(&row(&image, SIZE / 2)) <= 2);
+}
+
+fn lens_image(
+    stack: PostStack,
+    pattern: impl Fn(u32, u32) -> [f32; 3],
+) -> Option<(Rig, Vec<[f32; 4]>)> {
+    let mut rig = Rig::new(true, stack)?;
+    rig.show(pattern);
+    rig.render(1, 1.0 / 60.0);
+    let image = rig.read(Stage::PreGrade);
+    Some((rig, image))
+}
+
+#[test]
+fn the_vignette_matches_its_cpu_reference() {
+    let mut stack = manual(3.0);
+    stack.lens.vignette = true;
+    stack.lens.vignette_intensity = 0.6;
+    let lens = stack.lens;
+    let Some((_, image)) = lens_image(stack, |_, _| [2.0; 3]) else {
+        return;
+    };
+    for (x, y) in [(32, 32), (0, 0), (63, 63), (63, 0), (10, 40), (50, 31)] {
+        let uv = [
+            (x as f32 + 0.5) / SIZE as f32,
+            (y as f32 + 0.5) / SIZE as f32,
+        ];
+        let want = 2.0 * lens.vignette_gain(uv);
+        let got = px(&image, x, y)[1];
+        assert!(
+            (got - want).abs() < 2e-3,
+            "({x}, {y}): {got} against {want}"
+        );
+    }
+    assert!(px(&image, 0, 0)[1] < px(&image, 16, 16)[1]);
+    assert!(px(&image, 16, 16)[1] < px(&image, 32, 32)[1]);
+}
+
+#[test]
+fn chromatic_aberration_parts_red_and_blue_and_leaves_green() {
+    let bar = |x: u32, _: u32| {
+        if (46..50).contains(&x) {
+            [1.0; 3]
+        } else {
+            [0.0; 3]
+        }
+    };
+    let mut stack = manual(3.0);
+    stack.lens.chromatic_aberration = true;
+    stack.lens.chromatic_strength = 0.06;
+    let Some((_, image)) = lens_image(stack, bar) else {
+        return;
+    };
+    // Where each channel's light sits along the middle row.
+    let centroid = |channel: usize| {
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for x in 0..SIZE {
+            let v = px(&image, x, 32)[channel];
+            sum += v * (x as f32 + 0.5);
+            weight += v;
+        }
+        sum / weight
+    };
+    let (r, g, b) = (centroid(0), centroid(1), centroid(2));
+    assert_eq!(g, 48.0, "green is where it was");
+    // The bar is a quarter of the view right of centre: 0.25 × 2 × 0.06 × 64 = 1.9 pixels.
+    assert!((r - g - 1.9).abs() < 0.3, "red moved out by {}", r - g);
+    assert!((g - b - 1.9).abs() < 0.3, "blue moved in by {}", g - b);
+    for x in 0..SIZE {
+        assert_eq!(px(&image, x, 32)[1], bar(x, 32)[1]);
+    }
+}
+
+#[test]
+fn flare_ghosts_mirror_a_bright_area_through_the_centre() {
+    let spot = |x: u32, y: u32| {
+        if (12..18).contains(&x) && (12..18).contains(&y) {
+            [4000.0; 3]
+        } else {
+            [0.0; 3]
+        }
+    };
+    let mut stack = manual(3.0);
+    stack.lens.flare = true;
+    stack.lens.flare_intensity = 1.0;
+    stack.lens.flare_ghosts = 1;
+    let Some((rig, image)) = lens_image(stack.clone(), spot) else {
+        return;
+    };
+    // The flare builds the bloom chain for its blur even with bloom off.
+    assert!(rig.post.stats().bloom_levels >= 2);
+    // The spot is centred on (15, 15); its mirror image is centred on (49, 49).
+    let ghost = px(&image, 49, 49)[1];
+    assert!(ghost > 1.0, "{ghost}");
+    // Away from the line through the centre there is far less.
+    let aside = px(&image, 49, 15)[1].max(px(&image, 15, 49)[1]);
+    assert!(ghost > 4.0 * aside, "ghost {ghost}, aside {aside}");
+    // The spot itself is still there, and nothing is drawn without the flare.
+    assert!(px(&image, 15, 15)[1] >= 4000.0);
+    stack.lens.flare = false;
+    let (rig, off) = lens_image(stack.clone(), spot).unwrap();
+    assert_eq!(rig.post.stats().bloom_levels, 0);
+    assert_eq!(px(&off, 49, 49)[1], 0.0);
+    // Under the threshold nothing flares.
+    stack.lens.flare = true;
+    stack.lens.flare_threshold = 1.0e9;
+    let (_, dim) = lens_image(stack, spot).unwrap();
+    assert_eq!(px(&dim, 49, 49)[1], 0.0);
+}
+
+#[test]
+fn lens_dirt_lights_up_where_the_mask_is_marked() {
+    let mut stack = manual(3.0);
+    stack.lens.dirt = true;
+    stack.lens.dirt_intensity = 1.0;
+    stack.lens.flare_threshold = 0.0;
+    let Some(mut rig) = Rig::new(true, stack) else {
+        return;
+    };
+    // The left half of the glass is dirty, the right half clean.
+    let mask: Vec<u8> = (0..64 * 64)
+        .map(|i| if i % 64 < 32 { 255 } else { 0 })
+        .collect();
+    assert!(rig.post.set_lens_dirt(64, 64, mask.clone()).is_ok());
+    assert!(rig.post.set_lens_dirt(64, 63, mask).is_err());
+    assert!(rig.post.set_lens_dirt(0, 0, Vec::new()).is_err());
+    rig.show(|_, _| [100.0; 3]);
+    rig.render(1, 1.0 / 60.0);
+    let image = rig.read(Stage::PreGrade);
+    let (dirty, clean) = (px(&image, 12, 32)[1], px(&image, 52, 32)[1]);
+    assert!(
+        (clean - 100.0).abs() < 0.5,
+        "clean glass adds nothing: {clean}"
+    );
+    // A flat image blurs to itself, so full dirt adds about the image again.
+    assert!((dirty - 200.0).abs() < 20.0, "{dirty}");
+}
+
+#[test]
+fn grain_matches_its_cpu_reference_and_changes_every_frame() {
+    let mut stack = manual(3.0);
+    stack.lens.grain = true;
+    stack.lens.grain_intensity = 0.1;
+    let Some(mut rig) = Rig::new(true, stack) else {
+        return;
+    };
+    // A ramp, so the grain is seen from near black to near white.
+    let ramp = |x: u32, _: u32| [0.05 * 1.12f32.powi(x as i32); 3];
+    rig.show(ramp);
+    rig.render(1, 1.0 / 60.0);
+    let first: Vec<[f32; 3]> = rig.read(Stage::Final).into_iter().map(decode).collect();
+    rig.render(1, 1.0 / 60.0);
+    let second: Vec<[f32; 3]> = rig.read(Stage::Final).into_iter().map(decode).collect();
+    rig.post.update(|s| s.lens.grain = false);
+    rig.render(1, 1.0 / 60.0);
+    let clean: Vec<[f32; 3]> = rig.read(Stage::Final).into_iter().map(decode).collect();
+    // The first two frames are frames 1 and 2 of the feature.
+    for (frame, image) in [(1u32, &first), (2, &second)] {
+        let mut worst = 0.0f32;
+        for (i, (got, base)) in image.iter().zip(&clean).enumerate() {
+            let (x, y) = (i as u32 % SIZE, i as u32 / SIZE);
+            let want = euc_post::apply_grain(*base, euc_post::grain_noise(x, y, frame), 0.1);
+            worst = worst.max((got[1] - want[1]).abs());
+        }
+        // The output is 8 bits a channel, so the clean image is only known to a step.
+        assert!(worst < 0.02, "frame {frame}: {worst}");
+    }
+    let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
+    assert!(changed > first.len() / 2, "{changed}");
+    // The grain averages out: the mean of the image stays where it was.
+    let mean = |image: &[[f32; 3]]| image.iter().map(|p| p[1]).sum::<f32>() / image.len() as f32;
+    assert!((mean(&first) - mean(&clean)).abs() < 0.004);
+}
+
+#[test]
+fn camera_effects_add_passes_only_when_on() {
+    let Some(mut rig) = Rig::new(false, quiet()) else {
+        return;
+    };
+    rig.add_box(Vec3::new(0.0, 0.0, -10.5), Vec3::new(60.0, 60.0, 1.0), 0.5);
+    let textures = |rig: &mut Rig| -> Vec<(String, String)> {
+        rig.render(1, 1.0 / 60.0);
+        graph_textures(rig.r.graph_json().expect("graph"))
+    };
+    let effect = |name: &str| {
+        ["post.dof", "post.mblur", "post.lens"]
+            .iter()
+            .any(|p| name.contains(p))
+    };
+    assert!(!textures(&mut rig).iter().any(|(name, _)| effect(name)));
+    rig.post.update(|s| {
+        s.dof.enabled = true;
+        s.motion_blur.enabled = true;
+        s.lens.vignette = true;
+    });
+    let on = textures(&mut rig);
+    let size = |name: &str| {
+        on.iter()
+            .find(|(n, _)| n.ends_with(name))
+            .map(|(_, desc)| desc.split(' ').next().unwrap_or_default().to_string())
+    };
+    assert_eq!(size("/post.dof.half").as_deref(), Some("32x32"));
+    assert_eq!(size("/post.dof").as_deref(), Some("64x64"));
+    assert_eq!(size("/post.mblur.tiles").as_deref(), Some("4x4"));
+    assert_eq!(size("/post.mblur").as_deref(), Some("64x64"));
+    assert_eq!(size("/post.lens").as_deref(), Some("64x64"));
+    // The competitive profile turns every one of them off again.
+    rig.post.update(|s| s.set_profile(PostProfile::Competitive));
+    assert!(!textures(&mut rig).iter().any(|(name, _)| effect(name)));
+}
