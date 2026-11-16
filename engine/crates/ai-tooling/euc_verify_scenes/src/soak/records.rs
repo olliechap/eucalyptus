@@ -614,6 +614,135 @@ impl ServerTrack {
     }
 }
 
+// ---------- a client's prediction (NETC-28) ----------
+
+/// Predicted ticks from a client's first one in which a snap or a skip is start-up, reported
+/// and not judged: two seconds at 60 Hz.
+pub const PREDICTION_WARMUP_TICKS: u64 = 120;
+/// A client that compared more states than this and none inside its history is stuck.
+pub const PREDICTION_STUCK_COMPARED: u64 = 100;
+
+wire_struct! {
+    /// A client's prediction from its first predicted tick (from connect, not only the measured
+    /// window) through the window's end, split at [`PREDICTION_WARMUP_TICKS`] (NETC-28). Before
+    /// NETC-28 one snap to a too-old state made a client snap on every state for the rest of
+    /// the session; this row fails that client.
+    pub struct PredictionRow {
+        /// Predicted ticks, from the first.
+        pub predicted_ticks: u64,
+        /// The history ring's length in ticks.
+        pub ring_ticks: u64,
+        pub compared: u64,
+        /// States compared inside the history: compared less the snapped ones.
+        pub in_history: u64,
+        pub too_old: u64,
+        pub ahead: u64,
+        pub before_history: u64,
+        pub resyncs: u64,
+        /// In the warm-up: snaps (too_old plus ahead) and skips (reported).
+        pub start_snaps: u64,
+        pub start_before_history: u64,
+        /// After the warm-up (judged).
+        pub late_too_old: u64,
+        pub late_ahead: u64,
+        pub late_before_history: u64,
+        pub late_resyncs: u64,
+        /// After the warm-up, on ticks a scenario disturbed the link on purpose (the loopback
+        /// spike): snaps and skips there are reported, not judged.
+        pub excused_snaps: u64,
+        pub excused_before_history: u64,
+        /// The predicted tick of the first judged snap, or of the first skip past what resyncs
+        /// account for.
+        pub first_bad_tick: Option<u64>,
+    }
+}
+
+impl PredictionRow {
+    /// Why the row fails client `client`, or `None`.
+    pub fn fault(&self, client: usize) -> Option<String> {
+        let at = self.first_bad_tick.map_or(String::new(), |t| {
+            format!(", the first at predicted tick {t}")
+        });
+        let skips_allowed = self.late_resyncs * self.ring_ticks;
+        if self.late_too_old + self.late_ahead > 0 {
+            Some(format!(
+                "client {client} snapped to {} states older than its history and {} ahead of it after the {} s warm-up{at}",
+                self.late_too_old,
+                self.late_ahead,
+                PREDICTION_WARMUP_TICKS / 60,
+            ))
+        } else if self.compared > PREDICTION_STUCK_COMPARED && self.in_history == 0 {
+            Some(format!(
+                "client {client} compared {} server states and none inside its history",
+                self.compared
+            ))
+        } else if self.late_before_history > skips_allowed {
+            Some(format!(
+                "client {client} skipped {} states from before its history after the warm-up, past the {skips_allowed} its {} resyncs account for{at}",
+                self.late_before_history, self.late_resyncs
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Builds a [`PredictionRow`] from a client's prediction totals, one observation a tick.
+#[derive(Clone, Debug, Default)]
+pub struct PredictionWatch {
+    last: euc_netcode::PredictionStats,
+    row: PredictionRow,
+}
+
+impl PredictionWatch {
+    /// After one of the client's ticks: its totals `stats`, its newest predicted tick, its
+    /// ring's length, and whether a scenario disturbs its link on purpose on this tick.
+    pub fn observe(
+        &mut self,
+        stats: &euc_netcode::PredictionStats,
+        newest: Option<u64>,
+        ring_ticks: usize,
+        excused: bool,
+    ) {
+        let d = |now: u64, then: u64| now.saturating_sub(then);
+        let too_old = d(stats.too_old, self.last.too_old);
+        let ahead = d(stats.ahead, self.last.ahead);
+        let skipped = d(stats.before_history, self.last.before_history);
+        let resyncs = d(stats.resyncs, self.last.resyncs);
+        let r = &mut self.row;
+        r.predicted_ticks = stats.predicted_ticks;
+        r.ring_ticks = ring_ticks as u64;
+        r.compared = stats.compared;
+        r.in_history = stats.compared.saturating_sub(stats.too_old + stats.ahead);
+        r.too_old = stats.too_old;
+        r.ahead = stats.ahead;
+        r.before_history = stats.before_history;
+        r.resyncs = stats.resyncs;
+        if stats.predicted_ticks <= PREDICTION_WARMUP_TICKS {
+            r.start_snaps += too_old + ahead;
+            r.start_before_history += skipped;
+        } else if excused {
+            r.excused_snaps += too_old + ahead;
+            r.excused_before_history += skipped;
+            r.late_resyncs += resyncs;
+        } else {
+            r.late_too_old += too_old;
+            r.late_ahead += ahead;
+            r.late_before_history += skipped;
+            r.late_resyncs += resyncs;
+            let past = r.late_before_history > r.late_resyncs * r.ring_ticks;
+            if r.first_bad_tick.is_none() && (too_old + ahead > 0 || (skipped > 0 && past)) {
+                r.first_bad_tick = newest;
+            }
+        }
+        self.last = stats.clone();
+    }
+
+    pub fn row(&self) -> &PredictionRow {
+        &self.row
+    }
+}
+
 // ---------- a client ----------
 
 wire_struct! {
@@ -673,6 +802,8 @@ wire_struct! {
         pub os_dropped: Option<u64>,
         /// The tick its script started on (the server's tick numbering).
         pub script_start: Option<u64>,
+        /// Its prediction from its first predicted tick through the window's end (NETC-28).
+        pub prediction: PredictionRow,
     }
 }
 
@@ -738,6 +869,7 @@ pub struct ClientTrack {
     heard_first: Vec<u64>,
     os_dropped0: Option<u64>,
     end_frame: Option<u64>,
+    prediction: PredictionWatch,
 }
 
 impl ClientTrack {
@@ -761,6 +893,7 @@ impl ClientTrack {
             heard_first: Vec::new(),
             os_dropped0: None,
             end_frame: None,
+            prediction: PredictionWatch::default(),
         }
     }
 
@@ -788,6 +921,15 @@ impl ClientTrack {
     /// ticks its prediction ran this tick, re-simulated ones included.
     pub fn tick(&mut self, client: &Client) {
         let weapons = std::mem::take(&mut *lock(&client.weapons));
+        if self.end_frame.is_none() {
+            // From the client's first tick, before the window too (NETC-28).
+            if let Some((stats, newest, ring)) = client
+                .netcode
+                .inspect(|p, _, _| (p.stats().clone(), p.newest_tick(), p.config().ring_ticks()))
+            {
+                self.prediction.observe(&stats, newest, ring, false);
+            }
+        }
         if !self.measuring {
             // Heard ticks keep counting through the stand-still, for verdicts still on the way.
             if self.end_frame.is_some() {
@@ -930,6 +1072,7 @@ impl ClientTrack {
         let verdicts: BTreeMap<u32, u64> = verdicts.iter().copied().collect();
         let end = self.end_frame.unwrap_or(self.frame);
         let mut record = self.record.clone();
+        record.prediction = self.prediction.row().clone();
         record.shots = pair_shots(
             &self.fired,
             end,

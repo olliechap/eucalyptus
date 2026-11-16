@@ -14,7 +14,8 @@
 //! - The limits are the specs' budget rows.
 
 use euc_verify_bots::net_soak::{
-    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, ENGINE_VALIDATORS, SCENE,
+    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, Spike, ENGINE_VALIDATORS,
+    SCENE,
 };
 
 /// Simulated seconds of the short form (reviews/mcp10-ver05-plan-review.md, C5: 30 s when one
@@ -197,6 +198,36 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     fails_on(&first, "stability", |r| r.end_state.min_travel_m = 0.5);
     fails_on(&first, "stability", |r| r.end_state.min_turn_rad = 0.05);
     fails_on(&first, "stability", |r| r.end_state.pushed_players = 0);
+    // Prediction (NETC-28): every client compared inside its history and never snapped after
+    // the warm-up; a snap after it, a client stuck comparing nothing inside its history, and
+    // skips past what resyncs account for each fail the row.
+    for c in &first.clients {
+        let p = &c.prediction;
+        assert!(p.in_history > 100, "client {}: {p:?}", c.client);
+        assert_eq!(
+            (p.late_too_old, p.late_ahead),
+            (0, 0),
+            "client {}: {p:?}",
+            c.client
+        );
+    }
+    let message = fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.late_too_old = 1;
+        r.clients[3].prediction.first_bad_tick = Some(900);
+    });
+    assert!(
+        message.contains("client 3") && message.contains("tick 900"),
+        "{message}"
+    );
+    fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.late_ahead = 1
+    });
+    fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.in_history = 0
+    });
+    fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.late_before_history = 1;
+    });
     // Detectors: one finding.
     let message = fails_on(&first, "detectors", |r| {
         r.detectors.push("stuck: client 4 at tick 300".into());
@@ -243,4 +274,28 @@ fn a_client_on_another_link_fails() {
         .collect();
     assert_eq!(link.len(), 1, "{}", report.summary());
     assert!(link[0].detail.contains("client 1 measured"));
+}
+
+/// NETC-28's scenario: client 0's link stalls at 400 ms for 2 ticks, 10 s in. The burst of
+/// states older than the window snaps, the states after it are skipped as from before the new
+/// history, and the client compares inside its history again: the `prediction` row passes,
+/// with the spike's snaps reported. Before NETC-28 the client snapped on every state after it.
+#[test]
+fn a_latency_spike_snaps_once_and_the_client_recovers() {
+    let mut config = SoakConfig::gate(4, 20, 1);
+    config.spike = Some(Spike::netc28());
+    let report = run(&config, &budgets());
+    let prediction: Vec<_> = report
+        .failures
+        .iter()
+        .filter(|f| f.criterion == "prediction")
+        .collect();
+    assert!(prediction.is_empty(), "{}", report.summary());
+    let p = &report.clients[0].prediction;
+    assert!(p.excused_snaps > 0, "{p:?}");
+    assert!(p.excused_before_history > 0, "{p:?}");
+    assert_eq!((p.late_too_old, p.late_ahead), (0, 0), "{p:?}");
+    for c in &report.clients[1..] {
+        assert_eq!(c.prediction.excused_snaps, 0, "client {}", c.client);
+    }
 }

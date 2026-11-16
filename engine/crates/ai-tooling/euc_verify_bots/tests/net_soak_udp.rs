@@ -93,6 +93,10 @@ fn a_short_udp_soak_assembles_a_full_report() {
         assert!(row.down_packets > 0, "{shown}");
         assert!(row.rtt_ms > 0.0, "{shown}");
         assert!(row.end_distance_m.is_finite(), "{shown}");
+        // NETC-28: the prediction row crosses from the child, counted from its first tick.
+        assert!(row.prediction.predicted_ticks > 0, "{shown}");
+        assert!(row.prediction.compared > 0, "{shown}");
+        assert_eq!(row.prediction.ring_ticks, 16, "{shown}");
     }
     assert!(report.convergence.settle_ticks >= 240, "{shown}");
     assert!(report.convergence.settle_ticks <= 300, "{shown}");
