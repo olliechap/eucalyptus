@@ -1,0 +1,134 @@
+//! `euc_world_cook`: the cook side of world partition. It turns a world's placed objects into
+//! cells, and later into the cell manifest, cell payloads and HLOD proxies.
+//!
+//! Built so far (WPART-01): [`assign_objects`], which sorts placed objects into cells. The
+//! manifest writer (WPART-02) and the HLOD builder (WPART-08) come later, as asset-pipeline
+//! processors.
+//!
+//! Cook output is deterministic: the same objects give the same result whatever order they
+//! arrive in.
+
+#![forbid(unsafe_code)]
+
+use euc_math::DAabb;
+use euc_world::{CellId, GridDesc};
+
+/// One placed object as the cook sees it for cell assignment.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PlacedBounds {
+    /// The object's persistent identity (`EntityGuid`'s value).
+    pub guid: u64,
+    /// The object's bounds grown by the distance it must be visible from.
+    pub streaming_bounds: DAabb,
+}
+
+/// The objects of one cell.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CellObjects {
+    pub cell: CellId,
+    /// Guids of the cell's objects, ascending.
+    pub guids: Vec<u64>,
+}
+
+/// Result of [`assign_objects`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct CellAssignments {
+    /// Every cell that has an object, in manifest order ([`CellId::morton_key`]).
+    pub cells: Vec<CellObjects>,
+    /// Guids of the objects no cell can hold (larger than a top-level cell, or centred outside
+    /// the world), ascending. They are still in `cells`, in the nearest
+    /// top-level cell, so nothing is dropped; the cook reports them.
+    pub uncontained: Vec<u64>,
+}
+
+/// Sorts placed objects into cells: each object into exactly one cell
+/// ([`GridDesc::assign`]). The result does not depend on the order of `objects`.
+pub fn assign_objects(grid: &GridDesc, objects: &[PlacedBounds]) -> CellAssignments {
+    let mut placed: Vec<(u64, u64, CellId)> = Vec::with_capacity(objects.len());
+    let mut uncontained = Vec::new();
+    for object in objects {
+        let got = grid.assign(object.streaming_bounds);
+        if !got.contained {
+            uncontained.push(object.guid);
+        }
+        placed.push((got.cell.morton_key(), object.guid, got.cell));
+    }
+    placed.sort_unstable_by_key(|&(key, guid, _)| (key, guid));
+    uncontained.sort_unstable();
+    let mut cells: Vec<CellObjects> = Vec::new();
+    for (_, guid, cell) in placed {
+        match cells.last_mut() {
+            Some(last) if last.cell == cell => last.guids.push(guid),
+            _ => cells.push(CellObjects {
+                cell,
+                guids: vec![guid],
+            }),
+        }
+    }
+    CellAssignments { cells, uncontained }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_math::{DVec3, WorldPos};
+
+    fn object(guid: u64, centre: [f64; 2], half: f64) -> PlacedBounds {
+        PlacedBounds {
+            guid,
+            streaming_bounds: DAabb::from_center_half_extents(
+                WorldPos(DVec3::new(centre[0], 0.0, centre[1])),
+                DVec3::new(half, 5.0, half),
+            ),
+        }
+    }
+
+    fn sample() -> Vec<PlacedBounds> {
+        vec![
+            object(40, [10.0, 10.0], 2.0),
+            object(7, [20.0, 30.0], 1.0),
+            object(9, [-500.0, 900.0], 100.0),
+            object(3, [0.0, 0.0], 40_000.0),
+            object(12, [300.0, 10.0], 2.0),
+            object(1, [10.0, 300.0], 2.0),
+        ]
+    }
+
+    #[test]
+    fn objects_group_by_cell_in_manifest_order() {
+        let grid = GridDesc::default();
+        let got = assign_objects(&grid, &sample());
+        let listed: Vec<(String, Vec<u64>)> = got
+            .cells
+            .iter()
+            .map(|c| (c.cell.to_string(), c.guids.clone()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("L0:512,512".to_string(), vec![7, 40]),
+                ("L0:514,512".to_string(), vec![12]),
+                ("L0:512,514".to_string(), vec![1]),
+                ("L1:254,259".to_string(), vec![9]),
+                ("L7:4,4".to_string(), vec![3]),
+            ]
+        );
+        assert_eq!(got.uncontained, [3]);
+        let keys: Vec<u64> = got.cells.iter().map(|c| c.cell.morton_key()).collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn the_result_does_not_depend_on_input_order() {
+        let grid = GridDesc::default();
+        let objects = sample();
+        let expected = assign_objects(&grid, &objects);
+        let mut reversed = objects.clone();
+        reversed.reverse();
+        assert_eq!(assign_objects(&grid, &reversed), expected);
+        let mut rotated = objects;
+        rotated.rotate_left(2);
+        assert_eq!(assign_objects(&grid, &rotated), expected);
+        assert_eq!(assign_objects(&grid, &[]), CellAssignments::default());
+    }
+}
