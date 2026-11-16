@@ -26,6 +26,7 @@ mod bridge;
 mod entities;
 mod grid;
 pub mod manifest;
+mod origin;
 mod partition;
 mod planner;
 mod scripted;
@@ -44,6 +45,7 @@ pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
     MANIFEST_VERSION, MAX_LAYERS,
 };
+pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginStats};
 pub use partition::WorldPartition;
 pub use planner::{
     gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
