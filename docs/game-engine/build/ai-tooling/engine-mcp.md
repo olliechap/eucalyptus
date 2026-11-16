@@ -728,7 +728,7 @@ catalogue's load problems to stderr once, when the registry is built.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-10, TRAN-19 | doing |
+| P3b | L | MCP-10, TRAN-19 | review |
 
 **Goal.** The second form of a networked session, filed by the MCP-10 plan review (C2,
 2026-11-13): a server and N clients as separate `eucalyptus-session` children over UDP on
@@ -885,6 +885,25 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   key's hex, base64 and decimal forms. `euc_verify_scenes`: `a_child_of_another_build_is_refused`
   and the record-line limits. `euc_platform/tests/crash.rs`: the stop flag. `xtask`:
   `a_test_hook_or_a_tool_below_net_soak_is_found`.
+- **The recorded runs (C21, `ci-logs/mcp23-pr2b-soak-summary.md`).** Three 10-minute 16-client
+  runs from one clean commit (99b09031, main ab833bde) on the 4-core 2.10 GHz host, seeds 1 to 3,
+  and one flooder run (seed 1, 10,000 datagrams a second of 200 B, 6.04 million sent). Every
+  judged row passed in all three apart from the known-red rows: unfired shots under the strict
+  rule (29, 29 and 15 of about 26,870, none unexplained; NETC-25) and, on seed 1 only, 2 movement
+  `Review` findings (code 1, 2.13 m against 2.1; PHYS-25). Spread over the three: worst average
+  down 22,643 to 22,709 B/s (24,000), worst 60-tick window 24,862 to 24,931 B (48,000), visible
+  snaps 0, largest correction 1.35 to 1.58 m (2.0), every fired shot's verdict heard, every
+  client converged within 0.5 mm after 240 settle ticks, server kernel drops 0 on every IO thread
+  (0 with the flooder too, reported), detectors 0, link RTT 112 to 132 ms and loss 0.89 to 1.18%
+  on a 100 ms, 1% link. Reported: shot to verdict p99 11 to 12 ticks (max 17), server tick p99
+  1.88 to 1.96 ms with at most 5 late ticks, children's peak RSS 810 MB summed. The host probe
+  stayed clear (p99 overshoot under 1 ms, steal under 0.7%, the session using a quarter of the
+  host), so no run was inconclusive. Scratch-counter runs (`mcp23-pr2b-zeroing-scratch.diff`,
+  not committed) counted 0 final-check zeroings on every seed, server and clients.
+- **The nightly cost (C12).** A run takes 609 s; the first release build of the two binaries
+  took about 9 minutes and later ones under a second; the release artefacts for them and xtask
+  take 1.9 GB and the report 80 KB. The whole nightly step was not run here, so its new total
+  against the 240-minute cap is not measured: the gate adds about 10 minutes warm, 19 cold.
 - **Resolution (2b, builds; amends L4 in wording only).** xtask builds `eucalyptus-session`
   first, then `net-soak`, as two cargo invocations into the same target directory with
   `EUC_BUILD_IDENTITY` = HEAD plus a dirty flag; a dirty tree is refused for a gate run and
