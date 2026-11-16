@@ -26,7 +26,11 @@
 
 Assignment is a loose grid in the usual sense, which differs from the wording under "Cell hierarchy": an object goes to the cell that holds its centre, at the lowest level whose cells are at least as wide as its streaming bounds, so the cell's loose bounds (the cell grown by half a cell on each side) contain it. A slab-0 cell spans ±2^20 m in height.
 
-**Still to do.** Everything else below: the manifest, the state machine, streaming sources and the planner, look-ahead, activation and payload kinds, origin rebasing, HLOD, data layers, level instances, the spatial index, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
+The spatial index (WPART-12, review), in `euc_world`: `SpatialIndex` is a loose quadtree of `(Entity, DAabb, QueryMask)` entries on the cell grid with its leaves halved `world.index_subdivisions` times (32 m under 128 m cells by default), in pooled nodes with no hash container, with incremental insert, move and remove that allocate nothing once its buffers fit the working set. It is in-house from the start, not the `rstar` wrapper that "Evolution path" v1 and "Open-source starting points" name. `SpatialQuery` has the queries the grid and the index can answer: `cell_at`, `cells_overlapping`, `entities_in_sphere`, `entities_in_box`, `entities_in_frustum`, `nearest` and `cells_along_ray` (the ray against cell bounds). Entity lists come back sorted by `Entity::to_bits`, the same for any order of inserts, moves and removals. `bench_sphere_query` measures the budget row; its baseline is not recorded yet.
+
+Where the index differs from the API sketch: `QueryMask` is 32 game-defined bits and a filter matches an entry that shares one; `Frustum` is `WorldFrustum`, six planes in `f64` world space, because `euc_math` has no frustum type; `entities_in_box` and `cells_along_ray` are added; `interior_at`, `portals`, `portal_openness` (WPART-15) and `cell_membership` (WPART-17) are not on the trait yet. Nothing feeds the index from the ECS, and it does not cover unloaded cells: both come when the manifest and `WorldPartition` exist.
+
+**Still to do.** Everything else below: the manifest, the state machine, streaming sources and the planner, look-ahead, activation and payload kinds, origin rebasing, HLOD, data layers, level instances, the index over unloaded cells and its ECS feed, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
 
 ## Purpose and scope
 
@@ -470,6 +474,7 @@ CVars owned:
 | `world.rebase_distance_m` | 2,000 | Client only |
 | `world.hlod_hysteresis` | 0.1 | Screen-size ratio |
 | `world.interior_stream_radius_m` | 40 | Portal distance |
+| `world.index_subdivisions` | 2 | Spatial index leaves: the leaf cell halved this many times (32 m) |
 | `world.debug_draw_cells` | false | Overlay |
 
 ## Integration points

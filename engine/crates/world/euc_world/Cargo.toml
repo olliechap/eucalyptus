@@ -15,6 +15,9 @@ euc_math = { workspace = true }
 euc_ecs = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

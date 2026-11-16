@@ -2124,6 +2124,7 @@ version = "0.1.0"
 dependencies = [
  "euc_ecs",
  "euc_math",
+ "euc_verify_harness",
  "thiserror 2.0.21",
 ]
 

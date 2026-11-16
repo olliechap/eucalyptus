@@ -4,19 +4,21 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid (WPART-01, review) |
+| Level now | the cell grid (WPART-01, review); the spatial index and queries (WPART-12, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
 The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, loose assignment and
-the cook's `assign_objects`, with the plain-data types of the API sketch. Nothing streams yet. The
+the cook's `assign_objects`, with the plain-data types of the API sketch. The spatial index is
+built too (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and
+the `SpatialQuery` trait over it; nothing feeds it from the ECS yet. Nothing streams yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 19 keys, none live. Each WP makes the keys it reads live.
+Settings: 20 keys, none live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -328,13 +330,215 @@ cooked payload, nesting to depth 4.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-01 | todo |
+| P4 | M | WPART-01 | review |
 
-**Scope.** Loose quadtree of active entity bounds plus the manifest for unloaded cells;
-`SpatialQuery` for point, sphere, box, frustum and ray against cell bounds. v1 may wrap `rstar`
-(MIT/Apache) behind the module's own types.
+**Goal.** A `SpatialIndex` holds the world bounds of active entities in a loose quadtree on the
+cell grid and takes one insert, move or removal at a time. `SpatialQuery` answers the coarse
+questions over it: the cell at a point, the cells a box or a ray touches, and the entities in a
+sphere, a box or a view volume or nearest a point, in an order that never depends on how the
+index was filled.
 
-**Spec.** What to build item 15; Evolution path v1.
+**Read first.** Module spec: What to build item 15, the API sketch (Spatial queries), the budget
+row "Spatial query: sphere 50 m in dense city", Evolution path v1 and v2, the `rstar` row of
+"Open-source starting points", and the Risks note on a shared spatial crate. WPART-01 above
+(`GridDesc::assign` and loose bounds). `crates/world/euc_world/src/grid.rs`; `Entity` in
+`euc_ecs/src/lib.rs`; `DAabb`, `WorldPos` and `Rng` in `euc_math/src/lib.rs`; a budget bench
+(`crates/world/euc_tilemap/tests/bench_path_cost.rs`) and `euc_verify_harness::bench`.
+
+**Change.**
+- `crates/world/euc_world/src/spatial.rs` (new): the index, the trait and their small types.
+- `crates/world/euc_world/src/lib.rs`: the `mod` line and re-exports.
+- `crates/world/euc_world/tests/spatial.rs` (new): the property tests.
+- `crates/world/euc_world/tests/bench_sphere_query.rs` (new): the budget bench.
+- `crates/world/euc_world/Cargo.toml`: dev-dependency `euc_verify_harness`.
+- `world-partition.settings.ron`: `world.index_subdivisions`.
+
+No third-party crate: the index is in-house, not a wrapper over `rstar` (decided when this WP
+was expanded).
+
+**API.**
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct QueryMask(pub u32);
+impl QueryMask {
+    pub const ALL: QueryMask;  // u32::MAX
+    pub const NONE: QueryMask; // 0
+    pub const fn bit(n: u32) -> QueryMask;
+    pub const fn matches(self, filter: QueryMask) -> bool; // they share a bit
+    pub const fn union(self, rhs: QueryMask) -> QueryMask;
+}
+
+/// Inner side: normal · p + d >= 0.
+pub struct WorldPlane { pub normal: DVec3, pub d: f64 }
+impl WorldPlane {
+    pub fn from_point_normal(point: WorldPos, normal: DVec3) -> WorldPlane;
+    pub fn signed_distance(self, p: WorldPos) -> f64;
+}
+pub struct WorldFrustum { pub planes: [WorldPlane; 6] }
+impl WorldFrustum {
+    pub fn perspective(eye: WorldPos, forward: DVec3, up: DVec3, fov_y_rad: f64, aspect: f64,
+        near_m: f64, far_m: f64) -> WorldFrustum;
+    /// False only when the box is wholly outside one plane.
+    pub fn intersects(&self, bounds: DAabb) -> bool;
+}
+
+pub fn distance_squared_to_bounds(p: WorldPos, bounds: DAabb) -> f64;
+
+pub struct CellRayHit { pub cell: CellId, pub enter_m: f64, pub exit_m: f64 }
+
+/// Every query clears `out`. Entity lists are sorted by `Entity::to_bits`.
+pub trait SpatialQuery: Send + Sync {
+    fn cell_at(&self, pos: WorldPos, level: u8) -> CellId;
+    fn cells_overlapping(&self, bounds: DAabb, out: &mut Vec<CellId>);
+    fn entities_in_sphere(&self, centre: WorldPos, radius_m: f32, filter: QueryMask,
+        out: &mut Vec<Entity>);
+    fn entities_in_box(&self, bounds: DAabb, filter: QueryMask, out: &mut Vec<Entity>);
+    fn entities_in_frustum(&self, frustum: &WorldFrustum, filter: QueryMask,
+        out: &mut Vec<Entity>);
+    fn nearest(&self, pos: WorldPos, filter: QueryMask, max_dist_m: f32) -> Option<Entity>;
+    fn cells_along_ray(&self, origin: WorldPos, dir: DVec3, max_dist_m: f64, level: u8,
+        out: &mut Vec<CellRayHit>);
+}
+
+pub struct SpatialEntry { pub entity: Entity, pub bounds: DAabb, pub mask: QueryMask }
+pub struct SpatialIndexStats { pub entities: u32, pub nodes: u32, pub outliers: u32, pub grows: u64 }
+
+pub struct SpatialIndex { /* private */ }
+impl SpatialIndex {
+    pub const DEFAULT_SUBDIVISIONS: u8 = 2;
+    pub fn new(grid: GridDesc) -> Result<SpatialIndex, WorldError>;
+    pub fn with_subdivisions(grid: GridDesc, subdivisions: u8) -> Result<SpatialIndex, WorldError>;
+    pub fn grid(&self) -> &GridDesc;       // the world's grid
+    pub fn index_grid(&self) -> &GridDesc; // the finer grid of the tree
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn stats(&self) -> SpatialIndexStats;
+    pub fn reserve(&mut self, entities: usize, nodes: usize);
+    pub fn clear(&mut self);
+    pub fn contains(&self, entity: Entity) -> bool;
+    pub fn get(&self, entity: Entity) -> Option<SpatialEntry>;
+    /// True when the entity was not in before; otherwise its bounds and mask are replaced.
+    pub fn insert(&mut self, entity: Entity, bounds: DAabb, mask: QueryMask) -> bool;
+    pub fn update(&mut self, entity: Entity, bounds: DAabb) -> bool;
+    pub fn set_mask(&mut self, entity: Entity, mask: QueryMask) -> bool;
+    pub fn remove(&mut self, entity: Entity) -> bool;
+}
+impl SpatialQuery for SpatialIndex { /* ... */ }
+```
+
+**Steps.**
+1. The index is a loose quadtree on a `GridDesc`: the world's grid with its leaves halved
+   `subdivisions` times (as many as a `CellId` allows), because a 128 m streaming cell is too
+   coarse a bucket for a query a few metres across. An entry goes to the cell
+   `GridDesc::assign` gives its bounds on that grid. A node exists for every cell that holds an
+   entry or has one below it, and counts the entries in and below it; a node whose count
+   reaches zero is freed. Entries no cell can hold (`contained` false) go to an outlier list
+   that every query scans.
+2. Storage, with no hash container: nodes in one `Vec` with free lists, top-level nodes in a
+   `Vec` sorted by `CellId`, and each entity's place (node and slot) in a `Vec` indexed by
+   `Entity::index`, checked against its generation. A node's entries are two parallel `Vec`s,
+   masks apart from bounds, so a filtered query reads four bytes per unwanted entry. Removal
+   is a swap-remove. A freed node keeps its entry buffer, and a node that is about to hold
+   entries takes a freed one that has a buffer first, so steady movement allocates nothing.
+   `SpatialIndexStats::grows` counts buffer growth so a test can assert that.
+3. Queries walk down from the top-level nodes near the query with a fixed-size stack and skip
+   a node when its loose bounds fail the query's own test. The tests (`distance_squared_to_bounds`,
+   box overlap, the plane test) never give a larger box a worse answer, even after rounding,
+   so no entry inside a skipped node could have passed. A node's loose bounds must be the very
+   value `CellId::loose_bounds` returns; the walk computes it from a per-level size table, and
+   a test compares the two.
+4. `entities_in_sphere`, `entities_in_box` and `entities_in_frustum` collect matching entities
+   and sort them by `Entity::to_bits`. `nearest` walks nearest node first, keeps the best
+   `(distance², entity bits)` and skips only nodes strictly further than it, so ties go to the
+   lowest entity whatever the layout.
+5. `cell_at` is `CellId::from_world` on the world's grid. `cells_overlapping` lists the cells
+   of every level whose bounds touch the box, in `CellId` order. `cells_along_ray` clips the
+   ray to the world's bounds and steps cell to cell on the ground plane, working out each cell
+   edge from the cell's index so error does not build up.
+6. `euc_math` has no frustum type: `WorldFrustum` is six `WorldPlane`s in `f64` world space,
+   with a `perspective` constructor.
+7. The trait carries the queries the grid and the index can answer. `interior_at`, `portals`
+   and `portal_openness` arrive with WPART-15 and `cell_membership` with WPART-17. The
+   manifest half of "what is near X" (unloaded cells) waits for WPART-02's manifest and is
+   joined by the WP that owns `WorldPartition` (WPART-04 or WPART-06), as is the system that
+   feeds the index from the ECS.
+8. `bench_sphere_query` in `tests/bench_sphere_query.rs`, recorded through
+   `euc_verify_harness::bench::record` in µs per query.
+
+**Tests.** In `src/spatial.rs`: `query_mask_matches_on_a_shared_bit`,
+`the_index_grid_is_the_world_grid_subdivided`, `the_walk_uses_the_bounds_entries_are_placed_by`,
+`insert_get_update_and_remove_keep_one_entry_per_entity`,
+`a_reused_entity_index_replaces_the_stale_entry`, `nodes_follow_the_entries`,
+`sphere_query_returns_bounds_that_touch_the_sphere`, `queries_filter_by_mask`,
+`box_query_counts_touching_bounds`, `entries_of_every_size_are_found_across_cell_edges`,
+`entries_no_cell_can_hold_are_still_found`,
+`frustum_query_returns_what_the_view_volume_touches`,
+`nearest_picks_the_closest_bounds_within_range`, `nearest_breaks_ties_by_the_lowest_entity`,
+`cell_at_and_cells_overlapping_answer_in_the_world_grid`,
+`a_ray_lists_the_cells_it_crosses_in_order` and `moves_in_a_warm_index_grow_no_buffer`. In
+`tests/spatial.rs`: `every_query_matches_a_brute_force_scan_as_entities_move_and_go` (20,000
+seeded entities, six rounds of moves, mask changes, removals and re-inserts under a new
+generation, about 9,000 queries of the four kinds, each compared with a scan of every entry),
+`queries_match_the_scan_on_other_grids_and_subdivisions` (four more grids),
+`results_do_not_depend_on_the_order_of_changes` (five indexes filled in different orders and by
+a detour give identical results) and `a_ray_lists_exactly_the_cells_it_crosses` (4,000 seeded
+rays against a test of every cell). In `tests/bench_sphere_query.rs`: `the_bench_city_is_dense`
+and the ignored `bench_sphere_query`.
+
+**Settings.** New: `world.index_subdivisions` (0 to 6, default 2), not live: nothing reads a
+game's value until a WP builds the index from a `PartitionConfig`.
+`SpatialIndex::DEFAULT_SUBDIVISIONS` carries the default.
+
+**Done when.** `cargo test -p euc_world`,
+`cargo test --release -p euc_world --test bench_sphere_query -- --ignored --nocapture` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No `HashMap` or `HashSet`, and no result that depends on insertion order. The
+property test fails if a walk tests a cell's own bounds in place of its loose bounds. A query
+cannot panic on any `f64` or overflow its stack on a 16-level grid. The bench city and its
+filter are a fair reading of "dense city".
+
+**Built (review).** As above. Provisional on: WPART-01 (review). Choices made here, for a
+person to confirm:
+- **In-house, not `rstar`.** The outline allowed wrapping `rstar` for v1. This is the pooled,
+  incremental loose quadtree the module spec's v2 asks for, so no third-party crate is added
+  and WPART-16 keeps only its HLOD and GPU work. The module spec's v1 row and its `rstar` row
+  still name `rstar`; they are left for a person to update.
+- **The tree is finer than the streaming grid.** Leaves are 32 m under 128 m cells by default
+  (`world.index_subdivisions` = 2). Measured on the bench city under callgrind, 1 to 4
+  subdivisions cost about 52, 34, 33 and 43 thousand instructions per query; 2 and 3 are
+  level, and 2 mispredicts half as many branches.
+- **Types the sketch names but nothing had defined.** `QueryMask` is 32 game-defined bits and a
+  filter matches an entry that shares one. `Frustum` became `WorldFrustum`, six planes in `f64`
+  world space, because `euc_math` has no frustum. The plane test is the usual conservative
+  one, so a box just outside a corner of the volume can be returned.
+- **The trait.** `entities_in_box` and `cells_along_ray` are added. `interior_at`, `portals`,
+  `portal_openness` and `cell_membership` are left off until WPART-15 and WPART-17 can answer
+  them, not given empty bodies. Every query clears `out`. `cells_overlapping` lists every
+  level; it narrows to the manifest's cells when the manifest is joined.
+- **Order.** Entity lists are sorted by `Entity::to_bits` (generation, then index): `Entity`
+  has no `Ord`.
+- **No per-update allocation** holds once buffers fit the working set: buffers only grow, and
+  a test asserts that a warm index grows none over 16,000 moves and 400 re-inserts. The crate
+  forbids `unsafe`, so the test reads the index's own growth counter, not the allocator.
+- **Left for the WP that joins them (WPART-04 or WPART-06):** the manifest for unloaded cells,
+  the ECS system that feeds the index, `WorldPartition::spatial()`, and reading
+  `world.index_subdivisions`.
+- **The bench.** A 2,048 m square with 600 entities per streaming cell (153,600: 70% props,
+  20% people, 8% vehicles, 2% buildings), inserted cell by cell as activation would, and 1,000
+  seeded 50 m queries for people and vehicles, about 80 results each. On the cloud container
+  this was built in (a shared 2.3 GHz Xeon, not the reference machine) the median was 6.0 to
+  6.9 µs per query over four runs: over the 4 µs target and under the 10 µs hard limit. The
+  same query with no filter returns about 290 entities and took about 11 µs there, much of
+  it the sort. The baseline file is unchanged.
+
+Still open:
+- Person check: run `bench_sphere_query` on the reference machine and record its baseline in
+  `verify/baselines/reference/euc_world.json` (a protected path). If it misses the 4 µs
+  target there, the next steps are a tighter node test (content bounds) and smaller entries.
+- Person check: confirm that the budget row means a filtered query (people and vehicles, about
+  80 results), or say what "dense city" should return.
 
 ### WPART-13 Persistence hooks
 
@@ -378,8 +582,11 @@ reports) with contract tests. Editor panels are world-editor WPs.
 |---|---|---|---|
 | P5 | L | WPART-12, WPART-09 | todo |
 
-**Scope.** Replace `rstar` with an incremental index; HLOD with baked atlases and night emissive
-masks; GPU screen-size estimation for desirability.
+**Scope.** HLOD with baked atlases and night emissive masks; GPU screen-size estimation for
+desirability. The incremental in-house index this WP was also to build came with WPART-12, which
+did not wrap `rstar`; what is left of it here is tuning against the P5 city (a tighter node
+test, smaller entries) if the reference machine's `bench_sphere_query` asks for it, so the size
+below is likely high.
 
 **Spec.** Evolution path v2.
 
