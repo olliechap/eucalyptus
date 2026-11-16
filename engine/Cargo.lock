@@ -1731,6 +1731,7 @@ dependencies = [
  "blake3",
  "euc_math",
  "euc_reflect",
+ "euc_verify_harness",
  "ron",
  "serde",
  "thiserror 2.0.21",
