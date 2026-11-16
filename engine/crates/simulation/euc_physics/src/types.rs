@@ -182,7 +182,8 @@ pub enum ShapeRef {
         #[serde(with = "serde_math::vec3")]
         half_extents: Vec3,
     },
-    /// Along local Y.
+    /// Along local Y. The cooker never emits one, but a game's code or data can place one, and a
+    /// capsule's contact with a level cylinder whose axis lies inside it is not exact (PHYS-26).
     Cylinder {
         half_height: f32,
         radius: f32,

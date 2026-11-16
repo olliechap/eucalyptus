@@ -40,6 +40,18 @@
 
 > Resolution (delegated review, 2026-11-14; `reviews/acht12-plan-review.md` A2, `reviews/phys22-plan-review.md` C8): one PR with PHYS-22 in two commits, each behind its own `test-faults` switch; with both switches on every value is main's before them. A client and server built either side of the change see corrections in pinches; no wire revision.
 
+**Done (a capsule's contact on its core segment, PHYS-24, review).** parry's `query::contact` runs GJK on a capsule's whole support map, so once the capsule's skin overlaps a box or hull by any amount the result comes from EPA: at 0.1 to 5 mm deep it gave 14 of 1,080 cases against a tall cuboid and 68 of 1,080 against a hull box up to 90° off (a `+Y` normal, a 4 cm push upwards). `SceneQuery`'s contacts for a character capsule against anything but another capsule now query the capsule's core segment with the prediction plus its radius and take the radius off, as rapier's narrow phase does; below 1 cm from the core, a box or hull hands over to the whole capsule, which is exact there. Every C5 contact and sweep row is exact (`ci-logs/phys24-core-measure.md`). GJK in `f32` also loses accuracy with the size of the shape: every cuboid is therefore clipped to the part of it near the capsule (its own axes, the real faces kept exact), and every hull is queried in its own frame built in `f64` (`local_frame.rs`, `+ − × ÷` and conversions only), so a box of any size from 0.5 m to 5 km is within 2.2e-7 m and a hull at the cap within 2.3e-6 m (`ci-logs/phys24-cuboid-clip.md`). A hull over 10 m of half-extent (`MAX_HULL_HALF_EXTENT_M`), alone or as a compound's part, is refused by the cooker and at `attach_collider` (`HullTooLarge`, `PhysicsError::InvalidShape`); cuboids are never capped. A triangle mesh, height field or compound that reaches past 35 m from its own origin draws a load-time warning and is counted (`PhysicsWorld::far_composites`): its parts are still queried in its own frame (PHYS-29). Projectile sweeps and overlaps are unchanged and measured (`ci-logs/phys24-entry-points.md`; PHYS-27, PHYS-28). A level cylinder with its axis inside the capsule is not exact on either path (PHYS-26). Switches: `set_core_query_off` (`EUC_PHYSICS_BEFORE=phys24`) and `set_cuboid_clip_off` (`clip`).
+
+> Resolution (delegated review, 2026-11-16; `reviews/phys24-plan-review.md` with Addenda 1 to 3), not Decided: the character capsule's contacts are computed on its core segment with its radius as a margin, as rapier's narrow phase does, and capsule pairs keep PHYS-22's segment helper. Every cuboid is clipped to the box near the query, with no size threshold. Every hull is queried in a frame built in `f64`, and a composite's parts will be (PHYS-29). Hulls are capped at 10 m of largest half-extent and refused over it, at cook and at registration. The character controller makes no shape casts (PHYS-25 PR B). Until PHYS-29 lands, a contact on a triangle mesh, height field or compound loses up to about 2.9e-7 m per metre of its distance from the composite's local origin; S4's 1e-5 m is reached at about 35 m, where the load warning starts:
+
+> | contact's distance from the composite's origin | worst measured error (m) |
+> |---|---|
+> | 3.4 m (inside a 10 m mesh) | 6.0e-7 |
+> | 25 m (a 50 m mesh's edge) | 5.3e-6 |
+> | 50 m (a 100 m mesh's edge) | 1.2e-5 |
+> | 100 m (a 200 m mesh's edge) | 1.9e-5 |
+> | 141 m (a 200 m mesh's corner) | 1.7e-5 |
+
 **Done (the collider-posing point and the first-step hold, NETC-20, review).** `PhysicsPlugin` adds an empty marker system, `physics.pose_colliders` (`POSE_COLLIDERS`), before `physics.sync_in`. It is the one place a collider's pose is set from another entity's for this tick's step: a system that poses hit zones, sockets or volumes attached to a pawn is added with `add_system_between(POSE_COLLIDERS, SYNC_IN, ..)` on every side, networked or not, and whatever moves the entities it follows (gameplay's movement, netcode's server step, a client's `gameplay_net.follow_pawns`) runs before the marker. The marker writes what the syncs write, so the parallel executor keeps it in place. `PhysicsWorld::hold_first_step(entity)` leaves the dynamic body the next sync creates for `entity` out of the step that follows (disabled for that one step, so it keeps its pose and velocity and nothing collides with it), as if it were created after the step. Only a dynamic body is held, a request is used once, one the next step finds unused is dropped, and the held set is sorted. Netcode's server asks it for what its step spawns (see prediction and lag compensation). `sync_out` still writes a kinematic body's pose back over its `WorldTransform`; for a pawn the server steps that pose is now the step's own, round-tripped through physics' f32 frame and a re-normalised quaternion (within 0.2 µm on the hit-registration scene). Tests: `a_held_body_is_left_out_of_its_first_step_only` (`tests/physics.rs`).
 
 **Done (projectile sweeps, PHYS-03).** `SceneQuery::sweep_projectiles` sweeps a batch of `Projectile`s (start, velocity, radius, dt) along their whole move for the tick and reports each one's first hit, in input order; a point projectile is a ray and a ball is a shape cast, so a thin wall stops it at any speed (the tests fire at 1,000 and 20,000 m/s through 1 cm walls). The batch runs in Morton order of the start points and keeps its order buffer per thread, so a warm batch allocates nothing beyond `out`. `sweep_projectile` is one of them. `bench_projectile_sweeps` is the budget row's benchmark; on a 4-vCPU cloud VM against 50 large walls it runs far over the row (about 24 ms), so the number needs the reference machine and a city scene before it means much.
@@ -162,6 +174,18 @@ world-partition grid, each with an `f64` origin (`WorldPos`) and local `f32` coo
 Each region's origin sits at its centre, so local coordinates stay within about 1.1 km (1,024 m
 plus the 64 m margin), where `f32` rounding error is ≤ 0.06 mm (math's island-relative row),
 inside the 0.1 mm world target.
+
+What a character mover may assume about distance from the local origin (PHYS-24, PHYS-25):
+with the default 2,048 m region, a pawn is at most about 1,088 m from its region's origin. At
+that distance an `f32` position is rounded by up to about 6e-5 m, which is close to the mover's
+τ (1e-4 m). PHYS-24's contact query is exact to 5.7e-7 m against the `f32` poses it is given, at
+offsets of 0, 100 m and 1 km (`ci-logs/phys24-distance-accuracy.md`). The rounding of the pose
+itself is not the query's error, and the mover has to allow for it. A larger
+`physics.region_size_m` (up to 8,192 m) puts a pawn up to about 4.2 km out, where the rounding
+is up to about 2.4e-4 m, which is more than τ. The mover's guarantees hold only within the
+default region size. Against a triangle mesh, height field or compound, the query adds up to about 2.9e-7 m
+per metre of the contact's distance from the composite's own origin until PHYS-29 queries its
+parts in a local frame (the PHYS-24 Resolution above has the table).
 
 ```text
 WorldPartition cells (128 m)          Physics regions (2 km, aligned)
