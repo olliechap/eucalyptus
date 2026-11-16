@@ -30,6 +30,7 @@
             default: "",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -42,6 +43,7 @@
             default: "",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -56,6 +58,7 @@
             unit: "°",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Celestial model",
         ),
         (
