@@ -1327,10 +1327,11 @@ impl PhysicsWorld {
             ShapeRef::Cooked(cooked) => self.cooked_shape(cooked)?,
             shape => shared_shape(shape)?,
         };
-        // PHYS-24: a hull over the cap is refused, logged with the same text; a composite far
-        // from its origin is only warned about.
+        // PHYS-24: a hull over the cap is refused, logged with the same text; a composite or
+        // hull far from its origin is only warned about. Both name the entity and the body.
+        let whose = || format!("entity {:?}, body {:?}", desc.entity, body);
         if let Err(e) = crate::convert::check_hulls(&*shape) {
-            let why = e.to_string();
+            let why = format!("{}: {e}", whose());
             tracing::warn!("physics refused a collider: {why}");
             return Err(PhysicsError::InvalidShape(why));
         }
@@ -1338,7 +1339,8 @@ impl PhysicsWorld {
             && reach > crate::convert::COMPOSITE_WARN_M
         {
             tracing::warn!(
-                "physics: a collider reaches {reach} m from its own origin; contacts on it lose about 2.9e-7 m per metre past {} m until its parts are queried in a local frame (PHYS-24)",
+                "physics: a collider ({}) reaches {reach} m from its own origin; contacts on it lose about 2.9e-7 m per metre past {} m until its parts are queried in a local frame (PHYS-29)",
+                whose(),
                 crate::convert::COMPOSITE_WARN_M
             );
         }
@@ -1442,9 +1444,9 @@ impl PhysicsWorld {
         Ok(shape)
     }
 
-    /// How many of the world's colliders are triangle meshes, height fields or compounds that
-    /// reach past `COMPOSITE_WARN_M` (35 m) from their own origin: each drew a load-time warning
-    /// (PHYS-24).
+    /// How many of the world's colliders are triangle meshes, height fields, compounds or hulls
+    /// that reach past `COMPOSITE_WARN_M` (35 m, to the farthest corner of their local bounds)
+    /// from their own origin: each drew a load-time warning (PHYS-24, until PHYS-29).
     pub fn far_composites(&self) -> usize {
         self.state
             .colliders

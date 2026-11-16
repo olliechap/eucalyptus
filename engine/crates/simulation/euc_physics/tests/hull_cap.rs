@@ -82,25 +82,32 @@ fn a_hull_at_the_cap_is_registered_and_one_over_it_is_refused() {
     .unwrap();
     attach(&mut w, cooked(&CookedShape::Convex(at))).unwrap();
     let over = box_hull([0.0; 3], [0.5, 2.0, cap + 0.01]);
-    let why = refusal(attach(
-        &mut w,
-        ShapeRef::ConvexHull {
-            points: points(&over),
-        },
-    ));
-    assert_eq!(
-        why,
-        "convex hull half-extent 10.01 m is over the 10 m cap; contacts against it would not be \
-         exact, so build it from boxes or as a triangle mesh"
+    let text = "convex hull half-extent 10.01 m is over the 10 m cap; contacts against it would \
+                not be exact, so build it from boxes or as a triangle mesh";
+    let over_ref = ShapeRef::ConvexHull {
+        points: points(&over),
+    };
+    // `validate` refuses it with the same text; registration names the entity and the body.
+    match over_ref.validate() {
+        Err(PhysicsError::InvalidShape(why)) => assert_eq!(why, text),
+        other => panic!("validate let an over-cap hull through: {other:?}"),
+    }
+    let why = refusal(attach(&mut w, over_ref));
+    assert!(
+        why.starts_with("entity None, body BodyHandle") && why.ends_with(&format!(": {text}")),
+        "{why}"
     );
     refusal(attach(&mut w, cooked(&CookedShape::Convex(over))));
-    // Off-centre is measured by its own extent, not its distance from the origin.
+    // Off-centre is capped by its own extent, not its distance from the origin, but a hull 40 m
+    // from its own origin is warned about and counted (PR #443's review, F3).
+    assert_eq!(w.far_composites(), 0);
     attach(
         &mut w,
         cooked(&CookedShape::Convex(box_hull([40.0, 0.0, 0.0], [1.0; 3]))),
     )
     .unwrap();
     assert_eq!(w.stats().colliders, 3);
+    assert_eq!(w.far_composites(), 1);
 }
 
 #[test]
@@ -113,7 +120,8 @@ fn a_compound_with_one_hull_part_over_the_cap_is_refused_and_named() {
     let why = refusal(attach(&mut w, cooked(&CookedShape::Compound(parts))));
     // The part is numbered in the loaded shape's canonical order, not the order written.
     assert!(
-        why.starts_with("part ")
+        why.starts_with("entity None, body BodyHandle")
+            && why.contains(": part ")
             && why.contains(": convex hull half-extent 12 m is over the 10 m cap"),
         "{why}"
     );
@@ -154,4 +162,19 @@ fn a_composite_far_from_its_origin_is_counted_not_refused() {
     )
     .unwrap();
     assert_eq!(w.far_composites(), 2);
+    // Reach is the farthest corner, not the largest coordinate: a corner at (30, 0, 30) is
+    // 42 m out.
+    attach(
+        &mut w,
+        ShapeRef::TriMesh {
+            vertices: vec![
+                Vec3::new(20.0, 0.0, 20.0),
+                Vec3::new(30.0, 0.0, 20.0),
+                Vec3::new(30.0, 0.0, 30.0),
+            ],
+            indices: vec![[0, 2, 1]],
+        },
+    )
+    .unwrap();
+    assert_eq!(w.far_composites(), 3);
 }

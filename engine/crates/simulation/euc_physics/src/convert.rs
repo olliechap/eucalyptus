@@ -202,25 +202,30 @@ pub(crate) fn check_hulls(
     }
 }
 
-/// A composite collider's parts are queried in its own frame until PHYS-24's composite rebase
-/// lands, and lose about 2.9e-7 m of contact accuracy per metre from its origin
-/// (`ci-logs/phys24-cuboid-clip.md`): past this distance a load-time warning names it.
+/// A composite collider's parts, and a hull's points, are queried in the shape's own frame
+/// until PHYS-29's rebase, and lose about 2.9e-7 m of contact accuracy per metre from its
+/// origin (`ci-logs/phys24-cuboid-clip.md`): past this distance a load-time warning names it.
 pub(crate) const COMPOSITE_WARN_M: f32 = 35.0;
 
-/// How far a triangle mesh, height field or compound reaches from its own origin, or `None`
-/// for any other shape.
+/// How far a triangle mesh, height field, compound or hull reaches from its own origin (the
+/// farthest corner of its local AABB), or `None` for any other shape. A small hull far from its
+/// own origin, as a level-chunk export leaves it, has the same effect as a large composite
+/// (PR #443's review, F3).
 pub(crate) fn composite_reach(shape: &dyn rapier3d::parry::shape::Shape) -> Option<f32> {
     if shape.as_trimesh().is_none()
         && shape.as_heightfield().is_none()
         && shape.as_compound().is_none()
+        && shape.as_convex_polyhedron().is_none()
+        && shape.as_round_convex_polyhedron().is_none()
     {
         return None;
     }
     let aabb = shape.compute_local_aabb();
-    Some(
-        [aabb.mins, aabb.maxs]
-            .iter()
-            .flat_map(|v| [v.x.abs(), v.y.abs(), v.z.abs()])
-            .fold(0.0, f32::max),
-    )
+    let far = |lo: f32, hi: f32| lo.abs().max(hi.abs());
+    let (x, y, z) = (
+        far(aabb.mins.x, aabb.maxs.x),
+        far(aabb.mins.y, aabb.maxs.y),
+        far(aabb.mins.z, aabb.maxs.z),
+    );
+    Some((x * x + y * y + z * z).sqrt())
 }

@@ -425,7 +425,10 @@ mod tests {
     /// segment's (world). The segment's distance to a box is convex along it, so a ternary
     /// search finds the minimum.
     fn exact(pose: &Pose, half: Vector, a: D3, b: D3) -> (f64, D3) {
-        let t = d(pose.translation);
+        let t = add(
+            d(pose.translation),
+            reference(pose.rotation, d(SHIFT.with(|s| s.get())), false),
+        );
         let la = reference(pose.rotation, sub(a, t), true);
         let lb = reference(pose.rotation, sub(b, t), true);
         let h = d(half);
@@ -491,7 +494,10 @@ mod tests {
         offset: Vector,
         w: &mut Worst,
     ) {
-        let fw = *pose * feature;
+        // A shape whose own origin is `SHIFT` from the graded box's centre (box-local): the box
+        // is where the shape's points are, `R·SHIFT` from the pose, exactly in `f64`.
+        let shift = reference(pose.rotation, d(SHIFT.with(|s| s.get())), false);
+        let fw = *pose * feature + f(shift);
         let ow = pose.rotation * out;
         let reach = R + HH * ow.y.abs();
         let at = Pose::from_translation(offset + fw + ow * (reach + gap));
@@ -823,6 +829,35 @@ mod tests {
             }
         }
         p
+    }
+
+    thread_local! {
+        /// Where the graded shape's own origin is, box-local, from the graded box's centre:
+        /// zero but in `far_hull_row`.
+        static SHIFT: std::cell::Cell<Vector> = const { std::cell::Cell::new(Vector::ZERO) };
+    }
+
+    #[test]
+    #[ignore = "a measurement: cargo test -p euc_physics --lib far_hull_row -- --ignored --nocapture"]
+    fn far_hull_row() {
+        // PR #443's review, F3: a 2 m hull whose points sit 10, 20, 40 and 80 m from its own
+        // origin (a level-chunk export), graded as S5 grades the box it is.
+        use rapier3d::parry::shape::ConvexPolyhedron;
+        println!("| 2 m cube hull, its points this far from its own origin (m) | cases | missed | worst |dist error| (m) | in the band (m) | worst normal (deg) |");
+        println!("|---|---|---|---|---|---|");
+        let half = Vector::splat(1.0);
+        for far in [0.0f32, 10.0, 20.0, 40.0, 80.0] {
+            let c = Vector::new(far * 0.6, 0.0, -far * 0.8);
+            let points: Vec<Vector> = box_points(half).into_iter().map(|p| p + c).collect();
+            let hull = ConvexPolyhedron::from_convex_hull(&points).unwrap();
+            SHIFT.with(|s| s.set(c));
+            let w = sweep_on(Some(&hull), half, 3);
+            SHIFT.with(|s| s.set(Vector::ZERO));
+            println!(
+                "| {far} | {} | {} | {:.2e} | {:.2e} | {:.3} |",
+                w.cases, w.missed, w.dist, w.band, w.deg
+            );
+        }
     }
 
     #[test]
