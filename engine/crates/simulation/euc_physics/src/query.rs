@@ -310,6 +310,30 @@ pub(crate) fn core_contact(
     // shallow overlap and bring back EPA at a near touch. Only the character capsule (0.33 m)
     // comes here (PR #443's review, ruling 2).
     debug_assert!(capsule.radius > 4.0 * CORE_HANDOVER, "{capsule:?}");
+    // A round cuboid or round hull is its inner shape with the border added to the capsule's
+    // radius: parry's segment query against the round shape itself can return no contact with
+    // the segment 1e-4 m from it (PR #443's recheck, `within_the_handover_the_push_is_along_the_face`),
+    // and the inner shape then takes the clip or the hull frame. The points go back to each
+    // shape's own surface.
+    if crate::local_frame::clips() {
+        let inner = if let Some(s) = shape2.as_round_cuboid() {
+            Some((&s.inner_shape as &dyn Shape, s.border_radius))
+        } else {
+            shape2
+                .as_round_convex_polyhedron()
+                .map(|s| (&s.inner_shape as &dyn Shape, s.border_radius))
+        };
+        if let Some((inner, border)) = inner {
+            let grown = Capsule {
+                segment: capsule.segment,
+                radius: capsule.radius + border,
+            };
+            let mut c = core_contact(at, &grown, pose2, inner, prediction)?;
+            c.point1 -= c.normal1 * border;
+            c.point2 += c.normal2 * border;
+            return Some(c);
+        }
+    }
     // A cuboid, alone or as a compound's part, on a sub-box near the capsule, and a hull in its
     // own frame built in `f64` (PHYS-24's Addenda 2 and 3): far support points and a rounded
     // relative pose cost GJK accuracy in `f32`.
@@ -1867,6 +1891,35 @@ mod core_tests {
     }
 
     #[test]
+    fn within_the_handover_the_push_is_along_the_face() {
+        // PR #443's review, F9: the handover itself. With the segment within 1e-3 m of the face,
+        // on either side, the core alone loses the face's normal (17.6° on a cuboid, 180° on a
+        // hull, `ci-logs/phys24-handover-scan.txt`); the whole capsule's query does not. Covers
+        // `core_steps`' handover (cuboid, hull) and `core_contact`'s own (round cuboid).
+        for core_distance in [1e-3f32, 1e-4, 3e-5, 1e-5, -1e-5, -1e-4, -1e-3] {
+            let round_hull: Box<dyn Shape> = Box::new(RoundShape {
+                inner_shape: ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(
+                    0.45, 2.0, 2.0,
+                )))
+                .unwrap(),
+                border_radius: 0.05,
+            });
+            for (label, shape, half_x) in
+                walls().into_iter().chain([("round hull", round_hull, 0.5)])
+            {
+                if label == "trimesh wall" {
+                    continue;
+                }
+                let p = deep(core, &*shape, half_x, R - SKIN - core_distance);
+                assert!(
+                    p.none == 0 && p.through == 0 && p.deg <= 0.1,
+                    "{label} at core distance {core_distance}: {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_two_paths_agree_where_one_hands_over_to_the_other() {
         // At the handover, where the core's distance crosses `CORE_HANDOVER`, the core and the
         // whole capsule's query agree within the C10 tolerance, so a pawn crossing it sees no
@@ -2430,6 +2483,9 @@ mod core_tests {
                     c.point1.x,
                     c.point1.y,
                     c.point1.z,
+                    c.point2.x,
+                    c.point2.y,
+                    c.point2.z,
                 ] {
                     h.update(&v.to_bits().to_le_bytes());
                 }
@@ -2441,7 +2497,7 @@ mod core_tests {
         );
         assert_eq!(
             h.finalize().to_hex().as_str(),
-            "495026dcd91bd460efccaee667a0f26e042e418d16006b0af3434811154ac652"
+            "9a58046c777e1cbf5b74eff851d7906a6ab6d24e3e2e7c21e945529bd277f2c6"
         );
     }
 

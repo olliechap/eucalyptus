@@ -848,7 +848,10 @@ fixed-input regression tests; no PR has to change them.
   segment, loosened by the radius, the prediction and `M_DEEP` (1 m), with the real faces
   exact, widened deep inside a box to the nearest real face; every hull is queried in its
   own frame built in `f64` with the rotation normalised (`local_frame.rs`), and a compound's
-  parts one by one, culled by their bounds, the nearest reported with its part index. Boxes
+  parts one by one, culled by their bounds, the nearest reported with its part index. A round
+  cuboid or round hull goes through its inner shape with the border added to the radius
+  (parry's segment query against the round shape gave no contact 1e-4 m from it, found by
+  `within_the_handover_the_push_is_along_the_face` at the fix head). Boxes
   from 0.5 m to 5 km are within 2.1e-7 m and hulls at the 10 m cap within 2.6e-6 m, graded
   against an independent reference rotation (`ci-logs/phys24-cuboid-clip.md`). Hulls over
   10 m of half-extent are refused at cook, by `ShapeRef::validate` and at `attach_collider`,
@@ -863,7 +866,9 @@ fixed-input regression tests; no PR has to change them.
   (`ci-logs/phys24-entry-points.md`); filed as PHYS-27 and PHYS-28.
 - A thin trimesh wall can still be pushed through from a deep overlap, as before; the core
   query does not change it.
-- Pins: the core-results hash, the new local-frame hash (the same in debug and release) and
+- Pins: the core-results hash (moved again at the review's fix head by F1, F2 and the round
+  shapes' inner-shape route, and now hashing `point2` too), the new local-frame hash (the same
+  in debug and release) and
   the wedge pinch (5.4e-7 m in x and 3.0e-6 m in z from the core query, then 2.2e-8 and
   7.5e-8 m from the clip, each kept under its switch). No other pin in the workspace moved.
   Expected to move again in PHYS-29: none of today's pins (no pinned test has a composite in
