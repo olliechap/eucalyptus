@@ -302,11 +302,7 @@ mod tests {
     }
 
     fn source(pos: WorldPos, priority: SourcePriority) -> PlannerSource {
-        PlannerSource {
-            position: pos,
-            priority,
-            radius_scale: 1.0,
-        }
+        PlannerSource::new(pos, priority)
     }
 
     fn player(x: f64, y: f64, z: f64) -> PlannerSource {
@@ -479,31 +475,34 @@ mod tests {
         let broken = player(f64::NAN, 0.0, 0.0);
         let lost = player(0.0, f64::INFINITY, 0.0);
         assert_eq!(policy.primary_source(&[]), None);
-        assert_eq!(policy.primary_source(&[broken, lost]), None);
-        assert_eq!(policy.primary_source(&[editor, camera]), Some(&camera));
+        assert_eq!(policy.primary_source(&[broken.clone(), lost.clone()]), None);
         assert_eq!(
-            policy.primary_source(&[editor, camera, cinematic]),
+            policy.primary_source(&[editor.clone(), camera.clone()]),
+            Some(&camera)
+        );
+        assert_eq!(
+            policy.primary_source(&[editor.clone(), camera.clone(), cinematic.clone()]),
             Some(&cinematic)
         );
         let all = [
             editor,
-            broken,
+            broken.clone(),
             far_player,
             camera,
-            near_player,
+            near_player.clone(),
             cinematic,
-            lost,
+            lost.clone(),
         ];
         assert_eq!(policy.primary_source(&all), Some(&near_player));
         // Any order gives the same answer.
-        let mut reversed = all;
+        let mut reversed = all.clone();
         reversed.reverse();
         assert_eq!(policy.primary_source(&reversed), Some(&near_player));
         // Two players the same distance away: the tie is broken by position, not by order.
         let east = player(700.0, 0.0, 0.0);
         let west = player(-700.0, 0.0, 0.0);
         assert_eq!(
-            policy.primary_source(&[east, west]),
+            policy.primary_source(&[east.clone(), west.clone()]),
             policy.primary_source(&[west, east])
         );
         // A broken source does not move the origin; nor does having none.

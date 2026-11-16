@@ -8,11 +8,7 @@ use euc_world::{
 };
 
 fn player(pos: DVec3) -> [PlannerSource; 1] {
-    [PlannerSource {
-        position: WorldPos(pos),
-        priority: SourcePriority::Player,
-        radius_scale: 1.0,
-    }]
+    [PlannerSource::new(WorldPos(pos), SourcePriority::Player)]
 }
 
 /// A seeded path: a vehicle that turns, climbs, changes speed up to `max_step_m` a tick and,
