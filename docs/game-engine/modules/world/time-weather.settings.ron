@@ -16,6 +16,7 @@
             default: 120.0,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

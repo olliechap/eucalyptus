@@ -92,6 +92,12 @@
         // Cook-only generation nodes (erosion, city layout); tools and the cook farm link it, a
         // game never does (procedural-generation spec, Crate(s); PROC-01).
         "euc_procgen_nodes_offline": 3,
+        // World partition: the cell grid, and later streaming, HLOD and origin rebasing (world
+        // partition spec, Crate(s); WPART-01).
+        "euc_world": 3,
+        // World partition's cook side: cell assignment, and later the manifest writer and the HLOD
+        // builder (world partition spec, Crate(s); WPART-01).
+        "euc_world_cook": 3,
         // The audio engine's world adapter: listener and emitters from the ECS, and acoustic rays
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
@@ -229,6 +235,9 @@
         ("euc_asset_pipeline", "euc_asset_db"),
         ("euc_asset_pipeline", "euc_io"),
         ("euc_io", "euc_asset_db"),
+        // The cook sorts objects into euc_world's cells and writes the manifest it reads (world
+        // partition spec, Crate(s)). euc_world never depends on its cook.
+        ("euc_world_cook", "euc_world"),
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
