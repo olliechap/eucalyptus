@@ -1,0 +1,102 @@
+//! The kernel plugin: the world clock moves once a fixed tick (WTHR-01).
+
+use std::sync::{Arc, Mutex};
+
+use euc_ecs::World;
+use euc_kernel::{App, EnginePlugin, FramePhase};
+
+use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
+use crate::EnvError;
+
+/// The plugin's name in the app.
+pub const WEATHER_PLUGIN: &str = "weather";
+
+/// The order of the weather callback in `FramePhase::Tick`: after physics has recorded the
+/// previous poses (-100) and before netcode (-10) and the world's own schedule, so every
+/// system of a tick reads that tick's game time.
+pub const WEATHER_TICK_ORDER: i32 = -50;
+
+/// One fixed tick of time and weather on `world`: the clock moves by `nominal_tick_dt` seconds
+/// of tick time (`1 / tick_rate`). This is what the plugin calls; a world stepped without a
+/// kernel app (a headless ECS run, a test) calls it once a tick before its schedule.
+pub fn tick_weather(world: &mut World, nominal_tick_dt: f64) {
+    if let Some(clock) = world.resource_mut::<WorldClock>() {
+        clock.advance(nominal_tick_dt);
+    }
+}
+
+/// Puts time and weather's resources in `world` where they are absent, and registers the
+/// reflected ones, so the clock is readable by path. A resource already there is left as it is.
+pub fn install_weather(world: &mut World, clock: WorldClock) {
+    if world.resource::<WorldClock>().is_none() {
+        world.insert_resource(clock);
+    }
+    if world.resource::<SeasonCalendar>().is_none() {
+        world.insert_resource(SeasonCalendar::default());
+    }
+    world.register_reflect_resource::<WorldClock>();
+    world.register_reflect_resource::<SeasonCalendar>();
+}
+
+/// Time and weather under the kernel's frame loop. Servers and clients both install it.
+pub struct WeatherPlugin {
+    world: Arc<Mutex<World>>,
+    clock: WorldClock,
+}
+
+impl WeatherPlugin {
+    /// The plugin with the default clock (midnight of day 1, year 0, at `env.time_scale`'s
+    /// default). A [`WorldClock`] already in the world wins over it.
+    pub fn new(world: Arc<Mutex<World>>) -> Self {
+        Self {
+            world,
+            clock: WorldClock::default(),
+        }
+    }
+
+    /// The plugin for a game's resolved settings: the clock it inserts runs at the game's
+    /// `env.time_scale`.
+    pub fn from_settings(
+        world: Arc<Mutex<World>>,
+        values: &euc_reflect::settings::Resolved,
+    ) -> Result<Self, EnvError> {
+        let mut plugin = Self::new(world);
+        if let Some(scale) = time_scale_setting(values)? {
+            plugin.clock.time_scale = scale;
+        }
+        Ok(plugin)
+    }
+
+    /// The clock the plugin inserts when the world has none.
+    pub fn with_clock(mut self, clock: WorldClock) -> Self {
+        self.clock = clock;
+        self
+    }
+}
+
+impl EnginePlugin for WeatherPlugin {
+    fn name(&self) -> &'static str {
+        WEATHER_PLUGIN
+    }
+
+    fn build(&self, app: &mut App) {
+        if let Ok(mut world) = self.world.lock() {
+            install_weather(&mut world, self.clock);
+        }
+        let world = Arc::clone(&self.world);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Tick,
+            WEATHER_TICK_ORDER,
+            "weather.tick",
+            move |ctx| {
+                // The nominal tick, not `ctx.clock.tick_dt()`: that carries a client's
+                // clock-sync nudge, and tick `n` must be the same game time on every machine.
+                let dt = 1.0 / f64::from(ctx.clock.tick_rate());
+                // A poisoned lock means a panic elsewhere this tick; skip it.
+                if let Ok(mut world) = world.lock() {
+                    tick_weather(&mut world, dt);
+                }
+            },
+        );
+    }
+}
