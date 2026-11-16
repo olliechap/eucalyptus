@@ -15,7 +15,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`) names `change`: every thread then starts with that change switched off, so
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
 fn before(change: &str) -> bool {
@@ -38,6 +38,7 @@ thread_local! {
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("triclip"));
     static REBASED: Cell<u64> = const { Cell::new(0) };
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
+    static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -301,4 +302,14 @@ pub fn composite_queries() -> impl FnMut() -> usize {
         }
         found
     }
+}
+
+/// Turns PHYS-29's D28 off on this thread (`true`), or back on: a composite's rebased parts then
+/// hand over to the whole capsule within `CORE_HANDOVER` of the core, part by part, as before it.
+pub fn set_handover_off(off: bool) -> bool {
+    HANDOVER_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn handover_off() -> bool {
+    HANDOVER_OFF.with(Cell::get)
 }

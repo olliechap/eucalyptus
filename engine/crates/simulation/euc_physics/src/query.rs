@@ -243,6 +243,17 @@ fn capsule_pairs() -> bool {
 /// both are exact from 1e-3 m to 0.1 m, and the handover sits in the middle of that range.
 pub(crate) const CORE_HANDOVER: f32 = 1e-2;
 
+/// The core gap above which the core query is exact at faces, edges and corners alike (PHYS-29,
+/// D29 and Amendment 3 of `reviews/phys29-plan-review.md`): three times the smallest gap at which
+/// every measured row met PHYS-24's bars against an independent `f64` reference
+/// (`ci-logs/phys29-m4-epsilon.log`: cuboids 0.5 m to 5 km, a hull at the 10 m cap, hulls in a
+/// compound, both round forms, a mesh triangle's face, edge and corner, offsets 0 and 500 m,
+/// tilts 0 to 60°, 24 yaws, predictions 0.04 and 0.1). Every row passes at 1e-3; the first to
+/// miss below it is the hull at the 10 m cap, 0.11° to 0.18° at 5e-4. A composite whose nearest
+/// part's core is at least this far takes its parts' core results (D28); PHYS-30 is to use the
+/// same constant for single shapes (D30).
+pub(crate) const CORE_EXACT_GAP: f32 = 3e-3;
+
 /// Whether `core_contact` hands a deep contact against `shape` over to parry's general path.
 /// The rule: shapes with flat faces hand over, and every other shape stays on the core.
 /// - Flat-faced: a cuboid, a convex hull, their rounded forms, a triangle, a triangle mesh, a
@@ -350,8 +361,31 @@ pub(crate) fn core_contact(
         );
     }
     // A triangle mesh, height field or compound: part by part in a frame centred on the query
-    // (PHYS-29).
-    if let Some(c) =
+    // (PHYS-29). Each part's core result while the nearest part's core is at least
+    // `CORE_EXACT_GAP` away; nearer than that, or with the segment inside a part, PHYS-24's
+    // composite path unchanged, with no rebase (D28). PHYS-24's whole-capsule query is wrong at
+    // a part's edges and corners within its 1 cm band (`ci-logs/phys29-m1-mechanism.log`), and
+    // the core is exact above `CORE_EXACT_GAP` there; below it the core can go through at a
+    // shared vertex, so the composite keeps PHYS-24's result there (owned by PHYS-30).
+    if crate::local_frame::composite::hands_over_by_composite() {
+        if let Some(c) = crate::local_frame::composite_contact(
+            at,
+            capsule,
+            pose2,
+            shape2,
+            prediction,
+            f32::NEG_INFINITY,
+        ) {
+            return match c {
+                Some(c) if c.dist + capsule.radius < CORE_EXACT_GAP => {
+                    crate::local_frame::composite::as_pr1(|| {
+                        core_contact(at, capsule, pose2, shape2, prediction)
+                    })
+                }
+                c => c,
+            };
+        }
+    } else if let Some(c) =
         crate::local_frame::composite_contact(at, capsule, pose2, shape2, prediction, CORE_HANDOVER)
     {
         return c;
@@ -2544,28 +2578,36 @@ mod core_tests {
     #[test]
     fn the_trimesh_core_hash_the_same_on_every_build() {
         // A trimesh wall alone: it takes `core_contact`'s own handover, which no accuracy test
-        // can tell apart (both sides of it are exact there). The one existing pin PHYS-29's
-        // rebase and triangle clip move (PR #443's delta review, G5; PHYS-29's D10): with each
-        // switched off it is the value before it, PHYS-24's with `rebase` off.
+        // can tell apart (both sides of it are exact there). The one existing pin PHYS-29 moves
+        // (PR #443's delta review, G5; PHYS-29's D10 and D25): under `rebase`, `triclip` and
+        // `handover`, recorded with each token off in turn; with `rebase` off it is PHYS-24's.
         let shapes: [(Box<dyn Shape>, f32); 1] = [(Box::new(wall_mesh(4.0)), 0.0)];
         assert_eq!(
             seeded_core_hash(&shapes),
-            "b0e4c6161e7d4b9b854d184075c5ecde1241a53cc9bb0a4b4d40ce606a2aed61"
+            "0bb74a5b4cbcb05d1f5a22ce11142b35e6b59afa77e2ef934b4a43e417209405"
         );
         #[cfg(feature = "test-faults")]
         {
-            let was = crate::faults::set_triclip_off(true);
-            let rebased = seeded_core_hash(&shapes);
-            crate::faults::set_triclip_off(was);
-            let was = crate::faults::set_rebase_off(true);
-            let before = seeded_core_hash(&shapes);
-            crate::faults::set_rebase_off(was);
+            let off = |set: fn(bool) -> bool| {
+                let was = set(true);
+                let h = seeded_core_hash(&shapes);
+                set(was);
+                h
+            };
             assert_eq!(
-                rebased,
-                "82ef74924c41b6cfb90acd8d9f069491fbce6114971405389b8cc721e0761d70"
+                off(crate::faults::set_handover_off),
+                "b0e4c6161e7d4b9b854d184075c5ecde1241a53cc9bb0a4b4d40ce606a2aed61"
             );
             assert_eq!(
-                before,
+                off(crate::faults::set_triclip_off),
+                "7739e2a1a99f6ae0ff77920bf28fb8c2ac3807d955aff09354bb20147dc08a40"
+            );
+            assert_eq!(
+                off(crate::faults::set_hullshift_off),
+                "0bb74a5b4cbcb05d1f5a22ce11142b35e6b59afa77e2ef934b4a43e417209405"
+            );
+            assert_eq!(
+                off(crate::faults::set_rebase_off),
                 "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
             );
         }
@@ -2950,5 +2992,228 @@ mod core_tests {
             worst > 10.0,
             "PHYS-24: parry's general path is now within {worst}° at 1 mm"
         );
+    }
+
+    /// D25's composite floors: a 1 m grid mesh with a vertex shared by six triangles at the
+    /// spot (0, 0), a height field of 1 m cells with the same vertex, and two flush cuboid parts
+    /// with their seam there; each with its top at y = 0 and `offset` added.
+    fn shared_feature_floors(offset: Vector) -> Vec<(&'static str, Box<dyn Shape>, Pose)> {
+        use rapier3d::parry::shape::{Compound, SharedShape};
+        let mut v = Vec::new();
+        for i in 0..=6 {
+            for j in 0..=6 {
+                v.push(Vector::new(-3.0 + j as f32, 0.0, -3.0 + i as f32));
+            }
+        }
+        let id = |i: u32, j: u32| i * 7 + j;
+        let mut t = Vec::new();
+        for i in 0..6 {
+            for j in 0..6 {
+                t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            }
+        }
+        let at = Pose::from_translation(offset);
+        vec![
+            ("trimesh", Box::new(TriMesh::new(v, t).unwrap()), at),
+            (
+                "height field",
+                Box::new(HeightField::new(
+                    Array2::repeat(7, 7, 0.0),
+                    Vector::new(6.0, 1.0, 6.0),
+                )),
+                at,
+            ),
+            (
+                "compound",
+                Box::new(Compound::new(vec![
+                    (
+                        Pose::from_translation(Vector::new(-1.25, -0.5, 0.0)),
+                        SharedShape::cuboid(1.25, 0.5, 2.5),
+                    ),
+                    (
+                        Pose::from_translation(Vector::new(1.25, -0.5, 0.0)),
+                        SharedShape::cuboid(1.25, 0.5, 2.5),
+                    ),
+                ])),
+                at,
+            ),
+        ]
+    }
+
+    /// The capsule over `spot` (relative to the floor's offset) with the lowest end of its core
+    /// `gap` above the top, at tilts 0, 30 and 60° and 24 yaws.
+    fn over_spot(offset: Vector, spot: Vector, gap: f32) -> impl Iterator<Item = Pose> {
+        [0.0f32, 30.0, 60.0].into_iter().flat_map(move |tilt| {
+            (0..24).map(move |k| {
+                let rot = yaw(k as f32 * std::f32::consts::TAU / 24.0)
+                    * Rotation::from_rotation_z(tilt.to_radians());
+                Pose::from_parts(
+                    offset + spot + Vector::Y * (HH * tilt.to_radians().cos() + gap),
+                    rot,
+                )
+            })
+        })
+    }
+
+    const SPOTS: [(&str, Vector); 3] = [
+        ("shared feature", Vector::new(0.0, 0.0, 0.0)),
+        ("face", Vector::new(0.37, 0.0, -0.81)),
+        ("face 2", Vector::new(1.2, 0.0, 0.3)),
+    ];
+
+    #[test]
+    fn composite_rows_near_shared_features_are_exact() {
+        // PHYS-29's D22 and D25 rows: at a core gap of `CORE_EXACT_GAP` and more, every spot
+        // (the vertex of six, the height field's vertex, the compound's seam, two face spots)
+        // at offsets 0 and 500 m meets PHYS-24's bars: the normal straight up within 0.1° (the
+        // floor is flat, so that is exact whatever the f32 placement), the distance within
+        // 2e-7 m of the gap less the radius. PHYS-24's whole-capsule handover was 5° to 67° off
+        // here within 1 cm (`ci-logs/phys29-d14-trace.log`).
+        let mut failed = Vec::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            for (label, shape, pose2) in shared_feature_floors(offset) {
+                // Just above `CORE_EXACT_GAP`: exactly at it, a case whose core distance rounds under
+                // it takes PHYS-24's path, as at any threshold.
+                for gap in [1e-1f32, 3e-2, 1e-2, 5e-3, CORE_EXACT_GAP * 1.01] {
+                    for (spot_label, spot) in SPOTS {
+                        let (mut deg, mut dist) = (0.0f32, 0.0f32);
+                        for at in over_spot(offset, spot, gap) {
+                            let Some(c) = core(&at, &*shape, &pose2) else {
+                                failed.push(format!("{label} {spot_label} {gap}: none"));
+                                continue;
+                            };
+                            let n = c.normal2.normalize_or_zero();
+                            deg = deg.max(n.y.clamp(-1.0, 1.0).acos().to_degrees());
+                            dist = dist.max((c.dist - (gap - (R - SKIN))).abs());
+                        }
+                        if deg > 0.1 || dist > 2e-7 {
+                            failed.push(format!(
+                                "{label} {spot_label} gap {gap} offset {}: {deg}°, {dist} m",
+                                offset.length()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[cfg(feature = "test-faults")]
+    #[test]
+    fn below_the_exact_gap_a_composite_is_phys24s_bit_for_bit() {
+        // D28's attribution: with the nearest part's core under `CORE_EXACT_GAP`, a composite's
+        // contact is PHYS-24's composite path exactly (here: with PHYS-29's rebase switched off,
+        // which is main's), at the shared features and faces, at 0 and 500 m, and with the
+        // compound's parts entered. Bit for bit: distance, normals, points and part index.
+        let bits = |c: Option<pq::Contact>| {
+            c.map(|c| {
+                (
+                    c.dist.to_bits(),
+                    [c.normal1, c.normal2, c.point1, c.point2]
+                        .map(|v| v.to_array().map(f32::to_bits)),
+                    c.subshape1,
+                    c.subshape2,
+                )
+            })
+        };
+        let mut cases = 0;
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            for (label, shape, pose2) in shared_feature_floors(offset) {
+                let mut gaps = vec![2.9e-3f32, 1e-3, 1e-4, 3e-5, 1e-5, 1e-6, 0.0];
+                if label == "compound" {
+                    gaps.extend([-1e-5f32, -1e-3, -1e-2, -(R - SKIN) / 2.0]);
+                }
+                for gap in gaps {
+                    for (spot_label, spot) in SPOTS {
+                        for at in over_spot(offset, spot, gap) {
+                            let now = core(&at, &*shape, &pose2);
+                            let was = crate::faults::set_rebase_off(true);
+                            let pr1 = core(&at, &*shape, &pose2);
+                            crate::faults::set_rebase_off(was);
+                            assert_eq!(
+                                bits(now),
+                                bits(pr1),
+                                "{label} {spot_label} {gap} {offset:?}"
+                            );
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 2 * 3 * 72 * (7 * 3) + 2 * 72 * 3 * 4);
+    }
+
+    /// D25's shared-feature rows for the composite pins: the floors of
+    /// `shared_feature_floors` at `offset`, every spot, gaps from 1 cm through `CORE_EXACT_GAP`
+    /// to 1e-5 (and the compound's parts entered), tilts 0, 30, 60 at 8 yaws: the bits of
+    /// every contact with its part index.
+    fn shared_feature_hash(offset: Vector) -> String {
+        let mut h = blake3::Hasher::new();
+        for (label, shape, pose2) in shared_feature_floors(offset) {
+            let mut gaps = vec![1e-2f32, 5e-3, CORE_EXACT_GAP * 1.01, 1e-3, 1e-4, 1e-5];
+            if label == "compound" {
+                gaps.extend([-1e-3f32, -(R - SKIN) / 2.0]);
+            }
+            for gap in gaps {
+                for (_, spot) in SPOTS {
+                    for at in over_spot(offset, spot, gap).step_by(3) {
+                        let Some(c) = core(&at, &*shape, &pose2) else {
+                            h.update(b"none");
+                            continue;
+                        };
+                        h.update(&c.subshape2.to_le_bytes());
+                        h.update(&c.dist.to_bits().to_le_bytes());
+                        for v in [c.normal1, c.normal2, c.point1, c.point2] {
+                            for x in v.to_array() {
+                                h.update(&x.to_bits().to_le_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        h.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_shared_feature_rows_hash_the_same_on_every_build() {
+        // PHYS-29's D25 pin. Only `handover` (D28) moves it among PHYS-29's switches (the
+        // floors' triangles lie inside the clip box, and there are no hulls); with `rebase` off
+        // it is PHYS-24's (246e61f8, the same rows run there).
+        let pins = [
+            (
+                Vector::ZERO,
+                "2a13b0a2b9a060f78283134ceb4edbd636eac433de63d1f39bdaaf465998f90b",
+                "ef7a9665e0d002564db41a8b338ea8276c0d3f4a326c0a64079e1f698694eec8",
+                "6db762aec171c1fcdebd822f7d8bef606c618f704990156ede439daeb471901f",
+            ),
+            (
+                Vector::new(400.0, 0.0, -300.0),
+                "6fe7c1d8f145beca8323438742c9e6594627555b1b2ca9077b5a03667ecea406",
+                "3274c488ba4669ce5884d29b305114eae373bc62d72a9342ffcc81db65f224e6",
+                "272f0fa7785a79a8287f5174a9d2e904e746cec6a461d2f002f58a7f5c824349",
+            ),
+        ];
+        for (offset, on, _no_handover, _before) in pins {
+            assert_eq!(shared_feature_hash(offset), on, "at {offset}");
+            #[cfg(feature = "test-faults")]
+            for (off, want) in [
+                (
+                    crate::faults::set_handover_off as fn(bool) -> bool,
+                    _no_handover,
+                ),
+                (crate::faults::set_triclip_off, on),
+                (crate::faults::set_hullshift_off, on),
+                (crate::faults::set_rebase_off, _before),
+            ] {
+                let was = off(true);
+                let got = shared_feature_hash(offset);
+                off(was);
+                assert_eq!(got, want, "at {offset}");
+            }
+        }
     }
 }

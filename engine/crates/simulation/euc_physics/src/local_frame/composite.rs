@@ -32,11 +32,34 @@ use super::{
 /// `test-faults` switches that restore PHYS-24's composite path (`rebase`, and `clip`, `phys24`
 /// which imply it).
 pub(crate) fn rebases() -> bool {
+    if PR1.with(Cell::get) {
+        return false;
+    }
     #[cfg(feature = "test-faults")]
     if crate::faults::rebase_off() {
         return false;
     }
     super::clips()
+}
+
+/// Whether a composite's contact is its parts' core results while the nearest part's core is at
+/// least `CORE_EXACT_GAP` away, and PHYS-24's composite path below it (D28): always with the
+/// rebase, except under the `test-faults` switch `handover`.
+pub(crate) fn hands_over_by_composite() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::handover_off() {
+        return false;
+    }
+    rebases()
+}
+
+/// `f` with PHYS-29 switched off on this thread: no rebase, no triangle clip, no hull shift, so
+/// a composite takes PHYS-24's path exactly (D28 below `CORE_EXACT_GAP`).
+pub(crate) fn as_pr1<R>(f: impl FnOnce() -> R) -> R {
+    let was = PR1.with(|p| p.replace(true));
+    let r = f();
+    PR1.with(|p| p.set(was));
+    r
 }
 
 /// Whether a hull is queried through its support map moved to the query's centre (D6): always
@@ -71,6 +94,8 @@ pub(crate) enum Part<'a> {
 }
 
 thread_local! {
+    /// Set while a composite takes PHYS-24's path (`as_pr1`).
+    static PR1: Cell<bool> = const { Cell::new(false) };
     /// The mesh leaves of the query in progress, sorted: reused, so a warm query allocates
     /// nothing. Taken out while in use, so a nested enumeration cannot alias it.
     static LEAVES: Cell<Vec<u32>> = const { Cell::new(Vec::new()) };
