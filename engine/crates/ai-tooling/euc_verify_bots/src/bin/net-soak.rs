@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use euc_verify_bots::net_soak::{project_root, run, SoakBudgets, SoakConfig};
+use euc_verify_bots::net_soak::{project_root, run, SoakBudgets, SoakConfig, Spike};
 use euc_verify_bots::net_soak_udp::{self, Flood, Stop, UdpSoakConfig};
 use euc_verify_bots::scenes::process::Launcher;
 use euc_verify_bots::HostRule;
@@ -26,7 +26,7 @@ use euc_verify_bots::HostRule;
 const REPORT_CAP: usize = 1_000_000;
 
 const USAGE: &str = "usage: net-soak [--transport loopback|udp] [--minutes N | --seconds N] \
-[--clients 1..=32] [--seed S] [--out FILE] [--flood RATE[:PAYLOAD]] [--scratch]";
+[--clients 1..=32] [--seed S] [--out FILE] [--flood RATE[:PAYLOAD]] [--scratch] [--spike]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Transport {
@@ -42,6 +42,8 @@ struct Args {
     out: Option<PathBuf>,
     flood: Option<Flood>,
     scratch: bool,
+    /// NETC-28's loopback scenario: client 0's link at 400 ms for 2 ticks, 10 s in.
+    spike: bool,
 }
 
 fn parse_flood(value: &str) -> Result<Flood, String> {
@@ -69,10 +71,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         out: None,
         flood: None,
         scratch: false,
+        spike: false,
     };
     while let Some(flag) = args.next() {
         if flag == "--scratch" {
             parsed.scratch = true;
+            continue;
+        }
+        if flag == "--spike" {
+            parsed.spike = true;
             continue;
         }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -113,6 +120,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     if parsed.transport == Transport::Loopback && (parsed.flood.is_some() || parsed.scratch) {
         return Err("--flood and --scratch are for --transport udp".into());
     }
+    if parsed.transport == Transport::Udp && parsed.spike {
+        return Err(
+            "--spike is for --transport loopback: the UDP gate profile has no spike".into(),
+        );
+    }
+    if parsed.spike && parsed.seconds < 20 {
+        return Err("--spike needs at least 20 seconds: the spike is 10 s in".into());
+    }
     Ok(parsed)
 }
 
@@ -139,6 +154,7 @@ fn loopback(args: &Args, budgets: &SoakBudgets) -> ExitCode {
         &SoakConfig {
             // The nightly form: any shot the server never fired fails the run.
             strict_unfired: true,
+            spike: args.spike.then(Spike::netc28),
             ..SoakConfig::gate(args.clients, args.seconds, args.seed)
         },
         budgets,

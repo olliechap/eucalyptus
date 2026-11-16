@@ -100,6 +100,37 @@ pub struct SoakConfig {
     /// only an unfired shot with no synthesised frame beside it does (the pre-merge form,
     /// until NETC-25).
     pub strict_unfired: bool,
+    /// A latency spike on one client's link (NETC-28's scenario; none in the gate).
+    pub spike: Option<Spike>,
+}
+
+/// One client's link stalls: every packet either way is `latency_ms` late for `ticks` ticks
+/// from tick `at` of the measured time, then the configured link returns. Snaps and skips from
+/// the spike's start until two seconds after its end are reported, not judged, by the
+/// `prediction` row; everything after is judged as usual.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Spike {
+    pub client: usize,
+    pub at: u64,
+    pub latency_ms: f32,
+    pub ticks: u64,
+}
+
+impl Spike {
+    /// NETC-28's loopback scenario: client 0's link at 400 ms for 2 ticks, 10 s in.
+    pub fn netc28() -> Self {
+        Self {
+            client: 0,
+            at: 600,
+            latency_ms: 400.0,
+            ticks: 2,
+        }
+    }
+
+    /// Whether measured tick `frame` is in the spike or the two seconds after it.
+    fn excuses(&self, frame: u64) -> bool {
+        frame >= self.at && frame < self.at + self.ticks + 2 * u64::from(HZ)
+    }
 }
 
 impl SoakConfig {
@@ -114,6 +145,7 @@ impl SoakConfig {
             loss_pct: 1.0,
             fault: None,
             strict_unfired: false,
+            spike: None,
         }
     }
 
@@ -270,6 +302,10 @@ pub struct ClientRow {
     pub server_inputs_synthesized: u64,
     /// Of those, ticks whose real frame arrived afterwards (reported).
     pub server_inputs_late: u64,
+    /// Its prediction from its first predicted tick, through the connect and to T0 too
+    /// (NETC-28; judged as `prediction`).
+    #[serde(serialize_with = "crate::net_soak_udp::wire_json")]
+    pub prediction: soak::records::PredictionRow,
 }
 
 /// One second of the run, over every client.
@@ -450,6 +486,21 @@ impl SoakReport {
             max(&|r| r.down_peak_bytes_per_s as f64),
             self.budgets.down_peak_bytes_per_s,
             max(&|r| r.down_wire_avg_bytes_per_s),
+        );
+        out += &format!(
+            "  prediction (from connect): compared {}, inside the history {}, skipped from before the history {} ({} at start), snaps after the warm-up {} judged, {} in a spike (reported){}\n",
+            sum(&|r| r.prediction.compared),
+            sum(&|r| r.prediction.in_history),
+            sum(&|r| r.prediction.before_history),
+            sum(&|r| r.prediction.start_before_history),
+            sum(&|r| r.prediction.late_too_old + r.prediction.late_ahead),
+            sum(&|r| r.prediction.excused_snaps),
+            self.config
+                .spike
+                .map_or(String::new(), |s| format!(
+                    "; spike on client {} at tick {}: {} ms for {} ticks",
+                    s.client, s.at, s.latency_ms, s.ticks
+                )),
         );
         out += &format!(
             "  up per client: worst average {:.0} B/s (reported)\n",
@@ -781,7 +832,26 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     };
     let mut scene = Scene::with_conditioners(n, |i| conditioner(config, i), false, soak::setup());
     let anticheat = soak::take_anticheat();
-    if let Err(why) = scene.try_connect_and_own() {
+    // Each client's prediction from its first tick (NETC-28): through the connect too.
+    let mut watches: Vec<soak::records::PredictionWatch> = (0..n)
+        .map(|_| soak::records::PredictionWatch::default())
+        .collect();
+    let observe =
+        |scene: &Scene, watches: &mut [soak::records::PredictionWatch], frame: Option<u64>| {
+            for (i, w) in watches.iter_mut().enumerate() {
+                let excused = config
+                    .spike
+                    .zip(frame)
+                    .is_some_and(|(s, f)| s.client == i && s.excuses(f));
+                if let Some((stats, newest, ring)) = scene.clients[i].netcode.inspect(|p, _, _| {
+                    (p.stats().clone(), p.newest_tick(), p.config().ring_ticks())
+                }) {
+                    w.observe(&stats, newest, ring, excused);
+                }
+            }
+        };
+    if let Err(why) = scene.try_connect_and_own_watched(|scene| observe(scene, &mut watches, None))
+    {
         report.not_started = Some(why);
         judge(&mut report);
         report.wall_s = wall.elapsed().as_secs_f64();
@@ -818,6 +888,21 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let in_time = rtt_ticks + budgets.verdict_extra_ticks;
     let ticks = config.seconds * u64::from(HZ);
     for frame in 0..ticks {
+        if let Some(s) = config.spike {
+            if frame == s.at {
+                let mut stalled = LinkModel {
+                    latency_ms: s.latency_ms,
+                    ..LinkModel::default()
+                };
+                stalled.jitter = JitterModel::None;
+                lock(&scene.clients[s.client]._endpoint).set_conditioner(
+                    &NetConditioner::symmetric(stalled, link_seed(config.seed, s.client)),
+                );
+            } else if frame == s.at + s.ticks {
+                lock(&scene.clients[s.client]._endpoint)
+                    .set_conditioner(&conditioner(config, s.client));
+            }
+        }
         // One tick of the whole scene: the server's frame, timed, then each client's.
         let started = std::time::Instant::now();
         scene.server.step_frames(1, harness::DT);
@@ -1083,8 +1168,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
             report.seconds.push(std::mem::take(&mut second));
         }
+        observe(&scene, &mut watches, Some(frame));
     }
     report.ticks = ticks;
+    for (row, w) in rows.iter_mut().zip(&watches) {
+        row.prediction = w.row().clone();
+    }
 
     // The totals, before anyone stands still.
     let seconds = config.seconds.max(1) as f64;
@@ -1296,6 +1385,9 @@ pub fn judge(report: &mut SoakReport) {
                     r.unstable_ticks, r.resyncs
                 ),
             );
+        }
+        if let Some(why) = r.prediction.fault(c) {
+            fail("prediction", why);
         }
         // The link each client was given, judged against its own configuration: the round
         // trip it measured (acks wait up to three ticks), and the loss the server counted.

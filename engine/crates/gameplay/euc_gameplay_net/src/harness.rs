@@ -1169,11 +1169,21 @@ impl Scene {
 
     /// [`Scene::connect_and_own`], with the reason when a client does not get there in time.
     pub fn try_connect_and_own(&mut self) -> Result<(), String> {
+        self.try_connect_and_own_watched(|_| {})
+    }
+
+    /// [`Scene::try_connect_and_own`], calling `watch` after each of its frames: the net soak
+    /// follows each client's prediction from its first tick (NETC-28).
+    pub fn try_connect_and_own_watched(
+        &mut self,
+        mut watch: impl FnMut(&Self),
+    ) -> Result<(), String> {
         for _ in 0..400 {
             if (0..self.clients.len()).all(|i| self.conn(i).is_some()) && self.synced() {
                 break;
             }
             self.frames(1);
+            watch(self);
         }
         if !self.synced() {
             return Err(format!(
@@ -1220,13 +1230,17 @@ impl Scene {
                 break;
             }
             self.frames(1);
+            watch(self);
         }
         if let Some(i) = (0..self.clients.len()).find(|&i| self.own_pawn(i).is_none()) {
             return Err(format!("client {i} does not predict its pawn"));
         }
         // Let clock sync settle the lead, then start every script a little ahead of the newest
         // predicted tick.
-        self.frames(180);
+        for _ in 0..180 {
+            self.frames(1);
+            watch(self);
+        }
         for c in &self.clients {
             let now = c
                 .netcode
