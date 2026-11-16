@@ -1,6 +1,6 @@
 //! Every way a graph, a node or a run can fail.
 
-use crate::{EdgeId, NodeStableId, NodeTypeName, PinType};
+use crate::{EdgeId, NodeStableId, NodeTypeName, PinRef, PinType};
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -42,4 +42,27 @@ pub enum ProcError {
     Param { name: String, reason: String },
     #[error("pin `{pin}`: {reason}")]
     Pin { pin: String, reason: String },
+    #[error("node {node}, parameter `{name}`: {reason}")]
+    NodeParam {
+        node: NodeStableId,
+        name: String,
+        reason: String,
+    },
+    #[error("edge {edge:?}: node {} has no {} pin named `{}`", pin.node, if *output { "output" } else { "input" }, pin.pin)]
+    UnknownPin {
+        edge: EdgeId,
+        pin: PinRef,
+        /// True when the edge's source end is at fault, false for its target end.
+        output: bool,
+    },
+    #[error("edge {edge:?}: input {pin} already has a source")]
+    InputTaken { edge: EdgeId, pin: PinRef },
+    #[error("node {node}: required input `{pin}` is not connected")]
+    MissingInput { node: NodeStableId, pin: String },
+    #[error("the graph has a cycle through nodes {nodes:?}")]
+    Cycle { nodes: Vec<NodeStableId> },
+    #[error("an offline-only graph cannot run in a game")]
+    OfflineGraphAtRuntime,
+    #[error("a resolution of {0} m is not a positive finite number")]
+    BadResolution(f32),
 }
