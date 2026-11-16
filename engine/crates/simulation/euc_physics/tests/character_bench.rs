@@ -156,3 +156,79 @@ fn bench_move_and_slide_crowd_16() {
         }
     });
 }
+
+/// PHYS-29 (D10): a floor and a wall of 2 m triangles, as one trimesh collider each.
+fn trimesh_world(wall_x: Option<f64>) -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    fn grid(n: u32, cell: f32, at: impl Fn(f32, f32) -> Vec3) -> ShapeRef {
+        let l = n as f32 * cell * 0.5;
+        let mut vertices = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                vertices.push(at(-l + j as f32 * cell, -l + i as f32 * cell));
+            }
+        }
+        let id = |i: u32, j: u32| i * (n + 1) + j;
+        let mut indices = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                indices.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                indices.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            }
+        }
+        ShapeRef::TriMesh { vertices, indices }
+    }
+    let floor = world
+        .create_body(&BodyDesc::fixed(wp(0.0, 0.0, 0.0)))
+        .unwrap();
+    world
+        .attach_collider(
+            floor,
+            &ColliderDesc::new(grid(50, 2.0, |a, b| Vec3::new(a, 0.0, b))),
+        )
+        .unwrap();
+    if let Some(x) = wall_x {
+        let wall = world
+            .create_body(&BodyDesc::fixed(wp(x, 0.0, 0.0)))
+            .unwrap();
+        world
+            .attach_collider(
+                wall,
+                &ColliderDesc::new(grid(20, 2.0, |a, b| Vec3::new(0.0, a, b))),
+            )
+            .unwrap();
+    }
+    world
+}
+
+/// PHYS-29 against PHYS-24's composite path (`rebase` off).
+fn against_phys24(name: &str, mut body: impl FnMut()) {
+    measure(&format!("euc_physics::{name}"), &mut body);
+    let was = euc_physics::faults::set_rebase_off(true);
+    measure(&format!("euc_physics::{name}_phys24"), &mut body);
+    euc_physics::faults::set_rebase_off(was);
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_move_and_slide_on_a_trimesh_floor() {
+    let w = trimesh_world(None);
+    let q = w.query();
+    against_phys24("bench_move_and_slide_on_a_trimesh_floor", || {
+        moves(&q, wp(0.37, 0.0, -0.81), Vec3::new(0.07, 0.0, 0.0))
+    });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_move_and_slide_along_a_trimesh_wall() {
+    let w = trimesh_world(Some(0.37));
+    let q = w.query();
+    against_phys24("bench_move_and_slide_along_a_trimesh_wall", || {
+        moves(&q, wp(0.0, 0.0, -0.81), Vec3::new(0.0, 0.0, 0.07))
+    });
+}

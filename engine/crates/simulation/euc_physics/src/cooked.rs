@@ -368,4 +368,135 @@ mod tests {
         ];
         assert!(check_hull(&dented).is_err());
     }
+
+    #[test]
+    fn no_cooked_shape_becomes_a_half_space_or_a_lone_triangle() {
+        // PHYS-29's D19(c) and Amendment 3: parry's contact with a half-space second takes the
+        // pose the wrong way round, and a lone triangle is not rebased; neither is reachable.
+        // Every cooked kind is built here and its backend shape, and every part of it, checked.
+        use euc_physics_format::{encode, ConvexHull, HeightField, TriMesh};
+        use rapier3d::parry::shape::TypedShape as T;
+        let cube = |o: f32| ConvexHull {
+            vertices: vec![
+                [o, 0.0, 0.0],
+                [o + 1.0, 0.0, 0.0],
+                [o + 1.0, 1.0, 0.0],
+                [o, 1.0, 0.0],
+                [o, 0.0, 1.0],
+                [o + 1.0, 0.0, 1.0],
+                [o + 1.0, 1.0, 1.0],
+                [o, 1.0, 1.0],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [2, 3, 7],
+                [2, 7, 6],
+                [1, 2, 6],
+                [1, 6, 5],
+                [0, 4, 7],
+                [0, 7, 3],
+            ],
+        };
+        let shapes = [
+            CookedShape::Convex(cube(0.0)),
+            CookedShape::Compound(vec![cube(0.0), cube(2.0)]),
+            CookedShape::TriMesh(TriMesh {
+                vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                triangles: vec![[0, 2, 1]],
+                materials: None,
+            }),
+            CookedShape::HeightField(HeightField {
+                rows: 3,
+                cols: 3,
+                scale: [4.0, 1.0, 4.0],
+                height_min: 0.0,
+                height_step: 0.5,
+                heights: vec![0; 9],
+                holes: None,
+                materials: None,
+            }),
+        ];
+        let neither = |s: &dyn rapier3d::parry::shape::Shape| {
+            !matches!(
+                s.as_typed_shape(),
+                T::HalfSpace(_) | T::Triangle(_) | T::RoundTriangle(_)
+            )
+        };
+        for shape in &shapes {
+            let bytes = encode(shape, [0; 16]).unwrap();
+            let built = backend_shape(&CookedShapeRef::decode(&bytes).unwrap()).unwrap();
+            assert!(neither(&*built), "{shape:?}");
+            if let Some(c) = built.as_compound() {
+                assert!(c.shapes().iter().all(|(_, p)| neither(&**p)), "{shape:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cooker_splits_a_height_field_cell_as_the_backend_does() {
+        // #466's F3: the cook's triangle cap (`euc_physics_format::cell_triangles`) and
+        // registration's (the backend's `triangles_at`) must see the same two triangles in every
+        // cell. A seeded non-planar field; each backend vertex is mapped back to its (row, col)
+        // and height, and the cell's two triangles compared as sets of corners.
+        use euc_physics_format::{cell_triangles, encode, HeightField};
+        let (rows, cols) = (6u32, 7u32);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let heights = (0..rows * cols)
+            .map(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 52) as u16
+            })
+            .collect();
+        let field = HeightField {
+            rows,
+            cols,
+            scale: [12.0, 1.0, 10.0],
+            height_min: -1.0,
+            height_step: 0.01,
+            heights,
+            holes: None,
+            materials: None,
+        };
+        let (dx, dz) = (12.0 / (cols - 1) as f32, 10.0 / (rows - 1) as f32);
+        let bytes = encode(&CookedShape::HeightField(field.clone()), [0; 16]).unwrap();
+        let built = backend_shape(&CookedShapeRef::decode(&bytes).unwrap()).unwrap();
+        let backend = built.as_heightfield().unwrap();
+        let corner_of = |v: Vector| {
+            let c = ((v.x + 6.0) / dx).round() as u32;
+            let r = ((v.z + 5.0) / dz).round() as u32;
+            assert!(
+                (v.y - field.height(r, c)).abs() <= 1e-5,
+                "{v:?} at ({r}, {c})"
+            );
+            (r, c)
+        };
+        let set = |t: [(u32, u32); 3]| {
+            let mut t = t;
+            t.sort_unstable();
+            t
+        };
+        for row in 0..rows - 1 {
+            for col in 0..cols - 1 {
+                let (a, b) = backend.triangles_at(row as usize, col as usize);
+                let mut got: Vec<_> = [a, b]
+                    .into_iter()
+                    .flatten()
+                    .map(|t| set([t.a, t.b, t.c].map(corner_of)))
+                    .collect();
+                // The cook's corners, encoding (row, col) in x and z.
+                let mut want: Vec<_> = cell_triangles(row, col, |r, c| [c as f32, 0.0, r as f32])
+                    .into_iter()
+                    .map(|t| set(t.map(|p| (p[2] as u32, p[0] as u32))))
+                    .collect();
+                got.sort_unstable();
+                want.sort_unstable();
+                assert_eq!(got, want, "cell ({row}, {col})");
+            }
+        }
+    }
 }

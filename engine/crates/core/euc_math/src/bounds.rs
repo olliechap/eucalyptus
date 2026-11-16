@@ -13,6 +13,8 @@ pub enum BoundUnit {
     Ulp,
     /// The angle between the input and its round trip, in degrees.
     Degrees,
+    /// The largest distance on any axis between the input and its round trip, in metres.
+    Metres,
 }
 
 /// One approximation and its tested bound.
@@ -45,6 +47,15 @@ const fn degrees(function: &'static str, domain: &'static str, bound: f64) -> Er
     }
 }
 
+const fn metres(function: &'static str, domain: &'static str, bound: f64) -> ErrorBound {
+    ErrorBound {
+        function,
+        domain,
+        unit: BoundUnit::Metres,
+        bound,
+    }
+}
+
 const BOUNDS: &[ErrorBound] = &[
     ulp("det::sin", "strict mode, |x| <= 1000"),
     ulp("det::cos", "strict mode, |x| <= 1000"),
@@ -69,6 +80,18 @@ const BOUNDS: &[ErrorBound] = &[
         "unit quaternions",
         QuantizedQuat::max_error_degrees(QuatBits::W47) as f64,
     ),
+    // Half a horizontal step of a 128 m cell (the vertical step is finer), plus the f64
+    // rounding of the decoded sum.
+    metres(
+        "QuantizedWorldPos::U16",
+        "a 128 m cell within 100 km of the world origin, any axis",
+        0.00098,
+    ),
+    metres(
+        "QuantizedWorldPos::U24",
+        "a 128 m cell within 100 km of the world origin, any axis",
+        4.0e-6,
+    ),
 ];
 
 /// Every approximation's tested error bound, the rows `math.error_bounds` serves.
@@ -81,7 +104,9 @@ mod tests {
     use super::*;
     use crate::det::soft;
     use crate::quant::quat_angle_degrees;
-    use crate::{OctNormal16, OctNormal32, Quat, Rng, StreamId, Vec3};
+    use crate::{
+        CellFrame, DVec3, OctNormal16, OctNormal32, QuantBits, Quat, Rng, StreamId, Vec3, WorldPos,
+    };
 
     /// The distance between two `f32`s in ulps; 0 when both are NaN.
     fn ulps(a: f32, b: f32) -> f64 {
@@ -143,6 +168,24 @@ mod tests {
         }
     }
 
+    /// The worst axis of a position's round trip through a random 128 m cell of a world that
+    /// reaches 100 km from its origin, heights within the cell frame's ±2,048 m.
+    fn world_pos_metres(rng: &mut Rng, bits: QuantBits) -> f64 {
+        let cell = |rng: &mut Rng| (f64::from(rng.range_u32(0..1_562)) - 781.0) * 128.0;
+        let origin = DVec3::new(cell(rng), rng.f64() * 2_000.0 - 500.0, cell(rng));
+        let frame = CellFrame::new(WorldPos(origin), 128.0).expect("a finite frame");
+        let pos = WorldPos(DVec3::new(
+            origin.x + rng.f64() * 128.0,
+            origin.y + (rng.f64() * 2.0 - 1.0) * 2_048.0,
+            origin.z + rng.f64() * 128.0,
+        ));
+        let back = pos.encode(&frame, bits).decode(&frame);
+        (back.0.x - pos.0.x)
+            .abs()
+            .max((back.0.y - pos.0.y).abs())
+            .max((back.0.z - pos.0.z).abs())
+    }
+
     /// A positive finite `f32` with uniformly random bits, so every binade is sampled alike.
     fn positive(rng: &mut Rng) -> f32 {
         loop {
@@ -193,6 +236,8 @@ mod tests {
                     let v = unit_vec(&mut rng);
                     vec_degrees(v, OctNormal32::encode(v).decode())
                 }
+                "QuantizedWorldPos::U16" => world_pos_metres(&mut rng, QuantBits::U16),
+                "QuantizedWorldPos::U24" => world_pos_metres(&mut rng, QuantBits::U24),
                 q => {
                     let width = match q {
                         "QuantizedQuat::W29" => QuatBits::W29,

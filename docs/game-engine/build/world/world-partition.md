@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); HLOD proxies as merged meshes (WPART-08, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,12 +18,15 @@ drives it from streaming sources, looking ahead of moving ones (WPART-05, review
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
 three together. The spatial index is built too
 (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
-`SpatialQuery` trait over it; nothing feeds it from the ECS yet. The
+`SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
+(WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
+one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and lists both in the
+manifest; nothing caches, selects or draws a proxy yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 20 keys, none live. Each WP makes the keys it reads live.
+Settings: 23 keys, none live. Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -888,17 +891,240 @@ test (no visible jump, no impulse).
 
 **Spec.** Task slicing step 9; What to build item 12; invariants 4 and 5.
 
-### WPART-08 HLOD builder
+### WPART-08 HLOD proxies: data model and merged meshes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | WPART-02, APIPE-09 | todo |
+| P4 | L | WPART-02, APIPE-09 | review |
 
-**Scope.** Cook-time merged proxies per HLOD level (merged meshes with simplified materials at level
-1; impostor atlases from geometry's baker at level 2 and up), incremental rebuild when a cell's
-content hash changes, under 60 s.
+The outline "HLOD builder" was sized XL and is split in three, in this order: this WP (what a
+proxy is, and building one for every cell from the cells below it), WPART-19 (rebuilding only
+what an edit changed, through the shared cache) and WPART-20 (impostors at level 2 and above).
 
-**Spec.** Task slicing step 10; What to build item 10.
+**Goal.** `build_hlod` gives every cell at level 1 and above that has content below it one HLOD
+proxy: a cooked mesh that merges that content within a triangle budget, and a descriptor that
+names its materials. The manifest lists both as payloads of the cell. The same world gives the
+same bytes whatever order its objects arrive in.
+
+**Read first.** Module spec: What to build item 10, "HLOD", "Data formats and schemas" (HLOD
+assets), invariant 6, the `meshopt` and `xatlas` rows of "Open-source starting points", and the
+Known traps. WPART-01 and WPART-02 above. `euc_world_cook/src/lib.rs` and `manifest.rs`;
+`euc_world/src/manifest.rs` (`PayloadRecord`, `payload_kind_hash`); the asset pipeline's
+`mesh.rs` (`optimize_mesh`, `encode_cooked_mesh`, `decode_cooked_mesh`, `build_meshlets`) and
+`ir.rs` (`MeshIr`, `Submesh`); `AssetId::derive` and `ContentHash` in `euc_asset_db/src/id.rs`;
+`engine/layers.ron` and `xtask/src/server.rs`.
+
+**Change.**
+- `euc_asset_pipeline/src/mesh.rs` and `lib.rs`: `simplify_mesh`, the engine's wrapper over
+  meshoptimizer's simplifier, beside `optimize_mesh` (feature `mesh`). No cooked byte of an
+  existing asset changes, so `MESH_PROCESSOR_VERSION` stays.
+- `euc_world/src/hlod.rs` (new) and `lib.rs`: the cooked descriptor `HlodDesc`, its two payload
+  kinds and `hlod_origin`. The runtime (WPART-09) reads what the cook writes, as with the
+  manifest.
+- `euc_world_cook/src/hlod.rs` (new), `lib.rs`, `tests/hlod.rs` (new), `Cargo.toml`: the
+  builder. New dependency `euc_asset_pipeline` (L1, below the cook's L3) with its `mesh`
+  feature. `euc_world_cook` does not name `meshopt`.
+- `world-partition.settings.ron`: three `world.hlod_*` keys.
+
+No new third-party crate, no `xatlas` and no material atlas (v2).
+
+**API.**
+
+```rust
+// euc_asset_pipeline (feature `mesh`)
+pub struct SimplifySettings { pub max_triangles: usize, pub max_error: f32, pub force_count: bool }
+pub struct SimplifyStats { pub triangles_in: usize, pub triangles_out: usize, pub error: f32,
+    pub sloppy_submeshes: usize }
+pub fn simplify_mesh(mesh: &MeshIr, settings: &SimplifySettings)
+    -> Result<(MeshIr, SimplifyStats), AssetError>;
+
+// euc_world
+pub const HLOD_MESH_KIND: u64; // payload_kind_hash("hlod"): the proxy mesh, a cooked MSH2
+pub const HLOD_DESC_KIND: u64; // payload_kind_hash("hlod_desc"): the descriptor below
+pub const HLOD_DESC_MAGIC: [u8; 4] = *b"MHLD";
+pub const HLOD_DESC_VERSION: u16 = 1;
+/// The cell's centre on the ground plane, at height 0: where proxy positions are measured from.
+pub fn hlod_origin(cell: CellId, grid: &GridDesc) -> WorldPos;
+pub struct HlodDesc {
+    pub cell: CellId, pub mesh: AssetId, pub source_count: u32, pub triangle_count: u32,
+    pub error_m: f32, pub bounds_min: [f32; 3], pub bounds_max: [f32; 3],
+    pub materials: Vec<AssetId>, // submesh k of the mesh is drawn with materials[k]
+}
+impl HlodDesc {
+    pub fn encode(&self) -> Result<Vec<u8>, WorldError>;
+    pub fn decode(bytes: &[u8]) -> Result<HlodDesc, WorldError>; // never panics
+}
+
+// euc_world_cook
+pub struct HlodSource {
+    pub guid: u64, pub cell: CellId, pub mesh: AssetId, pub mesh_hash: ContentHash,
+    pub position: WorldPos, pub rotation: Quat, pub scale: Vec3, pub materials: Vec<AssetId>,
+}
+pub trait HlodMeshes: Sync {
+    fn cooked_mesh(&self, mesh: AssetId) -> Result<Vec<u8>, String>; // MSH2 bytes
+}
+impl HlodMeshes for BTreeMap<AssetId, Vec<u8>> { /* ... */ }
+pub struct HlodSettings { pub max_triangles: u32, pub max_error: f32, pub min_size_ratio: f32 }
+pub struct HlodProxyStats { pub direct_sources: u32, pub skipped_small: u32,
+    pub child_proxies: u32, pub triangles_in: u32, pub triangles_out: u32 }
+pub struct HlodProxy { pub cell: CellId, pub mesh_id: AssetId, pub desc_id: AssetId,
+    pub mesh: Vec<u8>, pub desc_bytes: Vec<u8>, pub desc: HlodDesc, pub stats: HlodProxyStats }
+pub struct HlodBuild { pub proxies: Vec<HlodProxy> } // in manifest order
+impl HlodBuild {
+    pub fn proxy(&self, cell: CellId) -> Option<&HlodProxy>;
+    pub fn add_to_manifest(&self, manifest: &mut ManifestBuilder);
+}
+pub fn hlod_asset_ids(world: AssetId, cell: CellId) -> (AssetId, AssetId); // mesh, descriptor
+pub fn build_hlod(grid: &GridDesc, world: AssetId, sources: &[HlodSource],
+    meshes: &dyn HlodMeshes, settings: &HlodSettings) -> Result<HlodBuild, HlodError>;
+pub enum HlodError { BadSettings, BadGrid, DuplicateGuid, CellOutsideGrid, BadTransform, Mesh,
+    StaleMesh, Proxy }
+```
+
+**Steps.**
+1. `simplify_mesh`: weld with `optimize_mesh` (the simplifier keeps two vertices at one
+   position as a seam, so an unwelded mesh does not reduce), give each submesh a share of the
+   triangle budget in proportion to its size, run meshoptimizer's `simplify` on each within
+   `max_error` (a share of the mesh's extent), and, when `force_count` is set and the error
+   bound stopped it short, finish with `simplify_sloppy`. Drop the submeshes left empty and run
+   `optimize_mesh` again to drop unused vertices. Vertices are never moved or made.
+2. The grid's levels are the HLOD levels. The proxy of a cell stands for everything in the
+   cells below it, and is built from its four children only: the objects placed in them and
+   the children's own proxies. A level 1 proxy merges the objects of its leaf cells; a level 2
+   proxy merges four level 1 proxies and the objects placed at level 1; and so on to the top
+   of the grid. An object placed in a top-level cell is in no proxy. No proxy reads more than
+   its children, whatever the size of the world.
+3. One proxy: take the children's proxies in cell order, then the objects in guid order.
+   Place each object's vertices by its scale, rotation and position, adding the offset from
+   the cell's `hlod_origin` in `f64` before narrowing to `f32`; put normals through the
+   inverse scale; reverse the winding of a mirrored object. Leave out an object whose largest
+   scaled extent is below `min_size_ratio` of the cell's edge. Group triangles by material
+   `AssetId` (a submesh's material index into the object's `materials`; none or out of range is
+   the default material, the zero id), one submesh per material in id order. Keep positions,
+   normals and the first UV set; drop tangents, second UVs, colours, skin and blend shapes.
+4. Cut the merged mesh to `max_triangles` with `simplify_mesh` (`force_count` on: the budget
+   is a hard cap) and write it with `encode_cooked_mesh`, so it has meshlets and geometry
+   draws it as any cluster mesh. The descriptor records the materials of the submeshes that
+   are left, the bounds, the object count and `error_m`: the largest child's error plus this
+   cut's.
+5. A parent reads its children's proxies by decoding their cooked bytes, never the mesh in
+   memory before encoding, so a proxy read back from a cache (WPART-19) gives the same parent.
+6. A mesh's bytes must hash to the `mesh_hash` its object names (`StaleMesh` otherwise), so a
+   proxy is a function of the hashes its sources carry: WPART-19 keys on them.
+7. Asset ids are sub-assets of the world: `AssetId::derive(world, "hlod/<cell>/mesh")` and
+   `".../desc"`. `add_to_manifest` adds both payloads to the cell (no data layer, level 0),
+   the non-default materials as its dependencies, and the proxy's height range.
+8. `HlodDesc` (72 bytes and 16 per material, little-endian) has one valid encoding: materials
+   strictly ascending, a zero reserved field, exact length. `decode` checks all of it.
+
+**Tests.** `euc_asset_pipeline/src/mesh.rs`:
+`simplify_reaches_the_triangle_budget_and_keeps_the_shape`,
+`simplify_shares_the_budget_between_submeshes`,
+`simplify_stops_at_the_error_bound_unless_the_count_is_forced`,
+`simplify_only_optimises_a_mesh_within_the_budget`, `simplify_repeats_and_refuses_bad_input`.
+`euc_world/src/hlod.rs`: `a_descriptor_reads_back_what_was_written`,
+`what_no_descriptor_may_hold_is_refused_both_ways`,
+`every_truncation_and_random_bytes_are_refused_without_a_panic` (20,000 seeded cases),
+`the_origin_is_the_cell_centre_on_the_ground`. `euc_world_cook/tests/hlod.rs`, on generated
+boxes and spheres: `a_proxy_merges_the_objects_below_its_cell`,
+`sources_are_turned_scaled_and_mirrored_into_place`, `a_far_cell_keeps_its_precision` (60 km
+from the origin, exact), `a_proxy_has_one_submesh_per_material_in_id_order`,
+`a_proxy_stays_within_its_triangle_budget` (at every level, with the error never shrinking
+upwards), `objects_too_small_for_a_level_are_left_out`,
+`every_cell_above_an_object_gets_a_proxy_of_everything_below_it` (a seeded town of 300 objects
+at every level, against a scan), `the_proxies_do_not_depend_on_the_order_of_the_sources` (13
+shuffles with the simplifier running at every level), `proxies_are_listed_in_the_manifest_as_hlod_payloads`,
+`bad_sources_and_settings_are_refused_with_the_object_named`,
+`default_settings_match_the_settings_file`.
+
+**Settings.** New, not live: `world.hlod_max_triangles` (256 to 1,000,000, default 20,000),
+`world.hlod_max_error` (0 to 0.1, default 0.005) and `world.hlod_min_size_ratio` (0 to 0.25,
+default 1/128). `HlodSettings::default()` carries the defaults; a key goes live when a cook
+reads a game's resolved values.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook`,
+`cargo test -p euc_asset_pipeline --features mesh --lib simplify`,
+`cargo run -p xtask -- check-deps`, `check-server` and `ci` pass.
+
+**Review.** No `HashMap` and no `meshopt` name in `euc_world_cook`. `euc_world` gains no
+dependency. The order test fails if sources or children are merged in arrival order. A proxy's
+triangle count can never pass the budget. `HlodDesc::decode` indexes nothing it has not
+bounded.
+
+**Built (review).** As above. Provisional on: WPART-02 (review), APIPE-09 (review; this WP
+uses none of its code, WPART-19 does). Choices made here, for a person to confirm:
+- **The grid's levels are the HLOD levels, and a proxy is built from its children.** The
+  module spec speaks both of a proxy "for every cell at L1 and above" and of HLOD "level 1"
+  and "level 2+" inside one `HlodSet`. Here a cell has one proxy, and a coarser view of the
+  same ground is its parent's proxy. Building from children, not from every object below,
+  bounds the work of any one proxy and is what lets WPART-19 rebuild only the chain above an
+  edit. The cost is that error adds up level by level (`error_m` carries the sum).
+- **A proxy is two payloads.** `hlod` is a regular cooked mesh, so geometry needs nothing new
+  to draw it; `hlod_desc` (`MHLD`) carries the material of each submesh, the bounds, the
+  object count and the error, which a bare mesh has no place for. The manifest format is
+  unchanged: HLOD is a payload kind, as WPART-02 chose.
+- **No material atlas.** "Simplified materials" at level 1 means one submesh per source
+  material, with tangents, second UVs and vertex colours dropped. The baked albedo, normal
+  and ORM atlas and the night emissive mask need `xatlas` or a chart packer and are v2
+  (WPART-16). A proxy of a city block with many materials has that many draws.
+- **Submeshes are simplified one at a time**, so an edge two materials share can open by up to
+  the error; the scene-aware merge of v2 closes it.
+- **The triangle budget wins over the error bound.** When the careful pass stops short,
+  meshoptimizer's sloppy pass finishes, which ignores topology. Memory and draw cost stay
+  bounded in any world; a dense cell's proxy gets rougher instead of larger.
+- **`simplify_mesh` lives in the asset pipeline**, which already wraps meshoptimizer for the
+  mesh cook, so the engine has one wrapper. The cook crate now depends on the pipeline with
+  its `mesh` feature (importers and the collider cook come with it); `euc_world` reaches it
+  only through its dev-dependency on the cook, which no server links.
+- **Inputs are plain data.** There is no cell entity payload or cook processor trait to read
+  objects from yet, so `build_hlod` takes `HlodSource`s and an `HlodMeshes` reader. A source is
+  a static mesh with a transform; terrain, foliage instances and skinned meshes are not
+  sources (terrain skirts are the terrain module's).
+- **Small objects**: the floor is a share of the proxy's cell (1/128: 2 m at level 1), applied
+  where an object first enters a proxy. What is in a child's proxy stays in its parent's.
+- **Everything is returned in memory** (`HlodBuild`), fine for the P4 world; a sink that
+  writes each level as it finishes is for the flagship world.
+- Not built: registering the builder as an asset-pipeline `Processor` (there is no such trait
+  yet), vertical slabs beyond what `CellId::parent` gives, and the `world.rebuild_hlod` tool
+  (WPART-14).
+
+Still open:
+- Person check: the proxy format (`MHLD` version 1, the two payload kinds, positions from the
+  cell centre): format changes invalidate cooks (module spec, Human review required).
+- Person check: the defaults of the three `world.hlod_*` settings, against real content once
+  WPART-09 can draw a proxy.
+
+### WPART-19 Incremental HLOD rebuild through the shared cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-08, APIPE-09 | todo |
+
+**Scope.** Each proxy becomes a cook step (`euc_ddc`'s `CookStep`) keyed by what it is built
+from: its settings, its objects (guid, transform, materials and the content hash of each mesh)
+and the hashes of its children's proxies. A cook reads unchanged proxies from the derived-data
+cache, local or shared, without reading a mesh, and rebuilds only the chain of proxies above an
+edit. Gates: an edit to one building rebuilds only the proxies above it; the same inputs give
+bit-identical proxies for any input order and worker count (the double-cook harness).
+
+**Spec.** What to build item 10 ("incremental rebuild when a cell's content hash changes");
+"Data formats and schemas" (HLOD assets); the budget row "Cook: incremental HLOD rebuild after
+editing one building"; Risks ("HLOD cook time").
+
+### WPART-20 HLOD at level 2 and above: impostors by reference
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-19 | todo |
+
+**Scope.** From level 2 up, an object that has an impostor asset is drawn as an impostor, not
+merged: the proxy's descriptor lists its impostor placements by `AssetId`, and the merged mesh
+holds only what has no impostor. Geometry is the only impostor baker (GEOM-05, not built);
+this cook never bakes, it references, so the bake is a named dependency of the content, not of
+this code. Terrain skirts are the terrain module's.
+
+**Spec.** What to build item 10; "HLOD" ("Geometry bakes the impostors; this cook only
+references them by `AssetId`").
 
 ### WPART-09 HLOD runtime
 

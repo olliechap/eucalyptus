@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph asset, node registry, compiler and tiled evaluator (PROC-01 to PROC-03, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review) and the noise and mask nodes (PROC-05, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -15,7 +15,8 @@ content hash and hand-written `Reflect`), the node contract (`ProcNode`, `NodeDe
 parameters (`Params`, `ParamValue`), the context (`GenContext` with its random streams) and the
 sample lattice (`GridRect`, `TileKey`), and the compiler (`compile`, `diagnose`, `CompiledGraph` with
 halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`).
-`euc_procgen_nodes_offline` exists with an empty `register`. There is no node library yet. The graph editor UI is a graph-tools concern
+The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
+a public function (`euc_procgen::gate`). `euc_procgen_nodes_offline` exists with an empty `register`. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
 library and the bake. WPs from PROC-04 on are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
@@ -473,11 +474,104 @@ Gate: hit and invalidation tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-03, MATH-03 | todo |
+| P4 | M | PROC-03, MATH-03 | review |
 
-**Scope.** Noise, remap, blend, slope, curvature and distance masks on `euc_math`'s noise.
+**Goal.** The first batch of the node library: graphs can make noise terrain and masks, reshape and
+combine them, and measure slope, curvature and distance, each node proven against the tiling gate.
 
-**Spec.** Task slicing step 5a.
+**Read first.** Module spec: What to build items 5 and 6, Terrain stages (macro shape), Testing (unit
+row), Invariants, Known traps. Code: `euc_procgen` `node.rs`, `field.rs`, `evaluator.rs`;
+`euc_math::Noise` (`noise.rs`) and `euc_math::det`.
+
+**Change.** `euc_procgen`: new `src/nodes/` (`mod.rs`, `noise.rs`, `fieldops.rs`, `masks.rs`) and
+`src/gate.rs`; `tests/nodes.rs`.
+
+**API.**
+
+```rust
+// nodes/mod.rs
+pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError>;   // every built-in node
+
+// gate.rs
+pub enum GateFailure { Run { tile_size_m: f32, error: ProcError }, Differs { pin: String, tile_size_m: f32, reference_tile_size_m: f32 } }
+pub fn same_bits(a: &PinData, b: &PinData) -> bool;
+pub fn check_tiling(registry: &NodeRegistry, jobs: &JobSystem, graph: &ProcGraph, options: &CompileOptions,
+                    request: &EvalRequest, tile_sizes_m: &[f32]) -> Result<GenOutput, GateFailure>;
+```
+
+Node types (all `Tiled`, all allowed at runtime; a field pin is `height` on a height field and `mask`
+on a mask):
+
+| Type | Inputs | Output | Parameters | Halo |
+|---|---|---|---|---|
+| `terrain.noise@1` | — | `height` | `basis` (perlin, simplex, value), `fractal` (fbm, ridged, billow), `wavelength_m`, `octaves`, `lacunarity`, `gain`, `warp_m`, `warp_wavelength_m`, `amplitude_m`, `offset_m` | 0 |
+| `mask.noise@1` | — | `mask` | as above, with `contrast` and `bias` in place of amplitude and offset | 0 |
+| `terrain.constant@1`, `mask.constant@1` | — | field | `value_m` / `value` | 0 |
+| `terrain.remap@1`, `mask.remap@1`, `mask.from_height@1`, `terrain.from_mask@1` | one field | field | `in_min`, `in_max`, `out_min`, `out_max`, `clamp`, `curve` (linear, smoothstep, smootherstep) | 0 |
+| `terrain.blend@1`, `mask.blend@1` | `a`, `b`, optional `mask` | field | `mode` (lerp, add, subtract, multiply, min, max), `amount` | 0 |
+| `terrain.terrace@1` | `height` | `height` | `step_m`, `sharpness`, `offset_m` | 0 |
+| `mask.slope@1` | `height` | `mask` | `min_deg`, `max_deg` | 1 sample |
+| `mask.curvature@1` | `height` | `mask` | `mode` (convex, concave, signed), `scale_m` | 1 sample |
+| `mask.distance@1` | `mask` | `mask` | `threshold`, `max_distance_m`, `invert` | `max_distance_m` |
+
+**Steps.**
+1. Noise: one `euc_math::Noise` per octave under its own key, derived from `GenContext::node_seed`;
+   positions are world metres times the octave's frequency, scaled in `f64`; octaves summed in order
+   and divided by the total amplitude. Domain warp moves the position by two more fields first.
+2. The sample-by-sample nodes. Blend is `a + (op(a, b) − a) · amount · mask`.
+3. Slope from central differences and `det::atan2`; curvature from the four-neighbour Laplacian.
+4. Distance: exact Euclidean distance in two passes over whole numbers (nearest set sample along the
+   row, then the least of row distance squared plus that), clamped at `max_distance_m`.
+5. `gate::check_tiling`, and a test that runs it over every registered built-in node.
+
+**Tests.** In `tests/nodes.rs`: `the_built_in_nodes_register_once_with_documented_parameters`,
+`every_built_in_node_passes_the_tiling_gate` (each node fed by noise on every input, four tile sizes,
+two resolutions), `the_gate_reports_a_tile_dependent_node_and_a_failed_run`,
+`one_octave_of_noise_is_the_math_crates_noise_at_the_world_position`,
+`noise_depends_on_world_position_not_on_the_resolution`,
+`noise_stays_in_range_and_every_setting_changes_it`, `noise_refuses_an_unknown_basis_or_fractal`,
+`noise_output_is_pinned` (two golden hashes), `constants_fill_the_region`,
+`remap_maps_ranges_clamps_and_shapes`, `the_remap_family_converts_between_heights_and_masks`,
+`blend_combines_by_mode_amount_and_mask`, `terrace_steps_heights`,
+`slope_measures_the_angle_of_a_plane`, `curvature_tells_hollows_from_crests`,
+`distance_falls_off_with_the_exact_distance_to_the_nearest_set_sample`,
+`distance_inverts_handles_an_empty_mask_and_limits_its_reach`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_procgen` in debug and `cargo test --release -p euc_procgen --test
+nodes` (the pinned hashes hold in both); `cargo run -p xtask -- ci`.
+
+**Review.** Every node reads only its inputs, parameters and context; no node uses the per-tile
+stream; trigonometry goes through `euc_math::det`; a change to a node's output bumps its version and
+the pinned hashes.
+
+**Built (review).** Provisional on: PROC-03 (review), MATH-03 (review). Fourteen node types in
+`euc_procgen::nodes`, registered by `nodes::register`, and `gate::check_tiling`. Choices:
+
+- **Typed pins stay strict.** A height field and a mask are different pin types, so the field nodes
+  come in a `terrain.` and a `mask.` form sharing one implementation, and `mask.from_height@1` and
+  `terrain.from_mask@1` convert. An edge can then never feed metres where a weight is meant.
+- **Parameters that choose a mode are text** (`basis: "simplex"`), checked when the node runs; the
+  error lists the choices. The parameter kinds have no enumeration yet.
+- **Noise precision.** `euc_math::Noise` takes `f32` positions. The node scales in `f64` and casts per
+  octave, which keeps sub-sample precision to about 30,000 wavelengths of the finest octave from the
+  origin (about 120 km at a 4 m finest wavelength). Interface request to math: `f64` noise inputs,
+  already listed as to do in `noise.rs`; when it lands the node moves to it under a new version.
+- **Distance is exact, not approximate**, and costs one pass of `2 · reach + 1` reads per sample;
+  its reach is capped at 2,048 samples.
+- **The gate is a public function** (`euc_procgen::gate`), so game plugins and the offline crate test
+  their nodes with the same check, and one test covers every node the library registers.
+- **Pinned hashes.** `noise_output_is_pinned` holds two BLAKE3 hashes of noise output; they are the
+  same in debug and release on this machine. Windows and other CPUs are for the cross-platform bake
+  gate (PROC-11).
+- Not in this batch: stamping (needs image assets, PROC-10), flatten-to-spline (PROC-09), and the
+  spec's "at least five unit tests per node" as a counted rule: every node has value tests and the
+  gate, the simplest ones fewer than five.
+
+Still open:
+- Person check: approve the two pinned noise hashes in `tests/nodes.rs` as the first goldens of the
+  node library.
 
 ### PROC-06 Erosion
 

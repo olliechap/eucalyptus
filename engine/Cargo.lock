@@ -2037,6 +2037,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_vehicles"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_ecs",
+ "euc_math",
+ "euc_reflect",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_verify"
 version = "0.1.0"
 dependencies = [
@@ -2204,6 +2217,7 @@ name = "euc_world_cook"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_math",
  "euc_reflect",
  "euc_world",
