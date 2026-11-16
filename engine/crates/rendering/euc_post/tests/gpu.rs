@@ -11,7 +11,8 @@ use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
 use euc_post::{
     cas_sharpen, cas_sharpen_hdr, AccessSettings, ColorGrade, ColorVision, CubeLut, DofQuality,
     ExposureMode, HdrOutput, LutSpace, OutputMode, PhysicalCamera, PostDebug, PostFeature,
-    PostHandle, PostProfile, PostStack, Stage, Tonemapper, WorkingSpace,
+    PostHandle, PostOverrides, PostProfile, PostStack, PostVolume, Stage, Tonemapper, VolumeShape,
+    WorkingSpace,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -2193,4 +2194,197 @@ fn hdr_asked_for_on_an_sdr_target_changes_nothing() {
     let output = rig.post.stack().output;
     assert_eq!(output.mode, OutputMode::ScRgb);
     assert_eq!((output.peak(), output.paper_white()), (800.0, 250.0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Post volumes and per-camera overrides (POST-09).
+
+/// A view with id `id` standing at `x`, looking down -z.
+fn view_at(id: u32, x: f64) -> View {
+    View::perspective(ViewId(id), at(x, 0.0, 0.0), 1.0, SIZE, SIZE).looking_at(at(x, 0.0, -1.0))
+}
+
+/// A volume around the origin that drains the colour: full inside 5 m, fading out to 15 m.
+fn grey_volume() -> PostVolume {
+    PostVolume {
+        blend_distance_m: 10.0,
+        ..PostVolume::new(
+            VolumeShape::Sphere {
+                center: at(0.0, 0.0, 0.0),
+                radius_m: 5.0,
+            },
+            PostOverrides {
+                saturation: Some(0.0),
+                ..PostOverrides::default()
+            },
+        )
+    }
+}
+
+/// How coloured the middle of `view`'s output is: its largest channel less its smallest.
+fn chroma(rig: &Rig, view: u32) -> f32 {
+    let image = rig
+        .post
+        .read_capture(rig.r.device(), ViewId(view), Stage::Final)
+        .expect("capture")
+        .to_f32()
+        .expect("texels");
+    let p = px(&image, 32, 32);
+    p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])
+}
+
+#[test]
+fn a_volume_blends_in_as_the_camera_enters_it() {
+    let Some(mut rig) = Rig::new(true, manual(3.0)) else {
+        return;
+    };
+    rig.show(|_, _| [2.0, 1.0, 0.25]);
+    rig.post.set_volumes(vec![grey_volume()]);
+    let at_x = |rig: &mut Rig, x: f64| -> (f32, u64) {
+        rig.render_view(&view_at(0, x), 1, 1.0 / 60.0);
+        (chroma(rig, 0), rig.post.stats().lut_bakes)
+    };
+    // Outside the volume's reach the image is the base stack's; the first frame bakes its LUT.
+    let (outside, bakes) = at_x(&mut rig, 100.0);
+    assert!(outside > 0.2, "{outside}");
+    assert_eq!(bakes, 1);
+    assert_eq!(at_x(&mut rig, 100.0).1, 1, "a still camera bakes nothing");
+    assert_eq!(
+        at_x(&mut rig, 60.0).1,
+        1,
+        "nor one that moves outside the reach"
+    );
+    // Half way through the blend distance the colour is partly drained, and the grade was
+    // baked again for the new weight.
+    let (halfway, bakes) = at_x(&mut rig, 10.0);
+    assert!(
+        halfway < outside * 0.8 && halfway > outside * 0.2,
+        "{halfway}"
+    );
+    assert_eq!(bakes, 2);
+    let stack = rig.post.view_stack(ViewId(0)).expect("the view's stack");
+    assert!((stack.grade.saturation - 0.5).abs() < 1e-4);
+    // Inside it is grey, and moving about inside changes nothing.
+    let (inside, bakes) = at_x(&mut rig, 2.0);
+    assert!(inside < 0.01, "{inside}");
+    assert_eq!(bakes, 3);
+    assert_eq!(at_x(&mut rig, -3.0).1, 3);
+    // The base stack is untouched, and leaving restores it.
+    assert_eq!(rig.post.stack().grade.saturation, 1.0);
+    let (back, _) = at_x(&mut rig, 100.0);
+    assert!((back - outside).abs() < 0.01, "{back} against {outside}");
+    // No volumes: the base stack again, wherever the camera is.
+    rig.post.set_volumes(Vec::new());
+    assert!((at_x(&mut rig, 0.0).0 - outside).abs() < 0.01);
+}
+
+#[test]
+fn two_views_in_one_frame_keep_their_own_stacks() {
+    let Some(mut rig) = Rig::new(true, manual(3.0)) else {
+        return;
+    };
+    rig.show(|_, _| [2.0, 1.0, 0.25]);
+    rig.post.set_volumes(vec![grey_volume()]);
+    // One camera inside the volume and one far outside it, drawn in the same frame.
+    let views = [view_at(0, 0.0), view_at(1, 100.0)];
+    let frame = |rig: &mut Rig| {
+        rig.time += 1.0 / 60.0;
+        rig.r
+            .render(&FrameInput {
+                views: &views,
+                time: rig.time,
+            })
+            .expect("frame");
+    };
+    frame(&mut rig);
+    let (inside, outside) = (chroma(&rig, 0), chroma(&rig, 1));
+    assert!(inside < 0.01 && outside > 0.2, "{inside} {outside}");
+    assert_eq!(
+        rig.post.view_stack(ViewId(0)).unwrap().grade.saturation,
+        0.0
+    );
+    assert_eq!(
+        rig.post.view_stack(ViewId(1)).unwrap().grade.saturation,
+        1.0
+    );
+    assert_eq!(rig.post.stats().lut_bakes, 2, "one LUT a view");
+    frame(&mut rig);
+    assert_eq!(rig.post.stats().lut_bakes, 2, "and neither is baked again");
+
+    // A camera's own overrides reach its view only, after the volume.
+    rig.post.set_view_overrides(
+        ViewId(1),
+        Some(PostOverrides {
+            saturation: Some(0.0),
+            vignette_intensity: Some(0.8),
+            ..PostOverrides::default()
+        }),
+    );
+    frame(&mut rig);
+    assert!(chroma(&rig, 1) < 0.01);
+    let corner = |rig: &Rig, view: u32| {
+        let image = rig
+            .post
+            .read_capture(rig.r.device(), ViewId(view), Stage::Final)
+            .unwrap()
+            .to_f32()
+            .unwrap();
+        px(&image, 0, 0)[1] / px(&image, 32, 32)[1]
+    };
+    assert!(corner(&rig, 1) < 0.8, "{}", corner(&rig, 1));
+    assert!(corner(&rig, 0) > 0.99, "the other view has no vignette");
+    assert!(rig.post.view_stack(ViewId(1)).unwrap().lens.vignette);
+    assert!(!rig.post.view_stack(ViewId(0)).unwrap().lens.vignette);
+    // Cleared, the view is the volumes' again.
+    rig.post.set_view_overrides(ViewId(1), None);
+    frame(&mut rig);
+    assert!(chroma(&rig, 1) > 0.2 && corner(&rig, 1) > 0.99);
+}
+
+#[test]
+fn a_volume_cannot_turn_on_what_the_profile_forbids() {
+    let mut stack = quiet();
+    stack.set_profile(PostProfile::Competitive);
+    let Some(mut rig) = Rig::new(false, stack) else {
+        return;
+    };
+    rig.add_box(Vec3::new(0.0, 0.0, -10.5), Vec3::new(60.0, 60.0, 1.0), 0.5);
+    let mut cinematic = PostVolume::new(
+        VolumeShape::Sphere {
+            center: at(0.0, 0.0, 0.0),
+            radius_m: 5.0,
+        },
+        PostOverrides {
+            dof_enabled: Some(true),
+            motion_blur_enabled: Some(true),
+            vignette_intensity: Some(0.5),
+            saturation: Some(0.5),
+            ..PostOverrides::default()
+        },
+    );
+    cinematic.unbounded = true;
+    rig.post.set_volumes(vec![cinematic.clone()]);
+    let textures = |rig: &mut Rig| -> Vec<String> {
+        rig.render(1, 1.0 / 60.0);
+        graph_textures(rig.r.graph_json().expect("graph"))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let effect = |name: &String| {
+        ["post.dof", "post.mblur", "post.lens"]
+            .iter()
+            .any(|p| name.contains(p))
+    };
+    assert!(!textures(&mut rig).iter().any(effect));
+    let drawn = rig.post.view_stack(ViewId(0)).unwrap();
+    assert!(!drawn.dof.enabled && !drawn.motion_blur.enabled && !drawn.lens.vignette);
+    assert_eq!(drawn.grade.saturation, 0.5, "the grade is not ruled");
+    // In single player the same volume adds its passes.
+    rig.post
+        .update(|s| s.set_profile(PostProfile::SinglePlayer));
+    let on = textures(&mut rig);
+    for pass in ["/post.dof", "/post.mblur", "/post.lens"] {
+        assert!(on.iter().any(|n| n.ends_with(pass)), "{pass}: {on:?}");
+    }
 }

@@ -41,6 +41,7 @@ use crate::shaders::{
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, SETTINGS};
 use crate::timing::GpuTimer;
+use crate::volume::{blend_volumes, PostOverrides, PostVolume};
 use crate::PostError;
 
 /// Per-view exposure state (storage buffer, 32 bytes: EV100, exposure multiplier, time, valid,
@@ -126,6 +127,12 @@ struct Shared {
     exposure: HashMap<ViewId, Buffer>,
     /// A lens dirt mask to upload before the next frame: width, height and one byte a texel.
     dirt: Option<(u32, u32, Vec<u8>)>,
+    /// The post volumes views blend in by their position.
+    volumes: Vec<PostVolume>,
+    /// Each camera's own overrides, applied after the volumes.
+    view_overrides: HashMap<ViewId, PostOverrides>,
+    /// The stack each view was drawn with last frame, after volumes, overrides and rules.
+    view_stacks: HashMap<ViewId, PostStack>,
     stats: PostStats,
     timer: GpuTimer,
 }
@@ -154,6 +161,32 @@ impl PostHandle {
     /// Changes the stack in place.
     pub fn update(&self, change: impl FnOnce(&mut PostStack)) {
         change(&mut self.lock().stack);
+    }
+
+    /// Replaces the post volumes from the next frame. Main and editor views blend them over
+    /// the stack by where the camera is ([`blend_volumes`]); other views use the stack as it is.
+    pub fn set_volumes(&self, volumes: Vec<PostVolume>) {
+        self.lock().volumes = volumes;
+    }
+
+    pub fn volumes(&self) -> Vec<PostVolume> {
+        self.lock().volumes.clone()
+    }
+
+    /// Sets or clears one view's own overrides (a cinematic camera's lens and grade), applied
+    /// at full weight after the volumes and before the profile's rules.
+    pub fn set_view_overrides(&self, view: ViewId, overrides: Option<PostOverrides>) {
+        let mut s = self.lock();
+        match overrides {
+            Some(overrides) => s.view_overrides.insert(view, overrides),
+            None => s.view_overrides.remove(&view),
+        };
+    }
+
+    /// The stack `view` was drawn with last frame: the base stack with the volumes that
+    /// reached its camera, its own overrides and the profile's rules.
+    pub fn view_stack(&self, view: ViewId) -> Option<PostStack> {
+        self.lock().view_stacks.get(&view).cloned()
     }
 
     /// Replaces the lens dirt mask (`r.post.lens_dirt`) from the next frame: `width * height`
@@ -270,26 +303,74 @@ struct Gpu {
     lens_layout: BindGroupLayout,
     /// The lens dirt mask and its size.
     dirt: (Texture, u32, u32),
-    params: Buffer,
     sampler: Sampler,
     dummy: Texture,
-    lut: Option<(Texture, u32)>,
     encode_srgb: bool,
     /// The output's format, which decides the HDR modes it can carry.
     format: Format,
     bake: PipelineHandle,
     bake_layout: BindGroupLayout,
+}
+
+/// What post keeps for one view. Each view has its own parameters and grading LUT, because a
+/// post volume or a camera's overrides can give it its own stack (POST-09).
+struct ViewState {
+    exposure: Buffer,
+    flags: Buffer,
+    position: WorldPos,
+    /// `PostParams` for this view's stack.
+    params: Buffer,
+    /// `GradeParams` for this view's LUT bake.
     grade_params: Buffer,
+    /// The grading LUT and its size, and the grade it holds.
+    lut: Option<(Texture, u32)>,
+    baked: Option<(ColorGrade, u32)>,
     /// The authored LUT as a 3D texture (a two-texel identity when the grade has none), and
     /// the LUT it was made from.
     look: Texture,
     look_source: Option<Arc<CubeLut>>,
 }
 
-struct ViewState {
-    exposure: Buffer,
-    flags: Buffer,
-    position: WorldPos,
+/// Makes a view's LUT texture, authored LUT and bake parameters ready for `stack`'s grade.
+/// True when the grade or the size changed, so the LUT must be baked this frame.
+fn ready_lut(
+    device: &Device,
+    state: &mut ViewState,
+    stack: &PostStack,
+) -> Result<bool, RenderError> {
+    let wanted = (stack.grade.clone(), stack.lut_size);
+    if state.baked.as_ref() == Some(&wanted) && state.lut.is_some() {
+        return Ok(false);
+    }
+    let n = wanted.1.clamp(2, CubeLut::MAX_SIZE);
+    if state.lut.is_none_or(|(_, size)| size != n) {
+        if let Some((old, _)) = state.lut.take() {
+            device.destroy_texture(old);
+        }
+        state.lut = Some((lut_texture(device, GRADE_LUT, n, true)?, n));
+    }
+    let same_look = match (&state.look_source, &wanted.0.lut) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_look {
+        device.destroy_texture(state.look);
+        state.look = match &wanted.0.lut {
+            Some(cube) => upload_look(device, &cube.table)?,
+            None => upload_look(device, &identity_look())?,
+        };
+        state.look_source = wanted.0.lut.clone();
+    }
+    let params: Vec<u8> = wanted
+        .0
+        .gpu_params(n)
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    device.write_buffer(state.grade_params, 0, &params)?;
+    state.baked = Some((wanted.0, n));
+    Ok(true)
 }
 
 /// The post feature. Keep its [`PostHandle`] to change the stack and read results.
@@ -297,13 +378,13 @@ pub struct PostFeature {
     gpu: Option<Gpu>,
     shared: PostHandle,
     views: HashMap<ViewId, ViewState>,
+    /// The base stack this frame, before any view's volumes and overrides.
     frame_stack: PostStack,
-    baked: Option<(ColorGrade, u32)>,
+    frame_volumes: Vec<PostVolume>,
+    frame_overrides: HashMap<ViewId, PostOverrides>,
     reset_frame: bool,
     /// Frames prepared, for the grain's noise.
     frame: u32,
-    /// The grade changed: the next view built bakes the LUT.
-    bake_pending: bool,
 }
 
 impl Default for PostFeature {
@@ -344,10 +425,10 @@ impl PostFeature {
             shared: PostHandle::default(),
             views: HashMap::new(),
             frame_stack: PostStack::default(),
-            baked: None,
+            frame_volumes: Vec::new(),
+            frame_overrides: HashMap::new(),
             reset_frame: false,
             frame: 0,
-            bake_pending: false,
         }
     }
 
@@ -356,8 +437,8 @@ impl PostFeature {
         self.shared.clone()
     }
 
-    fn params_bytes(&self) -> Vec<u8> {
-        let s = &self.frame_stack;
+    /// `PostParams` for a view drawn with stack `s` and a LUT of `lut_size` texels a side.
+    fn params_bytes(&self, s: &PostStack, lut_size: u32) -> Vec<u8> {
         let e = &s.exposure;
         let (min_ev, max_ev, up, down) = match e.mode {
             ExposureMode::Auto {
@@ -369,7 +450,7 @@ impl PostFeature {
             _ => (HISTOGRAM_MIN_EV, HISTOGRAM_MAX_EV, 0.0, 0.0),
         };
         let fixed = e.fixed_ev100();
-        let lut = self.baked.as_ref().map_or(33, |(_, n)| *n) as f32;
+        let lut = lut_size as f32;
         let encode = self.gpu.as_ref().is_some_and(|g| g.encode_srgb);
         // The output encoding: an HDR mode where the target can carry it, else what it was.
         let format = self.gpu.as_ref().map(|g| g.format);
@@ -464,12 +545,13 @@ impl PostFeature {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 
-    fn view_state(&mut self, device: &Device, view: &View) -> Option<(Buffer, Buffer, bool)> {
+    /// Finds or makes the view's state. True when the camera teleported since last frame.
+    fn view_state(&mut self, device: &Device, view: &View) -> Option<bool> {
         if let Some(state) = self.views.get_mut(&view.id) {
             let teleported = state.position.distance(view.position)
                 > f64::from(self.frame_stack.taa.teleport_distance_m);
             state.position = view.position;
-            return Some((state.exposure, state.flags, teleported));
+            return Some(teleported);
         }
         let usage = BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST;
         let exposure = device
@@ -479,23 +561,29 @@ impl PostFeature {
                 usage,
             ))
             .ok()?;
-        let flags = device
-            .create_buffer(&BufferDesc::new(
-                format!("post.flags{}", view.id.0),
-                16,
-                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ))
-            .ok()?;
+        let uniform = |label: &str, bytes: u64| {
+            device
+                .create_buffer(&BufferDesc::new(
+                    format!("post.{label}{}", view.id.0),
+                    bytes,
+                    BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                ))
+                .ok()
+        };
+        let state = ViewState {
+            exposure,
+            flags: uniform("flags", 16)?,
+            position: view.position,
+            params: uniform("params", PARAMS_BYTES)?,
+            grade_params: uniform("grade_params", GRADE_PARAMS_BYTES)?,
+            lut: None,
+            baked: None,
+            look: upload_look(device, &identity_look()).ok()?,
+            look_source: None,
+        };
         self.shared.lock().exposure.insert(view.id, exposure);
-        self.views.insert(
-            view.id,
-            ViewState {
-                exposure,
-                flags,
-                position: view.position,
-            },
-        );
-        Some((exposure, flags, false))
+        self.views.insert(view.id, state);
+        Some(false)
     }
 }
 
@@ -858,7 +946,6 @@ impl RenderFeature for PostFeature {
                 push_constant_bytes: 0,
             }),
         )?;
-        let look = upload_look(device, &identity_look())?;
         let hdr = ColorTarget::new(Format::Rgba16Float);
         let format = ctx.output_format;
         let encode_srgb = !format.is_srgb()
@@ -1027,25 +1114,12 @@ impl RenderFeature for PostFeature {
             )?,
             lens_layout,
             dirt: (dirt, DIRT_SIZE, DIRT_SIZE),
-            params: device.create_buffer(&BufferDesc::new(
-                "post.params",
-                PARAMS_BYTES,
-                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ))?,
             sampler: device.create_sampler(&SamplerDesc::linear("post.linear"))?,
             dummy,
-            lut: None,
             encode_srgb,
             format,
             bake,
             bake_layout,
-            grade_params: device.create_buffer(&BufferDesc::new(
-                "post.grade_params",
-                GRADE_PARAMS_BYTES,
-                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ))?,
-            look,
-            look_source: None,
         };
         self.gpu = Some(gpu);
         self.shared.lock().timer = GpuTimer::new(device);
@@ -1056,6 +1130,8 @@ impl RenderFeature for PostFeature {
         let (stack, reset, timer, dirt) = {
             let mut s = self.shared.lock();
             let reset = std::mem::take(&mut s.reset_all);
+            self.frame_volumes.clone_from(&s.volumes);
+            self.frame_overrides.clone_from(&s.view_overrides);
             (s.stack.clone(), reset, s.timer.clone(), s.dirt.take())
         };
         timer.begin_frame();
@@ -1083,45 +1159,6 @@ impl RenderFeature for PostFeature {
                 &dirt_texels(&mask),
                 None,
             )?;
-        }
-        let wanted = (self.frame_stack.grade.clone(), self.frame_stack.lut_size);
-        if self.baked.as_ref() != Some(&wanted) || gpu.lut.is_none() {
-            // The grade changed: the first view built this frame bakes it on the GPU
-            // (`post.lut_bake`). Here only the textures and the parameters are made ready.
-            let n = wanted.1.clamp(2, CubeLut::MAX_SIZE);
-            if gpu.lut.is_none_or(|(_, size)| size != n) {
-                if let Some((old, _)) = gpu.lut.take() {
-                    ctx.device.destroy_texture(old);
-                }
-                gpu.lut = Some((lut_texture(ctx.device, GRADE_LUT, n, true)?, n));
-            }
-            let same_look = match (&gpu.look_source, &wanted.0.lut) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
-                (None, None) => true,
-                _ => false,
-            };
-            if !same_look {
-                ctx.device.destroy_texture(gpu.look);
-                gpu.look = match &wanted.0.lut {
-                    Some(cube) => upload_look(ctx.device, &cube.table)?,
-                    None => upload_look(ctx.device, &identity_look())?,
-                };
-                gpu.look_source = wanted.0.lut.clone();
-            }
-            let params: Vec<u8> = wanted
-                .0
-                .gpu_params(n)
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
-            ctx.device.write_buffer(gpu.grade_params, 0, &params)?;
-            self.bake_pending = true;
-            self.baked = Some((wanted.0, n));
-            self.shared.lock().stats.lut_bakes += 1;
-        }
-        let bytes = self.params_bytes();
-        if let Some(gpu) = &self.gpu {
-            ctx.device.write_buffer(gpu.params, 0, &bytes)?;
         }
         Ok(())
     }
@@ -1151,21 +1188,54 @@ impl RenderFeature for PostFeature {
         {
             return;
         }
-        let Some((exposure_buffer, flags, teleported)) = self.view_state(ctx.device, view) else {
+        // The view's own stack: the base, the volumes that reach its camera, its own overrides
+        // and the profile's rules. Captures and probes keep the base stack.
+        let overrides = self.frame_overrides.get(&view.id);
+        let camera_view = matches!(view.kind, ViewKind::Main | ViewKind::Editor);
+        let stack = if camera_view && (!self.frame_volumes.is_empty() || overrides.is_some()) {
+            blend_volumes(
+                &self.frame_stack,
+                &self.frame_volumes,
+                view.position,
+                overrides,
+            )
+        } else {
+            self.frame_stack.clone()
+        };
+        let Some(teleported) = self.view_state(ctx.device, view) else {
             return;
         };
-        let bake = std::mem::take(&mut self.bake_pending);
+        let Some(state) = self.views.get_mut(&view.id) else {
+            return;
+        };
+        let Ok(bake) = ready_lut(ctx.device, state, &stack) else {
+            return;
+        };
+        let Some((lut, lut_size)) = state.lut else {
+            return;
+        };
+        let (exposure_buffer, flags, params) = (state.exposure, state.flags, state.params);
+        let (look, grade_params) = (state.look, state.grade_params);
+        if ctx
+            .device
+            .write_buffer(params, 0, &self.params_bytes(&stack, lut_size))
+            .is_err()
+        {
+            return;
+        }
+        {
+            let mut s = self.shared.lock();
+            s.stats.lut_bakes += u64::from(bake);
+            s.view_stacks.insert(view.id, stack.clone());
+        }
         let Some(gpu) = &self.gpu else { return };
-        let Some((lut, lut_size)) = gpu.lut else {
-            return;
-        };
-        let stack = &self.frame_stack;
+        let stack = &stack;
         // The scene is at the render size; TAA, bloom and the tonemap run at the output size.
         let (w, h) = (view.width, view.height);
         let [ow, oh] = view.output_size();
         let env = PassEnv {
             view_layout: ctx.view_layout,
-            params: gpu.params,
+            params,
             flags,
             exposure: exposure_buffer,
             sampler: gpu.sampler,
@@ -1181,7 +1251,6 @@ impl RenderFeature for PostFeature {
             shared.lock().stats.history_resets += 1;
         }
         // Camera effects run on the views a player looks through, not on captures.
-        let camera_view = matches!(view.kind, ViewKind::Main | ViewKind::Editor);
         let has_depth = graph.texture(GBUFFER_DEPTH).is_some();
         let dof_on = stack.dof.enabled && camera_view && has_depth;
         let mblur_on = stack.motion_blur.enabled
@@ -1745,7 +1814,7 @@ impl RenderFeature for PostFeature {
         graph.import_texture(GRADE_LUT, lut, lut_state);
         if bake {
             let (pipeline, layout) = (gpu.bake, gpu.bake_layout);
-            let (look, grade_params, sampler) = (gpu.look, gpu.grade_params, gpu.sampler);
+            let sampler = gpu.sampler;
             let t = timer.clone();
             graph.add_pass(
                 "post.lut_bake",
