@@ -88,6 +88,36 @@ impl WeatherKind {
         }
     }
 
+    /// How the mean wind speed under this kind compares with the climate's, at full
+    /// intensity: a storm blows at more than twice it, fog sits in still air.
+    pub fn wind_factor(self) -> f32 {
+        match self {
+            WeatherKind::Clear => 1.0,
+            WeatherKind::Cloudy => 1.1,
+            WeatherKind::Overcast => 1.2,
+            WeatherKind::Rain => 1.4,
+            WeatherKind::Storm => 2.2,
+            WeatherKind::Fog => 0.4,
+            WeatherKind::Snow => 1.1,
+            WeatherKind::Sandstorm => 2.5,
+        }
+    }
+
+    /// How the gusts and turbulence under this kind compare with the wind profile's, at full
+    /// intensity.
+    pub fn gust_factor(self) -> f32 {
+        match self {
+            WeatherKind::Clear => 1.0,
+            WeatherKind::Cloudy => 1.1,
+            WeatherKind::Overcast => 1.2,
+            WeatherKind::Rain => 1.5,
+            WeatherKind::Storm => 2.5,
+            WeatherKind::Fog => 0.5,
+            WeatherKind::Snow => 1.2,
+            WeatherKind::Sandstorm => 2.0,
+        }
+    }
+
     /// How much this kind raises the humidity over the climate's curve at full intensity.
     pub fn humidity_offset(self) -> f32 {
         match self {
