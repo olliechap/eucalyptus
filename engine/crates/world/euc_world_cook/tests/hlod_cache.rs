@@ -270,7 +270,7 @@ fn adding_and_removing_an_object_rebuilds_its_chain() {
     let library = Library::new();
     let scratch = Scratch::new("add");
     let runner = scratch.runner();
-    let mut sources = low_poly(&library, town(&grid, &library.meshes, 0xAD_D, 150));
+    let mut sources = low_poly(&library, town(&grid, &library.meshes, 0x0ADD, 150));
     let cooker = cooker(&grid, &library, &runner, HlodSettings::default());
     cooker.cook(&sources).unwrap();
     // A new house 20 km from the town: the seven proxies above it are new, and that is all.
@@ -373,7 +373,7 @@ fn an_edit_that_leaves_a_proxy_as_it_was_stops_there() {
 fn the_cached_cook_is_bit_identical_for_any_input_order_and_worker_count() {
     let grid = GridDesc::default();
     let library = Library::new();
-    let mut sources = town(&grid, &library.meshes, 0xB1_7, 160);
+    let mut sources = town(&grid, &library.meshes, 0x0B17, 160);
     let expected = build_hlod(&grid, WORLD, &sources, &library.meshes, &tight()).unwrap();
     assert!(expected.proxies.iter().any(|p| p.stats.triangles_in > 400));
     let mut rng = Rng::stream(0x0D_E2, StreamId(5));
