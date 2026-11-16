@@ -298,12 +298,13 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   `Review` left in seeds 1 and 2 after PHYS-21/22, filed by ACHT-12's 2026-11-15 addendum),
   PHYS-29 (contacts against meshes, height fields and compounds far from their origin, split
   from PHYS-24 by its Addendum 3), MCP-23
-  (the same soak over real UDP processes), TRAN-21, NETC-27 (a shot test whose outcome
+  (the same soak over real UDP processes; its `gate.net_soak_udp` must be green too), TRAN-21, NETC-27 (a shot test whose outcome
   changed with how its binary was built, filed in the prediction build spec), and TRAN-27
   (honest inputs lost when the kernel's receive buffer overruns behind a flood, filed by
   TRAN-19's review).
 - **Not built.**
-  - The real-network run: `gate.net_soak` is the deterministic half of the gate.
+  - The real-network run: `gate.net_soak` is the deterministic half of the gate;
+    `gate.net_soak_udp` (MCP-23) is the half over real sockets on one host's loopback.
   - The soak drives the harness library, not an MCP `Networked` session: MCP-10's sessions
     run the same harness, and `net_stats` keeps no history the soak reads.
   - The hit-registration cases as files under `verify/scenarios/`.
