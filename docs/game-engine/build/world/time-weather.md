@@ -18,8 +18,11 @@
 - `celestial` and `CelestialState` (WTHR-02, review): sun and moon directions, moon phase and
   sidereal angle from the clock and a latitude, longitude and tilt, in deterministic maths,
   against a golden table.
-- **Missing:** weather states and fronts, wetness, snow, replication, the agent
-  surface. Settings: 15 keys, 4 live (there are no wind settings).
+- `WeatherGrid`, `ClimateProfile`, `WeatherState` (WTHR-03, review): regions that each run a
+  Markov chain over weather kinds, event-driven and counter-seeded so the result does not depend
+  on update cadence; dwell times, ramped changes, bilinear `sample`.
+- **Missing:** fronts and overrides, weather-driven wind, wetness, snow, replication, the agent
+  surface. Settings: 15 keys, 7 live (there are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
 
@@ -321,12 +324,163 @@ table's header matches how the test reads it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-01 | todo |
+| P4 | M | WTHR-01 | review |
 
-**Scope.** `WeatherGrid` regions with Markov transitions and one climate fixture. Gate: dwell time and
-bilinear sampling tests.
+**Goal.** The world has weather: a grid of regions that each run a Markov chain over weather kinds
+from a climate profile, with dwell times and ramped changes, sampled anywhere without a seam.
 
-**Spec.** Task slicing step 3.
+**Read first.** Module spec: "Weather regions, chains and fronts", "What to build" items 4, 5 and
+7, the weather and asset blocks of "Public API sketch", ENV-D3, module rule 1 of this file. Code:
+`euc_weather/src/clock.rs`, `plugin.rs`, `euc_math::HashRng`.
+
+**Change.** `euc_weather`: new `src/state.rs`, `src/climate.rs`, `src/grid.rs`, re-exported;
+`plugin.rs` updates a `WeatherGrid` resource each tick; `EnvError` gains `BadClimate` and
+`BadGrid`. New `tests/grid.rs`. Settings: `env.cell_m`, `env.transition_min_s` and
+`env.transition_max_s` go live.
+
+**API.**
+
+```rust
+pub struct RegionId(pub u32);                       // z * width + x
+pub enum WeatherKind { Clear, Cloudy, Overcast, Rain, Storm, Fog, Snow, Sandstorm }
+impl WeatherKind {
+    pub const COUNT: usize = 8; pub const ALL: [WeatherKind; 8];
+    pub fn index(self) -> usize;
+    pub fn leads_to(self, next: WeatherKind) -> bool;
+    pub fn temperature_offset_c(self) -> f32; pub fn humidity_offset(self) -> f32;
+}
+pub struct WeatherState { kind, intensity, cloud_cover, precip_mm_per_h, fog_density,
+                          temperature_c, humidity, lightning_per_min }   // as the module spec
+impl WeatherState {
+    pub fn of_kind(kind: WeatherKind, intensity: f32, base_temperature_c: f32, base_humidity: f32) -> Self;
+    pub fn cleaned(&self) -> Self;
+    pub fn lerp(&self, other: &WeatherState, t: f32) -> Self;
+    pub fn blend(parts: &[(WeatherState, f32)]) -> Self;
+}
+
+pub const CLIMATE_PROFILE_VERSION: u16 = 1; pub const HOUR_BUCKETS: usize = 8;
+pub struct Curve24h { pub samples: [f32; 24] }       // constant, day_night, sample(hour)
+pub struct WindRose { pub speed_m_s: [f32; 8], pub weight: [f32; 8] }
+pub struct SeasonTable { pub weights: [[[f32; 8]; 8]; 4] }   // uniform, by_season, row(season, hour)
+pub struct ClimateProfile { version, name, latitude_deg, longitude_deg, probabilities,
+    temperature_c, season_temperature_offset_c: [f32; 4], humidity: Curve24h, wind_rose,
+    dwell_min_s, dwell_max_s }
+impl ClimateProfile {
+    pub fn temperate() -> Self;                      // the default and the fixture
+    pub fn from_ron(text: &str) -> Result<Self, EnvError>; pub fn to_ron(&self) -> Result<String, EnvError>;
+    pub fn validate(&self) -> Result<(), EnvError>;
+    pub fn base_temperature_c(&self, season: Season, hour: f32) -> f32;
+    pub fn transition_row(&self, season: Season, hour: f32, from: WeatherKind) -> [f32; 8];
+}
+
+pub const MAX_REGIONS: u32 = 10_240; pub const DEFAULT_CELL_M: u32 = 2048;
+pub const CATCH_UP_LIMIT_S: f64; pub const REWIND_TOLERANCE_S: f64;
+pub struct WeatherGridDesc { origin_x_m, origin_z_m, width, height, cell_m, seed,
+                             transition_min_s, transition_max_s }
+impl WeatherGridDesc {
+    pub fn centred(width: u32, height: u32, cell_m: u32, seed: u64) -> Self;
+    pub fn covering(min: WorldPos, max: WorldPos, cell_m: u32, seed: u64) -> Self;
+    pub fn with_settings(self, values: &Resolved) -> Result<Self, EnvError>;
+    pub fn validate(&self) -> Result<(), EnvError>; pub fn region_count(&self) -> u32;
+}
+pub struct WeatherGrid { /* regions, schedule */ }   // Resource
+impl WeatherGrid {
+    pub fn new(desc: WeatherGridDesc, climate: ClimateProfile) -> Result<Self, EnvError>;
+    pub fn update(&mut self, clock: &WorldClock, calendar: &SeasonCalendar);
+    pub fn region_at(&self, pos: WorldPos) -> RegionId;
+    pub fn sample(&self, pos: WorldPos) -> WeatherState;
+    pub fn set_region(&mut self, id: RegionId, state: WeatherState);
+    pub fn region_state(&self, id: RegionId) -> Option<WeatherState>;
+    pub fn region_base(&self, id: RegionId) -> Option<WeatherState>;
+    pub fn region_forecast(&self, id: RegionId) -> Option<(WeatherKind, f64)>;
+    pub fn region_xz / region_coords / region_centre / region_count / desc / climate / now_s / decisions_taken;
+}
+```
+
+**Steps.**
+1. `WeatherState::of_kind` gives each kind its look at an intensity; `lerp` and `blend` mix
+   numbers and take the kind of the nearer or heaviest part.
+2. `ClimateProfile` is versioned RON like `WindProfile`. `transition_row` is the chain's row: the
+   table's weights for the season and three-hour bucket over the kinds the current one
+   `leads_to`, normalised; with none, the weather stays.
+3. Each region holds a ramp (`from`, `to`, start, length) and the game time of its next decision.
+   `update` takes every due decision in time order from a heap. A decision draws the next kind
+   from `transition_row`, an intensity, a ramp length within the transition settings (never
+   longer than the dwell) and a dwell within the climate's range. Every draw is `HashRng` keyed
+   by region and decision number.
+4. The first `update` gives each region a first weather from the table's raw weights, with its
+   first decision spread over a dwell. A clock moved more than `CATCH_UP_LIMIT_S` forward or
+   `REWIND_TOLERANCE_S` back starts afresh at the new time.
+5. Temperature and humidity are not stored: they are the climate's curves at the clock's hour and
+   season plus the weather's offsets, which ramp with the rest.
+6. `sample` blends the four nearest regions by the distance to their centres; past the edge the
+   edge regions carry on.
+7. All durations are game seconds.
+
+**Tests.** `tests/grid.rs`:
+- `weather_values_blend_and_stay_in_range`, `weather_kinds_change_only_to_their_neighbours`.
+- `the_climate_fixture_round_trips_and_bad_profiles_are_refused`,
+  `curves_and_tables_read_by_hour_and_season`, `transition_rows_are_probabilities_over_neighbours`.
+- `grid_descriptions_are_checked`, `positions_map_to_regions_and_clamp_at_the_edge`.
+- `regions_dwell_before_they_change` (gate): 16 regions over 40 game days; every dwell within the
+  climate's range, every change to a neighbouring kind, no kind the climate gives no weight.
+- `a_change_of_weather_ramps_in_without_a_jump`.
+- `sampling_blends_the_four_nearest_regions` (gate): centres, midpoints, the four-way corner, no
+  seam at a border, the edge.
+- `set_region_holds_for_a_dwell_then_the_chain_carries_on`.
+- `the_weather_does_not_depend_on_how_often_the_grid_updates`: bit-identical states for 2 s,
+  3,333 s and one three-day step.
+- `a_clock_that_is_set_starts_the_weather_afresh`, `the_first_weather_follows_the_season`.
+- `the_grid_reads_its_cell_size_and_ramp_times_from_the_games_settings`,
+  `the_plugin_updates_a_grid_in_the_world`.
+
+**Settings.** `env.cell_m`, `env.transition_min_s`, `env.transition_max_s` become `live: true`.
+
+**Done when.** `cargo test -p euc_weather`, `cargo run -p xtask -- check-settings` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** No `HashMap`; no stateful RNG in the grid; nothing in `update` reads a player position
+or the tick count.
+
+**Built (review).** As the text. Provisional on: WTHR-01 (review).
+- **Event-driven, not rate-sliced (the main design choice).** The spec updates regions at 1 Hz
+  near players and 0.1 Hz far away. That makes the weather depend on where players stand and on
+  how updates are sliced, against this file's module rule 1 (weather is a pure function of seed,
+  clock and overrides). Instead each region schedules its next decision at a game time and the
+  grid pops due decisions from a heap. Regions between decisions cost nothing, so a 10,240-region
+  grid at a 120x clock takes a decision or two a tick; states are computed when read. The result
+  is bit-identical whatever the update cadence (tested). `env.far_region_hz` therefore has
+  nothing to drive and stays not live; a person may want to retire it.
+- **Game seconds.** Dwell and ramp times are on the world clock, so weather relates to the
+  calendar and fast-forward carries it. A game on a fast clock sees fast weather: at
+  `env.time_scale` 120 the default 180 to 600 s ramp is 1.5 to 5 real seconds. Such a game
+  raises `env.transition_*` (the range allows an hour) and its climate's dwell.
+- **The chain.** The spec's `SeasonTable` holds weights per kind, not a transition matrix. The
+  row from kind A is those weights over A's neighbours (`leads_to`: clear, cloudy, overcast,
+  rain, storm in a line, with fog, snow and sandstorm branching off), so weather passes through
+  cloud before rain and a zero weight rules a kind out. The stationary mix is close to the
+  weights but not equal to them.
+- **`SeasonTable.weights` is `[[[f32; 8]; 8]; 4]`**, not the sketch's flat `[f32; 256]`: serde
+  has no impl for arrays over 32, and the nested form reads as season, bucket, kind in RON.
+- **`ClimateProfile` additions:** `version`, `humidity` (the spec's text names humidity curves;
+  the sketch omits the field), `season_temperature_offset_c` (one daily curve cannot give both
+  summer and snow), `dwell_min_s` / `dwell_max_s` (2 to 6 game hours in the fixture). It is
+  plain versioned RON, not `#[derive(Asset)]`: there is no such derive yet, and no `AssetId`
+  dependency is taken until a loader needs it.
+- **Fixture.** `ClimateProfile::temperate()` is the engine's default and the one fixture; the
+  desert and coastal profiles the spec wants before P4 closes are content for the P4 game.
+- **`set_region`** sets the look and restarts the dwell; temperature and humidity keep following
+  the climate. An override (WTHR-04) fixes a whole state.
+- **Temperature and humidity ramp.** They are offsets on the look, so neither jumps when the kind
+  flips half way through a ramp (found by `a_change_of_weather_ramps_in_without_a_jump`).
+- **No spatial correlation between neighbouring chains.** Regions draw independently; the
+  bilinear blend hides borders and fronts (WTHR-04) carry weather across the map, as the spec's
+  risks section says. Correlated draws are a possible later refinement.
+- **Mutations run, with the tests that fail:** `transition_row` ignoring `leads_to`
+  (`regions_dwell_…`, `transition_rows_…`, `set_region_…`); a tenth of the least dwell
+  (`regions_dwell_…`); `sample` reading the nearest region only (`sampling_blends_…`).
+- **Still open.** `bench_regions` is not written. `WeatherPreset` and `EnvError::Asset` wait for
+  the WP that loads assets by id.
 
 ### WTHR-04 Fronts and overrides
 
