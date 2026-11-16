@@ -750,6 +750,10 @@ under the qa-lead's approval.
 **Plan.** Approved with conditions C1 to C22 in the delegated review of 2026-11-15
 (`reviews/mcp23-plan-review.md`), in two PRs: the process form (PR 1), then the soak over UDP,
 the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP to `review`.
+The PR 2 layering addendum (2026-11-16, L1 to L10, same file) moves the process runtime down to
+`euc_verify_scenes` so the MCP server and `net-soak` share it without either linking the other,
+and amends C4: the one spawner is `euc_verify_scenes::process`. PR 2 is split in two: PR 2a
+moves the runtime with behaviour unchanged, PR 2b adds the soak.
 
 **Built (PR 1 of 2: the process form).**
 - **The harness split (C1, C2).** `euc_gameplay_net::harness` builds a scene from
@@ -803,7 +807,29 @@ the host probe, the flooder and `gate.net_soak_udp` (PR 2), which sets this WP t
   also checks that every connection of a client has its own packet keys, and a child refuses a
   reconnect without its `nth` (1 or more). Review fixes:
   `reviews/mcp23-pr440-review.md` (F1 to F9).
-- **Not built yet (PR 2).** `xtask soak net --transport udp`, its report and judgement (C8 to
+- **The runtime moved (PR 2a, layering addendum L1 to L3).** The launcher of every session
+  child (`euc_verify_scenes::process`: spawn with piped stdio, answer lines, the host-side wall
+  and memory checks, kill and reap, pid start times) and the UDP session's host side
+  (`euc_verify_scenes::udp`: the key draw, the `net_udp` first line and its parse, the server's
+  port, readiness, calls, `ask_clients`, kill and reap on drop) live in `euc_verify_scenes`, with
+  their own error type and no `euc_agent_surface`. No function of the host side takes or returns
+  a key. `euc_engine_mcp` keeps the tools, the settings (mapped into the runtime's
+  `Launcher` and `UdpConfig`), permissions, audit, call log, cap, pooling and the child side,
+  and calls the runtime; its answers are unchanged. The `test-hooks` tap moved with the key
+  draw: `euc_engine_mcp`'s `test-hooks` turns on `euc_verify_scenes/test-hooks`, still only
+  through its own dev-dependency, and `euc_engine_mcp::test_hooks` re-exports it.
+  `euc_verify_scenes` gained one dependency, `serde_json`. `layers.ron` changes only the
+  crate's comment (L2). `euc_verify_scenes/tests/one_spawner.rs` fails if a source of
+  `euc_engine_mcp`, `euc_verify_bots` or `euc_verify_scenes` outside the launcher names
+  `std::process::Command`, outside a `#[cfg(test)] mod … { … }` block (L3, #446 review F1: a
+  `#[cfg(test)]` on any other item exempts nothing); `euc_engine_mcp/tests/udp_runtime.rs` runs
+  the C15 cleanup cases (drop, a panic, a failed open, SIGKILL of the host) and the two-keys test
+  against the runtime directly (L7). After the #446 review: a caller of `process::Child` can only
+  spawn it, call, read its pid and kill it, so only `UdpSession::open` writes a session's first
+  line and its key (F2); a dropped `Child` is killed and reaped (F3); `UdpSession::open` refuses
+  clients outside 1 to 32, a wall time outside 1 s to a day and a zero or over-a-day open budget
+  or call wait, with `UdpError::OutOfBounds`, before it draws a key or starts a child (F4).
+- **Not built yet (PR 2b).** `xtask soak net --transport udp`, its report and judgement (C8 to
   C11), the flooder (C19), the soak driver's own deadline and signal handling (C16) and
   `gate.net_soak_udp` (C12).
 
