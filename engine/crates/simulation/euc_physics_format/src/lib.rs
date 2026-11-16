@@ -106,6 +106,132 @@ pub fn check_hulls(shape: &CookedShape) -> Result<(), HullTooLarge> {
     }
 }
 
+/// The longest triangle edge a triangle mesh or height field may have, in metres. Contacts are
+/// queried on triangles cut to the query's neighbourhood (PHYS-29, `reviews/phys29-plan-review.md`
+/// D4 and D5): every measured row up to 2 km edges is within 2.1e-7 m, so the cap is half the
+/// largest measured, a 2× margin by size. Not a setting: a game cannot raise it safely.
+pub const MAX_TRIANGLE_EDGE_M: f32 = 1000.0;
+
+/// Where a triangle over the cap is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriangleAt {
+    /// A triangle mesh's triangle, by index.
+    Mesh(u32),
+    /// A height field's cell, by row (along local Z) and column (along local X).
+    Cell { row: u32, col: u32 },
+}
+
+/// A triangle mesh or height field with a triangle over [`MAX_TRIANGLE_EDGE_M`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TriangleTooLarge {
+    pub at: TriangleAt,
+    /// The triangle's longest edge, in metres.
+    pub longest_edge: f32,
+}
+
+impl std::fmt::Display for TriangleTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.at {
+            TriangleAt::Mesh(i) => write!(f, "triangle {i}")?,
+            TriangleAt::Cell { row, col } => {
+                write!(f, "height field cell (row {row}, column {col})")?
+            }
+        }
+        write!(
+            f,
+            ": longest edge {} m is over the {} m cap; contacts against it would not be exact, so split it",
+            self.longest_edge, MAX_TRIANGLE_EDGE_M
+        )
+    }
+}
+
+impl std::error::Error for TriangleTooLarge {}
+
+/// A triangle's longest edge, in metres (computed in `f64`).
+pub fn longest_edge(t: [[f32; 3]; 3]) -> f32 {
+    let edge = |a: [f32; 3], b: [f32; 3]| {
+        (0..3)
+            .map(|i| (f64::from(a[i]) - f64::from(b[i])).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    edge(t[0], t[1]).max(edge(t[1], t[2])).max(edge(t[2], t[0])) as f32
+}
+
+/// `Err` when the triangle `t` at `at` is over [`MAX_TRIANGLE_EDGE_M`] (or its size is not a
+/// number): the one check the cooker and registration make.
+pub fn check_triangle(t: [[f32; 3]; 3], at: TriangleAt) -> Result<(), TriangleTooLarge> {
+    let longest_edge = longest_edge(t);
+    if longest_edge <= MAX_TRIANGLE_EDGE_M {
+        Ok(())
+    } else {
+        Err(TriangleTooLarge { at, longest_edge })
+    }
+}
+
+/// A height field's two triangles in cell (`row`, `col`), from the four corner positions
+/// `corner(row, col)` (row along local Z, column along local X), split as the backend splits a
+/// cell: `p00 p10 p01` and `p10 p11 p01`, the diagonal from (row + 1, col) to (row, col + 1).
+pub fn cell_triangles(
+    row: u32,
+    col: u32,
+    corner: impl Fn(u32, u32) -> [f32; 3],
+) -> [[[f32; 3]; 3]; 2] {
+    let (p00, p10) = (corner(row, col), corner(row + 1, col));
+    let (p01, p11) = (corner(row, col + 1), corner(row + 1, col + 1));
+    [[p00, p10, p01], [p10, p11, p01]]
+}
+
+/// Checks a cooked shape's triangles against [`MAX_TRIANGLE_EDGE_M`]: a mesh's every triangle,
+/// a height field's every cell that is not a hole.
+pub fn check_triangles(shape: &CookedShape) -> Result<(), TriangleTooLarge> {
+    match shape {
+        CookedShape::TriMesh(m) => m.triangles.iter().enumerate().try_for_each(|(i, t)| {
+            let v = |k: usize| {
+                m.vertices
+                    .get(t[k] as usize)
+                    .copied()
+                    .unwrap_or([f32::NAN; 3])
+            };
+            check_triangle([v(0), v(1), v(2)], TriangleAt::Mesh(i as u32))
+        }),
+        CookedShape::HeightField(h) => {
+            if h.rows < 2 || h.cols < 2 {
+                return Ok(());
+            }
+            let (dx, dz) = (
+                h.scale[0] / (h.cols - 1) as f32,
+                h.scale[2] / (h.rows - 1) as f32,
+            );
+            // No cell can be over the cap when one spanning the whole height range is not.
+            let (lo, hi) = h
+                .heights
+                .iter()
+                .fold((u16::MAX, 0), |(l, u), &q| (l.min(q), u.max(q)));
+            let dy =
+                f64::from(hi.saturating_sub(lo)) * f64::from(h.height_step) * f64::from(h.scale[1]);
+            let bound = (f64::from(dx).powi(2) + f64::from(dz).powi(2) + dy.powi(2)).sqrt();
+            if bound <= f64::from(MAX_TRIANGLE_EDGE_M) {
+                return Ok(());
+            }
+            let corner =
+                |r: u32, c: u32| [c as f32 * dx, h.height(r, c) * h.scale[1], r as f32 * dz];
+            for row in 0..h.rows - 1 {
+                for col in 0..h.cols - 1 {
+                    if h.is_hole(row, col) {
+                        continue;
+                    }
+                    for t in cell_triangles(row, col, corner) {
+                        check_triangle(t, TriangleAt::Cell { row, col })?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        CookedShape::Convex(_) | CookedShape::Compound(_) => Ok(()),
+    }
+}
+
 /// The triangle mesh has a material per triangle.
 pub const TRIANGLE_MATERIALS: u32 = 1;
 /// The height field has a hole bitset over its cells.
