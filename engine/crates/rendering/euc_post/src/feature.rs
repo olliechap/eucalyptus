@@ -32,9 +32,11 @@ use euc_rhi::{
 
 use crate::access::FLASH_MAX_RISE;
 use crate::color::{bake_lut, ColorGrade};
+use crate::effects::{default_lens_dirt, DofQuality};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
 use crate::shaders::{
-    BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL, TAA_WGSL, TONEMAP_WGSL,
+    BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL,
+    LENS_WGSL, MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, SETTINGS};
 use crate::timing::GpuTimer;
@@ -62,7 +64,18 @@ pub const UPSCALED: &str = "post.upscaled";
 /// weight where history would ghost (particles, animated textures).
 pub const REACTIVE_MASK: &str = "post.reactive_mask";
 
-const PARAMS_BYTES: u64 = 176;
+/// HDR after depth of field (Rgba16Float), when it runs.
+pub const DOF_COLOR: &str = "post.dof";
+/// HDR after motion blur (Rgba16Float), when it runs.
+pub const MOTION_BLUR_COLOR: &str = "post.mblur";
+/// HDR after the lens effects (Rgba16Float), when any runs.
+pub const LENS_COLOR: &str = "post.lens";
+
+const PARAMS_BYTES: u64 = 256;
+/// Pixels a side of a motion blur tile (`TILE` in the shader).
+const MOTION_TILE: u32 = 16;
+/// Texels a side of the built-in lens dirt mask.
+const DIRT_SIZE: u32 = 128;
 
 /// An intermediate image post can copy out for agents and tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,6 +118,8 @@ struct Shared {
     captures: Vec<Stage>,
     captured: HashMap<(ViewId, Stage), Texture>,
     exposure: HashMap<ViewId, Buffer>,
+    /// A lens dirt mask to upload before the next frame: width, height and one byte a texel.
+    dirt: Option<(u32, u32, Vec<u8>)>,
     stats: PostStats,
     timer: GpuTimer,
 }
@@ -133,6 +148,21 @@ impl PostHandle {
     /// Changes the stack in place.
     pub fn update(&self, change: impl FnOnce(&mut PostStack)) {
         change(&mut self.lock().stack);
+    }
+
+    /// Replaces the lens dirt mask (`r.post.lens_dirt`) from the next frame: `width * height`
+    /// values, 0 for clean glass to 255 for the heaviest smudge. The built-in mask is
+    /// [`default_lens_dirt`].
+    pub fn set_lens_dirt(&self, width: u32, height: u32, mask: Vec<u8>) -> Result<(), PostError> {
+        if width == 0 || height == 0 || mask.len() as u64 != u64::from(width) * u64::from(height) {
+            return Err(PostError::Capture(format!(
+                "a lens dirt mask of {width}x{height} needs {} bytes, not {}",
+                u64::from(width) * u64::from(height),
+                mask.len()
+            )));
+        }
+        self.lock().dirt = Some((width, height, mask));
+        Ok(())
     }
 
     /// A camera cut: next frame every view drops its TAA history and snaps exposure.
@@ -221,6 +251,19 @@ struct Gpu {
     composite_layout: BindGroupLayout,
     tonemap: PipelineHandle,
     tonemap_layout: BindGroupLayout,
+    dof_prefilter: PipelineHandle,
+    dof_blur: PipelineHandle,
+    dof_composite: PipelineHandle,
+    dof_layout: BindGroupLayout,
+    mblur_velocity: PipelineHandle,
+    mblur_tiles: PipelineHandle,
+    mblur_neighbors: PipelineHandle,
+    mblur: PipelineHandle,
+    mblur_layout: BindGroupLayout,
+    lens: PipelineHandle,
+    lens_layout: BindGroupLayout,
+    /// The lens dirt mask and its size.
+    dirt: (Texture, u32, u32),
     params: Buffer,
     sampler: Sampler,
     dummy: Texture,
@@ -242,6 +285,8 @@ pub struct PostFeature {
     frame_stack: PostStack,
     baked: Option<(ColorGrade, u32)>,
     reset_frame: bool,
+    /// Frames prepared, for the grain's noise.
+    frame: u32,
 }
 
 impl Default for PostFeature {
@@ -284,6 +329,7 @@ impl PostFeature {
             frame_stack: PostStack::default(),
             baked: None,
             reset_frame: false,
+            frame: 0,
         }
     }
 
@@ -313,7 +359,9 @@ impl PostFeature {
         };
         let a = &s.access;
         let m = a.filter_matrix();
-        let values: [f32; 44] = [
+        let (dof, blur, lens) = (&s.dof, &s.motion_blur, &s.lens);
+        let on = |flag: bool, value: f32| if flag { value.max(0.0) } else { 0.0 };
+        let values: [f32; 64] = [
             HISTOGRAM_MIN_EV,
             1.0 / (HISTOGRAM_MAX_EV - HISTOGRAM_MIN_EV),
             e.metering.code() as f32,
@@ -357,6 +405,30 @@ impl PostFeature {
             m[2][0],
             m[2][1],
             m[2][2],
+            0.0,
+            dof.focus_distance_m.max(0.01),
+            dof.coc_at_infinity(),
+            dof.max_coc.clamp(0.0, 0.25),
+            dof.quality.rings() as f32,
+            0.5 * blur.shutter_fraction(),
+            blur.max_blur.clamp(0.0, 0.25),
+            blur.camera_scale.clamp(0.0, 1.0),
+            blur.samples.clamp(1, 32) as f32,
+            on(lens.chromatic_aberration, lens.chromatic_strength),
+            on(lens.vignette, lens.vignette_intensity.min(1.0)),
+            lens.vignette_falloff.max(0.1),
+            on(lens.grain, lens.grain_intensity),
+            on(lens.flare, lens.flare_intensity),
+            lens.flare_threshold.max(0.0),
+            on(lens.dirt, lens.dirt_intensity),
+            lens.flare_ghosts.clamp(1, 4) as f32,
+            if dof.quality == DofQuality::Bokeh {
+                1.0
+            } else {
+                0.0
+            },
+            blur.object_scale.clamp(0.0, 1.0),
+            (self.frame & 0x00ff_ffff) as f32,
             0.0,
         ];
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -414,6 +486,27 @@ fn fullscreen(
         .collect();
     desc.layouts = vec![ctx.view_layout, layout];
     ready_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
+}
+
+/// As [`fullscreen`], for the passes that read depth: the view-distance and reprojection
+/// helpers come before the body.
+fn fullscreen_depth(
+    ctx: &PrepareContext<'_>,
+    label: &str,
+    body: &str,
+    entry: &str,
+    layout: BindGroupLayout,
+    target: Format,
+) -> Result<PipelineHandle, RenderError> {
+    fullscreen(
+        ctx,
+        label,
+        &format!("{DEPTH_WGSL}{body}"),
+        entry,
+        layout,
+        ColorTarget::new(target),
+        &[],
+    )
 }
 
 fn compute(
@@ -480,6 +573,80 @@ fn draw_fullscreen(
     );
     ctx.encoder.draw(3, 1, 0, 0);
     ctx.end_render_pass();
+}
+
+/// One binding of an effect pass's group 1, in order.
+#[derive(Clone)]
+enum Bind {
+    /// A graph texture by name, sampled.
+    Graph(String),
+    /// A texture the feature owns.
+    Fixed(Texture),
+    Sampler,
+    Params,
+    Flags,
+    /// The exposure state, read.
+    Exposure,
+}
+
+/// Adds a fullscreen pass that draws `pipeline` with `binds` into the graph texture `target`.
+#[allow(clippy::too_many_arguments)]
+fn effect_pass(
+    graph: &mut RenderGraph,
+    name: &str,
+    env: PassEnv,
+    timer: &GpuTimer,
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+    binds: Vec<Bind>,
+    target: &str,
+) {
+    let timer = timer.clone();
+    let target = target.to_string();
+    graph.add_pass(name, InsertionPoint::Post, PassKind::Raster, move |pass| {
+        let reads: Vec<Option<GraphTexture>> = binds
+            .iter()
+            .map(|bind| match bind {
+                Bind::Graph(name) => read(pass, name),
+                _ => None,
+            })
+            .collect();
+        if binds.iter().any(|bind| matches!(bind, Bind::Exposure))
+            && let Some(b) = pass.buffer(EXPOSURE)
+        {
+            pass.read_buffer(b, BufferRead::Storage);
+        }
+        if let Some(dst) = pass.texture(&target) {
+            pass.color_target(0, dst, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+        }
+        Box::new(move |ctx| {
+            let mut resources = Vec::with_capacity(binds.len());
+            for (bind, read) in binds.iter().zip(&reads) {
+                resources.push(match bind {
+                    Bind::Graph(_) => {
+                        let Some(r) = texture(ctx, *read) else { return };
+                        r
+                    }
+                    Bind::Fixed(t) => BindingResource::Texture(*t),
+                    Bind::Sampler => BindingResource::Sampler(env.sampler),
+                    Bind::Params => BindingResource::buffer(env.params),
+                    Bind::Flags => BindingResource::buffer(env.flags),
+                    Bind::Exposure => BindingResource::buffer(env.exposure),
+                });
+            }
+            let slot = {
+                let name = ctx.pass_name().to_string();
+                timer.begin(ctx.encoder, &name)
+            };
+            draw_fullscreen(ctx, &env, pipeline, layout, resources);
+            timer.end(ctx.encoder, slot);
+        })
+    });
+}
+
+/// A one-byte-a-texel mask as RGBA8 texels.
+fn dirt_texels(mask: &[u8]) -> Vec<u8> {
+    mask.iter().flat_map(|v| [*v, *v, *v, 255]).collect()
 }
 
 fn read(pass: &mut PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
@@ -557,6 +724,46 @@ impl RenderFeature for PostFeature {
             "post.tonemap",
             frag,
             &[UNFILTERED, TEXTURE_3D, LINEAR, read_only, uniform],
+        )?;
+        let dof_layout = layout(
+            device,
+            "post.dof",
+            frag,
+            &[FILTERED, BindingType::DEPTH_2D, FILTERED, LINEAR, uniform],
+        )?;
+        let mblur_layout = layout(
+            device,
+            "post.mblur",
+            frag,
+            &[
+                FILTERED,
+                BindingType::DEPTH_2D,
+                UNFILTERED,
+                UNFILTERED,
+                LINEAR,
+                uniform,
+            ],
+        )?;
+        let lens_layout = layout(
+            device,
+            "post.lens",
+            frag,
+            &[
+                FILTERED, FILTERED, FILTERED, LINEAR, read_only, uniform, uniform,
+            ],
+        )?;
+        let dirt = device.create_texture(&TextureDesc::d2(
+            "post.lens_dirt",
+            DIRT_SIZE,
+            DIRT_SIZE,
+            Format::Rgba8Unorm,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(
+            dirt,
+            &TextureRegion::full(DIRT_SIZE, DIRT_SIZE),
+            &dirt_texels(&default_lens_dirt(DIRT_SIZE)),
+            None,
         )?;
         let hdr = ColorTarget::new(Format::Rgba16Float);
         let format = ctx.output_format;
@@ -657,6 +864,75 @@ impl RenderFeature for PostFeature {
                 &[],
             )?,
             tonemap_layout,
+            dof_prefilter: fullscreen_depth(
+                ctx,
+                "post.dof.prefilter",
+                DOF_WGSL,
+                "fs_dof_prefilter",
+                dof_layout,
+                Format::Rgba16Float,
+            )?,
+            dof_blur: fullscreen_depth(
+                ctx,
+                "post.dof.blur",
+                DOF_WGSL,
+                "fs_dof_blur",
+                dof_layout,
+                Format::Rgba16Float,
+            )?,
+            dof_composite: fullscreen_depth(
+                ctx,
+                "post.dof.composite",
+                DOF_WGSL,
+                "fs_dof_composite",
+                dof_layout,
+                Format::Rgba16Float,
+            )?,
+            dof_layout,
+            mblur_velocity: fullscreen_depth(
+                ctx,
+                "post.mblur.velocity",
+                MOTION_BLUR_WGSL,
+                "fs_mblur_velocity",
+                mblur_layout,
+                Format::Rg16Float,
+            )?,
+            mblur_tiles: fullscreen_depth(
+                ctx,
+                "post.mblur.tiles",
+                MOTION_BLUR_WGSL,
+                "fs_mblur_tiles",
+                mblur_layout,
+                Format::Rg16Float,
+            )?,
+            mblur_neighbors: fullscreen_depth(
+                ctx,
+                "post.mblur.neighbors",
+                MOTION_BLUR_WGSL,
+                "fs_mblur_neighbors",
+                mblur_layout,
+                Format::Rg16Float,
+            )?,
+            mblur: fullscreen_depth(
+                ctx,
+                "post.mblur.gather",
+                MOTION_BLUR_WGSL,
+                "fs_mblur",
+                mblur_layout,
+                Format::Rgba16Float,
+            )?,
+            mblur_layout,
+            lens: fullscreen(
+                ctx,
+                "post.lens",
+                LENS_WGSL,
+                "fs_lens",
+                lens_layout,
+                hdr,
+                &[],
+            )?,
+            lens_layout,
+            dirt: (dirt, DIRT_SIZE, DIRT_SIZE),
             params: device.create_buffer(&BufferDesc::new(
                 "post.params",
                 PARAMS_BYTES,
@@ -673,17 +949,37 @@ impl RenderFeature for PostFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let (stack, reset, timer) = {
+        let (stack, reset, timer, dirt) = {
             let mut s = self.shared.lock();
             let reset = std::mem::take(&mut s.reset_all);
-            (s.stack.clone(), reset, s.timer.clone())
+            (s.stack.clone(), reset, s.timer.clone(), s.dirt.take())
         };
         timer.begin_frame();
         self.frame_stack = stack;
         self.reset_frame = reset;
+        self.frame = self.frame.wrapping_add(1);
         let Some(gpu) = &mut self.gpu else {
             return Ok(());
         };
+        if let Some((width, height, mask)) = dirt {
+            if (gpu.dirt.1, gpu.dirt.2) != (width, height) {
+                ctx.device.destroy_texture(gpu.dirt.0);
+                gpu.dirt.0 = ctx.device.create_texture(&TextureDesc::d2(
+                    "post.lens_dirt",
+                    width,
+                    height,
+                    Format::Rgba8Unorm,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                ))?;
+                (gpu.dirt.1, gpu.dirt.2) = (width, height);
+            }
+            ctx.device.write_texture(
+                gpu.dirt.0,
+                &TextureRegion::full(width, height),
+                &dirt_texels(&mask),
+                None,
+            )?;
+        }
         let wanted = (self.frame_stack.grade.clone(), self.frame_stack.lut_size);
         if self.baked.as_ref() != Some(&wanted) || gpu.lut.is_none() {
             let lut = bake_lut(&wanted.0, wanted.1);
@@ -772,7 +1068,18 @@ impl RenderFeature for PostFeature {
         if reset && temporal {
             shared.lock().stats.history_resets += 1;
         }
-        let bloom_levels = if stack.bloom.enabled && stack.bloom.intensity > 0.0 {
+        // Camera effects run on the views a player looks through, not on captures.
+        let camera_view = matches!(view.kind, ViewKind::Main | ViewKind::Editor);
+        let has_depth = graph.texture(GBUFFER_DEPTH).is_some();
+        let dof_on = stack.dof.enabled && camera_view && has_depth;
+        let mblur_on = stack.motion_blur.enabled
+            && camera_view
+            && has_depth
+            && graph.texture(GBUFFER_MOTION).is_some();
+        let lens_on = camera_view && stack.lens.pass_needed();
+        // The flare and the dirt read the bloom chain's blur, so they build it without bloom.
+        let bloom_on = stack.bloom.enabled && stack.bloom.intensity > 0.0;
+        let bloom_levels = if bloom_on || (lens_on && stack.lens.needs_blur()) {
             let fit = (ow.min(oh) / 8).max(1).ilog2();
             stack.bloom.max_levels.min(fit)
         } else {
@@ -1027,8 +1334,139 @@ impl RenderFeature for PostFeature {
             color_source = UPSCALED.to_string();
         }
 
+        // What the capture of [`Stage::PostUpscale`] copies: the image before the camera effects.
+        let upscaled_source = color_source.clone();
+        let hdr_desc = GraphTextureDesc::new(ow, oh, Format::Rgba16Float);
+
+        // Depth of field: half-resolution prefilter and gather, composited over the sharp image.
+        if dof_on {
+            let (hw, hh) = ((ow / 2).max(1), (oh / 2).max(1));
+            let half = GraphTextureDesc::new(hw, hh, Format::Rgba16Float);
+            graph.create_texture("post.dof.half", half);
+            graph.create_texture("post.dof.blur", half);
+            graph.create_texture(DOF_COLOR, hdr_desc);
+            let layout = gpu.dof_layout;
+            let depth = || Bind::Graph(GBUFFER_DEPTH.to_string());
+            effect_pass(
+                graph,
+                "post.dof.prefilter",
+                env,
+                &timer,
+                gpu.dof_prefilter,
+                layout,
+                vec![
+                    Bind::Graph(color_source.clone()),
+                    depth(),
+                    Bind::Fixed(gpu.dummy),
+                    Bind::Sampler,
+                    Bind::Params,
+                ],
+                "post.dof.half",
+            );
+            effect_pass(
+                graph,
+                "post.dof.blur",
+                env,
+                &timer,
+                gpu.dof_blur,
+                layout,
+                vec![
+                    Bind::Graph("post.dof.half".into()),
+                    depth(),
+                    Bind::Fixed(gpu.dummy),
+                    Bind::Sampler,
+                    Bind::Params,
+                ],
+                "post.dof.blur",
+            );
+            effect_pass(
+                graph,
+                "post.dof.composite",
+                env,
+                &timer,
+                gpu.dof_composite,
+                layout,
+                vec![
+                    Bind::Graph(color_source.clone()),
+                    depth(),
+                    Bind::Graph("post.dof.blur".into()),
+                    Bind::Sampler,
+                    Bind::Params,
+                ],
+                DOF_COLOR,
+            );
+            color_source = DOF_COLOR.to_string();
+        }
+
+        // Motion blur: blur vectors, tile and neighbour maxima, then the gather.
+        if mblur_on {
+            let (tw, th) = (ow.div_ceil(MOTION_TILE), oh.div_ceil(MOTION_TILE));
+            let vectors = GraphTextureDesc::new(ow, oh, Format::Rg16Float);
+            let tiles = GraphTextureDesc::new(tw, th, Format::Rg16Float);
+            graph.create_texture("post.mblur.velocity", vectors);
+            graph.create_texture("post.mblur.tiles", tiles);
+            graph.create_texture("post.mblur.neighbors", tiles);
+            graph.create_texture(MOTION_BLUR_COLOR, hdr_desc);
+            let layout = gpu.mblur_layout;
+            let depth = || Bind::Graph(GBUFFER_DEPTH.to_string());
+            let dummy = Bind::Fixed(gpu.dummy);
+            let tail = [Bind::Sampler, Bind::Params];
+            let steps = [
+                (
+                    "post.mblur.velocity",
+                    gpu.mblur_velocity,
+                    [
+                        dummy.clone(),
+                        depth(),
+                        Bind::Graph(GBUFFER_MOTION.into()),
+                        dummy.clone(),
+                    ],
+                    "post.mblur.velocity",
+                ),
+                (
+                    "post.mblur.tiles",
+                    gpu.mblur_tiles,
+                    [
+                        dummy.clone(),
+                        depth(),
+                        Bind::Graph("post.mblur.velocity".into()),
+                        dummy.clone(),
+                    ],
+                    "post.mblur.tiles",
+                ),
+                (
+                    "post.mblur.neighbors",
+                    gpu.mblur_neighbors,
+                    [
+                        dummy.clone(),
+                        depth(),
+                        Bind::Graph("post.mblur.tiles".into()),
+                        dummy.clone(),
+                    ],
+                    "post.mblur.neighbors",
+                ),
+                (
+                    "post.mblur.gather",
+                    gpu.mblur,
+                    [
+                        Bind::Graph(color_source.clone()),
+                        depth(),
+                        Bind::Graph("post.mblur.velocity".into()),
+                        Bind::Graph("post.mblur.neighbors".into()),
+                    ],
+                    MOTION_BLUR_COLOR,
+                ),
+            ];
+            for (name, pipeline, head, target) in steps {
+                let binds = head.into_iter().chain(tail.iter().cloned()).collect();
+                effect_pass(graph, name, env, &timer, pipeline, layout, binds, target);
+            }
+            color_source = MOTION_BLUR_COLOR.to_string();
+        }
+
         // Bloom: downsample chain, upsample back up, composite at full resolution.
         let mut graded_source = color_source.clone();
+        let mut blur_source = None;
         if bloom_levels > 0 {
             let names: Vec<String> = (0..bloom_levels)
                 .map(|i| format!("post.bloom.{i}"))
@@ -1037,6 +1475,8 @@ impl RenderFeature for PostFeature {
                 let (lw, lh) = ((ow >> (i + 1)).max(1), (oh >> (i + 1)).max(1));
                 graph.create_texture(name, GraphTextureDesc::new(lw, lh, Format::Rgba16Float));
             }
+            // The second level, where there is one, is the blur the flare and the dirt read.
+            blur_source = Some(names[names.len().min(2) - 1].clone());
             let (layout, pipes) = (gpu.bloom_layout, (gpu.down_first, gpu.down, gpu.up));
             let mut steps: Vec<(String, String, String, PipelineHandle, bool)> = Vec::new();
             for i in 0..bloom_levels as usize {
@@ -1105,6 +1545,9 @@ impl RenderFeature for PostFeature {
                     },
                 );
             }
+        }
+        if bloom_levels > 0 && bloom_on {
+            let names = ["post.bloom.0".to_string()];
             graph.create_texture(
                 POST_COLOR,
                 GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
@@ -1150,6 +1593,34 @@ impl RenderFeature for PostFeature {
                 },
             );
             graded_source = POST_COLOR.to_string();
+        }
+
+        // Lens effects on the bloomed HDR: chromatic aberration, flare, dirt, vignette.
+        if lens_on {
+            graph.create_texture(LENS_COLOR, hdr_desc);
+            let blur = match blur_source {
+                Some(name) => Bind::Graph(name),
+                None => Bind::Fixed(gpu.dummy),
+            };
+            effect_pass(
+                graph,
+                "post.lens",
+                env,
+                &timer,
+                gpu.lens,
+                gpu.lens_layout,
+                vec![
+                    Bind::Graph(graded_source.clone()),
+                    blur,
+                    Bind::Fixed(gpu.dirt.0),
+                    Bind::Sampler,
+                    Bind::Exposure,
+                    Bind::Params,
+                    Bind::Flags,
+                ],
+                LENS_COLOR,
+            );
+            graded_source = LENS_COLOR.to_string();
         }
 
         // Exposure, grade and tonemap into the view's output.
@@ -1205,7 +1676,7 @@ impl RenderFeature for PostFeature {
             .map(|stage| {
                 let name = match stage {
                     Stage::PreUpscale => SCENE_HDR.to_string(),
-                    Stage::PostUpscale => color_source.clone(),
+                    Stage::PostUpscale => upscaled_source.clone(),
                     Stage::PreGrade => graded_source.clone(),
                     Stage::Final => OUTPUT.to_string(),
                 };
