@@ -794,7 +794,7 @@ moved: the workspace's tests pass unchanged. Evidence for the PR: `ci-logs/phys2
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-22 | todo |
+| P3b | S | PHYS-22 | review |
 
 **Goal.** A capsule's contact with an upright cylinder of the same height, level with it, is
 exact. parry's general path (GJK then EPA) gives 152 of 360 cases wrong, up to 90° off
@@ -804,11 +804,15 @@ so it is off the P3b → P4 gate. Filed by PHYS-22's measurements (C5 of
 `reviews/phys22-plan-review.md`). PHYS-24's core-segment query covers it and closes it there
 (C6 of `reviews/phys24-plan-review.md`).
 
+**Built (by PHYS-24).** The capsule's core segment against the cylinder is exact on every row
+of `phys22-measure.md`'s cylinder set (`ci-logs/phys24-core-measure.md`). A level cylinder
+whose axis lies inside the capsule is not exact on either path and is PHYS-26.
+
 ### PHYS-24 Capsule against a box or hull wall at a near touch
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-22 | todo |
+| P3b | M | PHYS-22 | review |
 
 **Goal.** A capsule touching a flat static face within a few millimetres gets the face's normal
 and its true depth. parry's general path gives 14 of 1,080 cases against a tall cuboid and 68 of
@@ -822,18 +826,97 @@ in exactly that state. On the P3b → P4 gate. Filed by PHYS-22's measurements; 
 through parry's normal dispatch, and the radius taken off: GJK distance on the core is not
 degenerate until the depth passes the radius. Capsule pairs keep PHYS-22's segment helper; a
 ball query stays on parry. Every contact and sweep row exact
-(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling. Its evidence also
-replays PHYS-25 PR A's 51 traced zeroings (`TRACED_ZEROINGS` in `character.rs`) and the two
-from PR A's own soaks (`PR_A_SOAK_ZEROINGS`: seed 1's `c = (0.07702, 0, 0.00432)` and
-`c = (0.07710, 0, 0.00422)`) on its head, and reports how many of the 3 and the 2 that stay
-zeroed clear once capsule-against-box normals come from the core query; any that remain are
-filed then, with the trace.
+(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling. Its attribution of
+final-check zeroings is an A/B soak, seeds 1 and 3 on its head with `EUC_PHYSICS_BEFORE=phys24`
+on and off (ruling 7 of `reviews/phys24-pr443-review.md`, superseding this scope's earlier
+replay of the 51 traced and 2 PR A zeroings and that line of Addendum 1 §7: the traces hold
+recorded normals, not geometry, so no contact-query change can move them).
+`TRACED_ZEROINGS` and `PR_A_SOAK_ZEROINGS` in `character.rs` stay as the credit rule's
+fixed-input regression tests; no PR has to change them.
+
+**Built (PR 1; plan ruled with Addenda 1 to 3, the composite rebase split to PHYS-29).**
+- The core query (C1 to C6): a character capsule against anything but a capsule is queried on
+  its core segment with the prediction plus its radius, and the radius taken off; below 1 cm
+  from the core a box or hull hands over to the whole capsule. Every C5 contact row is exact
+  (`every_measured_wall_row_is_exact_on_the_core` and the tests beside it in `query.rs`);
+  sweeps and casts are unchanged and not exact, measured as canaries (`cast_by_size_table`,
+  `ci-logs/phys24-c5-*.log`). PHYS-23's level cylinder is closed by it; a level
+  cylinder whose axis lies inside the capsule is PHYS-26. C7 (the cast rows) is withdrawn by
+  Addendum 1: casts are measured as a canary (`cast_by_size_table`), and the controller makes
+  no shape cast after PHYS-25 PR B (T7).
+- Size (Addenda 2 and 3, T1, T2, T5, T6, T8): every cuboid is clipped to the box near the
+  segment, loosened by the radius, the prediction and `M_DEEP` (1 m), with the real faces
+  exact, widened deep inside a box to the nearest real face; every hull is queried in its
+  own frame built in `f64` with the rotation normalised (`local_frame.rs`), and a compound's
+  parts one by one, culled by their bounds, the nearest reported with its part index. A round
+  cuboid or round hull goes through its inner shape with the border added to the radius
+  (parry's segment query against the round shape gave no contact 1e-4 m from it, found by
+  `within_the_handover_the_push_is_along_the_face` at the fix head). Boxes
+  from 0.5 m to 5 km are within 2.1e-7 m and hulls at the 10 m cap within 2.6e-6 m, graded
+  against an independent reference rotation (`ci-logs/phys24-cuboid-clip.md`). Hulls over
+  10 m of half-extent are refused at cook, by `ShapeRef::validate` and at `attach_collider`,
+  compound parts included, with the same message (registration's naming the entity and body);
+  this PR's own C8 wall was the only one, now at the cap; main had none. Cuboids are never
+  capped. A cook cache from before this PR can still serve an over-cap hull, as the cook
+  fingerprint is unchanged (bumping it would move the cook goldens); registration refuses it
+  at load. A hull or composite whose farthest bounds corner is past 35 m from its origin draws
+  a load warning and is counted (`far_composites`); the interim limits are in the spec's
+  Resolution.
+- Entry points (C8): projectile sweeps and overlaps unchanged and measured
+  (`ci-logs/phys24-entry-points.md`); filed as PHYS-27 and PHYS-28.
+- A thin trimesh wall can still be pushed through from a deep overlap, as before; the core
+  query does not change it.
+- Pins: the core-results hash (moved again at the review's fix head by F1, F2 and the round
+  shapes' inner-shape route, and now hashing both normals and both witness points), the new
+  local-frame hash and the new trimesh core hash (each the same in debug and release) and
+  the wedge pinch (5.4e-7 m in x and 3.0e-6 m in z from the core query, then 2.2e-8 and
+  7.5e-8 m from the clip, each kept under its switch). No other pin in the workspace moved.
+  Expected to move in PHYS-29: only the trimesh core hash, under `rebase` (and under `triclip`
+  if T4's triangle clip lands), and under `handover` only the hashes D13 lists in advance; with
+  `rebase` and `triclip` on, the core-results hash, the local-frame hash, the wedge pin and
+  Class A do not move. Any other pin that moves goes to the reviewer.
+- Mutations (`ci-logs/phys24-pr1-fix-mutations.log`): 33 of 34 on `43c53e50`; the miss,
+  `core_contact`'s own handover, was closed by adding a trimesh wall to the core-results hash
+  in `e14a054c`, where both handover rows were rerun and caught by the hashes only; the other
+  32 rows' code is unchanged between the two. At the final head, with the trimesh in its own
+  hash (G5) and the round shapes' witnesses tested (G1), all 34 were rerun in one run and all
+  are caught (`e85364e4`; the earlier log is kept as `phys24-pr1-fix-mutations.43c53e50.log`).
+  The rows: C10's nine on the core query, the
+  thirteen on the clip, the hull frame, the `f32` frame change and the refusal sites, and the
+  review's (the quaternion not normalised, the adaptive cut removed or on the wrong end, the
+  compound loop removed, its tie order reversed, its cull too tight, its part index dropped,
+  the round shapes' inner-shape route and its witness moves, the clipped path's handover). The
+  two handovers, `M_DEEP` and the radius in the margin are caught only by the hashes and the
+  wedge pin: both sides of each are exact on every measured row, so they are equivalent at the
+  bars (the delta review). Removing the handover is PHYS-29's D13.
+- Cost, on a quiet host: the clip and frame change add 9% to 62% (0.03 to 0.15 µs) per call
+  over the unclipped core query on a single shape, still cheaper than main's whole-capsule
+  query (the 1 km box least, 0.85× from the top and 0.99× from the side); a compound of 64 hulls
+  seen from the side, its bounds meeting many parts, is 1.12× main's query and 0.84× the
+  unclipped core's. `move_and_slide` is below main's in every scene
+  (`ci-logs/phys24-cuboid-clip.md`).
+- Soaks on the fix head (10 minutes, 16 clients, seeds 1 to 3,
+  `ci-logs/phys24-fix-soak-seed*.txt`): 0 `Review` and 0 `Restrict` on every seed, 0
+  final-check zeroings (with PHYS-24 switched off on this head: seed 1 has 4, two of them PR
+  A's cases, seed 3 has 2, one case printed twice, and seed 2 was not run), no movement
+  finding on any axis (horizontal, up or down, at any severity), visible snaps 0, pushes over
+  ACHT-11's cap 0, server tick p99 1.43 to 1.46 ms. The yard's largest collider is a 30 m
+  half-extent cuboid; no shape was refused or warned about. Each seed still fails only
+  `unfired_shots` (NETC-25).
+- Attribution (ruling 7), the same head with `EUC_PHYSICS_BEFORE=phys24`
+  (`ci-logs/phys24-fix-ab-before-phys24-seed{1,3}.txt`): seed 1 has 4 final-check zeroings and
+  one horizontal movement `Review` at tick 32234 (2.1806 m/s, limit 2.1), PR A's own; seed 3
+  has 2 zeroing lines (one case printed twice) and no `Review`. The zeroing lines print no tick
+  or client; PR B's must (ruling 7). With PHYS-24 on, both are 0. This attributes them to the
+  contact query; it does not show PHYS-25's mechanism is fixed, which PR B still owns. The 3
+  and the 2 zeroings kept in `character.rs` are the credit rule's fixed-input regression
+  tests, not PHYS-24 evidence.
 
 ### PHYS-25 A move ends outside the skin of what it slid past
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21 | doing |
+| P3b | M | PHYS-21, PHYS-24, PHYS-29 | doing |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -867,7 +950,12 @@ character sliding along a wall move. Class A as in PHYS-21.
 
 **Plan ruled** (`reviews/phys25-plan-review.md`, GO with conditions C1 to C14): two PRs, each
 squash-merged. PR A, the credit rule's final check (C6), first; PR B, the controller casting
-to `skin − τ` (C1 to C5), with the gate soaks.
+to `skin − τ` (C1 to C5), with the gate soaks. PR B depends on PHYS-29, and by PHYS-24's Addendum 3
+(T7) makes no shape cast in the controller. On PR B's head the gate's zeroing evidence is every
+final-check zeroing printed with tick and client, none within the validator window of a
+`Review`, plus the same A/B soak under `EUC_PHYSICS_BEFORE=phys25` (ruling 7 of
+`reviews/phys24-pr443-review.md`); PHYS-24's 0 `Review` does not stand in for PR B's own
+attribution of the two `Review`s at ticks 32234 and 13721.
 
 **Built (PR A, the credit rule, C6).** The final check covers only steep opposing contacts
 (`StaticPush::steep`, set by `depenetrate` from the controller's walkable test), with tolerance
@@ -895,6 +983,171 @@ capsule-against-box normals near an edge (PHYS-24) are the suspect. Tests in `ch
 
 Mutations: walkable contacts checked again, the walkable sum or the angular term dropped, and
 steep decided by another threshold, each caught (`ci-logs/phys25a-mutations.log`).
+
+### PHYS-26 Capsule against a level cylinder whose axis lies inside it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-24 | todo |
+
+**Goal.** A capsule overlapping a level upright cylinder past the capsule's radius, with the
+cylinder's axis inside the capsule's core, is pushed out the shorter way. PHYS-24 measured both
+query paths at 72 headings (5° steps). It counted a push as wrong when it is more than 5° off
+the shorter way out, along the line between the two axes:
+
+| Axis separation | PHYS-24 core path, wrong of 72 | parry's general path, wrong of 72 |
+|---|---|---|
+| 0.35 m | 45 | 14 |
+| 0.5 m | 15 | 9 |
+| 0.8 m | 17 | 11 |
+
+The core path is exact at shallow depths, where the general path is 90° off. Past the radius
+both are wrong, and PHYS-24 keeps the cylinder on the core with no second handover, as ruled at
+its review. `a_level_cylinder_with_the_segment_inside_is_pinned_as_it_is` in `query.rs` pins
+the core's counts, so a change that moves them fails there. A ball is exact on both paths.
+
+**Where a cylinder can come from.** The cooker never emits one: `CookedShape` is only a convex
+hull, a compound of hulls, a triangle mesh or a height field. In this repository only
+`euc_physics` and its tests build `ShapeRef::Cylinder`, and no `.ron` content names one. But
+`ShapeRef` deserialises with serde, so a game's own code or data can place a cylinder.
+
+**Security note.** A cylinder is static, so its push is never credited by anti-cheat. The
+credit stays within `|r_h| ≤ |c_h|`, the pawn push that ACHT-11 caps. A wrong-way normal can at
+most fail to cancel credit for a push into the cylinder, and can never add credit. On a steep
+contact it can zero credit, which is conservative. The wrong-way pop is judged as the pawn's
+own motion, so the risk is a false Review, never credit. The reviewer reads this note at
+PHYS-24's PR review.
+
+### PHYS-27 A projectile's hit on a large surface is exact
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-24 | todo |
+
+**Goal.** `SceneQuery::sweep_projectile` reports a ball's hit where the ball touches the
+surface, to 0.1 mm along the normal and 0.1°. Today it is parry's shape cast of a ball
+(`cast_pair`), which PHYS-24 does not change. PHYS-24's C8 rows
+(`ci-logs/phys24-entry-points.md`) show two separate causes, and the WP has to keep them apart:
+
+- **The surface's size.** From 0.01 to 1 m away from a wall 200 m long (a cuboid, a hull or a
+  trimesh), the hit stops up to 1.5 cm short along the normal, at every angle including head
+  on. It goes up to 2.5 mm past the face, and trimesh normals are up to 31° off. The same cast
+  against a 4 m wall is within 6e-5 m, and against a 40 m wall within 3e-3 m. An 800 m height
+  field floor is within 3.5 mm. This is the GJK size effect that PHYS-24 measured for contacts
+  (`ci-logs/phys24-distance-by-size.md`).
+- **A start near the surface** (a muzzle against a wall, 1e-4 to 2e-3 m away). The hit is up
+  to 1 cm past the face, and 2 of 75 cases are missed. This is the near-start cast defect of
+  PHYS-24's cast addendum (`reviews/phys24-plan-review.md` §1), not the size effect.
+
+**Scope.** It shares the large-surface fix ruled in PHYS-24's Addenda 2 and 3: cuboids clipped
+to the part near the query and hulls queried in an `f64` frame (PHYS-24), composites' parts
+rebased into a query-centred frame (PHYS-29). The near-start rows need their own fix. `canary_a_ball_cast_stops_short_of_a_large_wall` in
+`tests/entry_points.rs` pins today's short stop.
+
+**What a short stop means for the server's verdict.** A projectile's server-side hit is the
+first hit along its step. If a wall's hit stops short, the wall can win over a target standing
+within about 1.5 cm of it (more at a glancing angle), so a fair hit is counted as
+`projectile_in_cover`. That costs a legitimate shooter, not the server. A hit reported past a
+face, from a start against a wall, could let a projectile reach a target behind cover thinner
+than about 1 cm. The reviewer judges at the WP's review whether that touches anti-cheat.
+
+### PHYS-28 Overlaps against a height field
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** `SceneQuery::overlap` reports a capsule, box, hull or cylinder overlapping a height
+field. parry's `intersection_test` has no such pair: it returns `Err(Unsupported)` for every
+shape but a ball against a `HeightField`. `overlap_local` reads any error as no overlap, so
+`euc_gameplay`'s step-up probe (`clear_at`) never sees terrain built from a height field. It is
+off the P3b → P4 gate, because no scene, starter or test world that P3b's gates run has a
+physics height field. The soak yard is built from greybox blocks, and the only `HeightField` in
+a gameplay or verification crate is `euc_voxel`'s render type. It is the first physics item to
+start in P4.
+
+**Scope.** Both parts stay:
+- Overlaps against a height field are tested per triangle.
+- An overlap error is never read as a miss. It is logged and counted, and the step-up probe
+  treats it as blocked, which is the safe side for a step up.
+
+**Other places that read an error as "nothing there".** Measured on parry's queries for a
+capsule, ball, cuboid, hull and cylinder against a height field, a trimesh, a compound and a
+cylinder: only `intersection_test` against a height field is unsupported today (and
+`distance`, which no `SceneQuery` entry point calls). These sites would read an error as no hit
+if one appeared:
+- `core_contact` (`query.rs`, `.ok()??` on both of its `contact` calls);
+- `contact_pair`'s general path (`_ => None`);
+- `cast_pair` (`.ok()??`, used by sweeps, projectiles and the character's casts).
+
+`closest_point` projects points and has no error path. The WP decides whether those three
+count an error as well.
+
+**Evidence so far.** `canary_a_capsule_overlapping_a_height_field_is_not_reported` in
+`tests/entry_points.rs`. A capsule within 1e-5 to 1e-2 m clear of a box or hull wall can be
+reported as touching (in 1 or 2 of 3 yaws). That is accepted as conservative and is not in
+scope.
+
+### PHYS-29 Contacts against meshes, height fields and compounds far from their origin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-24 | todo |
+
+**Goal.** A capsule's contact with a triangle mesh, a height field or a compound is as exact
+anywhere on it as near its local origin. PHYS-24 clips every cuboid and queries every hull in
+an `f64` frame (`local_frame.rs`), but a composite's parts are still queried in the
+composite's own frame: their contacts lose about 3e-7 m per metre from that origin, so past
+about 35 m they miss S4's 1e-5 bar (`ci-logs/phys24-cuboid-clip.md`; PHYS-24's Resolution has
+the table). PHYS-24 warns at load for a composite that reaches past 35 m and counts it
+(`PhysicsWorld::far_composites`). **On the P3b → P4 gate** beside PHYS-24 and PHYS-25; PHYS-25
+PR B depends on it. Split from PHYS-24 by its Addendum 3 (`reviews/phys24-plan-review.md`,
+delegated review, 2026-11-16), whose T3, T4, T8 and T9 follow in full.
+
+**Scope (T3). Rebase every composite's parts into a frame centred on the query.**
+- The core helper walks the parts itself, through the BVH or the height field's cell range
+  over the query's AABB, in a fixed order. It keeps the minimum distance, with ties broken by
+  part index, matching parry's `c.dist < best` rule. This is the same expansion into parts that
+  PHYS-25 PR B's mover needs (Addendum 1 §3), so it is written once, here.
+- Each part is queried with the segment at the origin, and the part's vertices and pose rebased
+  in `f64` by PHYS-24's `local_frame` helper (`+ − × ÷ sqrt` and conversions only).
+- Hulls already take the `f64` frame in PHYS-24; a compound's hull parts keep it.
+- Mutations: the rebase removed, caught by the height-field boundary rows; the tie-break
+  removed, caught by a hashed scene with equal-distance parts.
+
+**Scope (T4). Re-measure triangles after the rebase. One rule for meshes and height fields, no
+boundary exemption.**
+- Rows: a 1 km trimesh of 2 m and of 10 m triangles, with the capsule at the middle, interior
+  edges, boundary edges and corners up to 1 km from the origin; height fields with cells of 1,
+  2, 5, 25, 100 and 200 m at the same placements; face-parallel touch rows at gap 0 for
+  triangle edges of 10, 50, 100, 300 and 1000 m; S6's two-triangle meshes again.
+- Bars: S4's, at every gap from 0 to the prediction distance.
+- The cap: one triangle edge cap for trimesh and height-field triangles, the largest
+  longest-edge with every row at or below 1e-5, halved, as a 2× margin by size.
+- The face-parallel touch (PHYS-24's 2.7e-4 row, a 70 m triangle where GJK's witness lands
+  25 m away) depends on triangle size and is measured here.
+
+**Scope (T8, triangles and cells). What is refused at load.**
+- If T4's cap is at least 50 m of edge, refuse over it now, at cook and at registration; the
+  error names the triangle and its size.
+- If it comes out below 50 m, nothing is refused. S10's mesh subdivision lands first, or in the
+  same PR as the refusal, so ordinary greybox meshes still load. Until then an over-cap
+  triangle draws one load-time warning per mesh, naming it. A 5 m-class cap is never refused
+  without subdivision in place.
+- Hulls over 10 m are already refused by PHYS-24; world extent is a warning.
+
+**Scope (T9). S10 is amended.** It keeps hull plane-splitting and triangle subdivision, for
+whatever T4's cap leaves. Its milestone stays P4, unless T8 makes mesh subdivision a
+precondition for a refusal; then the subdivision part is pulled into this milestone as its own
+WP and lands before the refusal.
+
+**Pins.** Class B moves once more, only those PHYS-24's PR lists as expected to move here
+(scenes with a trimesh, a height field or a compound). Each move is attributed to its own
+switch and reproduces PHYS-24's values with the switch on. A pin outside that list that moves
+stops the work and goes to the reviewer. Class A does not move.
+
+**Evidence.** Full CI on a fresh target, debug-on, the mutations above, and the reviewer's
+recheck before merge.
 
 ## Module rules for implementers
 

@@ -21,7 +21,10 @@
 - `WeatherGrid`, `ClimateProfile`, `WeatherState` (WTHR-03, review): regions that each run a
   Markov chain over weather kinds, event-driven and counter-seeded so the result does not depend
   on update cadence; dwell times, ramped changes, bilinear `sample`.
-- **Missing:** fronts and overrides, weather-driven wind, wetness, snow, replication, the agent
+- `WeatherFront` and `WeatherOverride` (WTHR-04, review): up to 32 fronts that move in game time
+  and blend the regions under them toward their weather, and a ranked override stack with holds,
+  both inside the grid.
+- **Missing:** weather-driven wind, wetness, snow, replication, the agent
   surface. Settings: 15 keys, 7 live (there are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
@@ -486,12 +489,120 @@ or the tick count.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-03 | todo |
+| P4 | M | WTHR-03 | review |
 
-**Scope.** Fronts that move across the grid and the override stack for scripts and missions. Gate:
-the rank test; a front leaves the map and despawns.
+**Goal.** Weather travels and can be authored: fronts move across the grid and overwrite the regions
+under them with falloff, and a ranked override stack lets a match, a mission or a cinematic replace
+what the simulation gives.
 
-**Spec.** Task slicing step 4.
+**Read first.** Module spec: "Weather regions, chains and fronts" (the fronts paragraphs), "What to
+build" items 6 and 15, `WeatherFront` and `WeatherOverride` in "Public API sketch", ENV-D10,
+invariant 4. Code: `euc_weather/src/grid.rs` (WTHR-03).
+
+**Change.** `euc_weather`: new `src/front.rs`; `grid.rs` holds the fronts and the override stack and
+applies them in `region_state`; `EnvError` gains `BadFront` and `TooManyFronts`. New
+`tests/fronts.rs`.
+
+**API.**
+
+```rust
+pub const MAX_FRONTS: usize = 32;
+pub const FRONT_RADIUS_MIN_M: f32 = 2_000.0; pub const FRONT_RADIUS_MAX_M: f32 = 15_000.0;
+pub const FRONT_FADE_S: f32 = 600.0;
+pub const RANK_SIM: i16 = 0; pub const RANK_MATCH: i16 = 10;
+pub const RANK_MISSION: i16 = 20; pub const RANK_CINEMATIC: i16 = 30;
+
+pub enum FrontKind { Warm, Cold, StormCell, FogBank, Sandstorm }   // ALL, profile(), temperature_delta_c()
+pub struct FrontId(pub u32);
+pub struct WeatherFront { pub kind: FrontKind, pub centre: WorldPos, pub velocity_m_s: Vec3,
+    pub radius_m: f32, pub profile: WeatherState, pub age_s: f32, pub lifetime_s: f32 }
+impl WeatherFront {
+    pub fn new(kind: FrontKind, centre: WorldPos, velocity_m_s: Vec3, radius_m: f32) -> Self;
+    pub fn with_lifetime(self, lifetime_s: f32) -> Self;
+    pub fn with_profile(self, profile: WeatherState) -> Self;
+    pub fn weight_at(&self, distance_m: f64) -> f32;   pub fn envelope(&self) -> f32;
+}
+pub struct OverrideId(pub u32);
+pub struct WeatherOverride { pub rank: i16, pub region: Option<RegionId>, pub state: WeatherState, pub hold: bool }
+impl WeatherOverride { pub fn world(rank, state) -> Self; pub fn region(rank, region, state) -> Self;
+    pub fn holding(self) -> Self; pub fn covers(&self, region: RegionId) -> bool; }
+
+impl WeatherGrid {
+    pub fn spawn_front(&mut self, front: WeatherFront) -> Result<FrontId, EnvError>;
+    pub fn despawn_front(&mut self, id: FrontId) -> bool;
+    pub fn front(&self, id: FrontId) -> Option<&WeatherFront>;
+    pub fn fronts(&self) -> impl Iterator<Item = (FrontId, &WeatherFront)>;
+    pub fn push_override(&mut self, over: WeatherOverride) -> OverrideId;
+    pub fn pop_override(&mut self, id: OverrideId);
+    pub fn overrides(&self) -> impl Iterator<Item = (OverrideId, &WeatherOverride)>;
+    pub fn winning_override(&self, region: RegionId) -> Option<&WeatherOverride>;
+}
+```
+
+**Steps.**
+1. A front's weight at a distance is a smoothstep from 1 at its centre to 0 at its rim, times an
+   envelope that builds over `FRONT_FADE_S` after it spawns and fades before its lifetime ends.
+2. `region_state` is the chain's look, blended toward each front's profile by its weight at the
+   region's centre (in spawn order), then replaced whole by the winning override. `sample` blends
+   those region states, as the spec says ("after fronts and overrides").
+3. `update` moves every front by its velocity times the game time passed and drops one that is past
+   its lifetime, has crossed the grid and left it, or is off the grid and not closing in.
+4. The winning override of a region is the highest rank covering it, the later push of equals.
+5. `hold`: a decision that comes due for a region under a holding override is parked; popping the
+   override (when no other hold covers the region) puts it back on the schedule for the next
+   update.
+
+**Tests.** `tests/fronts.rs`:
+- `a_front_falls_off_from_its_centre_to_its_rim`.
+- `a_front_overwrites_the_regions_under_it_with_falloff`.
+- `a_front_crosses_the_map_then_leaves_and_despawns` (gate): it rains on the west before the east,
+  the front's position is start plus velocity times age, and it is gone within a step of the
+  moment its footprint clears the far edge.
+- `fronts_that_miss_or_expire_are_dropped_and_bad_ones_refused`: also the radius range, the cap
+  of 32 and ids never reused.
+- `two_fronts_blend_in_spawn_order_and_do_not_depend_on_update_rate`.
+- `the_highest_rank_override_wins` (gate): cinematic over mission over match over the simulation,
+  pushed out of order; a region override against a world one; equal ranks; an override over a
+  front.
+- `a_holding_override_stops_the_chain_underneath`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_weather` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `sample` reads nothing outside the grid; fronts and overrides are kept in order in
+`Vec`s, not hashed.
+
+**Built (review).** As the text. Provisional on: WTHR-01, WTHR-03 (review).
+- **Fronts live in the grid, not as ECS entities.** The spec's sketch makes `WeatherFront` a
+  component. `WeatherGrid::sample` has to see fronts, the snapshot (WTHR-06) has to list them,
+  and there are at most 32, so the grid owns them in spawn order and hands out a `FrontId`.
+  `sample` stays a pure function of one resource, with no per-tick query. `WeatherFront` is
+  plain data (its `WorldPos` and `Vec3` fields are not `Reflect`), and gains `lifetime_s`.
+- **A front's profile temperature and humidity are not read.** Like a region's own weather, a
+  front shifts the climate's temperature by its weather's offset plus
+  `FrontKind::temperature_delta_c` (a cold front −6 °C, a warm front +4 °C), so a front that
+  lives through a night follows the night instead of holding one authored temperature.
+- **Movement is in game seconds**, like the rest of the weather: at `env.time_scale` 120 a
+  15 m/s front crosses a 16 km map in about nine real seconds, in step with a twelve-minute
+  day.
+- **Despawn rule.** A front spawned off the grid is kept while it is closing in, so a script can
+  start a storm beyond the horizon; one that has crossed and left, or is off the grid and not
+  approaching, is dropped at the next update.
+- **Overrides replace the state whole and at once**, temperature and humidity included. The
+  spec's blended corrections (10 s for region intensity) are the client's when a snapshot
+  arrives (WTHR-06); a consumer that wants a soft cut blends what it reads.
+- **Equal ranks go to the later push**, whether world-wide or for one region. `WeatherOverride`
+  is not `Reflect` (`i16` is not a reflected type yet); it is serde data.
+- **`pop_override` takes an id anywhere in the stack**, since a mission can end before the match
+  rule under it.
+- **Presets.** `WeatherPreset` assets and `override_preset` wait for asset loading by id; a preset
+  is a `WeatherOverride` built from one.
+- **Mutations run, with the tests that fail:** the lowest rank winning
+  (`the_highest_rank_override_wins`); a front never dropped after it leaves
+  (`a_front_crosses_…`); holds ignored (`a_holding_override_…`).
+- **Still open.** Fronts are not spawned from climate statistics ("front frequencies" in the
+  spec's climate profile): scripts, tools and games spawn them. `bench_fronts` is not written.
 
 ### WTHR-05 Wind from the weather state
 

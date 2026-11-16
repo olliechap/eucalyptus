@@ -57,9 +57,12 @@ mod sync_lane;
 mod tasks;
 pub mod token;
 mod udp_session;
+/// Tests only: `euc_verify_scenes`' key tap, which the shared UDP runtime records each session
+/// key the OS gives into (MCP-23, #440 review F3; it moved with the runtime, PR 2 layering
+/// addendum L7).
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
-pub use udp_session::test_hooks;
+pub use euc_verify_scenes::udp::test_hooks;
 
 use std::path::Path;
 

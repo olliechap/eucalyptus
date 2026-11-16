@@ -113,6 +113,27 @@ fn stack_json(name: &str, s: &PostStack) -> Value {
             "colorblind_strength": s.access.filter_strength,
             "colorblind_simulation": lower(s.access.simulation)
         },
+        "dof": {
+            "enabled": s.dof.enabled,
+            "quality": s.dof.quality.key(),
+            "focus_distance_m": s.dof.focus_distance_m,
+            "aperture_f": s.dof.camera.aperture_f,
+            "focal_length_mm": s.dof.camera.focal_length_mm,
+            "max_coc": s.dof.max_coc
+        },
+        "motion_blur": {
+            "enabled": s.motion_blur.enabled,
+            "shutter_angle_deg": s.motion_blur.shutter_angle_deg,
+            "max_blur": s.motion_blur.max_blur,
+            "samples": s.motion_blur.samples
+        },
+        "lens": {
+            "grain": s.lens.grain,
+            "chromatic_aberration": s.lens.chromatic_aberration,
+            "vignette": s.lens.vignette,
+            "flare": s.lens.flare,
+            "dirt": s.lens.dirt
+        },
         "rules_hash": s.rules.as_ref().map(|r| format!("{:016x}", r.hash()))
     })
 }

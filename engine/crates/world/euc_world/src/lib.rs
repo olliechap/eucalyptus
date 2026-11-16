@@ -11,6 +11,11 @@
 //! them (`WorldPartition`, `StreamingSource`, `CellPayloadKind`, `SpatialQuery`, `HlodSet`,
 //! `LevelInstance`) arrive with them.
 //!
+//! The spatial index (WPART-12): a [`SpatialIndex`] is a loose quadtree of entity bounds on the
+//! same grid, a few levels finer, updated one entry at a time, and [`SpatialQuery`] is the coarse
+//! query interface over it: the cell at a point, the cells a box or a ray touches, and the
+//! entities in a sphere, a box or a [`WorldFrustum`] or nearest a point, always in entity order.
+//!
 //! Axes: the grid lies on the ground plane. A cell's `x` runs along world X and its `y` along
 //! world Z; world Y is up and only vertical slabs divide it.
 
@@ -19,7 +24,9 @@
 mod bridge;
 mod grid;
 pub mod manifest;
+mod planner;
 mod scripted;
+mod spatial;
 mod stream;
 mod types;
 
@@ -29,7 +36,15 @@ pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
     MANIFEST_VERSION, MAX_LAYERS,
 };
+pub use planner::{
+    gather_sources, MotionModel, PlanStats, PlannerConfig, PlannerSource, StreamingPlanner,
+    StreamingSource,
+};
 pub use scripted::{IoEvent, ScriptedIo};
+pub use spatial::{
+    distance_squared_to_bounds, CellRayHit, QueryMask, SpatialEntry, SpatialIndex,
+    SpatialIndexStats, SpatialQuery, WorldFrustum, WorldPlane,
+};
 pub use stream::{
     ActivationBudget, CellActivator, CellIo, CellStreamer, CellTransition, IoPoll, IoTicket,
     LoadedPayload, PayloadRequest, StepProgress, StreamConfig, StreamCounters,

@@ -163,7 +163,9 @@
         "euc_online_svc": 5,
         "euc_build": 5,
         "euc_package": 5,
-        "euc_verify_scenes": 5, // harness:soak, shared by eucalyptus-session and the net soak (MCP-23)
+        // harness:soak, and the networked-session process runtime (launcher, UDP host side, its
+        // stdin/stdout protocol), shared by euc_engine_mcp and net-soak (MCP-23 C3, C4).
+        "euc_verify_scenes": 5,
         // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's
         // first-launch warm-up (runtime-kernel spec, "Game client").
         "euc_client": 5,
