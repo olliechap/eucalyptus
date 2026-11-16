@@ -62,6 +62,9 @@ pub const FLOOD_MAX_RATE: u32 = 100_000;
 pub const FLOOD_MAX_PAYLOAD: usize = 1200;
 /// Each child's memory limit.
 pub const CHILD_MEMORY_MB: u64 = 4096;
+/// The longest run over UDP: each child keeps its lists for an hour at most
+/// (`records::MAX_ROWS`), so a longer run would stop counting without a word (#465 F4f).
+pub const MAX_UDP_SECONDS: u64 = 3600;
 /// The WP each known-red row waits on (C13).
 pub const KNOWN_RED_UNFIRED: &str = "NETC-25";
 pub const KNOWN_RED_MOVEMENT_REVIEW: &str = "PHYS-25";
@@ -92,6 +95,34 @@ impl Flood {
         }
         Ok(())
     }
+}
+
+/// L4 and #465 F2: whether this binary may run a soak over UDP. `build` is its own
+/// `EUC_BUILD_IDENTITY`, `expected` the identity xtask built it with (`EUC_EXPECT_BUILD`),
+/// `scratch` whether `--scratch` marks the run as not evidence. A binary xtask did not just
+/// build, one from a tree with uncommitted changes and one with no named tree are refused
+/// unless `--scratch`; a binary other than the one xtask built is refused even then.
+pub fn check_build(build: &str, expected: Option<&str>, scratch: bool) -> Result<(), String> {
+    if let Some(expected) = expected
+        && expected != build
+    {
+        return Err(format!(
+            "REFUSED: this net-soak was built from {build}, but xtask built {expected}: a stale binary is not run (#465 F2)"
+        ));
+    }
+    if scratch {
+        return Ok(());
+    }
+    if build == "unset" {
+        return Err("net-soak was built from no named tree (EUC_BUILD_IDENTITY was not set): run it through `cargo run -p xtask -- soak net --transport udp` from a committed tree, or pass --scratch for a run that is not evidence".into());
+    }
+    if build.ends_with("-dirty") {
+        return Err(format!("net-soak was built from a tree with uncommitted changes ({build}): commit them, or pass --scratch for a run that is not evidence"));
+    }
+    if expected.is_none() {
+        return Err("net-soak over UDP is run by `cargo run -p xtask -- soak net --transport udp`, which says which build it made (EUC_EXPECT_BUILD); pass --scratch for a run that is not evidence".into());
+    }
+    Ok(())
 }
 
 /// What to run.
@@ -136,6 +167,8 @@ impl UdpSoakConfig {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct UdpClientRow {
     pub client: usize,
+    /// Its own measured ticks (#465 F4b: at least 90% of the server's).
+    pub ticks: u64,
     /// Its own ticks in the window on which it was not connected, synced and predicting.
     pub unstable_ticks: u64,
     pub resyncs: u64,
@@ -160,6 +193,9 @@ pub struct UdpClientRow {
     pub max_drawn_snap_m: f32,
     pub shots: u64,
     pub verdicts_heard: u64,
+    /// Shots the server fired and sent a verdict for that the client never heard, fired at
+    /// least `VERDICT_GIVE_UP` ticks before the end (#465 F3; judged at 0).
+    pub verdicts_unheard: u64,
     pub shots_unfired: u64,
     pub shots_unfired_unexplained: u64,
     pub verdict_max_ticks: u64,
@@ -233,6 +269,51 @@ pub struct KernelDrops {
     pub judged: bool,
     pub flooded: bool,
     pub note: &'static str,
+    /// What the server's IO threads and endpoint refused or received over the window (#465 F6):
+    /// reported, never judged.
+    pub refused: UdpRefused,
+}
+
+/// [`records::IoRefused`], for the report.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpRefused {
+    pub io_dropped: u64,
+    pub io_source_drops: u64,
+    pub io_unconfirmed_drops: u64,
+    pub io_unconfirmed_cap_drops: u64,
+    pub datagrams_received: u64,
+    pub malformed_packets: u64,
+    pub foreign_datagrams: u64,
+}
+
+impl From<&records::IoRefused> for UdpRefused {
+    fn from(r: &records::IoRefused) -> Self {
+        Self {
+            io_dropped: r.io_dropped,
+            io_source_drops: r.io_source_drops,
+            io_unconfirmed_drops: r.io_unconfirmed_drops,
+            io_unconfirmed_cap_drops: r.io_unconfirmed_cap_drops,
+            datagrams_received: r.datagrams_received,
+            malformed_packets: r.malformed_packets,
+            foreign_datagrams: r.foreign_datagrams,
+        }
+    }
+}
+
+impl UdpRefused {
+    /// One line for the kernel-drop and flood lines.
+    pub fn line(&self) -> String {
+        format!(
+            "{} datagrams received, {} malformed, {} foreign; IO refused {} (inbox full), {} (source budget), {} (unconfirmed budget), {} (unconfirmed share)",
+            self.datagrams_received,
+            self.malformed_packets,
+            self.foreign_datagrams,
+            self.io_dropped,
+            self.io_source_drops,
+            self.io_unconfirmed_drops,
+            self.io_unconfirmed_cap_drops
+        )
+    }
 }
 
 /// The host probe (C8): a thread sleeping 1 ms in a loop, the host's steal time and the
@@ -277,8 +358,10 @@ pub struct UdpAntiCheat {
     pub review: u64,
     pub restrict: u64,
     pub cases: u64,
-    /// Each finding at Review or above: tick, client, kind and detail.
+    /// Each finding at Review or above: tick, client, kind and detail (the first 64).
     pub first: Vec<String>,
+    /// Every finding at Review or above, counted by kind (#465 F5).
+    pub serious_by_kind: Vec<(String, u64)>,
 }
 
 /// A run's report.
@@ -379,9 +462,10 @@ impl UdpSoakReport {
         );
         let v = &self.verdict_ticks;
         out += &format!(
-            "  shots {}, verdicts heard {}, never fired by the server {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
+            "  shots {}, verdicts heard {}, never heard {}, never fired by the server {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
             self.unfired_shots.shots,
             sum(&|r| r.verdicts_heard),
+            sum(&|r| r.verdicts_unheard),
             self.unfired_shots.unfired,
             self.unfired_shots.unexplained,
             v.p50,
@@ -389,25 +473,34 @@ impl UdpSoakReport {
             v.max,
         );
         out += &format!(
+            "  ticks: server {}, fewest of any client {}, fewest shots of any client {}\n",
+            self.server_ticks,
+            c.iter().map(|r| r.ticks).min().unwrap_or(0),
+            c.iter().map(|r| r.shots).min().unwrap_or(0),
+        );
+        out += &format!(
             "  convergence: within {:.3} m after {} settle ticks (tolerance {:.2} m)\n",
             self.convergence.max_distance_m, self.convergence.settle_ticks, END_STATE_M
         );
         let k = &self.kernel_drops;
         out += &format!(
-            "  server kernel drops: {:?} over {} IO threads ({}){}\n",
+            "  server kernel drops: {:?} over {} IO threads ({}){}; {} (reported)\n",
             k.total,
             k.io_threads,
             if k.judged { "judged" } else { "reported" },
             if k.flooded { ", with a flooder" } else { "" },
+            k.refused.line(),
         );
         let a = &self.anticheat;
         out += &format!(
-            "  anti-cheat: {} validators, info {}, review {}, restrict {}, cases {}\n",
+            "  anti-cheat: {} validators, info {}, review {}, restrict {}, cases {}; Review and above by kind {:?}; detector rows dropped on {} ticks\n",
             a.validator_names.len(),
             a.info,
             a.review,
             a.restrict,
-            a.cases
+            a.cases,
+            a.serious_by_kind,
+            self.obs_dropped_ticks,
         );
         let h = &self.host;
         out += &format!(
@@ -425,8 +518,12 @@ impl UdpSoakReport {
         );
         if let Some(f) = &self.flood {
             out += &format!(
-                "  FLOODED: {} datagrams of {} B at {}/s over {:.1} s\n",
-                f.sent, f.payload_bytes, f.rate_per_s, f.seconds
+                "  FLOODED: {} datagrams of {} B at {}/s over {:.1} s; the server's endpoint: {}\n",
+                f.sent,
+                f.payload_bytes,
+                f.rate_per_s,
+                f.seconds,
+                k.refused.line()
             );
         }
         if let Some(why) = &self.not_started {
@@ -883,6 +980,13 @@ pub fn run(
         }),
         seed: config.seed,
     };
+    if config.seconds > MAX_UDP_SECONDS {
+        report.not_started = Some(format!(
+            "a run over UDP is at most {MAX_UDP_SECONDS} s: each child keeps its lists for an hour"
+        ));
+        judge(&mut report);
+        return report;
+    }
     let mut probe = Probe::start();
     let mut session = match UdpSession::open(launcher, &udp_config, &scene) {
         Ok(session) => session,
@@ -987,7 +1091,9 @@ fn measure(
             let (_, lines) = session
                 .ask_records(Side::Server, "soak_obs", &json!({}))
                 .map_err(err)?;
-            for row in records::obs_from_lines(&lines).unwrap_or_default() {
+            let rows = records::obs_from_lines(&lines)
+                .ok_or("the server's detector rows did not read (#465 F4d)")?;
+            for row in rows {
                 detectors.observe(&row, script_start, begin_tick);
             }
             let rss: u64 = pids[..pids.len() - 1]
@@ -1012,7 +1118,9 @@ fn measure(
     let (_, lines) = session
         .ask_records(Side::Server, "soak_obs", &json!({}))
         .map_err(err)?;
-    for row in records::obs_from_lines(&lines).unwrap_or_default() {
+    let rows = records::obs_from_lines(&lines)
+        .ok_or("the server's detector rows did not read (#465 F4d)")?;
+    for row in rows {
         detectors.observe(&row, script_start, begin_tick);
     }
     report.detectors = detectors.found;
@@ -1103,6 +1211,7 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
         .collect();
     report.anticheat = UdpAntiCheat {
         validator_names: server.anticheat.validators.clone(),
+        serious_by_kind: server.anticheat.serious_by_kind.clone(),
         info: server.anticheat.info,
         review: server.anticheat.review,
         restrict: server.anticheat.restrict,
@@ -1116,8 +1225,13 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
         report.server_skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
     }
     let flooded = report.flood.is_some();
+    // On Linux the gate host always counts kernel drops: a count that is missing there fails
+    // the row rather than turning it off (#465 F4e).
+    let counts_drops = cfg!(target_os = "linux");
     report.kernel_drops = server.socket.as_ref().map_or_else(
         || KernelDrops {
+            judged: !flooded && counts_drops,
+            flooded,
             note: "the server's socket gave no socket info",
             ..KernelDrops::default()
         },
@@ -1127,10 +1241,13 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             recv_buffer_granted: s.recv_buffer_granted,
             total: s.os_dropped,
             per_thread: s.os_dropped_per_thread.clone(),
-            judged: !flooded && s.os_dropped.is_some(),
+            judged: !flooded && (s.os_dropped.is_some() || counts_drops),
             flooded,
+            refused: (&s.refused).into(),
             note: if flooded {
                 "a flooder ran: reported, not judged (C11)"
+            } else if s.os_dropped.is_none() && counts_drops {
+                "the server's socket gave no kernel drop count on Linux: judged as a failure"
             } else if s.os_dropped.is_none() {
                 "this platform does not count kernel drops: not judged"
             } else {
@@ -1163,6 +1280,7 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
         let own_seconds = c.ticks as f64 / f64::from(soak_hz());
         let mut row = UdpClientRow {
             client: i,
+            ticks: c.ticks,
             unstable_ticks: c.unstable_ticks,
             resyncs: c.resyncs,
             rtt_ms: c.rtt_ms,
@@ -1204,22 +1322,7 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             row.late_ticks = status["late_ticks"].as_u64().unwrap_or(0);
             row.skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
         }
-        for shot in &c.shots {
-            row.shots += 1;
-            match shot.took {
-                Some(t) => {
-                    row.verdicts_heard += 1;
-                    row.verdict_max_ticks = row.verdict_max_ticks.max(t);
-                    took.push(t);
-                }
-                None => {
-                    row.shots_unfired += 1;
-                    if !shot.explained {
-                        row.shots_unfired_unexplained += 1;
-                    }
-                }
-            }
-        }
+        tally_shots(&mut row, &c.shots, &mut took);
         unfired.shots += row.shots;
         unfired.unfired += row.shots_unfired;
         unfired.unexplained += row.shots_unfired_unexplained;
@@ -1249,6 +1352,28 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
         .map(|(i, d)| (i, *d))
         .collect();
     report.convergence.max_distance_m = collected.distances.iter().copied().fold(0.0, f64::max);
+}
+
+/// Counts one client's paired shots into its row: a heard verdict's ticks go into `took`; a
+/// verdict never heard (#465 F3) and a shot the server never fired are counted apart.
+pub fn tally_shots(row: &mut UdpClientRow, shots: &[records::ShotRow], took: &mut Vec<u64>) {
+    for shot in shots {
+        row.shots += 1;
+        match shot.took {
+            Some(t) => {
+                row.verdicts_heard += 1;
+                row.verdict_max_ticks = row.verdict_max_ticks.max(t);
+                took.push(t);
+            }
+            None if shot.unheard => row.verdicts_unheard += 1,
+            None => {
+                row.shots_unfired += 1;
+                if !shot.explained {
+                    row.shots_unfired_unexplained += 1;
+                }
+            }
+        }
+    }
 }
 
 /// Fills `report.failures` and `report.passed` (C9 to C13). Every message names the seed.
@@ -1359,18 +1484,70 @@ pub fn judge(report: &mut UdpSoakReport) {
         );
     }
     let started = report.not_started.is_none() && report.stopped.is_none();
+    if started {
+        // Floors, so a run that did not happen cannot pass (#465 F4a to F4c).
+        let floor = (config.seconds * u64::from(soak_hz())) * 9 / 10;
+        if report.server_ticks < floor {
+            fail(
+                "stability",
+                format!(
+                    "the server ran {} ticks in {} s, under the floor of {floor}",
+                    report.server_ticks, config.seconds
+                ),
+                None,
+            );
+        }
+        if report.clients.len() != config.clients {
+            fail(
+                "stability",
+                format!(
+                    "{} of {} clients have a row",
+                    report.clients.len(),
+                    config.clients
+                ),
+                None,
+            );
+        }
+        for r in &report.clients {
+            if r.ticks < report.server_ticks * 9 / 10 {
+                fail(
+                    "stability",
+                    format!(
+                        "client {} ran {} ticks of the server's {}, under 90%",
+                        r.client, r.ticks, report.server_ticks
+                    ),
+                    None,
+                );
+            }
+            if r.shots == 0 {
+                fail(
+                    "stability",
+                    format!("client {} never fired", r.client),
+                    None,
+                );
+            }
+        }
+    }
     if started && !report.clients.is_empty() {
         let u = &report.unfired_shots;
         let heard = total(&|r| r.verdicts_heard);
+        let unheard = total(&|r| r.verdicts_unheard);
         if u.shots == 0 {
             fail("hit_verdicts", "nobody fired".into(), None);
-        } else if heard + u.unfired != u.shots {
+        } else if heard + unheard + u.unfired != u.shots {
             fail(
                 "hit_verdicts",
                 format!(
-                    "{heard} verdicts were heard for the {} shots the server fired",
-                    u.shots - u.unfired
+                    "the shot counts do not add up: {heard} heard, {unheard} unheard and {} unfired of {} shots",
+                    u.unfired, u.shots
                 ),
+                None,
+            );
+        }
+        if unheard > 0 {
+            fail(
+                "hit_verdicts",
+                format!("{unheard} shots the server fired had a verdict their client never heard"),
                 None,
             );
         }
@@ -1432,13 +1609,29 @@ pub fn judge(report: &mut UdpSoakReport) {
             );
         }
         let k = &report.kernel_drops;
-        if k.judged && k.total.is_some_and(|n| n > 0) {
-            fail(
+        match k.total {
+            Some(n) if k.judged && n > 0 => fail(
                 "kernel_drops",
                 format!(
-                    "the server's socket dropped {} datagrams in the kernel ({:?} by IO thread) with no flooder",
-                    k.total.unwrap_or(0),
+                    "the server's socket dropped {n} datagrams in the kernel ({:?} by IO thread) with no flooder",
                     k.per_thread
+                ),
+                None,
+            ),
+            None if k.judged => fail(
+                "kernel_drops",
+                "the server's socket gave no kernel drop count where one is required (#465 F4e)"
+                    .into(),
+                None,
+            ),
+            _ => {}
+        }
+        if report.obs_dropped_ticks > 0 {
+            fail(
+                "detectors",
+                format!(
+                    "{} server ticks of detector rows were dropped before the host read them",
+                    report.obs_dropped_ticks
                 ),
                 None,
             );
@@ -1446,10 +1639,13 @@ pub fn judge(report: &mut UdpSoakReport) {
     }
     let a = &report.anticheat;
     if a.review + a.restrict > 0 || a.cases > 0 {
-        // Movement Review findings alone wait on PHYS-25 (C13); anything else does not.
+        // Movement Review findings alone wait on PHYS-25 (C13); anything else does not. Counted
+        // by kind over every finding, never inferred from the first 64 (#465 F5).
+        let counted: u64 = a.serious_by_kind.iter().map(|(_, n)| n).sum();
         let movement_only = a.restrict == 0
-            && !a.first.is_empty()
-            && a.first.iter().all(|f| f.contains("Movement"));
+            && a.review > 0
+            && counted == a.review
+            && a.serious_by_kind.iter().all(|(kind, _)| kind == "Movement");
         fail(
             "anticheat",
             format!(
@@ -1496,6 +1692,7 @@ mod tests {
                     down_avg_bytes_per_s: 4000.0,
                     down_peak_window_bytes: 6000,
                     corrections: 100,
+                    ticks: 3600,
                     shots: 50,
                     verdicts_heard: 50,
                     travel_m: 5.0,
@@ -1518,8 +1715,114 @@ mod tests {
                 judged: true,
                 ..KernelDrops::default()
             },
+            server_ticks: 3600,
             ..UdpSoakReport::default()
         }
+    }
+
+    /// One client's shots as `measure` counts them: through `pair_shots`, then `tally_shots`.
+    fn tallied(fired: &[(u32, u64)], end: u64, heard: &[(u64, u64)]) -> UdpClientRow {
+        let fired = fired
+            .iter()
+            .map(|&(seq, at)| (seq, (at, at)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // The server rules on each shot the tick after it fires; the client hears some.
+        let shots = records::pair_shots(
+            &fired,
+            end,
+            |seq| fired.get(&seq).map(|&(at, _)| at + 1),
+            |tick| heard.iter().find(|&&(t, _)| t == tick).map(|&(_, h)| h),
+            &[],
+        );
+        let mut row = UdpClientRow::default();
+        let mut took = Vec::new();
+        tally_shots(&mut row, &shots, &mut took);
+        row
+    }
+
+    /// #465 F3: a shot the server fired whose verdict the client never heard, given up on,
+    /// counts as unheard and fails `hit_verdicts`.
+    #[test]
+    fn a_verdict_the_client_never_heard_fails_hit_verdicts() {
+        let end = 1000;
+        let row = tallied(&[(1, 100), (2, 200)], end, &[(101, 105)]);
+        assert_eq!(
+            (row.shots, row.verdicts_heard, row.verdicts_unheard),
+            (2, 1, 1)
+        );
+        // Fired within VERDICT_GIVE_UP of the end: not yet given up on.
+        let late = tallied(&[(1, end - 10)], end, &[]);
+        assert_eq!((late.shots, late.verdicts_unheard), (0, 0));
+        let mut report = green();
+        report.clients[0].verdicts_heard = row.verdicts_heard + 48;
+        report.clients[0].verdicts_unheard = row.verdicts_unheard;
+        let failures = failed(&mut report);
+        assert_eq!(failures, ["hit_verdicts"], "{:?}", report.failures);
+        assert!(report.summary().contains("never heard 1"));
+    }
+
+    /// #465 F5: one FireRate finding past the 64 the report keeps is still counted, so the run
+    /// is not put down to PHYS-25.
+    #[test]
+    fn a_finding_of_another_kind_past_the_first_64_is_not_known_red() {
+        let mut report = green();
+        report.anticheat.review = 65;
+        report.anticheat.first = vec!["tick 5 client 1 Movement \"push\"".into(); 64];
+        report.anticheat.serious_by_kind = vec![("Movement".into(), 64), ("FireRate".into(), 1)];
+        judge(&mut report);
+        assert_eq!(report.failures[0].criterion, "anticheat");
+        assert_eq!(report.failures[0].known_red, None);
+        report.anticheat.review = 64;
+        report.anticheat.serious_by_kind = vec![("Movement".into(), 64)];
+        judge(&mut report);
+        assert_eq!(
+            report.failures[0].known_red,
+            Some(KNOWN_RED_MOVEMENT_REVIEW)
+        );
+    }
+
+    /// #465 F4f: a run over UDP longer than the children keep their lists is refused.
+    #[test]
+    fn a_udp_run_over_an_hour_is_refused() {
+        let config = UdpSoakConfig::gate(2, MAX_UDP_SECONDS + 1, 1);
+        let never = || None;
+        let stop = Stop {
+            requested: &never,
+            deadline: from_now(Duration::ZERO),
+        };
+        let launcher = crate::scenes::process::Launcher {
+            exe: "/nonexistent/eucalyptus-session".into(),
+            root: ".".into(),
+            workers: 1,
+        };
+        let report = run(
+            &config,
+            &green().budgets.unwrap(),
+            HostRule::default(),
+            &launcher,
+            &stop,
+        );
+        let why = report.not_started.clone().unwrap_or_default();
+        assert!(why.contains("at most 3600 s"), "{why}");
+        assert!(!report.passed);
+    }
+
+    /// #465 F2: a binary other than the one xtask built is refused even with --scratch; a
+    /// dirty or unnamed build, or one xtask did not name, only with --scratch.
+    #[test]
+    fn a_stale_or_unnamed_build_is_refused() {
+        let stale = check_build("aaaa", Some("bbbb"), true).unwrap_err();
+        assert!(
+            stale.starts_with("REFUSED") && stale.contains("bbbb"),
+            "{stale}"
+        );
+        assert!(check_build("aaaa", Some("bbbb"), false).is_err());
+        assert_eq!(check_build("aaaa", Some("aaaa"), false), Ok(()));
+        assert!(check_build("aaaa-dirty", Some("aaaa-dirty"), false).is_err());
+        assert_eq!(check_build("aaaa-dirty", Some("aaaa-dirty"), true), Ok(()));
+        assert!(check_build("unset", None, false).is_err());
+        assert!(check_build("aaaa", None, false).is_err());
+        assert_eq!(check_build("aaaa", None, true), Ok(()));
     }
 
     fn failed(report: &mut UdpSoakReport) -> Vec<&'static str> {
@@ -1532,9 +1835,16 @@ mod tests {
     fn every_judged_udp_row_can_fail() {
         assert_eq!(failed(&mut green()), Vec::<&str>::new());
         type Fault = fn(&mut UdpSoakReport);
-        let cases: [(&str, Fault); 13] = [
+        let cases: [(&str, Fault); 19] = [
             ("stability", |r| r.clients[0].unstable_ticks = 1),
             ("stability", |r| r.stopped = Some("SIGTERM".into())),
+            // #465 F4: the floors.
+            ("stability", |r| r.server_ticks = 100),
+            ("stability", |r| r.clients[1].ticks = 3000),
+            ("stability", |r| r.clients[0].shots = 0),
+            ("stability", |r| {
+                r.clients.pop();
+            }),
             ("link", |r| r.clients[1].rtt_ms = 400.0),
             ("link", |r| r.clients[0].down_loss_pct = 10.0),
             ("bandwidth", |r| r.clients[0].down_avg_bytes_per_s = 9000.0),
@@ -1545,6 +1855,8 @@ mod tests {
             ("playing", |r| r.clients[1].travel_m = 0.2),
             ("convergence", |r| r.convergence.mismatched = vec![(1, 0.2)]),
             ("kernel_drops", |r| r.kernel_drops.total = Some(3)),
+            ("kernel_drops", |r| r.kernel_drops.total = None),
+            ("detectors", |r| r.obs_dropped_ticks = 1),
             ("detectors", |r| {
                 r.detectors = vec!["stuck: player 0".into()]
             }),
@@ -1570,15 +1882,21 @@ mod tests {
         let mut report = green();
         report.anticheat.review = 2;
         report.anticheat.first = vec!["tick 5 client 1 Movement \"push\"".into(); 2];
+        report.anticheat.serious_by_kind = vec![("Movement".into(), 2)];
         judge(&mut report);
         assert_eq!(
             report.failures[0].known_red,
             Some(KNOWN_RED_MOVEMENT_REVIEW)
         );
+        report.anticheat.review = 3;
         report
             .anticheat
             .first
             .push("tick 9 client 0 FireRate \"x\"".into());
+        report
+            .anticheat
+            .serious_by_kind
+            .push(("FireRate".into(), 1));
         judge(&mut report);
         assert_eq!(report.failures[0].known_red, None);
     }

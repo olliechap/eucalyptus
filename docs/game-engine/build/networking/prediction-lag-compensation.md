@@ -2643,7 +2643,8 @@ are not accounted for. Its 10-minute run (`ci-logs/ver05-soak-final.txt`) measur
 the breakdown asserted. The soak's 10 minutes at seed 1 with no unfired shot. NETC-19's hit-registration scenarios still pass.
 
 **Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_verify_bots`;
-`cargo run -p xtask -- ci`.
+`cargo run -p xtask -- ci`; and the `unfired_shots` row of `gate.net_soak_udp` (the soak over
+real UDP, MCP-23), which carries `known_red: "NETC-25"` until then.
 
 **Review.** Filed by VER-05's ruling (`reviews/mcp10-ver05-plan-review.md`, section 8, delegated
 review, 2026-11-13).

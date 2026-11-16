@@ -113,6 +113,29 @@ fn a_short_udp_soak_assembles_a_full_report() {
     );
 }
 
+/// C16 and #465 F4g: a run past the driver's own deadline stops, says so, and leaves no child.
+#[test]
+fn the_drivers_deadline_closes_the_session() {
+    let _one = serial();
+    let config = UdpSoakConfig::gate(2, 30, 1);
+    let budgets = SoakBudgets::from_specs(&project_root()).unwrap();
+    let never = || None;
+    let stop = Stop {
+        requested: &never,
+        deadline: from_now(Duration::ZERO),
+    };
+    let report = net_soak_udp::run(&config, &budgets, HostRule::default(), &launcher(), &stop);
+    let shown = report.summary();
+    let why = report.stopped.clone().unwrap_or_default();
+    assert!(why.contains("deadline"), "{shown}");
+    assert!(!report.passed, "{shown}");
+    assert!(
+        children_of(std::process::id()).is_empty(),
+        "a child outlived the run: {:?}",
+        children_of(std::process::id())
+    );
+}
+
 /// C20: a flooder of at most 2 s and 50,000 datagrams marks the run, and its kernel drops are
 /// reported, not judged.
 #[test]

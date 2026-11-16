@@ -106,6 +106,9 @@ wire_struct! {
         pub cases: u64,
         /// Each finding at Review or above, with its tick and the client it is about.
         pub first: Vec<String>,
+        /// Every finding at Review or above, counted by its kind (`{:?}` of the kind), never
+        /// sampled (#465 F5).
+        pub serious_by_kind: Vec<(String, u64)>,
     }
 }
 
@@ -129,6 +132,63 @@ wire_struct! {
         /// Over the window; `None` where the platform does not count them.
         pub os_dropped: Option<u64>,
         pub os_dropped_per_thread: Vec<Option<u64>>,
+        /// What the server refused or received over the window (#465 F6): the IO threads' drops
+        /// for a full inbox, a source over its budget (TRAN-17), an unconfirmed IP over its
+        /// budget and a full unconfirmed share (TRAN-18), and the endpoint's datagrams
+        /// received, malformed and foreign. Reported, never judged.
+        pub refused: IoRefused,
+    }
+}
+
+wire_struct! {
+    /// The server's IO and endpoint counters over a window (#465 F6).
+    pub struct IoRefused {
+        pub io_dropped: u64,
+        pub io_source_drops: u64,
+        pub io_unconfirmed_drops: u64,
+        pub io_unconfirmed_cap_drops: u64,
+        pub datagrams_received: u64,
+        pub malformed_packets: u64,
+        pub foreign_datagrams: u64,
+    }
+}
+
+impl IoRefused {
+    fn of(part: &ServerPart) -> Self {
+        let endpoint = lock(&part.endpoint);
+        let counters = endpoint.counters();
+        let info = endpoint.socket_info();
+        Self {
+            io_dropped: info.as_ref().map_or(0, |i| i.io_dropped),
+            io_source_drops: info.as_ref().map_or(0, |i| i.io_source_drops),
+            io_unconfirmed_drops: info.as_ref().map_or(0, |i| i.io_unconfirmed_drops),
+            io_unconfirmed_cap_drops: info.as_ref().map_or(0, |i| i.io_unconfirmed_cap_drops),
+            datagrams_received: counters.datagrams_received,
+            malformed_packets: counters.malformed_packets,
+            foreign_datagrams: counters.foreign_datagrams,
+        }
+    }
+
+    fn since(&self, start: &Self) -> Self {
+        Self {
+            io_dropped: self.io_dropped.saturating_sub(start.io_dropped),
+            io_source_drops: self.io_source_drops.saturating_sub(start.io_source_drops),
+            io_unconfirmed_drops: self
+                .io_unconfirmed_drops
+                .saturating_sub(start.io_unconfirmed_drops),
+            io_unconfirmed_cap_drops: self
+                .io_unconfirmed_cap_drops
+                .saturating_sub(start.io_unconfirmed_cap_drops),
+            datagrams_received: self
+                .datagrams_received
+                .saturating_sub(start.datagrams_received),
+            malformed_packets: self
+                .malformed_packets
+                .saturating_sub(start.malformed_packets),
+            foreign_datagrams: self
+                .foreign_datagrams
+                .saturating_sub(start.foreign_datagrams),
+        }
     }
 }
 
@@ -199,6 +259,7 @@ pub struct ServerTrack {
     obs_dropped: u64,
     tick_us: Vec<u32>,
     os_dropped0: (Option<u64>, Vec<Option<u64>>),
+    refused0: IoRefused,
     end: Option<ServerRecord>,
 }
 
@@ -292,6 +353,7 @@ impl ServerTrack {
             obs_dropped: 0,
             tick_us: Vec::new(),
             os_dropped0: (None, Vec::new()),
+            refused0: IoRefused::default(),
             end: None,
         }
     }
@@ -312,6 +374,7 @@ impl ServerTrack {
         }
         drop(world);
         self.os_dropped0 = os_dropped(part);
+        self.refused0 = IoRefused::of(part);
         self.wall_at = Some(wall_now());
         self.measuring = true;
     }
@@ -330,6 +393,18 @@ impl ServerTrack {
                     Severity::Info => self.counts.info += 1,
                     Severity::Review => self.counts.review += 1,
                     _ => self.counts.restrict += 1,
+                }
+                if event.severity >= Severity::Review {
+                    let kind = format!("{:?}", event.kind);
+                    match self
+                        .counts
+                        .serious_by_kind
+                        .iter_mut()
+                        .find(|(k, _)| *k == kind)
+                    {
+                        Some((_, n)) => *n += 1,
+                        None => self.counts.serious_by_kind.push((kind, 1)),
+                    }
                 }
                 if event.severity >= Severity::Review && self.counts.first.len() < MAX_FIRST {
                     let client =
@@ -487,6 +562,7 @@ impl ServerTrack {
         sorted.sort_unstable();
         let (total0, threads0) = &self.os_dropped0;
         let (total, threads) = os_dropped(part);
+        let refused = IoRefused::of(part).since(&self.refused0);
         let socket = lock(&part.endpoint).socket_info().map(|info| SocketRecord {
             backend: format!("{:?}", info.backend).to_lowercase(),
             io_threads: info.threads,
@@ -500,6 +576,7 @@ impl ServerTrack {
                     n.map(|n| n.saturating_sub(threads0.get(k).copied().flatten().unwrap_or(0)))
                 })
                 .collect(),
+            refused,
         });
         self.end = Some(ServerRecord {
             ticks: self.ticks,
@@ -563,6 +640,9 @@ wire_struct! {
         pub took: Option<u64>,
         /// With no verdict: whether a synthesised input on the server was beside it.
         pub explained: bool,
+        /// The server fired it and sent a verdict, but the client had not heard that verdict's
+        /// tick by the end, [`VERDICT_GIVE_UP`] ticks or more after firing (#465 F3).
+        pub unheard: bool,
     }
 }
 
@@ -864,8 +944,10 @@ impl ClientTrack {
 /// Pairs each shot fired before `end` with its verdict, as VER-05's soak does, on one side's
 /// ticks:
 /// - a verdict heard by `end`: the ticks it took;
-/// - a verdict not yet heard by `end`, or no verdict for a shot fired within
-///   [`VERDICT_GIVE_UP`] ticks of `end`: not a shot of the run, left out;
+/// - a verdict not heard by `end`: unheard (`unheard`, `took: None`) when the shot was fired
+///   [`VERDICT_GIVE_UP`] ticks or more before `end`, else not a shot of the run, left out
+///   (#465 F3);
+/// - no verdict for a shot fired within [`VERDICT_GIVE_UP`] ticks of `end`: left out;
 /// - no verdict otherwise: never fired by the server, explained when a synthesised input on
 ///   the server was within [`UNFIRED_EXPLAINED_TICKS`] of the tick it was fired for.
 pub fn pair_shots(
@@ -887,6 +969,14 @@ pub fn pair_shots(
                     fired: at,
                     took: Some(heard.saturating_sub(at)),
                     explained: false,
+                    unheard: false,
+                }),
+                _ if end - at >= VERDICT_GIVE_UP => out.push(ShotRow {
+                    seq,
+                    fired: at,
+                    took: None,
+                    explained: false,
+                    unheard: true,
                 }),
                 _ => {}
             },
@@ -898,6 +988,7 @@ pub fn pair_shots(
                 explained: synthesized_at
                     .iter()
                     .any(|s| s.abs_diff(shot_tick) <= UNFIRED_EXPLAINED_TICKS),
+                unheard: false,
             }),
         }
     }
@@ -1051,9 +1142,36 @@ mod tests {
                 seq: 0,
                 fired: 10,
                 took: Some(10),
-                explained: false
+                explained: false,
+                unheard: false,
             }]
         );
+    }
+
+    /// #465 F3: a verdict the server sent that the client had not heard by the end counts as
+    /// unheard when the shot was fired long enough before the end; it is never dropped.
+    #[test]
+    fn a_verdict_never_heard_is_an_unheard_shot() {
+        let shots = pair_shots(&fired(&[(0, 800, 0)]), 1000, |_| Some(5), |_| None, &[]);
+        assert_eq!(
+            shots,
+            vec![ShotRow {
+                seq: 0,
+                fired: 800,
+                took: None,
+                explained: false,
+                unheard: true,
+            }]
+        );
+        // Heard only after the end, still long after firing: unheard too.
+        let shots = pair_shots(
+            &fired(&[(0, 800, 0)]),
+            1000,
+            |_| Some(5),
+            |_| Some(1001),
+            &[],
+        );
+        assert!(shots[0].unheard);
     }
 
     #[test]
@@ -1098,6 +1216,7 @@ mod tests {
                     fired: u64::from(seq) * 20,
                     took: Some(10),
                     explained: false,
+                    unheard: false,
                 })
                 .collect(),
             corrected_m: vec![0.25; 777],

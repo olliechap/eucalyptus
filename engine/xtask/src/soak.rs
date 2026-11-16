@@ -11,10 +11,11 @@
 //!   rebuilds that crate and the crates above it, not the engine below.
 //! - **`check-test-hooks`** reads the feature tree of the binaries that host sessions
 //!   (`eucalyptus-mcp`, `eucalyptus-session`, `net-soak`, `euc-verify`) as cargo resolves them
-//!   for a normal build, and fails if `test-hooks` is on anywhere in it (#440 F3, L7), or if
-//!   `net-soak`'s tree turns `tools` on in the engine crates below it.
+//!   for a normal build on every target (`--target all`), and fails if `test-hooks` or
+//!   `test-faults` is on anywhere in it or `euc_platform`'s `test-net` is (#440 F3, L7, #465 F7),
+//!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The packages whose binaries host sessions, and the binaries.
@@ -43,7 +44,9 @@ fn feature_tree(workspace: &Path, package: &str) -> Result<Vec<(String, Vec<Stri
         .arg("tree")
         .arg("--manifest-path")
         .arg(workspace.join("Cargo.toml"))
-        .args(["-q", "-e", "no-dev", "--prefix", "none", "-p", package])
+        .args([
+            "-q", "-e", "no-dev", "--target", "all", "--prefix", "none", "-p", package,
+        ])
         .args(["-f", "{p}|{f}"])
         .output()
         .map_err(|err| format!("could not run cargo tree: {err}"))?;
@@ -78,9 +81,14 @@ fn parse_tree(text: &str) -> Vec<(String, Vec<String>)> {
 fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
     let mut found = Vec::new();
     for (package, features) in tree {
-        if features.iter().any(|f| f == "test-hooks") {
+        for hook in ["test-hooks", "test-faults"] {
+            if features.iter().any(|f| f == hook) {
+                found.push(format!("{host}: {package} has {hook} in a normal build"));
+            }
+        }
+        if package == "euc_platform" && features.iter().any(|f| f == "test-net") {
             found.push(format!(
-                "{host}: {package} has test-hooks in a normal build"
+                "{host}: euc_platform has test-net in a normal build"
             ));
         }
         if host == "euc_verify_bots"
@@ -112,7 +120,9 @@ pub fn check_test_hooks(workspace: &Path) -> Result<(), String> {
         found.extend(problems(package, &tree));
     }
     if found.is_empty() {
-        println!("no test-hooks in a session host's build; no tools below net-soak");
+        println!(
+            "no test-hooks, test-faults or test-net in a session host's build; no tools below net-soak"
+        );
         Ok(())
     } else {
         Err(found.join("\n"))
@@ -142,17 +152,28 @@ fn build_identity(workspace: &Path) -> Result<String, String> {
     ))
 }
 
+/// The `executable` of the `compiler-artifact` message for binary `bin` in cargo's JSON output.
+fn built_exe(json_lines: &str, bin: &str) -> Option<PathBuf> {
+    json_lines.lines().find_map(|line| {
+        let message: serde_json::Value = serde_json::from_str(line).ok()?;
+        (message["reason"] == "compiler-artifact" && message["target"]["name"] == bin)
+            .then(|| message["executable"].as_str().map(PathBuf::from))
+            .flatten()
+    })
+}
+
 /// `soak net [net-soak's arguments]`.
 pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
     let release = !cfg!(debug_assertions);
-    let profile_dir = if release { "release" } else { "debug" };
     let udp = args
         .windows(2)
         .any(|w| w[0] == "--transport" && w[1] == "udp");
     let manifest = workspace.join("Cargo.toml");
-    let build = |package: &str, bin: &str, identity: Option<&str>| -> Result<(), String> {
+    // Returns the binary cargo built, from its JSON messages: the one this run starts, never a
+    // file a path guess could find from another build (#465 F2).
+    let build = |package: &str, bin: &str, identity: Option<&str>| -> Result<PathBuf, String> {
         let mut command = Command::new(cargo());
-        command.args(["build", "-q"]);
+        command.args(["build", "-q", "--message-format=json-render-diagnostics"]);
         if release {
             command.arg("--release");
         }
@@ -163,14 +184,15 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
         if let Some(identity) = identity {
             command.env("EUC_BUILD_IDENTITY", identity);
         }
-        let status = command
-            .status()
+        let out = command
+            .stderr(std::process::Stdio::inherit())
+            .output()
             .map_err(|err| format!("could not run cargo: {err}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("building {bin} failed"))
+        if !out.status.success() {
+            return Err(format!("building {bin} failed"));
         }
+        built_exe(&String::from_utf8_lossy(&out.stdout), bin)
+            .ok_or_else(|| format!("cargo built no {bin} executable"))
     };
     let identity = if udp {
         let identity = build_identity(&workspace.join(".."))?;
@@ -180,14 +202,14 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
     } else {
         None
     };
-    build("euc_verify_bots", "net-soak", identity.as_deref())?;
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| workspace.join("target"), std::path::PathBuf::from);
-    let exe = target
-        .join(profile_dir)
-        .join(format!("net-soak{}", std::env::consts::EXE_SUFFIX));
-    let status = Command::new(&exe)
-        .args(args)
+    let exe = build("euc_verify_bots", "net-soak", identity.as_deref())?;
+    let mut command = Command::new(&exe);
+    command.args(args);
+    // net-soak over UDP refuses to be any build but this one (#465 F2).
+    if let Some(identity) = &identity {
+        command.env("EUC_EXPECT_BUILD", identity);
+    }
+    let status = command
         .status()
         .map_err(|err| format!("could not run {}: {err}", exe.display()))?;
     Ok(status.code().unwrap_or(1))
@@ -196,6 +218,22 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_built_binary_is_read_from_cargo() {
+        let json = concat!(
+            r#"{"reason":"compiler-artifact","target":{"name":"euc_verify_bots"},"executable":null}"#,
+            "\n",
+            r#"{"reason":"compiler-artifact","target":{"name":"net-soak"},"executable":"/t/release/net-soak"}"#,
+            "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+        );
+        assert_eq!(
+            built_exe(json, "net-soak"),
+            Some(PathBuf::from("/t/release/net-soak"))
+        );
+        assert_eq!(built_exe(json, "eucalyptus-session"), None);
+    }
 
     #[test]
     fn a_test_hook_or_a_tool_below_net_soak_is_found() {
@@ -214,6 +252,17 @@ mod tests {
         assert_eq!(
             problems("euc_engine_mcp", &tree),
             ["euc_engine_mcp: euc_verify_scenes has test-hooks in a normal build"]
+        );
+        // #465 F7: the fault switches and the platform's test sockets are refused too.
+        let faults = parse_tree(
+            "euc_physics v0.1.0 (/p)|tools,test-faults\neuc_platform v0.1.0 (/q)|test-net\neuc_transport v0.1.0 (/t)|test-net\n",
+        );
+        assert_eq!(
+            problems("euc_engine_mcp", &faults),
+            [
+                "euc_engine_mcp: euc_physics has test-faults in a normal build",
+                "euc_engine_mcp: euc_platform has test-net in a normal build",
+            ]
         );
         let clean = parse_tree("euc_verify_scenes v0.1.0 (/y)|\neuc_anticheat v0.1.0 (/w)|tools\n");
         assert!(problems("euc_verify_bots", &clean).is_empty());

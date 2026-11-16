@@ -940,7 +940,8 @@ the next step; when the wish turns away from the wall, the pop and the move add
 (`ci-logs/phys21-22-soak-review-2.md`). Main has it too: a focused scratch case on main
 adc4e15a, a crouched walk 20° into a wall that then turns away, ends 11.7 mm inside the skin
 and reads 2.130 m/s, one `Review` (`ci-logs/phys25-glance-on-main.log`). `gate.net_soak` stays
-red until it lands. Filed by the
+red until it lands. Its done criterion includes the movement `Review` row of `gate.net_soak_udp` (the soak
+over real UDP, MCP-23), which carries `known_red: "PHYS-25"` until then. Filed by the
 2026-11-15 addendum of `reviews/acht12-plan-review.md` (B3). PHYS-24 does not fix it: it
 changes the query's shape, not the controller's backoff.
 
