@@ -823,6 +823,9 @@ mod tests {
             return;
         };
         w.cases += 1;
+        if let Some(part) = PART.with(|p| p.get()) {
+            assert_eq!(c.subshape2, part, "the part's index: {c:?}");
+        }
         let err = (f64::from(c.dist) - e).abs();
         w.dist = w.dist.max(err);
         #[cfg(feature = "test-faults")]
@@ -1231,6 +1234,8 @@ mod tests {
         /// Whether the capsule is placed by its core's end (PHYS-29's rows), so that an edge or
         /// corner placement's `out` is the exact normal at every tilt.
         static END_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The compound part every graded contact must report (PHYS-29's compound row).
+        static PART: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
         /// Whether each case is also queried with `hullshift` off, for the magnitude rule.
         static COMPARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }

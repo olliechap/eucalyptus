@@ -447,30 +447,42 @@ fn a_tie_between_parts_is_bit_equal_and_the_lowest_index_wins() {
     // lowest index. Over the shared edge of two coplanar triangles, and over a vertex shared
     // by six, at every gap and at offsets along the edge, far from the mesh's origin.
     let far = Vector::new(300.0, 0.0, -400.0);
-    let edge = TriMesh::new(
-        vec![
+    // Two triangles 50 m away come first, so a tie's lowest index is never 0 (an unreported
+    // part index reads as 0), and the tied ones are listed out of their spatial order, so the
+    // BVH's order is not the index order.
+    let decoys = |at: u32| {
+        (
+            vec![
+                far + Vector::new(50.0, 0.0, 0.0),
+                far + Vector::new(51.0, 0.0, 0.0),
+                far + Vector::new(50.0, 0.0, 1.0),
+            ],
+            vec![[at, at + 1, at + 2], [at, at + 2, at + 1]],
+        )
+    };
+    let edge = {
+        let (mut v, mut t) = decoys(4);
+        let mut v0 = vec![
             far + Vector::new(-3.0, 0.0, 0.0),
             far + Vector::new(0.0, 0.0, -3.0),
             far + Vector::new(3.0, 0.0, 0.0),
             far + Vector::new(0.0, 0.0, 3.0),
-        ],
-        // The second triangle first, so the lowest index is not the first one built.
-        vec![[0, 3, 2], [0, 2, 1]],
-    )
-    .unwrap();
-    let ring: Vec<Vector> = (0..6)
-        .map(|k| {
+        ];
+        v0.append(&mut v);
+        t.extend([[0, 3, 2], [0, 2, 1]]);
+        TriMesh::new(v0, t).unwrap()
+    };
+    let fan = {
+        let (mut v, mut t) = decoys(7);
+        let mut v0 = vec![far];
+        v0.extend((0..6).map(|k| {
             let a = k as f32 * std::f32::consts::TAU / 6.0;
             far + Vector::new(3.0 * a.cos(), 0.0, 3.0 * a.sin())
-        })
-        .collect();
-    let mut fan_points = vec![far];
-    fan_points.extend(ring);
-    let fan = TriMesh::new(
-        fan_points,
-        (0..6u32).map(|k| [0, 1 + (k + 1) % 6, 1 + k]).collect(),
-    )
-    .unwrap();
+        }));
+        v0.append(&mut v);
+        t.extend([3u32, 5, 0, 4, 1, 2].map(|k| [0, 1 + (k + 1) % 6, 1 + k]));
+        TriMesh::new(v0, t).unwrap()
+    };
     let mut ties = 0;
     for (label, shape, over) in [
         ("shared edge", &edge, vec![-1.3f32, 0.0, 0.37, 2.1]),
@@ -599,4 +611,107 @@ fn two_height_fields_meeting_edge_to_edge_show_a_pawn_no_seam() {
         );
         assert!(dist <= 1e-5 && deg <= 0.1, "{cell}: {edge} {dist} {deg}");
     }
+}
+
+#[test]
+fn a_far_triangle_is_exact() {
+    // The plan's named test: one 4 m triangle 300 m from its mesh's origin, over its face,
+    // near an edge and at its corner, at S5's offsets: S4's bars, within 2e-7 m.
+    let far = Vector::new(180.0, 0.0, -240.0);
+    let mesh = TriMesh::new(
+        vec![
+            far + Vector::new(-2.0, 0.0, -2.0),
+            far + Vector::new(2.0, 0.0, -2.0),
+            far + Vector::new(-2.0, 0.0, 2.0),
+        ],
+        vec![[0, 2, 1]],
+    )
+    .unwrap();
+    let half = Vector::new(2.0, 0.0, 2.0);
+    let w = sweep_around(
+        &mesh,
+        half,
+        far,
+        &[
+            (Vector::new(-1.0, 0.0, -1.2), Vector::Y),
+            (Vector::new(-1.8, 0.0, 0.37), Vector::Y),
+            (
+                Vector::new(-2.0, 0.0, -2.0),
+                Vector::new(-1.0, 1.0, -1.0).normalize(),
+            ),
+        ],
+        &ALL,
+    );
+    assert!(w.missed == 0 && w.dist <= 2e-7 && w.deg <= 0.1, "{w:?}");
+}
+
+#[test]
+fn a_compound_far_from_its_origin_is_exact_and_names_its_part() {
+    // A compound whose parts sit 300 m from its origin: a 4 m cuboid slab (part 1) and a
+    // 2 m cube hull whose points are 20 m from its own part origin (part 2), with a decoy part
+    // 0 far away. Each graded as the box it is, reporting its own part index; the part poses
+    // are composed in `f64` (an `f32` composition loses about 3e-5 m at 300 m).
+    use rapier3d::parry::shape::{Compound, SharedShape};
+    let slab = Vector::new(2.0, 0.5, 2.0);
+    let slab_at = Vector::new(180.0, -0.5, -240.0);
+    let cube = Vector::splat(1.0);
+    let hull_part = Pose::from_translation(Vector::new(-240.0, -1.0, 180.0));
+    let hull_points: Vec<Vector> = box_points(cube)
+        .into_iter()
+        .map(|p| p + Vector::new(12.0, 0.0, -16.0))
+        .collect();
+    let compound = Compound::new(vec![
+        (
+            Pose::from_translation(Vector::new(0.0, -50.0, 0.0)),
+            SharedShape::cuboid(1.0, 1.0, 1.0),
+        ),
+        (
+            Pose::from_translation(slab_at),
+            SharedShape::cuboid(slab.x, slab.y, slab.z),
+        ),
+        (hull_part, SharedShape::convex_hull(&hull_points).unwrap()),
+    ]);
+    let features = |half: Vector| {
+        [
+            (Vector::new(0.37, half.y, -0.81), Vector::Y),
+            (Vector::new(half.x - 0.2, half.y, 0.37), Vector::Y),
+            (half, corner_out()),
+        ]
+    };
+    // The graded boxes are centred on each part's box: the slab at its pose, the cube 20 m
+    // from its part's origin.
+    for (part, half, centre) in [
+        (1u32, slab, slab_at),
+        (
+            2,
+            cube,
+            hull_part.translation + Vector::new(12.0, 0.0, -16.0),
+        ),
+    ] {
+        PART.with(|p| p.set(Some(part)));
+        let w = sweep_around(&compound, half, centre, &features(half), &ALL);
+        PART.with(|p| p.set(None));
+        assert!(
+            w.missed == 0 && w.dist <= 2e-7 && w.deg <= 0.1,
+            "part {part}: {w:?}"
+        );
+    }
+}
+
+#[test]
+fn a_height_field_hole_gives_no_contact() {
+    // Removed cells are skipped (parry's `map_elements_in_local_aabb`): over a hole there is
+    // nothing within the prediction, beside it the neighbour's face.
+    use rapier3d::parry::shape::HeightFieldCellStatus;
+    let mut hf = field(10, 5.0);
+    hf.set_cell_status(4, 4, HeightFieldCellStatus::CELL_REMOVED);
+    let capsule = Capsule::new_y(HH, R);
+    // Cell (4, 4) spans x and z from -5 to 0.
+    let over = |x: f32, z: f32| {
+        let at = Pose::from_translation(Vector::new(x, HH + R + 0.01, z));
+        crate::query::core_contact(&at, &capsule, &Pose::IDENTITY, &hf, PREDICTION)
+    };
+    assert!(over(-2.5, -2.5).is_none());
+    let c = over(-2.5, 2.5).expect("the neighbour's face");
+    assert!((c.dist - 0.01).abs() <= 2e-7, "{c:?}");
 }
