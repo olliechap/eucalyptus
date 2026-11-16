@@ -12,7 +12,8 @@
 //! (Addendum 3, T2).
 //!
 //! The frame change is done in `f64` (T1): the segment's endpoints go into the box's frame and
-//! the results come back out with `+ − × ÷` and conversions only, which are correctly rounded
+//! the results come back out with `+ − × ÷ sqrt` and conversions only (the `sqrt` normalises the
+//! pose's rotation, so the frame is the rotation the pose stands for), which are correctly rounded
 //! IEEE-754 on every target the engine builds, and never contracted to a fused multiply-add.
 //! No `mul_add`, transcendental function or fast-math flag belongs in this module. The sub-box
 //! is built so its real faces are the real box's: per axis, an uncut axis keeps the real
@@ -26,9 +27,10 @@ use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
-/// How deep a capsule can be in a box and still be pushed out through the face it entered:
-/// PHYS-24's deepest supported overlap is C5's 0.8 m row for the whole capsule (0.45 m for its
-/// core), so 1 m covers it (S1). A clip face is never closer than this to the deepest point.
+/// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported
+/// overlap is C5's 0.8 m row for the whole capsule (0.45 m for its core), so 1 m covers it (S1).
+/// Deeper than that, the cut grows with the depth (`SubBox::cut`), so a capsule anywhere inside
+/// a box is pushed out through its nearest real face, as on the unclipped path.
 pub(crate) const M_DEEP: f32 = 1.0;
 
 /// Whether cuboids are clipped: always, except under the `test-faults` switch that restores
@@ -67,11 +69,23 @@ fn cross(a: D3, b: D3) -> D3 {
     ]
 }
 
-/// `q` (as `f64`) applied to `v`, or its inverse when `inverse`.
+/// `q` (as `f64`, normalised there) applied to `v`, or its inverse when `inverse`. An `f32`
+/// quaternion such as a product of two is off unit length by up to about 1.2e-7, and applying
+/// it as given is neither the rotation it stands for nor glam's (which scales by `|q|²`): off by
+/// about `(|q|² − 1)·|v|`, 1.2e-4 m at 1 km (PR #443's review, F1). The frame is the pose with
+/// its rotation normalised; parry's own queries differ from it by a scaling of `|q|²` about the
+/// shape's origin.
 fn rotate(q: Rotation, v: D3, inverse: bool) -> D3 {
+    let (x, y, z, w) = (
+        f64::from(q.x),
+        f64::from(q.y),
+        f64::from(q.z),
+        f64::from(q.w),
+    );
+    let n = (x * x + y * y + z * z + w * w).sqrt();
     let s = if inverse { -1.0 } else { 1.0 };
-    let u = [f64::from(q.x) * s, f64::from(q.y) * s, f64::from(q.z) * s];
-    let w = f64::from(q.w);
+    let u = [x / n * s, y / n * s, z / n * s];
+    let w = w / n;
     let t = cross(u, v);
     let t = [2.0 * t[0], 2.0 * t[1], 2.0 * t[2]];
     let c = cross(u, t);
@@ -106,7 +120,19 @@ impl SubBox {
         let t = d(pose.translation);
         let la = rotate(pose.rotation, sub(wa, t), true);
         let lb = rotate(pose.rotation, sub(wb, t), true);
-        let m = f64::from(margin);
+        // Deep inside a thick box every face within `margin` could be a clip face, and the
+        // query would push out through one of them. Each real face's push-out is the depth of
+        // the segment's deeper end below it; the cut reaches past the smallest of those by
+        // `M_DEEP`, so pushing out through any clip face is at least `M_DEEP` longer than
+        // through that real face (PR #443's review, F2). Outside or shallow, `margin` stands.
+        let mut nearest = f64::INFINITY;
+        for i in 0..3 {
+            let h = f64::from(b.half_extents[i]);
+            nearest = nearest
+                .min(h - la[i].min(lb[i]))
+                .min(la[i].max(lb[i]) + h);
+        }
+        let m = f64::from(margin).max(nearest + f64::from(M_DEEP));
         let mut half = [0.0f32; 3];
         let mut centre = [0.0f64; 3];
         for i in 0..3 {
@@ -373,14 +399,35 @@ mod tests {
             .collect()
     }
 
+    /// The grader's own rotation, written independently of the module's `rotate` (PR #443's
+    /// review, F1): the 3 × 3 matrix of the quaternion normalised in `f64`, applied to `v`, or
+    /// its transpose when `inverse`. The reference box is the pose with its rotation normalised.
+    fn reference(q: Rotation, v: D3, inverse: bool) -> D3 {
+        let (x, y, z, w) = (
+            f64::from(q.x),
+            f64::from(q.y),
+            f64::from(q.z),
+            f64::from(q.w),
+        );
+        let n = (x * x + y * y + z * z + w * w).sqrt();
+        let (x, y, z, w) = (x / n, y / n, z / n, w / n);
+        let m = [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ];
+        let e = |i: usize, j: usize| if inverse { m[j][i] } else { m[i][j] };
+        [0, 1, 2].map(|i| e(i, 0) * v[0] + e(i, 1) * v[1] + e(i, 2) * v[2])
+    }
+
     /// The exact distance in `f64` between the segment `a`–`b` (world) and the box `half` at
     /// `pose`, less the radius, with the unit direction from the box's closest point to the
     /// segment's (world). The segment's distance to a box is convex along it, so a ternary
     /// search finds the minimum.
     fn exact(pose: &Pose, half: Vector, a: D3, b: D3) -> (f64, D3) {
         let t = d(pose.translation);
-        let la = rotate(pose.rotation, sub(a, t), true);
-        let lb = rotate(pose.rotation, sub(b, t), true);
+        let la = reference(pose.rotation, sub(a, t), true);
+        let lb = reference(pose.rotation, sub(b, t), true);
         let h = d(half);
         let at = |u: f64| -> (f64, D3, D3) {
             let p = [
@@ -415,7 +462,7 @@ mod tests {
         } else {
             [0.0; 3]
         };
-        (dist - f64::from(R), rotate(pose.rotation, n, false))
+        (dist - f64::from(R), reference(pose.rotation, n, false))
     }
 
     #[derive(Default, Debug)]
@@ -450,7 +497,7 @@ mod tests {
         let at = Pose::from_translation(offset + fw + ow * (reach + gap));
         let pose2 = Pose::from_parts(offset + pose.translation, pose.rotation);
         let capsule = Capsule::new_y(HH, R);
-        let world = |p: Vector| add(rotate(at.rotation, d(p), false), d(at.translation));
+        let world = |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
         let (e, n) = exact(
             &pose2,
             half,
@@ -710,6 +757,56 @@ mod tests {
                     deg <= 0.1 && (c.dist + depth).abs() <= 1e-4,
                     "depth {depth}: {c:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn far_inside_a_thick_box_pushes_out_through_the_nearest_real_face() {
+        // PR #443's review, F2: deeper than `M_DEEP` below every real face, the cut must still
+        // reach the nearest real face, or the query pushes towards a clip face and the pawn
+        // slides through the box (a spawn or teleport into a block). The capsule 2 and 5 m into
+        // a cube of half-extent 10 m, and 2, 5 and 20 m into a 1000 × 50 × 1000 m block, at
+        // every yaw and the seeded rotations: pushed out along the top face's normal by its
+        // depth.
+        let capsule = Capsule::new_y(HH, R);
+        let mut rotations: Vec<Rotation> = (0..24)
+            .map(|k| Rotation::from_rotation_y(k as f32 * std::f32::consts::TAU / 24.0))
+            .collect();
+        rotations.extend(
+            seeded_rotations(16)
+                .into_iter()
+                .filter(|q| (*q * Vector::Y).y > 0.5),
+        );
+        for (half, over, depths) in [
+            (Vector::splat(10.0), Vector::new(0.3, 10.0, -0.7), &[2.0f32, 5.0][..]),
+            (
+                Vector::new(500.0, 25.0, 500.0),
+                Vector::new(37.0, 25.0, -81.0),
+                &[2.0, 5.0, 20.0][..],
+            ),
+        ] {
+            let b = Cuboid::new(half);
+            for &depth in depths {
+                for rot in &rotations {
+                    let pose2 = Pose::from_parts(Vector::new(3.0, -half.y, 7.0), *rot);
+                    let n = rot * Vector::Y;
+                    let reach = R + HH * n.y.abs();
+                    let at = Pose::from_translation(pose2 * over + n * (reach - depth));
+                    let c = crate::query::core_contact(&at, &capsule, &pose2, &b, PREDICTION)
+                        .expect("overlapping");
+                    let deg = c
+                        .normal2
+                        .normalize_or_zero()
+                        .dot(n)
+                        .clamp(-1.0, 1.0)
+                        .acos()
+                        .to_degrees();
+                    assert!(
+                        deg <= 0.1 && (c.dist + depth).abs() <= 1e-4,
+                        "{half:?} depth {depth}: {c:?}"
+                    );
+                }
             }
         }
     }
@@ -1154,7 +1251,7 @@ mod tests {
         assert!(contacts > 1000, "{contacts}");
         assert_eq!(
             h.finalize().to_hex().as_str(),
-            "26910f9e38d2687e45625b049423159968cb2084b4a61ed191abfb1c09f9adc5"
+            "71716cee09ed7907c4e9c25174edb4ba1403c189906ced8b0fbb9ba211fa763d"
         );
     }
 

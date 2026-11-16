@@ -2345,7 +2345,7 @@ mod core_tests {
         );
         assert_eq!(
             h.finalize().to_hex().as_str(),
-            "a079024e26dcf2dfc5aae1d1e1a77e394137cc04aab27ca66ebfe3b9494e8c7c"
+            "495026dcd91bd460efccaee667a0f26e042e418d16006b0af3434811154ac652"
         );
     }
 
